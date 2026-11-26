@@ -3,7 +3,7 @@ name = "relay-workspace"
 version = "0.0.0"
 description = "Workspace root for relay"
 requires-python = ">=3.12"
-dependencies = ["relay-cli", "relay-domain", "relay-gateway"]
+dependencies = ["relay-cli", "relay-domain", "relay-gateway", "relay-store"]
 
 [dependency-groups]
 dev = [
@@ -23,6 +23,7 @@ members = ["packages/*"]
 relay-domain = { workspace = true }
 relay-gateway = { workspace = true }
 relay-cli = { workspace = true }
+relay-store = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -33,16 +34,30 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "C4", "PIE", "PT", "
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["relay_cli", "relay_domain", "relay_gateway", "repo_fixture"]
+known-first-party = [
+  "bundle_fixture",
+  "relay_cli",
+  "relay_domain",
+  "relay_gateway",
+  "relay_store",
+  "repo_fixture",
+]
 
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
 files = ["packages"]
 explicit_package_bases = true
-mypy_path = ["packages/domain/src", "packages/gateway/src", "packages/cli/src", "packages/cli/tests"]
+mypy_path = [
+  "packages/domain/src",
+  "packages/gateway/src",
+  "packages/store/src",
+  "packages/store/tests/support",
+  "packages/cli/src",
+  "packages/cli/tests",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
 addopts = "--import-mode=importlib"
-pythonpath = ["packages/cli/tests"]
+pythonpath = ["packages/cli/tests", "packages/store/tests/support"]

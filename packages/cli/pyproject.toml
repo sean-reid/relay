@@ -11,6 +11,7 @@ license = { text = "MIT" }
 authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
 dependencies = [
   "relay-domain",
+  "relay-store",
   "pyyaml>=6.0.2",
   "typer>=0.29.2",
 ]
@@ -20,6 +21,7 @@ agentctl = "relay_cli.main:app"
 
 [tool.uv.sources]
 relay-domain = { workspace = true }
+relay-store = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/relay_cli"]

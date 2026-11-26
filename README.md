@@ -6,7 +6,7 @@ It is built for one owner with several projects: general coding in Rust, Go, Pyt
 
 ## Status
 
-Early. The typed handoff contract is in place: the run manifest, the acceptance checks, task results, audit events, and the state machines that govern a run. So is the core of the model gateway: LiteLLM proxy callbacks that accept only a per-attempt credential, reserve an upper bound before each request, and settle the real cost after it, backed for now by an in-memory ledger and with no command to launch it. `agentctl prepare` packages a handoff from a checkout, capturing uncommitted work only when it is selected, and reports what stands in the way of submitting it. Submission, the workers, and the dashboard are not built yet, so nothing here runs a job end to end.
+Early. The typed handoff contract is in place: the run manifest, the acceptance checks, task results, audit events, and the state machines that govern a run. So is the core of the model gateway: LiteLLM proxy callbacks that accept only a per-attempt credential, reserve an upper bound before each request, and settle the real cost after it, backed for now by an in-memory ledger and with no command to launch it. `agentctl prepare` packages a handoff from a checkout, capturing uncommitted work only when it is selected, and reports what stands in the way of submitting it. Submission so far stores a bundle and queues its run in a local directory; the workers and the dashboard are not built yet, so nothing here runs a job end to end.
 
 ## Install
 

@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import ValidationError
 
 from relay_cli.gitio import GitError, git
 from relay_cli.source import Capture, capture, write_bundle
@@ -28,13 +27,14 @@ from relay_domain.bundle import (
     DecisionStatus,
     SourceRecord,
     content_hash,
+    parse_decisions,
 )
 from relay_domain.hashing import manifest_hash
-from relay_domain.loading import load_json, load_yaml
+from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
 
 REPORT_FILES = ("preflight.md", "preflight.json")
-_OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
+OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
 RUN_APPROVAL_USD = Decimal("25")
 RESERVE_FLOOR = Decimal("0.15")
 _COMMIT_LINE = re.compile(r"(?m)^(\s+commit:\s*)[\"']?[0-9a-f]{40,64}[\"']?[ \t]*$")
@@ -145,7 +145,7 @@ def _load_manifest(path: Path, result: Prepared) -> RunManifest | None:
     try:
         return RunManifest.model_validate(load_yaml(path.read_text(encoding="utf-8")))
     except (OSError, ValueError, yaml.YAMLError) as error:
-        result.problems.append(f"{path.name}: {_brief(error)}")
+        result.problems.append(f"{path.name}: {explain(error)}")
         return None
 
 
@@ -155,21 +155,8 @@ def _load[T: (AcceptanceManifest, ContextManifest)](
     try:
         return model.model_validate(load_json(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as error:
-        result.problems.append(f"{path.name}: {_brief(error)}")
+        result.problems.append(f"{path.name}: {explain(error)}")
         return None
-
-
-def _brief(error: Exception) -> str:
-    if isinstance(error, ValidationError):
-        return "; ".join(
-            f"{'.'.join(str(part) for part in issue['loc']) or 'file'}: {issue['msg']}"
-            for issue in error.errors()
-        )
-    if isinstance(error, FileNotFoundError):
-        return "is missing"
-    if isinstance(error, yaml.YAMLError):
-        return " ".join(str(error).split())
-    return str(error)
 
 
 def _pin_commit(path: Path, commit: str, result: Prepared) -> RunManifest | None:
@@ -215,26 +202,14 @@ def _decisions(path: Path, result: Prepared) -> tuple[Decision, ...]:
     if not path.is_file():
         result.problems.append(f"{path.name} is missing")
         return ()
-    found: list[Decision] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = path.read_text(encoding="utf-8")
     except (OSError, ValueError) as error:
         result.problems.append(f"{path.name}: {error}")
         return ()
-    for number, line in enumerate(lines, start=1):
-        if not line.strip():
-            continue
-        try:
-            found.append(Decision.model_validate(load_json(line)))
-        except ValueError as error:
-            result.problems.append(f"{path.name} line {number}: {_brief(error)}")
-    ids = [decision.id for decision in found]
-    result.problems += [
-        f"{path.name}: decision {name} appears twice"
-        for name in sorted(set(ids))
-        if ids.count(name) > 1
-    ]
-    return tuple(found)
+    found, problems = parse_decisions(text)
+    result.problems += problems
+    return found
 
 
 def _budget_warnings(manifest: RunManifest) -> list[str]:
@@ -268,7 +243,7 @@ def _list_files(directory: Path, result: Prepared) -> tuple[BundleFile, ...]:
         relative = path.relative_to(directory).as_posix()
         if relative in (INDEX_FILE, *REPORT_FILES) or (path.is_dir() and not path.is_symlink()):
             continue
-        if path.name in _OS_NOISE:
+        if path.name in OS_NOISE:
             continue
         if path.is_symlink():
             result.problems.append(f"{relative} is a symlink; bundles hold plain files")

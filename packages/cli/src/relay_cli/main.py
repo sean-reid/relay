@@ -1,12 +1,31 @@
 """agentctl: prepare, submit, and follow unattended runs."""
 
+import getpass
+import json
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
 from relay_cli.gitio import GitError
 from relay_cli.prepare import prepare as prepare_bundle
+from relay_cli.submit import SubmitError
+from relay_cli.submit import submit as submit_bundle
+from relay_domain.events import Actor, ActorKind
+from relay_domain.loading import explain
+from relay_store import report as reports
+from relay_store.local import IdempotencyConflictError, LocalStore, StoreError
+
+StoreOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--store",
+        envvar="RELAY_STORE",
+        help="Directory holding submitted inputs and runs. Defaults to ~/.relay/store.",
+    ),
+]
+RunArgument = Annotated[str, typer.Argument(help="Run id, or the start of one.")]
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 
@@ -48,3 +67,70 @@ def prepare(
     if not result.ready or result.index is None:
         raise typer.Exit(1)
     typer.echo(f"ready  content sha256 {result.index.content_sha256}")
+
+
+@app.command()
+def submit(
+    path: Annotated[Path, typer.Argument(help="Prepared handoff directory.")],
+    store: StoreOption = None,
+    idempotency_key: Annotated[
+        str | None,
+        typer.Option(
+            help="Names this submission. The same key always returns the same run; "
+            "by default the key is the bundle's content hash, so pass a new one "
+            "to queue an unchanged bundle again."
+        ),
+    ] = None,
+) -> None:
+    """Store a prepared bundle unchanged and queue it as a run."""
+    actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
+    try:
+        result = submit_bundle(path, _open(store), actor, datetime.now(UTC), idempotency_key)
+    except SubmitError as error:
+        for problem in error.problems:
+            typer.echo(f"problem: {problem}", err=True)
+        typer.echo("nothing was queued; run agentctl prepare again", err=True)
+        raise typer.Exit(1) from None
+    except IdempotencyConflictError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+    except (StoreError, OSError, ValueError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
+    note = "" if result.created else "  (already submitted)"
+    typer.echo(f"run {result.run.run_id}  {result.run.state.value}{note}")
+
+
+@app.command()
+def status(run: RunArgument, store: StoreOption = None) -> None:
+    """Show where a run stands."""
+    typer.echo(reports.status(_report(run, store)), nl=False)
+
+
+@app.command()
+def report(
+    run: RunArgument,
+    store: StoreOption = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON, not Markdown.")] = False,
+) -> None:
+    """Print a run's report: its inputs, tasks, and history."""
+    data = _report(run, store)
+    if as_json:
+        typer.echo(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        typer.echo(reports.render(data), nl=False)
+
+
+def _open(store: Path | None) -> LocalStore:
+    return LocalStore(store or Path.home() / ".relay" / "store")
+
+
+def _report(run: str, store: Path | None) -> dict[str, Any]:
+    try:
+        return reports.build(_open(store), run)
+    except ValueError as error:
+        typer.echo(f"the store's record of {run} is damaged: {explain(error)}", err=True)
+        raise typer.Exit(2) from None
+    except (StoreError, OSError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None

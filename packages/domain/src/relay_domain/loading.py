@@ -5,6 +5,7 @@ from collections.abc import Hashable
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 
@@ -52,3 +53,17 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def load_json(text: str) -> Any:
     """Parse JSON, refusing duplicate keys."""
     return json.loads(text, object_pairs_hook=_unique_object)
+
+
+def explain(error: Exception) -> str:
+    """One line a person can act on, for an error raised while reading a bundle file."""
+    if isinstance(error, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(part) for part in issue['loc']) or 'file'}: {issue['msg']}"
+            for issue in error.errors()
+        )
+    if isinstance(error, FileNotFoundError):
+        return "is missing"
+    if isinstance(error, yaml.YAMLError):
+        return " ".join(str(error).split())
+    return str(error)

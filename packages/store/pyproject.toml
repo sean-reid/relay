@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-store"
+version = "0.0.0"
+description = "Run and input storage for relay, on local disk"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "pydantic>=2.14.4",
+  "pyyaml>=6.0.2",
+]
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_store"]

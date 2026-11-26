@@ -9,6 +9,7 @@ from pydantic import Field, StringConstraints, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.identifiers import CommitId, RelativePath, Repository, Sha256, Slug
+from relay_domain.loading import explain, load_json
 
 RUN_FILE = "run.yaml"
 BRIEF_FILE = "brief.md"
@@ -81,6 +82,26 @@ class Decision(Contract):
     summary: str = Field(min_length=1)
     status: DecisionStatus
     evidence: str = ""
+
+
+def parse_decisions(text: str) -> tuple[tuple[Decision, ...], list[str]]:
+    """Read `decisions.jsonl`, returning the decisions and every reason the file is not valid."""
+    found: list[Decision] = []
+    problems: list[str] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            found.append(Decision.model_validate(load_json(line)))
+        except ValueError as error:
+            problems.append(f"{DECISIONS_FILE} line {number}: {explain(error)}")
+    ids = [decision.id for decision in found]
+    problems += [
+        f"{DECISIONS_FILE}: decision {name} appears twice"
+        for name in sorted(set(ids))
+        if ids.count(name) > 1
+    ]
+    return tuple(found), problems
 
 
 class BundleFile(Contract):
