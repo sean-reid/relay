@@ -1,5 +1,5 @@
 import string
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -21,12 +21,15 @@ from relay_cli.auth import (
     revoke,
     s256,
 )
+from relay_cli.verify import CLOCK_SKEW_SECONDS
 
-NOW = datetime.now(UTC)
 
-
-def seed(store: TokenStore, *, left: float, refresh: str | None = "refresh-1") -> None:
-    tokens = Tokens("stored-access", refresh, NOW.timestamp() + left, "owner@example.com", "sub-1")
+def seed(
+    idp: FakeIdp, store: TokenStore, *, left: float, refresh: str | None = "refresh-1"
+) -> None:
+    tokens = Tokens(
+        "stored-access", refresh, idp.now().timestamp() + left, "owner@example.com", "sub-1"
+    )
     store.set(CLIENT_ID, tokens.dump())
 
 
@@ -36,16 +39,16 @@ def config(idp: FakeIdp) -> AuthConfig:
 
 def test_fresh_token_is_returned_without_a_request(idp: FakeIdp) -> None:
     store = MemoryStore()
-    seed(store, left=61)
-    assert access_token(config(idp), store, NOW) == "stored-access"
+    seed(idp, store, left=61)
+    assert access_token(config(idp), store, idp.now()) == "stored-access"
     assert idp.token_requests == []
 
 
 def test_token_near_expiry_is_refreshed_and_the_old_refresh_token_kept(idp: FakeIdp) -> None:
     idp.grant_refresh("refresh-1")
     store = MemoryStore()
-    seed(store, left=60)
-    token = access_token(config(idp), store, NOW)
+    seed(idp, store, left=60)
+    token = access_token(config(idp), store, idp.now())
     assert token != "stored-access"
     assert token in idp.issued
     assert idp.token_requests == [
@@ -56,7 +59,7 @@ def test_token_near_expiry_is_refreshed_and_the_old_refresh_token_kept(idp: Fake
     assert stored.access_token == token
     assert stored.refresh_token == "refresh-1"
     assert stored.email == "owner@example.com"
-    expected = (NOW + timedelta(seconds=idp.expires_in)).timestamp()
+    expected = (idp.now() + timedelta(seconds=idp.expires_in)).timestamp()
     assert expected - 2 <= stored.expires_at <= expected
 
 
@@ -64,32 +67,44 @@ def test_a_new_refresh_token_replaces_the_old_one(idp: FakeIdp) -> None:
     idp.grant_refresh("refresh-1")
     idp.rotate_refresh = True
     store = MemoryStore()
-    seed(store, left=-10)
-    access_token(config(idp), store, NOW)
+    seed(idp, store, left=-10)
+    access_token(config(idp), store, idp.now())
     stored = Tokens.load(store.get(CLIENT_ID))
     assert stored is not None
     assert stored.refresh_token not in (None, "refresh-1")
     assert stored.refresh_token in idp.refresh_tokens
 
 
+def test_a_refresh_long_after_the_tests_were_imported_is_accepted(idp: FakeIdp) -> None:
+    idp.grant_refresh("refresh-1")
+    store = MemoryStore()
+    seed(idp, store, left=5)
+    idp.clock.advance(CLOCK_SKEW_SECONDS * 5)
+    token = access_token(config(idp), store, idp.now())
+    assert token in idp.issued
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    assert stored.expires_at == idp.now().timestamp() + idp.expires_in
+
+
 def test_refused_refresh_raises_and_clears_the_entry(idp: FakeIdp) -> None:
     store = MemoryStore()
-    seed(store, left=5, refresh="revoked")
+    seed(idp, store, left=5, refresh="revoked")
     with pytest.raises(LoginRequiredError):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     assert store.entries == {}
 
 
 def test_nothing_stored_raises(idp: FakeIdp) -> None:
     with pytest.raises(LoginRequiredError):
-        access_token(config(idp), MemoryStore(), NOW)
+        access_token(config(idp), MemoryStore(), idp.now())
 
 
 def test_expired_entry_without_a_refresh_token_is_cleared(idp: FakeIdp) -> None:
     store = MemoryStore()
-    seed(store, left=-5, refresh=None)
+    seed(idp, store, left=-5, refresh=None)
     with pytest.raises(LoginRequiredError):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     assert store.entries == {}
     assert idp.token_requests == []
 
@@ -98,9 +113,9 @@ def test_a_provider_outage_keeps_the_entry(idp: FakeIdp) -> None:
     idp.grant_refresh("refresh-1")
     idp.fail_status = 503
     store = MemoryStore()
-    seed(store, left=5)
+    seed(idp, store, left=5)
     with pytest.raises(AuthError, match="503"):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     assert store.get(CLIENT_ID)
 
 
@@ -108,7 +123,7 @@ def test_a_damaged_entry_counts_as_logged_out(idp: FakeIdp) -> None:
     store = MemoryStore()
     store.set(CLIENT_ID, "not json")
     with pytest.raises(LoginRequiredError):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
 
 
 def test_a_refreshed_token_with_a_bad_signature_is_refused_and_the_entry_kept(
@@ -117,9 +132,9 @@ def test_a_refreshed_token_with_a_bad_signature_is_refused_and_the_entry_kept(
     idp.grant_refresh("refresh-1")
     idp.signing_key = OTHER_KEY
     store = MemoryStore()
-    seed(store, left=5)
+    seed(idp, store, left=5)
     with pytest.raises(AuthError, match="signature"):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     stored = Tokens.load(store.get(CLIENT_ID))
     assert stored is not None
     assert stored.access_token == "stored-access"
@@ -129,9 +144,9 @@ def test_a_refreshed_token_from_another_issuer_is_refused(idp: FakeIdp) -> None:
     idp.grant_refresh("refresh-1")
     idp.access_overrides = {"iss": "https://elsewhere.example"}
     store = MemoryStore()
-    seed(store, left=5)
+    seed(idp, store, left=5)
     with pytest.raises(AuthError, match="another issuer"):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
 
 
 @pytest.mark.parametrize(("status", "error"), [(429, "slow_down"), (400, "invalid_request")])
@@ -142,9 +157,9 @@ def test_a_throttled_or_malformed_refresh_keeps_the_entry(
     idp.fail_status = status
     idp.fail_error = error
     store = MemoryStore()
-    seed(store, left=5)
+    seed(idp, store, left=5)
     with pytest.raises(AuthError, match=str(status)):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     assert store.get(CLIENT_ID)
 
 
@@ -203,9 +218,9 @@ def test_a_refresh_error_that_is_not_a_string_keeps_the_entry(idp: FakeIdp, erro
     idp.fail_status = 400
     idp.fail_error = error
     store = MemoryStore()
-    seed(store, left=5)
+    seed(idp, store, left=5)
     with pytest.raises(AuthError, match="400"):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     assert store.get(CLIENT_ID)
 
 
@@ -215,9 +230,9 @@ def test_a_rejected_client_keeps_the_entry_and_says_so(idp: FakeIdp, error: str)
     idp.fail_status = 400
     idp.fail_error = error
     store = MemoryStore()
-    seed(store, left=5)
+    seed(idp, store, left=5)
     with pytest.raises(AuthError, match=f"rejected the client \\({error}\\)"):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     assert store.get(CLIENT_ID)
 
 
@@ -226,9 +241,9 @@ def test_only_invalid_grant_clears_the_entry(idp: FakeIdp) -> None:
     idp.fail_status = 400
     idp.fail_error = "invalid_grant"
     store = MemoryStore()
-    seed(store, left=5)
+    seed(idp, store, left=5)
     with pytest.raises(LoginRequiredError):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     assert store.entries == {}
 
 
@@ -236,9 +251,9 @@ def test_a_token_answer_is_read_only_up_to_the_cap(idp: FakeIdp) -> None:
     idp.grant_refresh("refresh-1")
     idp.flood_token = 50_000_000
     store = MemoryStore()
-    seed(store, left=5)
+    seed(idp, store, left=5)
     with pytest.raises(AuthError, match="larger than"):
-        access_token(config(idp), store, NOW)
+        access_token(config(idp), store, idp.now())
     assert store.get(CLIENT_ID)
 
 
