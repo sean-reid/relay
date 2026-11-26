@@ -103,11 +103,13 @@ class FakeUpstream:
     ) -> AsyncIterator[bytes]:
         start_usage = message["usage"] | {"output_tokens": 1}
         yield _sse("message_start", {"message": message | {"content": [], "usage": start_usage}})
+        delivered_delta = False
         try:
             for index, block in enumerate(message["content"]):
                 for event, data in _block_events(index, block):
                     yield _sse(event, data)
-                    if scenario == "slow":
+                    delivered_delta = delivered_delta or event == "content_block_delta"
+                    if scenario == "slow" or (scenario == "paused" and delivered_delta):
                         await asyncio.sleep(0.2)
                         if await request.is_disconnected():
                             self.disconnects += 1
@@ -163,7 +165,7 @@ def _content(scenario: str) -> list[dict[str, Any]]:
                 "input": {"file_path": "/work/src/lib.rs"},
             },
         ]
-    if scenario == "slow":
+    if scenario in ("slow", "paused"):
         return [{"type": "text", "text": "word " * 40}]
     return [thinking, {"type": "text", "text": "ok"}]
 

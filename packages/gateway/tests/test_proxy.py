@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import uvicorn
 import yaml
@@ -130,6 +131,25 @@ def started(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Harness]:
     harness.reset()
     with harness.client:
         yield harness
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def proxy_url(started: Harness) -> Iterator[str]:
+    from litellm.proxy import proxy_server
+
+    port = _free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(
+            proxy_server.app, host="127.0.0.1", port=port, log_level="error", lifespan="off"
+        )
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     thread.join(timeout=5)
 
@@ -449,6 +469,48 @@ def test_an_error_after_the_stream_started_is_never_settled_at_zero(proxy: Harne
     assert proxy.events("unknown")
     assert [entry for entry in proxy.gateway.audit if entry["event"] == "settled"] == []
     assert proxy.ledger.allowance(binding.attempt_scope).reserved == admitted["reserved"]
+
+
+def test_a_client_that_disconnects_mid_stream_leaves_the_request_unknown(
+    proxy: Harness, proxy_url: str
+) -> None:
+    binding, token = proxy.attempt()
+    body = {
+        "model": MODEL,
+        "max_tokens": 1024,
+        "stream": True,
+        "messages": [{"role": "user", "content": "scenario:paused"}],
+    }
+    headers = HEADERS | {"Authorization": f"Bearer {token}"}
+    with (
+        httpx.Client(base_url=proxy_url, timeout=10) as client,
+        client.stream("POST", "/v1/messages?beta=true", json=body, headers=headers) as response,
+    ):
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if '"text_delta"' in line:
+                break
+        else:
+            pytest.fail("the stream ended before a content delta arrived")
+
+    deadline = time.time() + 5
+    while proxy.ledger.in_flight(binding.attempt_scope) and time.time() < deadline:
+        time.sleep(0.02)
+    (admitted,) = proxy.events("admitted")
+    assert proxy.ledger.in_flight(binding.attempt_scope) == ()
+    assert [record.state for record in proxy.ledger.unresolved(binding.attempt_scope)] == [
+        RequestState.UNKNOWN
+    ]
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == admitted["reserved"]
+    assert proxy.ledger.allowance(binding.attempt_scope).settled == 0
+    assert [entry for entry in proxy.gateway.audit if entry["event"] == "settled"] == []
+    (unknown,) = proxy.events("unknown")
+    assert "client" in unknown["reason"] or "stream" in unknown["reason"]
+
+    follow_up = proxy.post(token, "hello")
+    assert follow_up.status_code == 200, follow_up.text
+    (settled,) = proxy.events("settled")
+    assert settled["settled"] == settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
 
 
 def test_a_second_request_waits_for_the_first_to_resolve(proxy: Harness) -> None:
