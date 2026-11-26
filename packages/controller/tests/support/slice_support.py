@@ -1,3 +1,5 @@
+import json
+import shutil
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -5,20 +7,54 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from relay_cli.prepare import prepare
+from relay_cli.submit import submit
 from relay_controller.local import _Session
 from relay_controller.scripted import Script, ScriptedWorker, Step, load_script
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
+from relay_domain.events import Actor, ActorKind
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import TaskState
 from relay_store.local import LocalStore
+from repo_fixture import Repo
 
 Clock = Callable[[], datetime]
 Submit = Callable[..., str]
 SLICE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "local-slice"
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 GOOD = load_script(SLICE / "script.json")
+
+
+def submit_local_slice(
+    repo: Repo,
+    store: LocalStore,
+    manifest: Callable[[dict[str, Any]], None] | None = None,
+    acceptance: Callable[[dict[str, Any]], None] | None = None,
+) -> str:
+    """Prepare and submit the local-slice handoff from a real checkout, optionally altered."""
+    directory = repo.root / ".relay" / "handoffs" / "slice"
+    directory.mkdir(parents=True)
+    run = yaml.safe_load((SLICE / "run.yaml").read_text())
+    checks = json.loads((SLICE / "acceptance.json").read_text())
+    if manifest is not None:
+        manifest(run)
+    if acceptance is not None:
+        acceptance(checks)
+    (directory / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+    (directory / "acceptance.json").write_text(json.dumps(checks))
+    (directory / "brief.md").write_text("# Goal\n\nDescribe reach in three places.\n")
+    (directory / "context.json").write_text('{"schema_version": "1.0", "tasks": {}}')
+    decision = {"id": "wording", "summary": "Call it reach.", "status": "decided"}
+    (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
+    prepared = prepare(directory, repo.root)
+    assert prepared.ready, prepared.problems
+    run_id = submit(directory, store, OWNER, T0).run.run_id
+    shutil.rmtree(directory)
+    return run_id
 
 
 def scripted(script: Script = GOOD) -> Callable[[Workspace], Worker]:
