@@ -120,6 +120,7 @@ def _agent_env(live: Live, token: str, tmp_path: Path, max_output_tokens: int) -
         "ANTHROPIC_DEFAULT_OPUS_MODEL": MODEL,
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max_output_tokens),
         "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
     }
@@ -178,8 +179,7 @@ def test_a_real_agent_job_is_fully_accounted(live: Live, tmp_path: Path) -> None
         strict_mcp_config=True,
         permission_mode="dontAsk",
         max_turns=1,
-        env=_agent_env(live, token, tmp_path, 8_192)
-        | {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
+        env=_agent_env(live, token, tmp_path, 8_192),
     )
 
     async def run() -> Any:
@@ -435,6 +435,8 @@ def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
     assert not result.is_error, result
     assert len(traced) == len(by_event["admitted"]) + len(by_event["refused"])
     assert len(by_event["settled"]) == len(by_event["admitted"])
+    assert by_event["refused"] == []
+    assert peak == 1
     assert by_event["unknown"] == []
     allowance = live.ledger.allowance(scope)
     assert (allowance.reserved, allowance.settled) == (0, total)
