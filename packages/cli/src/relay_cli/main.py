@@ -3,13 +3,15 @@
 import getpass
 import json
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
+from relay_cli.github_app import sign_in
 from relay_cli.prepare import prepare as prepare_bundle
-from relay_cli.publish import GitHubCli, PublishError
+from relay_cli.publish import GitHubCli, PublishError, PullRequests, refuse_option_like
 from relay_cli.publish import publish as publish_run
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
@@ -18,6 +20,12 @@ from relay_domain.loading import explain
 from relay_store import report as reports
 from relay_store.gitio import GitError
 from relay_store.local import IdempotencyConflictError, LocalStore, StoreError, default_root
+
+
+class Identity(StrEnum):
+    APP = "app"
+    OWNER = "owner"
+
 
 StoreOption = Annotated[
     Path | None,
@@ -133,17 +141,31 @@ def publish(
             help="Where to push the run's branch. Defaults to git@github.com:<repository>.git."
         ),
     ] = None,
+    identity: Annotated[
+        Identity,
+        typer.Option(
+            "--as",
+            help="app publishes as the GitHub App from RELAY_GITHUB_APP_ID and "
+            "RELAY_GITHUB_APP_KEY_FILE; owner uses your SSH key and GitHub CLI login.",
+        ),
+    ] = Identity.APP,
 ) -> None:
     """Push a finished run's branch and open its pull request. Nothing is merged."""
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     try:
-        result = publish_run(_open(store), run, GitHubCli(), actor, datetime.now(UTC), remote)
+        refuse_option_like(remote)
+        token: str | None = None
+        pulls: PullRequests = GitHubCli()
+        if identity is Identity.APP:
+            token, pulls = sign_in(_open(store).run(run).repository)
+        result = publish_run(_open(store), run, pulls, actor, datetime.now(UTC), remote, token)
     except (PublishError, StaleVersionError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
     except (StoreError, OSError, ValueError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
+    typer.echo(f"published as {identity.value}")
     typer.echo(f"{result.branch}  {result.url}")
 
 

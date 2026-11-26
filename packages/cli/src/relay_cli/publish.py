@@ -1,9 +1,12 @@
-"""Publish a finished run: push its branch and open its pull request as the owner."""
+"""Publish a finished run: push its branch and open its pull request."""
 
+import base64
+import contextlib
 import json
+import os
 import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -123,8 +126,41 @@ def branch_name(run_id: str) -> str:
     return f"relay/run-{run_id[:8]}"
 
 
-def default_remote(repository: str) -> str:
+def default_remote(repository: str, token: str | None = None) -> str:
+    if token is not None:
+        return f"https://github.com/{repository}.git"
     return f"git@github.com:{repository}.git"
+
+
+def refuse_option_like(remote: str | None) -> None:
+    if remote is not None and remote.startswith("-"):
+        raise PublishError(f"{remote} is not a remote; it starts with a dash")
+
+
+def push_environment(token: str, home: Path) -> dict[str, str]:
+    """The only environment an App push runs in: no personal credential, config, or url rewrite."""
+    credentials = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "",
+        "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
+        "GIT_CONFIG_VALUE_1": f"Authorization: Basic {credentials}",
+    }
+
+
+@contextlib.contextmanager
+def _git_environment(token: str | None) -> Iterator[dict[str, str] | None]:
+    if token is None:
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix="relay-push-") as home:
+        yield push_environment(token, Path(home))
 
 
 def title(run: RunRecord, tasks: int) -> str:
@@ -139,14 +175,17 @@ def publish(
     actor: Actor,
     now: datetime,
     remote: str | None = None,
+    token: str | None = None,
 ) -> Published:
     """Push the run's candidate, open or reuse its pull request, and record it on the run.
+
+    With a `token`, git runs in `push_environment` and the remote defaults to HTTPS; without
+    one it runs as the caller.
 
     Each step looks for its own result first, so a call after an interruption finishes only
     what is left.
     """
-    if remote is not None and remote.startswith("-"):
-        raise PublishError(f"{remote} is not a remote; it starts with a dash")
+    refuse_option_like(remote)
     run = store.run(reference)
     branch = branch_name(run.run_id)
     if run.state is RunState.COMPLETED_WITH_PR:
@@ -164,7 +203,7 @@ def publish(
     if not _has_commit(repo, candidate.head):
         raise PublishError(f"{repo} does not hold the candidate {candidate.head}")
 
-    where = located(remote or default_remote(run.repository))
+    where = located(remote or default_remote(run.repository, token))
     found = pulls.find(run.repository, branch, run.target_branch)
     mine = next((pull for pull in found if pull.head == candidate.head), None)
     taken = next(
@@ -184,8 +223,9 @@ def publish(
         url = mine.url
         rationale = f"{mine.url} was merged before publishing finished"
     else:
-        body = "" if mine else _body(store, run, _target_head(repo, where, run))
-        _push(repo, where, candidate.head, branch)
+        with _git_environment(token) as env:
+            body = "" if mine else _body(store, run, _target_head(repo, where, run, env))
+            _push(repo, where, candidate.head, branch, env)
         url = (
             mine.url
             if mine
@@ -204,8 +244,8 @@ def publish(
     return Published(url, branch)
 
 
-def _target_head(repo: Path, remote: str, run: RunRecord) -> str:
-    head = _remote_head(repo, remote, f"refs/heads/{run.target_branch}")
+def _target_head(repo: Path, remote: str, run: RunRecord, env: Mapping[str, str] | None) -> str:
+    head = _remote_head(repo, remote, f"refs/heads/{run.target_branch}", env)
     if head is None:
         raise PublishError(f"{remote} has no branch {run.target_branch}")
     return head
@@ -240,8 +280,8 @@ def _has_commit(repo: Path, commit: str) -> bool:
     return git(repo, "cat-file", "-e", f"{commit}^{{commit}}", check=False).returncode == 0
 
 
-def _remote_head(repo: Path, remote: str, ref: str) -> str | None:
-    done = _plain_git(repo, "ls-remote", "--", remote, ref)
+def _remote_head(repo: Path, remote: str, ref: str, env: Mapping[str, str] | None) -> str | None:
+    done = _plain_git(repo, env, "ls-remote", "--", remote, ref)
     for line in done.splitlines():
         sha, _, name = line.partition("\t")
         if name == ref:
@@ -249,23 +289,23 @@ def _remote_head(repo: Path, remote: str, ref: str) -> str | None:
     return None
 
 
-def _push(repo: Path, remote: str, head: str, branch: str) -> None:
+def _push(repo: Path, remote: str, head: str, branch: str, env: Mapping[str, str] | None) -> None:
     """Push without force; a branch already at the commit is left alone."""
     ref = f"refs/heads/{branch}"
-    existing = _remote_head(repo, remote, ref)
+    existing = _remote_head(repo, remote, ref, env)
     if existing == head:
         return
     if existing is not None:
         raise PublishError(
             f"{remote} already has {branch} at {existing}, not the run's {head}; nothing was pushed"
         )
-    _plain_git(repo, "push", "--quiet", "--", remote, f"{head}:{ref}")
+    _plain_git(repo, env, "push", "--quiet", "--", remote, f"{head}:{ref}")
 
 
-def _plain_git(repo: Path, *args: str) -> str:
-    """Git as the caller runs it: the caller's environment, configuration, and credentials."""
+def _plain_git(repo: Path, env: Mapping[str, str] | None, *args: str) -> str:
+    """Git in `env`, or as the caller runs it: their environment, configuration, credentials."""
     done = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False, env=env
     )
     if done.returncode != 0:
         raise PublishError(f"git {args[0]} failed: {done.stderr.strip()}")

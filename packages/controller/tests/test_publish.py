@@ -1,3 +1,5 @@
+import base64
+import os
 import shutil
 import stat
 import subprocess
@@ -12,7 +14,14 @@ from typer.testing import CliRunner
 
 import relay_cli.main as cli
 from relay_cli.main import app
-from relay_cli.publish import PublishError, PullState, branch_name, publish
+from relay_cli.publish import (
+    PublishError,
+    PullState,
+    branch_name,
+    default_remote,
+    publish,
+    push_environment,
+)
 from relay_controller.local import carry
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
@@ -82,8 +91,10 @@ class Published:
         assert candidate is not None
         return candidate.head
 
-    def go(self, store: LocalStore | None = None) -> str:
-        done = publish(store or self.store, self.run_id, self.pulls, OWNER, NOW, str(self.remote))
+    def go(self, store: LocalStore | None = None, token: str | None = None) -> str:
+        done = publish(
+            store or self.store, self.run_id, self.pulls, OWNER, NOW, str(self.remote), token
+        )
         return done.url
 
     def run(self) -> RunRecord:
@@ -99,7 +110,8 @@ class Published:
         return done.stdout.strip()
 
     def command(self, *args: str) -> Any:
-        return runner.invoke(app, [*args, "--store", str(self.store.root)])
+        identity = ["--as", "owner"] if args[0] == "publish" else []
+        return runner.invoke(app, [*args, *identity, "--store", str(self.store.root)])
 
 
 @pytest.fixture
@@ -249,7 +261,7 @@ def test_a_run_that_is_not_publishing_is_refused(
     with pytest.raises(PublishError, match="queued"):
         publish(store, run_id, pulls, OWNER, NOW, str(tmp_path / "nowhere.git"))
     assert not pulls.opened
-    result = runner.invoke(app, ["publish", run_id, "--store", str(store.root)])
+    result = runner.invoke(app, ["publish", run_id, "--as", "owner", "--store", str(store.root)])
     assert result.exit_code == 1
     assert "queued" in result.output
 
@@ -297,6 +309,96 @@ def test_the_push_uses_the_callers_environment_and_rewrites_nothing(
     assert _git(ready.remote, *log) == _git(workspace, *log)
 
 
+PROBES = {
+    "RELAY_PUSH_PROBE": "owner-environment",
+    "SSH_AUTH_SOCK": "/tmp/agent.sock",
+    "GIT_SSH_COMMAND": "ssh -i /tmp/personal-key",
+    "GH_TOKEN": "personal-gh-token",
+    "GITHUB_TOKEN": "personal-github-token",
+    "GIT_ASKPASS": "/tmp/askpass",
+}
+TOKEN = "ghs_installation_token_for_tests"
+
+
+def _dump_environment(ready: Published, seen: Path) -> None:
+    hook = ready.remote / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\nenv > '{seen}'\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+
+
+def test_the_app_push_runs_in_a_clean_environment_and_puts_the_token_in_no_argv(
+    ready: Published, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = tmp_path / "hook-env"
+    _dump_environment(ready, seen)
+    for name, value in PROBES.items():
+        monkeypatch.setenv(name, value)
+    caller_home = os.environ["HOME"]
+    argv: list[list[str]] = []
+    real = subprocess.run
+
+    def recording(command: Any, *args: Any, **kwargs: Any) -> Any:
+        argv.append([str(part) for part in command])
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording)
+    ready.go(token=TOKEN)
+    received = dict(line.split("=", 1) for line in seen.read_text().splitlines() if "=" in line)
+    assert not set(PROBES) & set(received)
+    assert received["HOME"] != caller_home
+    assert received["PATH"].endswith(os.environ["PATH"])
+    assert not any(key.startswith(("GIT_AUTHOR", "GIT_COMMITTER")) for key in received)
+    assert not any("Fixture Author" in value for value in received.values())
+    pushes = [command for command in argv if "push" in command]
+    assert pushes
+    assert not any(TOKEN in part for command in argv for part in command)
+    assert ready.remote_branch() == ready.head
+
+
+def test_the_app_push_environment_reads_no_global_or_system_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in PROBES.items():
+        monkeypatch.setenv(name, value)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = push_environment(TOKEN, home)
+    assert set(env) == {
+        "PATH",
+        "HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_TERMINAL_PROMPT",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_KEY_1",
+        "GIT_CONFIG_VALUE_1",
+    }
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    done = subprocess.run(
+        ["git", "config", "--show-origin", "--list"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+        cwd=elsewhere,
+    )
+    lines = done.stdout.splitlines()
+    assert lines
+    assert all(line.startswith("command line:") for line in lines)
+    assert "credential.helper=" in done.stdout
+    header = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    assert f"http.https://github.com/.extraheader=Authorization: Basic {header}" in done.stdout
+    assert list(home.iterdir()) == []
+
+
+def test_the_app_remote_defaults_to_https_and_the_owner_remote_to_ssh() -> None:
+    assert default_remote("OWNER/REPO", TOKEN) == "https://github.com/OWNER/REPO.git"
+    assert default_remote("OWNER/REPO") == "git@github.com:OWNER/REPO.git"
+
+
 def test_a_remote_that_looks_like_an_option_is_refused_before_anything_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -321,7 +423,51 @@ def test_the_command_publishes_to_a_relative_remote(
     result = ready.command("publish", ready.run_id, "--remote", "./remote.git")
     assert result.exit_code == 0, result.output
     assert ready.remote_branch() == ready.head
-    assert result.output == f"{ready.branch}  {ready.pulls.opened[0].url}\n"
+    assert result.output == f"published as owner\n{ready.branch}  {ready.pulls.opened[0].url}\n"
+
+
+def test_the_command_publishes_as_the_app_by_default(
+    ready: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signed_in: list[str] = []
+
+    def sign_in(repository: str) -> tuple[str, MemoryPulls]:
+        signed_in.append(repository)
+        return TOKEN, ready.pulls
+
+    monkeypatch.setattr(cli, "sign_in", sign_in)
+    result = runner.invoke(
+        app,
+        ["publish", ready.run_id, "--remote", str(ready.remote), "--store", str(ready.store.root)],
+    )
+    assert result.exit_code == 0, result.output
+    assert signed_in == ["OWNER/REPO"]
+    assert ready.remote_branch() == ready.head
+    assert result.output == f"published as app\n{ready.branch}  {ready.pulls.opened[0].url}\n"
+    assert ready.run().state is RunState.COMPLETED_WITH_PR
+
+
+def test_the_app_is_refused_without_its_configuration(
+    ready: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("RELAY_GITHUB_APP_ID", raising=False)
+    monkeypatch.delenv("RELAY_GITHUB_APP_KEY_FILE", raising=False)
+    result = runner.invoke(
+        app,
+        ["publish", ready.run_id, "--remote", str(ready.remote), "--store", str(ready.store.root)],
+    )
+    assert result.exit_code == 1
+    for needle in ("RELAY_GITHUB_APP_ID", "RELAY_GITHUB_APP_KEY_FILE", "--as owner"):
+        assert needle in result.output
+    assert ready.remote_branch() == ""
+    assert ready.run().state is RunState.PUBLISHING
+
+
+def test_an_unknown_identity_is_a_usage_error(ready: Published) -> None:
+    result = runner.invoke(
+        app, ["publish", ready.run_id, "--as", "someone", "--store", str(ready.store.root)]
+    )
+    assert result.exit_code == 2
 
 
 def test_status_and_report_through_the_command_show_the_url(
