@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import NamedTuple
 
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
@@ -49,6 +50,7 @@ class Session:
         make_worker: Callable[[Workspace], Worker],
         clock: Callable[[], datetime],
         runner: CheckRunner = LOCAL,
+        identity: CommitIdentity = PLACEHOLDER,
     ) -> None:
         self.runner = runner
         self.store = store
@@ -61,7 +63,7 @@ class Session:
         self.acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
         self.brief = store.input_file(self.revision, self.manifest.brief).read_text("utf-8")
         self.directory = store.run_directory(self.run_id)
-        self.workspace = Workspace(store.workspace(self.run_id), record.submitted_at)
+        self.workspace = Workspace(store.workspace(self.run_id), record.submitted_at, identity)
         self.worker = make_worker(self.workspace)
 
     def _move_run(

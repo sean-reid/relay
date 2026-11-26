@@ -2,11 +2,13 @@
 
 import contextlib
 import fcntl
+import sys
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.session import (
     HELD,
     HOLDER,
@@ -46,6 +48,7 @@ def carry(
     make_worker: Callable[[Workspace], Worker],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     runner: CheckRunner = LOCAL,
+    identity: CommitIdentity = PLACEHOLDER,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -57,7 +60,7 @@ def carry(
         record = store.run(run_id)
         if record.state not in CARRIED:
             return record
-        return _Session(store, record, make_worker, clock, runner).carry()
+        return _Session(store, record, make_worker, clock, runner, identity).carry()
 
 
 @contextlib.contextmanager
@@ -83,11 +86,24 @@ class _Session(Session):
             self.workspace.import_bundle(bundle, self.record.source_commit)
         except (WorkspaceError, GitError) as error:
             return self._move_run(RunState.FAILED, f"the source could not be recovered: {error}")
+        self._warn_if_identity_changed()
         self._prepare()
         self._reconcile()
         while (task := self._next()) is not None:
             self._attempt(task)
         return self._conclude()
+
+    def _warn_if_identity_changed(self) -> None:
+        head = self.workspace.ref(run_branch(self.run_id))
+        if head is None or head == self.record.source_commit:
+            return
+        earlier = self.workspace.author(head)
+        if earlier != str(self.workspace.identity):
+            print(
+                f"run {self.run_id}: commits so far are by {earlier}, new ones will be by "
+                f"{self.workspace.identity}",
+                file=sys.stderr,
+            )
 
     def _reconcile(self) -> None:
         """Settle attempts an interrupted controller left open."""

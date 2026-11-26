@@ -12,6 +12,7 @@ import pytest
 
 from relay_cli.github_app import Api, AppSession, configuration
 from relay_cli.publish import Found, GitHubCli, PullState, push_environment
+from relay_controller.identity import CommitIdentity
 from relay_controller.workspace import commit_environment
 
 REPOSITORY = os.environ.get("RELAY_LIVE_PUBLISH_REPO", "")
@@ -30,6 +31,11 @@ def git_isolation() -> None:
 
 
 PLACEHOLDER = "relay@localhost.invalid"
+
+
+def _allowed(name: str, email: str) -> CommitIdentity:
+    """The placeholder or an App bot; anything else raises."""
+    return CommitIdentity(name, email)
 
 
 GIT = "git"
@@ -64,9 +70,10 @@ def _guard(command: Sequence[str], env: dict[str, str] | None) -> None:
     assert all(setting in SETTINGS for setting in settings), "git -c is limited to signing off"
     if verb == "commit":
         assert isinstance(env, _PlaceholderEnvironment), (
-            "a commit must use the placeholder identity"
+            "a commit must use an identity the live tests allow"
         )
-        assert env["GIT_AUTHOR_EMAIL"] == env["GIT_COMMITTER_EMAIL"] == PLACEHOLDER
+        author = _allowed(env["GIT_AUTHOR_NAME"], env["GIT_AUTHOR_EMAIL"])
+        assert author == _allowed(env["GIT_COMMITTER_NAME"], env["GIT_COMMITTER_EMAIL"])
         assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
         return
     assert verb in ALLOWED, f"git {verb} is not one the live tests use"
@@ -90,8 +97,11 @@ def commit_test_change(clone: Path) -> None:
         "git", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty",
         "-m", "test: live publish check", cwd=clone, env=env,
     )  # fmt: skip
-    emails = _run("git", "log", "-1", "--format=%ae %ce", cwd=clone, env=env)
-    assert emails == f"{PLACEHOLDER} {PLACEHOLDER}", "the test commit carries a real identity"
+    shown = _run("git", "log", "-1", "--format=%an <%ae>|%cn <%ce>", cwd=clone, env=env)
+    author, committer = shown.split("|")
+    assert CommitIdentity.parse(author) == CommitIdentity.parse(committer), (
+        "the test commit carries a real identity"
+    )
 
 
 def _literal_git_commands(tree: ast.Module) -> list[tuple[int, list[str], bool]]:

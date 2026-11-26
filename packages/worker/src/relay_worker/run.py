@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from relay_controller.container import DockerSandbox, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
 from relay_domain.runs import RunRecord
 from relay_gateway.catalog import load_catalog
@@ -122,6 +123,7 @@ def work_run(
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
     api_base: str | None = None,
     ignore_damaged_evidence: bool = False,
+    identity: CommitIdentity = PLACEHOLDER,
     warn: Callable[[str], None] = _stderr,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
@@ -165,4 +167,5 @@ def work_run(
                     month=month,
                 ),
                 runner=ContainerRunner(sandbox),
+                identity=identity,
             )

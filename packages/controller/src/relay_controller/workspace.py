@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_store.gitio import GitError, git, text
 
 SOURCE_REFS = "refs/relay/source"
 ZERO = "0" * 40
-IDENTITY = "relay <relay@localhost.invalid>"
 COMMIT_ID = re.compile(r"[0-9a-f]{4,64}")
 CLEAN = ("-c", "core.hooksPath=/dev/null")
 
@@ -49,27 +49,28 @@ def _place(tree: Path, mode: str, path: str, content: bytes) -> None:
     target.chmod(0o755 if mode == "100755" else 0o644)
 
 
-def commit_environment(when: datetime) -> dict[str, str]:
-    """No ambient git configuration, and the fixed identity relay's commits carry."""
+def commit_environment(when: datetime, identity: CommitIdentity = PLACEHOLDER) -> dict[str, str]:
+    """No ambient git configuration, and the identity relay's commits carry."""
     stamp = f"{int(when.astimezone(UTC).timestamp())} +0000"
     return {
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_COUNT": "0",
-        "GIT_AUTHOR_NAME": "relay",
-        "GIT_AUTHOR_EMAIL": "relay@localhost.invalid",
+        "GIT_AUTHOR_NAME": identity.name,
+        "GIT_AUTHOR_EMAIL": identity.email,
         "GIT_AUTHOR_DATE": stamp,
-        "GIT_COMMITTER_NAME": "relay",
-        "GIT_COMMITTER_EMAIL": "relay@localhost.invalid",
+        "GIT_COMMITTER_NAME": identity.name,
+        "GIT_COMMITTER_EMAIL": identity.email,
         "GIT_COMMITTER_DATE": stamp,
     }
 
 
 class Workspace:
-    def __init__(self, root: Path, when: datetime) -> None:
+    def __init__(self, root: Path, when: datetime, identity: CommitIdentity = PLACEHOLDER) -> None:
         self.root = root
         self.repo = root / "repo.git"
-        self._env = commit_environment(when)
+        self._env = commit_environment(when, identity)
+        self.identity = identity
 
     def _git(self, repo: Path, *args: str, check: bool = True) -> bytes:
         return git(repo, *CLEAN, *args, env=self._env, check=check).stdout
@@ -89,6 +90,9 @@ class Workspace:
             raise WorkspaceError(f"cannot read bundle {bundle}: {lines[-1]}") from error
         if not self.has_commit(commit):
             raise WorkspaceError(f"bundle {bundle} does not contain commit {commit}")
+
+    def author(self, commit: str) -> str:
+        return self._text(self.repo, "log", "-1", "--format=%an <%ae>", commit)
 
     def has_commit(self, commit: str) -> bool:
         if not COMMIT_ID.fullmatch(commit) or not (self.repo / "HEAD").exists():

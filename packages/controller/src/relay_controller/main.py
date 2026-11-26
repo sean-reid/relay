@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 
+from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
 from relay_domain.states import RunState
@@ -28,6 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(os.environ.get("RELAY_STORE") or default_root()),
         help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store)",
     )
+    add_commit_as(run)
     args = parser.parse_args(argv)
     try:
         script = load_script(args.script)
@@ -35,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
             LocalStore(args.store),
             args.run,
             lambda workspace: ScriptedWorker(script, workspace.commit_all),
+            identity=args.commit_as,
         )
     except (ScriptError, StoreError, ControllerError, GitError, OSError, ValueError) as error:
         print(error, file=sys.stderr)
