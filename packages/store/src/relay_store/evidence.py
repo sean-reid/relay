@@ -12,43 +12,58 @@ from relay_store.local import LocalStore
 EVIDENCE_DIRECTORY = "evidence"
 MAX_EVIDENCE_BYTES = 1 << 20
 
+Found = tuple[Path, dict[str, Any] | None]
 
-def read_evidence(directory: Path) -> Iterator[tuple[Path, dict[str, Any] | None]]:
+
+def read_evidence(directory: Path) -> Iterator[Found]:
     """Each `*.json` under `directory` with its JSON object, or None when it cannot be used.
 
-    Only a regular file within the size cap is opened, never through a link and never in a way
-    that can wait on a writer, so a fifo or a directory with that name cannot stall the reader.
-    Any other entry that is not a regular file or a directory, such as a fifo or a link, is
-    reported with None as well: it holds nothing that can be trusted.
+    A directory that does not exist holds nothing. Anything that cannot be listed or read is
+    reported with None, so a caller can tell that spend may be missing: a directory that cannot
+    be listed, a `*.json` that is not a regular file within the size cap, and any other entry
+    that is not a regular file or a directory, such as a fifo or a link. A regular file is
+    opened without following links and without waiting on a writer.
     """
     try:
-        paths = sorted(directory.rglob("*"))
-    except OSError:
+        with os.scandir(directory) as scan:
+            entries = sorted(scan, key=lambda entry: entry.name)
+    except FileNotFoundError:
         return
-    for path in paths:
-        if path.suffix == ".json":
-            yield path, _read(path)
-        elif _unusual(path):
-            yield path, None
-
-
-def _unusual(path: Path) -> bool:
-    try:
-        mode = path.lstat().st_mode
     except OSError:
-        return True
-    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
+        yield directory, None
+        return
+    for entry in entries:
+        path = Path(entry.path)
+        try:
+            regular = entry.is_file(follow_symlinks=False)
+            plain_directory = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            yield path, None
+            continue
+        if path.suffix == ".json":
+            yield path, _read(path) if regular else None
+        elif plain_directory:
+            yield from read_evidence(path)
+        elif not regular:
+            yield path, None
 
 
 def store_evidence(store: LocalStore) -> Iterator[tuple[str, Path, dict[str, Any] | None]]:
     """Every run's evidence in the store, with the id of the run whose directory holds it."""
     runs = store.root / "runs"
     try:
-        directories = sorted(path for path in runs.iterdir() if path.is_dir())
+        with os.scandir(runs) as scan:
+            directories = sorted(
+                (entry for entry in scan if entry.is_dir(follow_symlinks=False)),
+                key=lambda entry: entry.name,
+            )
+    except FileNotFoundError:
+        return
     except OSError:
+        yield "", runs, None
         return
     for run in directories:
-        for path, data in read_evidence(run / EVIDENCE_DIRECTORY):
+        for path, data in read_evidence(Path(run.path) / EVIDENCE_DIRECTORY):
             yield run.name, path, data
 
 
