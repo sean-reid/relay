@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from bundle_fixture import Bundle
+from cloud_fixtures import cloud as cloud
 from cloud_fixtures import dynamo as dynamo
 from cloud_fixtures import dynamodb as dynamodb
 from cloud_fixtures import dynamodb_endpoint as dynamodb_endpoint

@@ -6,6 +6,13 @@ import pytest
 from sandbox_fixtures import Run, leftovers, sandbox_image, serving, stop
 from slice_support import Submit, init_repo, submit_local_slice
 
+from cloud_fixtures import cloud as cloud
+from cloud_fixtures import dynamo as dynamo
+from cloud_fixtures import dynamodb as dynamodb
+from cloud_fixtures import dynamodb_endpoint as dynamodb_endpoint
+from cloud_fixtures import s3 as s3
+from cloud_fixtures import s3_endpoint as s3_endpoint
+from cloud_fixtures import table as table
 from relay_controller.container import DockerSandbox, bind_address
 from relay_store.local import LocalStore
 from repo_fixture import Repo, isolated_git

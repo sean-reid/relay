@@ -17,6 +17,8 @@ import pytest
 from botocore.config import Config
 
 import s3_server
+from relay_store import backend as selection
+from relay_store.backend import Backend, open_backend
 from relay_store.dynamo import DynamoRecords, create_table
 from relay_store.s3 import S3Inputs
 
@@ -115,3 +117,31 @@ def table(dynamodb: "DynamoDBClient") -> Iterator[str]:
 @pytest.fixture
 def dynamo(dynamodb: "DynamoDBClient", table: str) -> DynamoRecords:
     return DynamoRecords(table, dynamodb)
+
+
+@pytest.fixture
+def cloud(
+    table: str,
+    s3: S3Inputs,
+    dynamodb_endpoint: str,
+    s3_endpoint: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Backend:
+    """DynamoDB Local and the S3 server chosen the way relay-controller chooses them.
+
+    The S3 server's credentials come through the standard chain from the environment.
+    DynamoDB Local refuses a key with a hyphen, so its client carries its own.
+    """
+    monkeypatch.setattr(selection, "dynamodb_client", _client)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", s3_server.ACCESS_KEY)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", s3_server.SECRET_KEY)
+    monkeypatch.setenv("AWS_DEFAULT_REGION", s3_server.REGION)
+    environ = {
+        selection.TABLE: table,
+        selection.BUCKET: s3.bucket,
+        selection.WORK: str(tmp_path / "work"),
+        selection.DYNAMODB_ENDPOINT: dynamodb_endpoint,
+        selection.S3_ENDPOINT: s3_endpoint,
+    }
+    return open_backend(None, environ)
