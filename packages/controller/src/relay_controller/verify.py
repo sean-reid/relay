@@ -7,7 +7,7 @@ from pathlib import Path
 from relay_controller.checks import run_checks
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
-from relay_domain.identifiers import may_write
+from relay_domain.identifiers import glob_covers, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 
@@ -61,19 +61,35 @@ REGULAR_MODES = ("100644", "100755")
 KINDS = {"120000": "a symlink", "160000": "a gitlink"}
 
 
-def scope_problems(workspace: Workspace, task: Task, base: str, candidate: str) -> list[str]:
+def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefinition]) -> list[str]:
+    return [
+        f"{path} is protected by check {definition.id}"
+        for path in paths
+        for definition in definitions
+        if any(glob_covers(pattern, path) for pattern in definition.protected_paths)
+    ]
+
+
+def scope_problems(
+    workspace: Workspace,
+    task: Task,
+    base: str,
+    candidate: str,
+    protecting: Sequence[CheckDefinition],
+) -> list[str]:
     if not workspace.has_commit(candidate):
         return [f"the candidate commit {candidate} does not exist"]
     if not workspace.is_ancestor(base, candidate):
         return [f"the candidate {candidate} does not build on its base {base}"]
     problems: list[str] = []
-    for change in workspace.changes(base, candidate):
+    changes = workspace.changes(base, candidate)
+    for change in changes:
         if not may_write(task.writable_paths, change.path):
             problems.append(f"{change.path} is outside the task's writable paths")
         if not change.deleted and change.mode not in REGULAR_MODES:
             kind = KINDS.get(change.mode, f"mode {change.mode}")
             problems.append(f"{change.path} is {kind}, not a regular file")
-    return problems
+    return problems + protected_problems([change.path for change in changes], protecting)
 
 
 def checked(
@@ -101,8 +117,9 @@ def verify(
     name: str,
     run_directory: Path,
     evidence: str,
+    protecting: Sequence[CheckDefinition],
 ) -> Verdict:
-    problems = scope_problems(workspace, task, base, candidate)
+    problems = scope_problems(workspace, task, base, candidate, protecting)
     if problems:
         return Verdict(problems=tuple(problems))
     return Verdict(checks=checked(workspace, definitions, candidate, name, run_directory, evidence))

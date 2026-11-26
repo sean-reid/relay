@@ -6,7 +6,15 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
-from relay_domain.identifiers import RelativePath, Sha256, Slug, VersionedRef, glob_covers
+from relay_domain.identifiers import (
+    RelativeGlob,
+    RelativePath,
+    Sha256,
+    Slug,
+    VersionedRef,
+    fold,
+    glob_covers,
+)
 from relay_domain.manifest import RunManifest, TaskKind
 
 
@@ -39,6 +47,7 @@ class CheckDefinition(Contract):
     target_sha256: Sha256 | None = None
     required_outputs: tuple[RelativePath, ...] = ()
     allowed_axioms: tuple[str, ...] = ()
+    protected_paths: tuple[RelativeGlob, ...] = ()
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
@@ -88,6 +97,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"proof task {task.id} has no challenge check against its trusted target "
                 f"{task.trusted_target}"
             )
+    problems += _unwritable_problems(manifest, defined)
     for check in acceptance.checks:
         if check.target is None:
             continue
@@ -99,3 +109,71 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                         f"{check.target} of check {check.id}"
                     )
     return problems
+
+
+def _literal_prefix(glob: str) -> list[str]:
+    segments = []
+    for segment in fold(glob).split("/"):
+        if any(char in segment for char in "*?"):
+            break
+        segments.append(segment)
+    return segments
+
+
+def certainly_covers(pin: str, writable: str) -> bool:
+    """Whether every path `writable` can match lies under `pin`, which must be a directory or `dir/**`."""
+    if fold(pin) == fold(writable):
+        return True
+    segments = fold(pin).split("/")
+    if segments[-1] == "**":
+        segments = segments[:-1]
+    if any(char in segment for segment in segments for char in "*?"):
+        return False
+    return _literal_prefix(writable)[: len(segments)] == segments
+
+
+def _unwritable_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
+    problems: list[str] = []
+    for task in manifest.tasks:
+        protected = tuple(
+            pattern
+            for check_id in task.acceptance_checks
+            if check_id in defined
+            for pattern in defined[check_id].protected_paths
+        )
+        if (
+            protected
+            and task.writable_paths
+            and all(
+                any(certainly_covers(pin, pattern) for pin in protected)
+                for pattern in task.writable_paths
+            )
+        ):
+            problems.append(
+                f"every writable path of task {task.id} is protected by its own checks, "
+                "so it could write nothing"
+            )
+    return problems
+
+
+def bundle_warnings(manifest: RunManifest, acceptance: AcceptanceManifest) -> list[str]:
+    """Holes that do not stop a run: unpinned commands and protected paths another task may write."""
+    warnings = [
+        f"check {check.id} runs a command and protects no paths, so nothing pins the files it runs"
+        for check in acceptance.checks
+        if check.adapter is CheckAdapter.COMMAND and not check.protected_paths
+    ]
+    used = {check_id for task in manifest.tasks for check_id in task.acceptance_checks}
+    for check in acceptance.checks:
+        if check.id not in used:
+            continue
+        for task in manifest.tasks:
+            if check.id in task.acceptance_checks:
+                continue
+            for pattern in task.writable_paths:
+                if any(certainly_covers(pin, pattern) for pin in check.protected_paths):
+                    warnings.append(
+                        f"task {task.id} may write {pattern}, which check {check.id} protects, "
+                        "so the task's candidate will be refused if it does"
+                    )
+    return warnings

@@ -32,7 +32,7 @@ tasks:
     depends_on: []
     environment: rust@project
     goal: "Implement the agreed finite-state reachability API."
-    writable_paths: ["src/**", "tests/**"]
+    writable_paths: ["src/**"]
     model_budget_usd: "4.00"
     route_policy: standard-code@1
     acceptance_checks: [rust-tests]
