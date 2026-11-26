@@ -5,7 +5,7 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
-from relay_store.gitio import GitError, git, nul_separated, text
+from relay_store.gitio import GitError, git, text
 
 SOURCE_REFS = "refs/relay/source"
 ZERO = "0" * 40
@@ -115,8 +115,10 @@ class Workspace:
         return done.returncode == 0
 
     def changed_paths(self, base: str, commit: str) -> tuple[str, ...]:
-        paths = nul_separated(self.repo, "diff", "--name-only", "--no-renames", "-z", base, commit)
-        return tuple(sorted(paths))
+        listing = self._git(self.repo, "diff", "--name-only", "--no-renames", "-z", base, commit)
+        return tuple(
+            sorted(part.decode(errors="surrogateescape") for part in listing.split(b"\0") if part)
+        )
 
     def ref(self, name: str) -> str | None:
         found = self._git(self.repo, "show-ref", "--verify", "--hash", name, check=False)

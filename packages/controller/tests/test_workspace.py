@@ -1,6 +1,5 @@
 import os
 import subprocess
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,27 +13,6 @@ from repo_fixture import Repo
 
 WHEN = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 IDENTITY = "relay <relay@localhost.invalid>"
-
-
-@pytest.fixture(autouse=True)
-def isolated_git(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    home = tmp_path_factory.mktemp("home")
-    saved = dict(os.environ)
-    os.environ.update(
-        HOME=str(home),
-        GIT_CONFIG_GLOBAL=str(home / "gitconfig"),
-        GIT_CONFIG_NOSYSTEM="1",
-        GIT_CONFIG_COUNT="3",
-        GIT_CONFIG_KEY_0="user.name",
-        GIT_CONFIG_VALUE_0="Fixture Author",
-        GIT_CONFIG_KEY_1="user.email",
-        GIT_CONFIG_VALUE_1="fixture@example.invalid",
-        GIT_CONFIG_KEY_2="init.defaultBranch",
-        GIT_CONFIG_VALUE_2="main",
-    )
-    yield
-    os.environ.clear()
-    os.environ.update(saved)
 
 
 @dataclass

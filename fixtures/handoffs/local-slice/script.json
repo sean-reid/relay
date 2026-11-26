@@ -1,0 +1,13 @@
+{
+  "tasks": {
+    "api": [
+      {"write": {"src/api.txt": "reach(start) lists every state reachable from start\n"}, "summary": "describe reach"}
+    ],
+    "cli": [
+      {"write": {"cli/main.txt": "relay-demo reach START\n"}, "summary": "add the command line"}
+    ],
+    "guide": [
+      {"write": {"docs/guide.md": "# Guide\n\nCall reach from the API or run relay-demo reach.\n"}, "summary": "write the guide"}
+    ]
+  }
+}

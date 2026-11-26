@@ -1,0 +1,179 @@
+"""The records, workspace, and moves a controller session shares across its steps."""
+
+from collections.abc import Callable
+from datetime import datetime
+
+from relay_controller.verify import Verdict
+from relay_controller.worker import Worker
+from relay_controller.workspace import Workspace
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.events import Actor, ActorKind
+from relay_domain.leases import Lease
+from relay_domain.loading import load_json
+from relay_domain.runs import RunRecord
+from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
+from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
+from relay_store.local import LocalStore
+
+HOLDER = "local-worker"
+CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
+VERIFIER = Actor(kind=ActorKind.VERIFIER, id="local")
+HELD = (TaskState.RUNNING, TaskState.VERIFYING)
+
+
+class ControllerError(Exception):
+    pass
+
+
+def run_branch(run_id: str) -> str:
+    return f"refs/heads/relay/run/{run_id}"
+
+
+def _let_go(lease: Lease, now: datetime) -> Lease:
+    """End a lease when its attempt ends. The record stays, so the next token is higher."""
+    return lease if not lease.live(now) else lease.model_copy(update={"expires_at": now})
+
+
+class Session:
+    def __init__(
+        self,
+        store: LocalStore,
+        record: RunRecord,
+        make_worker: Callable[[Workspace], Worker],
+        clock: Callable[[], datetime],
+    ) -> None:
+        self.store = store
+        self.record = record
+        self.run_id = record.run_id
+        self.revision = record.input_revision
+        self.clock = clock
+        self.manifest = store.manifest(self.revision)
+        checks = store.input_file(self.revision, self.manifest.acceptance.checks_manifest)
+        self.acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+        self.brief = store.input_file(self.revision, self.manifest.brief).read_text("utf-8")
+        self.directory = store.run_directory(self.run_id)
+        self.workspace = Workspace(store.workspace(self.run_id), record.submitted_at)
+        self.worker = make_worker(self.workspace)
+
+    def _move_run(
+        self, target: RunState, rationale: str, evidence: tuple[str, ...] = ()
+    ) -> RunRecord:
+        self.record = self.store.advance(
+            self.record,
+            target,
+            actor=CONTROLLER,
+            at=self.clock(),
+            rationale=rationale,
+            evidence=evidence,
+        )
+        return self.record
+
+    def _move[R: (TaskRecord, AttemptRecord)](
+        self,
+        record: R,
+        target: TaskState | AttemptState,
+        rationale: str,
+        actor: Actor = CONTROLLER,
+        **changes: object,
+    ) -> R:
+        now = self.clock()
+        if isinstance(record, TaskRecord) and target not in HELD and record.lease is not None:
+            changes["lease"] = _let_go(record.lease, now)
+        changed = record.model_copy(update=changes) if changes else record
+        return self.store.advance(changed, target, actor=actor, at=now, rationale=rationale)
+
+    def _tasks(self) -> dict[str, TaskRecord]:
+        stored = {record.task_id: record for record in self.store.tasks(self.run_id)}
+        return {task.id: stored[task.id] for task in self.manifest.tasks}
+
+    def _candidate(self) -> CandidateRecord:
+        candidate = self.store.candidate(self.run_id)
+        if candidate is None:
+            raise ControllerError(f"run {self.run_id} has no candidate record")
+        return candidate
+
+    def _prepare(self) -> None:
+        stored = {record.task_id for record in self.store.tasks(self.run_id)}
+        for task in self.manifest.tasks:
+            if task.id not in stored:
+                self.store.create(
+                    TaskRecord(
+                        schema_version="1.0",
+                        run_id=self.run_id,
+                        task_id=task.id,
+                        input_revision=self.revision,
+                        state=TaskState.PENDING,
+                        version=0,
+                        updated_at=self.clock(),
+                    )
+                )
+        source = self.record.source_commit
+        if self.store.candidate(self.run_id) is None:
+            self.store.save_candidate(
+                CandidateRecord(
+                    schema_version="1.0", run_id=self.run_id, base_commit=source, head=source
+                )
+            )
+        self._point_branch(self._candidate().head)
+
+    def _point_branch(self, head: str) -> None:
+        """The candidate record is the authority; the branch follows it."""
+        name = run_branch(self.run_id)
+        current = self.workspace.ref(name)
+        if current != head and not self.workspace.set_ref(name, head, current):
+            raise ControllerError(f"{name} moved while the controller was updating it")
+
+    def _merged(self, task_id: str, candidate: str) -> str | None:
+        return self.workspace.merge(
+            self._candidate().head, candidate, f"relay: integrate {task_id}"
+        )
+
+    def _integrate(self, attempt: AttemptRecord, candidate: str, head: str) -> None:
+        current = self._candidate()
+        step = Integration(
+            task_id=attempt.task_id,
+            attempt_id=attempt.attempt_id,
+            candidate_commit=candidate,
+            head=head,
+        )
+        update = {"head": head, "integrated": (*current.integrated, step)}
+        self.store.save_candidate(current.model_copy(update=update))
+        self._point_branch(head)
+
+    def _block(self, record: TaskRecord, detail: str) -> None:
+        self._move(record, TaskState.BLOCKED, detail, blocker=detail)
+
+    def _reject(
+        self,
+        attempt: AttemptRecord,
+        category: FailureCategory,
+        detail: str,
+        verdict: Verdict | None = None,
+    ) -> None:
+        self._move(
+            attempt,
+            AttemptState.REJECTED,
+            detail,
+            VERIFIER,
+            failure_category=category,
+            detail=detail,
+            checks=verdict.checks if verdict else (),
+        )
+
+    def _retry_semantic(self, record: TaskRecord, detail: str) -> None:
+        used = record.semantic_attempts + 1
+        if used >= self.manifest.execution.max_semantic_attempts_per_task:
+            reason = f"attempt {used} of {used} allowed was turned down: {detail}"
+            self._move(record, TaskState.FAILED, reason, semantic_attempts=used, blocker=reason)
+        else:
+            self._move(record, TaskState.READY, f"retrying: {detail}", semantic_attempts=used)
+
+    def _retry_infrastructure(self, record: TaskRecord, detail: str) -> None:
+        used = record.infrastructure_retries + 1
+        if used > self.manifest.execution.max_infrastructure_retries:
+            reason = f"infrastructure retries ran out: {detail}"
+            self._move(
+                record, TaskState.FAILED, reason, infrastructure_retries=used, blocker=reason
+            )
+        else:
+            self._move(record, TaskState.READY, f"retrying: {detail}", infrastructure_retries=used)
