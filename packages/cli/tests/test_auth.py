@@ -122,3 +122,17 @@ def test_a_refreshed_token_from_another_issuer_is_refused(idp: FakeIdp) -> None:
     seed(store, left=5)
     with pytest.raises(AuthError, match="another issuer"):
         access_token(config(idp), store, NOW)
+
+
+@pytest.mark.parametrize(("status", "error"), [(429, "slow_down"), (400, "invalid_request")])
+def test_a_throttled_or_malformed_refresh_keeps_the_entry(
+    idp: FakeIdp, status: int, error: str
+) -> None:
+    idp.grant_refresh("refresh-1")
+    idp.fail_status = status
+    idp.fail_error = error
+    store = MemoryStore()
+    seed(store, left=5)
+    with pytest.raises(AuthError, match=str(status)):
+        access_token(config(idp), store, NOW)
+    assert store.get(CLIENT_ID)

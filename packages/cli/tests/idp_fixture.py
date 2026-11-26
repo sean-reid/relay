@@ -72,6 +72,7 @@ class FakeIdp:
         self.rotate_refresh = False
         self.expires_in = 3600
         self.fail_status: int | None = None
+        self.fail_error = "server_error"
         self.revoke_status = 200
         self.redirect_token = False
         self.followed: list[str] = []
@@ -172,7 +173,7 @@ class FakeIdp:
     def _token(self, form: dict[str, str]) -> tuple[int, dict[str, Any]]:
         self.token_requests.append(form)
         if self.fail_status is not None:
-            return self.fail_status, {"error": "server_error"}
+            return self.fail_status, {"error": self.fail_error}
         if self.refuse_token:
             return 400, {"error": "invalid_grant"}
         if form.get("grant_type") == "refresh_token":

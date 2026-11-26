@@ -19,6 +19,7 @@ from relay_cli.verify import TokenError, Verifier
 DEFAULT_SCOPES = "openid email"
 REFRESH_MARGIN_SECONDS = 60
 REQUEST_TIMEOUT_SECONDS = 10
+REVOKING_ERRORS = frozenset({"invalid_grant", "invalid_client", "unauthorized_client"})
 
 
 class ConfigError(ValueError):
@@ -280,7 +281,7 @@ def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
     )
     access = body.get("access_token")
     if status != 200 or not isinstance(access, str) or not access:
-        if 400 <= status < 500:
+        if body.get("error") in REVOKING_ERRORS:
             store.delete(config.client_id)
             raise LoginRequiredError("the login was refused; run agentctl login")
         raise _refused(status, body, "the token refresh")
