@@ -8,6 +8,7 @@ from typing import Any
 
 from relay_controller.worker import Assignment
 from relay_gateway.serve import Serving
+from relay_worker.sdk_worker import evidence_name
 
 REPORT: dict[str, Any] = {
     "status": "candidate",
@@ -76,7 +77,12 @@ def revoked(gateway: Serving, sandbox: ScriptedSandbox) -> bool:
     return gateway.gateway.credentials.resolve(token, gateway.gateway.clock()) is None
 
 
+def evidence_path(tmp_path: Path, assignment: Assignment, suffix: str) -> Path:
+    name = evidence_name(f"{assignment.task.id}-{assignment.attempt_id}")
+    return tmp_path / "evidence" / evidence_name(assignment.run_id) / f"{name}{suffix}"
+
+
 def evidence_of(tmp_path: Path, assignment: Assignment) -> dict[str, Any]:
-    path = tmp_path / "evidence" / "run-1" / f"{assignment.task.id}-{assignment.attempt_id}.json"
+    path = evidence_path(tmp_path, assignment, ".json")
     found: dict[str, Any] = json.loads(path.read_text())
     return found

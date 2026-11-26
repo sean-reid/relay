@@ -10,7 +10,16 @@ from typing import Any
 
 import httpx
 import pytest
-from scripted import REPORT, Behavior, ScriptedSandbox, evidence_of, revoked, writes
+from scripted import (
+    REPORT,
+    Behavior,
+    ScriptedSandbox,
+    evidence_of,
+    evidence_path,
+    head,
+    revoked,
+    writes,
+)
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
@@ -29,13 +38,21 @@ def _message(tree: Path) -> str:
 
 
 def _log(tmp_path: Path, assignment: Assignment) -> Path:
-    return tmp_path / "evidence" / "run-1" / f"{assignment.task.id}-{assignment.attempt_id}.log"
+    return evidence_path(tmp_path, assignment, ".log")
 
 
 def test_the_commit_subject_is_the_first_line_only(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
     summary = "Fix\x07 it\n\nCo-Authored-By: someone <someone@example.invalid>"
+    make_worker(ScriptedSandbox(writes(REPORT | {"summary": summary}))).work(assignment)
+    assert _message(assignment.tree).strip() == f"{assignment.task.id}: Fix it"
+
+
+def test_the_subject_is_the_first_non_blank_line_without_format_characters(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    summary = "\n  \n\u202eFix\u200b it\u2066\nsecond line"
     make_worker(ScriptedSandbox(writes(REPORT | {"summary": summary}))).work(assignment)
     assert _message(assignment.tree).strip() == f"{assignment.task.id}: Fix it"
 
@@ -51,13 +68,15 @@ def test_ids_that_look_like_paths_stay_inside_the_evidence_directory(
     make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
 ) -> None:
     worker = make_worker(ScriptedSandbox(writes()))
-    ids = ("..", ".", "a/b", "a-b", "a%2fb")
+    ids = ("..", ".", "a/b", "a\u02fb", "a-b", "a%2fb", "Run", "run", "RUN")
     for number, run_id in enumerate(ids):
         worker.work(replace(assignment, run_id=run_id, attempt_id=f"api-x{number}"))
     root = tmp_path / "evidence"
-    found = sorted(path.parent.name for path in root.rglob("*.json"))
-    assert found == sorted(["%2e%2e", "%2e", "a%2fb", "a-b", "a%252fb"])
+    found = [path.parent.name for path in root.rglob("*.json")]
+    assert len(found) == len(set(found)) == len(ids)
+    assert len({name.lower() for name in found}) == len(ids)
     assert all(path.resolve().is_relative_to(root.resolve()) for path in root.rglob("*"))
+    assert not any(name.startswith(".") for name in found)
 
 
 def _deep(tree: Path, out: Path) -> int | None:
@@ -193,3 +212,76 @@ def test_a_claim_of_no_funds_in_the_session_file_is_not_believed(
         make_worker(ScriptedSandbox(behave)).work(assignment)
     evidence = evidence_of(tmp_path, assignment)
     assert (evidence["outcome"], evidence["refusal_reason"]) == ("crashed", None)
+
+
+def _refused_for_funds(sandbox: ScriptedSandbox) -> None:
+    call = sandbox.calls[-1]
+    response = httpx.post(
+        f"http://127.0.0.1:{call['gateway_port']}/v1/messages",
+        json={
+            "model": "claude-sonnet-5-5",
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+        headers={
+            "Authorization": f"Bearer {call['env']['RELAY_ATTEMPT_TOKEN']}",
+            "anthropic-version": "2023-06-01",
+        },
+        timeout=30,
+    )
+    assert response.status_code == 402, response.text
+
+
+def test_a_candidate_reported_after_a_funds_refusal_is_never_committed(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    assignment = _broke(assignment)
+    before = head(assignment.tree)
+
+    def behave(tree: Path, out: Path) -> int | None:
+        _refused_for_funds(sandbox)
+        return writes()(tree, out)
+
+    sandbox = ScriptedSandbox(behave)
+    result = make_worker(sandbox).work(assignment)
+    assert (result.status, result.candidate_commit) == (ResultStatus.BLOCKED, None)
+    assert head(assignment.tree) == before
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["outcome"], evidence["commit"]) == ("blocked", None)
+
+
+def test_a_funds_refusal_keeps_the_error_of_a_crashed_attempt_in_the_evidence(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    assignment = _broke(assignment)
+
+    def behave(tree: Path, out: Path) -> int | None:
+        _refused_for_funds(sandbox)
+        return 7
+
+    sandbox = ScriptedSandbox(behave)
+    result = make_worker(sandbox).work(assignment)
+    assert result.status is ResultStatus.BLOCKED
+    detail = evidence_of(tmp_path, assignment)["detail"]
+    assert "the model budget ran out" in detail
+    assert "exited with status 7" in detail
+
+
+@pytest.mark.parametrize("crashes", [True, False])
+def test_a_credential_that_cannot_be_revoked_fails_the_attempt(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    crashes: bool,
+) -> None:
+    def broken(self: Serving, binding: object) -> None:
+        raise RuntimeError("gateway unreachable")
+
+    monkeypatch.setattr(Serving, "revoke", broken)
+    behavior: Behavior = (lambda tree, out: 0) if crashes else writes()
+    with pytest.raises(RuntimeError, match="gateway unreachable") as raised:
+        make_worker(ScriptedSandbox(behavior)).work(assignment)
+    assert isinstance(raised.value.__cause__, WorkerCrashError) is crashes
+    assert "was not revoked" in evidence_of(tmp_path, assignment)["detail"]
+    assert head(assignment.tree)

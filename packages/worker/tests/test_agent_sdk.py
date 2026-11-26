@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from local_sandbox import LocalSandbox
+from scripted import evidence_of
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
@@ -117,11 +118,7 @@ def test_a_real_session_edits_the_tree_reports_and_is_metered(
         assert "Co-Authored-By" not in text
         assert "Generated with" not in text
 
-    evidence = json.loads(
-        (
-            tmp_path / "evidence" / "run-1" / f"{assignment.task.id}-{assignment.attempt_id}.json"
-        ).read_text()
-    )
+    evidence = evidence_of(tmp_path, assignment)
     each = settled_nanos(normalize(USAGE), load_catalog().price("claude-sonnet-5-5"))
     assert evidence["outcome"] == "candidate"
     assert (evidence["requests"], evidence["refused"], evidence["unresolved"]) == (2, 0, 0)

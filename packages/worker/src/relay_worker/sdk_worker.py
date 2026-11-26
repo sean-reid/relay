@@ -81,10 +81,10 @@ def read_untrusted(path: Path, limit: int) -> bytes:
 
 
 def _text(value: object, cap: int = MAX_TEXT) -> str | None:
-    """A short string with control characters removed, or None for anything else."""
+    """A short string without control or format characters, or None for anything else."""
     if not isinstance(value, str):
         return None
-    return "".join(c for c in value if unicodedata.category(c) != "Cc")[:cap]
+    return "".join(c for c in value if unicodedata.category(c) not in ("Cc", "Cf"))[:cap]
 
 
 def _count(value: object) -> int | None:
@@ -133,19 +133,19 @@ def _report(out: Path) -> Report:
         raise WorkerCrashError(f"the agent's result.json is invalid: {detail}") from error
 
 
-def _name(raw: str) -> str:
-    """A file name for an id: anything but letters, digits, underscore, and hyphen is escaped,
-    so no id can be a dot-only name and two ids never share one."""
-    safe = "".join(c if re.fullmatch(r"[A-Za-z0-9_-]", c) else f"%{ord(c):x}" for c in raw)
-    if len(safe) > 100:
-        safe = f"{safe[:80]}-{hashlib.sha256(raw.encode()).hexdigest()[:16]}"
-    return safe
+def evidence_name(raw: str) -> str:
+    """A file name for an id: a readable lower-case prefix plus a hash of the raw id, so names
+    are never dot-only, never collide across case, and differ whenever the ids do."""
+    prefix = re.sub(r"[^a-z0-9_-]", "_", raw.lower())[:40]
+    return f"{prefix}-{hashlib.sha256(raw.encode()).hexdigest()[:12]}"
 
 
 def _subject(summary: str) -> str:
-    lines = summary.splitlines()
-    line = _text(lines[0] if lines else "", MAX_SUBJECT) or ""
-    return line.strip() or "agent changes"
+    for line in summary.splitlines():
+        cleaned = (_text(line, MAX_SUBJECT) or "").strip()
+        if cleaned:
+            return cleaned
+    return "agent changes"
 
 
 class SdkWorker:
@@ -203,35 +203,53 @@ class SdkWorker:
             month=self._month_nanos,
         )
         stem = (
-            self._evidence / _name(assignment.run_id) / _name(f"{task.id}-{assignment.attempt_id}")
+            self._evidence
+            / evidence_name(assignment.run_id)
+            / evidence_name(f"{task.id}-{assignment.attempt_id}")
         )
         stem.parent.mkdir(parents=True, exist_ok=True)
         facts: dict[str, Any] = {"outcome": "crashed", "log": str(_beside(stem, ".log"))}
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
-        result: TaskResult | None = None
+        report: Report | None = None
         failure: Exception | None = None
         try:
-            result = self._attempt(assignment, route, token, stem, facts)
+            report = self._run(assignment, route, token, facts)
         except Exception as error:
             failure = error
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
-        finally:
-            refusal = self._settle(binding, facts)
+        except BaseException:
+            with suppress(Exception):
+                self._gateway.revoke(binding)
+            raise
+        try:
+            self._gateway.revoke(binding)
+        except Exception as error:
+            facts["detail"] = f"the credential was not revoked: {type(error).__name__}: {error}"
+            self._record(assignment, route, stem, facts)
+            raise error from failure
+        refusal = self._settle(binding, facts)
+        result: TaskResult | None = None
         if refusal is not None:
             result = _out_of_funds(refusal)
-            facts |= {"outcome": "blocked", "detail": result.summary, "commit": None}
+            earlier = f"; the attempt had also failed: {facts['detail']}" if failure else ""
+            facts |= {"outcome": "blocked", "detail": result.summary + earlier, "commit": None}
+        elif report is not None:
+            try:
+                result = self._conclude(assignment, report, facts)
+            except Exception as error:
+                failure = error
+                facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         self._record(assignment, route, stem, facts)
         if result is None:
-            assert failure is not None
-            raise failure
+            raise failure or RuntimeError("the attempt produced no result")
         return result
 
     def _timeout_ttl(self) -> timedelta:
         return timedelta(seconds=self._timeout) + CREDENTIAL_GRACE
 
-    def _attempt(
-        self, assignment: Assignment, route: Route, token: str, stem: Path, facts: dict[str, Any]
-    ) -> TaskResult:
+    def _run(
+        self, assignment: Assignment, route: Route, token: str, facts: dict[str, Any]
+    ) -> Report:
         task = assignment.task
         with tempfile.TemporaryDirectory(prefix="relay-worker-") as scratch:
             inbox, out = Path(scratch, "in"), Path(scratch, "out")
@@ -277,19 +295,24 @@ class SdkWorker:
             if status != 0:
                 why = f": {'; '.join(session.errors)}" if session and session.errors else ""
                 raise WorkerCrashError(f"the agent exited with status {status}{why}")
-            report = _report(out)
+            return _report(out)
+
+    def _conclude(
+        self, assignment: Assignment, report: Report, facts: dict[str, Any]
+    ) -> TaskResult:
+        """Commit a candidate, only after the gateway's books are read."""
         commit = None
         if report.status is ResultStatus.CANDIDATE:
-            commit = self._commit(assignment.tree, f"{task.id}: {_subject(report.summary)}")
+            subject = _subject(report.summary)
+            commit = self._commit(assignment.tree, f"{assignment.task.id}: {subject}")
             facts["commit"] = commit
         facts["outcome"] = report.status.value
         return TaskResult(candidate_commit=commit, artifacts=(), **report.model_dump())
 
     def _settle(self, binding: AttemptBinding, facts: dict[str, Any]) -> FundsRefusal | None:
-        """Revoke, wait for settlement, and read the gateway's books. Never raises."""
+        """Wait for settlement and read the gateway's books. Never raises."""
         refusal: FundsRefusal | None = None
         try:
-            self._gateway.revoke(binding)
             facts["drained"] = self._gateway.drain(binding)
             spent: Spent = self._gateway.spent(binding)
             facts |= {

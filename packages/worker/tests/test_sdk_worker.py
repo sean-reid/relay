@@ -8,7 +8,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from scripted import REPORT, Behavior, ScriptedSandbox, evidence_of, head, revoked, writes
+from scripted import (
+    REPORT,
+    Behavior,
+    ScriptedSandbox,
+    evidence_of,
+    evidence_path,
+    head,
+    revoked,
+    writes,
+)
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
@@ -75,7 +84,7 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
         4,
     )
     assert (evidence["requests"], evidence["ledger_nanos"]) == (0, 0)
-    assert evidence["log"].endswith(f"{assignment.task.id}-{assignment.attempt_id}.log")
+    assert evidence["log"] == str(evidence_path(tmp_path, assignment, ".log"))
 
 
 def test_limits_come_from_the_manifest_and_the_month_parameter(
