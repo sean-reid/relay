@@ -14,5 +14,8 @@ dependencies = [
   "pyyaml>=6.0.2",
 ]
 
+[project.scripts]
+relay-schema = "relay_domain.schema:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/relay_domain"]

@@ -20,3 +20,5 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest -q
+      - run: uv run relay-schema export --check schemas
+      - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml

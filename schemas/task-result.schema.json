@@ -1,0 +1,176 @@
+{
+  "$defs": {
+    "Artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "Artifact",
+      "type": "object"
+    },
+    "CheckOutcome": {
+      "enum": [
+        "passed",
+        "failed",
+        "inconclusive",
+        "not_run",
+        "environment_error"
+      ],
+      "title": "CheckOutcome",
+      "type": "string"
+    },
+    "ClaimedCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "check_id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Check Id",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/CheckOutcome"
+        }
+      },
+      "required": [
+        "check_id",
+        "outcome"
+      ],
+      "title": "ClaimedCheck",
+      "type": "object"
+    },
+    "ProposedDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "changes_budget": {
+          "title": "Changes Budget",
+          "type": "boolean"
+        },
+        "changes_scope": {
+          "title": "Changes Scope",
+          "type": "boolean"
+        },
+        "changes_theorem_meaning": {
+          "title": "Changes Theorem Meaning",
+          "type": "boolean"
+        },
+        "rationale": {
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "summary": {
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "rationale",
+        "changes_scope",
+        "changes_theorem_meaning",
+        "changes_budget"
+      ],
+      "title": "ProposedDecision",
+      "type": "object"
+    },
+    "ResultStatus": {
+      "enum": [
+        "candidate",
+        "blocked",
+        "failed"
+      ],
+      "title": "ResultStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "artifacts": {
+      "items": {
+        "$ref": "#/$defs/Artifact"
+      },
+      "title": "Artifacts",
+      "type": "array"
+    },
+    "candidate_commit": {
+      "anyOf": [
+        {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Candidate Commit"
+    },
+    "checks_claimed": {
+      "items": {
+        "$ref": "#/$defs/ClaimedCheck"
+      },
+      "title": "Checks Claimed",
+      "type": "array"
+    },
+    "next_context": {
+      "title": "Next Context",
+      "type": "string"
+    },
+    "proposed_decisions": {
+      "items": {
+        "$ref": "#/$defs/ProposedDecision"
+      },
+      "title": "Proposed Decisions",
+      "type": "array"
+    },
+    "status": {
+      "$ref": "#/$defs/ResultStatus"
+    },
+    "summary": {
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    },
+    "uncertainties": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Uncertainties",
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "summary",
+    "candidate_commit",
+    "artifacts",
+    "checks_claimed",
+    "uncertainties",
+    "proposed_decisions",
+    "next_context"
+  ],
+  "title": "TaskResult",
+  "type": "object"
+}
