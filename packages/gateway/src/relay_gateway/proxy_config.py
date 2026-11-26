@@ -4,11 +4,15 @@ from typing import Any
 
 from relay_gateway.pricing import PriceCatalog
 
+PROVIDER_KEY_ENV = "RELAY_PROVIDER_API_KEY"
+
 
 def render_config(catalog: PriceCatalog, *, api_base: str | None = None) -> dict[str, Any]:
     """One deployment per catalog model, custom auth, our callbacks, and no retries or fallbacks.
 
-    The provider key is read from the environment of the trusted gateway process.
+    The provider key is read from `RELAY_PROVIDER_API_KEY` in the trusted gateway process. It
+    is not the variable a worker's own tooling looks for, so an inherited environment cannot
+    hand it to one.
     """
     return {
         "model_list": [
@@ -17,7 +21,7 @@ def render_config(catalog: PriceCatalog, *, api_base: str | None = None) -> dict
                 "litellm_params": {
                     "model": f"anthropic/{price.model}",
                     "api_base": api_base or catalog.provider_endpoint,
-                    "api_key": "os.environ/ANTHROPIC_API_KEY",
+                    "api_key": f"os.environ/{PROVIDER_KEY_ENV}",
                     "max_retries": 0,
                 },
             }

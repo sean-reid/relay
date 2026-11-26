@@ -119,7 +119,7 @@ def started(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Harness]:
     path.write_text(yaml.safe_dump(config))
     os.environ.update(
         CONFIG_FILE_PATH=str(path),
-        ANTHROPIC_API_KEY="sk-ant-provider-secret-for-tests",
+        RELAY_PROVIDER_API_KEY="sk-ant-provider-secret-for-tests",
         LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY="true",
         LITELLM_TELEMETRY="False",
     )
