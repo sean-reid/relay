@@ -88,16 +88,32 @@ def looks_secret(path: str) -> bool:
     return any(fnmatch.fnmatch(name, pattern) for pattern in _SECRET_PATTERNS)
 
 
-def capture(repo: Path, include: tuple[str, ...] = (), exclude: tuple[str, ...] = ()) -> Capture:
+def capture(
+    repo: Path,
+    include: tuple[str, ...] = (),
+    exclude: tuple[str, ...] = (),
+    *,
+    ignore: Path | None = None,
+) -> Capture:
     """Decide the source commit for a handoff.
 
     Every tracked change must be named by `include` or `exclude`. Untracked files are left
     out unless included. Included work is committed to a checkpoint ref beside the owner's
-    branch; the branch, the index, and the working tree are not changed.
+    branch; the branch, the index, and the working tree are not changed. Files under
+    `ignore`, the handoff directory itself, are not source and are not listed.
     """
     checkout = inspect(repo)
     result = Capture(base_commit=checkout.head, commit=checkout.head)
     changed = tuple(sorted({*checkout.dirty, *checkout.untracked}))
+    if ignore is not None and ignore.resolve().is_relative_to(checkout.root.resolve()):
+        inside = ignore.resolve().relative_to(checkout.root.resolve()).as_posix()
+        changed = tuple(path for path in changed if not _selected(path, (inside,)))
+        checkout = Checkout(
+            checkout.root,
+            checkout.head,
+            tuple(path for path in checkout.dirty if path in changed),
+            tuple(path for path in checkout.untracked if path in changed),
+        )
 
     for selector in (*include, *exclude):
         if not any(_selected(path, (selector,)) for path in changed):

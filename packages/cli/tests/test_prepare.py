@@ -1,0 +1,189 @@
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from relay_cli.main import app
+from relay_cli.prepare import prepare
+from relay_domain.bundle import BundleIndex, SourceRecord
+from relay_domain.loading import load_yaml
+from repo_fixture import Repo
+
+REFERENCE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "finite-model-demo"
+
+
+@pytest.fixture
+def handoff(repo: Repo) -> Path:
+    directory = repo.root / ".relay" / "handoffs" / "demo"
+    directory.mkdir(parents=True)
+    for name in ("run.yaml", "acceptance.json"):
+        shutil.copy(REFERENCE / name, directory / name)
+    (directory / "brief.md").write_text("# Goal\n\nImplement the reachability API.\n")
+    digest = hashlib.sha256((repo.root / "src/lib.rs").read_bytes()).hexdigest()
+    context = {
+        "schema_version": "1.0",
+        "tasks": {"rust-implementation": [{"path": "src/lib.rs", "sha256": digest}]},
+    }
+    (directory / "context.json").write_text(json.dumps(context))
+    decision = {"id": "api-shape", "summary": "Use an iterator API.", "status": "decided"}
+    (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
+    return directory
+
+
+def test_a_clean_checkout_prepares_a_complete_bundle(repo: Repo, handoff: Path) -> None:
+    head = repo.git("rev-parse", "HEAD")
+    before = repo.snapshot()
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    assert result.ready
+    assert repo.snapshot()[0] == before[0]
+
+    assert load_yaml((handoff / "run.yaml").read_text())["source"]["commit"] == head
+    assert f"run.yaml: source.commit set to {head}" in result.warnings
+    record = SourceRecord.model_validate_json((handoff / "source.json").read_text())
+    assert (record.commit, record.checkpoint, record.excluded_paths) == (head, False, ())
+    bundle = (handoff / "source.bundle").read_bytes()
+    assert hashlib.sha256(bundle).hexdigest() == record.source_bundle_sha256
+
+    index = BundleIndex.model_validate_json((handoff / "bundle.json").read_text())
+    assert [entry.path for entry in index.files] == [
+        "acceptance.json",
+        "brief.md",
+        "context.json",
+        "decisions.jsonl",
+        "run.yaml",
+        "source.bundle",
+        "source.json",
+    ]
+    report = json.loads((handoff / "preflight.json").read_text())
+    assert report["ready"] is True
+    assert report["run"]["gross_ceiling_usd"] == "20.00"
+    assert report["run"]["needs_run_approval"] is False
+    assert report["run"]["auto_merge"] is True
+    assert report["bundle"]["content_sha256"] == index.content_sha256
+    assert "Ready to submit." in (handoff / "preflight.md").read_text()
+
+
+def test_preparing_again_gives_the_same_bundle(repo: Repo, handoff: Path) -> None:
+    first = prepare(handoff, repo.root).index
+    second = prepare(handoff, repo.root).index
+    assert first is not None
+    assert first == second
+
+
+def test_a_dirty_checkout_is_rejected_with_the_missing_choices(repo: Repo, handoff: Path) -> None:
+    repo.write("src/lib.rs", "pub fn reach() { todo!() }\n")
+    result = prepare(handoff, repo.root)
+    assert not result.ready
+    assert result.problems == [
+        "src/lib.rs has uncommitted changes; pass --include src/lib.rs to capture them "
+        "or --exclude src/lib.rs to leave them out"
+    ]
+    assert not (handoff / "bundle.json").exists()
+    assert not (handoff / "source.bundle").exists()
+    report = json.loads((handoff / "preflight.json").read_text())
+    assert (report["ready"], report["problems"]) == (False, result.problems)
+
+
+def test_selected_dirty_work_is_bundled_as_a_checkpoint(repo: Repo, handoff: Path) -> None:
+    repo.write("src/lib.rs", "pub fn reach() { todo!() }\n")
+    repo.write("scratch.txt", "not part of this\n")
+    digest = hashlib.sha256(b"pub fn reach() { todo!() }\n").hexdigest()
+    context = json.loads((handoff / "context.json").read_text())
+    context["tasks"]["rust-implementation"][0]["sha256"] = digest
+    (handoff / "context.json").write_text(json.dumps(context))
+
+    result = prepare(handoff, repo.root, include=("src/lib.rs",))
+    assert result.problems == []
+    record = SourceRecord.model_validate_json((handoff / "source.json").read_text())
+    assert record.checkpoint
+    assert record.captured_paths == ("src/lib.rs",)
+    assert record.excluded_paths == ("scratch.txt",)
+    assert record.base_commit == repo.git("rev-parse", "HEAD")
+    assert load_yaml((handoff / "run.yaml").read_text())["source"]["commit"] == record.commit
+
+
+def test_context_must_match_the_captured_source(repo: Repo, handoff: Path) -> None:
+    context = json.loads((handoff / "context.json").read_text())
+    context["tasks"]["rust-implementation"][0]["sha256"] = "0" * 64
+    context["tasks"]["rust-implementation"].append({"path": "src/gone.rs", "sha256": "1" * 64})
+    context["tasks"]["other-task"] = []
+    (handoff / "context.json").write_text(json.dumps(context))
+    assert prepare(handoff, repo.root).problems == [
+        "context names unknown task other-task",
+        "context for rust-implementation: src/lib.rs changed since its hash was recorded",
+        "context for rust-implementation: src/gone.rs is not in the source commit",
+    ]
+
+
+def test_an_open_decision_blocks_the_handoff(repo: Repo, handoff: Path) -> None:
+    extra = {"id": "error-type", "summary": "Result or panic on a missing node?", "status": "open"}
+    with (handoff / "decisions.jsonl").open("a") as file:
+        file.write(json.dumps(extra) + "\n")
+    result = prepare(handoff, repo.root)
+    assert result.problems == [
+        "decision error-type is still open: Result or panic on a missing node?"
+    ]
+    assert json.loads((handoff / "preflight.json").read_text())["unresolved_decisions"] == [
+        "error-type"
+    ]
+
+
+def test_attachments_are_hashed_and_stray_files_are_refused(repo: Repo, handoff: Path) -> None:
+    (handoff / "attachments").mkdir()
+    (handoff / "attachments" / "notes.pdf").write_bytes(b"%PDF-1.7 demo")
+    result = prepare(handoff, repo.root)
+    assert result.ready
+    assert result.index is not None
+    assert "attachments/notes.pdf" in [entry.path for entry in result.index.files]
+    first = result.index.content_sha256
+
+    (handoff / "attachments" / "notes.pdf").write_bytes(b"%PDF-1.7 edited")
+    edited = prepare(handoff, repo.root).index
+    assert edited is not None
+    assert edited.content_sha256 != first
+
+    (handoff / "stray.txt").write_text("left here by accident\n")
+    (handoff / "attachments" / "link").symlink_to("/etc/hosts")
+    assert prepare(handoff, repo.root).problems == [
+        "attachments/link is a symlink; bundles hold plain files",
+        "stray.txt is not part of a bundle; move it under attachments/ or remove it",
+    ]
+
+
+def test_a_missing_bundle_file_is_named(repo: Repo, handoff: Path) -> None:
+    (handoff / "acceptance.json").unlink()
+    (handoff / "brief.md").unlink()
+    (handoff / "decisions.jsonl").unlink()
+    assert prepare(handoff, repo.root).problems == [
+        "acceptance.json: is missing",
+        "brief.md is missing",
+        "decisions.jsonl is missing",
+    ]
+
+
+def test_a_thin_verification_reserve_is_a_warning_not_a_refusal(repo: Repo, handoff: Path) -> None:
+    result = prepare(handoff, repo.root)
+    assert result.ready
+    assert any("under the usual 15 percent" in warning for warning in result.warnings)
+
+
+def test_the_command_exits_by_readiness(repo: Repo, handoff: Path) -> None:
+    runner = CliRunner()
+    ready = runner.invoke(app, ["prepare", str(handoff), "--repo", str(repo.root)])
+    assert ready.exit_code == 0, ready.output
+    assert "ready  content sha256 " in ready.output
+
+    repo.write("src/lib.rs", "changed\n")
+    dirty = runner.invoke(app, ["prepare", str(handoff), "--repo", str(repo.root)])
+    assert dirty.exit_code == 1
+    assert "problem: src/lib.rs has uncommitted changes" in dirty.output
+
+    fixed = runner.invoke(
+        app, ["prepare", str(handoff), "--repo", str(repo.root), "--exclude", "src/lib.rs"]
+    )
+    assert fixed.exit_code == 0, fixed.output
+    assert runner.invoke(app, ["prepare", str(repo.root)]).exit_code == 2
