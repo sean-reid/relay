@@ -35,9 +35,9 @@ from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.gitio import GitError
 from relay_store.local import LocalStore
 
-__all__ = ["ControllerError", "carry", "run_branch"]
+__all__ = ["CARRIED", "ControllerError", "carry", "run_branch"]
 
-_CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
+CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
 
 
 def carry(
@@ -55,7 +55,7 @@ def carry(
     with _exclusive(store.run_directory(run_id) / "controller.lock", run_id):
         store.recover(run_id)
         record = store.run(run_id)
-        if record.state not in _CARRIED:
+        if record.state not in CARRIED:
             return record
         return _Session(store, record, make_worker, clock, runner).carry()
 

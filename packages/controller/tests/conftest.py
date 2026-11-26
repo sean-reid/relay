@@ -1,14 +1,12 @@
-import os
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sandbox_fixtures import Run, leftovers, serving, stop
-from slice_support import Submit, submit_local_slice
+from sandbox_fixtures import Run, leftovers, sandbox_image, serving, stop
+from slice_support import Submit, init_repo, submit_local_slice
 
-from relay_controller.container import DockerSandbox, bind_address, build_image
-from relay_controller.container import available as docker_available
+from relay_controller.container import DockerSandbox, bind_address
 from relay_store.local import LocalStore
 from repo_fixture import Repo, isolated_git
 
@@ -28,14 +26,7 @@ def store(tmp_path: Path) -> LocalStore:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Repo:
-    root = tmp_path / "project"
-    root.mkdir()
-    made = Repo(root)
-    made.git("init", "--quiet")
-    made.write("README.md", "# demo\n")
-    made.write("src/api.txt", "nothing yet\n")
-    made.commit("initial")
-    return made
+    return init_repo(tmp_path / "project")
 
 
 @pytest.fixture
@@ -54,15 +45,7 @@ def submit_slice(repo: Repo, store: LocalStore) -> Submit:
 
 @pytest.fixture(scope="session")
 def docker_image() -> str:
-    """The sandbox image, or a skip when Docker is missing unless RELAY_REQUIRE_DOCKER=1."""
-    if "DOCKER_CONFIG" not in os.environ:
-        os.environ["DOCKER_CONFIG"] = str(Path.home() / ".docker")
-    if not docker_available():
-        message = "Docker is not available"
-        if os.environ.get("RELAY_REQUIRE_DOCKER") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
-    return build_image()
+    return sandbox_image()
 
 
 @pytest.fixture

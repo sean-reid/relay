@@ -66,6 +66,29 @@ def writes(report: object = REPORT, *, exit_status: int | None = 0) -> Behavior:
     return behave
 
 
+def agent_answers(command: str, report: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
+    """A provider script: run `command` in Bash, then answer with `report`, then say done."""
+
+    def answer(body: dict[str, Any]) -> list[dict[str, Any]]:
+        turns = sum(message["role"] == "assistant" for message in body["messages"])
+        if turns == 0:
+            return [
+                {"type": "text", "text": "Writing the notes."},
+                {
+                    "type": "tool_use",
+                    "id": "toolu_fake01",
+                    "name": "Bash",
+                    "input": {"command": command},
+                },
+            ]
+        if turns == 1:
+            (name,) = [tool["name"] for tool in body["tools"] if "StructuredOutput" in tool["name"]]
+            return [{"type": "tool_use", "id": "toolu_fake02", "name": name, "input": report}]
+        return [{"type": "text", "text": "Done."}]
+
+    return answer
+
+
 def head(tree: Path) -> str:
     return subprocess.run(
         ["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True, check=True

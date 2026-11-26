@@ -1,0 +1,114 @@
+"""relay-worker: carry a queued run with agent sessions in containers."""
+
+import argparse
+import contextlib
+import os
+import sys
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from relay_controller.container import SandboxError
+from relay_controller.local import ControllerError
+from relay_domain.states import RunState
+from relay_store.gitio import GitError
+from relay_store.local import LocalStore, StoreError, default_root
+from relay_worker.run import Overrides, RefusedError, work_run
+from relay_worker.sdk_worker import DEFAULT_ROUTES, RouteError
+from relay_worker.summary import attempt_lines
+
+
+def _usd(text: str) -> Decimal:
+    try:
+        amount = Decimal(text)
+    except InvalidOperation:
+        amount = Decimal(-1)
+    if not amount.is_finite() or amount <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive amount in USD")
+    return amount
+
+
+def _count(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive whole number")
+    return int(text)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="relay-worker", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser(
+        "run",
+        help="work a run with agent sessions in containers, spending real money",
+        description="Work a queued run: every attempt is an agent session in a container "
+        "behind the metering gateway, and every check runs in a container. Needs Docker "
+        "and RELAY_PROVIDER_API_KEY. A run that was interrupted can be carried again.",
+    )
+    run.add_argument("run", help="run id, or the start of one")
+    run.add_argument(
+        "--store",
+        type=Path,
+        default=Path(os.environ.get("RELAY_STORE") or default_root()),
+        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store)",
+    )
+    run.add_argument(
+        "--month-limit-usd",
+        type=_usd,
+        required=True,
+        help="most the gateway may spend this calendar month, in USD",
+    )
+    standard = DEFAULT_ROUTES["standard-code@1"]
+    run.add_argument("--model", help=f"model for every task (default: {standard.model})")
+    run.add_argument("--effort", help=f"effort for every task (default: {standard.effort})")
+    run.add_argument(
+        "--max-turns",
+        type=_count,
+        help=f"turns an attempt may take (default: {standard.max_turns})",
+    )
+    run.add_argument(
+        "--max-output-tokens",
+        type=_count,
+        help=f"output tokens a request may ask for (default: {standard.max_output_tokens})",
+    )
+    run.add_argument(
+        "--provider-base",
+        metavar="URL",
+        help="send the gateway's requests here instead of the provider's API; "
+        "for tests and dry runs against relay_gateway.fake_provider",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    overrides = Overrides(args.model, args.effort, args.max_turns, args.max_output_tokens)
+    store = LocalStore(args.store)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            record = work_run(
+                store,
+                args.run,
+                month_limit_usd=args.month_limit_usd,
+                routes=overrides.apply(),
+                api_base=args.provider_base,
+            )
+        lines = attempt_lines(store, record.run_id)
+    except KeyboardInterrupt:
+        print("interrupted; run the same command again to resume", file=sys.stderr)
+        return 130
+    except (
+        RefusedError,
+        RouteError,
+        SandboxError,
+        StoreError,
+        ControllerError,
+        GitError,
+        OSError,
+        ValueError,
+        RuntimeError,
+    ) as error:
+        print(error, file=sys.stderr)
+        return 2
+    print(f"run {record.run_id}  {record.state.value}")
+    for line in lines:
+        print(line)
+    return 0 if record.state is RunState.PUBLISHING else 1

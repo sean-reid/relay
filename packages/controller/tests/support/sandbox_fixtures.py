@@ -10,9 +10,21 @@ from pathlib import Path
 
 import pytest
 
-from relay_controller.dockerio import docker
+from relay_controller.dockerio import available, build_image, docker
 
 Run = Callable[..., tuple[int | None, str]]
+
+
+def sandbox_image() -> str:
+    """The sandbox image, or a skip when Docker is missing unless RELAY_REQUIRE_DOCKER=1."""
+    if "DOCKER_CONFIG" not in os.environ:
+        os.environ["DOCKER_CONFIG"] = str(Path.home() / ".docker")
+    if not available():
+        message = "Docker is not available"
+        if os.environ.get("RELAY_REQUIRE_DOCKER") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+    return build_image()
 
 
 def leftovers() -> list[str]:
