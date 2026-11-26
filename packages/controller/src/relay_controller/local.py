@@ -425,6 +425,12 @@ class _Session(Session):
             return self._move_run(
                 RunState.FAILED, f"git could not process the combined candidate: {error}"
             )
+        if not changed:
+            return self._move_run(
+                RunState.FAILED,
+                f"the combined candidate changes nothing against the source commit "
+                f"{self.record.source_commit}",
+            )
         if violations:
             return self._move_run(
                 RunState.FAILED,

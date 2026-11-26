@@ -273,6 +273,23 @@ def test_a_run_that_is_not_publishing_is_refused(
     assert "queued" in result.output
 
 
+def test_a_candidate_with_the_sources_tree_is_refused_before_anything_is_pushed(
+    ready: Published,
+) -> None:
+    run = ready.run()
+    candidate = ready.store.candidate(ready.run_id)
+    assert candidate is not None
+    repo = ready.store.workspace(ready.run_id) / "repo.git"
+    tree = _git(repo, "rev-parse", f"{run.source_commit}^{{tree}}")
+    emptied = _git(repo, "commit-tree", tree, "-p", candidate.head, "-m", "empty")
+    ready.store.save_candidate(candidate.model_copy(update={"head": emptied}))
+    with pytest.raises(PublishError, match=r"changed nothing against .*no pull request was opened"):
+        ready.go()
+    assert ready.remote_branch() == ""
+    assert not ready.pulls.opened
+    assert ready.run().state is RunState.PUBLISHING
+
+
 def test_a_branch_at_another_commit_is_refused(ready: Published) -> None:
     ready.repo.write("other.txt", "elsewhere\n")
     other = ready.repo.commit("something else")
