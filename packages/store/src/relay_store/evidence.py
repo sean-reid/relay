@@ -18,13 +18,26 @@ def read_evidence(directory: Path) -> Iterator[tuple[Path, dict[str, Any] | None
 
     Only a regular file within the size cap is opened, never through a link and never in a way
     that can wait on a writer, so a fifo or a directory with that name cannot stall the reader.
+    Any other entry that is not a regular file or a directory, such as a fifo or a link, is
+    reported with None as well: it holds nothing that can be trusted.
     """
     try:
-        paths = sorted(directory.rglob("*.json"))
+        paths = sorted(directory.rglob("*"))
     except OSError:
         return
     for path in paths:
-        yield path, _read(path)
+        if path.suffix == ".json":
+            yield path, _read(path)
+        elif _unusual(path):
+            yield path, None
+
+
+def _unusual(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except OSError:
+        return True
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
 
 
 def store_evidence(store: LocalStore) -> Iterator[tuple[str, Path, dict[str, Any] | None]]:
