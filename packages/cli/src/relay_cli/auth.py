@@ -148,11 +148,18 @@ def authorize_url(config: AuthConfig, redirect_uri: str, pkce: Pkce) -> str:
     return f"{config.url}/oauth2/authorize?{query}"
 
 
+def _plain(text: str) -> str:
+    """Printable ASCII only and at most 200 characters, so a callback cannot drive the terminal."""
+    return "".join(c if " " <= c <= "~" else "?" for c in text[:200])
+
+
 def check_callback(params: dict[str, str], state: str) -> str:
     """Return the authorization code from callback parameters, or raise AuthError."""
     if "error" in params:
         detail = params.get("error_description")
-        raise AuthError(f"login refused: {params['error']}" + (f": {detail}" if detail else ""))
+        raise AuthError(
+            f"login refused: {_plain(params['error'])}" + (f": {_plain(detail)}" if detail else "")
+        )
     if not hmac.compare_digest(params.get("state", "").encode(), state.encode()):
         raise AuthError("callback state did not match; the login was not started here")
     if not params.get("code"):
@@ -201,7 +208,7 @@ def _post(url: str, form: dict[str, str]) -> tuple[int, dict[str, Any]]:
 
 def _refused(status: int, body: dict[str, Any], what: str) -> AuthError:
     reason = body.get("error")
-    detail = f": {reason}" if isinstance(reason, str) else ""
+    detail = f": {_plain(reason)}" if isinstance(reason, str) else ""
     return AuthError(f"{what} failed with HTTP {status}{detail}")
 
 

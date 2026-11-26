@@ -1,4 +1,6 @@
+import string
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from idp_fixture import CLIENT_ID, OTHER_KEY, FakeIdp
@@ -8,9 +10,13 @@ from relay_cli.auth import (
     AuthError,
     LoginRequiredError,
     MemoryStore,
+    Pkce,
     Tokens,
     TokenStore,
     access_token,
+    authorize_url,
+    check_callback,
+    s256,
 )
 
 NOW = datetime.now(UTC)
@@ -136,3 +142,52 @@ def test_a_throttled_or_malformed_refresh_keeps_the_entry(
     with pytest.raises(AuthError, match=str(status)):
         access_token(config(idp), store, NOW)
     assert store.get(CLIENT_ID)
+
+
+def test_s256_matches_the_rfc_7636_vector() -> None:
+    verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    assert s256(verifier) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+
+def test_pkce_values_are_long_random_and_unreserved_characters() -> None:
+    first, second = Pkce.generate(), Pkce.generate()
+    assert first.verifier != second.verifier
+    assert first.state != second.state
+    assert first.nonce != second.nonce
+    for pkce in (first, second):
+        assert 43 <= len(pkce.verifier) <= 128
+        assert len(pkce.verifier) == 86
+        assert set(pkce.verifier) <= set(string.ascii_letters + string.digits + "-._~")
+        assert pkce.challenge == s256(pkce.verifier)
+        assert "=" not in pkce.challenge
+        assert len(pkce.state) >= 32
+        assert len(pkce.nonce) >= 32
+
+
+def test_the_authorize_url_asks_for_s256_and_nothing_else(idp: FakeIdp) -> None:
+    pkce = Pkce.generate()
+    url = authorize_url(config(idp), "http://localhost:1/callback", pkce)
+    query = parse_qs(urlsplit(url).query)
+    assert query["code_challenge_method"] == ["S256"]
+    assert query["code_challenge"] == [pkce.challenge]
+    assert pkce.verifier not in url
+    assert url.startswith(f"{idp.url}/oauth2/authorize?")
+
+
+def test_a_callback_state_is_compared_for_equality_only() -> None:
+    assert check_callback({"state": "abc", "code": "c"}, "abc") == "c"
+    for wrong in ("abd", "ab", "abcd", "", "é"):
+        with pytest.raises(AuthError, match="state"):
+            check_callback({"state": wrong, "code": "c"}, "abc")
+    with pytest.raises(AuthError, match="state"):
+        check_callback({"code": "c"}, "abc")
+
+
+def test_provider_error_text_cannot_carry_control_characters() -> None:
+    params = {"error": "access_denied", "error_description": "\x1b[2Jgone\r\n" + "x" * 500}
+    with pytest.raises(AuthError) as caught:
+        check_callback(params, "abc")
+    text = str(caught.value)
+    assert "\x1b" not in text
+    assert "\n" not in text
+    assert len(text) < 300
