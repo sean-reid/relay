@@ -23,6 +23,14 @@ jobs:
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
 
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --group agent
+      - run: uv run pytest -q packages/worker/tests/test_agent_sdk.py
+
   infra:
     runs-on: ubuntu-latest
     strategy:

@@ -1,0 +1,144 @@
+"""One agent session over the working directory. Runs inside the sandbox.
+
+Standard library and claude_agent_sdk only: the image carries nothing of relay.
+Reads $RELAY_IN/assignment.json, writes $RELAY_OUT/result.json and $RELAY_OUT/session.json.
+"""
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from claude_agent_sdk import (
+    ClaudeAgentOptions,
+    ResultMessage,
+    SystemMessage,
+    query,
+)
+
+TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
+BLANKED = (
+    "ANTHROPIC_API_KEY",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+)
+
+
+def prompt(assignment: dict[str, Any]) -> str:
+    parts = [
+        "You are working in a copy of a repository, in the current directory. "
+        "It has no git history and you must not run git.",
+        f"Goal:\n{assignment['goal']}",
+        f"Brief:\n{assignment['brief']}",
+        "You may change only files matching: " + ", ".join(assignment["writable_paths"]) + ".",
+        "Someone else runs the checks after you stop, so you will not see them pass. "
+        "Run the project's own tests and builds yourself when you can.",
+    ]
+    if assignment["feedback"]:
+        notes = "\n".join(f"- {note}" for note in assignment["feedback"])
+        parts.append(f"Earlier attempts at this task failed, with this feedback:\n{notes}")
+    parts.append(
+        "When you stop, answer with the structured result. Use status candidate when the work "
+        "is ready to be checked, blocked when you cannot go on without a decision from the "
+        "owner, and failed when you could not do it. Put open doubts in uncertainties and "
+        "what the next attempt should know in next_context."
+    )
+    return "\n\n".join(parts)
+
+
+def sdk_env(token: str, url: str, assignment: dict[str, Any], config_dir: str) -> dict[str, str]:
+    model = assignment["model"]
+    return {
+        "ANTHROPIC_BASE_URL": url,
+        "ANTHROPIC_AUTH_TOKEN": token,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(assignment["max_output_tokens"]),
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
+        "CLAUDE_CONFIG_DIR": config_dir,
+        **dict.fromkeys(BLANKED, ""),
+    }
+
+
+def options(assignment: dict[str, Any], env: dict[str, str]) -> ClaudeAgentOptions:
+    return ClaudeAgentOptions(
+        model=assignment["model"],
+        effort=assignment["effort"],
+        cwd=os.getcwd(),
+        tools=TOOLS,
+        allowed_tools=TOOLS,
+        disallowed_tools=["Agent"],
+        permission_mode="dontAsk",
+        setting_sources=["project"],
+        settings=json.dumps({"attribution": {"commit": "", "pr": ""}}),
+        strict_mcp_config=True,
+        max_turns=assignment["max_turns"],
+        output_format={"type": "json_schema", "schema": assignment["result_schema"]},
+        env=env,
+    )
+
+
+def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:
+    return {
+        "subtype": message.subtype,
+        "is_error": message.is_error,
+        "stop_reason": message.stop_reason,
+        "turns": message.num_turns,
+        "total_cost_usd": message.total_cost_usd,
+        "usage": message.usage,
+        "model_usage": message.model_usage,
+        "errors": [str(error) for error in message.errors or ()],
+        "api_error_status": message.api_error_status,
+        "tools": tools,
+    }
+
+
+async def session(assignment: dict[str, Any], out: Path, env: dict[str, str]) -> int:
+    tools: list[str] = []
+    final: ResultMessage | None = None
+    report: dict[str, Any] = {"errors": ["the session ended without a result"]}
+    try:
+        async for message in query(prompt=prompt(assignment), options=options(assignment, env)):
+            if isinstance(message, SystemMessage) and message.subtype == "init":
+                tools = [str(name) for name in message.data.get("tools", ())]
+            elif isinstance(message, ResultMessage):
+                final = message
+    except Exception as error:
+        report = {"errors": [f"{type(error).__name__}: {error}"], "tools": tools}
+    if final is not None:
+        report = summary_of(final, tools)
+    (out / "session.json").write_text(json.dumps(report), encoding="utf-8")
+    structured = None if final is None else final.structured_output
+    if not isinstance(structured, dict):
+        return 1
+    (out / "result.json").write_text(json.dumps(structured), encoding="utf-8")
+    return 0
+
+
+def main() -> int:
+    source, out = Path(os.environ["RELAY_IN"]), Path(os.environ["RELAY_OUT"])
+    assignment = json.loads((source / "assignment.json").read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory(prefix="claude-config-") as config_dir:
+        env = sdk_env(
+            os.environ["RELAY_ATTEMPT_TOKEN"],
+            os.environ["RELAY_GATEWAY_URL"],
+            assignment,
+            config_dir,
+        )
+        return asyncio.run(session(assignment, out, env))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

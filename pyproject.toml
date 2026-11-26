@@ -10,6 +10,7 @@ dependencies = [
   "relay-gateway",
   "relay-routing",
   "relay-store",
+  "relay-worker",
 ]
 
 [dependency-groups]
@@ -19,6 +20,7 @@ dev = [
   "mypy>=2.4.1",
   "types-pyyaml>=6.0.12",
 ]
+agent = ["claude-agent-sdk==0.2.189"]
 
 [tool.uv]
 package = false
@@ -33,6 +35,7 @@ relay-routing = { workspace = true }
 relay-cli = { workspace = true }
 relay-controller = { workspace = true }
 relay-store = { workspace = true }
+relay-worker = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -51,6 +54,7 @@ known-first-party = [
   "relay_gateway",
   "relay_routing",
   "relay_store",
+  "relay_worker",
   "repo_fixture",
   "fake_jev",
   "jev_harness",
@@ -69,10 +73,16 @@ mypy_path = [
   "packages/store/src",
   "packages/store/tests/support",
   "packages/controller/src",
+  "packages/worker/src",
   "packages/cli/src",
   "packages/cli/tests",
   "packages/controller/tests/support",
+  "packages/worker/tests/support",
 ]
+
+[[tool.mypy.overrides]]
+module = "claude_agent_sdk.*"
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
@@ -82,4 +92,5 @@ pythonpath = [
   "packages/store/tests/support",
   "packages/controller/tests/support",
   "packages/routing/tests/support",
+  "packages/worker/tests/support",
 ]

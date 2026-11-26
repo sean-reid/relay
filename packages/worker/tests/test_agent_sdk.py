@@ -1,0 +1,147 @@
+"""The real agent_main.py, the real Agent SDK and its CLI, the real gateway, a scripted provider.
+
+Needs the optional dependency group: uv run --group agent pytest packages/worker
+"""
+
+import json
+import subprocess
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from local_sandbox import LocalSandbox
+
+from relay_controller.scripted import WorkerCrashError
+from relay_controller.worker import Assignment
+from relay_domain.results import ResultStatus
+from relay_gateway.catalog import load_catalog
+from relay_gateway.cost import settled_nanos
+from relay_gateway.fake_provider import USAGE, FakeUpstream
+from relay_gateway.serve import Serving
+from relay_gateway.usage import normalize
+from relay_worker import DEFAULT_ROUTES, SdkWorker
+
+pytest.importorskip("claude_agent_sdk")
+
+REPORT = {
+    "status": "candidate",
+    "summary": "Added the reach notes.",
+    "artifacts": [],
+    "checks_claimed": [],
+    "uncertainties": [],
+    "proposed_decisions": [],
+    "next_context": "",
+}
+
+
+def _answer(body: dict[str, Any]) -> list[dict[str, Any]]:
+    turns = sum(message["role"] == "assistant" for message in body["messages"])
+    if turns == 0:
+        return [
+            {"type": "text", "text": "Writing the notes."},
+            {
+                "type": "tool_use",
+                "id": "toolu_fake01",
+                "name": "Bash",
+                "input": {"command": "printf 'reach: three places\\n' > src/reach.txt"},
+            },
+        ]
+    if turns == 1:
+        (name,) = [tool["name"] for tool in body["tools"] if "StructuredOutput" in tool["name"]]
+        return [{"type": "tool_use", "id": "toolu_fake02", "name": name, "input": REPORT}]
+    return [{"type": "text", "text": "Done."}]
+
+
+@pytest.fixture
+def scripted(upstream: tuple[FakeUpstream, str]) -> Iterator[FakeUpstream]:
+    fake, _ = upstream
+    fake.requests.clear()
+    fake.responder = _answer
+    yield fake
+    fake.responder = None
+
+
+def test_a_real_session_edits_the_tree_reports_and_is_metered(
+    scripted: FakeUpstream,
+    make_worker: Callable[..., SdkWorker],
+    gateway: Serving,
+    assignment: Assignment,
+    tmp_path: Path,
+) -> None:
+    assignment = replace(assignment, attempt_id="api-complete")
+    sandbox = LocalSandbox()
+    result = make_worker(sandbox).work(assignment)
+
+    assert result.status is ResultStatus.CANDIDATE
+    assert result.summary == REPORT["summary"]
+    shown = subprocess.run(
+        ["git", "-C", str(assignment.tree), "show", "--name-only", "--format=", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert shown == ["src/reach.txt"]
+    assert (assignment.tree / "src/reach.txt").read_text() == "reach: three places\n"
+
+    (call,) = sandbox.calls
+    environment = json.dumps(call["env"])
+    assert "RELAY_PROVIDER_API_KEY" not in environment
+    assert "sk-ant-provider-secret-for-tests" not in environment
+
+    sent = scripted.sent()
+    assert len(sent) == 2
+    for request in sent:
+        body = request["body"]
+        assert body["model"] == "claude-sonnet-5-5"
+        assert body["max_tokens"] <= 16_000
+        assert body["output_config"]["effort"] == "medium"
+        assert request["headers"]["x-api-key"] == "sk-ant-provider-secret-for-tests"
+        assert not any(name == "Agent" for name in (t["name"] for t in body["tools"]))
+        assert {t["name"] for t in body["tools"]} <= {
+            "Read",
+            "Write",
+            "Edit",
+            "Glob",
+            "Grep",
+            "Bash",
+            "StructuredOutput",
+            "DeferredToolPlaceholder",
+        }
+        text = json.dumps(body["messages"]) + json.dumps(body["system"])
+        assert "Co-Authored-By" not in text
+        assert "Generated with" not in text
+
+    evidence = json.loads(
+        (
+            tmp_path / "evidence" / "run-1" / f"{assignment.task.id}-{assignment.attempt_id}.json"
+        ).read_text()
+    )
+    each = settled_nanos(normalize(USAGE), load_catalog().price("claude-sonnet-5-5"))
+    assert evidence["outcome"] == "candidate"
+    assert (evidence["requests"], evidence["refused"], evidence["unresolved"]) == (2, 0, 0)
+    assert evidence["drained"] is True
+    assert evidence["ledger_nanos"] == 2 * each
+    assert evidence["input_tokens"] == 2 * normalize(USAGE).prompt_tokens
+    assert evidence["output_tokens"] == 2 * USAGE["output_tokens"]
+    assert evidence["turns"] >= 2
+    assert evidence["sdk_cost_usd"] is not None
+    allowance = gateway.ledger.allowance(
+        f"attempt:run-1/{assignment.task.id}/{assignment.attempt_id}"
+    )
+    assert (allowance.reserved, allowance.settled) == (0, 2 * each)
+
+
+def test_a_session_with_no_structured_answer_is_a_crash(
+    scripted: FakeUpstream,
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+) -> None:
+    scripted.responder = lambda body: [{"type": "text", "text": "All done."}]
+    assignment = replace(assignment, attempt_id="api-silent")
+    route = DEFAULT_ROUTES["standard-code@1"].model_copy(update={"max_turns": 3})
+    worker = make_worker(LocalSandbox(), routes={assignment.task.route_policy: route})
+    with pytest.raises(WorkerCrashError, match="exited with status 1"):
+        worker.work(assignment)
+    assert 1 <= len(scripted.sent()) <= 4
