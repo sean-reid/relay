@@ -453,3 +453,37 @@ def test_an_api_base_the_http_client_rejects_is_a_fixed_message(base: str) -> No
     with pytest.raises(PublishError, match=r"could not be reached \(\w+\)") as refused:
         pulls.find(REPOSITORY, BRANCH, "main")
     assert TOKEN not in str(refused.value)
+
+
+@pytest.mark.parametrize("hint", ["9" * 400, "²", "12345678901", "-3", "1.5", ""])
+@pytest.mark.parametrize("header", ["Retry-After", "X-RateLimit-Reset"])
+def test_a_wait_hint_that_is_not_ten_ascii_digits_is_no_hint(
+    github: FakeGitHub, header: str, hint: str
+) -> None:
+    waited: list[float] = []
+    headers = {header: hint, "X-RateLimit-Remaining": "0"}
+    github.script(Reply(403, "API rate limit exceeded", headers))
+    pulls = GitHubApp(TOKEN, github.url, sleep=waited.append)
+    with pytest.raises(PublishError, match="403"):
+        pulls.find(REPOSITORY, BRANCH, "main")
+    assert waited == []
+    assert len(github.requests) == 1
+
+
+def test_a_rate_limited_mint_with_a_long_wait_is_not_a_permission_problem(
+    github: FakeGitHub, config: AppConfig
+) -> None:
+    limit = {"X-RateLimit-Remaining": "0", "Retry-After": "3600"}
+    github.refusals["access_tokens"] = Reply(403, "Slow down", limit)
+    with pytest.raises(PublishError, match="403") as refused:
+        installation_token(config, REPOSITORY)
+    assert "lacks" not in str(refused.value)
+    assert "Slow down" in str(refused.value)
+    assert len(github.minted) == 0
+
+
+def test_a_fifo_at_the_key_path_is_refused_without_hanging(tmp_path: Path) -> None:
+    fifo = tmp_path / "key.pem"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(PublishError, match="not a regular file"):
+        read_key(fifo)

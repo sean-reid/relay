@@ -39,9 +39,10 @@ _HEADERS = {
 
 
 class ApiError(PublishError):
-    def __init__(self, message: str, status: int) -> None:
+    def __init__(self, message: str, status: int, rate_limited: bool = False) -> None:
         super().__init__(message)
         self.status = status
+        self.rate_limited = rate_limited
 
 
 @dataclass(frozen=True)
@@ -143,23 +144,35 @@ def _message(response: httpx2.Response) -> str:
         return ""
 
 
+def _rate_limited(response: httpx2.Response) -> bool:
+    if response.status_code == 429:
+        return True
+    if response.status_code != 403:
+        return False
+    return (
+        response.headers.get("X-RateLimit-Remaining") == "0"
+        or "rate limit" in _message(response).lower()
+    )
+
+
+def _seconds(raw: str) -> int | None:
+    """A header value of ASCII digits, at most ten of them; anything else is no hint."""
+    raw = raw.strip()
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 10 else None
+
+
 def _wait_for(response: httpx2.Response) -> float | None:
     """Seconds to wait before the one retry, only after a rate limit and only if it is short."""
+    if not _rate_limited(response):
+        return None
     headers = response.headers
-    if response.status_code == 403:
-        limited = headers.get("X-RateLimit-Remaining") == "0"
-        if not limited and "rate limit" not in _message(response).lower():
+    wait = _seconds(headers.get("Retry-After", ""))
+    if wait is None:
+        reset = _seconds(headers.get("X-RateLimit-Reset", ""))
+        if reset is None:
             return None
-    elif response.status_code != 429:
-        return None
-    raw = headers.get("Retry-After", "").strip()
-    if raw.isdigit() and len(raw) <= 6:
-        wait = float(raw)
-    elif headers.get("X-RateLimit-Reset", "").isdigit():
-        wait = max(math.ceil(float(headers["X-RateLimit-Reset"]) - time.time()), 0)
-    else:
-        return None
-    return wait if wait <= MAX_RETRY_AFTER_SECONDS else None
+        wait = max(math.ceil(reset - time.time()), 0)
+    return float(wait) if wait <= MAX_RETRY_AFTER_SECONDS else None
 
 
 class Api:
@@ -212,7 +225,7 @@ class Api:
         message = _message(response).replace(self._token, "[redacted]")
         route = url.removeprefix(self._base).partition("?")[0]
         text = f"GitHub refused {method} {route} with {response.status_code}: {message}"
-        return ApiError(text.rstrip(": "), response.status_code)
+        return ApiError(text.rstrip(": "), response.status_code, _rate_limited(response))
 
     def close(self) -> None:
         self._client.close()
@@ -258,7 +271,7 @@ def _lookup_failure(error: ApiError, repository: str) -> PublishError:
 
 
 def _mint_failure(error: ApiError, repository: str) -> PublishError:
-    if error.status in (403, 422) and "rate limit" not in str(error).lower():
+    if error.status in (403, 422) and not error.rate_limited:
         return PublishError(
             f"the GitHub App lacks Contents or Pull requests write on {repository} "
             f"(GitHub answered {error.status}); grant both and accept them on the installation"

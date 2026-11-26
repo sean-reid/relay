@@ -27,7 +27,7 @@ from relay_cli.publish import (
 from relay_controller.local import carry
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
-from relay_store.local import LocalStore
+from relay_store.local import CANDIDATE_FILE, LocalStore
 from relay_store.report import build, render, status
 from repo_fixture import Repo, isolated_git
 
@@ -489,6 +489,27 @@ def test_a_run_that_is_refused_never_reaches_github(
     assert result.exit_code == 1
     assert "queued" in result.output
     assert github.requests == []
+
+
+def test_a_run_with_no_candidate_never_reaches_github(ready: Published, github: FakeGitHub) -> None:
+    (ready.store.root / "runs" / ready.run_id / CANDIDATE_FILE).unlink()
+    result = _as_app(ready)
+    assert result.exit_code == 1
+    assert "has no candidate" in result.output
+    assert github.requests == []
+
+
+def test_a_candidate_missing_from_the_workspace_never_reaches_github(
+    ready: Published, github: FakeGitHub
+) -> None:
+    workspace = ready.store.workspace(ready.run_id) / "repo.git"
+    shutil.rmtree(workspace)
+    _git(workspace.parent, "init", "--quiet", "--bare", str(workspace))
+    result = _as_app(ready)
+    assert result.exit_code == 1
+    assert "does not hold the candidate" in result.output
+    assert github.requests == []
+    assert ready.remote_branch() == ""
 
 
 @pytest.mark.parametrize(
