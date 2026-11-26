@@ -5,17 +5,17 @@ from typing import Any
 from pydantic import Field
 
 from relay_domain.base import Contract
-from relay_domain.results import Artifact, ClaimedCheck, ProposedDecision, ResultStatus
+from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 class Report(Contract):
-    """What the agent reports: a task result without the commit, which only the host can make."""
+    """What the agent reports: a task result without the commit and the artifacts, which the
+    host sets."""
 
     status: ResultStatus
     summary: str = Field(min_length=1)
-    artifacts: tuple[Artifact, ...]
     checks_claimed: tuple[ClaimedCheck, ...]
     uncertainties: tuple[str, ...]
     proposed_decisions: tuple[ProposedDecision, ...]
@@ -48,18 +48,14 @@ class AssignmentFile(Contract):
 
 
 class SessionFile(Contract):
-    """What the SDK reported, as the agent wrote it to `session.json`. Untrusted."""
+    """The few numbers and short strings kept from the agent's `session.json`."""
 
     subtype: str | None = None
-    is_error: bool | None = None
     stop_reason: str | None = None
     turns: int | None = None
     total_cost_usd: float | None = None
-    usage: dict[str, Any] | None = None
-    model_usage: dict[str, Any] | None = None
+    usage: dict[str, int] = Field(default_factory=dict)
     errors: tuple[str, ...] = ()
-    api_error_status: int | None = None
-    tools: tuple[str, ...] = ()
 
 
 class Evidence(Contract):
@@ -87,9 +83,13 @@ class Evidence(Contract):
     output_tokens: int = 0
     ledger_nanos: int = 0
     ledger_usd: str = "0.00"
+    held_nanos: int = 0
+    held_usd: str = "0.00"
+    refusal_reason: str | None = None
+    refusal_scope: str | None = None
+    refusal_limit_usd: str | None = None
     sdk_cost_usd: float | None = None
-    sdk_usage: dict[str, Any] | None = None
-    sdk_model_usage: dict[str, Any] | None = None
+    sdk_usage: dict[str, int] = Field(default_factory=dict)
     stop_reason: str | None = None
     session_subtype: str | None = None
     log: str = ""

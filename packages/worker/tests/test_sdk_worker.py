@@ -2,12 +2,13 @@
 
 import json
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from scripted import REPORT, Behavior, ScriptedSandbox, evidence_of, head, revoked, writes
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
@@ -19,78 +20,6 @@ from relay_worker.models import AssignmentFile
 from relay_worker.sdk_worker import AGENT_MAIN
 
 USD = 10**9
-REPORT: dict[str, Any] = {
-    "status": "candidate",
-    "summary": "Added the reach notes.",
-    "artifacts": [],
-    "checks_claimed": [],
-    "uncertainties": ["did not run the formatter"],
-    "proposed_decisions": [],
-    "next_context": "",
-}
-
-Behavior = Callable[[Path, Path], int | None]
-
-
-class ScriptedSandbox:
-    """Runs a function in place of the process, with what a real sandbox would hand it."""
-
-    def __init__(self, behavior: Behavior) -> None:
-        self.behavior = behavior
-        self.calls: list[dict[str, Any]] = []
-
-    def run(
-        self,
-        argv: Sequence[str],
-        tree: Path,
-        *,
-        env: Mapping[str, str],
-        files: Mapping[str, Path],
-        out: Path,
-        gateway_port: int | None,
-        timeout_seconds: float,
-        log: Path,
-    ) -> int | None:
-        self.calls.append(
-            {
-                "argv": list(argv),
-                "env": dict(env),
-                "files": {name: path.read_bytes() for name, path in files.items()},
-                "gateway_port": gateway_port,
-                "timeout_seconds": timeout_seconds,
-                "log": log,
-                "empty_out": not any(out.iterdir()),
-            }
-        )
-        log.write_text("process output\n")
-        return self.behavior(tree, out)
-
-
-def _writes(report: object = REPORT, *, exit_status: int | None = 0) -> Behavior:
-    def behave(tree: Path, out: Path) -> int | None:
-        (tree / "src/reach.txt").write_text("reach: three places\n")
-        (out / "session.json").write_text(json.dumps({"turns": 4, "subtype": "success"}))
-        (out / "result.json").write_text(json.dumps(report))
-        return exit_status
-
-    return behave
-
-
-def _head(tree: Path) -> str:
-    return subprocess.run(
-        ["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    ).stdout.strip()
-
-
-def _revoked(gateway: Serving, sandbox: ScriptedSandbox) -> bool:
-    token = sandbox.calls[0]["env"]["RELAY_ATTEMPT_TOKEN"]
-    return gateway.gateway.credentials.resolve(token, gateway.gateway.clock()) is None
-
-
-def _evidence(tmp_path: Path, assignment: Assignment) -> dict[str, Any]:
-    path = tmp_path / "evidence" / "run-1" / f"{assignment.task.id}-{assignment.attempt_id}.json"
-    found: dict[str, Any] = json.loads(path.read_text())
-    return found
 
 
 def test_a_candidate_is_committed_and_the_attempt_is_recorded(
@@ -99,7 +28,7 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
     assignment: Assignment,
     tmp_path: Path,
 ) -> None:
-    sandbox = ScriptedSandbox(_writes())
+    sandbox = ScriptedSandbox(writes())
     result = make_worker(sandbox).work(assignment)
 
     assert result.status is ResultStatus.CANDIDATE
@@ -133,10 +62,11 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
     assert (sent.model, sent.effort) == ("claude-sonnet-5-5", "medium")
     assert (sent.max_output_tokens, sent.max_turns) == (16_000, 60)
     assert sent.result_schema == Report.model_json_schema()
-    assert "candidate_commit" not in sent.result_schema["properties"]
-    assert _revoked(gateway, sandbox)
+    assert not {"candidate_commit", "artifacts"} & set(sent.result_schema["properties"])
+    assert result.artifacts == ()
+    assert revoked(gateway, sandbox)
 
-    evidence = _evidence(tmp_path, assignment)
+    evidence = evidence_of(tmp_path, assignment)
     assert evidence["outcome"] == "candidate"
     assert evidence["commit"] == result.candidate_commit
     assert (evidence["model"], evidence["effort"], evidence["turns"]) == (
@@ -182,13 +112,13 @@ def test_a_blocked_result_is_returned_without_a_commit(
     tmp_path: Path,
 ) -> None:
     report = REPORT | {"status": "blocked", "summary": "The API name needs a decision."}
-    sandbox = ScriptedSandbox(_writes(report))
-    before = _head(assignment.tree)
+    sandbox = ScriptedSandbox(writes(report))
+    before = head(assignment.tree)
     result = make_worker(sandbox).work(assignment)
     assert (result.status, result.candidate_commit) == (ResultStatus.BLOCKED, None)
-    assert _head(assignment.tree) == before
-    assert _revoked(gateway, sandbox)
-    assert _evidence(tmp_path, assignment)["outcome"] == "blocked"
+    assert head(assignment.tree) == before
+    assert revoked(gateway, sandbox)
+    assert evidence_of(tmp_path, assignment)["outcome"] == "blocked"
 
 
 def _no_result(tree: Path, out: Path) -> int | None:
@@ -255,8 +185,8 @@ def test_a_missing_bad_or_failed_run_is_a_crash_and_the_credential_is_revoked(
     sandbox = ScriptedSandbox(behavior)
     with pytest.raises(WorkerCrashError, match=message):
         make_worker(sandbox).work(assignment)
-    assert _revoked(gateway, sandbox)
-    evidence = _evidence(tmp_path, assignment)
+    assert revoked(gateway, sandbox)
+    evidence = evidence_of(tmp_path, assignment)
     assert evidence["outcome"] == "crashed"
     assert message in evidence["detail"]
     assert evidence["commit"] is None
@@ -269,7 +199,7 @@ def test_a_failed_commit_is_a_crash_and_the_credential_is_revoked(
         raise OSError("disk full")
 
     worker = SdkWorker(
-        ScriptedSandbox(_writes()),
+        ScriptedSandbox(writes()),
         gateway,
         refuse,
         budget=manifest.budget,
@@ -279,7 +209,7 @@ def test_a_failed_commit_is_a_crash_and_the_credential_is_revoked(
     )
     with pytest.raises(OSError, match="disk full"):
         worker.work(assignment)
-    assert _evidence(tmp_path, assignment)["outcome"] == "crashed"
+    assert evidence_of(tmp_path, assignment)["outcome"] == "crashed"
 
 
 def test_a_model_the_catalog_does_not_price_is_refused(
@@ -291,7 +221,7 @@ def test_a_model_the_catalog_does_not_price_is_refused(
         )
     }
     with pytest.raises(RouteError, match="not-a-model"):
-        make_worker(ScriptedSandbox(_writes()), routes=routes)
+        make_worker(ScriptedSandbox(writes()), routes=routes)
 
 
 def test_an_effort_the_model_does_not_offer_is_refused(
@@ -299,13 +229,13 @@ def test_an_effort_the_model_does_not_offer_is_refused(
 ) -> None:
     route = DEFAULT_ROUTES["standard-code@1"].model_copy(update={"effort": "extreme"})
     with pytest.raises(RouteError, match="extreme"):
-        make_worker(ScriptedSandbox(_writes()), routes={"standard-code@1": route})
+        make_worker(ScriptedSandbox(writes()), routes={"standard-code@1": route})
 
 
 def test_a_task_with_no_route_never_reaches_the_sandbox(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
-    sandbox = ScriptedSandbox(_writes())
+    sandbox = ScriptedSandbox(writes())
     worker = make_worker(
         sandbox, routes={"grounded-writing@1": DEFAULT_ROUTES["grounded-writing@1"]}
     )
@@ -321,6 +251,9 @@ def test_the_default_routes_cover_both_fixture_policies() -> None:
 
 
 def test_the_report_is_a_task_result_without_its_commit() -> None:
-    assert set(Report.model_fields) == set(TaskResult.model_fields) - {"candidate_commit"}
+    assert set(Report.model_fields) == set(TaskResult.model_fields) - {
+        "candidate_commit",
+        "artifacts",
+    }
     for name, field in Report.model_fields.items():
         assert field.annotation == TaskResult.model_fields[name].annotation

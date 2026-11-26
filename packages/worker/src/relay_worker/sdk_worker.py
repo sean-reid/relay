@@ -1,11 +1,16 @@
 """A worker that runs each attempt as an agent session in a sandbox behind the metering gateway."""
 
+import hashlib
 import json
+import logging
+import math
 import os
 import re
 import stat
 import tempfile
+import unicodedata
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -21,7 +26,7 @@ from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.pricing import UnknownModelError
-from relay_gateway.serve import Limits, Serving
+from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route, SessionFile
 from relay_worker.sandbox import IN_DIR, Sandbox
 
@@ -36,7 +41,17 @@ DEFAULT_ROUTES: Mapping[str, Route] = {
 AGENT_MAIN = Path(__file__).with_name("agent_main.py")
 MAX_RESULT_BYTES = 1 << 20
 MAX_SESSION_BYTES = 1 << 20
+MAX_SUBJECT = 200
+MAX_TEXT = 300
+MAX_ERRORS = 5
+USAGE_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
 CREDENTIAL_GRACE = timedelta(minutes=1)
+LOG = logging.getLogger("relay_worker")
 
 
 class RouteError(Exception):
@@ -53,26 +68,64 @@ def read_untrusted(path: Path, limit: int) -> bytes:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         raise _unreadable(path, "is missing") from None
-    with os.fdopen(descriptor, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise _unreadable(path, "is not a regular file")
-        data = handle.read(limit + 1)
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            data = handle.read(limit + 1)
+    finally:
+        os.close(descriptor)
     if len(data) > limit:
         raise _unreadable(path, f"is larger than {limit} bytes")
     return data
 
 
+def _text(value: object, cap: int = MAX_TEXT) -> str | None:
+    """A short string with control characters removed, or None for anything else."""
+    if not isinstance(value, str):
+        return None
+    return "".join(c for c in value if unicodedata.category(c) != "Cc")[:cap]
+
+
+def _count(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _cost(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
 def _session(out: Path) -> SessionFile | None:
+    """Named numbers and short strings from session.json; nothing else is kept."""
     try:
-        text = read_untrusted(out / "session.json", MAX_SESSION_BYTES).decode("utf-8")
-        return SessionFile.model_validate(load_json(text))
+        data = load_json(read_untrusted(out / "session.json", MAX_SESSION_BYTES).decode("utf-8"))
     except (WorkerCrashError, ValueError, RecursionError):
         return None
+    if not isinstance(data, dict):
+        return None
+    usage = data.get("usage")
+    counts = {key: _count(usage.get(key)) for key in USAGE_KEYS} if isinstance(usage, dict) else {}
+    errors = data.get("errors")
+    return SessionFile(
+        subtype=_text(data.get("subtype"), 80),
+        stop_reason=_text(data.get("stop_reason"), 80),
+        turns=_count(data.get("turns")),
+        total_cost_usd=_cost(data.get("total_cost_usd")),
+        usage={key: count for key, count in counts.items() if count is not None},
+        errors=tuple(
+            text
+            for item in (errors[:MAX_ERRORS] if isinstance(errors, list) else ())
+            if (text := _text(item)) is not None
+        ),
+    )
 
 
 def _report(out: Path) -> Report:
-    path = out / "result.json"
-    data = read_untrusted(path, MAX_RESULT_BYTES)
+    data = read_untrusted(out / "result.json", MAX_RESULT_BYTES)
     try:
         return Report.model_validate(load_json(data.decode("utf-8")))
     except (ValueError, RecursionError) as error:
@@ -80,8 +133,19 @@ def _report(out: Path) -> Report:
         raise WorkerCrashError(f"the agent's result.json is invalid: {detail}") from error
 
 
-def _safe(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]", "-", name)[:80]
+def _name(raw: str) -> str:
+    """A file name for an id: anything but letters, digits, underscore, and hyphen is escaped,
+    so no id can be a dot-only name and two ids never share one."""
+    safe = "".join(c if re.fullmatch(r"[A-Za-z0-9_-]", c) else f"%{ord(c):x}" for c in raw)
+    if len(safe) > 100:
+        safe = f"{safe[:80]}-{hashlib.sha256(raw.encode()).hexdigest()[:16]}"
+    return safe
+
+
+def _subject(summary: str) -> str:
+    lines = summary.splitlines()
+    line = _text(lines[0] if lines else "", MAX_SUBJECT) or ""
+    return line.strip() or "agent changes"
 
 
 class SdkWorker:
@@ -139,20 +203,28 @@ class SdkWorker:
             month=self._month_nanos,
         )
         stem = (
-            self._evidence / _safe(assignment.run_id) / _safe(f"{task.id}-{assignment.attempt_id}")
+            self._evidence / _name(assignment.run_id) / _name(f"{task.id}-{assignment.attempt_id}")
         )
         stem.parent.mkdir(parents=True, exist_ok=True)
-        facts: dict[str, Any] = {"outcome": "crashed"}
+        facts: dict[str, Any] = {"outcome": "crashed", "log": str(_beside(stem, ".log"))}
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
+        result: TaskResult | None = None
+        failure: Exception | None = None
         try:
-            return self._attempt(assignment, route, token, stem, facts)
+            result = self._attempt(assignment, route, token, stem, facts)
         except Exception as error:
+            failure = error
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
-            raise
         finally:
-            self._gateway.revoke(binding)
-            facts["drained"] = self._gateway.drain(binding)
-            self._write_evidence(assignment, route, binding, stem, facts)
+            refusal = self._settle(binding, facts)
+        if refusal is not None:
+            result = _out_of_funds(refusal)
+            facts |= {"outcome": "blocked", "detail": result.summary, "commit": None}
+        self._record(assignment, route, stem, facts)
+        if result is None:
+            assert failure is not None
+            raise failure
+        return result
 
     def _timeout_ttl(self) -> timedelta:
         return timedelta(seconds=self._timeout) + CREDENTIAL_GRACE
@@ -179,8 +251,6 @@ class SdkWorker:
                 result_schema=Report.model_json_schema(),
             )
             (inbox / "assignment.json").write_text(description.model_dump_json(), encoding="utf-8")
-            log = stem.parent / f"{stem.name}.log"
-            facts["log"] = str(log)
             status = self._sandbox.run(
                 ["python", f"{IN_DIR}/agent_main.py"],
                 assignment.tree,
@@ -189,7 +259,7 @@ class SdkWorker:
                 out=out,
                 gateway_port=self._gateway.port,
                 timeout_seconds=self._timeout,
-                log=log,
+                log=Path(facts["log"]),
             )
             facts["exit_status"] = status
             facts["timed_out"] = status is None
@@ -199,7 +269,6 @@ class SdkWorker:
                     "turns": session.turns,
                     "sdk_cost_usd": session.total_cost_usd,
                     "sdk_usage": session.usage,
-                    "sdk_model_usage": session.model_usage,
                     "stop_reason": session.stop_reason,
                     "session_subtype": session.subtype,
                 }
@@ -211,38 +280,81 @@ class SdkWorker:
             report = _report(out)
         commit = None
         if report.status is ResultStatus.CANDIDATE:
-            commit = self._commit(assignment.tree, f"{task.id}: {report.summary}")
+            commit = self._commit(assignment.tree, f"{task.id}: {_subject(report.summary)}")
             facts["commit"] = commit
         facts["outcome"] = report.status.value
-        return TaskResult(candidate_commit=commit, **report.model_dump())
+        return TaskResult(candidate_commit=commit, artifacts=(), **report.model_dump())
 
-    def _write_evidence(
-        self,
-        assignment: Assignment,
-        route: Route,
-        binding: AttemptBinding,
-        stem: Path,
-        facts: dict[str, Any],
+    def _settle(self, binding: AttemptBinding, facts: dict[str, Any]) -> FundsRefusal | None:
+        """Revoke, wait for settlement, and read the gateway's books. Never raises."""
+        refusal: FundsRefusal | None = None
+        try:
+            self._gateway.revoke(binding)
+            facts["drained"] = self._gateway.drain(binding)
+            spent: Spent = self._gateway.spent(binding)
+            facts |= {
+                "requests": spent.requests,
+                "refused": spent.refused,
+                "unresolved": spent.unresolved,
+                "input_tokens": spent.input_tokens,
+                "output_tokens": spent.output_tokens,
+                "ledger_nanos": spent.nanos,
+                "ledger_usd": format_usd(from_nanos(spent.nanos)),
+                "held_nanos": spent.held,
+                "held_usd": format_usd(from_nanos(spent.held)),
+            }
+            refusal = self._gateway.funds_refusal(binding)
+            if refusal is not None:
+                facts |= {
+                    "refusal_reason": "funds",
+                    "refusal_scope": refusal.scope,
+                    "refusal_limit_usd": format_usd(from_nanos(refusal.limit)),
+                }
+        except Exception as error:
+            self._complain(facts, f"settlement bookkeeping failed: {type(error).__name__}: {error}")
+        return refusal
+
+    def _record(
+        self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
     ) -> None:
-        spent = self._gateway.spent(binding)
-        evidence = Evidence(
-            run_id=assignment.run_id,
-            task_id=assignment.task.id,
-            attempt_id=assignment.attempt_id,
-            number=assignment.number,
-            model=route.model,
-            effort=route.effort,
-            max_output_tokens=route.max_output_tokens,
-            max_turns=route.max_turns,
-            requests=spent.requests,
-            refused=spent.refused,
-            unresolved=spent.unresolved,
-            input_tokens=spent.input_tokens,
-            output_tokens=spent.output_tokens,
-            ledger_nanos=spent.nanos,
-            ledger_usd=format_usd(from_nanos(spent.nanos)),
-            **facts,
-        )
-        (stem.parent / f"{stem.name}.json").write_text(
-            json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n", encoding="utf-8"
-        )
+        """Write the attempt's evidence file. Never raises."""
+        try:
+            evidence = Evidence(
+                run_id=assignment.run_id,
+                task_id=assignment.task.id,
+                attempt_id=assignment.attempt_id,
+                number=assignment.number,
+                model=route.model,
+                effort=route.effort,
+                max_output_tokens=route.max_output_tokens,
+                max_turns=route.max_turns,
+                **facts,
+            )
+            text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
+            _beside(stem, ".json").write_text(text, encoding="utf-8")
+        except Exception as error:
+            self._complain(facts, f"evidence was not written: {type(error).__name__}: {error}")
+
+    @staticmethod
+    def _complain(facts: dict[str, Any], message: str) -> None:
+        LOG.warning("%s", message)
+        with suppress(OSError), Path(facts["log"]).open("a", encoding="utf-8") as log:
+            log.write(f"relay-worker: {message}\n")
+
+
+def _beside(stem: Path, suffix: str) -> Path:
+    return stem.parent / f"{stem.name}{suffix}"
+
+
+def _out_of_funds(refusal: FundsRefusal) -> TaskResult:
+    limit = format_usd(from_nanos(refusal.limit))
+    return TaskResult(
+        status=ResultStatus.BLOCKED,
+        summary=f"the model budget ran out: {refusal.scope} has a limit of {limit} USD",
+        candidate_commit=None,
+        artifacts=(),
+        checks_claimed=(),
+        uncertainties=(),
+        proposed_decisions=(),
+        next_context="",
+    )

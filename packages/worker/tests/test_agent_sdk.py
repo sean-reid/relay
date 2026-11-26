@@ -3,7 +3,9 @@
 Needs the optional dependency group: uv run --group agent pytest packages/worker
 """
 
+import importlib
 import json
+import os
 import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -23,12 +25,14 @@ from relay_gateway.serve import Serving
 from relay_gateway.usage import normalize
 from relay_worker import DEFAULT_ROUTES, SdkWorker
 
-pytest.importorskip("claude_agent_sdk")
+if os.environ.get("RELAY_REQUIRE_AGENT") == "1":
+    importlib.import_module("claude_agent_sdk")
+else:
+    pytest.importorskip("claude_agent_sdk")
 
 REPORT = {
     "status": "candidate",
     "summary": "Added the reach notes.",
-    "artifacts": [],
     "checks_claimed": [],
     "uncertainties": [],
     "proposed_decisions": [],
@@ -144,4 +148,4 @@ def test_a_session_with_no_structured_answer_is_a_crash(
     worker = make_worker(LocalSandbox(), routes={assignment.task.route_policy: route})
     with pytest.raises(WorkerCrashError, match="exited with status 1"):
         worker.work(assignment)
-    assert 1 <= len(scripted.sent()) <= 4
+    assert len(scripted.sent()) == 2

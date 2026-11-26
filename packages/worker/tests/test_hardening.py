@@ -1,0 +1,195 @@
+"""What a hostile or broken sandbox, a failing disk, or an empty budget cannot do to SdkWorker."""
+
+import json
+import subprocess
+from collections.abc import Callable
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from scripted import REPORT, Behavior, ScriptedSandbox, evidence_of, revoked, writes
+
+from relay_controller.scripted import WorkerCrashError
+from relay_controller.worker import Assignment
+from relay_domain.results import ResultStatus
+from relay_gateway.serve import Serving
+from relay_worker import SdkWorker
+
+
+def _message(tree: Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(tree), "log", "-1", "--format=%B"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def _log(tmp_path: Path, assignment: Assignment) -> Path:
+    return tmp_path / "evidence" / "run-1" / f"{assignment.task.id}-{assignment.attempt_id}.log"
+
+
+def test_the_commit_subject_is_the_first_line_only(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    summary = "Fix\x07 it\n\nCo-Authored-By: someone <someone@example.invalid>"
+    make_worker(ScriptedSandbox(writes(REPORT | {"summary": summary}))).work(assignment)
+    assert _message(assignment.tree).strip() == f"{assignment.task.id}: Fix it"
+
+
+def test_a_long_summary_is_cut_in_the_commit_subject(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    make_worker(ScriptedSandbox(writes(REPORT | {"summary": "a" * 500}))).work(assignment)
+    assert _message(assignment.tree).strip() == f"{assignment.task.id}: {'a' * 200}"
+
+
+def test_ids_that_look_like_paths_stay_inside_the_evidence_directory(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    worker = make_worker(ScriptedSandbox(writes()))
+    ids = ("..", ".", "a/b", "a-b", "a%2fb")
+    for number, run_id in enumerate(ids):
+        worker.work(replace(assignment, run_id=run_id, attempt_id=f"api-x{number}"))
+    root = tmp_path / "evidence"
+    found = sorted(path.parent.name for path in root.rglob("*.json"))
+    assert found == sorted(["%2e%2e", "%2e", "a%2fb", "a-b", "a%252fb"])
+    assert all(path.resolve().is_relative_to(root.resolve()) for path in root.rglob("*"))
+
+
+def _deep(tree: Path, out: Path) -> int | None:
+    (out / "session.json").write_text('{"turns": 3, "usage": ' + "[" * 200_000 + "}")
+    (out / "result.json").write_text(json.dumps(REPORT))
+    return 0
+
+
+def _deep_but_valid(tree: Path, out: Path) -> int | None:
+    usage = {"input_tokens": 7, "output_tokens": 2, "extra": {"a": [[[[{}]]]] * 50}}
+    session = {"turns": 3, "usage": usage, "subtype": "ok\x1b[31m" + "x" * 1000}
+    (out / "session.json").write_text(json.dumps(session))
+    (out / "result.json").write_text(json.dumps(REPORT))
+    return 0
+
+
+def _linked(tree: Path, out: Path) -> int | None:
+    (out / "elsewhere.json").write_text(json.dumps({"turns": 9}))
+    (out / "session.json").symlink_to(out / "elsewhere.json")
+    (out / "result.json").write_text(json.dumps(REPORT))
+    return 0
+
+
+def _directory(tree: Path, out: Path) -> int | None:
+    (out / "session.json").mkdir()
+    (out / "result.json").write_text(json.dumps(REPORT))
+    return 0
+
+
+@pytest.mark.parametrize("behavior", [_deep, _deep_but_valid, _linked, _directory])
+def test_a_hostile_session_file_cannot_disturb_the_result_or_the_evidence(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    behavior: Behavior,
+) -> None:
+    result = make_worker(ScriptedSandbox(behavior)).work(assignment)
+    assert result.status is ResultStatus.CANDIDATE
+    evidence = evidence_of(tmp_path, assignment)
+    assert evidence["outcome"] == "candidate"
+    assert set(evidence["sdk_usage"]) <= {"input_tokens", "output_tokens"}
+    assert len(evidence["session_subtype"] or "") <= 80
+    assert "\x1b" not in (evidence["session_subtype"] or "")
+    assert evidence["turns"] in (None, 3)
+
+
+def test_an_evidence_file_that_cannot_be_written_does_not_replace_the_result(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    def behave(tree: Path, out: Path) -> int | None:
+        _log(tmp_path, assignment).with_suffix(".json").mkdir()
+        return writes()(tree, out)
+
+    result = make_worker(ScriptedSandbox(behave)).work(assignment)
+    assert result.status is ResultStatus.CANDIDATE
+    assert "evidence was not written" in _log(tmp_path, assignment).read_text()
+
+
+def test_a_broken_ledger_read_still_raises_the_agents_own_failure(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(binding: object) -> object:
+        raise RuntimeError("books unavailable")
+
+    monkeypatch.setattr(Serving, "spent", broken)
+    with pytest.raises(WorkerCrashError, match=r"result\.json is missing"):
+        make_worker(ScriptedSandbox(lambda tree, out: 0)).work(assignment)
+    assert "settlement bookkeeping failed" in _log(tmp_path, assignment).read_text()
+
+
+def _broke(assignment: Assignment) -> Assignment:
+    task = assignment.task.model_copy(update={"model_budget_usd": Decimal("0.000001")})
+    return replace(assignment, task=task)
+
+
+def test_a_refusal_for_funds_is_a_blocked_result_not_a_crash(
+    make_worker: Callable[..., SdkWorker],
+    gateway: Serving,
+    upstream: tuple[Any, str],
+    assignment: Assignment,
+    tmp_path: Path,
+) -> None:
+    assignment = _broke(assignment)
+
+    def behave(tree: Path, out: Path) -> int | None:
+        call = sandbox.calls[-1]
+        response = httpx.post(
+            f"http://127.0.0.1:{call['gateway_port']}/v1/messages",
+            json={
+                "model": "claude-sonnet-5-5",
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+            headers={
+                "Authorization": f"Bearer {call['env']['RELAY_ATTEMPT_TOKEN']}",
+                "anthropic-version": "2023-06-01",
+            },
+            timeout=30,
+        )
+        assert response.status_code == 402, response.text
+        return 1
+
+    fake, _ = upstream
+    fake.requests.clear()
+    sandbox = ScriptedSandbox(behave)
+    result = make_worker(sandbox).work(assignment)
+    assert result.status is ResultStatus.BLOCKED
+    assert result.candidate_commit is None
+    scope = f"task:run-1/{assignment.task.id}"
+    assert scope in result.summary
+    assert "0.000001" in result.summary
+    assert fake.sent() == []
+    evidence = evidence_of(tmp_path, assignment)
+    assert evidence["outcome"] == "blocked"
+    assert (evidence["refusal_reason"], evidence["refusal_scope"]) == ("funds", scope)
+    assert evidence["refusal_limit_usd"] == "0.000001"
+    assert (evidence["requests"], evidence["refused"], evidence["held_nanos"]) == (0, 1, 0)
+    assert revoked(gateway, sandbox)
+
+
+def test_a_claim_of_no_funds_in_the_session_file_is_not_believed(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    def behave(tree: Path, out: Path) -> int | None:
+        claim = {"errors": ["402 budget: task has no funds"], "subtype": "funds"}
+        (out / "session.json").write_text(json.dumps(claim))
+        return 1
+
+    with pytest.raises(WorkerCrashError, match="status 1"):
+        make_worker(ScriptedSandbox(behave)).work(assignment)
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["outcome"], evidence["refusal_reason"]) == ("crashed", None)

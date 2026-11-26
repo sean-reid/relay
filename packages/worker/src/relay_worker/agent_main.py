@@ -78,6 +78,7 @@ def options(assignment: dict[str, Any], env: dict[str, str]) -> ClaudeAgentOptio
         effort=assignment["effort"],
         cwd=os.getcwd(),
         tools=TOOLS,
+        # Shell and file tools run unrestricted; containment rests on the sandbox.
         allowed_tools=TOOLS,
         disallowed_tools=["Agent"],
         permission_mode="dontAsk",
@@ -132,7 +133,7 @@ def main() -> int:
     assignment = json.loads((source / "assignment.json").read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory(prefix="claude-config-") as config_dir:
         env = sdk_env(
-            os.environ["RELAY_ATTEMPT_TOKEN"],
+            os.environ.pop("RELAY_ATTEMPT_TOKEN"),
             os.environ["RELAY_GATEWAY_URL"],
             assignment,
             config_dir,

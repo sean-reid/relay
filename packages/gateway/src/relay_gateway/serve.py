@@ -56,10 +56,18 @@ class Limits(Contract):
     month: int
 
 
+class FundsRefusal(Contract):
+    """The first request the gateway refused for lack of funds, and the limit that stopped it."""
+
+    scope: str
+    limit: int
+
+
 class Spent(Contract):
     """What the ledger and audit trail hold for one attempt."""
 
     nanos: int
+    held: int
     requests: int
     refused: int
     unresolved: int
@@ -111,12 +119,25 @@ class Serving:
         ]
         return events.count("admitted") - events.count("settled") - events.count("unknown")
 
+    def funds_refusal(self, binding: AttemptBinding) -> FundsRefusal | None:
+        """Read from the gateway's own audit trail, never from anything the sandbox wrote."""
+        for entry in tuple(self.gateway.audit):
+            if (
+                entry["attempt"] == binding.attempt_scope
+                and entry["event"] == "refused"
+                and entry.get("reason") == "funds"
+            ):
+                scope = str(entry["scope"])
+                return FundsRefusal(scope=scope, limit=self.ledger.allowance(scope).limit)
+        return None
+
     def spent(self, binding: AttemptBinding) -> Spent:
         scope = binding.attempt_scope
         entries = [entry for entry in tuple(self.gateway.audit) if entry["attempt"] == scope]
         settled = [entry for entry in entries if entry["event"] == "settled"]
         return Spent(
             nanos=self.ledger.allowance(scope).settled,
+            held=self.ledger.allowance(scope).reserved,
             requests=sum(entry["event"] == "admitted" for entry in entries),
             refused=sum(entry["event"] == "refused" for entry in entries),
             unresolved=len(self.ledger.unresolved(scope)),

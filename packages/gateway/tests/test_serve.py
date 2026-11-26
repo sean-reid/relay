@@ -82,6 +82,7 @@ def test_a_request_settles_and_a_revoked_credential_is_refused(
         spent = handle.spent(binding)
         assert spent.model_dump() == {
             "nanos": expected,
+            "held": 0,
             "requests": 1,
             "refused": 0,
             "unresolved": 0,

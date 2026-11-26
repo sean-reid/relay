@@ -1,3 +1,4 @@
+import itertools
 import subprocess
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ from repo_fixture import isolated_git
 MANIFEST = Path(__file__).parents[3] / "fixtures/handoffs/local-slice/run.yaml"
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 MONTH_LIMIT = Decimal("50.00")
+_ATTEMPTS = itertools.count(1)
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +79,7 @@ def assignment(task: Task, tree: Path) -> Assignment:
     return Assignment(
         run_id="run-1",
         task=task,
-        attempt_id=f"{task.id}-1",
+        attempt_id=f"{task.id}-{next(_ATTEMPTS)}",
         number=1,
         base_commit="b" * 40,
         tree=tree,
