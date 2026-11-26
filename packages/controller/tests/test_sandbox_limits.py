@@ -201,9 +201,11 @@ def test_a_container_that_is_still_running_is_never_a_status(
     assert "did not run to the end" in str(errors[0])
 
 
+@pytest.mark.parametrize("size", [3_000_000, 6_000])
 def test_a_log_that_cannot_be_written_stops_the_run_without_blocking(
-    sandbox: DockerSandbox, tree: Path, out: Path, tmp_path: Path
+    size: int, sandbox: DockerSandbox, tree: Path, out: Path, tmp_path: Path
 ) -> None:
+    """A large output fails in a write; one that fits the buffer fails when the log is closed."""
     previous = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
     started = time.monotonic()
@@ -212,7 +214,7 @@ def test_a_log_that_cannot_be_written_stops_the_run_without_blocking(
     try:
         with pytest.raises(SandboxError, match="could not write the log"):
             sandbox.run(
-                ["sh", "-c", "yes | head -c 3000000"],
+                ["sh", "-c", f"yes | head -c {size}"],
                 tree,
                 env={},
                 files={},
@@ -225,6 +227,23 @@ def test_a_log_that_cannot_be_written_stops_the_run_without_blocking(
         resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
         signal.signal(signal.SIGXFSZ, previous)
     assert time.monotonic() - started < 60
+
+
+def test_a_log_that_cannot_be_opened_stops_the_run(
+    sandbox: DockerSandbox, tree: Path, out: Path, tmp_path: Path
+) -> None:
+    for log in (tmp_path / "missing" / "log", tmp_path):
+        with pytest.raises(SandboxError, match="could not write the log"):
+            sandbox.run(
+                ["true"],
+                tree,
+                env={},
+                files={},
+                out=out,
+                gateway_port=None,
+                timeout_seconds=60,
+                log=log,
+            )
 
 
 def test_the_pre_flight_container_has_no_network_and_leaves_nothing(
