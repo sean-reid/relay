@@ -2,15 +2,13 @@
 except the long-context request at five to six cents and the multi-turn agent job at a few cents.
 
 Run with RELAY_LIVE=1 and RELAY_PROVIDER_API_KEY set. The agent job also needs the agent SDK:
-    uv run --with claude-agent-sdk pytest packages/gateway/tests/test_live.py -s
+    uv run --group agent pytest packages/gateway/tests/test_live.py -s
 """
 
 import asyncio
 import os
 import signal
-import socket
 import subprocess
-import threading
 import time
 import uuid
 from collections import deque
@@ -22,19 +20,15 @@ from typing import Any
 
 import anthropic
 import pytest
-import uvicorn
-import yaml
 
 from relay_domain.money import ceil_nanos
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import settled_nanos
-from relay_gateway.ledger import MemoryLedger
-from relay_gateway.provider_count import provider_counter
 from relay_gateway.proxy_auth import BINDING_KEY
-from relay_gateway.proxy_config import PROVIDER_KEY_ENV, render_config
+from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.proxy_hooks import hooks
-from relay_gateway.runtime import Gateway, configure
+from relay_gateway.serve import Limits, Serving, serving
 from relay_gateway.usage import normalize
 
 pytestmark = pytest.mark.skipif(
@@ -47,10 +41,11 @@ MAX_TURNS = 12
 
 
 class Live:
-    def __init__(self, base_url: str, gateway: Gateway, ledger: MemoryLedger) -> None:
-        self.base_url = base_url
-        self.gateway = gateway
-        self.ledger = ledger
+    def __init__(self, handle: Serving) -> None:
+        self.handle = handle
+        self.base_url = handle.base_url
+        self.gateway = handle.gateway
+        self.ledger = handle.ledger
 
     def attempt(
         self, name: str, max_output_tokens: int, limit: int = ATTEMPT_LIMIT
@@ -63,11 +58,8 @@ class Live:
             model=MODEL,
             max_output_tokens=max_output_tokens,
         )
-        for scope in binding.scopes:
-            self.ledger.set_limit(scope, limit if scope == binding.attempt_scope else 10**9)
-        now = datetime.now(UTC)
-        token = self.gateway.credentials.issue(binding, now + timedelta(minutes=10), now=now)
-        return binding, token
+        limits = Limits(attempt=limit, task=10**9, run=10**9, month=10**9)
+        return binding, self.handle.issue(binding, limits, timedelta(minutes=10))
 
     def audit(self, attempt_scope: str, event: str) -> list[dict[str, Any]]:
         return [
@@ -78,36 +70,9 @@ class Live:
 
 
 @pytest.fixture(scope="module")
-def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Live]:
-    catalog = load_catalog()
-    path: Path = tmp_path_factory.mktemp("live") / "config.yaml"
-    path.write_text(yaml.safe_dump(render_config(catalog)))
-    os.environ.update(
-        CONFIG_FILE_PATH=str(path),
-        LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY="true",
-        LITELLM_TELEMETRY="False",
-    )
-    os.environ.pop("DATABASE_URL", None)
-    ledger = MemoryLedger({})
-    counter = provider_counter(anthropic.AsyncAnthropic(api_key=os.environ[PROVIDER_KEY_ENV]))
-    gateway = Gateway(catalog=catalog, ledger=ledger, count_tokens=counter)
-    configure(gateway)
-
-    from litellm.proxy import proxy_server
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = int(sock.getsockname()[1])
-    server = uvicorn.Server(
-        uvicorn.Config(proxy_server.app, host="127.0.0.1", port=port, log_level="error")
-    )
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    while not server.started:
-        time.sleep(0.05)
-    yield Live(f"http://127.0.0.1:{port}", gateway, ledger)
-    server.should_exit = True
-    thread.join(timeout=10)
+def live() -> Iterator[Live]:
+    with serving() as handle:
+        yield Live(handle)
 
 
 class TimedAudit(deque[dict[str, Any]]):

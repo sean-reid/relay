@@ -23,7 +23,7 @@ from relay_gateway.request_policy import (
 )
 from relay_gateway.runtime import current
 from relay_gateway.stream import StreamObserver
-from relay_gateway.usage import UnpricedUsageError, merged_stream_usage
+from relay_gateway.usage import UnpricedUsageError, merged_stream_usage, normalize
 
 MESSAGES = "anthropic_messages"
 _MAX_OPEN_STREAMS = 1_000
@@ -164,11 +164,14 @@ class RelayHooks(CustomLogger):
             provider_request_id=provider_id,
         )
         self._admitted.pop(request_id, None)
+        counted = normalize(usage)
         self._audit(
             "settled",
             binding,
             request_id,
             settled=settlement.record.settled,
+            input_tokens=counted.prompt_tokens,
+            output_tokens=counted.output_tokens,
             provider_request_id=provider_id,
             response_model=settlement.response_model,
             model_matches=settlement.model_matches,

@@ -1,0 +1,122 @@
+"""The launcher: start in process, serve through the fake provider, settle, revoke, stop."""
+
+from collections.abc import Iterator
+from datetime import timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from relay_gateway.admission import AttemptBinding
+from relay_gateway.catalog import load_catalog
+from relay_gateway.cost import settled_nanos
+from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
+from relay_gateway.serve import Limits, Serving, run_app, serving
+from relay_gateway.usage import normalize
+
+MODEL = "claude-sonnet-5-5"
+USD = 10**9
+HEADERS = {"anthropic-version": "2023-06-01"}
+LIMITS = Limits(attempt=USD, task=USD, run=5 * USD, month=20 * USD)
+
+
+async def _count(body: Any, betas: tuple[str, ...]) -> int:
+    return COUNTED_TOKENS
+
+
+@pytest.fixture
+def upstream(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[FakeUpstream, str]]:
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
+    fake = FakeUpstream()
+    with run_app(fake.app) as port:
+        yield fake, f"http://127.0.0.1:{port}"
+
+
+def _binding(name: str = "a1") -> AttemptBinding:
+    return AttemptBinding(
+        run_id="r1",
+        task_id="t1",
+        attempt_id=name,
+        month="2026-11",
+        model=MODEL,
+        max_output_tokens=4_096,
+    )
+
+
+def _post(handle: Serving, token: str) -> httpx.Response:
+    return httpx.post(
+        f"{handle.base_url}/v1/messages",
+        json={
+            "model": MODEL,
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+        headers=HEADERS | {"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+
+
+def test_a_request_settles_and_a_revoked_credential_is_refused(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    binding = _binding()
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        assert handle.base_url == f"http://127.0.0.1:{handle.port}"
+        token = handle.issue(binding, LIMITS, timedelta(minutes=5))
+        response = _post(handle, token)
+        assert response.status_code == 200, response.text
+        assert handle.drain(binding)
+
+        expected = settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
+        spent = handle.spent(binding)
+        assert spent.model_dump() == {
+            "nanos": expected,
+            "requests": 1,
+            "refused": 0,
+            "unresolved": 0,
+            "input_tokens": normalize(USAGE).prompt_tokens,
+            "output_tokens": USAGE["output_tokens"],
+        }
+        for scope, ceiling in zip(
+            binding.scopes, (LIMITS.month, LIMITS.run, LIMITS.task, LIMITS.attempt), strict=True
+        ):
+            allowance = handle.ledger.allowance(scope)
+            assert (allowance.limit, allowance.reserved, allowance.settled) == (
+                ceiling,
+                0,
+                expected,
+            )
+
+        handle.revoke(binding)
+        assert _post(handle, token).status_code == 401
+        assert len(fake.sent()) == 1
+        url = handle.base_url
+    with pytest.raises(httpx.TransportError):
+        httpx.get(url, timeout=2)
+
+
+def test_a_second_launch_in_the_same_process_works(upstream: tuple[FakeUpstream, str]) -> None:
+    _, api_base = upstream
+    for name in ("first", "second"):
+        binding = _binding(name)
+        with serving(api_base=api_base, count_tokens=_count) as handle:
+            token = handle.issue(binding, LIMITS, timedelta(minutes=5))
+            assert _post(handle, token).status_code == 200
+
+
+def test_the_attempt_limit_bounds_what_a_credential_can_spend(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    binding = _binding()
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(binding, LIMITS.model_copy(update={"attempt": 1_000}), timedelta(1))
+        assert _post(handle, token).status_code == 402
+    assert fake.sent() == []
+
+
+def test_a_missing_provider_key_is_refused_up_front(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RELAY_PROVIDER_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="RELAY_PROVIDER_API_KEY"), serving():
+        pass
