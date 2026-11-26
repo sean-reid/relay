@@ -14,7 +14,6 @@ import contextlib
 import errno
 import fcntl
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -37,6 +36,11 @@ from relay_domain.manifest import RunManifest
 from relay_domain.runs import IdempotencyKey, RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
+from relay_store import journal
+from relay_store.fsio import dump as _dump
+from relay_store.fsio import replace as _replace
+from relay_store.fsio import sync as _sync
+from relay_store.fsio import write as _write
 from relay_store.verify import input_problems
 
 MANIFEST_FILE = "manifest.json"
@@ -204,8 +208,7 @@ class LocalStore:
         return RunRecord.model_validate_json((directory / RUN_RECORD_FILE).read_text("utf-8"))
 
     def events(self, run_id: str) -> tuple[Event, ...]:
-        lines = (self._run_directory(run_id) / EVENTS_FILE).read_text("utf-8").splitlines()
-        return tuple(Event.model_validate_json(line) for line in lines if line)
+        return tuple(journal.read_events(self._run_directory(run_id)))
 
     def run_directory(self, reference: str) -> Path:
         return self._run_directory(reference)
@@ -217,6 +220,7 @@ class LocalStore:
         """Write a new task or attempt record. One that exists already is an error."""
         path = self._record_path(record)
         with self._locked(record.run_id):
+            journal.recover(self._run_directory(record.run_id))
             if path.exists():
                 raise StoreError(f"{path.parent.name} already has a record")
             self._make(path.parent)
@@ -234,11 +238,12 @@ class LocalStore:
     ) -> R:
         """Move a record to a new state with its event, if nobody moved it since it was read.
 
-        The event is appended before the record is replaced; a move whose event an interrupted
-        call already appended writes the record only.
+        The move is written ahead, so an interrupted one is finished by `recover`.
         """
         path = self._record_path(record)
         with self._locked(record.run_id):
+            directory = self._run_directory(record.run_id)
+            journal.recover(directory)
             stored = type(record).model_validate_json(path.read_text("utf-8"))
             moved, event = advance(
                 record,
@@ -250,26 +255,16 @@ class LocalStore:
                 rationale=rationale,
                 evidence=evidence,
             )
-            if not self._recorded(record.run_id, event):
-                with (self._run_directory(record.run_id) / EVENTS_FILE).open("ab") as file:
-                    file.write(event.model_dump_json().encode() + b"\n")
-                    file.flush()
-                    os.fsync(file.fileno())
-            _replace(path, _dump(moved))
+            journal.write_pending(path.parent, moved, event)
+            journal.append_event(directory, event)
+            journal.replace_record(path, moved)
+            journal.clear(path.parent)
         return moved
 
-    def _recorded(self, run_id: str, event: Event) -> bool:
-        """True when the entity's latest event is this very move, left by an interrupted write."""
-        same = [
-            earlier
-            for earlier in self.events(run_id)
-            if (earlier.entity, earlier.task_id, earlier.attempt_id)
-            == (event.entity, event.task_id, event.attempt_id)
-        ]
-        return bool(same) and (
-            (same[-1].prior_state, same[-1].new_state, same[-1].new_version)
-            == (event.prior_state, event.new_state, event.new_version)
-        )
+    def recover(self, run_id: str) -> None:
+        """Finish any move an interrupted controller left half written."""
+        with self._locked(run_id):
+            journal.recover(self._run_directory(run_id))
 
     def tasks(self, run_id: str) -> tuple[TaskRecord, ...]:
         paths = sorted((self._run_directory(run_id) / "tasks").glob("*/task.json"))
@@ -457,34 +452,6 @@ def _measure(path: Path) -> tuple[int, str]:
             digest.update(chunk)
             size += len(chunk)
     return size, digest.hexdigest()
-
-
-def _dump(model: Contract) -> bytes:
-    return (json.dumps(model.model_dump(mode="json"), indent=2, sort_keys=True) + "\n").encode()
-
-
-def _write(path: Path, data: bytes) -> None:
-    with path.open("wb") as file:
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
-
-
-def _replace(path: Path, data: bytes) -> None:
-    draft = path.with_name(f".{uuid4().hex}")
-    _write(draft, data)
-    draft.replace(path)
-    _sync(path.parent)
-
-
-def _sync(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        # Some filesystems refuse to sync a directory; the files in it are synced already.
-        with contextlib.suppress(OSError):
-            os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def _sync_tree(root: Path) -> None:

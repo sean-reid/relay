@@ -27,6 +27,7 @@ from relay_domain.acceptance import CheckOutcome
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import TaskRecord
+from relay_store import journal
 from relay_store.local import LocalStore
 
 
@@ -321,3 +322,37 @@ def test_a_lease_that_runs_out_while_the_worker_works_fences_the_attempt(
     assert second.fencing_token == first.fencing_token + 1
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
     assert (task.semantic_attempts, task.infrastructure_retries) == (0, 1)
+
+
+@pytest.mark.parametrize("stop", ["write_pending", "append_event", "replace_record"])
+def test_a_move_cut_short_inside_the_store_is_finished_by_the_next_carry(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    stop: str,
+) -> None:
+    original = getattr(journal, stop)
+
+    def stopping(*args: Any) -> None:
+        original(*args)
+        record_or_event = args[-1]
+        if getattr(record_or_event, "new_state", None) == "accepted" or (
+            getattr(record_or_event, "state", None) is AttemptState.ACCEPTED
+        ):
+            raise KeyboardInterrupt
+
+    run_id = submit_slice()
+    with monkeypatch.context() as stopped:
+        stopped.setattr(journal, stop, stopping)
+        with pytest.raises(KeyboardInterrupt):
+            carry(store, run_id, scripted(), clock)
+
+    run = carry(store, run_id, scripted(), clock)
+    assert run.state is RunState.PUBLISHING
+    by_entity: dict[tuple[str, str | None, str | None], list[int]] = {}
+    for event in store.events(run_id):
+        key = (event.entity.value, event.task_id, event.attempt_id)
+        by_entity.setdefault(key, []).append(event.new_version)
+    assert all(versions == list(range(1, len(versions) + 1)) for versions in by_entity.values())
+    assert len(store.attempts(run_id, "api")) == 1

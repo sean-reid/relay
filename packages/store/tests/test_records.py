@@ -2,11 +2,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-import relay_store.local as local
 from bundle_fixture import Bundle
 from relay_domain.events import Actor, ActorKind, IllegalTransitionError, StaleVersionError
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
+from relay_store import journal
 from relay_store.local import LocalStore, StoreError
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -131,25 +131,64 @@ def test_the_candidate_is_replaced_whole(store: LocalStore, run_id: str) -> None
     assert store.workspace(run_id[:8]) == store.root / "work" / run_id
 
 
-def test_a_move_interrupted_between_its_event_and_its_record_is_not_logged_twice(
-    store: LocalStore, run_id: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("stop", ["write_pending", "append_event", "replace_record"])
+def test_a_move_stopped_at_any_step_is_rolled_forward_once(
+    store: LocalStore, run_id: str, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
     task = _task(store, run_id)
-    replace = local._replace
+    original = getattr(journal, stop)
 
-    def stop(*args: object) -> None:
+    def stopping(*args: object) -> None:
+        original(*args)
         raise KeyboardInterrupt
 
     with monkeypatch.context() as stopped:
-        stopped.setattr(local, "_replace", stop)
+        stopped.setattr(journal, stop, stopping)
         with pytest.raises(KeyboardInterrupt):
             _advance(store, task, TaskState.READY)
-    assert store.tasks(run_id) == (task,)
-    assert len(store.events(run_id)) == 2
 
-    monkeypatch.setattr(local, "_replace", replace)
-    ready = _advance(store, task, TaskState.READY, 5)
+    with pytest.raises(StaleVersionError):
+        _advance(store, task, TaskState.CANCELLED, 3)
+    (ready,) = store.tasks(run_id)
     assert (ready.state, ready.version) == (TaskState.READY, 1)
-    assert store.tasks(run_id) == (ready,)
+    running = _advance(store, ready.model_copy(update={"attempts": 1}), TaskState.RUNNING, 2)
+    assert store.tasks(run_id) == (running,)
     events = [event for event in store.events(run_id) if event.task_id == task.task_id]
-    assert [(event.new_state, event.new_version) for event in events] == [("ready", 1)]
+    assert [(event.new_state, event.new_version) for event in events] == [
+        ("ready", 1),
+        ("running", 2),
+    ]
+    assert not list(store.run_directory(run_id).rglob(journal.PENDING))
+
+
+def test_recover_finishes_a_stopped_move_without_another_move(
+    store: LocalStore, run_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = _task(store, run_id)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(journal, "append_event", lambda *args: (_ for _ in ()).throw(SystemExit))
+        with pytest.raises(SystemExit):
+            _advance(store, task, TaskState.READY)
+    assert store.tasks(run_id) == (task,)
+    store.recover(run_id)
+    (ready,) = store.tasks(run_id)
+    assert ready.state is TaskState.READY
+    assert [event.new_version for event in store.events(run_id) if event.task_id] == [1]
+    store.recover(run_id)
+    assert [event.new_version for event in store.events(run_id) if event.task_id] == [1]
+
+
+def test_a_torn_last_line_is_ignored_when_read_and_cut_off_by_recovery(
+    store: LocalStore, run_id: str
+) -> None:
+    before = store.events(run_id)
+    log = store.run_directory(run_id) / "events.jsonl"
+    with log.open("ab") as file:
+        file.write(b'{"event_id": "7d6')
+    assert store.events(run_id) == before
+
+    store.recover(run_id)
+    assert log.read_bytes().endswith(b"\n")
+    task = _task(store, run_id)
+    _advance(store, task, TaskState.READY)
+    assert [event.new_version for event in store.events(run_id)] == [1, 1]

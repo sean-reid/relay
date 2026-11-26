@@ -44,6 +44,7 @@ def carry(
     """
     run_id = store.run(reference).run_id
     with _exclusive(store.run_directory(run_id) / "controller.lock", run_id):
+        store.recover(run_id)
         record = store.run(run_id)
         if record.state not in _CARRIED:
             return record
