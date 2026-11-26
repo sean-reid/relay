@@ -1,7 +1,10 @@
 """A bare git repository the controller owns, with per-attempt worktrees."""
 
+import io
 import re
 import shutil
+import tarfile
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,6 +19,13 @@ CLEAN = ("-c", "core.hooksPath=/dev/null")
 
 class WorkspaceError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Change:
+    path: str
+    mode: str
+    deleted: bool
 
 
 class Workspace:
@@ -63,13 +73,29 @@ class Workspace:
             == 0
         )
 
-    def checkout(self, commit: str, name: str) -> Path:
+    def _tree(self, name: str) -> Path:
         if not name or "/" in name or "\\" in name or name.startswith("."):
             raise WorkspaceError(f"invalid tree name {name!r}")
         tree = self.root / "trees" / name
         self.remove(tree)
         tree.parent.mkdir(parents=True, exist_ok=True)
+        return tree
+
+    def checkout(self, commit: str, name: str) -> Path:
+        tree = self._tree(name)
         self._git(self.repo, "worktree", "add", "--quiet", "--detach", str(tree), commit)
+        return tree
+
+    def export(self, commit: str, name: str) -> Path:
+        """The tree of `commit` as plain files, with no repository in or behind it."""
+        tree = self._tree(name)
+        archive = self._git(self.repo, "archive", "--format=tar", commit)
+        tree.mkdir()
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                tar.extractall(tree, filter="tar")
+        except (tarfile.TarError, OSError) as error:
+            raise GitError(f"cannot export {commit}: {error}") from error
         return tree
 
     def remove(self, tree: Path) -> None:
@@ -114,11 +140,20 @@ class Workspace:
             raise GitError(f"git merge-base failed: {done.stderr.decode(errors='replace').strip()}")
         return done.returncode == 0
 
+    def changes(self, base: str, commit: str) -> tuple[Change, ...]:
+        """Entries `commit` adds, changes, or deletes against `base`, with their raw modes."""
+        listing = self._git(
+            self.repo, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", base, commit
+        ).split(b"\0")
+        found: list[Change] = []
+        for header, path in zip(listing[0::2], listing[1::2], strict=False):
+            _, new_mode, _, _, status = header.decode().lstrip(":").split(" ")
+            name = path.decode(errors="surrogateescape")
+            found.append(Change(name, new_mode, status == "D"))
+        return tuple(sorted(found, key=lambda change: change.path))
+
     def changed_paths(self, base: str, commit: str) -> tuple[str, ...]:
-        listing = self._git(self.repo, "diff", "--name-only", "--no-renames", "-z", base, commit)
-        return tuple(
-            sorted(part.decode(errors="surrogateescape") for part in listing.split(b"\0") if part)
-        )
+        return tuple(change.path for change in self.changes(base, commit))
 
     def ref(self, name: str) -> str | None:
         found = self._git(self.repo, "show-ref", "--verify", "--hash", name, check=False)

@@ -50,6 +50,39 @@ def show(store: LocalStore, run_id: str, spec: str) -> str:
     return done.stdout
 
 
+class Planting(ScriptedWorker):
+    """Plays the script, except that listed tasks commit whatever `plant` leaves in the tree."""
+
+    def __init__(
+        self,
+        commit: Callable[[Path, str], str],
+        plant: dict[str, Callable[[Path], None]],
+    ) -> None:
+        super().__init__(GOOD, commit)
+        self._commit_all = commit
+        self._plant = plant
+
+    def work(self, assignment: Assignment) -> TaskResult:
+        plant = self._plant.get(assignment.task.id)
+        if plant is None:
+            return super().work(assignment)
+        plant(assignment.tree)
+        return TaskResult(
+            status=ResultStatus.CANDIDATE,
+            summary="planted",
+            candidate_commit=self._commit_all(assignment.tree, "planted"),
+            artifacts=(),
+            checks_claimed=(),
+            uncertainties=(),
+            proposed_decisions=(),
+            next_context="",
+        )
+
+
+def planting(**plant: Callable[[Path], None]) -> Callable[[Workspace], Worker]:
+    return lambda workspace: Planting(workspace.commit_all, plant)
+
+
 def test_a_run_is_carried_to_a_checked_candidate(
     repo: Repo, store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
@@ -458,3 +491,72 @@ def test_the_command_reports_where_the_run_ended(
     assert capsys.readouterr().err.startswith("bad.json: ")
     assert main(["run", "0000aaaa", "--script", str(SLICE / "script.json"), *where]) == 2
     assert "no run 0000aaaa" in capsys.readouterr().err
+
+
+def link_to_another_tasks_file(tree: Path) -> None:
+    (tree / "cli").mkdir(exist_ok=True)
+    (tree / "cli" / "link").symlink_to("../src/api.txt")
+
+
+def link_to_an_absolute_path(tree: Path) -> None:
+    (tree / "cli").mkdir(exist_ok=True)
+    (tree / "cli" / "link").symlink_to("/etc/passwd")
+
+
+def add_a_gitlink(tree: Path) -> None:
+    nested = tree / "cli" / "link"
+    nested.mkdir(parents=True)
+    for args in (["init", "--quiet"], ["commit", "--quiet", "--allow-empty", "-m", "inner"]):
+        subprocess.run(["git", "-C", str(nested), *args], check=True, capture_output=True)
+
+
+@pytest.mark.parametrize(
+    ("plant", "kind"),
+    [
+        (link_to_another_tasks_file, "a symlink"),
+        (link_to_an_absolute_path, "a symlink"),
+        (add_a_gitlink, "a gitlink"),
+    ],
+)
+def test_a_candidate_with_a_link_in_it_is_refused(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    plant: Callable[[Path], None],
+    kind: str,
+) -> None:
+    run_id = submit_slice()
+    run = carry(store, run_id, planting(cli=plant), clock)
+    assert run.state is RunState.INCOMPLETE
+    assert states(store, run_id)["cli"] is TaskState.FAILED
+    first, *_ = store.attempts(run_id, "cli")
+    assert (first.state, first.failure_category) == (
+        AttemptState.REJECTED,
+        FailureCategory.SEMANTIC,
+    )
+    assert first.detail == f"cli/link is {kind}, not a regular file"
+    assert first.checks == ()
+    candidate = store.candidate(run_id)
+    assert candidate is not None
+    assert [step.task_id for step in candidate.integrated] == ["api"]
+
+
+def test_checks_run_where_no_repository_can_be_reached(
+    store: LocalStore, submit_slice: Submit, clock: Clock
+) -> None:
+    probe = (
+        "grep -q reach src/api.txt && test ! -e .git && ! git rev-parse --git-dir "
+        "&& ! git update-ref refs/heads/stolen HEAD"
+    )
+
+    def alone(checks: dict[str, Any]) -> None:
+        checks["checks"][0]["argv"] = ["sh", "-c", f"{probe} >/dev/null 2>&1"]
+
+    run_id = submit_slice(acceptance=alone)
+    run = carry(store, run_id, scripted(), clock)
+    assert run.state is RunState.PUBLISHING
+    repo = store.workspace(run_id) / "repo.git"
+    heads = subprocess.run(
+        ["git", "-C", str(repo), "for-each-ref", "refs/heads"], capture_output=True, text=True
+    ).stdout
+    assert "stolen" not in heads

@@ -31,6 +31,15 @@ class Verdict:
         )
 
     @property
+    def transient(self) -> bool:
+        """A timeout or a signal gave no verdict, and a rerun may: nothing else is wrong."""
+        return (
+            not self.refuted
+            and any(check.outcome is CheckOutcome.INCONCLUSIVE for check in self.checks)
+            and not any(check.outcome is CheckOutcome.ENVIRONMENT_ERROR for check in self.checks)
+        )
+
+    @property
     def summary(self) -> str:
         return "; ".join(self.problems) or describe(self.checks)
 
@@ -48,16 +57,23 @@ def describe(checks: Sequence[CheckRecord]) -> str:
     return "; ".join(short) or "every check passed"
 
 
+REGULAR_MODES = ("100644", "100755")
+KINDS = {"120000": "a symlink", "160000": "a gitlink"}
+
+
 def scope_problems(workspace: Workspace, task: Task, base: str, candidate: str) -> list[str]:
     if not workspace.has_commit(candidate):
         return [f"the candidate commit {candidate} does not exist"]
     if not workspace.is_ancestor(base, candidate):
         return [f"the candidate {candidate} does not build on its base {base}"]
-    return [
-        f"{path} is outside the task's writable paths"
-        for path in workspace.changed_paths(base, candidate)
-        if not may_write(task.writable_paths, path)
-    ]
+    problems: list[str] = []
+    for change in workspace.changes(base, candidate):
+        if not may_write(task.writable_paths, change.path):
+            problems.append(f"{change.path} is outside the task's writable paths")
+        if not change.deleted and change.mode not in REGULAR_MODES:
+            kind = KINDS.get(change.mode, f"mode {change.mode}")
+            problems.append(f"{change.path} is {kind}, not a regular file")
+    return problems
 
 
 def checked(
@@ -68,8 +84,8 @@ def checked(
     run_directory: Path,
     evidence: str,
 ) -> tuple[CheckRecord, ...]:
-    """Run checks on a clean checkout of `commit`, made for this and removed after."""
-    tree = workspace.checkout(commit, name)
+    """Run checks on an export of `commit` with no repository in it, removed after."""
+    tree = workspace.export(commit, name)
     try:
         return run_checks(definitions, tree, commit, run_directory, evidence)
     finally:

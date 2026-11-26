@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from relay_cli.source import write_bundle
-from relay_controller.workspace import Workspace, WorkspaceError
+from relay_controller.workspace import Change, Workspace, WorkspaceError
 from relay_store.gitio import GitError
 from repo_fixture import Repo
 
@@ -243,3 +243,35 @@ def test_machine_config_is_ignored(workspace: Workspace, source: Source, tmp_pat
     made = workspace.commit_all(tree, "work")
     assert not marker.exists()
     assert git(workspace.repo, "log", "-1", "--format=%an <%ae>|%G?", made) == f"{IDENTITY}|N"
+
+
+def test_export_is_plain_files_with_no_repository(workspace: Workspace, source: Source) -> None:
+    tree = workspace.export(source.head, "export-1")
+    assert (tree / "a.txt").read_text() == "alpha two\n"
+    assert (tree / "b.txt").read_text() == "bravo\n"
+    assert not (tree / ".git").exists()
+    ceiling = {"GIT_CEILING_DIRECTORIES": str(tree.parent)}
+    found = subprocess.run(
+        ["git", "-C", str(tree), "rev-parse", "--git-dir"],
+        capture_output=True,
+        env=os.environ | ceiling,
+    )
+    assert found.returncode != 0
+    workspace.remove(tree)
+    assert not tree.exists()
+
+
+def test_changes_carry_the_raw_mode_of_what_was_added_or_deleted(
+    workspace: Workspace, source: Source
+) -> None:
+    tree = workspace.checkout(source.head, "t")
+    (tree / "link").symlink_to("a.txt")
+    (tree / "run.sh").write_text("echo\n")
+    (tree / "run.sh").chmod(0o755)
+    (tree / "b.txt").unlink()
+    made = workspace.commit_all(tree, "mixed")
+    assert workspace.changes(source.head, made) == (
+        Change("b.txt", "000000", True),
+        Change("link", "120000", False),
+        Change("run.sh", "100755", False),
+    )
