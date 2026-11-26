@@ -193,6 +193,9 @@ def test_another_tasks_protected_path_that_a_task_may_write_is_a_warning(
         ("tests/**", "tests/*", True),
         ("tests/**", "tests*/**", False),
         ("TESTS/**", "tests/unit/**", True),
+        ("te*/**", "tests/**", False),
+        ("**", "tests/**", True),
+        ("tests/a", "tests/**", False),
     ],
 )
 def test_only_a_certain_cover_makes_a_task_unwritable(
