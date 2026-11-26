@@ -3,9 +3,9 @@
 import hashlib
 import json
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.identifiers import CommitId, RelativePath, Repository, Sha256, Slug
@@ -19,8 +19,12 @@ INDEX_FILE = "bundle.json"
 ATTACHMENTS_DIR = "attachments"
 
 
+# A path as git reports it. Unlike a path the platform acts on, it may hold any characters.
+GitPath = Annotated[str, StringConstraints(min_length=1)]
+
+
 class Submodule(Contract):
-    path: RelativePath
+    path: GitPath
     commit: CommitId
     url: str = Field(min_length=1)
 
@@ -33,10 +37,10 @@ class SourceRecord(Contract):
     commit: CommitId
     base_commit: CommitId
     checkpoint: bool
-    captured_paths: tuple[RelativePath, ...]
-    excluded_paths: tuple[RelativePath, ...]
+    captured_paths: tuple[GitPath, ...]
+    excluded_paths: tuple[GitPath, ...]
     submodules: tuple[Submodule, ...]
-    lfs_paths: tuple[RelativePath, ...]
+    lfs_paths: tuple[GitPath, ...]
     source_bundle: RelativePath
     source_bundle_sha256: Sha256
 

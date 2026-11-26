@@ -187,3 +187,69 @@ def test_the_command_exits_by_readiness(repo: Repo, handoff: Path) -> None:
     )
     assert fixed.exit_code == 0, fixed.output
     assert runner.invoke(app, ["prepare", str(repo.root)]).exit_code == 2
+
+
+def test_a_failed_run_removes_the_outputs_of_an_earlier_good_one(repo: Repo, handoff: Path) -> None:
+    assert prepare(handoff, repo.root).ready
+    assert (handoff / "bundle.json").exists()
+    repo.write("src/lib.rs", "changed after the first prepare\n")
+    assert not prepare(handoff, repo.root).ready
+    for name in ("bundle.json", "source.json", "source.bundle"):
+        assert not (handoff / name).exists(), name
+    assert json.loads((handoff / "preflight.json").read_text())["ready"] is False
+
+
+def test_unusual_untracked_names_do_not_break_the_record(repo: Repo, handoff: Path) -> None:
+    repo.write("pages/[id].tsx", "x\n")
+    repo.write("caf\u00e9.md", "x\n")
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    record = SourceRecord.model_validate_json((handoff / "source.json").read_text())
+    assert record.excluded_paths == ("caf\u00e9.md", "pages/[id].tsx")
+
+
+def test_the_source_bundle_cannot_take_another_files_name(repo: Repo, handoff: Path) -> None:
+    text = (
+        (handoff / "run.yaml")
+        .read_text()
+        .replace("source_bundle: source.bundle", "source_bundle: brief.md")
+    )
+    (handoff / "run.yaml").write_text(text)
+    assert prepare(handoff, repo.root).problems == [
+        "source_bundle brief.md is the name of another bundle file"
+    ]
+    assert (handoff / "brief.md").read_text().startswith("# Goal")
+
+
+def test_finder_metadata_is_not_a_stray_file(repo: Repo, handoff: Path) -> None:
+    (handoff / ".DS_Store").write_bytes(b"\x00\x00")
+    result = prepare(handoff, repo.root)
+    assert result.ready
+    assert result.index is not None
+    assert ".DS_Store" not in [entry.path for entry in result.index.files]
+
+
+def test_a_commit_key_elsewhere_in_the_manifest_is_not_rewritten(repo: Repo, handoff: Path) -> None:
+    text = (
+        (handoff / "run.yaml")
+        .read_text()
+        .replace(
+            'goal: "Implement the agreed finite-state reachability API."',
+            'goal: "Implement the API; see commit: 2222222222222222222222222222222222222222 for the sketch."',
+        )
+    )
+    (handoff / "run.yaml").write_text(text)
+    result = prepare(handoff, repo.root)
+    assert result.ready
+    after = (handoff / "run.yaml").read_text()
+    assert "see commit: 2222222222222222222222222222222222222222 for the sketch." in after
+
+
+def test_a_directory_that_is_not_a_repository_is_an_error_not_a_traceback(
+    handoff: Path, tmp_path: Path
+) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    result = CliRunner().invoke(app, ["prepare", str(handoff), "--repo", str(plain)])
+    assert result.exit_code == 2
+    assert "rev-parse" in result.output

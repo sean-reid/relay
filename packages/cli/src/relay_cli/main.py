@@ -37,7 +37,7 @@ def prepare(
         raise typer.Exit(2)
     try:
         result = prepare_bundle(path, repo, tuple(include or ()), tuple(exclude or ()))
-    except GitError as error:
+    except (GitError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
     for warning in result.warnings:

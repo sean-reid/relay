@@ -9,6 +9,7 @@
           "type": "string"
         },
         "path": {
+          "minLength": 1,
           "title": "Path",
           "type": "string"
         },
@@ -37,6 +38,7 @@
     },
     "captured_paths": {
       "items": {
+        "minLength": 1,
         "type": "string"
       },
       "title": "Captured Paths",
@@ -53,6 +55,7 @@
     },
     "excluded_paths": {
       "items": {
+        "minLength": 1,
         "type": "string"
       },
       "title": "Excluded Paths",
@@ -60,6 +63,7 @@
     },
     "lfs_paths": {
       "items": {
+        "minLength": 1,
         "type": "string"
       },
       "title": "Lfs Paths",

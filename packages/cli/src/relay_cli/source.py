@@ -4,7 +4,6 @@ import fnmatch
 import hashlib
 import os
 import re
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,12 +18,18 @@ _SECRET_PATTERNS = (
     ".dev.vars",
     "*.pem",
     "*.key",
+    "*.p8",
     "*.p12",
     "*.pfx",
+    "*.keystore",
+    "*.tfvars",
     "id_rsa*",
+    "id_ecdsa*",
     "id_ed25519*",
     "credentials",
     "credentials.json",
+    "secrets.*",
+    ".git-credentials",
     ".netrc",
     ".npmrc",
     ".pypirc",
@@ -84,8 +89,8 @@ def _selected(path: str, selectors: tuple[str, ...]) -> bool:
 
 
 def looks_secret(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return any(fnmatch.fnmatch(name, pattern) for pattern in _SECRET_PATTERNS)
+    name = path.rsplit("/", 1)[-1].lower()
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in _SECRET_PATTERNS)
 
 
 def capture(
@@ -103,18 +108,20 @@ def capture(
     `ignore`, the handoff directory itself, are not source and are not listed.
     """
     checkout = inspect(repo)
+    root = checkout.root
     result = Capture(base_commit=checkout.head, commit=checkout.head)
-    changed = tuple(sorted({*checkout.dirty, *checkout.untracked}))
-    if ignore is not None and ignore.resolve().is_relative_to(checkout.root.resolve()):
-        inside = ignore.resolve().relative_to(checkout.root.resolve()).as_posix()
-        changed = tuple(path for path in changed if not _selected(path, (inside,)))
-        checkout = Checkout(
-            checkout.root,
-            checkout.head,
-            tuple(path for path in checkout.dirty if path in changed),
-            tuple(path for path in checkout.untracked if path in changed),
-        )
+    dirty = tuple(path for path in checkout.dirty if _exists(root, checkout.head, path))
+    untracked = checkout.untracked
+    if ignore is not None and ignore.resolve().is_relative_to(root.resolve()):
+        inside = ignore.resolve().relative_to(root.resolve()).as_posix()
+        untracked = tuple(path for path in untracked if not _selected(path, (inside,)))
+    changed = tuple(sorted({*dirty, *untracked}))
 
+    result.problems += [
+        f"{path!r} is not a UTF-8 file name; rename it or delete it before a handoff"
+        for path in changed
+        if not _is_utf8(path)
+    ]
     for selector in (*include, *exclude):
         if not any(_selected(path, (selector,)) for path in changed):
             result.problems.append(f"{selector} names no changed or untracked file")
@@ -130,23 +137,45 @@ def capture(
     result.problems += [
         f"{path} has uncommitted changes; pass --include {path} to capture them "
         f"or --exclude {path} to leave them out"
-        for path in checkout.dirty
+        for path in dirty
         if not _selected(path, include) and not _selected(path, exclude)
     ]
     result.excluded = tuple(path for path in changed if path not in chosen)
 
     if chosen and not result.problems:
-        result.commit = _checkpoint(checkout, chosen)
+        try:
+            result.commit = _checkpoint(checkout, chosen)
+            result.problems += _inexact(root, checkout.head, result.commit, chosen)
+        except (GitError, OSError) as error:
+            result.problems.append(f"could not checkpoint the selected work: {error}")
         result.captured = chosen
-        result.problems += _inexact(checkout.root, result.commit, chosen)
-    if not result.problems:
-        git(checkout.root, "update-ref", f"{CHECKPOINT_REFS}/{result.commit}", result.commit)
 
-    result.submodules, problems = _submodules(checkout.root, result.commit)
-    result.problems += problems
-    result.lfs_paths, problems = _lfs(checkout.root, result.commit)
-    result.problems += problems
+    if not result.problems:
+        result.submodules, problems = _submodules(root, result.commit)
+        result.problems += problems
+        result.lfs_paths, problems = _lfs(root, result.commit)
+        result.problems += problems
+    if result.problems:
+        result.commit = checkout.head
+    else:
+        git(root, "update-ref", f"{CHECKPOINT_REFS}/{result.commit}", result.commit)
     return result
+
+
+def _is_utf8(path: str) -> bool:
+    try:
+        path.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _exists(root: Path, head: str, path: str) -> bool:
+    """Whether a status entry is a change against HEAD, not a file added and deleted again."""
+    file = root / path
+    if file.exists() or file.is_symlink():
+        return True
+    return git(root, "cat-file", "-e", f"{head}:{path}", check=False).returncode == 0
 
 
 def _checkpoint(checkout: Checkout, paths: tuple[str, ...]) -> str:
@@ -156,16 +185,22 @@ def _checkpoint(checkout: Checkout, paths: tuple[str, ...]) -> str:
     with tempfile.TemporaryDirectory() as scratch:
         env = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
         git(root, "read-tree", checkout.head, env=env)
-        git(root, "add", "--all", "--", *paths, env=env)
+        git(root, "add", "--all", "--", *paths, env=env | {"GIT_LITERAL_PATHSPECS": "1"})
         tree = text(root, "write-tree", env=env)
     dated = {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
     message = "relay: checkpoint uncommitted work for a handoff"
     return text(root, "commit-tree", tree, "-p", checkout.head, "-m", message, env=dated)
 
 
-def _inexact(root: Path, commit: str, paths: tuple[str, ...]) -> list[str]:
-    """Paths whose captured bytes differ from the working tree."""
-    problems = []
+def _inexact(root: Path, head: str, commit: str, paths: tuple[str, ...]) -> list[str]:
+    """Ways the checkpoint differs from the chosen paths as they are in the working tree.
+
+    Content is compared as git stores it, after the repository's clean filters.
+    """
+    literal = {"GIT_LITERAL_PATHSPECS": "1"}
+    names = git(root, "diff-tree", "-r", "-z", "--no-renames", "--name-only", head, commit)
+    touched = {part.decode(errors="surrogateescape") for part in names.stdout.split(b"\0") if part}
+    problems = [f"{path} was captured but not selected" for path in sorted(touched - set(paths))]
     for path in paths:
         file = root / path
         stored = git(root, "rev-parse", "--verify", "--quiet", f"{commit}:{path}", check=False)
@@ -173,7 +208,11 @@ def _inexact(root: Path, commit: str, paths: tuple[str, ...]) -> list[str]:
             if stored.returncode == 0:
                 problems.append(f"{path} was deleted but is still in the checkpoint")
             continue
-        current = text(root, "hash-object", "--", path)
+        if file.is_symlink():
+            link = os.readlink(file).encode(errors="surrogateescape")
+            current = git(root, "hash-object", "--stdin", stdin=link).stdout.decode().strip()
+        else:
+            current = text(root, "hash-object", "--", path, env=literal)
         if stored.returncode != 0 or stored.stdout.decode().strip() != current:
             problems.append(f"{path} in the checkpoint differs from the working tree")
     return problems
@@ -222,6 +261,13 @@ def _submodules(root: Path, commit: str) -> tuple[tuple[Submodule, ...], list[st
             )
         elif git(inner, "status", "--porcelain").stdout:
             problems.append(f"submodule {path} has uncommitted changes that would not be captured")
+        elif not git(inner, "branch", "--remotes", "--contains", pinned, check=False).stdout:
+            problems.append(
+                f"submodule {path} pins {pinned[:12]}, which is on no remote branch; "
+                f"push it from {path} so a worker can fetch it"
+            )
+        elif b"\n160000 " in b"\n" + git(inner, "ls-tree", "-r", pinned).stdout:
+            problems.append(f"submodule {path} has submodules of its own, which are not supported")
     return tuple(found), problems
 
 
@@ -229,14 +275,20 @@ def _lfs(root: Path, commit: str) -> tuple[tuple[str, ...], list[str]]:
     paths = nul_separated(root, "ls-tree", "-r", "-z", "--name-only", commit)
     if not paths:
         return (), []
-    listing = "\0".join(paths).encode() + b"\0"
-    checked = subprocess.run(
-        ["git", "-C", str(root), "check-attr", "-z", "--stdin", "filter"],
-        input=listing,
-        capture_output=True,
-        check=True,
+    listing = "\0".join(paths).encode(errors="surrogateescape") + b"\0"
+    checked = git(
+        root,
+        "check-attr",
+        f"--source={commit}",
+        "-z",
+        "--stdin",
+        "filter",
+        stdin=listing,
+        check=False,
     )
-    fields = [part.decode() for part in checked.stdout.split(b"\0") if part]
+    if checked.returncode != 0:
+        checked = git(root, "check-attr", "-z", "--stdin", "filter", stdin=listing)
+    fields = [part.decode(errors="surrogateescape") for part in checked.stdout.split(b"\0") if part]
     tracked = [fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == "lfs"]
     common = Path(text(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     found, problems = [], []

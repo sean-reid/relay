@@ -33,6 +33,7 @@ from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
 
 REPORT_FILES = ("preflight.md", "preflight.json")
+_OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
 RUN_APPROVAL_USD = Decimal("25")
 RESERVE_FLOOR = Decimal("0.15")
 _COMMIT_LINE = re.compile(r"(?m)^(\s+commit:\s*)[\"']?[0-9a-f]{40,64}[\"']?[ \t]*$")
@@ -58,10 +59,20 @@ def prepare(
 ) -> Prepared:
     """Capture the source, validate every bundle file, and write the index and the report."""
     result = Prepared(directory=directory)
+    for stale in (INDEX_FILE, SOURCE_FILE):
+        (directory / stale).unlink(missing_ok=True)
     run_path = directory / RUN_FILE
     manifest = _load_manifest(run_path, result)
     if manifest is None:
         return _finish(result)
+
+    bundle_name = manifest.source.source_bundle or SOURCE_BUNDLE_FILE
+    reserved = {RUN_FILE, DECISIONS_FILE, SOURCE_FILE, INDEX_FILE, *REPORT_FILES}
+    reserved |= {manifest.brief, manifest.context, manifest.acceptance.checks_manifest}
+    if bundle_name in reserved or bundle_name.startswith(f"{ATTACHMENTS_DIR}/"):
+        result.problems.append(f"source_bundle {bundle_name} is the name of another bundle file")
+        return _finish(result)
+    (directory / bundle_name).unlink(missing_ok=True)
 
     captured = capture(repo, include, exclude, ignore=directory)
     result.source = captured
@@ -94,7 +105,6 @@ def prepare(
     if result.problems:
         return _finish(result)
 
-    bundle_name = manifest.source.source_bundle or SOURCE_BUNDLE_FILE
     digest = write_bundle(repo, captured.commit, directory / bundle_name)
     record = SourceRecord(
         schema_version="1.0",
@@ -201,7 +211,12 @@ def _decisions(path: Path, result: Prepared) -> tuple[Decision, ...]:
         result.problems.append(f"{path.name} is missing")
         return ()
     found: list[Decision] = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as error:
+        result.problems.append(f"{path.name}: {error}")
+        return ()
+    for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
@@ -248,6 +263,8 @@ def _list_files(directory: Path, result: Prepared) -> tuple[BundleFile, ...]:
         relative = path.relative_to(directory).as_posix()
         if relative in (INDEX_FILE, *REPORT_FILES) or (path.is_dir() and not path.is_symlink()):
             continue
+        if path.name in _OS_NOISE:
+            continue
         if path.is_symlink():
             result.problems.append(f"{relative} is a symlink; bundles hold plain files")
             continue
@@ -256,7 +273,11 @@ def _list_files(directory: Path, result: Prepared) -> tuple[BundleFile, ...]:
                 f"{relative} is not part of a bundle; move it under {ATTACHMENTS_DIR}/ or remove it"
             )
             continue
-        data = path.read_bytes()
+        try:
+            data = path.read_bytes()
+        except OSError as error:
+            result.problems.append(f"{relative}: {error}")
+            continue
         files.append(
             BundleFile(path=relative, sha256=hashlib.sha256(data).hexdigest(), size=len(data))
         )

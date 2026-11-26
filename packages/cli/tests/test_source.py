@@ -158,3 +158,117 @@ def test_the_bundle_recovers_the_checkpoint_without_the_original_repository(
     )
     assert _blob(restored, f"{result.commit}:src/lib.rs") == b"pub fn reach() { todo!() }\n"
     assert repo.git("rev-parse", "main") == result.base_commit
+
+
+def test_the_bundle_outlives_the_branch_and_the_checkpoint_ref(repo: Repo, tmp_path: Path) -> None:
+    repo.git("switch", "--quiet", "--create", "feature")
+    repo.write("src/lib.rs", "pub fn reach() { 1 }\n")
+    tip = repo.commit("unpushed work")
+    result = capture(repo.root)
+    bundle = tmp_path / "source.bundle"
+    write_bundle(repo.root, result.commit, bundle)
+    repo.git("switch", "--quiet", "main")
+    repo.git("branch", "--quiet", "-D", "feature")
+    repo.git("update-ref", "-d", f"{CHECKPOINT_REFS}/{tip}")
+
+    restored = tmp_path / "restored"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(restored)], check=True)
+    subprocess.run(
+        ["git", "-C", str(restored), "fetch", "--quiet", str(bundle), "refs/relay/*:refs/relay/*"],
+        check=True,
+    )
+    assert _blob(restored, f"{tip}:src/lib.rs") == b"pub fn reach() { 1 }\n"
+
+
+def test_awkward_file_names_are_captured_literally(repo: Repo) -> None:
+    repo.write("app/[slug]/page.tsx", "export default 1\n")
+    repo.write("app/xslugx/page.tsx", "untouched neighbour\n")
+    repo.write("docs/caf\u00e9 notes.md", "accents and a space\n")
+    repo.write("a*.txt", "star\n")
+    repo.write("ab.txt", "would match the star as a pattern\n")
+    result = capture(
+        repo.root, include=("app/[slug]/page.tsx", "docs/caf\u00e9 notes.md", "a*.txt")
+    )
+    assert result.problems == []
+    assert result.captured == ("a*.txt", "app/[slug]/page.tsx", "docs/caf\u00e9 notes.md")
+    assert result.excluded == ("ab.txt", "app/xslugx/page.tsx")
+    tree = repo.git("-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", result.commit)
+    assert "ab.txt" not in tree.splitlines()
+    assert "app/xslugx/page.tsx" not in tree.splitlines()
+
+
+def test_renames_and_symlinks_are_captured(repo: Repo) -> None:
+    repo.git("mv", "src/lib.rs", "src/reach.rs")
+    (repo.root / "latest").symlink_to("src/reach.rs")
+    before = repo.snapshot()
+    result = capture(repo.root, include=("src", "latest"))
+    assert result.problems == []
+    assert result.captured == ("latest", "src/lib.rs", "src/reach.rs")
+    assert repo.snapshot() == before
+    tree = repo.git("ls-tree", "-r", result.commit).splitlines()
+    assert any(line.startswith("120000 ") and line.endswith("\tlatest") for line in tree)
+    assert not any(line.endswith("\tsrc/lib.rs") for line in tree)
+    assert _blob(repo.root, f"{result.commit}:latest") == b"src/reach.rs"
+
+
+def test_a_file_added_and_deleted_again_is_not_a_change(repo: Repo) -> None:
+    repo.write("src/temp.rs", "fn gone() {}\n")
+    repo.git("add", "src/temp.rs")
+    (repo.root / "src/temp.rs").unlink()
+    result = capture(repo.root)
+    assert (result.problems, result.checkpoint) == ([], False)
+
+
+def test_no_checkpoint_ref_is_left_when_the_capture_has_problems(repo: Repo) -> None:
+    oid = "5" * 64
+    repo.write(".gitattributes", "*.bin filter=lfs -text\n")
+    repo.write(
+        "model.bin", f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 1\n"
+    )
+    repo.commit("add lfs pointer")
+    repo.write("src/lib.rs", "pub fn reach() { 2 }\n")
+    result = capture(repo.root, include=("src/lib.rs",))
+    assert result.problems == [
+        "model.bin is a Git LFS pointer whose object is not downloaded; run git lfs fetch"
+    ]
+    assert not result.checkpoint
+    assert repo.git("for-each-ref", CHECKPOINT_REFS) == ""
+
+
+def test_tracked_changes_inside_the_handoff_directory_are_not_dropped(repo: Repo) -> None:
+    repo.write("docs/handoff/run.yaml", "tracked\n")
+    repo.commit("track a handoff directory")
+    repo.write("docs/handoff/run.yaml", "edited\n")
+    repo.write("docs/handoff/preflight.md", "generated\n")
+    result = capture(repo.root, ignore=repo.root / "docs/handoff")
+    assert result.problems == [
+        "docs/handoff/run.yaml has uncommitted changes; pass --include docs/handoff/run.yaml "
+        "to capture them or --exclude docs/handoff/run.yaml to leave them out"
+    ]
+
+
+def test_credential_names_match_in_any_case(repo: Repo) -> None:
+    repo.write(".ENV", "TOKEN=abc\n")
+    repo.write("keys/ID_ED25519", "key\n")
+    repo.write("deploy/prod.tfvars", "secret = 1\n")
+    result = capture(repo.root, include=(".ENV", "keys", "deploy"))
+    assert len(result.problems) == 3
+    assert all("credential file" in problem for problem in result.problems)
+
+
+def test_a_submodule_commit_that_was_never_pushed_is_a_problem(repo: Repo, tmp_path: Path) -> None:
+    library = Repo(tmp_path / "library")
+    library.root.mkdir()
+    library.git("init", "--quiet")
+    library.write("lib.txt", "v1\n")
+    library.commit("v1")
+    repo.git("submodule", "--quiet", "add", str(library.root), "vendor/library")
+    repo.commit("add submodule")
+    inner = Repo(repo.root / "vendor/library")
+    inner.write("lib.txt", "v2, local only\n")
+    local = inner.commit("v2")
+    repo.commit("bump submodule to an unpushed commit")
+    assert capture(repo.root).problems == [
+        f"submodule vendor/library pins {local[:12]}, which is on no remote branch; "
+        "push it from vendor/library so a worker can fetch it"
+    ]
