@@ -1,9 +1,10 @@
 """One-shot loopback HTTP listener that receives the OAuth redirect."""
 
+import hmac
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl
 
 CALLBACK_PATH = "/callback"
 _PAGE = (
@@ -19,8 +20,9 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
 
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, state: str) -> None:
         super().__init__(("127.0.0.1", port), _Handler)
+        self.state = state.encode()
         self.params: dict[str, str] | None = None
         self.done = threading.Event()
         self.lock = threading.Lock()
@@ -31,13 +33,18 @@ class _Handler(BaseHTTPRequestHandler):
     server: _Server
 
     def do_GET(self) -> None:
-        parts = urlsplit(self.path)
-        if parts.path != CALLBACK_PATH:
+        port = self.server.server_address[1]
+        if self.headers.get("Host") not in (f"localhost:{port}", f"127.0.0.1:{port}"):
+            self._refuse(400)
+            return
+        path, _, query = self.requestline.split(" ")[1].partition("?")
+        if path != CALLBACK_PATH:
             self._refuse(404)
             return
-        pairs = parse_qsl(parts.query)
+        pairs = parse_qsl(query)
         params = dict(pairs)
-        if len(params) != len(pairs) or "state" not in params:
+        sent = params.get("state", "").encode()
+        if len(params) != len(pairs) or not hmac.compare_digest(sent, self.server.state):
             self._refuse(400)
             return
         with self.server.lock:
@@ -93,10 +100,11 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class CallbackListener:
-    """Binds 127.0.0.1 on entry and records the first request to /callback that names a state."""
+    """Binds 127.0.0.1 on entry and records the first /callback request that carries the state."""
 
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, state: str) -> None:
         self._port = port
+        self._state = state
         self._server: _Server | None = None
         self._thread: threading.Thread | None = None
 
@@ -107,7 +115,7 @@ class CallbackListener:
 
     def __enter__(self) -> "CallbackListener":
         try:
-            server = _Server(self._port)
+            server = _Server(self._port, self._state)
         except OSError as error:
             raise PortInUseError(f"port {self._port} is not available: {error.strerror}") from None
         self._server = server

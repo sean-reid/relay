@@ -19,11 +19,12 @@ from relay_cli.auth import (
     check_callback,
     check_url,
     exchange_code,
+    plain,
     require_client_id,
     revoke,
 )
 from relay_cli.callback import CALLBACK_PATH, CallbackListener, PortInUseError
-from relay_cli.tokenstore import FileStore, TokenStoreError, default_directory
+from relay_cli.tokenstore import FileStore, default_directory
 
 AuthUrlOption = Annotated[
     str | None,
@@ -93,7 +94,7 @@ def login(
         raise _fail(str(error), 2) from None
     pkce = Pkce.generate()
     try:
-        with CallbackListener(port) as listener:
+        with CallbackListener(port, pkce.state) as listener:
             redirect_uri = f"http://localhost:{listener.port}{CALLBACK_PATH}"
             url = authorize_url(config, redirect_uri, pkce)
             typer.echo("Open this URL to sign in:")
@@ -115,15 +116,19 @@ def login(
         raise _fail(f"could not reach the sign-in service: {error}", 2) from None
     try:
         _store(context, auth_dir).set(config.client_id, tokens.dump())
-    except TokenStoreError as error:
+    except OSError as error:
         raise _fail(f"could not store the login: {error}", 2) from None
-    typer.echo(f"logged in as {tokens.email or 'an unnamed account'}")
+    typer.echo(f"logged in as {_shown(tokens.email)}")
+
+
+def _shown(email: str | None) -> str:
+    return plain(email) if email else "an unnamed account"
 
 
 def _stored(context: typer.Context, client_id: str, auth_dir: Path | None) -> Tokens | None:
     try:
         return Tokens.load(_store(context, auth_dir).get(client_id))
-    except TokenStoreError as error:
+    except OSError as error:
         raise _fail(f"could not read the stored login: {error}", 2) from None
 
 
@@ -136,12 +141,17 @@ def logout(
     """Remove the stored login and ask the provider to revoke its refresh token."""
     try:
         account = require_client_id(client_id)
-        base = check_url(auth_url) if auth_url else None
     except ConfigError as error:
         raise _fail(str(error), 2) from None
+    base = None
+    if auth_url:
+        try:
+            base = check_url(auth_url)
+        except ConfigError as error:
+            typer.echo(f"warning: {error}; the token was not revoked", err=True)
     try:
         stored = Tokens.load(_store(context, auth_dir).get(account))
-    except TokenStoreError as error:
+    except OSError as error:
         typer.echo(f"warning: {error}; the token was not revoked", err=True)
         stored = None
     if stored is not None and stored.refresh_token:
@@ -172,5 +182,5 @@ def whoami(
         raise _fail("no one is logged in; run agentctl login", 1)
     expires = datetime.fromtimestamp(stored.expires_at, UTC)
     verb = "expires" if expires > datetime.now(UTC) else "expired"
-    typer.echo(stored.email or "an unnamed account")
+    typer.echo(_shown(stored.email))
     typer.echo(f"access token {verb} {expires:%Y-%m-%d %H:%M:%S} UTC")

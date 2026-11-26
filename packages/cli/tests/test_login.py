@@ -22,8 +22,9 @@ runner = CliRunner()
 class Browser:
     """Plays the browser: finds the URL login printed, visits it, and follows the redirect."""
 
-    def __init__(self, stray: bool = False) -> None:
+    def __init__(self, stray: bool = False, refused: bool = False) -> None:
         self.stray = stray
+        self.refused = refused
         self.url = ""
         self.page = ""
         self.stray_status = 0
@@ -49,8 +50,12 @@ class Browser:
                 with pytest.raises(urllib.error.HTTPError) as caught:
                     urllib.request.urlopen(other, timeout=5)
                 self.stray_status = caught.value.code
-            with urllib.request.urlopen(self.url, timeout=10) as response:
-                self.page = response.read().decode()
+            try:
+                with urllib.request.urlopen(self.url, timeout=10) as response:
+                    self.page = response.read().decode()
+            except urllib.error.HTTPError as refusal:
+                if not self.refused or refusal.code != 400:
+                    raise
         except BaseException as error:
             self.error = error
 
@@ -188,7 +193,6 @@ def test_browser_is_opened_unless_disabled(idp: FakeIdp, monkeypatch: pytest.Mon
 @pytest.mark.parametrize(
     ("mode", "expected"),
     [
-        ("wrong_state", "state did not match"),
         ("error", "access_denied: the owner said no"),
         ("no_code", "no authorization code"),
     ],
@@ -245,7 +249,7 @@ def test_output_and_callback_page_hold_no_secrets(idp: FakeIdp) -> None:
     assert browser.page
 
 
-@pytest.mark.parametrize("mode", ["wrong_state", "error", "no_code"])
+@pytest.mark.parametrize("mode", ["error", "no_code"])
 def test_refusals_hold_no_secrets(idp: FakeIdp, mode: str) -> None:
     idp.authorize_mode = mode
     result = login(idp, MemoryStore())
@@ -596,4 +600,85 @@ def test_logout_removes_a_symlinked_login_and_leaves_its_target(
 def test_logout_with_nothing_stored_succeeds(idp: FakeIdp) -> None:
     result = runner.invoke(app, logout_args(idp))
     assert result.exit_code == 0, result.output
+    assert idp.revoke_requests == []
+
+
+def test_control_characters_in_the_email_never_reach_the_terminal(
+    idp: FakeIdp, auth_directory: Path
+) -> None:
+    idp.id_overrides = {"email": "owner\x1b[2J\r\n@example.com"}
+    file_login_result = login(idp, MemoryStore())
+    assert file_login_result.exit_code == 0, file_login_result.output
+    assert "\x1b" not in file_login_result.output
+    assert "\r" not in file_login_result.output
+    assert (
+        file_login_result.output.strip().splitlines()[-1] == "logged in as owner?[2J??@example.com"
+    )
+    store = MemoryStore()
+    store.set(CLIENT_ID, Tokens("a", None, time.time() + 600, "x\x1b]0;pwn\x07y", "s").dump())
+    shown = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID], obj=store)
+    assert "\x1b" not in shown.output
+    assert "\x07" not in shown.output
+    assert shown.output.splitlines()[0] == "x?]0;pwn?y"
+
+
+def test_a_long_email_is_cut(idp: FakeIdp) -> None:
+    store = MemoryStore()
+    store.set(CLIENT_ID, Tokens("a", None, time.time() + 600, "e" * 5000, "s").dump())
+    shown = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID], obj=store)
+    assert len(shown.output.splitlines()[0]) == 200
+
+
+def broken_store(tmp_path: Path) -> str:
+    return str(tmp_path / "file" / "auth")
+
+
+def test_a_store_that_cannot_be_used_is_a_message_for_every_command(
+    idp: FakeIdp, tmp_path: Path
+) -> None:
+    (tmp_path / "file").write_text("not a directory")
+    where = ["--auth-dir", broken_store(tmp_path), "--client-id", CLIENT_ID]
+    for command in (["whoami"], ["logout", "--auth-url", idp.url]):
+        result = runner.invoke(app, [*command, *where])
+        assert isinstance(result.exception, SystemExit), result.output
+        assert result.exit_code == 2
+        assert "Traceback" not in result.output
+    with Browser():
+        args = ["login", "--auth-url", idp.url, "--issuer", idp.issuer, "--port", "0"]
+        stored = runner.invoke(app, [*args, "--no-browser", *where])
+    assert isinstance(stored.exception, SystemExit), stored.output
+    assert stored.exit_code == 2
+    assert "could not store the login" in stored.output
+
+
+def test_a_read_only_parent_is_a_message_not_a_traceback(idp: FakeIdp, tmp_path: Path) -> None:
+    parent = tmp_path / "ro"
+    parent.mkdir(mode=0o500)
+    with Browser():
+        result = runner.invoke(
+            app,
+            [
+                *("login", "--auth-url", idp.url, "--issuer", idp.issuer),
+                *("--client-id", CLIENT_ID, "--port", "0", "--no-browser"),
+                *("--auth-dir", str(parent / "auth")),
+            ],
+        )
+    parent.chmod(0o700)
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code == 2
+    assert "could not store the login" in result.output
+
+
+@pytest.mark.parametrize(
+    "bad", ["http://example.com", "not a url", "https://u@host.example", "ftp://x"]
+)
+def test_logout_with_an_unusable_url_still_removes_the_login(
+    idp: FakeIdp, auth_directory: Path, bad: str
+) -> None:
+    file = file_login(idp, auth_directory)
+    result = runner.invoke(app, ["logout", "--auth-url", bad, "--client-id", CLIENT_ID])
+    assert result.exit_code == 0, result.output
+    assert "warning" in result.output
+    assert "logged out" in result.output
+    assert not file.exists()
     assert idp.revoke_requests == []
