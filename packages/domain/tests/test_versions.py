@@ -24,10 +24,12 @@ def test_version_file_matches_release_manifest() -> None:
     assert (ROOT / "version.txt").read_text().strip() == RELEASED
 
 
-def test_root_has_no_static_version() -> None:
-    project = load(ROOT / "pyproject.toml")["project"]
-    assert "version" not in project
-    assert project["dynamic"] == ["version"]
+def test_root_reads_version_from_version_file() -> None:
+    data = load(ROOT / "pyproject.toml")
+    assert "version" not in data["project"]
+    assert data["project"]["dynamic"] == ["version"]
+    assert data["build-system"]["build-backend"] == "hatchling.build"
+    assert data["tool"]["hatch"]["version"]["path"] == "version.txt"
 
 
 @pytest.mark.parametrize("package", PACKAGES)
