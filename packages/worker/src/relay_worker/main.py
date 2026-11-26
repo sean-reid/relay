@@ -9,6 +9,7 @@ import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_domain.states import RunState
 from relay_store.local import LocalStore, default_root
@@ -84,6 +85,14 @@ def _parser() -> argparse.ArgumentParser:
         "for tests and dry runs against relay_gateway.fake_provider",
     )
     add_commit_as(run)
+    run.add_argument(
+        "--candidate-scan",
+        metavar="COMMAND",
+        default=os.environ.get("RELAY_CANDIDATE_SCAN"),
+        help="run COMMAND COMMIT_SUBJECT PATH... on the lines each candidate adds before its "
+        "checks; COMMIT_SUBJECT holds the commit subject and is always the first path "
+        "(default: $RELAY_CANDIDATE_SCAN); a nonzero exit refuses the candidate",
+    )
     return parser
 
 
@@ -107,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
                 api_base=args.provider_base,
                 ignore_damaged_evidence=args.ignore_damaged_evidence,
                 identity=args.commit_as,
+                candidate_scan=parse_command(args.candidate_scan),
             )
         lines = attempt_lines(store, record.run_id)
     except KeyboardInterrupt:

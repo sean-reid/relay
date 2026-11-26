@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
 
+from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import DockerSandbox, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
@@ -124,6 +125,7 @@ def work_run(
     api_base: str | None = None,
     ignore_damaged_evidence: bool = False,
     identity: CommitIdentity = PLACEHOLDER,
+    candidate_scan: CandidateScan | None = None,
     warn: Callable[[str], None] = _stderr,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
@@ -168,4 +170,5 @@ def work_run(
                 ),
                 runner=ContainerRunner(sandbox),
                 identity=identity,
+                candidate_scan=candidate_scan,
             )

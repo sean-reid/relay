@@ -161,6 +161,31 @@ def test_a_task_whose_writable_paths_are_all_protected_could_write_nothing(
     ]
 
 
+@pytest.mark.parametrize(
+    ("writable", "refused"),
+    [
+        (".github/**", True),
+        (".github/workflows/*.yml", True),
+        ("CHANGELOG.md", True),
+        ("docs/CLAUDE.md", True),
+        ("docs/agents.md", True),
+        ("docs/**", False),
+        ("*.md", False),
+        ("**/*.md", False),
+    ],
+)
+def test_a_task_that_can_only_write_reserved_paths_could_write_nothing(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any], writable: str, refused: bool
+) -> None:
+    run_data["tasks"][0]["writable_paths"] = [writable]
+    manifest = RunManifest.model_validate(run_data)
+    problems = bundle_problems(manifest, AcceptanceManifest.model_validate(acceptance_data))
+    expected = [
+        "every writable path of task rust-implementation is reserved, so it could write nothing"
+    ]
+    assert problems == (expected if refused else [])
+
+
 def test_an_unpinned_command_check_is_a_warning(
     run_data: dict[str, Any], acceptance_data: dict[str, Any]
 ) -> None:

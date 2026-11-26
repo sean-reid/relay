@@ -3,7 +3,9 @@
 import os
 import re
 import shutil
+import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +20,10 @@ CLEAN = ("-c", "core.hooksPath=/dev/null")
 
 
 class WorkspaceError(Exception):
+    pass
+
+
+class TooLargeError(Exception):
     pass
 
 
@@ -240,3 +246,91 @@ class Workspace:
         if self.ref(name) == expected:
             raise GitError(f"git update-ref failed: {done.stderr.decode(errors='replace').strip()}")
         return False
+
+    def subject(self, commit: str) -> str:
+        return self._text(self.repo, "log", "-1", "--format=%s", commit)
+
+    def _stream(self, args: tuple[str, ...], limit: int, timeout: float) -> bytes:
+        """Output of a git command in this repository, refused past `limit` bytes or `timeout`."""
+        env = os.environ | {"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"} | self._env
+        process = subprocess.Popen(
+            ["git", "-C", str(self.repo), *CLEAN, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
+        assert process.stdout is not None
+        late = threading.Event()
+
+        def expire() -> None:
+            late.set()
+            process.kill()
+
+        timer = threading.Timer(timeout, expire)
+        timer.start()
+        try:
+            data = process.stdout.read(limit + 1)
+            if len(data) > limit:
+                raise TooLargeError("the diff is larger than the scan can hold")
+            status = process.wait()
+        finally:
+            timer.cancel()
+            process.kill()
+            process.wait()
+            process.stdout.close()
+        if late.is_set():
+            raise GitError(f"git {args[0]} timed out after {timeout:g} seconds")
+        if status != 0:
+            raise GitError(f"git {args[0]} failed with status {status}")
+        return data
+
+    def added_lines(
+        self,
+        base: str,
+        commit: str,
+        *,
+        max_files: int,
+        max_bytes: int,
+        max_stream: int,
+        timeout: float = 60,
+    ) -> dict[str, bytes]:
+        """For each regular file `commit` adds or changes against `base`, the lines it adds.
+
+        Every file is read as text, whatever git thinks of it. Deletions and entries that are not
+        regular files are left out. More than `max_files` files, `max_bytes` of added text, or
+        `max_stream` bytes of added and removed text together raises TooLargeError. A type change
+        is two patches for one record, a delete and then a create; the create is the one read.
+        """
+        raw = (
+            *("diff-tree", "-r", "-z", "--raw", "-p", "-U0", "--no-renames", "--text"),
+            *("--no-ext-diff", "--no-textconv", "--no-abbrev", "--diff-filter=AMT", base, commit),
+        )
+        data = self._stream(raw, max_stream, timeout)
+        entries: list[tuple[str, str, str]] = []
+        at = 0
+        while data[at : at + 1] == b":":
+            header_end = data.index(b"\0", at)
+            path_end = data.index(b"\0", header_end + 1)
+            fields = data[at:header_end].decode().split(" ")
+            path = data[header_end + 1 : path_end].decode(errors="surrogateescape")
+            entries.append((fields[1], fields[-1], path))
+            at = path_end + 1
+        blocks = (b"\n" + data[at:].lstrip(b"\0")).split(b"\ndiff --git ")[1:]
+        wanted = sum(2 if status == "T" else 1 for _, status, _ in entries)
+        if len(blocks) != wanted:
+            raise GitError(f"git gave {len(blocks)} patches for {len(entries)} changed files")
+        found: dict[str, bytes] = {}
+        total = 0
+        position = 0
+        for mode, status, path in entries:
+            position += 2 if status == "T" else 1
+            if mode not in ("100644", "100755"):
+                continue
+            _, _, hunks = blocks[position - 1].partition(b"\n@@ ")
+            lines = hunks.split(b"\n")[1:] if hunks else []
+            text = b"".join(line[1:] + b"\n" for line in lines if line[:1] == b"+")
+            total += len(text)
+            if len(found) >= max_files or total > max_bytes:
+                raise TooLargeError(f"more than {max_files} files or {max_bytes} bytes were added")
+            found[path] = text
+        return found

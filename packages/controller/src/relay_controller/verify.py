@@ -4,10 +4,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from relay_controller.candidate_scan import CandidateScan, printable, scan_candidate
 from relay_controller.checks import LOCAL, CheckRunner, run_checks
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
-from relay_domain.identifiers import glob_covers, may_write
+from relay_domain.identifiers import glob_covers, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 
@@ -63,10 +64,18 @@ KINDS = {"120000": "a symlink", "160000": "a gitlink"}
 
 def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefinition]) -> list[str]:
     return [
-        f"{path} is protected by check {definition.id}"
+        f"{printable(path)} is protected by check {definition.id}"
         for path in paths
         for definition in definitions
         if any(glob_covers(pattern, path) for pattern in definition.protected_paths)
+    ]
+
+
+def reserved_problems(paths: Sequence[str]) -> list[str]:
+    return [
+        f"{printable(path)} is reserved: no candidate may change it"
+        for path in paths
+        if is_reserved(path)
     ]
 
 
@@ -85,11 +94,12 @@ def scope_problems(
     changes = workspace.changes(base, candidate)
     for change in changes:
         if not may_write(task.writable_paths, change.path):
-            problems.append(f"{change.path} is outside the task's writable paths")
+            problems.append(f"{printable(change.path)} is outside the task's writable paths")
         if not change.deleted and change.mode not in REGULAR_MODES:
             kind = KINDS.get(change.mode, f"mode {change.mode}")
-            problems.append(f"{change.path} is {kind}, not a regular file")
-    return problems + protected_problems([change.path for change in changes], protecting)
+            problems.append(f"{printable(change.path)} is {kind}, not a regular file")
+    paths = [change.path for change in changes]
+    return problems + reserved_problems(paths) + protected_problems(paths, protecting)
 
 
 def checked(
@@ -120,10 +130,18 @@ def verify(
     evidence: str,
     protecting: Sequence[CheckDefinition],
     runner: CheckRunner = LOCAL,
+    scan: CandidateScan | None = None,
 ) -> Verdict:
     problems = scope_problems(workspace, task, base, candidate, protecting)
     if problems:
         return Verdict(problems=tuple(problems))
+    scanned: tuple[CheckRecord, ...] = ()
+    if scan is not None:
+        record = scan_candidate(workspace, scan, base, candidate, run_directory, evidence)
+        if record.outcome is not CheckOutcome.PASSED:
+            return Verdict(checks=(record,))
+        scanned = (record,)
     return Verdict(
-        checks=checked(workspace, definitions, candidate, name, run_directory, evidence, runner)
+        checks=scanned
+        + checked(workspace, definitions, candidate, name, run_directory, evidence, runner)
     )

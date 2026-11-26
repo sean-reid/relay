@@ -9,7 +9,7 @@ from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_domain.bundle import BundleIndex, SourceRecord
 from relay_domain.loading import load_yaml
-from repo_fixture import Repo
+from repo_fixture import OWNERS, Repo
 
 
 def test_a_clean_checkout_prepares_a_complete_bundle(repo: Repo, handoff: Path) -> None:
@@ -75,7 +75,7 @@ def test_selected_dirty_work_is_bundled_as_a_checkpoint(repo: Repo, handoff: Pat
     context["tasks"]["rust-implementation"][0]["sha256"] = digest
     (handoff / "context.json").write_text(json.dumps(context))
 
-    result = prepare(handoff, repo.root, include=("src/lib.rs",))
+    result = prepare(handoff, repo.root, include=("src/lib.rs",), owner_emails=OWNERS)
     assert result.problems == []
     record = SourceRecord.model_validate_json((handoff / "source.json").read_text())
     assert record.checkpoint
@@ -277,6 +277,20 @@ def test_a_task_that_could_write_nothing_is_refused(repo: Repo, handoff: Path) -
     ]
 
 
+def test_a_task_that_may_only_write_reserved_paths_is_refused(repo: Repo, handoff: Path) -> None:
+    path = handoff / "run.yaml"
+    path.write_text(
+        path.read_text().replace(
+            'writable_paths: ["src/**"]', 'writable_paths: [".github/**", "CHANGELOG.md"]'
+        )
+    )
+    result = prepare(handoff, repo.root)
+    assert not result.ready
+    assert result.problems == [
+        "every writable path of task rust-implementation is reserved, so it could write nothing"
+    ]
+
+
 def test_the_command_warns_when_a_task_may_write_another_tasks_protected_path(
     repo: Repo, handoff: Path
 ) -> None:
@@ -292,3 +306,21 @@ def test_the_command_warns_when_a_task_may_write_another_tasks_protected_path(
         "warning: task documentation may write tests/**, which check rust-tests protects, "
         "so the task's candidate will be refused if it does"
     ) in done.output
+
+
+def test_the_owner_address_comes_from_the_flag_or_the_environment(
+    repo: Repo, handoff: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write("src/lib.rs", "pub fn reach() { todo!() }\n")
+    args = ["prepare", str(handoff), "--repo", str(repo.root), "--include", "src/lib.rs"]
+    monkeypatch.delenv("RELAY_OWNER_EMAIL", raising=False)
+    refused = CliRunner().invoke(app, args)
+    assert refused.exit_code == 1
+    assert "no --owner-email is set" in refused.output
+    assert repo.git("for-each-ref", "refs/relay/checkpoints") == ""
+
+    wrong = CliRunner().invoke(app, [*args, "--owner-email", "other@x.test"])
+    assert "fixture@example.invalid, which is not an --owner-email address" in wrong.output
+
+    monkeypatch.setenv("RELAY_OWNER_EMAIL", "other@x.test, fixture@example.invalid")
+    assert "problem:" not in CliRunner().invoke(app, args).output.replace("problem: context", "")

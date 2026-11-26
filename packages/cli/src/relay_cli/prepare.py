@@ -56,7 +56,11 @@ class Prepared:
 
 
 def prepare(
-    directory: Path, repo: Path, include: tuple[str, ...] = (), exclude: tuple[str, ...] = ()
+    directory: Path,
+    repo: Path,
+    include: tuple[str, ...] = (),
+    exclude: tuple[str, ...] = (),
+    owner_emails: tuple[str, ...] = (),
 ) -> Prepared:
     """Capture the source, validate every bundle file, and write the index and the report."""
     result = Prepared(directory=directory)
@@ -73,7 +77,7 @@ def prepare(
         )
         return _finish(result)
 
-    captured = capture(repo, include, exclude, ignore=directory)
+    captured = capture(repo, include, exclude, ignore=directory, owner_emails=owner_emails)
     result.source = captured
     result.problems += captured.problems
     if captured.problems:

@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.session import (
@@ -23,6 +24,7 @@ from relay_controller.verify import (
     checked,
     describe,
     protected_problems,
+    reserved_problems,
     verify,
 )
 from relay_controller.worker import Assignment, Worker
@@ -49,6 +51,7 @@ def carry(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     runner: CheckRunner = LOCAL,
     identity: CommitIdentity = PLACEHOLDER,
+    candidate_scan: CandidateScan | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -60,7 +63,7 @@ def carry(
         record = store.run(run_id)
         if record.state not in CARRIED:
             return record
-        return _Session(store, record, make_worker, clock, runner, identity).carry()
+        return _Session(store, record, make_worker, clock, runner, identity, candidate_scan).carry()
 
 
 @contextlib.contextmanager
@@ -327,6 +330,7 @@ class _Session(Session):
                 f"tasks/{task.id}/attempts/{attempt.number}/checks",
                 self._run_definitions(),
                 self.runner,
+                self.candidate_scan,
             )
         except GitError as error:
             self._turn_down(record, attempt, error)
@@ -415,10 +419,8 @@ class _Session(Session):
         candidate = self._candidate()
         definitions = self._run_definitions()
         try:
-            violations = protected_problems(
-                self.workspace.changed_paths(self.record.source_commit, candidate.head),
-                definitions,
-            )
+            changed = self.workspace.changed_paths(self.record.source_commit, candidate.head)
+            violations = reserved_problems(changed) + protected_problems(changed, definitions)
         except GitError as error:
             return self._move_run(
                 RunState.FAILED, f"git could not process the combined candidate: {error}"

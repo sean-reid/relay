@@ -99,13 +99,15 @@ def capture(
     exclude: tuple[str, ...] = (),
     *,
     ignore: Path | None = None,
+    owner_emails: tuple[str, ...] = (),
 ) -> Capture:
     """Decide the source commit for a handoff.
 
     Every tracked change must be named by `include` or `exclude`. Untracked files are left
     out unless included. Included work is committed to a checkpoint ref beside the owner's
     branch; the branch, the index, and the working tree are not changed. Files under
-    `ignore`, the handoff directory itself, are not source and are not listed.
+    `ignore`, the handoff directory itself, are not source and are not listed. A checkpoint is
+    made only when the address git would put on it, as author and committer, is in `owner_emails`.
     """
     checkout = inspect(repo)
     root = checkout.root
@@ -144,8 +146,12 @@ def capture(
 
     if chosen and not result.problems:
         try:
-            result.commit = _checkpoint(checkout, chosen)
-            result.problems += _inexact(root, checkout.head, result.commit, chosen)
+            identity = _identity(root)
+            result.problems += _unlisted(identity, owner_emails)
+            if not result.problems:
+                result.commit = _checkpoint(checkout, chosen)
+                result.problems += _inexact(root, checkout.head, result.commit, chosen)
+                result.problems += _misattributed(root, result.commit, identity)
         except (GitError, OSError) as error:
             result.problems.append(f"could not checkpoint the selected work: {error}")
         result.captured = chosen
@@ -176,6 +182,45 @@ def _exists(root: Path, head: str, path: str) -> bool:
     if file.exists() or file.is_symlink():
         return True
     return git(root, "cat-file", "-e", f"{head}:{path}", check=False).returncode == 0
+
+
+def _address(ident: str) -> str:
+    return ident[ident.rindex("<") + 1 : ident.rindex(">")]
+
+
+def _identity(root: Path) -> tuple[str, str]:
+    """The author and committer addresses git would put on a commit made in `root`."""
+    return (
+        _address(text(root, "var", "GIT_AUTHOR_IDENT")),
+        _address(text(root, "var", "GIT_COMMITTER_IDENT")),
+    )
+
+
+def _unlisted(identity: tuple[str, str], allowed: tuple[str, ...]) -> list[str]:
+    known = {item.strip().lower() for item in allowed if item.strip()}
+    author, committer = identity
+    carried = author if author == committer else f"{author} as author and {committer} as committer"
+    advice = "commit the work yourself, or pass --owner-email to allow the address"
+    if not known:
+        return [
+            f"the tree has uncommitted work, and a checkpoint of it would carry {carried}; "
+            f"no --owner-email is set, so {advice}"
+        ]
+    return [
+        f"the tree has uncommitted work, and a checkpoint of it would carry {address}, "
+        f"which is not an --owner-email address; {advice}"
+        for address in dict.fromkeys(identity)
+        if address.lower() not in known
+    ]
+
+
+def _misattributed(root: Path, commit: str, identity: tuple[str, str]) -> list[str]:
+    made = tuple(text(root, "show", "-s", "--format=%ae%n%ce", commit).split("\n"))
+    if tuple(item.lower() for item in made) == tuple(item.lower() for item in identity):
+        return []
+    return [
+        f"the checkpoint carries {made[0]} and {made[1]}, not the {identity[0]} and {identity[1]} that were checked"
+    ]
 
 
 def _checkpoint(checkout: Checkout, paths: tuple[str, ...]) -> str:

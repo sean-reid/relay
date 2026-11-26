@@ -113,6 +113,29 @@ def glob_covers(pattern: str, path: str) -> bool:
     )
 
 
+RESERVED_PATHS = (
+    ".github",
+    ".github/**",
+    ".githooks",
+    ".githooks/**",
+    "CHANGELOG.md",
+    ".release-please-manifest.json",
+    "release-please-config.json",
+    ".claude",
+    ".claude/**",
+    "CLAUDE.md",
+    "**/CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    "**/AGENTS.md",
+)
+
+
+def is_reserved(path: str) -> bool:
+    """Whether `path` is one no candidate may add, edit, or delete."""
+    return any(glob_covers(pattern, path) for pattern in RESERVED_PATHS)
+
+
 def may_write(patterns: tuple[str, ...], path: str) -> bool:
     """Whether a task holding `patterns` may write `path`.
 
