@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import UTC, datetime
 
 from bundle_fixture import Bundle
@@ -214,6 +215,8 @@ def test_damaged_evidence_leaves_those_cells_empty(store: LocalStore, bundle: Bu
     _evidence(store, run_id, "dup.json", '{"task_id": "x", "task_id": "y"}')
     (directory / "ab12" / "binary.json").write_bytes(b"\xff\xfe")
     (directory / "folder.json").mkdir()
+    os.mkfifo(directory / "ab12" / "pipe.json")
+    (directory / "ab12" / "link.json").symlink_to(directory / "ab12" / "strangers.json")
     (directory / "ab12" / "huge.json").write_text(" " * ((1 << 20) + 1))
     _evidence(store, run_id, "strangers.json", _file(1, task_id="elsewhere"))
     damaged = _file(2, model=["x"], effort=None, turns=True, requests=-1.5, ledger_usd="9" * 40)
