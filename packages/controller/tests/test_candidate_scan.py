@@ -74,7 +74,7 @@ def plant_files(**files: str) -> Callable[[Path], None]:
     return plant
 
 
-def api_attempts(store: LocalStore, run_id: str) -> list[Any]:
+def api_attempts(store: LocalStore, run_id: str) -> tuple[Any, ...]:
     return store.attempts(run_id, "api")
 
 

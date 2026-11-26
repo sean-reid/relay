@@ -24,7 +24,10 @@ def writable_everywhere(run: dict[str, Any]) -> None:
 
 
 def edit(path: str) -> Callable[[Path], None]:
-    return lambda tree: (tree / path).write_text("edited\n")
+    def plant(tree: Path) -> None:
+        (tree / path).write_text("edited\n")
+
+    return plant
 
 
 def add(path: str) -> Callable[[Path], None]:

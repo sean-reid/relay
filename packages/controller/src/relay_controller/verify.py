@@ -133,7 +133,7 @@ def verify(
     problems = scope_problems(workspace, task, base, candidate, protecting)
     if problems:
         return Verdict(problems=tuple(problems))
-    scanned = ()
+    scanned: tuple[CheckRecord, ...] = ()
     if scan is not None:
         record = scan_candidate(workspace, scan, base, candidate, run_directory, evidence)
         if record.outcome is not CheckOutcome.PASSED:
