@@ -24,6 +24,7 @@ from relay_cli.auth import (
     revoke,
 )
 from relay_cli.callback import CALLBACK_PATH, CallbackListener, PortInUseError
+from relay_cli.config import CliConfig, EnvFileError, resolve
 from relay_cli.tokenstore import FileStore, default_directory
 from relay_cli.verify import MAX_TIMESTAMP
 
@@ -49,11 +50,11 @@ ClientIdOption = Annotated[
     typer.Option("--client-id", envvar="RELAY_CLI_CLIENT_ID", help="The CLI app client id."),
 ]
 ScopesOption = Annotated[
-    str,
+    str | None,
     typer.Option(
         "--scopes",
         envvar="RELAY_AUTH_SCOPES",
-        help="Space separated scopes. Set this when name_prefix is not relay.",
+        help=f"Space separated scopes (default: {DEFAULT_SCOPES}). Set this when name_prefix is not relay.",
     ),
 ]
 AuthDirOption = Annotated[
@@ -71,6 +72,22 @@ def _fail(message: str, code: int) -> typer.Exit:
     return typer.Exit(code)
 
 
+def _settings(
+    context: typer.Context,
+    *,
+    auth_url: str | None = None,
+    issuer: str | None = None,
+    client_id: str | None = None,
+    scopes: str | None = None,
+) -> CliConfig:
+    try:
+        return resolve(
+            context, auth_url=auth_url, issuer=issuer, client_id=client_id, scopes=scopes
+        )
+    except (EnvFileError, OSError, RuntimeError) as error:
+        raise _fail(str(error), 2) from None
+
+
 def _store(context: typer.Context, auth_dir: Path | None) -> TokenStore:
     if isinstance(context.obj, TokenStore):
         return context.obj
@@ -83,14 +100,19 @@ def login(
     client_id: ClientIdOption = None,
     issuer: IssuerOption = None,
     auth_dir: AuthDirOption = None,
-    scopes: ScopesOption = DEFAULT_SCOPES,
+    scopes: ScopesOption = None,
     port: Annotated[int, typer.Option(help="Loopback port for the redirect.")] = 8976,
     timeout: Annotated[float, typer.Option(help="Seconds to wait for the browser.")] = 300,
     no_browser: Annotated[bool, typer.Option(help="Print the URL without opening it.")] = False,
 ) -> None:
     """Sign in as the owner through the browser and keep the tokens in a private file."""
+    settings = _settings(
+        context, auth_url=auth_url, issuer=issuer, client_id=client_id, scopes=scopes
+    )
     try:
-        config = AuthConfig.create(auth_url, client_id, scopes, issuer)
+        config = AuthConfig.create(
+            settings.auth_url, settings.client_id, settings.scopes, settings.issuer
+        )
     except ConfigError as error:
         raise _fail(str(error), 2) from None
     pkce = Pkce.generate()
@@ -151,14 +173,15 @@ def logout(
     auth_dir: AuthDirOption = None,
 ) -> None:
     """Remove the stored login and ask the provider to revoke its refresh token."""
+    settings = _settings(context, auth_url=auth_url, client_id=client_id)
     try:
-        account = require_client_id(client_id)
+        account = require_client_id(settings.client_id)
     except ConfigError as error:
         raise _fail(str(error), 2) from None
     base = None
-    if auth_url:
+    if settings.auth_url:
         try:
-            base = check_url(auth_url)
+            base = check_url(settings.auth_url)
         except ConfigError as error:
             typer.echo(f"warning: {error}; the token was not revoked", err=True)
     try:
@@ -186,7 +209,7 @@ def whoami(
 ) -> None:
     """Show who is logged in and when the access token expires."""
     try:
-        account = require_client_id(client_id)
+        account = require_client_id(_settings(context, client_id=client_id).client_id)
     except ConfigError as error:
         raise _fail(str(error), 2) from None
     stored = _stored(context, account, auth_dir)

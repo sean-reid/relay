@@ -10,9 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
-from relay_cli.config import CONFIG_META_KEY, EnvFileError
-from relay_cli.config import default_path as default_env_path
-from relay_cli.config import load as load_config
+from relay_cli.config import ENV_FILE_META_KEY
 from relay_cli.github_app import AppSession, configuration
 from relay_cli.login_commands import login, logout, whoami
 from relay_cli.prepare import prepare as prepare_bundle
@@ -61,14 +59,7 @@ def _root(
         ),
     ] = None,
 ) -> None:
-    try:
-        config = load_config(env_file or default_env_path())
-    except (EnvFileError, OSError) as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(2) from None
-    context.meta[CONFIG_META_KEY] = config
-    defaults = config.option_defaults()
-    context.default_map = {name: dict(defaults) for name in ("login", "logout", "whoami")}
+    context.meta[ENV_FILE_META_KEY] = env_file
 
 
 app.command()(login)

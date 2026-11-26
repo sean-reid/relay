@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import typer
+
 from relay_cli.tokenstore import TokenStoreError, require_safe_parent
 
 MAX_BYTES = 65536
@@ -16,13 +18,8 @@ ENV_KEYS = (
     "RELAY_CLI_CLIENT_ID",
     "RELAY_AUTH_SCOPES",
 )
-OPTION_FOR_KEY = {
-    "RELAY_AUTH_URL": "auth_url",
-    "RELAY_AUTH_ISSUER": "issuer",
-    "RELAY_CLI_CLIENT_ID": "client_id",
-    "RELAY_AUTH_SCOPES": "scopes",
-}
-CONFIG_META_KEY = "relay.config"
+ENV_FILE_META_KEY = "relay.env_file"
+MAX_SHOWN_KEY = 40
 
 
 class EnvFileError(ValueError):
@@ -47,10 +44,28 @@ class CliConfig:
             scopes=values.get("RELAY_AUTH_SCOPES") or None,
         )
 
-    def option_defaults(self) -> dict[str, str]:
-        """Defaults keyed by command parameter name; flags outrank them."""
-        found = {name: getattr(self, name) for name in OPTION_FOR_KEY.values()}
-        return {name: value for name, value in found.items() if value}
+
+def resolve(
+    context: typer.Context,
+    *,
+    auth_url: str | None = None,
+    issuer: str | None = None,
+    client_id: str | None = None,
+    scopes: str | None = None,
+) -> CliConfig:
+    """Fill the settings a flag or the environment left unset from the env file, read on first use.
+
+    Raises EnvFileError, or OSError or RuntimeError when the file's location cannot be resolved.
+    """
+    stored = context.meta.get(ENV_FILE_META_KEY)
+    found = load(stored or default_path())
+    return CliConfig(
+        api_url=found.api_url,
+        auth_url=auth_url or found.auth_url,
+        issuer=issuer or found.issuer,
+        client_id=client_id or found.client_id,
+        scopes=scopes or found.scopes,
+    )
 
 
 def default_path() -> Path:
@@ -83,11 +98,15 @@ def parse(text: str, path: Path) -> dict[str, str]:
         if not separator or not key:
             raise EnvFileError(f"{path}:{number}: expected KEY=value")
         if key not in ENV_KEYS:
-            raise EnvFileError(f"{path}:{number}: {key!r} is not a setting agentctl reads")
+            raise EnvFileError(f"{path}:{number}: {_shown(key)} is not a setting agentctl reads")
         if key in values:
             raise EnvFileError(f"{path}:{number}: {key} is set twice")
         values[key] = _unquoted(value.strip(), path, number)
     return values
+
+
+def _shown(key: str) -> str:
+    return repr(key if len(key) <= MAX_SHOWN_KEY else key[:MAX_SHOWN_KEY] + "...")
 
 
 def _unquoted(value: str, path: Path, number: int) -> str:
@@ -112,7 +131,9 @@ def _read_text(path: Path) -> str | None:
         except TokenStoreError as error:
             raise EnvFileError(str(error)) from None
         try:
-            descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+            descriptor = os.open(
+                path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+            )
         except FileNotFoundError:
             return None
         except OSError as error:

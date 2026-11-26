@@ -1,10 +1,12 @@
+import os
+import time
 from pathlib import Path
 
 import pytest
 from idp_fixture import CLIENT_ID, EMAIL, FakeIdp
 from test_login import Browser, runner
 
-from relay_cli.auth import DEFAULT_SCOPES, MemoryStore, Tokens
+from relay_cli.auth import MemoryStore, Tokens
 from relay_cli.config import CliConfig, EnvFileError, load
 from relay_cli.main import app
 
@@ -194,7 +196,9 @@ def test_login_without_scopes_in_the_file_uses_the_defaults(idp: FakeIdp, env_fi
     with Browser():
         result = runner.invoke(app, ["login", "--port", "0", "--no-browser"], obj=MemoryStore())
     assert result.exit_code == 0, result.output
-    assert idp.authorize_queries[0]["scope"] == DEFAULT_SCOPES
+    assert (
+        idp.authorize_queries[0]["scope"] == "openid email relay-api/runs:read relay-api/runs:write"
+    )
 
 
 def test_environment_and_flags_beat_the_file_in_login(idp: FakeIdp, env_file: Path) -> None:
@@ -233,11 +237,58 @@ def test_whoami_and_logout_read_the_client_id_from_the_file(env_file: Path) -> N
     assert result.exit_code == 0, result.output
 
 
-def test_a_bad_file_stops_the_command_with_the_line(env_file: Path) -> None:
+def test_a_bad_file_stops_whoami_with_the_line(env_file: Path) -> None:
     write(env_file, "RELAY_AUTH_URL=x\nnope\n")
     result = runner.invoke(app, ["whoami"], obj=MemoryStore())
     assert result.exit_code == 2
     assert f"{env_file}:2: expected KEY=value" in result.output
+
+
+def test_a_bad_file_does_not_touch_commands_that_ignore_it(env_file: Path, tmp_path: Path) -> None:
+    write(env_file, "nope\n")
+    result = runner.invoke(app, ["prepare", str(tmp_path)])
+    assert result.exit_code == 2
+    assert "has no run.yaml" in result.output
+    assert "expected KEY=value" not in result.output
+    result = runner.invoke(app, ["login", "--help"])
+    assert result.exit_code == 0
+    assert "--auth-url" in result.output
+
+
+def test_environment_beats_the_file_for_whoami_and_logout(env_file: Path) -> None:
+    write(env_file, "RELAY_CLI_CLIENT_ID=from-file\n")
+    store = MemoryStore()
+    store.set("from-env", Tokens("tok", None, time.time() + 3600, "a@example.test", "sub").dump())
+    env = {"RELAY_CLI_CLIENT_ID": "from-env"}
+    result = runner.invoke(app, ["whoami"], obj=store, env=env)
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[0] == "a@example.test"
+    assert runner.invoke(app, ["logout"], obj=store, env=env).exit_code == 0
+    assert store.get("from-env") is None
+
+
+def test_a_url_with_credentials_never_reaches_the_output(env_file: Path) -> None:
+    write(env_file, "RELAY_AUTH_URL=https://user:secret@host\nRELAY_CLI_CLIENT_ID=c\n")
+    result = runner.invoke(app, ["login", "--issuer", "https://i.example.test", "--no-browser"])
+    assert result.exit_code == 2
+    assert "RELAY_AUTH_URL" in result.output
+    assert "secret" not in result.output
+
+
+def test_a_long_unknown_key_is_cut_short(tmp_path: Path) -> None:
+    path = write(tmp_path / "env", "K" * 200 + "=x\n")
+    with pytest.raises(EnvFileError) as caught:
+        load(path, {})
+    assert "K" * 41 not in str(caught.value)
+
+
+def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
+    path = tmp_path / "env"
+    os.mkfifo(path, 0o600)
+    started = time.monotonic()
+    with pytest.raises(EnvFileError, match="regular file"):
+        load(path, {})
+    assert time.monotonic() - started < 2
 
 
 def test_env_file_override_variable_points_at_another_file(

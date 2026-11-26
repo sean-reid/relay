@@ -101,7 +101,7 @@ def check_url(url: str, name: str = "RELAY_AUTH_URL") -> str:
     clean = host and "@" not in parts.netloc and "?" not in url and "#" not in url
     if (parts.scheme == "https" or plain) and clean:
         return url.rstrip("/")
-    raise ConfigError(f"{name} must be an https URL, or http on a loopback host: {url}")
+    raise ConfigError(f"{name} must be an https URL, or http on a loopback host")
 
 
 def _is_loopback(host: str) -> bool:
