@@ -23,6 +23,7 @@ dev = [
   "ruff>=0.17.6",
   "mypy>=2.4.1",
   "types-pyyaml>=6.0.12",
+  "boto3-stubs[s3]>=1.44.12",
 ]
 agent = ["claude-agent-sdk==0.2.189"]
 
