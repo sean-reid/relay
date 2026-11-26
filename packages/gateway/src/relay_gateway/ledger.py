@@ -162,8 +162,8 @@ class MemoryLedger:
         A repeat with the same provider request and amount returns the settled record
         unchanged. An actual cost above the reservation is still recorded in full.
         """
-        if actual < 0:
-            raise LedgerError("a settled cost is non-negative")
+        if actual < 0 or not provider_request_id:
+            raise LedgerError("a settlement has a non-negative cost and a provider request id")
         with self._lock:
             record = self._get(request_id)
             if record.state is RequestState.SETTLED:

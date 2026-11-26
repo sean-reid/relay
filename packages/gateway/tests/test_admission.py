@@ -6,6 +6,7 @@ from relay_gateway.admission import Admitter, AttemptBinding, RefusedError
 from relay_gateway.cost import RequestTooLargeError
 from relay_gateway.ledger import InsufficientFundsError, MemoryLedger, RequestState
 from relay_gateway.pricing import PriceCatalog
+from relay_gateway.usage import UnpricedUsageError
 
 BINDING = AttemptBinding(
     run_id="r1",
@@ -161,3 +162,40 @@ def test_simultaneous_requests_on_one_attempt_admit_exactly_one(catalog: PriceCa
         thread.join()
     assert sorted(outcomes) == ["admitted"] + ["concurrent"] * 31
     assert len(ledger.in_flight(BINDING.attempt_scope)) == 1
+
+
+def test_unpriced_usage_leaves_the_request_unknown_with_its_funds_held(
+    catalog: PriceCatalog,
+) -> None:
+    cheap = BINDING.model_copy(update={"model": "small"})
+    admitter, ledger = _setup(catalog)
+    held = admitter.admit(cheap, "q1", model="small", prompt_tokens=10, max_tokens=100)
+    ledger.mark_sent("q1")
+    one_hour = {
+        "cache_creation_input_tokens": 5,
+        "cache_creation": {"ephemeral_1h_input_tokens": 5},
+        "output_tokens": 1,
+    }
+    with pytest.raises(UnpricedUsageError):
+        admitter.settle(
+            cheap, "q1", response_model="small", usage=one_hour, provider_request_id="x"
+        )
+    assert ledger.record("q1").state is RequestState.UNKNOWN
+    assert ledger.allowance(cheap.attempt_scope).reserved == held.reserved
+
+
+def test_an_answering_model_that_cannot_price_the_usage_falls_back_to_the_pinned_price(
+    catalog: PriceCatalog,
+) -> None:
+    admitter, ledger = _setup(catalog)
+    admitter.admit(BINDING, "q1", model="standard", prompt_tokens=10, max_tokens=100)
+    ledger.mark_sent("q1")
+    one_hour = {
+        "cache_creation_input_tokens": 5,
+        "cache_creation": {"ephemeral_1h_input_tokens": 5},
+        "output_tokens": 1,
+    }
+    done = admitter.settle(
+        BINDING, "q1", response_model="small", usage=one_hour, provider_request_id="x"
+    )
+    assert done.record.settled == 5 * 4_000 + 10_000

@@ -89,13 +89,13 @@ def test_a_reservation_is_never_below_any_outcome_it_covers(standard: ModelPrice
         assert settled_nanos(usage, standard) <= bound
 
 
-def test_a_reservation_covers_a_provider_count_that_lands_in_a_dearer_tier(
+def test_a_tier_crossing_overruns_only_by_the_uncounted_tokens(
     small: ModelPrice,
 ) -> None:
     bound = reservation_nanos(100_000, 1_000, small)
     assert bound == 100_000 * 625 + 1_000 * 2_500
     crossed = _usage(cache_write_5m_tokens=100_001, output_tokens=1_000)
-    assert settled_nanos(crossed, small) <= bound + 625
+    assert settled_nanos(crossed, small) - bound == 625
     assert reservation_nanos(100_001, 1_000, small) == 100_001 * 625 + 1_000 * 2_500
 
 
@@ -183,3 +183,24 @@ def test_a_delta_with_a_new_cache_total_replaces_the_old_breakdown() -> None:
     usage = final_stream_usage([start, delta])
     assert usage is not None
     assert (usage.cache_write_5m_tokens, usage.output_tokens) == (140, 9)
+
+
+def test_a_new_cache_total_cannot_erase_reported_one_hour_writes() -> None:
+    start: dict[str, Any] = {
+        "type": "message_start",
+        "message": {
+            "usage": {
+                "cache_creation_input_tokens": 100,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 40,
+                    "ephemeral_1h_input_tokens": 60,
+                },
+            }
+        },
+    }
+    delta: dict[str, Any] = {
+        "type": "message_delta",
+        "usage": {"cache_creation_input_tokens": 140, "output_tokens": 9},
+    }
+    with pytest.raises(UnpricedUsageError, match="disagrees"):
+        final_stream_usage([start, delta])

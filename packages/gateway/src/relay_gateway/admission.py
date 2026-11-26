@@ -11,7 +11,7 @@ from relay_domain.identifiers import Slug
 from relay_gateway.cost import reservation_nanos, settled_nanos
 from relay_gateway.ledger import Ledger, RequestRecord, ScopeBusyError
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
-from relay_gateway.usage import normalize
+from relay_gateway.usage import UnpricedUsageError, normalize
 
 
 class AttemptBinding(Contract):
@@ -107,16 +107,21 @@ class Admitter:
     ) -> Settlement:
         """Settle once, and record which model actually answered.
 
-        If another priced model answered, the dearer of the two prices is charged.
+        If another priced model answered, the dearer of the two prices is charged. Usage with
+        no price leaves the request unknown, holding its funds, and raises.
         """
         if self._ledger.record(request_id).scopes != binding.scopes:
             raise RefusedError("binding", f"request {request_id} belongs to another attempt")
-        normalized = normalize(usage)
-        cost = settled_nanos(normalized, self._catalog.price(binding.model))
+        try:
+            normalized = normalize(usage)
+            cost = settled_nanos(normalized, self._catalog.price(binding.model))
+        except UnpricedUsageError as unpriced:
+            self._ledger.mark_unknown(request_id, str(unpriced))
+            raise
         if response_model != binding.model:
             try:
                 other = settled_nanos(normalized, self._catalog.price(response_model))
-            except UnknownModelError:
+            except (UnknownModelError, UnpricedUsageError):
                 other = 0
             cost = max(cost, other)
         record = self._ledger.settle(request_id, cost, provider_request_id)

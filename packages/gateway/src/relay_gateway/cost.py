@@ -33,9 +33,10 @@ class RequestTooLargeError(Exception):
 def reservation_nanos(prompt_tokens: int, max_output_tokens: int, price: ModelPrice) -> int:
     """Upper bound on what one request can cost.
 
-    Every prompt token is priced at the dearest input-side rate and the output at the enforced
-    ceiling. The provider's own count decides the tier at settlement and may land above the
-    count taken here, so the bound covers the counted tier and every tier above it.
+    Every counted prompt token is priced at the dearest input-side rate and the output at the
+    enforced ceiling. The provider's own count decides the tier at settlement, so the counted
+    tokens are priced at the dearest tier at or above theirs. Tokens the provider counts
+    beyond `prompt_tokens` are not covered; settlement records that overrun in full.
     """
     if prompt_tokens < 0 or max_output_tokens < 1:
         raise ValueError("token counts are a non-negative prompt and a positive output ceiling")

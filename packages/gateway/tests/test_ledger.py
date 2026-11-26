@@ -196,3 +196,12 @@ def test_reservations_name_known_distinct_scopes() -> None:
         ledger.reserve("q1", ("run:other",), 1)
     with pytest.raises(LedgerError, match="distinct scopes"):
         ledger.reserve("q1", ("run:r1", "run:r1"), 1)
+
+
+def test_a_settlement_names_its_provider_request() -> None:
+    ledger = _ledger()
+    ledger.reserve("q1", SCOPES, 1_000)
+    ledger.mark_sent("q1")
+    with pytest.raises(LedgerError, match="provider request id"):
+        ledger.settle("q1", 800, "")
+    assert ledger.record("q1").state is RequestState.SENT
