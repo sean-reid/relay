@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "relay-cli"
-version = "0.0.0"
+dynamic = ["version"]
 description = "The agentctl command for relay"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -27,3 +27,11 @@ relay-store = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/relay_cli"]
+
+[tool.hatch.version]
+source = "regex"
+path = "../../version.txt"
+pattern = '(?P<version>\S+)'
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "../../version.txt" }]

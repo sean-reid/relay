@@ -3068,7 +3068,6 @@ wheels = [
 
 [[package]]
 name = "relay-cli"
-version = "0.0.0"
 source = { editable = "packages/cli" }
 dependencies = [
     { name = "cryptography" },
@@ -3091,7 +3090,6 @@ requires-dist = [
 
 [[package]]
 name = "relay-controller"
-version = "0.0.0"
 source = { editable = "packages/controller" }
 dependencies = [
     { name = "pydantic" },
@@ -3108,7 +3106,6 @@ requires-dist = [
 
 [[package]]
 name = "relay-domain"
-version = "0.0.0"
 source = { editable = "packages/domain" }
 dependencies = [
     { name = "pydantic" },
@@ -3123,7 +3120,6 @@ requires-dist = [
 
 [[package]]
 name = "relay-gateway"
-version = "0.0.0"
 source = { editable = "packages/gateway" }
 dependencies = [
     { name = "anthropic" },
@@ -3142,7 +3138,6 @@ requires-dist = [
 
 [[package]]
 name = "relay-routing"
-version = "0.0.0"
 source = { editable = "packages/routing" }
 dependencies = [
     { name = "httpx2" },
@@ -3161,7 +3156,6 @@ requires-dist = [
 
 [[package]]
 name = "relay-store"
-version = "0.0.0"
 source = { editable = "packages/store" }
 dependencies = [
     { name = "pydantic" },
@@ -3178,7 +3172,6 @@ requires-dist = [
 
 [[package]]
 name = "relay-worker"
-version = "0.0.0"
 source = { editable = "packages/worker" }
 dependencies = [
     { name = "pydantic" },
@@ -3199,7 +3192,6 @@ requires-dist = [
 
 [[package]]
 name = "relay-workspace"
-version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
     { name = "relay-cli" },
