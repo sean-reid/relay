@@ -24,6 +24,7 @@ from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
+from relay_store.gitio import git
 from relay_store.local import LocalStore
 from relay_store.report import build, render
 from repo_fixture import Repo
@@ -100,10 +101,13 @@ def test_a_clean_candidate_passes_and_the_scanner_sees_only_added_lines(
     assert run.state is RunState.PUBLISHING
     first, *_ = calls(record)
     assert first == [
+        "arg COMMIT_SUBJECT",
         "arg src/api.txt",
         "arg src/multi.txt",
         "entry COMMIT_SUBJECT",
         "entry src",
+        "file COMMIT_SUBJECT",
+        "planted",
         "file src/api.txt",
         "reach",
         "file src/multi.txt",
@@ -222,34 +226,63 @@ def test_paths_that_start_with_a_dash_are_not_read_as_options(
     )
     assert run.state is RunState.PUBLISHING
     first, *_ = calls(record)
-    assert first[:4] == ["arg ./-dir/-x.txt", "arg ./-rf", "arg ok.txt", "arg src/api.txt"]
+    assert first[:5] == [
+        "arg COMMIT_SUBJECT",
+        "arg ./-dir/-x.txt",
+        "arg ./-rf",
+        "arg ok.txt",
+        "arg src/api.txt",
+    ]
     assert "file ./-rf" in first
     assert "plain" in first
     assert "nested" in first
 
 
-def test_a_scanner_that_times_out_gives_no_verdict(
+class Recorder(Planting):
+    """Plays the planted edit every attempt and keeps the feedback each attempt was given."""
+
+    def __init__(self, workspace: Workspace, plant: Callable[[Path], None]) -> None:
+        super().__init__(workspace.commit_all, {"api": plant})
+        self.feedback: list[tuple[str, ...]] = []
+
+    def work(self, assignment: Assignment) -> Any:
+        if assignment.task.id == "api":
+            self.feedback.append(assignment.feedback)
+        return super().work(assignment)
+
+
+def test_a_scanner_that_times_out_fails_the_candidate_and_uses_an_attempt(
     store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
 ) -> None:
     program = tmp_path / "slow"
     program.write_text("#!/bin/sh\nsleep 30\n")
     program.chmod(0o755)
     run_id = submit_slice()
+    workers: list[Recorder] = []
+
+    def make(workspace: Workspace) -> Worker:
+        workers.append(Recorder(workspace, plant_files()))
+        return workers[0]
+
     started = time.monotonic()
     carry(
         store,
         run_id,
-        scripted(),
+        make,
         clock,
         candidate_scan=CandidateScan((str(program),), timeout_seconds=1),
     )
-    assert time.monotonic() - started < 20
-    first, *_ = api_attempts(store, run_id)
+    assert time.monotonic() - started < 30
+    first, second = api_attempts(store, run_id)
     assert [(c.check_id, c.outcome) for c in first.checks] == [
-        ("candidate-scan", CheckOutcome.INCONCLUSIVE)
+        ("candidate-scan", CheckOutcome.FAILED)
     ]
-    assert first.failure_category is FailureCategory.INFRASTRUCTURE
-    assert "timed out after 1 seconds" in first.detail
+    assert first.failure_category is FailureCategory.SEMANTIC
+    assert "the scan timed out on this candidate" in first.detail
+    assert "the scan timed out on this candidate" in workers[0].feedback[1][0]
+    assert second.failure_category is FailureCategory.SEMANTIC
+    [task] = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert (task.semantic_attempts, task.infrastructure_retries) == (2, 0)
 
 
 def test_a_scan_does_not_run_when_the_scope_checks_fail(
@@ -270,7 +303,166 @@ def test_a_scan_does_not_run_when_the_scope_checks_fail(
     first, *_ = api_attempts(store, run_id)
     assert "is outside the task's writable paths" in first.detail
     assert first.checks == ()
-    assert len(calls(record)) == 1
+    scanned = [argument for call in calls(record) for argument in call]
+    assert "arg elsewhere.txt" not in scanned
+    assert "arg src/api.txt" not in scanned
+    assert "arg cli/main.txt" in scanned
+
+
+def blobs(paths: dict[str, str]) -> Callable[[Workspace], Worker]:
+    """A worker whose commit holds `paths` exactly as git names them, whatever the filesystem."""
+
+    def make(workspace: Workspace) -> Worker:
+        def commit(tree: Path, message: str) -> str:
+            workspace._git(tree, "add", "src/api.txt")
+            for path, text in paths.items():
+                sha = git(tree, "hash-object", "-w", "--stdin", stdin=text.encode()).stdout
+                entry = f"100644,{sha.decode().strip()},{path}"
+                git(
+                    tree,
+                    *("-c", "core.precomposeunicode=false", "update-index", "--add"),
+                    *("--cacheinfo", entry),
+                    env=workspace._env,
+                )
+            workspace._git(tree, "commit", "--quiet", "--message", message)
+            return workspace._text(tree, "rev-parse", "HEAD")
+
+        return Planting(commit, {"api": plant_files()})
+
+    return make
+
+
+@pytest.mark.parametrize(
+    ("paths", "message"),
+    [
+        (
+            ["src/Bad.txt", "src/bad.txt"],
+            "src/Bad.txt and src/bad.txt would be the same file in the scan",
+        ),
+        (
+            ["src/caf\u00e9.txt", "src/cafe\u0301.txt"],
+            "would be the same file in the scan",
+        ),
+        (
+            ["commit_subject/x"],
+            "commit_subject/x collides with COMMIT_SUBJECT, the file holding the commit subject",
+        ),
+        (
+            ["src/Dir", "src/dir/file.txt"],
+            "would be a file and a directory in the scan",
+        ),
+    ],
+)
+def test_paths_that_would_share_a_place_in_the_scan_are_refused_unscanned(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    scanner: tuple[Path, Path],
+    paths: list[str],
+    message: str,
+) -> None:
+    program, record = scanner
+    run_id = submit_slice(manifest=everywhere)
+    carry(
+        store,
+        run_id,
+        blobs(dict.fromkeys(paths, "forbidden\n")),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert first.state is AttemptState.REJECTED
+    assert first.failure_category is FailureCategory.SEMANTIC
+    assert [(c.check_id, c.outcome) for c in first.checks] == [
+        ("candidate-scan", CheckOutcome.FAILED)
+    ]
+    assert message in first.detail
+    scanned = [argument for call in calls(record) for argument in call]
+    assert not any(path in argument for path in paths for argument in scanned)
+
+
+@pytest.mark.parametrize(
+    ("limits", "files"),
+    [
+        ({"max_files": 1}, {"src/a.txt": "one\n", "src/b.txt": "two\n"}),
+        ({"max_bytes": 20}, {"src/big.txt": "x" * 100 + "\n"}),
+    ],
+)
+def test_a_change_past_the_caps_is_refused_with_the_reason(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    scanner: tuple[Path, Path],
+    limits: dict[str, int],
+    files: dict[str, str],
+) -> None:
+    program, record = scanner
+    run_id = submit_slice()
+    carry(
+        store,
+        run_id,
+        planting(api=plant_files(**files)),
+        clock,
+        candidate_scan=CandidateScan((str(program),), **limits),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert first.failure_category is FailureCategory.SEMANTIC
+    assert "too large to scan; make a smaller one" in first.detail
+    scanned = [argument for call in calls(record) for argument in call]
+    assert not any("src/a.txt" in argument or "src/big.txt" in argument for argument in scanned)
+
+
+def test_a_candidate_that_only_deletes_still_gives_the_scanner_the_subject(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    repo: Repo,
+    scanner: tuple[Path, Path],
+) -> None:
+    program, record = scanner
+    repo.write("src/old.txt", "old\n")
+    repo.commit("add a file to delete")
+    run_id = submit_slice()
+
+    def delete(tree: Path) -> None:
+        (tree / "src" / "old.txt").unlink()
+
+    carry(
+        store,
+        run_id,
+        planting(api=delete),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = calls(record)
+    assert first == [
+        "arg COMMIT_SUBJECT",
+        "entry COMMIT_SUBJECT",
+        "file COMMIT_SUBJECT",
+        "planted",
+        "subject planted",
+        "home 0",
+    ]
+
+
+def test_control_characters_in_the_scanner_output_do_not_reach_the_feedback(
+    store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
+) -> None:
+    program = tmp_path / "noisy"
+    program.write_text("#!/bin/sh\nprintf '\\033[31mfound\\033[0m\\007 bad\\tnews\\n'\nexit 2\n")
+    program.chmod(0o755)
+    run_id = submit_slice()
+    carry(
+        store,
+        run_id,
+        scripted(),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert first.detail.endswith("found bad\tnews)")
+    assert "\x1b" not in first.detail
+    assert "\x07" not in first.detail
 
 
 def test_without_a_scan_the_record_holds_only_the_manifest_checks(

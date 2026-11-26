@@ -35,7 +35,8 @@ def main(argv: list[str] | None = None) -> int:
         "--candidate-scan",
         metavar="COMMAND",
         default=os.environ.get("RELAY_CANDIDATE_SCAN"),
-        help="run COMMAND PATH... on the lines each candidate adds before its checks "
+        help="run COMMAND COMMIT_SUBJECT PATH... on the lines each candidate adds before its "
+        "checks; COMMIT_SUBJECT holds the commit subject and is always the first path "
         "(default: $RELAY_CANDIDATE_SCAN); a nonzero exit refuses the candidate",
     )
     args = parser.parse_args(argv)

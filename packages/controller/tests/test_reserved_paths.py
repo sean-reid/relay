@@ -133,3 +133,12 @@ def test_the_combined_check_refuses_a_branch_that_changed_a_reserved_path(
         "the combined candidate changed protected paths: "
         "CHANGELOG.md is reserved: no candidate may change it"
     )
+
+
+@pytest.mark.parametrize("name", [".github", ".githooks", ".claude"])
+def test_a_new_plain_file_with_a_reserved_directory_name_is_refused(
+    store: LocalStore, submit_slice: Submit, clock: Clock, name: str
+) -> None:
+    run_id = submit_slice(manifest=writable_everywhere)
+    carry(store, run_id, planting(api=add(name)), clock)
+    assert refusal(store, run_id) == f"{name} is reserved: no candidate may change it"

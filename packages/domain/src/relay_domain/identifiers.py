@@ -114,11 +114,14 @@ def glob_covers(pattern: str, path: str) -> bool:
 
 
 RESERVED_PATHS = (
+    ".github",
     ".github/**",
+    ".githooks",
     ".githooks/**",
     "CHANGELOG.md",
     ".release-please-manifest.json",
     "release-please-config.json",
+    ".claude",
     ".claude/**",
     "CLAUDE.md",
     "**/CLAUDE.md",

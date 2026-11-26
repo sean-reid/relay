@@ -14,6 +14,7 @@ import pytest
 from scripted import ScriptedSandbox, writes
 from slice_support import scripted
 
+from relay_controller.candidate_scan import CandidateScan
 from relay_controller.identity import CommitIdentity
 from relay_controller.local import carry
 from relay_domain.manifest import RunManifest
@@ -529,3 +530,55 @@ def test_work_run_hands_the_identity_to_carry(
     with pytest.raises(KeyboardInterrupt):
         work_run(store, submit_one(), month_limit_usd=LIMIT, identity=bot)
     assert seen["identity"] == bot
+
+
+def test_the_candidate_scan_flag_and_variable_reach_work_run(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[Any] = []
+
+    def record_options(given: LocalStore, reference: str, **options: Any) -> RunRecord:
+        seen.append(options["candidate_scan"])
+        return given.run(reference)
+
+    monkeypatch.setattr("relay_worker.main.work_run", record_options)
+    monkeypatch.delenv("RELAY_CANDIDATE_SCAN", raising=False)
+    argv = ["run", submit_one(), "--store", str(store.root), "--month-limit-usd", "5"]
+    main(argv)
+    main([*argv, "--candidate-scan", "scanner --strict 'two words'"])
+    monkeypatch.setenv("RELAY_CANDIDATE_SCAN", "from-env")
+    main(argv)
+    assert seen[0] is None
+    assert seen[1].command == ("scanner", "--strict", "two words")
+    assert seen[2].command == ("from-env",)
+
+
+def test_work_run_hands_the_candidate_scan_to_carry(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def stop(*args: Any, **kwargs: Any) -> RunRecord:
+        seen.update(kwargs)
+        raise KeyboardInterrupt
+
+    @contextlib.contextmanager
+    def no_gateway(**kwargs: Any) -> Iterator[Any]:
+        yield object()
+
+    monkeypatch.setattr("relay_worker.run.serving", no_gateway)
+    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
+    monkeypatch.setattr("relay_worker.run.DockerSandbox", lambda image: object())
+    monkeypatch.setattr("relay_worker.run.carry", stop)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
+    )
+    scan = CandidateScan(("scanner",))
+    with pytest.raises(KeyboardInterrupt):
+        work_run(store, submit_one(), month_limit_usd=LIMIT, candidate_scan=scan)
+    assert seen["candidate_scan"] == scan

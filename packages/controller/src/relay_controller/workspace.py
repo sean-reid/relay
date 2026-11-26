@@ -3,7 +3,9 @@
 import os
 import re
 import shutil
+import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +20,10 @@ CLEAN = ("-c", "core.hooksPath=/dev/null")
 
 
 class WorkspaceError(Exception):
+    pass
+
+
+class TooLargeError(Exception):
     pass
 
 
@@ -244,34 +250,74 @@ class Workspace:
     def subject(self, commit: str) -> str:
         return self._text(self.repo, "log", "-1", "--format=%s", commit)
 
-    def added_lines(self, base: str, commit: str) -> dict[str, bytes]:
-        """For each regular file `commit` adds or changes against `base`, the lines it adds.
-
-        Binary files, deletions, and entries that are not regular files are left out.
-        """
-        counted = self._git(
-            self.repo, "diff-tree", "-r", "-z", "--numstat", "--no-renames", base, commit
+    def _stream(self, args: tuple[str, ...], limit: int, timeout: float) -> bytes:
+        """Output of a git command in this repository, refused past `limit` bytes or `timeout`."""
+        env = os.environ | {"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"} | self._env
+        process = subprocess.Popen(
+            ["git", "-C", str(self.repo), *CLEAN, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
         )
-        rows = (item.split(b"\t", 2) for item in counted.split(b"\0") if item)
-        binary = {row[2].decode(errors="surrogateescape") for row in rows if row[0] == b"-"}
+        assert process.stdout is not None
+        late = threading.Event()
+
+        def expire() -> None:
+            late.set()
+            process.kill()
+
+        timer = threading.Timer(timeout, expire)
+        timer.start()
+        try:
+            data = process.stdout.read(limit + 1)
+            if len(data) > limit:
+                raise TooLargeError("the diff is larger than the scan can hold")
+            status = process.wait()
+        finally:
+            timer.cancel()
+            process.kill()
+            process.wait()
+            process.stdout.close()
+        if late.is_set():
+            raise GitError(f"git {args[0]} timed out after {timeout:g} seconds")
+        if status != 0:
+            raise GitError(f"git {args[0]} failed with status {status}")
+        return data
+
+    def added_lines(
+        self, base: str, commit: str, *, max_files: int, max_bytes: int, timeout: float = 60
+    ) -> dict[str, bytes]:
+        """For each regular text file `commit` adds or changes against `base`, the lines it adds.
+
+        Deletions, binary files, and entries that are not regular files are left out. More than
+        `max_files` files or `max_bytes` of added text raises TooLargeError. One diff stream is read.
+        """
+        raw = (
+            *("diff-tree", "-r", "-z", "--raw", "-p", "-U0", "--no-renames"),
+            *("--no-ext-diff", "--no-textconv", "--no-abbrev", "--diff-filter=AMT", base, commit),
+        )
+        data = self._stream(raw, max_bytes * 4 + (1 << 20), timeout)
+        entries: list[tuple[str, str]] = []
+        at = 0
+        while data[at : at + 1] == b":":
+            header_end = data.index(b"\0", at)
+            path_end = data.index(b"\0", header_end + 1)
+            mode = data[at:header_end].decode().split(" ")[1]
+            entries.append((mode, data[header_end + 1 : path_end].decode(errors="surrogateescape")))
+            at = path_end + 1
+        blocks = (b"\n" + data[at:].lstrip(b"\0")).split(b"\ndiff --git ")[1:]
+        if len(blocks) != len(entries):
+            raise GitError(f"git gave {len(blocks)} patches for {len(entries)} changed files")
         found: dict[str, bytes] = {}
-        for change in self.changes(base, commit):
-            if change.deleted or change.mode not in ("100644", "100755") or change.path in binary:
+        total = 0
+        for (mode, path), block in zip(entries, blocks, strict=True):
+            head, _, hunks = block.partition(b"\n@@ ")
+            if mode not in ("100644", "100755") or b"\nBinary files " in head:
                 continue
-            patch = self._git(
-                self.repo,
-                "diff-tree",
-                "-p",
-                "-U0",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                base,
-                commit,
-                "--",
-                f":(literal){change.path}",
-            )
-            _, _, hunks = patch.partition(b"\n@@ ")
-            lines = hunks.split(b"\n")[1:]
-            found[change.path] = b"".join(line[1:] + b"\n" for line in lines if line[:1] == b"+")
+            lines = hunks.split(b"\n")[1:] if hunks else []
+            text = b"".join(line[1:] + b"\n" for line in lines if line[:1] == b"+")
+            total += len(text)
+            if len(found) >= max_files or total > max_bytes:
+                raise TooLargeError(f"more than {max_files} files or {max_bytes} bytes were added")
+            found[path] = text
         return found
