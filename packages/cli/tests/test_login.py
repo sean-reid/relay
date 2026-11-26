@@ -536,3 +536,64 @@ def test_whoami_prints_the_email_and_expiry_only(idp: FakeIdp) -> None:
     for secret in (stored.access_token, stored.refresh_token, stored.sub, *idp.issued):
         assert secret
         assert secret not in result.output
+
+
+def file_login(idp: FakeIdp, auth_directory: Path) -> Path:
+    with Browser():
+        result = runner.invoke(
+            app,
+            [
+                *("login", "--auth-url", idp.url, "--issuer", idp.issuer),
+                *("--client-id", CLIENT_ID, "--port", "0", "--no-browser"),
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    (file,) = auth_directory.glob("*.json")
+    return file
+
+
+def logout_args(idp: FakeIdp) -> list[str]:
+    return ["logout", "--auth-url", idp.url, "--client-id", CLIENT_ID]
+
+
+def test_logout_removes_a_file_that_is_too_open_without_revoking(
+    idp: FakeIdp, auth_directory: Path
+) -> None:
+    file = file_login(idp, auth_directory)
+    file.chmod(0o644)
+    result = runner.invoke(app, logout_args(idp))
+    assert result.exit_code == 0, result.output
+    assert "0600" in result.output
+    assert not file.exists()
+    assert idp.revoke_requests == []
+
+
+def test_logout_removes_a_login_in_a_directory_that_is_too_open(
+    idp: FakeIdp, auth_directory: Path
+) -> None:
+    file = file_login(idp, auth_directory)
+    auth_directory.chmod(0o755)
+    result = runner.invoke(app, logout_args(idp))
+    assert result.exit_code == 0, result.output
+    assert not file.exists()
+
+
+def test_logout_removes_a_symlinked_login_and_leaves_its_target(
+    idp: FakeIdp, auth_directory: Path, tmp_path: Path
+) -> None:
+    file = file_login(idp, auth_directory)
+    target = tmp_path / "target"
+    target.write_text(file.read_text())
+    file.unlink()
+    file.symlink_to(target)
+    result = runner.invoke(app, logout_args(idp))
+    assert result.exit_code == 0, result.output
+    assert not file.is_symlink()
+    assert target.exists()
+    assert idp.revoke_requests == []
+
+
+def test_logout_with_nothing_stored_succeeds(idp: FakeIdp) -> None:
+    result = runner.invoke(app, logout_args(idp))
+    assert result.exit_code == 0, result.output
+    assert idp.revoke_requests == []

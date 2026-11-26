@@ -139,7 +139,11 @@ def logout(
         base = check_url(auth_url) if auth_url else None
     except ConfigError as error:
         raise _fail(str(error), 2) from None
-    stored = _stored(context, account, auth_dir)
+    try:
+        stored = Tokens.load(_store(context, auth_dir).get(account))
+    except TokenStoreError as error:
+        typer.echo(f"warning: {error}; the token was not revoked", err=True)
+        stored = None
     if stored is not None and stored.refresh_token:
         if base is None:
             typer.echo("warning: RELAY_AUTH_URL is not set, so the token was not revoked", err=True)
@@ -150,7 +154,7 @@ def logout(
                 typer.echo(f"warning: {error}", err=True)
     try:
         _store(context, auth_dir).delete(account)
-    except TokenStoreError as error:
+    except OSError as error:
         raise _fail(f"could not remove the stored login: {error}", 2) from None
     typer.echo("logged out")
 
