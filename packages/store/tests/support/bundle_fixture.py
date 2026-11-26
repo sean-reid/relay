@@ -10,6 +10,8 @@ from relay_domain.events import Actor
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest
+from relay_store.backend import Backend
+from relay_store.local import LocalStore
 from relay_store.records import Submission
 
 REFERENCE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "finite-model-demo"
@@ -100,3 +102,8 @@ def submit_stored(
     return store.submit(
         store.index(content_sha256), store.manifest(content_sha256), key, actor, now
     )
+
+
+def seam(store: LocalStore) -> Backend:
+    """The file store as the records, inputs, and scratch a controller takes."""
+    return Backend(store, store, store.scratch)

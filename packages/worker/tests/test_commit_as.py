@@ -62,6 +62,7 @@ def test_main_hands_the_identity_to_work_run(
         raise KeyboardInterrupt
 
     monkeypatch.setattr("relay_worker.main.work_run", stop)
+    monkeypatch.setattr("relay_worker.main.resolve", lambda records, reference: reference)
     store = ["--store", str(tmp_path)]
     assert main(["run", "abc", *store, "--month-limit-usd", "5", *argv]) == 130
     assert seen["identity"] == expected

@@ -17,6 +17,7 @@ from slice_support import OWNER, scripted, submit_local_slice
 from typer.testing import CliRunner
 
 import relay_cli.main as cli
+from bundle_fixture import seam
 from relay_cli.main import app
 from relay_cli.publish import (
     PublishError,
@@ -68,7 +69,9 @@ def carried(tmp_path_factory: pytest.TempPathFactory) -> Template:
         store = LocalStore(root / "store")
         run_id = submit_local_slice(repo, store)
         ticks = iter(range(100_000))
-        run = carry(store, run_id, scripted(), lambda: START + timedelta(seconds=next(ticks)))
+        run = carry(
+            *seam(store), run_id, scripted(), lambda: START + timedelta(seconds=next(ticks))
+        )
         assert run.state is RunState.PUBLISHING
         remote = root / "remote.git"
         _git(root, "init", "--quiet", "--bare", str(remote))
@@ -100,7 +103,7 @@ class Published:
 
     def go(self, store: LocalStore | None = None, token: str | None = None) -> str:
         done = publish(
-            store or self.store, self.run_id, self.pulls, OWNER, NOW, str(self.remote), token
+            *seam(store or self.store), self.run_id, self.pulls, OWNER, NOW, str(self.remote), token
         )
         return done.url
 
@@ -154,7 +157,7 @@ def test_a_publishing_run_is_pushed_opened_and_moved(ready: Published) -> None:
 
 def test_the_report_and_status_show_the_pull_request(ready: Published) -> None:
     url = ready.go()
-    data = build(ready.store, ready.run_id)
+    data = build(*seam(ready.store), ready.run_id)
     assert data["pull_request"] == url
     assert f"pull request  {url}" in status(data)
     assert f"- Pull request {url}" in render(data)
@@ -266,7 +269,7 @@ def test_a_run_that_is_not_publishing_is_refused(
     run_id = submit_local_slice(repo, store)
     pulls = MemoryPulls(tmp_path / "nowhere.git")
     with pytest.raises(PublishError, match="queued"):
-        publish(store, run_id, pulls, OWNER, NOW, str(tmp_path / "nowhere.git"))
+        publish(*seam(store), run_id, pulls, OWNER, NOW, str(tmp_path / "nowhere.git"))
     assert not pulls.opened
     result = runner.invoke(app, ["publish", run_id, "--as", "owner", "--store", str(store.root)])
     assert result.exit_code == 1
@@ -279,7 +282,7 @@ def test_a_candidate_with_the_sources_tree_is_refused_before_anything_is_pushed(
     run = ready.run()
     candidate = ready.store.candidate(ready.run_id)
     assert candidate is not None
-    repo = ready.store.workspace(ready.run_id) / "repo.git"
+    repo = ready.store.scratch.workspace(ready.run_id) / "repo.git"
     tree = _git(repo, "rev-parse", f"{run.source_commit}^{{tree}}")
     emptied = _git(repo, "commit-tree", tree, "-p", candidate.head, "-m", "empty")
     ready.store.save_candidate(candidate.model_copy(update={"head": emptied}))
@@ -341,7 +344,7 @@ def test_the_push_uses_the_callers_environment_and_rewrites_nothing(
     assert not any("localhost.invalid" in value for value in received.values())
     assert not any(key.startswith(("GIT_AUTHOR", "GIT_COMMITTER")) for key in received)
 
-    workspace = ready.store.workspace(ready.run_id) / "repo.git"
+    workspace = ready.store.scratch.workspace(ready.run_id) / "repo.git"
     log = ("log", "--format=%H %an <%ae> %cn <%ce>", ready.head)
     assert _git(ready.remote, *log) == _git(workspace, *log)
 
@@ -537,7 +540,7 @@ def test_a_run_with_no_candidate_never_reaches_github(ready: Published, github: 
 def test_a_candidate_missing_from_the_workspace_never_reaches_github(
     ready: Published, github: FakeGitHub
 ) -> None:
-    workspace = ready.store.workspace(ready.run_id) / "repo.git"
+    workspace = ready.store.scratch.workspace(ready.run_id) / "repo.git"
     shutil.rmtree(workspace)
     _git(workspace.parent, "init", "--quiet", "--bare", str(workspace))
     result = _as_app(ready)
@@ -736,12 +739,12 @@ def test_the_published_body_shows_the_state_the_run_reaches(ready: Published) ->
     (pull,) = ready.pulls.opened
     assert "- State: completed_with_pr\n" in pull.body
     assert "- State: publishing" not in pull.body
-    stored = render(build(ready.store, ready.run_id))
+    stored = render(build(*seam(ready.store), ready.run_id))
     assert "- State: completed_with_pr (version" in stored
 
 
 def test_a_report_on_a_publishing_run_still_says_publishing(ready: Published) -> None:
-    data = build(ready.store, ready.run_id)
+    data = build(*seam(ready.store), ready.run_id)
     assert "- State: publishing (version" in render(data)
     assert "state      publishing (version" in status(data)
     assert "- State: completed_with_pr\n" in render(data, RunState.COMPLETED_WITH_PR)
@@ -758,7 +761,7 @@ def test_the_note_about_a_moved_target_comes_first(ready: Published) -> None:
 
 
 def _single(ready: Published, summary: str, **result: Any) -> tuple[Any, Any]:
-    data = copy.deepcopy(build(ready.store, ready.run_id))
+    data = copy.deepcopy(build(*seam(ready.store), ready.run_id))
     tasks = ready.store.manifest(ready.run().input_revision).tasks[:1]
     data["tasks"][0]["attempts"][0]["result"] |= {"summary": summary, **result}
     data["tasks"] = data["tasks"][:1]
@@ -874,7 +877,7 @@ def test_a_task_never_attempted_still_has_a_page(ready: Published) -> None:
 
 
 def test_a_run_of_one_type_titles_with_it(ready: Published) -> None:
-    data = copy.deepcopy(build(ready.store, ready.run_id))
+    data = copy.deepcopy(build(*seam(ready.store), ready.run_id))
     tasks = [
         task.model_copy(update={"change_type": ChangeType.DOCS})
         for task in ready.store.manifest(ready.run().input_revision).tasks

@@ -12,7 +12,7 @@ from pathlib import Path
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_domain.states import RunState
-from relay_store.local import LocalStore, default_root
+from relay_store.backend import open_backend
 from relay_store.records import resolve
 from relay_worker.run import Overrides, work_run
 from relay_worker.sdk_worker import DEFAULT_ROUTES
@@ -49,8 +49,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--store",
         type=Path,
-        default=Path(os.environ.get("RELAY_STORE") or default_root()),
-        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store)",
+        default=None,
+        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store); "
+        "without it and RELAY_STORE, RELAY_TABLE_NAME and RELAY_INPUTS_BUCKET select DynamoDB and S3",
     )
     run.add_argument(
         "--month-limit-usd",
@@ -104,14 +105,16 @@ def _terminate(signum: int, frame: object) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     overrides = Overrides(args.model, args.effort, args.max_turns, args.max_output_tokens)
-    store = LocalStore(args.store)
     on_main = threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGTERM, _terminate) if on_main else signal.SIG_DFL
     try:
+        backend = open_backend(args.store)
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(
-                store,
-                resolve(store, args.run),
+                backend.records,
+                backend.inputs,
+                backend.scratch,
+                resolve(backend.records, args.run),
                 month_limit_usd=args.month_limit_usd,
                 routes=overrides.apply(),
                 api_base=args.provider_base,
@@ -119,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
                 identity=args.commit_as,
                 candidate_scan=parse_command(args.candidate_scan),
             )
-        lines = attempt_lines(store, record.run_id)
+        lines = attempt_lines(backend.records, backend.scratch, record.run_id)
     except KeyboardInterrupt:
         print("interrupted; run the same command again to resume", file=sys.stderr)
         return 130

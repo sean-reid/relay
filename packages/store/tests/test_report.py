@@ -2,7 +2,7 @@ import json
 import os
 from datetime import UTC, datetime
 
-from bundle_fixture import Bundle, submit_stored
+from bundle_fixture import Bundle, seam, submit_stored
 from relay_domain.conventional import markdown
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import AttemptState, TaskState
@@ -16,9 +16,9 @@ OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 
 def test_the_report_is_the_same_every_time_it_is_built(store: LocalStore, bundle: Bundle) -> None:
     run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
-    report = build(store, run.run_id)
-    assert json.dumps(build(store, run.run_id)) == json.dumps(report)
-    assert render(build(store, run.run_id)) == render(report)
+    report = build(*seam(store), run.run_id)
+    assert json.dumps(build(*seam(store), run.run_id)) == json.dumps(report)
+    assert render(build(*seam(store), run.run_id)) == render(report)
 
     assert report["run"]["state"] == "queued"
     assert [task["id"] for task in report["tasks"]] == [
@@ -32,7 +32,7 @@ def test_the_report_is_the_same_every_time_it_is_built(store: LocalStore, bundle
 
 def test_the_report_reads_in_the_owners_time_zone(store: LocalStore, bundle: Bundle) -> None:
     run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
-    text = render(build(store, run.run_id))
+    text = render(build(*seam(store), run.run_id))
     assert text.startswith(f"# Run {run.run_id}\n")
     assert "- State: queued (version 1)" in text
     assert "- Gross ceiling $20.00" in text
@@ -50,7 +50,7 @@ def test_the_report_reads_in_the_owners_time_zone(store: LocalStore, bundle: Bun
 
 def test_status_is_the_short_form(store: LocalStore, bundle: Bundle) -> None:
     run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
-    lines = status(build(store, run.run_id)).splitlines()
+    lines = status(build(*seam(store), run.run_id)).splitlines()
     assert lines[0] == f"run        {run.run_id}"
     assert lines[1] == "state      queued (version 1)"
     assert lines[-1] == "  documentation  not started  after rust-implementation, lean-proof"
@@ -60,7 +60,7 @@ def test_a_run_with_no_task_records_shows_its_tasks_as_not_started(
     store: LocalStore, bundle: Bundle
 ) -> None:
     run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
-    report = build(store, run.run_id)
+    report = build(*seam(store), run.run_id)
     assert report["candidate"] is None
     assert [task["record"] for task in report["tasks"]] == [None, None, None]
     assert [task["attempts"] for task in report["tasks"]] == [[], [], []]
@@ -107,7 +107,7 @@ def test_free_text_cannot_break_a_table_row_or_the_status_layout(
             updated_at=T0,
         )
     )
-    report = build(store, run.run_id)
+    report = build(*seam(store), run.run_id)
     assert "| needs a \\| b and more |" in render(report)
     assert "    which of a | b? the second\n" in status(report)
 
@@ -145,7 +145,7 @@ def _attempt(store: LocalStore, run_id: str, input_revision: str, number: int) -
 
 
 def _evidence(store: LocalStore, run_id: str, name: str, content: object) -> None:
-    path = store.run_directory(run_id) / "evidence" / "ab12" / name
+    path = store.scratch.run_directory(run_id) / "evidence" / "ab12" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content if isinstance(content, str) else json.dumps(content))
 
@@ -177,7 +177,7 @@ def test_an_attempt_shows_what_its_evidence_file_says(store: LocalStore, bundle:
     run_id = _two_attempts(store, bundle)
     _evidence(store, run_id, "second-3f.json", _file(2, model="other-model", ledger_usd="1.50"))
     _evidence(store, run_id, "first-9a.json", _file(1))
-    report = build(store, run_id)
+    report = build(*seam(store), run_id)
 
     first, second = report["tasks"][0]["attempts"]
     assert first["evidence"] == {
@@ -204,17 +204,17 @@ def test_a_replaced_subject_shows_in_the_report(store: LocalStore, bundle: Bundl
     run_id = _two_attempts(store, bundle)
     _evidence(store, run_id, "first.json", _file(1, subject_replaced=True))
     _evidence(store, run_id, "second.json", _file(2, subject_replaced="yes"))
-    first, second = build(store, run_id)["tasks"][0]["attempts"]
+    first, second = build(*seam(store), run_id)["tasks"][0]["attempts"]
     assert first["evidence"]["subject_replaced"] is True
     assert second["evidence"]["subject_replaced"] is None
-    text = render(build(store, run_id))
+    text = render(build(*seam(store), run_id))
     assert "| Cost | Subject replaced |" in text
     assert "| $0.023444 | yes |" in text
 
 
 def test_a_run_with_no_evidence_reports_as_before(store: LocalStore, bundle: Bundle) -> None:
     run_id = _two_attempts(store, bundle)
-    report = build(store, run_id)
+    report = build(*seam(store), run_id)
     assert [a["evidence"] for a in report["tasks"][0]["attempts"]] == [None, None]
     text = render(report)
     assert "| Attempt | State | Base | Candidate | Checks | Why |\n" in text
@@ -223,7 +223,7 @@ def test_a_run_with_no_evidence_reports_as_before(store: LocalStore, bundle: Bun
 
 def test_damaged_evidence_leaves_those_cells_empty(store: LocalStore, bundle: Bundle) -> None:
     run_id = _two_attempts(store, bundle)
-    directory = store.run_directory(run_id) / "evidence"
+    directory = store.scratch.run_directory(run_id) / "evidence"
     _evidence(store, run_id, "first.json", "{not json")
     _evidence(store, run_id, "list.json", "[1, 2]")
     _evidence(store, run_id, "dup.json", '{"task_id": "x", "task_id": "y"}')
@@ -235,7 +235,7 @@ def test_damaged_evidence_leaves_those_cells_empty(store: LocalStore, bundle: Bu
     _evidence(store, run_id, "strangers.json", _file(1, task_id="elsewhere"))
     damaged = _file(2, model=["x"], effort=None, turns=True, requests=-1.5, ledger_usd="9" * 40)
     _evidence(store, run_id, "second.json", damaged)
-    report = build(store, run_id)
+    report = build(*seam(store), run_id)
 
     first, second = report["tasks"][0]["attempts"]
     assert first["evidence"] is None
@@ -258,7 +258,7 @@ def test_damaged_evidence_leaves_those_cells_empty(store: LocalStore, bundle: Bu
 def test_evidence_text_cannot_break_a_table_row(store: LocalStore, bundle: Bundle) -> None:
     run_id = _two_attempts(store, bundle)
     _evidence(store, run_id, "first.json", _file(1, model="a | b\nc"))
-    assert "| a \\| b c | medium |" in render(build(store, run_id))
+    assert "| a \\| b c | medium |" in render(build(*seam(store), run_id))
 
 
 def test_model_and_effort_cells_are_made_safe_on_request(store: LocalStore, bundle: Bundle) -> None:
@@ -266,10 +266,10 @@ def test_model_and_effort_cells_are_made_safe_on_request(store: LocalStore, bund
     _evidence(
         store, run_id, "first.json", _file(1, model="</details>", effort="[x](http://e.invalid)")
     )
-    text = render(build(store, run_id), safe=markdown)
+    text = render(build(*seam(store), run_id), safe=markdown)
     assert "</details>" not in text
     assert "\\<\\/details\\> | \\[x\\]\\(http\\:\\/\\/e\\.invalid\\) |" in text
-    assert "</details>" in render(build(store, run_id))
+    assert "</details>" in render(build(*seam(store), run_id))
 
 
 def _candidate(run_id: str, *, integrated: bool, moved: bool = True) -> CandidateRecord:
@@ -297,7 +297,7 @@ def _candidate(run_id: str, *, integrated: bool, moved: bool = True) -> Candidat
 def test_a_candidate_with_nothing_integrated_says_so(store: LocalStore, bundle: Bundle) -> None:
     run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     store.save_candidate(_candidate(run.run_id, integrated=False))
-    report = build(store, run.run_id)
+    report = build(*seam(store), run.run_id)
 
     text = render(report, safe=lambda value: value)
     assert f"- Nothing has been integrated yet; the source commit is `{'1' * 40}`\n" in text
@@ -312,7 +312,7 @@ def test_a_candidate_with_an_integrated_task_reads_as_before(
 ) -> None:
     run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     store.save_candidate(_candidate(run.run_id, integrated=True))
-    report = build(store, run.run_id)
+    report = build(*seam(store), run.run_id)
 
     lines = render(report).splitlines()
     assert f"- Head `{'3' * 40}` on top of `{'1' * 40}`" in lines
@@ -326,7 +326,7 @@ def test_integrated_work_that_changed_nothing_names_the_source_once(
 ) -> None:
     run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     store.save_candidate(_candidate(run.run_id, integrated=True, moved=False))
-    report = build(store, run.run_id)
+    report = build(*seam(store), run.run_id)
 
     lines = render(report).splitlines()
     source = "1" * 40

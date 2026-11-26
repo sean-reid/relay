@@ -11,7 +11,9 @@ from relay_domain.base import Contract
 from relay_domain.events import EntityKind, Event
 from relay_domain.states import RunState
 from relay_store.evidence import EVIDENCE_DIRECTORY, read_evidence
-from relay_store.local import LocalStore
+from relay_store.inputs import Inputs
+from relay_store.records import Records
+from relay_store.scratch import Scratch
 
 OWNER_ZONE = ZoneInfo("America/Los_Angeles")
 EVIDENCE_COUNTS = ("turns", "requests", "input_tokens", "output_tokens")
@@ -19,13 +21,13 @@ EVIDENCE_TEXT = ("model", "effort")
 USD = re.compile(r"\d{1,15}\.\d{2,12}")
 
 
-def build(store: LocalStore, run_id: str) -> dict[str, Any]:
+def build(records: Records, inputs: Inputs, scratch: Scratch, run_id: str) -> dict[str, Any]:
     """The run record, its tasks and attempts, its candidate, inputs, and history, as data."""
-    run = store.run(run_id)
-    manifest = store.manifest(run.input_revision)
-    records = {record.task_id: record for record in store.tasks(run.run_id)}
-    candidate = store.candidate(run.run_id)
-    evidence = _evidence(store.run_directory(run.run_id) / EVIDENCE_DIRECTORY)
+    run = records.run(run_id)
+    manifest = inputs.manifest(run.input_revision)
+    held = {record.task_id: record for record in records.tasks(run.run_id)}
+    candidate = records.candidate(run.run_id)
+    evidence = _evidence(scratch.run_directory(run.run_id) / EVIDENCE_DIRECTORY)
     return {
         "run": run.model_dump(mode="json"),
         "tasks": [
@@ -37,21 +39,21 @@ def build(store: LocalStore, run_id: str) -> dict[str, Any]:
                 "route_policy": task.route_policy,
                 "model_budget_usd": str(task.model_budget_usd),
                 "checks": list(task.acceptance_checks),
-                "record": _dump(records.get(task.id)),
+                "record": _dump(held.get(task.id)),
                 "attempts": [
                     {
                         **attempt.model_dump(mode="json"),
                         "evidence": evidence.get((attempt.task_id, attempt.attempt_id)),
                     }
-                    for attempt in store.attempts(run.run_id, task.id)
+                    for attempt in records.attempts(run.run_id, task.id)
                 ],
             }
             for task in manifest.tasks
         ],
         "candidate": _dump(candidate),
-        "pull_request": pull_request(store.events(run.run_id)),
-        "inputs": store.index(run.input_revision).model_dump(mode="json"),
-        "events": [event.model_dump(mode="json") for event in store.events(run.run_id)],
+        "pull_request": pull_request(records.events(run.run_id)),
+        "inputs": inputs.index(run.input_revision).model_dump(mode="json"),
+        "events": [event.model_dump(mode="json") for event in records.events(run.run_id)],
     }
 
 

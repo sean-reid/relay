@@ -15,6 +15,7 @@ from slice_support import (
     states,
 )
 
+from bundle_fixture import seam
 from relay_controller.local import carry
 from relay_controller.scripted import ScriptedWorker
 from relay_controller.worker import Assignment
@@ -58,7 +59,7 @@ def test_a_candidate_with_a_link_in_it_is_refused(
     kind: str,
 ) -> None:
     run_id = submit_slice()
-    run = carry(store, run_id, planting(cli=plant), clock)
+    run = carry(*seam(store), run_id, planting(cli=plant), clock)
     assert run.state is RunState.INCOMPLETE
     assert states(store, run_id)["cli"] is TaskState.FAILED
     first, *_ = store.attempts(run_id, "cli")
@@ -87,9 +88,9 @@ def test_checks_cannot_walk_up_to_the_repository_or_the_records(
         checks["checks"][0]["argv"] = ["sh", "-c", f"{probe} >/dev/null 2>&1"]
 
     run_id = submit_slice(acceptance=alone)
-    run = carry(store, run_id, scripted(), clock)
+    run = carry(*seam(store), run_id, scripted(), clock)
     assert run.state is RunState.PUBLISHING
-    repo = store.workspace(run_id) / "repo.git"
+    repo = store.scratch.workspace(run_id) / "repo.git"
     heads = subprocess.run(
         ["git", "-C", str(repo), "for-each-ref", "refs/heads"], capture_output=True, text=True
     ).stdout
@@ -111,7 +112,7 @@ def test_a_check_that_times_out_is_retried_as_an_infrastructure_failure(
 ) -> None:
     script = altered(api=(*GOOD.tasks["api"], *GOOD.tasks["api"]))
     run_id = submit_slice(acceptance=timing_out(tmp_path / "marker"))
-    run = carry(store, run_id, scripted(script), clock)
+    run = carry(*seam(store), run_id, scripted(script), clock)
     assert run.state is RunState.PUBLISHING
     first, second = store.attempts(run_id, "api")
     assert (first.state, first.failure_category) == (
@@ -133,7 +134,7 @@ def test_a_check_that_keeps_timing_out_fails_the_task_when_the_allowance_is_spen
 
     script = altered(api=(*GOOD.tasks["api"], *GOOD.tasks["api"]))
     run_id = submit_slice(acceptance=always)
-    run = carry(store, run_id, scripted(script), clock)
+    run = carry(*seam(store), run_id, scripted(script), clock)
     assert run.state is RunState.INCOMPLETE
     assert states(store, run_id)["api"] is TaskState.FAILED
     attempts = store.attempts(run_id, "api")
@@ -185,7 +186,7 @@ def test_a_candidate_git_cannot_export_is_turned_down_as_a_semantic_failure(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
     run_id = submit_slice()
-    run = carry(store, run_id, lambda workspace: Crafted(workspace), clock)
+    run = carry(*seam(store), run_id, lambda workspace: Crafted(workspace), clock)
     assert run.state is RunState.INCOMPLETE
     assert states(store, run_id)["cli"] is TaskState.FAILED
     attempts = store.attempts(run_id, "cli")

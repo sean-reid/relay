@@ -17,6 +17,7 @@ from scripted import agent_answers
 from slice_support import show
 from typer.testing import CliRunner
 
+from bundle_fixture import seam
 from relay_cli.main import app
 from relay_controller.container import DockerSandbox
 from relay_controller.container_start import start
@@ -75,7 +76,7 @@ def left_behind() -> list[str]:
 
 
 def evidence_files(store: LocalStore, run_id: str) -> list[dict[str, Any]]:
-    directory = store.run_directory(run_id) / "evidence"
+    directory = store.scratch.run_directory(run_id) / "evidence"
     return [json.loads(path.read_text()) for path in sorted(directory.rglob("*.json"))]
 
 
@@ -112,7 +113,7 @@ def test_a_run_is_worked_by_the_real_agent_in_a_container(
 ) -> None:
     fake, api_base = provider
     run_id = submit_one()
-    record = work_run(store, run_id, month_limit_usd=Decimal("50.00"), api_base=api_base)
+    record = work_run(*seam(store), run_id, month_limit_usd=Decimal("50.00"), api_base=api_base)
 
     assert record.state is RunState.PUBLISHING
     (attempt,) = store.attempts(run_id, "api")
@@ -127,7 +128,7 @@ def test_a_run_is_worked_by_the_real_agent_in_a_container(
     assert (container_calls["agent"], container_calls["check"]) == (1, 2)
     (check,) = attempt.checks
     assert check.check_id == "api-has-reach"
-    log = store.run_directory(run_id) / "tasks/api/attempts/1/checks/api-has-reach.log"
+    log = store.scratch.run_directory(run_id) / "tasks/api/attempts/1/checks/api-has-reach.log"
     assert log.is_file()
 
     sent = fake.sent()
@@ -264,7 +265,7 @@ def test_an_interrupt_while_the_container_runs_records_the_spend_and_cleans_up(
     runs = interrupt_when_the_agent_has_asked(fake, monkeypatch)
     run_id = submit_one()
     with pytest.raises(KeyboardInterrupt):
-        work_run(store, run_id, month_limit_usd=Decimal("50.00"), api_base=api_base)
+        work_run(*seam(store), run_id, month_limit_usd=Decimal("50.00"), api_base=api_base)
     for thread in runs:
         thread.join(60)
     assert left_behind() == []
@@ -296,7 +297,11 @@ def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservati
     try:
         with pytest.raises(KeyboardInterrupt):
             work_run(
-                store, run_id, month_limit_usd=Decimal("0.03"), routes=SMALL, api_base=api_base
+                *seam(store),
+                run_id,
+                month_limit_usd=Decimal("0.03"),
+                routes=SMALL,
+                api_base=api_base,
             )
     finally:
         release.set()
@@ -314,7 +319,7 @@ def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservati
 
     asked = len(fake.sent())
     record = work_run(
-        store, run_id, month_limit_usd=Decimal("0.03"), routes=SMALL, api_base=api_base
+        *seam(store), run_id, month_limit_usd=Decimal("0.03"), routes=SMALL, api_base=api_base
     )
     assert record.state is RunState.NEEDS_INPUT
     assert len(fake.sent()) == asked
@@ -346,7 +351,9 @@ def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_wh
     monkeypatch.setattr("relay_worker.sdk_worker.os.replace", only_the_first)
     run_id = submit_one()
     with pytest.raises(KeyboardInterrupt):
-        work_run(store, run_id, month_limit_usd=Decimal("50"), routes=SMALL, api_base=api_base)
+        work_run(
+            *seam(store), run_id, month_limit_usd=Decimal("50"), routes=SMALL, api_base=api_base
+        )
     monkeypatch.undo()
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", SECRET)
     (left,) = evidence_files(store, run_id)
@@ -358,7 +365,7 @@ def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_wh
 
     warnings: list[str] = []
     record = work_run(
-        store,
+        *seam(store),
         run_id,
         month_limit_usd=Decimal("50"),
         routes=SMALL,
@@ -391,7 +398,9 @@ def test_a_second_invocation_counts_what_an_interrupted_one_spent(
     runs = interrupt_when_the_agent_has_asked(fake, monkeypatch)
     run_id = submit_one()
     with pytest.raises(KeyboardInterrupt):
-        work_run(store, run_id, month_limit_usd=Decimal("0.022"), routes=SMALL, api_base=api_base)
+        work_run(
+            *seam(store), run_id, month_limit_usd=Decimal("0.022"), routes=SMALL, api_base=api_base
+        )
     for thread in runs:
         thread.join(60)
     monkeypatch.undo()
@@ -399,7 +408,7 @@ def test_a_second_invocation_counts_what_an_interrupted_one_spent(
     asked = len(fake.sent())
 
     record = work_run(
-        store, run_id, month_limit_usd=Decimal("0.022"), routes=SMALL, api_base=api_base
+        *seam(store), run_id, month_limit_usd=Decimal("0.022"), routes=SMALL, api_base=api_base
     )
     assert record.state is RunState.NEEDS_INPUT
     assert len(fake.sent()) == asked
@@ -431,7 +440,7 @@ def test_a_limit_below_two_requests_blocks_the_attempt_and_names_its_scope(
     month = Decimal("0.022") if scope == "month" else Decimal("50")
     manifest = {"month": None, "run": small_run, "task": small_task}[scope]
     run_id = submit_one(manifest=manifest)
-    record = work_run(store, run_id, month_limit_usd=month, routes=SMALL, api_base=api_base)
+    record = work_run(*seam(store), run_id, month_limit_usd=month, routes=SMALL, api_base=api_base)
 
     assert record.state is RunState.NEEDS_INPUT
     assert len(fake.sent()) == 1
@@ -469,11 +478,11 @@ def test_an_interrupted_run_leaves_nothing_behind_and_is_carried_again(
     monkeypatch.setattr("relay_controller.container.start", interrupt)
     run_id = submit_one()
     with pytest.raises(KeyboardInterrupt):
-        work_run(store, run_id, month_limit_usd=Decimal("50.00"), api_base=provider[1])
+        work_run(*seam(store), run_id, month_limit_usd=Decimal("50.00"), api_base=provider[1])
     assert left_behind() == []
     assert store.run(run_id).state is RunState.RUNNING
 
-    record = work_run(store, run_id, month_limit_usd=Decimal("50.00"), api_base=provider[1])
+    record = work_run(*seam(store), run_id, month_limit_usd=Decimal("50.00"), api_base=provider[1])
     assert record.state is RunState.PUBLISHING
     assert left_behind() == []
 
@@ -485,7 +494,7 @@ def test_a_run_that_is_already_being_carried_is_refused(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     run_id = submit_one()
-    with (store.run_directory(run_id) / "controller.lock").open("ab") as held:
+    with (store.scratch.run_directory(run_id) / "controller.lock").open("ab") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         assert command(store, run_id, provider[1]) == 2
     assert f"run {run_id} is already being carried" in capsys.readouterr().err

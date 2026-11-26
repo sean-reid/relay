@@ -7,6 +7,7 @@ import pytest
 from check_support import definition, sh
 from slice_support import Clock, Submit, scripted
 
+from bundle_fixture import seam
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
@@ -108,7 +109,7 @@ def test_a_run_is_carried_with_every_check_in_a_container(
     repo: Repo, store: LocalStore, submit_slice: Submit, clock: Clock, runner: ContainerRunner
 ) -> None:
     run_id = submit_slice()
-    run = carry(store, run_id, scripted(), clock, runner)
+    run = carry(*seam(store), run_id, scripted(), clock, runner)
     assert run.state is RunState.PUBLISHING
     states = {task.task_id: task.state for task in store.tasks(run_id)}
     assert set(states.values()) == {TaskState.ACCEPTED}
@@ -117,7 +118,9 @@ def test_a_run_is_carried_with_every_check_in_a_container(
     assert [check.outcome for check in candidate.checks] == [CheckOutcome.PASSED] * 3
     (guide,) = store.attempts(run_id, "guide")
     assert [check.outcome for check in guide.checks] == [CheckOutcome.PASSED]
-    log = store.run_directory(run_id) / "tasks/guide/attempts/1/checks/guide-covers-both.log"
+    log = (
+        store.scratch.run_directory(run_id) / "tasks/guide/attempts/1/checks/guide-covers-both.log"
+    )
     assert log.is_file()
 
 

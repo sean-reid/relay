@@ -75,7 +75,7 @@ def ids() -> Callable[[str], str]:
 @pytest.fixture
 def seed(gateway: Serving, store: LocalStore, warnings: list[str]) -> Callable[..., Serving]:
     def go(run_id: str, tasks: list[str], month: str, ignore: bool = False) -> Serving:
-        prior_spend(store, run_id, tasks, month, warnings.append, ignore).seed(gateway)
+        prior_spend(store.scratch, run_id, tasks, month, warnings.append, ignore).seed(gateway)
         return gateway
 
     return go

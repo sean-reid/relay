@@ -40,7 +40,7 @@ def test_a_move_stopped_at_any_step_is_rolled_forward_once(
         ("ready", 1),
         ("running", 2),
     ]
-    assert not list(store.run_directory(run_id).rglob(journal.PENDING))
+    assert not list(store.scratch.run_directory(run_id).rglob(journal.PENDING))
 
 
 def test_recover_finishes_a_stopped_move_without_another_move(
@@ -52,11 +52,11 @@ def test_recover_finishes_a_stopped_move_without_another_move(
         with pytest.raises(SystemExit):
             move(store, task, TaskState.READY)
     assert store.tasks(run_id) == (task,)
-    store.recover(run_id)
+    store.scratch.recover(run_id)
     (ready,) = store.tasks(run_id)
     assert ready.state is TaskState.READY
     assert [event.new_version for event in store.events(run_id) if event.task_id] == [1]
-    store.recover(run_id)
+    store.scratch.recover(run_id)
     assert [event.new_version for event in store.events(run_id) if event.task_id] == [1]
 
 
@@ -64,12 +64,12 @@ def test_a_torn_last_line_is_ignored_when_read_and_cut_off_by_recovery(
     store: LocalStore, run_id: str
 ) -> None:
     before = store.events(run_id)
-    log = store.run_directory(run_id) / "events.jsonl"
+    log = store.scratch.run_directory(run_id) / "events.jsonl"
     with log.open("ab") as file:
         file.write(b'{"event_id": "7d6')
     assert store.events(run_id) == before
 
-    store.recover(run_id)
+    store.scratch.recover(run_id)
     assert log.read_bytes().endswith(b"\n")
     task = make_task(store, run_id)
     move(store, task, TaskState.READY)
@@ -77,4 +77,4 @@ def test_a_torn_last_line_is_ignored_when_read_and_cut_off_by_recovery(
 
 
 def test_a_workspace_sits_under_the_work_directory(store: LocalStore, run_id: str) -> None:
-    assert store.workspace(run_id) == store.root / "work" / run_id
+    assert store.scratch.workspace(run_id) == store.root / "work" / run_id

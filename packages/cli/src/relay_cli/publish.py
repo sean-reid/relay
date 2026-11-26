@@ -21,7 +21,9 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store import report as reports
 from relay_store.gitio import git
-from relay_store.local import LocalStore
+from relay_store.inputs import Inputs
+from relay_store.records import Records
+from relay_store.scratch import Scratch
 
 WORKSPACE_REPOSITORY = "repo.git"
 
@@ -193,7 +195,9 @@ def _secrets(env: Mapping[str, str] | None) -> tuple[str, ...]:
 
 
 def publish(
-    store: LocalStore,
+    records: Records,
+    inputs: Inputs,
+    scratch: Scratch,
     run_id: str,
     pulls: PullRequests,
     actor: Actor,
@@ -210,20 +214,20 @@ def publish(
     what is left.
     """
     refuse_option_like(remote)
-    run = store.run(run_id)
+    run = records.run(run_id)
     branch = branch_name(run.run_id)
     if run.state is RunState.COMPLETED_WITH_PR:
-        url = reports.pull_request(store.events(run.run_id))
+        url = reports.pull_request(records.events(run.run_id))
         if url is None:
             raise PublishError(f"run {run.run_id} completed without recording a pull request")
         return Published(url, branch)
     if run.state is not RunState.PUBLISHING:
         raise PublishError(f"run {run.run_id} is {run.state.value}; only a publishing run can go")
 
-    candidate = store.candidate(run.run_id)
+    candidate = records.candidate(run.run_id)
     if candidate is None:
         raise PublishError(f"run {run.run_id} has no candidate")
-    repo = store.workspace(run.run_id) / WORKSPACE_REPOSITORY
+    repo = scratch.workspace(run.run_id) / WORKSPACE_REPOSITORY
     if not _has_commit(repo, candidate.head):
         raise PublishError(f"{repo} does not hold the candidate {candidate.head}")
     if not _has_commit(repo, run.source_commit):
@@ -260,10 +264,14 @@ def publish(
         rationale = f"{mine.url} was merged before publishing finished"
     else:
         with _git_environment(secret) as env:
-            page = ("", "") if mine else _page(store, run, _target_head(repo, where, run, env))
+            page = (
+                ("", "")
+                if mine
+                else _page(records, inputs, scratch, run, _target_head(repo, where, run, env))
+            )
             _push(repo, where, candidate.head, branch, env)
         url = mine.url if mine else pulls.open(run.repository, branch, run.target_branch, *page)
-    store.advance(
+    records.advance(
         run,
         RunState.COMPLETED_WITH_PR,
         actor=actor,
@@ -291,10 +299,12 @@ def located(remote: str) -> str:
     return remote
 
 
-def _page(store: LocalStore, run: RunRecord, target_head: str) -> tuple[str, str]:
+def _page(
+    records: Records, inputs: Inputs, scratch: Scratch, run: RunRecord, target_head: str
+) -> tuple[str, str]:
     """The pull request's title and body."""
-    data = reports.build(store, run.run_id)
-    tasks = store.manifest(run.input_revision).tasks
+    data = reports.build(records, inputs, scratch, run.run_id)
+    tasks = inputs.manifest(run.input_revision).tasks
     moved = ""
     if target_head != run.source_commit:
         moved = (

@@ -8,11 +8,12 @@ Layout under the root:
     runs/<run id>/           run.json, events.jsonl, candidate.json, and
                              tasks/<task id>/task.json with attempts/<number>/attempt.json
     work/<run id>/           the controller's git repository and working trees for the run
+
+`scratch` names the run directories, workspaces, and locks among these.
 """
 
 import contextlib
 import errno
-import fcntl
 import hashlib
 import os
 import re
@@ -46,6 +47,7 @@ from relay_store.records import (
     encode_cursor,
     sort_key,
 )
+from relay_store.scratch import Scratch, run_lock
 from relay_store.verify import input_problems
 
 MANIFEST_FILE = "manifest.json"
@@ -69,6 +71,7 @@ def default_root() -> Path:
 class LocalStore:
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.scratch = Scratch(root, journaled=True)
 
     def open_upload(self, index: BundleIndex) -> str:
         """Declare the files about to be uploaded. Returns the upload's id."""
@@ -200,12 +203,6 @@ class LocalStore:
     def events(self, run_id: str) -> tuple[Event, ...]:
         return tuple(journal.read_events(self._run_directory(run_id)))
 
-    def run_directory(self, run_id: str) -> Path:
-        return self._run_directory(run_id)
-
-    def workspace(self, run_id: str) -> Path:
-        return self.root / "work" / self.run(run_id).run_id
-
     def create(self, record: TaskRecord | AttemptRecord) -> None:
         """Write a new task or attempt record. One that exists already is an error."""
         path = self._record_path(record)
@@ -251,11 +248,6 @@ class LocalStore:
             journal.clear(path.parent)
         return moved
 
-    def recover(self, run_id: str) -> None:
-        """Finish any move an interrupted controller left half written."""
-        with self._locked(run_id):
-            journal.recover(self._run_directory(run_id))
-
     def tasks(self, run_id: str) -> tuple[TaskRecord, ...]:
         paths = sorted((self._run_directory(run_id) / "tasks").glob("*/task.json"))
         return tuple(TaskRecord.model_validate_json(path.read_text("utf-8")) for path in paths)
@@ -288,14 +280,8 @@ class LocalStore:
             return task / "task.json"
         return task / "attempts" / str(record.number) / "attempt.json"
 
-    @contextlib.contextmanager
-    def _locked(self, run_id: str) -> Iterator[None]:
-        with (self._run_directory(run_id) / "lock").open("ab") as file:
-            fcntl.flock(file, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(file, fcntl.LOCK_UN)
+    def _locked(self, run_id: str) -> contextlib.AbstractContextManager[None]:
+        return run_lock(self._run_directory(run_id))
 
     def _staging(self, upload_id: str) -> Path:
         staging = self.root / "uploads" / upload_id

@@ -6,7 +6,8 @@ from pydantic import ValidationError
 
 from relay_domain.states import AttemptState
 from relay_store.evidence import read_evidence
-from relay_store.local import LocalStore
+from relay_store.records import Records
+from relay_store.scratch import Scratch
 from relay_worker.models import Evidence
 from relay_worker.sdk_worker import clean_text
 
@@ -26,11 +27,11 @@ def _shown(value: object) -> str:
     return clean_text(value) or ""
 
 
-def attempt_lines(store: LocalStore, run_id: str) -> list[str]:
-    evidence = _evidence(store.run_directory(run_id) / "evidence")
+def attempt_lines(records: Records, scratch: Scratch, run_id: str) -> list[str]:
+    evidence = _evidence(scratch.run_directory(run_id) / "evidence")
     lines: list[str] = []
-    for task in store.tasks(run_id):
-        for attempt in store.attempts(run_id, task.task_id):
+    for task in records.tasks(run_id):
+        for attempt in records.attempts(run_id, task.task_id):
             item = evidence.get((attempt.task_id, attempt.attempt_id))
             if item is None:
                 continue

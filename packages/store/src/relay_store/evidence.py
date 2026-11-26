@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_domain.loading import load_json
-from relay_store.local import LocalStore
+from relay_store.scratch import Scratch
 
 EVIDENCE_DIRECTORY = "evidence"
 MAX_EVIDENCE_BYTES = 1 << 20
@@ -48,9 +48,9 @@ def read_evidence(directory: Path) -> Iterator[Found]:
             yield path, None
 
 
-def store_evidence(store: LocalStore) -> Iterator[tuple[str, Path, dict[str, Any] | None]]:
-    """Every run's evidence in the store, with the id of the run whose directory holds it."""
-    runs = store.root / "runs"
+def store_evidence(scratch: Scratch) -> Iterator[tuple[str, Path, dict[str, Any] | None]]:
+    """Every run's evidence under the scratch root, with the id of the run whose directory holds it."""
+    runs = scratch.runs
     try:
         with os.scandir(runs) as scan:
             directories = sorted(
