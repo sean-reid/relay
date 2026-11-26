@@ -226,6 +226,13 @@ def publish(
     repo = store.workspace(run.run_id) / WORKSPACE_REPOSITORY
     if not _has_commit(repo, candidate.head):
         raise PublishError(f"{repo} does not hold the candidate {candidate.head}")
+    if not _has_commit(repo, run.source_commit):
+        raise PublishError(f"{repo} does not hold the source commit {run.source_commit}")
+    if _tree(repo, candidate.head) == _tree(repo, run.source_commit):
+        raise PublishError(
+            f"run {run.run_id} changed nothing against {run.source_commit}; "
+            "no pull request was opened"
+        )
 
     where = located(remote or default_remote(run.repository, token is not None))
     if token is not None:
@@ -299,6 +306,10 @@ def _page(store: LocalStore, run: RunRecord, target_head: str) -> tuple[str, str
 
 def _has_commit(repo: Path, commit: str) -> bool:
     return git(repo, "cat-file", "-e", f"{commit}^{{commit}}", check=False).returncode == 0
+
+
+def _tree(repo: Path, commit: str) -> str:
+    return git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.decode().strip()
 
 
 def _remote_head(repo: Path, remote: str, ref: str, env: Mapping[str, str] | None) -> str | None:

@@ -92,6 +92,8 @@ def scope_problems(
         return [f"the candidate {candidate} does not build on its base {base}"]
     problems: list[str] = []
     changes = workspace.changes(base, candidate)
+    if not changes:
+        return ["the attempt changed no file"]
     for change in changes:
         if not may_write(task.writable_paths, change.path):
             problems.append(f"{printable(change.path)} is outside the task's writable paths")
