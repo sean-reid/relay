@@ -188,3 +188,34 @@ def test_the_store_location_comes_from_the_environment(
     run_id = _run_id(runner.invoke(app, ["submit", str(prepared)]))
     assert (tmp_path / "elsewhere" / "runs" / run_id / "run.json").is_file()
     assert runner.invoke(app, ["status", run_id]).exit_code == 0
+
+
+def test_an_upload_that_fails_midway_leaves_nothing_behind(
+    prepared: Path, store: LocalStore
+) -> None:
+    (prepared / "brief.md").unlink()
+    (prepared / "brief.md").mkdir()
+    result = _submit(prepared, store)
+    assert result.exit_code == 2
+    assert "brief.md" in result.output
+    assert not any((store.root / "uploads").iterdir())
+    assert _runs(store) == []
+
+
+def test_a_replay_answers_from_the_store_whatever_the_directory_holds_now(
+    prepared: Path, store: LocalStore
+) -> None:
+    first = _run_id(_submit(prepared, store))
+    (prepared / "brief.md").write_text("# Goal\n\nEdited without preparing again.\n")
+    assert _run_id(_submit(prepared, store)) == first
+    stored = store.input_file(store.run(first).input_revision, "brief.md")
+    assert stored.read_text() == "# Goal\n\nImplement the reachability API.\n"
+
+
+def test_a_damaged_run_record_is_reported_in_one_line(prepared: Path, store: LocalStore) -> None:
+    run_id = _run_id(_submit(prepared, store))
+    (store.root / "runs" / run_id / "run.json").write_text('{"run_id": 7}')
+    result = runner.invoke(app, ["status", run_id, "--store", str(store.root)])
+    assert result.exit_code == 2
+    assert result.output.startswith(f"the store's record of {run_id} is damaged: ")
+    assert result.output.count("\n") == 1

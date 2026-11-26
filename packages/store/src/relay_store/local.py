@@ -9,6 +9,7 @@ Layout under the root:
 """
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -17,8 +18,10 @@ import shutil
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import Annotated, BinaryIO
 from uuid import uuid4
+
+from pydantic import StringConstraints
 
 from relay_domain.base import Contract
 from relay_domain.bundle import INDEX_FILE, BundleIndex
@@ -37,6 +40,7 @@ _CHUNK = 1 << 20
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 _RUN_REFERENCE = re.compile(r"[0-9a-f-]{4,36}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_TAKEN = (errno.EEXIST, errno.ENOTEMPTY)
 
 
 class StoreError(Exception):
@@ -60,7 +64,9 @@ class UnknownRunError(StoreError):
 class Claim(Contract):
     key: IdempotencyKey
     content_sha256: Sha256
-    run_id: str
+    run_id: Annotated[
+        str, StringConstraints(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+    ]
 
 
 @dataclass(frozen=True)
@@ -77,7 +83,7 @@ class LocalStore:
         """Declare the files about to be uploaded. Returns the upload's id."""
         upload_id = uuid4().hex
         staging = self.root / "uploads" / upload_id
-        (staging / _FILES).mkdir(parents=True)
+        self._make(staging / _FILES)
         _write(staging / INDEX_FILE, _dump(index))
         return upload_id
 
@@ -102,7 +108,9 @@ class LocalStore:
             raise UploadError([f"{path} does not match the bundle index"])
 
     def abandon(self, upload_id: str) -> None:
-        shutil.rmtree(self._staging(upload_id), ignore_errors=True)
+        """Drop an upload. One that was already kept or dropped is left alone."""
+        if _UPLOAD_ID.fullmatch(upload_id):
+            shutil.rmtree(self.root / "uploads" / upload_id, ignore_errors=True)
 
     def finalize(self, upload_id: str) -> BundleIndex:
         """Verify the upload against its index and keep it under its content hash."""
@@ -123,11 +131,11 @@ class LocalStore:
                 path.chmod(0o444)
         _sync_tree(staging)
         kept = self.root / "inputs" / index.content_sha256
-        kept.parent.mkdir(parents=True, exist_ok=True)
+        self._make(kept.parent)
         try:
             staging.rename(kept)
-        except OSError:
-            if not kept.is_dir():
+        except OSError as error:
+            if error.errno not in _TAKEN:
                 raise
             self.abandon(upload_id)
         _sync(kept.parent)
@@ -151,17 +159,15 @@ class LocalStore:
         claim = self._claim(key)
         if claim is None:
             return None
-        _require_same_content(claim, content_sha256)
-        if not (self.root / "runs" / claim.run_id / RUN_RECORD_FILE).is_file():
-            return None
-        return self.run(claim.run_id)
+        self._require_same_content(claim, content_sha256)
+        return self.run(claim.run_id) if self._written(claim) else None
 
     def submit(self, content_sha256: str, key: str, actor: Actor, now: datetime) -> Submission:
         """Queue a run from stored inputs. A key names one run for as long as the store lives."""
         index = self.index(content_sha256)
         manifest = self.manifest(content_sha256)
         claim = self._take(Claim(key=key, content_sha256=content_sha256, run_id=str(uuid4())))
-        _require_same_content(claim, content_sha256)
+        self._require_same_content(claim, content_sha256)
         record, event = queue(
             manifest,
             index,
@@ -208,6 +214,29 @@ class LocalStore:
             raise UnknownRunError(f"{reference} matches {len(found)} runs; give more of the id")
         return found[0]
 
+    def _make(self, directory: Path) -> None:
+        """Create a directory under the root so that its own entry survives a crash."""
+        missing = [directory, *directory.parents]
+        missing = [path for path in missing if not path.exists()]
+        directory.mkdir(parents=True, exist_ok=True)
+        for path in missing:
+            _sync(path.parent)
+
+    def _written(self, claim: Claim) -> bool:
+        return (self.root / "runs" / claim.run_id / RUN_RECORD_FILE).is_file()
+
+    def _require_same_content(self, claim: Claim, content_sha256: str) -> None:
+        if claim.content_sha256 == content_sha256:
+            return
+        holder = (
+            f"belongs to run {claim.run_id}, which was submitted"
+            if self._written(claim)
+            else "was taken by a submission that did not finish,"
+        )
+        raise IdempotencyConflictError(
+            f"idempotency key {claim.key} {holder} with different content ({claim.content_sha256})"
+        )
+
     def _key_path(self, key: str) -> Path:
         return self.root / "keys" / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
 
@@ -220,7 +249,7 @@ class LocalStore:
     def _take(self, wanted: Claim) -> Claim:
         """Bind the key to this claim unless it is bound already; return whichever holds."""
         path = self._key_path(wanted.key)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        self._make(path.parent)
         draft = path.with_name(f".{uuid4().hex}")
         _write(draft, _dump(wanted))
         try:
@@ -240,27 +269,20 @@ class LocalStore:
         if final.is_dir():
             return False
         draft = runs / f".{uuid4().hex}"
-        draft.mkdir(parents=True)
+        self._make(runs)
+        draft.mkdir()
         _write(draft / RUN_RECORD_FILE, _dump(record))
         _write(draft / EVENTS_FILE, event.model_dump_json().encode() + b"\n")
         _sync(draft)
         try:
             draft.rename(final)
-        except OSError:
+        except OSError as error:
             shutil.rmtree(draft)
-            if not final.is_dir():
+            if error.errno not in _TAKEN:
                 raise
             return False
         _sync(runs)
         return True
-
-
-def _require_same_content(claim: Claim, content_sha256: str) -> None:
-    if claim.content_sha256 != content_sha256:
-        raise IdempotencyConflictError(
-            f"idempotency key {claim.key} belongs to run {claim.run_id}, "
-            f"which was submitted with different content ({claim.content_sha256})"
-        )
 
 
 def _read_index(directory: Path) -> BundleIndex:

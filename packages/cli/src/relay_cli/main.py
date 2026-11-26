@@ -13,6 +13,7 @@ from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind
+from relay_domain.loading import explain
 from relay_store import report as reports
 from relay_store.local import IdempotencyConflictError, LocalStore, StoreError
 
@@ -127,6 +128,9 @@ def _open(store: Path | None) -> LocalStore:
 def _report(run: str, store: Path | None) -> dict[str, Any]:
     try:
         return reports.build(_open(store), run)
-    except (StoreError, OSError, ValueError) as error:
+    except ValueError as error:
+        typer.echo(f"the store's record of {run} is damaged: {explain(error)}", err=True)
+        raise typer.Exit(2) from None
+    except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None

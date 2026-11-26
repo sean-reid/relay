@@ -46,21 +46,22 @@ def submit(
     if problems:
         raise SubmitError(problems)
     upload_id = store.open_upload(index)
-    for entry in index.files:
-        try:
-            with (directory / entry.path).open("rb") as file:
-                store.put(upload_id, entry.path, file)
-        except FileNotFoundError:
-            problems.append(f"{entry.path} was removed after the bundle was prepared")
-        except UploadError:
-            problems.append(f"{entry.path} changed after the bundle was prepared")
-    if problems:
-        store.abandon(upload_id)
-        raise SubmitError(problems)
     try:
+        for entry in index.files:
+            try:
+                with (directory / entry.path).open("rb") as file:
+                    store.put(upload_id, entry.path, file)
+            except FileNotFoundError:
+                problems.append(f"{entry.path} was removed after the bundle was prepared")
+            except UploadError:
+                problems.append(f"{entry.path} changed after the bundle was prepared")
+        if problems:
+            raise SubmitError(problems)
         store.finalize(upload_id)
     except UploadError as error:
         raise SubmitError(error.problems) from None
+    finally:
+        store.abandon(upload_id)
     return store.submit(index.content_sha256, key, actor, now)
 
 

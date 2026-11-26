@@ -259,3 +259,43 @@ def test_an_ambiguous_prefix_asks_for_more(store: LocalStore, bundle: Bundle) ->
     with pytest.raises(UnknownRunError, match="matches 2 runs"):
         store.run("aaaa")
     assert store.run("aaaa0001").idempotency_key == "key-1"
+
+
+def test_a_key_held_by_an_unfinished_submission_says_so(store: LocalStore, bundle: Bundle) -> None:
+    content = bundle.store_in(store)
+    claim = Claim(
+        key="key-1", content_sha256="b" * 64, run_id="11111111-2222-4333-8444-555555555555"
+    )
+    path = store._key_path("key-1")
+    path.parent.mkdir(parents=True)
+    path.write_text(claim.model_dump_json())
+    with pytest.raises(IdempotencyConflictError, match="a submission that did not finish"):
+        store.submit(content, "key-1", OWNER, T0)
+    assert not (store.root / "runs").exists()
+
+
+def test_a_damaged_claim_cannot_point_outside_the_runs(store: LocalStore, bundle: Bundle) -> None:
+    content = bundle.store_in(store)
+    path = store._key_path("key-1")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"key": "key-1", "content_sha256": content, "run_id": "../inputs"}))
+    with pytest.raises(ValidationError):
+        store.submit(content, "key-1", OWNER, T0)
+
+
+def test_leftovers_of_an_interrupted_write_are_not_runs(store: LocalStore, bundle: Bundle) -> None:
+    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    (store.root / "runs" / ".0123abcd").mkdir()
+    (store.root / "keys" / ".0123abcd").write_text("{")
+    assert store.run(run.run_id[:4]) == run
+    with pytest.raises(UnknownRunError):
+        store.run(".0123abcd")
+    assert not store.submit(run.input_revision, "key-1", OWNER, T0).created
+
+
+def test_abandoning_twice_is_harmless(store: LocalStore, bundle: Bundle) -> None:
+    upload_id = bundle.upload(store)
+    store.abandon(upload_id)
+    store.abandon(upload_id)
+    store.abandon("../inputs")
+    assert not any((store.root / "uploads").iterdir())
