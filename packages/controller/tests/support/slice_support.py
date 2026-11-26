@@ -16,7 +16,7 @@ from relay_store.local import LocalStore
 
 Clock = Callable[[], datetime]
 Submit = Callable[..., str]
-SLICE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "local-slice"
+SLICE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "local-slice"
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 GOOD = load_script(SLICE / "script.json")
 
