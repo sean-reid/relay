@@ -621,3 +621,23 @@ def test_an_unknown_run_exits_with_two(tmp_path: Path) -> None:
     result = runner.invoke(app, ["publish", "abcd1234", "--store", str(tmp_path)])
     assert result.exit_code == 2
     assert "no run abcd1234" in result.output
+
+
+@pytest.mark.parametrize("identity", ["app", "owner"])
+def test_a_finished_run_prints_its_url_without_the_app_or_the_cli(
+    through_the_command: Published,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    identity: str,
+) -> None:
+    ready = through_the_command
+    url = ready.go()
+    monkeypatch.delenv("RELAY_GITHUB_APP_ID", raising=False)
+    monkeypatch.delenv("RELAY_GITHUB_APP_KEY_FILE", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    result = runner.invoke(
+        app, ["publish", ready.run_id, "--as", identity, "--store", str(ready.store.root)]
+    )
+    assert result.exit_code == 0, result.output
+    assert result.output == f"{ready.branch}  {url}\n"
+    assert ready.run().state is RunState.COMPLETED_WITH_PR

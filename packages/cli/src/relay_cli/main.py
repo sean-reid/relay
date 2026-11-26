@@ -161,7 +161,7 @@ def publish(
         local = _open(store)
         record = local.run(run)
         now = datetime.now(UTC)
-        if identity is Identity.APP:
+        if identity is Identity.APP and record.state is not RunState.COMPLETED_WITH_PR:
             session = AppSession(record.repository, configuration())
             result = publish_run(local, run, session, actor, now, remote, session.token)
         else:
