@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -29,6 +30,7 @@ from relay_gateway.cost import settled_nanos
 from relay_gateway.ledger import MemoryLedger
 from relay_gateway.provider_count import provider_counter
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV, render_config
+from relay_gateway.proxy_hooks import hooks
 from relay_gateway.runtime import Gateway, configure
 from relay_gateway.usage import normalize
 
@@ -99,6 +101,13 @@ def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Live]:
     yield Live(f"http://127.0.0.1:{port}", gateway, ledger)
     server.should_exit = True
     thread.join(timeout=10)
+
+
+class TimedAudit(deque[dict[str, Any]]):
+    """The gateway's audit trail, with the monotonic time each entry was written."""
+
+    def append(self, entry: dict[str, Any]) -> None:
+        super().append(entry | {"t": time.monotonic()})
 
 
 def _agent_env(live: Live, token: str, tmp_path: Path, max_output_tokens: int) -> dict[str, str]:
@@ -285,3 +294,149 @@ def test_a_prompt_over_the_tier_threshold_settles_at_the_higher_rates(live: Live
         f"\nlong: prompt {prompt_tokens} tokens, reserved {admitted['reserved']} "
         f"settled {settled['settled']} nanodollars"
     )
+
+
+@pytest.fixture
+def traced(live: Live, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Every request that reaches the gateway's pre-call hook, with its arrival time and shape."""
+    arrivals: list[dict[str, Any]] = []
+    original = hooks.async_pre_call_hook
+
+    async def record(
+        user_api_key_dict: Any, cache: Any, data: dict[str, Any], call_type: str
+    ) -> dict[str, Any]:
+        headers = (data.get("proxy_server_request") or {}).get("headers") or {}
+        arrivals.append(
+            {
+                "request_id": data["litellm_call_id"],
+                "t": time.monotonic(),
+                "class": next(
+                    (value for name, value in headers.items() if "class" in name.lower()), None
+                ),
+                "tools": len(data.get("tools") or ()),
+                "max_tokens": data.get("max_tokens"),
+                "stream": data.get("stream"),
+                "system": _first_text(data.get("system")),
+                "user": str(data["messages"][-1]["content"])[:80],
+            }
+        )
+        return await original(user_api_key_dict, cache, data, call_type)
+
+    monkeypatch.setattr(hooks, "async_pre_call_hook", record)
+    monkeypatch.setattr(live.gateway, "audit", TimedAudit(maxlen=10_000))
+    return arrivals
+
+
+def _first_text(system: Any) -> str:
+    if isinstance(system, list) and system and isinstance(system[0], dict):
+        return str(system[-1].get("text", ""))[:80]
+    return str(system or "")[:80]
+
+
+def _concurrency(
+    arrivals: list[dict[str, Any]], audit: list[dict[str, Any]]
+) -> tuple[int, list[float]]:
+    """Peak requests from one attempt in flight at once, and how long each one took to resolve."""
+    ends = {
+        entry["request_id"]: entry["t"]
+        for entry in audit
+        if entry["event"] in ("settled", "unknown", "refused")
+    }
+    edges = sorted(
+        [(arrival["t"], 1) for arrival in arrivals]
+        + [
+            (ends[arrival["request_id"]], -1)
+            for arrival in arrivals
+            if arrival["request_id"] in ends
+        ]
+    )
+    running = peak = 0
+    for _, step in edges:
+        running += step
+        peak = max(peak, running)
+    spans = [ends[a["request_id"]] - a["t"] for a in arrivals if a["request_id"] in ends]
+    return peak, spans
+
+
+def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
+    live: Live, traced: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    sdk = pytest.importorskip("claude_agent_sdk")
+    binding, token = live.attempt("tools", 8_192)
+    os.environ.pop("ANTHROPIC_API_KEY", None)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    (workdir / "a.txt").write_text("12\n7\n30\n")
+    (workdir / "b.txt").write_text("5\n18\n9\n")
+    options = sdk.ClaudeAgentOptions(
+        model=MODEL,
+        cwd=str(workdir),
+        tools=["Read", "Write", "Bash"],
+        allowed_tools=["Read", "Write", "Bash(sort:*)", "Bash(wc:*)"],
+        setting_sources=[],
+        strict_mcp_config=True,
+        permission_mode="dontAsk",
+        max_turns=12,
+        env=_agent_env(live, token, tmp_path, 8_192),
+    )
+    prompt = (
+        "Read a.txt and b.txt in the current directory, each holding one number per line. "
+        "Write total.txt with every number from both files sorted ascending, one per line. "
+        "Then run `sort -n -c total.txt && wc -l < total.txt` and reply with the line count."
+    )
+
+    async def run() -> Any:
+        result = None
+        async for message in sdk.query(prompt=prompt, options=options):
+            if isinstance(message, sdk.ResultMessage):
+                result = message
+        return result
+
+    started = time.monotonic()
+    timed_out = False
+    result = None
+    try:
+        result = asyncio.run(asyncio.wait_for(run(), timeout=300))
+    except TimeoutError:
+        timed_out = True
+    time.sleep(3)
+    scope = binding.attempt_scope
+    audit = [entry for entry in live.gateway.audit if entry["attempt"] == scope]
+    by_event = {
+        event: [entry for entry in audit if entry["event"] == event]
+        for event in ("admitted", "settled", "unknown", "refused")
+    }
+    total = sum(entry["settled"] for entry in by_event["settled"])
+    peak, spans = _concurrency(traced, audit)
+    labels = [str(arrival["class"] or arrival["system"][:30]) for arrival in traced]
+    print(
+        f"\ntools: elapsed={time.monotonic() - started:.1f}s timed_out={timed_out} "
+        f"subtype={getattr(result, 'subtype', None)} turns={getattr(result, 'num_turns', None)} "
+        f"sdk_estimate_usd={getattr(result, 'total_cost_usd', None)} "
+        f"ledger_usd={total / 10**9:.6f}\n"
+        f"  requests={len(traced)} admitted={len(by_event['admitted'])} "
+        f"settled={len(by_event['settled'])} unknown={len(by_event['unknown'])} "
+        f"refused={[(e['reason'], round(e['t'] - started, 1)) for e in by_event['refused']]}\n"
+        f"  classes={ {label: labels.count(label) for label in sorted(set(labels))} } "
+        f"peak_in_flight_or_waiting={peak}\n"
+        f"  shapes={[(a['tools'], a['max_tokens'], a['stream']) for a in traced]}\n"
+        f"  seconds_to_resolve={[round(span, 1) for span in spans]}"
+    )
+    outcomes = {entry["request_id"]: entry for entry in audit if entry["event"] != "admitted"}
+    for arrival in traced:
+        end = outcomes.get(arrival["request_id"], {})
+        print(
+            f"  t={arrival['t'] - started:6.2f} end={end.get('t', started) - started:6.2f} "
+            f"{end.get('event')} {end.get('reason', '')} tools={arrival['tools']} "
+            f"system={arrival['system']!r} user={arrival['user'][:60]!r}"
+        )
+    assert not timed_out
+    assert result is not None
+    assert not result.is_error, result
+    assert len(traced) == len(by_event["admitted"]) + len(by_event["refused"])
+    assert len(by_event["settled"]) == len(by_event["admitted"])
+    assert by_event["unknown"] == []
+    allowance = live.ledger.allowance(scope)
+    assert (allowance.reserved, allowance.settled) == (0, total)
+    assert total / 10**9 == pytest.approx(result.total_cost_usd, rel=0.05)
+    assert (workdir / "total.txt").read_text().split() == ["5", "7", "9", "12", "18", "30"]
