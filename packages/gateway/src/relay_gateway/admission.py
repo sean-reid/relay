@@ -14,6 +14,18 @@ from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.usage import UnpricedUsageError, normalize
 
 
+def month_scope(month: str) -> str:
+    return f"month:{month}"
+
+
+def run_scope(run_id: str) -> str:
+    return f"run:{run_id}"
+
+
+def task_scope(run_id: str, task_id: str) -> str:
+    return f"task:{run_id}/{task_id}"
+
+
 class AttemptBinding(Contract):
     """What an attempt credential is good for. Comes from the trusted launch record."""
 
@@ -31,9 +43,9 @@ class AttemptBinding(Contract):
     @property
     def scopes(self) -> tuple[str, ...]:
         return (
-            f"month:{self.month}",
-            f"run:{self.run_id}",
-            f"task:{self.run_id}/{self.task_id}",
+            month_scope(self.month),
+            run_scope(self.run_id),
+            task_scope(self.run_id, self.task_id),
             self.attempt_scope,
         )
 

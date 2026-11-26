@@ -100,6 +100,10 @@ class Serving:
         now = self.gateway.clock()
         return self.gateway.credentials.issue(binding, now + ttl, now=now)
 
+    def seed(self, scope: str, spent: int) -> None:
+        """Count nanodollars a scope spent before this gateway started, before it admits anything."""
+        self.ledger.seed(scope, spent)
+
     def revoke(self, binding: AttemptBinding) -> None:
         self.gateway.revoke(binding.attempt_scope)
 

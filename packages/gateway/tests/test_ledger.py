@@ -205,3 +205,26 @@ def test_a_settlement_names_its_provider_request() -> None:
     with pytest.raises(LedgerError, match="provider request id"):
         ledger.settle("q1", 800, "")
     assert ledger.record("q1").state is RequestState.SENT
+
+
+def test_a_seed_counts_earlier_spend_and_a_repeat_changes_nothing() -> None:
+    ledger = _ledger()
+    ledger.seed("run:r1", 10_000)
+    ledger.seed("run:r1", 10_000)
+    ledger.seed("run:r1", 4_000)
+    assert ledger.allowance("run:r1").settled == 10_000
+    assert ledger.allowance("run:r1").available == 6_000
+    with pytest.raises(InsufficientFundsError) as caught:
+        ledger.reserve("q1", SCOPES, 7_000)
+    assert caught.value.scope == "run:r1"
+
+
+def test_a_seeded_scope_takes_its_limit_later_and_negative_spend_is_refused() -> None:
+    ledger = _ledger()
+    ledger.seed("task:r1/new", 500)
+    allowance = ledger.allowance("task:r1/new")
+    assert (allowance.limit, allowance.settled) == (0, 500)
+    ledger.set_limit("task:r1/new", 2_000)
+    assert ledger.allowance("task:r1/new").available == 1_500
+    with pytest.raises(LedgerError):
+        ledger.seed("run:r1", -1)
