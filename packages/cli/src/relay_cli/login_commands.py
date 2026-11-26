@@ -51,7 +51,7 @@ ScopesOption = Annotated[
     typer.Option(
         "--scopes",
         envvar="RELAY_AUTH_SCOPES",
-        help="Space separated scopes to request. Add the API's runs:read and runs:write scopes.",
+        help="Space separated scopes. API calls need <prefix>-api/runs:read and runs:write.",
     ),
 ]
 AuthDirOption = Annotated[
