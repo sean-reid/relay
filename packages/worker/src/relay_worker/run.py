@@ -1,19 +1,29 @@
 """Carry a run with agent sessions in containers behind the metering gateway."""
 
+import ipaddress
 import os
-from collections.abc import Mapping
+import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 from relay_controller.container import DockerSandbox, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.local import CARRIED, carry
 from relay_domain.runs import RunRecord
+from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
 from relay_store.local import LocalStore
 from relay_worker.models import Route
-from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker
+from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
+from relay_worker.spend import seed_spend
+
+
+def _stderr(message: str) -> None:
+    print(message, file=sys.stderr)
 
 
 class RefusedError(Exception):
@@ -34,12 +44,50 @@ class Overrides:
         return {policy: route.model_copy(update=changes) for policy, route in routes.items()}
 
 
-def refuse_unless_ready(store: LocalStore, reference: str) -> RunRecord:
-    """The run, once Docker, the provider key, and the run's state are all in order."""
+def check_provider_base(url: str) -> None:
+    """Accept https, or http only to this machine, because the provider key goes to this URL."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018
+    except ValueError:
+        raise RefusedError(f"{url!r} is not a URL") from None
+    if not host or parts.username or parts.password:
+        raise RefusedError(f"{url!r} is not a plain host URL")
+    if parts.scheme == "https":
+        return
+    if parts.scheme == "http" and (_loopback(host) or host == bind_address()):
+        return
+    raise RefusedError(
+        f"{url!r}: the provider key goes to this URL, so it must be https, or http to a "
+        "loopback or the Docker bridge address"
+    )
+
+
+def _loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def refuse_unless_ready(
+    store: LocalStore,
+    reference: str,
+    routes: Mapping[str, Route] = DEFAULT_ROUTES,
+    api_base: str | None = None,
+) -> RunRecord:
+    """The run, once Docker, the provider key, the endpoint, the routes, and the run's state
+    are all in order. Nothing has been built or changed by then."""
     if not available():
         raise RefusedError("Docker is not available")
     if not os.environ.get(PROVIDER_KEY_ENV):
         raise RefusedError(f"{PROVIDER_KEY_ENV} is not set")
+    if api_base is not None:
+        check_provider_base(api_base)
+    catalog = load_catalog()
+    for policy, route in routes.items():
+        check_route(catalog, policy, route)
     record = store.run(reference)
     if record.state not in CARRIED:
         wanted = ", ".join(state.value for state in CARRIED)
@@ -56,17 +104,24 @@ def work_run(
     month_limit_usd: Decimal,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
     api_base: str | None = None,
+    warn: Callable[[str], None] = _stderr,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
 
-    `api_base` points the gateway at another provider endpoint; None means the real one.
-    The containers, the network, and the gateway are gone when this returns or raises.
+    The task, run, and month limits count what the store's evidence says was already spent,
+    so they hold across invocations. `api_base` points the gateway at another provider
+    endpoint; None means the real one. The containers, the network, and the gateway are gone
+    when this returns or raises.
     """
-    record = refuse_unless_ready(store, reference)
+    record = refuse_unless_ready(store, reference, routes, api_base)
+    if api_base is not None:
+        warn(f"the provider key will be sent to {api_base}")
+    month = datetime.now(UTC).strftime("%Y-%m")
     manifest = store.manifest(record.input_revision)
     evidence = store.run_directory(record.run_id) / "evidence"
     sandbox = DockerSandbox(build_image())
     with serving(host=bind_address(), api_base=api_base) as gateway:
+        seed_spend(gateway, store, record.run_id, [t.id for t in manifest.tasks], month, warn)
         return carry(
             store,
             record.run_id,
@@ -79,6 +134,7 @@ def work_run(
                 month_limit_usd=month_limit_usd,
                 evidence_dir=evidence,
                 routes=routes,
+                month=month,
             ),
             runner=ContainerRunner(sandbox),
         )

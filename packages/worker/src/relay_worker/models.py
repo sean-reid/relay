@@ -70,6 +70,7 @@ class Evidence(Contract):
     max_output_tokens: int
     max_turns: int
     outcome: str
+    month: str | None = None
     detail: str = ""
     exit_status: int | None = None
     timed_out: bool = False

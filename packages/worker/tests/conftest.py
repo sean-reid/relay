@@ -62,11 +62,16 @@ def submit_one(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
     """Submit the first task of the local-slice handoff, alone, optionally altered."""
     repo = init_repo(tmp_path / "project")
 
-    def first_task(run: dict[str, Any]) -> None:
-        run["tasks"] = run["tasks"][:1]
-        run["execution"]["max_semantic_attempts_per_task"] = 1
+    def submit(
+        acceptance: Callable[[dict[str, Any]], None] | None = None,
+        manifest: Callable[[dict[str, Any]], None] | None = None,
+    ) -> str:
+        def first_task(run: dict[str, Any]) -> None:
+            run["tasks"] = run["tasks"][:1]
+            run["execution"]["max_semantic_attempts_per_task"] = 1
+            if manifest is not None:
+                manifest(run)
 
-    def submit(acceptance: Callable[[dict[str, Any]], None] | None = None) -> str:
         def only_its_check(checks: dict[str, Any]) -> None:
             checks["checks"] = checks["checks"][:1]
             if acceptance is not None:

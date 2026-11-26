@@ -25,7 +25,7 @@ from relay_domain.manifest import Budget, Execution
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.pricing import UnknownModelError
+from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route, SessionFile
 from relay_worker.sandbox import IN_DIR, Sandbox
@@ -51,11 +51,22 @@ USAGE_KEYS = (
     "cache_read_input_tokens",
 )
 CREDENTIAL_GRACE = timedelta(minutes=1)
+INTERRUPT_DRAIN_SECONDS = 3.0
 LOG = logging.getLogger("relay_worker")
 
 
 class RouteError(Exception):
     pass
+
+
+def check_route(catalog: PriceCatalog, policy: str, route: Route) -> None:
+    """Refuse a route whose model the catalog does not price or whose effort the model lacks."""
+    try:
+        efforts = catalog.price(route.model).efforts or EFFORTS
+    except UnknownModelError as error:
+        raise RouteError(f"{policy}: {error}") from error
+    if route.effort not in efforts:
+        raise RouteError(f"{policy}: {route.model} has no effort {route.effort}")
 
 
 def _unreadable(path: Path, reason: str) -> WorkerCrashError:
@@ -80,7 +91,7 @@ def read_untrusted(path: Path, limit: int) -> bytes:
     return data
 
 
-def _text(value: object, cap: int = MAX_TEXT) -> str | None:
+def clean_text(value: object, cap: int = MAX_TEXT) -> str | None:
     """A short string without control or format characters, or None for anything else."""
     if not isinstance(value, str):
         return None
@@ -111,15 +122,15 @@ def _session(out: Path) -> SessionFile | None:
     counts = {key: _count(usage.get(key)) for key in USAGE_KEYS} if isinstance(usage, dict) else {}
     errors = data.get("errors")
     return SessionFile(
-        subtype=_text(data.get("subtype"), 80),
-        stop_reason=_text(data.get("stop_reason"), 80),
+        subtype=clean_text(data.get("subtype"), 80),
+        stop_reason=clean_text(data.get("stop_reason"), 80),
         turns=_count(data.get("turns")),
         total_cost_usd=_cost(data.get("total_cost_usd")),
         usage={key: count for key, count in counts.items() if count is not None},
         errors=tuple(
             text
             for item in (errors[:MAX_ERRORS] if isinstance(errors, list) else ())
-            if (text := _text(item)) is not None
+            if (text := clean_text(item)) is not None
         ),
     )
 
@@ -142,7 +153,7 @@ def evidence_name(raw: str) -> str:
 
 def _subject(summary: str) -> str:
     for line in summary.splitlines():
-        cleaned = (_text(line, MAX_SUBJECT) or "").strip()
+        cleaned = (clean_text(line, MAX_SUBJECT) or "").strip()
         if cleaned:
             return cleaned
     return "agent changes"
@@ -161,7 +172,9 @@ class SdkWorker:
         evidence_dir: Path,
         routes: Mapping[str, Route] = DEFAULT_ROUTES,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        month: str | None = None,
     ) -> None:
+        self._month = month
         self._sandbox = sandbox
         self._gateway = gateway
         self._commit = commit
@@ -172,15 +185,7 @@ class SdkWorker:
         self._routes = dict(routes)
         self._clock = clock
         for policy, route in self._routes.items():
-            self._check(policy, route)
-
-    def _check(self, policy: str, route: Route) -> None:
-        try:
-            efforts = self._gateway.catalog.price(route.model).efforts or EFFORTS
-        except UnknownModelError as error:
-            raise RouteError(f"{policy}: {error}") from error
-        if route.effort not in efforts:
-            raise RouteError(f"{policy}: {route.model} has no effort {route.effort}")
+            check_route(self._gateway.catalog, policy, route)
 
     def work(self, assignment: Assignment) -> TaskResult:
         task = assignment.task
@@ -191,7 +196,7 @@ class SdkWorker:
             run_id=assignment.run_id,
             task_id=task.id,
             attempt_id=assignment.attempt_id,
-            month=self._clock().strftime("%Y-%m"),
+            month=self._month or self._clock().strftime("%Y-%m"),
             model=route.model,
             max_output_tokens=route.max_output_tokens,
         )
@@ -208,7 +213,11 @@ class SdkWorker:
             / evidence_name(f"{task.id}-{assignment.attempt_id}")
         )
         stem.parent.mkdir(parents=True, exist_ok=True)
-        facts: dict[str, Any] = {"outcome": "crashed", "log": str(_beside(stem, ".log"))}
+        facts: dict[str, Any] = {
+            "outcome": "crashed",
+            "log": str(_beside(stem, ".log")),
+            "month": binding.month,
+        }
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
         report: Report | None = None
         failure: Exception | None = None
@@ -218,8 +227,13 @@ class SdkWorker:
             failure = error
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         except BaseException:
+            facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
             with suppress(Exception):
                 self._gateway.revoke(binding)
+            with suppress(Exception):
+                self._settle(binding, facts, INTERRUPT_DRAIN_SECONDS)
+            with suppress(Exception):
+                self._record(assignment, route, stem, facts)
             raise
         try:
             self._gateway.revoke(binding)
@@ -309,11 +323,13 @@ class SdkWorker:
         facts["outcome"] = report.status.value
         return TaskResult(candidate_commit=commit, artifacts=(), **report.model_dump())
 
-    def _settle(self, binding: AttemptBinding, facts: dict[str, Any]) -> FundsRefusal | None:
+    def _settle(
+        self, binding: AttemptBinding, facts: dict[str, Any], drain_seconds: float = 15
+    ) -> FundsRefusal | None:
         """Wait for settlement and read the gateway's books. Never raises."""
         refusal: FundsRefusal | None = None
         try:
-            facts["drained"] = self._gateway.drain(binding)
+            facts["drained"] = self._gateway.drain(binding, drain_seconds)
             spent: Spent = self._gateway.spent(binding)
             facts |= {
                 "requests": spent.requests,

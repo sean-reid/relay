@@ -3,17 +3,15 @@
 import argparse
 import contextlib
 import os
+import signal
 import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from relay_controller.container import SandboxError
-from relay_controller.local import ControllerError
 from relay_domain.states import RunState
-from relay_store.gitio import GitError
-from relay_store.local import LocalStore, StoreError, default_root
-from relay_worker.run import Overrides, RefusedError, work_run
-from relay_worker.sdk_worker import DEFAULT_ROUTES, RouteError
+from relay_store.local import LocalStore, default_root
+from relay_worker.run import Overrides, work_run
+from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.summary import attempt_lines
 
 
@@ -54,7 +52,8 @@ def _parser() -> argparse.ArgumentParser:
         "--month-limit-usd",
         type=_usd,
         required=True,
-        help="most the gateway may spend this calendar month, in USD",
+        help="most the gateway may spend this UTC calendar month across every run in --store, "
+        "in USD; spend already recorded in the store counts against it",
     )
     standard = DEFAULT_ROUTES["standard-code@1"]
     run.add_argument("--model", help=f"model for every task (default: {standard.model})")
@@ -72,16 +71,22 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--provider-base",
         metavar="URL",
-        help="send the gateway's requests here instead of the provider's API; "
+        help="send the gateway's requests here instead of the provider's API, and the provider "
+        "key with them, so only https or http to this machine is accepted; "
         "for tests and dry runs against relay_gateway.fake_provider",
     )
     return parser
+
+
+def _terminate(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     overrides = Overrides(args.model, args.effort, args.max_turns, args.max_output_tokens)
     store = LocalStore(args.store)
+    previous = signal.signal(signal.SIGTERM, _terminate)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(
@@ -95,19 +100,11 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("interrupted; run the same command again to resume", file=sys.stderr)
         return 130
-    except (
-        RefusedError,
-        RouteError,
-        SandboxError,
-        StoreError,
-        ControllerError,
-        GitError,
-        OSError,
-        ValueError,
-        RuntimeError,
-    ) as error:
+    except Exception as error:
         print(error, file=sys.stderr)
         return 2
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     print(f"run {record.run_id}  {record.state.value}")
     for line in lines:
         print(line)
