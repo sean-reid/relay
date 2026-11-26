@@ -1,0 +1,43 @@
+"""relay-controller: carry a queued run through its tasks on this machine."""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from relay_controller.local import ControllerError, carry
+from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
+from relay_domain.states import RunState
+from relay_store.gitio import GitError
+from relay_store.local import LocalStore, StoreError, default_root
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="relay-controller", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser(
+        "run", help="work a run with a scripted worker in place of a model, then stop"
+    )
+    run.add_argument("run", help="run id, or the start of one")
+    run.add_argument(
+        "--script", type=Path, required=True, help="JSON file of file edits per task and attempt"
+    )
+    run.add_argument(
+        "--store",
+        type=Path,
+        default=Path(os.environ.get("RELAY_STORE") or default_root()),
+        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store)",
+    )
+    args = parser.parse_args(argv)
+    try:
+        script = load_script(args.script)
+        record = carry(
+            LocalStore(args.store),
+            args.run,
+            lambda workspace: ScriptedWorker(script, workspace.commit_all),
+        )
+    except (ScriptError, StoreError, ControllerError, GitError, OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 2
+    print(f"run {record.run_id}  {record.state.value}")
+    return 0 if record.state is RunState.PUBLISHING else 1

@@ -5,17 +5,20 @@ Layout under the root:
     uploads/<upload id>/     an upload in progress, shaped like the inputs it becomes
     inputs/<content sha256>/ bundle.json, manifest.json, and files/, never changed once here
     keys/<sha256 of key>.json  which content and run an idempotency key belongs to
-    runs/<run id>/           run.json and events.jsonl
+    runs/<run id>/           run.json, events.jsonl, candidate.json, and
+                             tasks/<task id>/task.json with attempts/<number>/attempt.json
+    work/<run id>/           the controller's git repository and working trees for the run
 """
 
 import contextlib
 import errno
+import fcntl
 import hashlib
-import json
 import os
 import re
 import shutil
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -31,11 +34,19 @@ from relay_domain.hashing import canonical_json
 from relay_domain.identifiers import Sha256
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import IdempotencyKey, RunRecord, queue
+from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
+from relay_store import journal
+from relay_store.fsio import dump as _dump
+from relay_store.fsio import replace as _replace
+from relay_store.fsio import sync as _sync
+from relay_store.fsio import write as _write
 from relay_store.verify import input_problems
 
 MANIFEST_FILE = "manifest.json"
 RUN_RECORD_FILE = "run.json"
 EVENTS_FILE = "events.jsonl"
+CANDIDATE_FILE = "candidate.json"
 _FILES = "files"
 _CHUNK = 1 << 20
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
@@ -43,6 +54,10 @@ _RUN_REFERENCE = re.compile(r"[0-9a-f-]{4,36}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _TAKEN = (errno.EEXIST, errno.ENOTEMPTY)
 LEFTOVER_SECONDS = 24 * 60 * 60
+
+
+def default_root() -> Path:
+    return Path.home() / ".relay" / "store"
 
 
 class StoreError(Exception):
@@ -193,8 +208,104 @@ class LocalStore:
         return RunRecord.model_validate_json((directory / RUN_RECORD_FILE).read_text("utf-8"))
 
     def events(self, run_id: str) -> tuple[Event, ...]:
-        lines = (self._run_directory(run_id) / EVENTS_FILE).read_text("utf-8").splitlines()
-        return tuple(Event.model_validate_json(line) for line in lines if line)
+        return tuple(journal.read_events(self._run_directory(run_id)))
+
+    def run_directory(self, reference: str) -> Path:
+        return self._run_directory(reference)
+
+    def workspace(self, run_id: str) -> Path:
+        return self.root / "work" / self.run(run_id).run_id
+
+    def create(self, record: TaskRecord | AttemptRecord) -> None:
+        """Write a new task or attempt record. One that exists already is an error."""
+        path = self._record_path(record)
+        with self._locked(record.run_id):
+            journal.recover(self._run_directory(record.run_id))
+            if path.exists():
+                raise StoreError(f"{path.parent.name} already has a record")
+            self._make(path.parent)
+            _replace(path, _dump(record))
+
+    def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
+        self,
+        record: R,
+        target: RunState | TaskState | AttemptState,
+        *,
+        actor: Actor,
+        at: datetime,
+        rationale: str,
+        evidence: tuple[str, ...] = (),
+    ) -> R:
+        """Move a record to a new state with its event, if nobody moved it since it was read.
+
+        The move is written ahead, so an interrupted one is finished by `recover`.
+        """
+        path = self._record_path(record)
+        with self._locked(record.run_id):
+            directory = self._run_directory(record.run_id)
+            journal.recover(directory)
+            stored = type(record).model_validate_json(path.read_text("utf-8"))
+            moved, event = advance(
+                record,
+                target,
+                stored_version=stored.version,
+                actor=actor,
+                at=at,
+                event_id=uuid4(),
+                rationale=rationale,
+                evidence=evidence,
+            )
+            journal.write_pending(path.parent, moved, event)
+            journal.append_event(directory, event)
+            journal.replace_record(path, moved)
+            journal.clear(path.parent)
+        return moved
+
+    def recover(self, run_id: str) -> None:
+        """Finish any move an interrupted controller left half written."""
+        with self._locked(run_id):
+            journal.recover(self._run_directory(run_id))
+
+    def tasks(self, run_id: str) -> tuple[TaskRecord, ...]:
+        paths = sorted((self._run_directory(run_id) / "tasks").glob("*/task.json"))
+        return tuple(TaskRecord.model_validate_json(path.read_text("utf-8")) for path in paths)
+
+    def attempts(self, run_id: str, task_id: str) -> tuple[AttemptRecord, ...]:
+        directory = self._run_directory(run_id) / "tasks" / task_id / "attempts"
+        found = (
+            AttemptRecord.model_validate_json(path.read_text("utf-8"))
+            for path in directory.glob("*/attempt.json")
+        )
+        return tuple(sorted(found, key=lambda attempt: attempt.number))
+
+    def candidate(self, run_id: str) -> CandidateRecord | None:
+        try:
+            text = (self._run_directory(run_id) / CANDIDATE_FILE).read_text("utf-8")
+        except FileNotFoundError:
+            return None
+        return CandidateRecord.model_validate_json(text)
+
+    def save_candidate(self, record: CandidateRecord) -> None:
+        with self._locked(record.run_id):
+            _replace(self._run_directory(record.run_id) / CANDIDATE_FILE, _dump(record))
+
+    def _record_path(self, record: RunRecord | TaskRecord | AttemptRecord) -> Path:
+        directory = self._run_directory(record.run_id)
+        if isinstance(record, RunRecord):
+            return directory / RUN_RECORD_FILE
+        task = directory / "tasks" / record.task_id
+        if isinstance(record, TaskRecord):
+            return task / "task.json"
+        return task / "attempts" / str(record.number) / "attempt.json"
+
+    @contextlib.contextmanager
+    def _locked(self, run_id: str) -> Iterator[None]:
+        with (self._run_directory(run_id) / "lock").open("ab") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(file, fcntl.LOCK_UN)
 
     def _staging(self, upload_id: str) -> Path:
         staging = self.root / "uploads" / upload_id
@@ -341,27 +452,6 @@ def _measure(path: Path) -> tuple[int, str]:
             digest.update(chunk)
             size += len(chunk)
     return size, digest.hexdigest()
-
-
-def _dump(model: Contract) -> bytes:
-    return (json.dumps(model.model_dump(mode="json"), indent=2, sort_keys=True) + "\n").encode()
-
-
-def _write(path: Path, data: bytes) -> None:
-    with path.open("wb") as file:
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
-
-
-def _sync(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        # Some filesystems refuse to sync a directory; the files in it are synced already.
-        with contextlib.suppress(OSError):
-            os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def _sync_tree(root: Path) -> None:

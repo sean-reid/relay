@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "api-has-reach",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["grep", "-q", "reach", "src/api.txt"],
+      "timeout_seconds": 30
+    },
+    {
+      "id": "cli-present",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["test", "-s", "cli/main.txt"],
+      "timeout_seconds": 30
+    },
+    {
+      "id": "guide-covers-both",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["sh", "-c", "grep -q reach docs/guide.md && grep -q reach src/api.txt && test -s cli/main.txt"],
+      "timeout_seconds": 30
+    }
+  ]
+}

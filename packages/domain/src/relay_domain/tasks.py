@@ -1,0 +1,157 @@
+"""Task, attempt, and candidate records, and the versioned move every record makes."""
+
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import Field
+
+from relay_domain.acceptance import CheckAdapter, CheckOutcome
+from relay_domain.base import Contract
+from relay_domain.events import Actor, Event, StaleVersionError, UtcDatetime, transition
+from relay_domain.identifiers import CommitId, RelativePath, Sha256, Slug
+from relay_domain.leases import Lease
+from relay_domain.results import TaskResult
+from relay_domain.runs import RunRecord
+from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
+
+
+class CheckRecord(Contract):
+    """One check as the verifier ran it. `output` is an evidence path inside the run."""
+
+    check_id: Slug
+    version: int = Field(ge=1)
+    adapter: CheckAdapter
+    outcome: CheckOutcome
+    commit: CommitId
+    argv: tuple[str, ...] = ()
+    exit_status: int | None = None
+    detail: str = ""
+    output: RelativePath | None = None
+    output_sha256: Sha256 | None = None
+
+
+class TaskRecord(Contract):
+    schema_version: Literal["1.0"]
+    run_id: str = Field(min_length=1)
+    task_id: Slug
+    input_revision: Sha256
+    state: TaskState
+    version: int = Field(ge=0)
+    attempts: int = Field(default=0, ge=0)
+    semantic_attempts: int = Field(default=0, ge=0)
+    infrastructure_retries: int = Field(default=0, ge=0)
+    lease: Lease | None = None
+    accepted_commit: CommitId | None = None
+    blocker: str = ""
+    updated_at: UtcDatetime
+
+
+class AttemptRecord(Contract):
+    schema_version: Literal["1.0"]
+    run_id: str = Field(min_length=1)
+    task_id: Slug
+    attempt_id: str = Field(min_length=1)
+    number: int = Field(ge=1)
+    input_revision: Sha256
+    state: AttemptState
+    version: int = Field(ge=0)
+    holder: str = Field(min_length=1)
+    fencing_token: int = Field(ge=1)
+    base_commit: CommitId
+    result: TaskResult | None = None
+    checks: tuple[CheckRecord, ...] = ()
+    failure_category: FailureCategory | None = None
+    detail: str = ""
+    updated_at: UtcDatetime
+
+
+class Integration(Contract):
+    task_id: Slug
+    attempt_id: str = Field(min_length=1)
+    candidate_commit: CommitId
+    head: CommitId
+
+
+class CandidateRecord(Contract):
+    """The run branch: what was integrated into it, in order, and the checks on the result."""
+
+    schema_version: Literal["1.0"]
+    run_id: str = Field(min_length=1)
+    base_commit: CommitId
+    head: CommitId
+    integrated: tuple[Integration, ...] = ()
+    checks: tuple[CheckRecord, ...] = ()
+
+
+def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
+    record: R,
+    target: RunState | TaskState | AttemptState,
+    *,
+    stored_version: int,
+    actor: Actor,
+    at: datetime,
+    event_id: UUID,
+    rationale: str,
+    evidence: tuple[str, ...] = (),
+) -> tuple[R, Event]:
+    """Move a record to `target`, keeping the other changes the caller made to it.
+
+    `record.version` is the version the caller read; `stored_version` is what the store
+    holds now. They differ when someone else moved the record in between.
+    """
+    if record.version != stored_version:
+        raise StaleVersionError(record.version, stored_version)
+    task_id = None if isinstance(record, RunRecord) else record.task_id
+    attempt_id = record.attempt_id if isinstance(record, AttemptRecord) else None
+    event = _event(
+        record.state,
+        target,
+        version=record.version,
+        event_id=event_id,
+        at=at,
+        actor=actor,
+        run_id=record.run_id,
+        task_id=task_id,
+        attempt_id=attempt_id,
+        input_revision=record.input_revision,
+        rationale=rationale,
+        evidence=evidence,
+    )
+    changes = {"state": target, "version": event.new_version, "updated_at": at}
+    return record.model_copy(update=changes), event
+
+
+def _event(
+    current: RunState | TaskState | AttemptState,
+    target: RunState | TaskState | AttemptState,
+    *,
+    version: int,
+    event_id: UUID,
+    at: datetime,
+    actor: Actor,
+    run_id: str,
+    task_id: str | None,
+    attempt_id: str | None,
+    input_revision: str,
+    rationale: str,
+    evidence: tuple[str, ...],
+) -> Event:
+    if type(current) is not type(target):
+        raise TypeError(f"{type(target).__name__} is not a state of this record")
+    _, _, event = transition(
+        current=current,  # type: ignore[type-var]
+        target=target,
+        version=version,
+        expected_version=version,
+        event_id=event_id,
+        at=at,
+        actor=actor,
+        run_id=run_id,
+        task_id=task_id,
+        attempt_id=attempt_id,
+        input_revision=input_revision,
+        rationale=rationale,
+        evidence=evidence,
+    )
+    return event

@@ -8,14 +8,14 @@ from typing import Annotated, Any
 
 import typer
 
-from relay_cli.gitio import GitError
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind
 from relay_domain.loading import explain
 from relay_store import report as reports
-from relay_store.local import IdempotencyConflictError, LocalStore, StoreError
+from relay_store.gitio import GitError
+from relay_store.local import IdempotencyConflictError, LocalStore, StoreError, default_root
 
 StoreOption = Annotated[
     Path | None,
@@ -122,7 +122,7 @@ def report(
 
 
 def _open(store: Path | None) -> LocalStore:
-    return LocalStore(store or Path.home() / ".relay" / "store")
+    return LocalStore(store or default_root())
 
 
 def _report(run: str, store: Path | None) -> dict[str, Any]:

@@ -10,7 +10,6 @@ from typing import Any
 
 import yaml
 
-from relay_cli.gitio import GitError, git
 from relay_cli.source import Capture, capture, write_bundle
 from relay_domain.acceptance import AcceptanceManifest, bundle_problems
 from relay_domain.bundle import (
@@ -32,6 +31,7 @@ from relay_domain.bundle import (
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
+from relay_store.gitio import GitError, git
 
 REPORT_FILES = ("preflight.md", "preflight.json")
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})

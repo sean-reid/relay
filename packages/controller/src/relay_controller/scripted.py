@@ -1,0 +1,108 @@
+"""A worker that plays back prepared file edits per task and attempt."""
+
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+from pydantic import Field, ValidationError
+
+from relay_controller.worker import Assignment
+from relay_domain.base import Contract
+from relay_domain.identifiers import RelativePath, Slug
+from relay_domain.loading import explain, load_json
+from relay_domain.results import ResultStatus, TaskResult
+
+
+class Step(Contract):
+    write: dict[RelativePath, str] = Field(default_factory=dict)
+    delete: tuple[RelativePath, ...] = ()
+    status: ResultStatus = ResultStatus.CANDIDATE
+    summary: str = Field(default="scripted step", min_length=1)
+    uncertainties: tuple[str, ...] = ()
+    crash: bool = False
+
+
+class Script(Contract):
+    tasks: dict[Slug, tuple[Step, ...]]
+
+
+class ScriptError(Exception):
+    pass
+
+
+class WorkerCrashError(RuntimeError):
+    pass
+
+
+def load_script(path: Path) -> Script:
+    try:
+        return Script.model_validate(load_json(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, ValidationError) as error:
+        raise ScriptError(f"{path.name}: {explain(error)}".replace("\n", " ")) from error
+
+
+def _inside(tree: Path, name: str, target: Path) -> None:
+    if not target.is_relative_to(tree.resolve()):
+        raise WorkerCrashError(f"{name} would land outside the working tree")
+
+
+def _check(tree: Path, step: Step) -> None:
+    for name in step.write:
+        _inside(tree, name, (tree / name).resolve())
+    for name in step.delete:
+        target = tree / name
+        _inside(tree, name, target.parent.resolve() / target.name)
+
+
+def _apply(tree: Path, step: Step) -> None:
+    _check(tree, step)
+    for name, text in step.write.items():
+        target = tree / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    for name in step.delete:
+        target = tree / name
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        else:
+            target.unlink(missing_ok=True)
+
+
+class ScriptedWorker:
+    def __init__(self, script: Script, commit: Callable[[Path, str], str]) -> None:
+        self._script = script
+        self._commit = commit
+
+    def work(self, assignment: Assignment) -> TaskResult:
+        task_id, number = assignment.task.id, assignment.number
+        steps = self._script.tasks.get(task_id, ())
+        if not 1 <= number <= len(steps):
+            return self._result(
+                ResultStatus.FAILED,
+                f"the script has no step for attempt {number} of {task_id}",
+                (),
+                None,
+            )
+        step = steps[number - 1]
+        if step.crash:
+            raise WorkerCrashError(f"scripted crash on attempt {number} of {task_id}")
+        _apply(assignment.tree, step)
+        commit = None
+        if step.status is ResultStatus.CANDIDATE:
+            commit = self._commit(assignment.tree, f"{task_id}: {step.summary}")
+        return self._result(step.status, step.summary, step.uncertainties, commit)
+
+    @staticmethod
+    def _result(
+        status: ResultStatus, summary: str, uncertainties: tuple[str, ...], commit: str | None
+    ) -> TaskResult:
+        return TaskResult(
+            status=status,
+            summary=summary,
+            candidate_commit=commit,
+            artifacts=(),
+            checks_claimed=(),
+            uncertainties=uncertainties,
+            proposed_decisions=(),
+            next_context="",
+        )

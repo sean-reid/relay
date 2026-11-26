@@ -1,0 +1,193 @@
+"""Runs approved acceptance checks against a clean checkout and records what happened."""
+
+import contextlib
+import hashlib
+import os
+import select
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from typing import BinaryIO
+
+from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.tasks import CheckRecord
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_regular(tree: Path, relative: str) -> bool:
+    """A regular file inside the tree, reached without passing through a symlink."""
+    path = tree
+    for part in Path(relative).parts:
+        path = path / part
+        try:
+            mode = path.lstat().st_mode
+        except OSError:
+            return False
+        if stat.S_ISLNK(mode):
+            return False
+    return stat.S_ISREG(mode)
+
+
+def _target_problem(definition: CheckDefinition, tree: Path) -> str | None:
+    if definition.target is None:
+        return None
+    target = tree / definition.target
+    if not _is_regular(tree, definition.target) or _sha256(target) != definition.target_sha256:
+        return f"target {definition.target} is missing or changed"
+    return None
+
+
+def _exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
+    """Wait for the leader to exit without reaping it, so its group id stays reserved."""
+    if sys.platform == "linux":
+        deadline = time.monotonic() + timeout
+        while True:
+            flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+            try:
+                if os.waitid(os.P_PID, process.pid, flags) is not None:
+                    return True
+            except ChildProcessError:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.005)
+    queue = select.kqueue()
+    try:
+        change = select.kevent(
+            process.pid,
+            select.KQ_FILTER_PROC,
+            select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            select.KQ_NOTE_EXIT,
+        )
+        return bool(queue.control([change], 1, timeout))
+    except ProcessLookupError:
+        return True
+    finally:
+        queue.close()
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> int:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    return process.wait()
+
+
+def _run_to(
+    definition: CheckDefinition, tree: Path, sink: BinaryIO, home: str, scratch: str
+) -> tuple[CheckOutcome, int | None, str]:
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": home,
+        "TMPDIR": scratch,
+        "LANG": "C.UTF-8",
+        "GIT_CEILING_DIRECTORIES": str(tree.parent),
+    }
+    try:
+        process = subprocess.Popen(
+            definition.argv,
+            cwd=tree,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except OSError as error:
+        return (
+            CheckOutcome.ENVIRONMENT_ERROR,
+            None,
+            f"could not start {definition.argv[0]}: {error}",
+        )
+    try:
+        exited = _exited(process, definition.timeout_seconds)
+    except BaseException:
+        _kill_group(process)
+        raise
+    if not exited:
+        _kill_group(process)
+        return (
+            CheckOutcome.INCONCLUSIVE,
+            None,
+            f"timed out after {definition.timeout_seconds} seconds",
+        )
+    status = _kill_group(process)
+    if status < 0:
+        return CheckOutcome.INCONCLUSIVE, status, f"killed by signal {-status}"
+    if status != 0:
+        return CheckOutcome.FAILED, status, f"exited with status {status}"
+    missing = [path for path in definition.required_outputs if not _is_regular(tree, path)]
+    if missing:
+        return CheckOutcome.FAILED, 0, f"missing required outputs: {', '.join(missing)}"
+    return CheckOutcome.PASSED, 0, ""
+
+
+def _execute(
+    definition: CheckDefinition, tree: Path, log: Path
+) -> tuple[CheckOutcome, int | None, str]:
+    with (
+        tempfile.TemporaryDirectory() as home,
+        tempfile.TemporaryDirectory() as scratch,
+        log.open("wb") as sink,
+    ):
+        result = _run_to(definition, tree, sink, home, scratch)
+        sink.flush()
+        os.fsync(sink.fileno())
+    return result
+
+
+def run_check(
+    definition: CheckDefinition, tree: Path, commit: str, run_directory: Path, evidence: str
+) -> CheckRecord:
+    def record(
+        outcome: CheckOutcome,
+        detail: str,
+        exit_status: int | None = None,
+        output: str | None = None,
+        output_sha256: str | None = None,
+    ) -> CheckRecord:
+        return CheckRecord(
+            check_id=definition.id,
+            version=definition.version,
+            adapter=definition.adapter,
+            outcome=outcome,
+            commit=commit,
+            argv=definition.argv,
+            exit_status=exit_status,
+            detail=detail,
+            output=output,
+            output_sha256=output_sha256,
+        )
+
+    if definition.adapter is not CheckAdapter.COMMAND:
+        detail = f"no local verifier for the {definition.adapter.value} adapter"
+        return record(CheckOutcome.ENVIRONMENT_ERROR, detail)
+    problem = _target_problem(definition, tree)
+    if problem:
+        return record(CheckOutcome.FAILED, problem)
+    relative = f"{evidence}/{definition.id}.log"
+    log = run_directory / relative
+    log.parent.mkdir(parents=True, exist_ok=True)
+    outcome, status, detail = _execute(definition, tree, log)
+    return record(outcome, detail, status, relative, _sha256(log))
+
+
+def run_checks(
+    definitions: Sequence[CheckDefinition],
+    tree: Path,
+    commit: str,
+    run_directory: Path,
+    evidence: str,
+) -> tuple[CheckRecord, ...]:
+    return tuple(run_check(item, tree, commit, run_directory, evidence) for item in definitions)

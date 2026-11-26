@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-controller"
+version = "0.0.0"
+description = "Runs queued relay work: attempts, verification, and integration"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "relay-store",
+  "pydantic>=2.14.4",
+]
+
+[project.scripts]
+relay-controller = "relay_controller.main:main"
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+relay-store = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_controller"]
