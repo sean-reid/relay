@@ -1,8 +1,10 @@
 """A local stand-in for a hosted UI's OAuth endpoints."""
 
 import base64
+import gzip
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -93,6 +95,10 @@ class FakeIdp:
         self.flood_token = 0
         self.flooded = 0
         self.jwks_raw: bytes | None = None
+        self.gzip_jwks = False
+        self.drip_jwks = 0.0
+        self.revoke_raw: bytes | None = None
+        self.expires_in_raw: str | None = None
         self.authorize_queries: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
         self.revoke_requests: list[dict[str, str]] = []
@@ -231,6 +237,17 @@ class FakeIdp:
                     if idp.flood_jwks:
                         self._flood(idp.flood_jwks)
                         return
+                    if idp.drip_jwks:
+                        self._drip(idp.drip_jwks)
+                        return
+                    if idp.gzip_jwks:
+                        packed = gzip.compress(b" " * 5_000_000 + b'{"keys": []}')
+                        self.send_response(200)
+                        self.send_header("Content-Encoding", "gzip")
+                        self.send_header("Content-Length", str(len(packed)))
+                        self.end_headers()
+                        self.wfile.write(packed)
+                        return
                     entries = jwks(idp.published_keys, idp.jwks_entry_overrides)
                     payload = idp.jwks_raw or json.dumps(entries).encode()
                     self.send_response(idp.jwks_status)
@@ -267,18 +284,44 @@ class FakeIdp:
                     return
                 elif path == "/oauth2/token":
                     status, body = idp._token(form)
+                elif path == "/oauth2/revoke" and idp.revoke_raw is not None:
+                    idp.revoke_requests.append(form)
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(idp.revoke_raw)))
+                    self.end_headers()
+                    self.wfile.write(idp.revoke_raw)
+                    return
                 elif path == "/oauth2/revoke":
                     idp.revoke_requests.append(form)
                     status, body = idp.revoke_status, {}
                 else:
                     self.send_error(404)
                     return
-                payload = json.dumps(body).encode()
+                text = json.dumps(body)
+                if idp.expires_in_raw is not None:
+                    text = re.sub(
+                        r'"expires_in": [^,}]+', f'"expires_in": {idp.expires_in_raw}', text
+                    )
+                payload = text.encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+
+            def _drip(self, pause: float) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(pause)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                self.close_connection = True
 
             def _flood(self, total: int) -> None:
                 self.send_response(200)

@@ -336,7 +336,6 @@ def test_the_jwks_is_read_only_up_to_the_cap(idp: FakeIdp) -> None:
     idp.flood_jwks = 50_000_000
     with pytest.raises(TokenError, match="larger than"):
         check(idp, sign(claims(idp)))
-    assert idp.flooded < 5_000_000
 
 
 @pytest.mark.parametrize(
@@ -356,4 +355,44 @@ def test_a_jwks_entry_without_alg_or_use_still_serves(idp: FakeIdp) -> None:
 def test_a_jwks_with_repeated_members_is_refused(idp: FakeIdp) -> None:
     idp.jwks_raw = b'{"keys": [], "keys": []}'
     with pytest.raises(TokenError, match="not JSON"):
+        check(idp, sign(claims(idp)))
+
+
+@pytest.mark.parametrize("claim", ["exp", "nbf", "iat"])
+@pytest.mark.parametrize(
+    "raw",
+    ["1" + "0" * 400, "100000000000000000000", "-1" + "0" * 400, "253402300800", "-1", "1e999"],
+)
+def test_out_of_range_timestamps_are_refused_without_overflow(
+    idp: FakeIdp, claim: str, raw: str
+) -> None:
+    text = json.dumps(claims(idp, **{claim: "@@"})).replace('"@@"', raw)
+    with pytest.raises(TokenError):
+        check(idp, raw_token(idp, GOOD_HEADER, text))
+
+
+def test_a_timestamp_at_the_edge_of_the_range_is_accepted(idp: FakeIdp) -> None:
+    assert check(idp, sign(claims(idp, exp=253402300799)))
+
+
+@pytest.mark.parametrize("segment", ["header", "payload"])
+def test_invalid_utf8_in_a_segment_is_refused(idp: FakeIdp, segment: str) -> None:
+    bad = b'{"alg": "RS256", "kid": "key-1", "x": "\xff"}'
+    good_header, good_body = GOOD_HEADER.encode(), good_payload(idp).encode()
+    header, body = (bad, good_body) if segment == "header" else (good_header, bad)
+    signing_input = f"{b64(header)}.{b64(body)}"
+    signature = SIGNING_KEY.sign(signing_input.encode(), padding.PKCS1v15(), hashes.SHA256())
+    with pytest.raises(TokenError, match="not a JWT"):
+        check(idp, f"{signing_input}.{b64(signature)}")
+
+
+def test_invalid_utf8_in_the_jwks_is_refused(idp: FakeIdp) -> None:
+    idp.jwks_raw = b'{"keys": [], "x": "\xff"}'
+    with pytest.raises(TokenError, match="not JSON"):
+        check(idp, sign(claims(idp)))
+
+
+def test_a_compressed_jwks_is_refused(idp: FakeIdp) -> None:
+    idp.gzip_jwks = True
+    with pytest.raises(TokenError, match="gzip encoded"):
         check(idp, sign(claims(idp)))

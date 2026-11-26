@@ -25,6 +25,7 @@ from relay_cli.auth import (
 )
 from relay_cli.callback import CALLBACK_PATH, CallbackListener, PortInUseError
 from relay_cli.tokenstore import FileStore, default_directory
+from relay_cli.verify import MAX_TIMESTAMP
 
 AuthUrlOption = Annotated[
     str | None,
@@ -125,6 +126,17 @@ def _shown(email: str | None) -> str:
     return plain(email) if email else "an unnamed account"
 
 
+def _expiry(value: object) -> datetime | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if not 0 <= value <= MAX_TIMESTAMP:
+        return None
+    try:
+        return datetime.fromtimestamp(value, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _stored(context: typer.Context, client_id: str, auth_dir: Path | None) -> Tokens | None:
     try:
         return Tokens.load(_store(context, auth_dir).get(client_id))
@@ -160,8 +172,8 @@ def logout(
         else:
             try:
                 revoke(base, account, stored.refresh_token)
-            except (AuthError, OSError) as error:
-                typer.echo(f"warning: {error}", err=True)
+            except Exception as error:
+                typer.echo(f"warning: {plain(str(error)) or type(error).__name__}", err=True)
     try:
         _store(context, auth_dir).delete(account)
     except OSError as error:
@@ -180,7 +192,9 @@ def whoami(
     stored = _stored(context, account, auth_dir)
     if stored is None:
         raise _fail("no one is logged in; run agentctl login", 1)
-    expires = datetime.fromtimestamp(stored.expires_at, UTC)
+    expires = _expiry(stored.expires_at)
+    if expires is None:
+        raise _fail("the stored login has an unusable expiry; run agentctl login", 1)
     verb = "expires" if expires > datetime.now(UTC) else "expired"
     typer.echo(_shown(stored.email))
     typer.echo(f"access token {verb} {expires:%Y-%m-%d %H:%M:%S} UTC")

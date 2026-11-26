@@ -12,11 +12,13 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
+from relay_cli import strictjson
 from relay_cli.netio import TooLargeError, request
 from relay_cli.verify import TokenError, Verifier
 
 DEFAULT_SCOPES = "openid email"
 REFRESH_MARGIN_SECONDS = 60
+MAX_LIFETIME_SECONDS = 10 * 365 * 24 * 3600
 CLIENT_ERRORS = ("invalid_client", "unauthorized_client")
 
 
@@ -186,15 +188,17 @@ class Tokens:
 
 
 def _post(url: str, form: dict[str, str]) -> tuple[int, dict[str, Any]]:
-    """POST a form and return the status and JSON object."""
+    """POST a form and return the status and JSON object; unreadable JSON is an AuthError."""
     try:
         status, body = request("POST", url, form)
     except TooLargeError as error:
         raise AuthError(str(error)) from None
+    if not body:
+        return status, {}
     try:
-        data = json.loads(body)
-    except ValueError:
-        data = {}
+        data = strictjson.loads(body)
+    except (ValueError, RecursionError):
+        raise AuthError(f"the sign-in service sent an unreadable answer (HTTP {status})") from None
     return status, data if isinstance(data, dict) else {}
 
 
@@ -238,18 +242,29 @@ def _verified(
         email, sub = identity.get("email"), identity.get("sub")
     elif "openid" in config.scopes.split():
         raise TokenError("the token answer carried no ID token")
-    return _tokens(body, access, now, email, sub, body.get("refresh_token"))
+    expires = _expiry(body, now, claims["exp"])
+    return _tokens(access, expires, email, sub, body.get("refresh_token"))
 
 
-def _tokens(
-    body: dict[str, Any], access: str, now: datetime, email: Any, sub: Any, refresh: Any
-) -> Tokens:
-    lifetime = body.get("expires_in")
-    seconds = float(lifetime) if isinstance(lifetime, int | float) else 3600.0
+def _expiry(body: dict[str, Any], now: datetime, token_exp: float) -> float:
+    """The sooner of the token's own exp and now plus the answer's expires_in."""
+    if "expires_in" not in body:
+        return float(token_exp)
+    lifetime = body["expires_in"]
+    if (
+        isinstance(lifetime, bool)
+        or not isinstance(lifetime, int | float)
+        or not 0 < lifetime <= MAX_LIFETIME_SECONDS
+    ):
+        raise TokenError("the token answer carried an unusable expires_in")
+    return min(now.timestamp() + float(lifetime), float(token_exp))
+
+
+def _tokens(access: str, expires: float, email: Any, sub: Any, refresh: Any) -> Tokens:
     return Tokens(
         access,
         refresh if isinstance(refresh, str) and refresh else None,
-        now.timestamp() + seconds,
+        expires,
         email if isinstance(email, str) else None,
         sub if isinstance(sub, str) else None,
     )
@@ -292,7 +307,8 @@ def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
         raise _refused(status, body, "the token refresh")
     try:
         verifier = config.verifier()
-        verifier.access(access, now.timestamp())
+        claims = verifier.access(access, now.timestamp())
+        expires = _expiry(body, now, claims["exp"])
         email = stored.email
         id_token = body.get("id_token")
         if isinstance(id_token, str) and id_token:
@@ -300,7 +316,7 @@ def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
     except TokenError as error:
         raise AuthError(str(error)) from None
     refresh = body.get("refresh_token") or stored.refresh_token
-    renewed = _tokens(body, access, now, email, stored.sub, refresh)
+    renewed = _tokens(access, expires, email, stored.sub, refresh)
     store.set(config.client_id, renewed.dump())
     return renewed.access_token
 

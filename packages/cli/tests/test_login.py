@@ -1,3 +1,4 @@
+import os
 import socket
 import sys
 import threading
@@ -651,6 +652,7 @@ def test_a_store_that_cannot_be_used_is_a_message_for_every_command(
     assert "could not store the login" in stored.output
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
 def test_a_read_only_parent_is_a_message_not_a_traceback(idp: FakeIdp, tmp_path: Path) -> None:
     parent = tmp_path / "ro"
     parent.mkdir(mode=0o500)
@@ -682,3 +684,106 @@ def test_logout_with_an_unusable_url_still_removes_the_login(
     assert "logged out" in result.output
     assert not file.exists()
     assert idp.revoke_requests == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Infinity",
+        "-Infinity",
+        "NaN",
+        "1e999",
+        "true",
+        "false",
+        "0",
+        "-5",
+        '"3600"',
+        "[]",
+        "1" + "0" * 400,
+    ],
+)
+def test_an_unusable_expires_in_is_refused(idp: FakeIdp, raw: str) -> None:
+    idp.expires_in_raw = raw
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    assert store.entries == {}
+
+
+def test_the_stored_expiry_is_the_sooner_of_expires_in_and_the_token_exp(idp: FakeIdp) -> None:
+    soon = int(time.time()) + 120
+    idp.access_overrides = {"exp": soon}
+    store = MemoryStore()
+    assert login(idp, store).exit_code == 0
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    assert stored.expires_at == soon
+
+    other = MemoryStore()
+    idp.access_overrides = {}
+    idp.expires_in = 100
+    assert login(idp, other).exit_code == 0
+    shorter = Tokens.load(other.get(CLIENT_ID))
+    assert shorter is not None
+    assert time.time() + 90 < shorter.expires_at <= time.time() + 101
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "1e999",
+        "1" + "0" * 400,
+        "true",
+        '"soon"',
+        "null",
+        "[1]",
+        "-1",
+        "1e18",
+        "253402300800",
+    ],
+)
+def test_whoami_refuses_an_unusable_stored_expiry_without_crashing(value: str) -> None:
+    store = MemoryStore()
+    raw = (
+        '{"access_token": "a", "refresh_token": null, "expires_at": '
+        + value
+        + ', "email": "me@example.com", "sub": "s"}'
+    )
+    store.set(CLIENT_ID, raw)
+    result = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID], obj=store)
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code == 1
+    assert "unusable expiry" in result.output
+
+
+def test_a_revoke_answer_of_nested_brackets_still_leaves_no_login(
+    idp: FakeIdp, auth_directory: Path
+) -> None:
+    file = file_login(idp, auth_directory)
+    idp.revoke_raw = b"[" * (60 * 1024)
+    result = runner.invoke(app, logout_args(idp))
+    assert result.exit_code == 0, result.output
+    assert "unreadable answer" in result.output
+    assert not file.exists()
+    assert len(idp.revoke_requests) == 1
+
+
+def test_a_revoke_that_raises_anything_still_removes_the_login(
+    idp: FakeIdp, auth_directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_cli import login_commands
+
+    file = file_login(idp, auth_directory)
+
+    def explode(*_: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(login_commands, "revoke", explode)
+    result = runner.invoke(app, logout_args(idp))
+    assert result.exit_code == 0, result.output
+    assert "boom" in result.output
+    assert not file.exists()

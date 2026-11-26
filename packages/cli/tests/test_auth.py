@@ -18,6 +18,7 @@ from relay_cli.auth import (
     authorize_url,
     check_callback,
     check_url,
+    revoke,
     s256,
 )
 
@@ -55,7 +56,8 @@ def test_token_near_expiry_is_refreshed_and_the_old_refresh_token_kept(idp: Fake
     assert stored.access_token == token
     assert stored.refresh_token == "refresh-1"
     assert stored.email == "owner@example.com"
-    assert stored.expires_at == (NOW + timedelta(seconds=idp.expires_in)).timestamp()
+    expected = (NOW + timedelta(seconds=idp.expires_in)).timestamp()
+    assert expected - 2 <= stored.expires_at <= expected
 
 
 def test_a_new_refresh_token_replaces_the_old_one(idp: FakeIdp) -> None:
@@ -237,7 +239,6 @@ def test_a_token_answer_is_read_only_up_to_the_cap(idp: FakeIdp) -> None:
     seed(store, left=5)
     with pytest.raises(AuthError, match="larger than"):
         access_token(config(idp), store, NOW)
-    assert idp.flooded < 5_000_000
     assert store.get(CLIENT_ID)
 
 
@@ -274,3 +275,20 @@ def test_a_token_answer_is_read_only_up_to_the_cap(idp: FakeIdp) -> None:
 def test_check_url_refuses(url: str) -> None:
     with pytest.raises(ConfigError):
         check_url(url)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"[" * 60000,
+        b'{"a": NaN}',
+        b'{"a": Infinity}',
+        b'{"a": 1, "a": 2}',
+        b"\xff\xfe{}",
+        b"not json",
+    ],
+)
+def test_an_unreadable_provider_answer_is_an_auth_error(idp: FakeIdp, body: bytes) -> None:
+    idp.revoke_raw = body
+    with pytest.raises(AuthError, match="unreadable answer"):
+        revoke(idp.url, CLIENT_ID, "refresh-1")

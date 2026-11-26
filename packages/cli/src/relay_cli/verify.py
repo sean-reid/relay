@@ -3,8 +3,6 @@
 import base64
 import binascii
 import hmac
-import json
-import math
 import re
 import time
 from typing import Any, TypeGuard
@@ -13,6 +11,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from relay_cli import strictjson
 from relay_cli.netio import MAX_BODY_BYTES, TooLargeError, request
 
 ALGORITHM = "RS256"
@@ -20,6 +19,7 @@ CLOCK_SKEW_SECONDS = 60
 JWKS_TTL_SECONDS = 3600
 JWKS_RETRY_SECONDS = 30
 MIN_KEY_BITS = 2048
+MAX_TIMESTAMP = 253402300799
 SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -36,24 +36,9 @@ def _b64(part: str) -> bytes:
         raise TokenError("the token is not a JWT") from None
 
 
-def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    names = [name for name, _ in pairs]
-    if len(set(names)) != len(names):
-        raise ValueError("duplicate member")
-    return dict(pairs)
-
-
-def _refuse_constant(name: str) -> Any:
-    raise ValueError(name)
-
-
-def _loads(raw: bytes) -> Any:
-    return json.loads(raw, object_pairs_hook=_object, parse_constant=_refuse_constant)
-
-
 def _json(part: str) -> dict[str, Any]:
     try:
-        data = _loads(_b64(part))
+        data = strictjson.loads(_b64(part))
     except (ValueError, RecursionError):
         raise TokenError("the token is not a JWT") from None
     if not isinstance(data, dict):
@@ -62,7 +47,10 @@ def _json(part: str) -> dict[str, Any]:
 
 
 def _number(value: Any) -> TypeGuard[int | float]:
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    """A timestamp: a non-bool number from 0 to the year 9999, never converted or rounded."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    return 0 <= value <= MAX_TIMESTAMP
 
 
 class Verifier:
@@ -162,7 +150,7 @@ class Verifier:
         if status != 200:
             raise TokenError(f"the issuer's signing keys were refused (HTTP {status})")
         try:
-            listed = _loads(body).get("keys")
+            listed = strictjson.loads(body).get("keys")
         except (ValueError, AttributeError, RecursionError):
             raise TokenError("the issuer's signing keys are not JSON") from None
         keys: dict[str, rsa.RSAPublicKey] = {}
