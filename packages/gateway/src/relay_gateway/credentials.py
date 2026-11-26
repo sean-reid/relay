@@ -22,7 +22,9 @@ class CredentialStore:
         """Mint a bearer token for one attempt. The token itself is never stored."""
         token = "relay-" + secrets.token_urlsafe(32)
         with self._lock:
-            self._bindings[credential_hash(token)] = (binding, require_utc(expires_at))
+            self._bindings = {
+                digest: entry for digest, entry in self._bindings.items() if entry[1] > expires_at
+            } | {credential_hash(token): (binding, require_utc(expires_at))}
         return token
 
     def resolve(self, token: str, now: datetime) -> AttemptBinding | None:

@@ -23,6 +23,13 @@ async def user_api_key_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
         raise _refuse("unknown, expired, or revoked attempt credential", 401)
     if request.url.path not in _ALLOWED_PATHS:
         raise _refuse(f"{request.url.path} is not served to attempt credentials", 403)
+    if request.url.path.endswith("/count_tokens"):
+        try:
+            model = (await request.json()).get("model")
+        except (ValueError, AttributeError):
+            model = None
+        if model != binding.model:
+            raise _refuse(f"attempt is pinned to {binding.model}", 403)
     return UserAPIKeyAuth(
         api_key=credential_hash(token),
         user_id=binding.attempt_scope,

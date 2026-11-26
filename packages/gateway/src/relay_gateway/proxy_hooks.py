@@ -1,9 +1,11 @@
 """LiteLLM callbacks that admit each request against the ledger and settle it afterward."""
 
 import json
+import re
 from collections.abc import AsyncGenerator, Mapping
 from typing import Any
 
+import litellm
 from fastapi import HTTPException
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.proxy._types import UserAPIKeyAuth
@@ -12,43 +14,21 @@ from relay_gateway.admission import AttemptBinding, RefusedError
 from relay_gateway.cost import RequestTooLargeError
 from relay_gateway.ledger import InsufficientFundsError, LedgerError, RequestState
 from relay_gateway.proxy_auth import BINDING_KEY
-from relay_gateway.request_policy import byte_bound, check_body
+from relay_gateway.request_policy import byte_bound, check_request, has_binary_input
 from relay_gateway.runtime import current
 from relay_gateway.stream import StreamObserver
-from relay_gateway.usage import UnpricedUsageError, final_stream_usage
+from relay_gateway.usage import UnpricedUsageError, merged_stream_usage
 
 MESSAGES = "anthropic_messages"
-_STATUS = {
-    "revoked": 401,
-    "model": 403,
-    "concurrent": 429,
-    "binding": 403,
-}
-
-
-def _binding(metadata: Mapping[str, Any]) -> AttemptBinding:
-    return AttemptBinding.model_validate(metadata[BINDING_KEY])
-
-
-def _betas(data: Mapping[str, Any]) -> tuple[str, ...]:
-    headers = (data.get("proxy_server_request") or {}).get("headers") or {}
-    raw = headers.get("anthropic-beta", "")
-    return tuple(part.strip() for part in raw.split(",") if part.strip())
+_STATUS = {"revoked": 401, "model": 403, "concurrent": 429, "binding": 403}
+_PROVIDER_ERROR = re.compile(r"^litellm\.\w+: Anthropic(?:Error|Exception) - (\{.*)$", re.DOTALL)
 
 
 class RelayHooks(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
+        self._admitted: dict[str, AttemptBinding] = {}
         self._streams: dict[str, StreamObserver] = {}
-
-    async def async_post_call_streaming_iterator_hook(
-        self, user_api_key_dict: UserAPIKeyAuth, response: Any, request_data: dict[str, Any]
-    ) -> AsyncGenerator[Any, None]:
-        observer = self._streams.setdefault(request_data["litellm_call_id"], StreamObserver())
-        async for chunk in response:
-            if isinstance(chunk, bytes | str):
-                observer.feed(chunk)
-            yield chunk
 
     async def async_pre_call_hook(
         self,
@@ -60,23 +40,28 @@ class RelayHooks(CustomLogger):
         gateway = current()
         if call_type != MESSAGES:
             raise HTTPException(status_code=403, detail=f"{call_type} is not served")
-        binding = _binding(user_api_key_dict.metadata)
+        binding = AttemptBinding.model_validate(user_api_key_dict.metadata[BINDING_KEY])
         request_id = data["litellm_call_id"]
+        original = data.get("proxy_server_request") or {}
+        body: Mapping[str, Any] = original.get("body") or {}
+        headers: Mapping[str, str] = original.get("headers") or {}
         try:
-            check_body(data)
+            check_request(body, headers)
             try:
-                prompt_tokens, counted_by = (
-                    await gateway.count_tokens(data, _betas(data)),
-                    "provider",
-                )
+                prompt_tokens = await gateway.count_tokens(body, _betas(headers))
+                counted_by = "provider"
             except Exception as error:
-                prompt_tokens, counted_by = byte_bound(data), f"bytes ({type(error).__name__})"
+                if has_binary_input(body):
+                    raise RefusedError(
+                        "uncounted", "images and documents need the provider's token count"
+                    ) from error
+                prompt_tokens, counted_by = byte_bound(body), f"bytes ({type(error).__name__})"
             record = gateway.admitter.admit(
                 binding,
                 request_id,
-                model=data.get("model", ""),
+                model=body.get("model", ""),
                 prompt_tokens=prompt_tokens,
-                max_tokens=data.get("max_tokens"),
+                max_tokens=body.get("max_tokens"),
             )
         except RefusedError as refused:
             self._audit("refused", binding, request_id, reason=refused.reason)
@@ -88,6 +73,7 @@ class RelayHooks(CustomLogger):
             self._audit("refused", binding, request_id, reason="funds", scope=short.scope)
             raise HTTPException(status_code=402, detail=f"budget: {short}") from None
 
+        self._admitted[request_id] = binding
         gateway.ledger.mark_sent(request_id)
         self._audit(
             "admitted",
@@ -101,44 +87,62 @@ class RelayHooks(CustomLogger):
         data["disable_fallbacks"] = True
         return data
 
+    async def async_post_call_streaming_iterator_hook(
+        self, user_api_key_dict: UserAPIKeyAuth, response: Any, request_data: dict[str, Any]
+    ) -> AsyncGenerator[Any, None]:
+        observer = self._streams.setdefault(request_data["litellm_call_id"], StreamObserver())
+        async for chunk in response:
+            if isinstance(chunk, bytes | str):
+                observer.feed(chunk)
+            yield chunk
+
     async def async_log_success_event(
         self, kwargs: dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
     ) -> None:
-        gateway = current()
-        found = self._open_request(kwargs)
-        if found is None:
+        request_id = kwargs.get("litellm_call_id") or ""
+        observer = self._streams.pop(request_id, None)
+        binding = self._open(request_id)
+        if binding is None:
             return
-        binding, request_id = found
+        try:
+            self._settle_success(binding, request_id, kwargs, response_obj, observer)
+        except Exception as error:
+            self._unknown(binding, request_id, f"{type(error).__name__}: {error}")
+
+    def _settle_success(
+        self,
+        binding: AttemptBinding,
+        request_id: str,
+        kwargs: Mapping[str, Any],
+        response_obj: Any,
+        observer: StreamObserver | None,
+    ) -> None:
         metadata = (kwargs.get("litellm_params") or {}).get("metadata") or {}
         if metadata.get("client_disconnected"):
-            gateway.ledger.mark_unknown(request_id, "client disconnected before the final usage")
-            self._audit("unknown", binding, request_id, reason="client_disconnected")
+            self._unknown(binding, request_id, "client disconnected before the final usage")
             return
         headers = kwargs.get("response_headers") or {}
-        provider_id = headers.get("request-id") or getattr(response_obj, "id", None) or ""
-        response_model, usage = _response_model(response_obj), _raw_usage(response_obj)
         if kwargs.get("stream"):
-            observer = self._streams.pop(request_id, None)
-            final = final_stream_usage(observer.events) if observer and observer.stopped else None
-            if observer is None or final is None:
-                gateway.ledger.mark_unknown(request_id, "the stream ended without final usage")
-                self._audit("unknown", binding, request_id, reason="stream_incomplete")
+            usage = merged_stream_usage(observer.events) if observer and observer.stopped else None
+            if observer is None or usage is None:
+                self._unknown(binding, request_id, "the stream ended without final usage")
                 return
-            response_model = observer.message.get("model") or response_model
-            usage = _merged_stream_usage(observer.events)
-        try:
-            settlement = gateway.admitter.settle(
-                binding,
-                request_id,
-                response_model=response_model,
-                usage=usage,
-                provider_request_id=provider_id,
-            )
-        except (UnpricedUsageError, LedgerError) as error:
-            if gateway.ledger.record(request_id).state is RequestState.SENT:
-                gateway.ledger.mark_unknown(request_id, str(error))
-            self._audit("unknown", binding, request_id, reason=str(error))
-            return
+            message = observer.message
+        else:
+            message = _raw_message(kwargs)
+            usage = message.get("usage")
+            if not isinstance(usage, Mapping):
+                self._unknown(binding, request_id, "the provider's usage object was not available")
+                return
+        provider_id = headers.get("request-id") or message.get("id") or ""
+        settlement = current().admitter.settle(
+            binding,
+            request_id,
+            response_model=str(message.get("model") or ""),
+            usage=usage,
+            provider_request_id=provider_id,
+        )
+        self._admitted.pop(request_id, None)
         self._audit(
             "settled",
             binding,
@@ -152,36 +156,52 @@ class RelayHooks(CustomLogger):
     async def async_log_failure_event(
         self, kwargs: dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
     ) -> None:
-        gateway = current()
-        found = self._open_request(kwargs)
-        if found is None:
-            return
-        binding, request_id = found
-        self._streams.pop(request_id, None)
-        error = kwargs.get("exception")
-        provider_error = _provider_error_type(error)
-        if provider_error is not None:
-            gateway.ledger.settle(request_id, 0, f"provider-error:{request_id}")
-            self._audit("settled", binding, request_id, settled=0, provider_error=provider_error)
-            return
-        gateway.ledger.mark_unknown(request_id, f"{type(error).__name__}: {error}"[:300])
-        self._audit("unknown", binding, request_id, reason=type(error).__name__)
+        self._failed(kwargs.get("litellm_call_id") or "", kwargs.get("exception"))
 
-    def _open_request(self, kwargs: Mapping[str, Any]) -> tuple[AttemptBinding, str] | None:
-        """The binding and id of a request this gateway admitted and has not yet resolved."""
-        request_id = kwargs.get("litellm_call_id")
-        params = kwargs.get("litellm_params") or {}
-        metadata = params.get("metadata") or params.get("litellm_metadata") or {}
-        key_metadata = metadata.get("user_api_key_auth_metadata") or {}
-        if not request_id or BINDING_KEY not in key_metadata:
-            return None
+    async def async_post_call_failure_hook(
+        self,
+        request_data: dict[str, Any],
+        original_exception: Exception,
+        user_api_key_dict: UserAPIKeyAuth,
+        traceback_str: str | None = None,
+    ) -> None:
+        self._failed(request_data.get("litellm_call_id") or "", original_exception)
+
+    def _failed(self, request_id: str, error: object) -> None:
+        """Resolve a failed request. Both failure callbacks land here; the second is a no-op."""
+        observer = self._streams.pop(request_id, None)
+        binding = self._open(request_id)
+        if binding is None:
+            return
+        started = observer is not None and bool(observer.events)
+        provider_error = None if started else _provider_error_type(error)
+        if provider_error is None:
+            self._unknown(binding, request_id, f"{type(error).__name__}: {error}"[:300])
+            return
         try:
-            state = current().ledger.record(request_id).state
+            current().ledger.settle(request_id, 0, f"provider-error:{request_id}")
+        except LedgerError as conflict:
+            self._unknown(binding, request_id, str(conflict))
+            return
+        self._admitted.pop(request_id, None)
+        self._audit("settled", binding, request_id, settled=0, provider_error=provider_error)
+
+    def _open(self, request_id: str) -> AttemptBinding | None:
+        """The binding of a request this gateway admitted and has not yet resolved."""
+        binding = self._admitted.get(request_id)
+        if binding is None:
+            return None
+        if current().ledger.record(request_id).state is not RequestState.SENT:
+            return None
+        return binding
+
+    def _unknown(self, binding: AttemptBinding, request_id: str, reason: str) -> None:
+        self._admitted.pop(request_id, None)
+        try:
+            current().ledger.mark_unknown(request_id, reason)
         except LedgerError:
-            return None
-        if state not in (RequestState.SENT, RequestState.UNKNOWN):
-            return None
-        return _binding(key_metadata), request_id
+            return
+        self._audit("unknown", binding, request_id, reason=reason)
 
     def _audit(self, event: str, binding: AttemptBinding, request_id: str, **fields: Any) -> None:
         current().audit.append(
@@ -189,60 +209,57 @@ class RelayHooks(CustomLogger):
         )
 
 
-def _response_model(response_obj: Any) -> str:
-    model = getattr(response_obj, "model", None) or ""
-    return str(model).removeprefix("anthropic/")
+def _betas(headers: Mapping[str, str]) -> tuple[str, ...]:
+    raw = headers.get("anthropic-beta", "")
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
 
 
-def _raw_usage(response_obj: Any) -> dict[str, Any]:
-    """Rebuild the provider's usage object from LiteLLM's, whose prompt count includes cache."""
-    usage = response_obj.usage
-    read = getattr(usage, "cache_read_input_tokens", 0) or 0
-    created = getattr(usage, "cache_creation_input_tokens", 0) or 0
-    raw: dict[str, Any] = {
-        "input_tokens": usage.prompt_tokens - read - created,
-        "cache_creation_input_tokens": created,
-        "cache_read_input_tokens": read,
-        "output_tokens": usage.completion_tokens,
-    }
-    details = getattr(
-        getattr(usage, "prompt_tokens_details", None), "cache_creation_token_details", None
-    )
-    if details is not None:
-        raw["cache_creation"] = {
-            "ephemeral_5m_input_tokens": getattr(details, "ephemeral_5m_input_tokens", 0) or 0,
-            "ephemeral_1h_input_tokens": getattr(details, "ephemeral_1h_input_tokens", 0) or 0,
-        }
-    for field in ("service_tier", "speed", "inference_geo"):
-        value = getattr(usage, field, None)
-        if value is not None:
-            raw[field] = value
-    return raw
-
-
-def _merged_stream_usage(events: list[dict[str, Any]]) -> dict[str, Any]:
-    merged: dict[str, Any] = {}
-    for event in events:
-        usage = event.get("usage") or (event.get("message") or {}).get("usage") or {}
-        merged.update({key: value for key, value in usage.items() if value is not None})
-    return merged
+def _raw_message(kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    """The provider's own response body for a non-streamed call, or {} if it is not there."""
+    response = kwargs.get("httpx_response")
+    try:
+        body = response.json() if response is not None else None
+    except (ValueError, UnpricedUsageError, RuntimeError):
+        body = None
+    return body if isinstance(body, dict) else {}
 
 
 def _provider_error_type(error: object) -> str | None:
-    """The provider's error type if the failure carries the provider's own error envelope.
+    """The provider's error type, if the provider itself answered with an error.
 
-    LiteLLM drops the response headers of an upstream error, so the envelope in the message is
-    the only evidence that the provider answered and refused, which it does not bill.
+    LiteLLM drops the response headers of an upstream error. What remains is an API status
+    exception whose whole message, after LiteLLM's own prefix, is the provider's error
+    envelope. Timeouts and connection failures are never taken as an answer.
     """
-    text = str(error)
-    start = text.find('{"type":"error"')
-    if start < 0:
+    if not isinstance(
+        error,
+        litellm.exceptions.APIError
+        | litellm.exceptions.BadRequestError
+        | litellm.exceptions.AuthenticationError
+        | litellm.exceptions.RateLimitError
+        | litellm.exceptions.InternalServerError
+        | litellm.exceptions.ServiceUnavailableError
+        | litellm.exceptions.PermissionDeniedError
+        | litellm.exceptions.NotFoundError,
+    ):
+        return None
+    if isinstance(error, litellm.exceptions.Timeout | litellm.exceptions.APIConnectionError):
+        return None
+    status = getattr(error, "status_code", None)
+    if not isinstance(status, int) or status < 400:
+        return None
+    match = _PROVIDER_ERROR.match(str(error))
+    if match is None:
         return None
     try:
-        envelope, _ = json.JSONDecoder().raw_decode(text[start:])
+        envelope, end = json.JSONDecoder().raw_decode(match.group(1))
     except ValueError:
         return None
-    kind = (envelope.get("error") or {}).get("type")
+    if match.group(1)[end:].strip() or not isinstance(envelope, dict):
+        return None
+    if envelope.get("type") != "error" or not isinstance(envelope.get("error"), dict):
+        return None
+    kind = envelope["error"].get("type")
     return kind if isinstance(kind, str) else None
 
 

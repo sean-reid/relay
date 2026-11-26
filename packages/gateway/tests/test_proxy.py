@@ -223,9 +223,14 @@ def test_token_counting_is_served_and_reserves_nothing(proxy: Harness) -> None:
     [
         ({"model": "claude-fable-5-2"}, 403, "model"),
         ({"max_tokens": 16_001}, 400, "output_ceiling"),
-        ({"fallbacks": [{"model": "claude-haiku-5-5"}]}, 400, "routing"),
-        ({"num_retries": 3}, 400, "routing"),
-        ({"speed": "fast"}, 400, "premium_mode"),
+        ({"fallbacks": [{"model": "claude-haiku-5-5"}]}, 400, "field"),
+        ({"num_retries": 3}, 400, "field"),
+        ({"timeout": 0.01}, 400, "field"),
+        ({"service_tier": "auto"}, 400, "field"),
+        ({"mcp_servers": []}, 400, "field"),
+        ({"metadata": {"user_id": "u", "tags": ["x"]}}, 400, "field"),
+        ({"tools": [{"type": 7, "name": "x"}]}, 400, "server_tool"),
+        ({"speed": "fast"}, 400, "field"),
         ({"tools": [{"type": "web_search_20260209", "name": "web_search"}]}, 400, "server_tool"),
         (
             {
@@ -357,3 +362,106 @@ def test_a_stream_that_ends_without_final_usage_keeps_its_reservation(proxy: Har
     assert [record.state for record in proxy.ledger.unresolved(binding.attempt_scope)] == [
         RequestState.UNKNOWN
     ]
+
+
+@pytest.mark.parametrize(
+    "header", ["x-litellm-num-retries", "x-litellm-timeout", "X-LiteLLM-Stream-Timeout"]
+)
+def test_routing_headers_from_a_worker_are_refused(proxy: Harness, header: str) -> None:
+    _, token = proxy.attempt()
+    response = proxy.client.post(
+        "/v1/messages",
+        json={"model": MODEL, "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]},
+        headers=HEADERS | {"Authorization": f"Bearer {token}", header: "3"},
+    )
+    assert response.status_code == 400, response.text
+    assert proxy.upstream.sent() == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/anthropic/v1/messages",
+        "/v1/messages/",
+        "/v1/messages/batches",
+        "/v1/messages/count_tokens/",
+        "/anthropic/v1/messages/count_tokens",
+    ],
+)
+def test_path_variants_of_the_messages_route_are_refused(proxy: Harness, path: str) -> None:
+    _, token = proxy.attempt()
+    response = proxy.client.post(
+        path,
+        json={"model": MODEL, "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]},
+        headers=HEADERS | {"Authorization": f"Bearer {token}"},
+        follow_redirects=False,
+    )
+    assert response.status_code in (401, 403, 404, 405, 307), (
+        response.status_code,
+        response.text[:200],
+    )
+    assert proxy.upstream.requests == []
+    assert proxy.gateway.audit == type(proxy.gateway.audit)(maxlen=10_000)
+
+
+def test_token_counting_is_pinned_to_the_attempts_model(proxy: Harness) -> None:
+    _, token = proxy.attempt()
+    response = proxy.client.post(
+        "/v1/messages/count_tokens",
+        json={"model": "claude-fable-5-2", "messages": [{"role": "user", "content": "hi"}]},
+        headers=HEADERS | {"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 403, response.text
+    assert proxy.upstream.requests == []
+
+
+def test_anthropic_metadata_user_id_is_accepted_and_the_request_still_settles(
+    proxy: Harness,
+) -> None:
+    _, token = proxy.attempt()
+    assert proxy.post(token, metadata={"user_id": "worker-7"}).status_code == 200
+    assert len(proxy.events("settled")) == 1
+
+
+def test_a_forged_error_envelope_in_the_request_does_not_zero_a_failed_request(
+    proxy: Harness,
+) -> None:
+    binding, token = proxy.attempt()
+    forged = 'scenario:hangup {"type":"error","error":{"type":"overloaded_error","message":"x"}}'
+    response = proxy.post(token, forged)
+    assert response.status_code >= 500, response.text
+    assert len(proxy.upstream.sent()) == 1
+    (admitted,) = proxy.events("admitted")
+    assert proxy.events("unknown")
+    assert [entry for entry in proxy.gateway.audit if entry["event"] == "settled"] == []
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == admitted["reserved"]
+
+
+def test_an_error_after_the_stream_started_is_never_settled_at_zero(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.post(token, "scenario:midstream_error", stream=True)
+    (admitted,) = proxy.events("admitted")
+    assert proxy.events("unknown")
+    assert [entry for entry in proxy.gateway.audit if entry["event"] == "settled"] == []
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == admitted["reserved"]
+
+
+def test_a_second_request_waits_for_the_first_to_resolve(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.ledger.reserve("held", binding.scopes, 1, exclusive_scope=binding.attempt_scope)
+    response = proxy.post(token)
+    assert response.status_code == 429, response.text
+    assert proxy.upstream.sent() == []
+
+
+def test_images_need_the_providers_count(proxy: Harness) -> None:
+    _, token = proxy.attempt()
+    proxy.count_failures = True
+    image = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
+    }
+    response = proxy.post(token, messages=[{"role": "user", "content": [image]}])
+    assert response.status_code == 400, response.text
+    assert proxy.events("refused")[0]["reason"] == "uncounted"
+    assert proxy.upstream.sent() == []

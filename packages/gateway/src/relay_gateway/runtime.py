@@ -1,5 +1,6 @@
 """The gateway's process-wide state, shared by the proxy's auth handler and callbacks."""
 
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -21,7 +22,7 @@ class Gateway:
     credentials: CredentialStore = field(default_factory=CredentialStore)
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     admitter: Admitter = field(init=False)
-    audit: list[dict[str, Any]] = field(default_factory=list)
+    audit: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=10_000))
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)

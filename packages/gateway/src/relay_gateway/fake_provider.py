@@ -63,6 +63,8 @@ class FakeUpstream:
         headers = {"request-id": f"req_fake{serial}"}
         scenario = _scenario(body)
 
+        if scenario == "hangup":
+            return Response(status_code=502, content=b"bad gateway", headers=headers)
         if scenario == "overloaded":
             error = {
                 "type": "error",
@@ -110,6 +112,10 @@ class FakeUpstream:
                             self.disconnects += 1
                             return
             if scenario == "truncated":
+                return
+            if scenario == "midstream_error":
+                error = {"error": {"type": "overloaded_error", "message": "Overloaded"}}
+                yield _sse("error", error)
                 return
             delta_usage = {
                 key: message["usage"][key]
