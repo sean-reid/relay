@@ -25,6 +25,9 @@ class Usage(Contract):
         )
 
 
+_STANDARD_MODES = {"speed": "standard", "service_tier": "standard", "inference_geo": "global"}
+
+
 class UnpricedUsageError(Exception):
     """The response reports usage this gateway has no price for."""
 
@@ -63,6 +66,13 @@ def normalize(raw: Mapping[str, Any]) -> Usage:
         if billed:
             raise UnpricedUsageError(f"server tool use has no price here: {billed}")
 
+    for field, standard in _STANDARD_MODES.items():
+        mode = raw.get(field)
+        if mode is not None and mode != standard:
+            raise UnpricedUsageError(
+                f"{field} {mode!r} is billed at a rate this gateway has no price for"
+            )
+
     return Usage(
         uncached_input_tokens=_count(raw, "input_tokens"),
         cache_write_5m_tokens=write_5m,
@@ -72,8 +82,8 @@ def normalize(raw: Mapping[str, Any]) -> Usage:
     )
 
 
-def final_stream_usage(events: Iterable[Mapping[str, Any]]) -> Usage | None:
-    """Final usage of one streamed response, or None if the stream never reported it.
+def merged_stream_usage(events: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The provider's final usage object for one streamed response, or None if it never came.
 
     `message_start` carries the prompt-side counts and each `message_delta` carries cumulative
     counts that replace them, so repeated or replayed events change nothing.
@@ -99,4 +109,10 @@ def final_stream_usage(events: Iterable[Mapping[str, Any]]) -> Usage | None:
                 if not (isinstance(stale, Mapping) and stale.get("ephemeral_1h_input_tokens")):
                     merged.pop("cache_creation", None)
             merged.update(update)
-    return normalize(merged) if finished else None
+    return merged if finished else None
+
+
+def final_stream_usage(events: Iterable[Mapping[str, Any]]) -> Usage | None:
+    """Final usage of one streamed response, or None if the stream never reported it."""
+    merged = merged_stream_usage(events)
+    return None if merged is None else normalize(merged)
