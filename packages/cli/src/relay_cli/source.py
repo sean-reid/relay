@@ -8,8 +8,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from relay_store.gitio import GitError, git, nul_separated, text
 from relay_domain.bundle import Submodule
+from relay_store.gitio import GitError, git, nul_separated, text
 
 CHECKPOINT_REFS = "refs/relay/checkpoints"
 _SECRET_PATTERNS = (

@@ -7,6 +7,7 @@ from relay_domain.events import (
     Actor,
     ActorKind,
     EntityKind,
+    Event,
     IllegalTransitionError,
     StaleVersionError,
 )
