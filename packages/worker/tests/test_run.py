@@ -514,10 +514,18 @@ def test_work_run_hands_the_identity_to_carry(
         raise KeyboardInterrupt
 
     bot = CommitIdentity.parse("examplebot[bot] <12345+examplebot[bot]@users.noreply.github.com>")
-    monkeypatch.setattr("relay_worker.run.bind_address", lambda: "127.0.0.1")
+
+    @contextlib.contextmanager
+    def no_gateway(**kwargs: Any) -> Iterator[Any]:
+        yield object()
+
+    monkeypatch.setattr("relay_worker.run.serving", no_gateway)
     monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
     monkeypatch.setattr("relay_worker.run.DockerSandbox", lambda image: object())
     monkeypatch.setattr("relay_worker.run.carry", stop)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
+    )
     with pytest.raises(KeyboardInterrupt):
         work_run(store, submit_one(), month_limit_usd=LIMIT, identity=bot)
     assert seen["identity"] == bot
