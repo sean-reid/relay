@@ -70,3 +70,19 @@ jobs:
       - run: tofu fmt -check -recursive
       - run: tofu init -backend=false
       - run: tofu validate
+
+  dynamodb:
+    runs-on: ubuntu-latest
+    env:
+      RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
+      RELAY_REQUIRE_DYNAMODB: "1"
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.2
+        ports:
+          - 8000:8000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q packages/store/tests/test_dynamo.py packages/store/tests/test_record_contract.py
