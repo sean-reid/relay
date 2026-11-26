@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from pathlib import Path
 
@@ -252,7 +253,7 @@ def test_a_bad_file_does_not_touch_commands_that_ignore_it(env_file: Path, tmp_p
     assert "expected KEY=value" not in result.output
     result = runner.invoke(app, ["login", "--help"])
     assert result.exit_code == 0
-    assert "--auth-url" in result.output
+    assert "--auth-url" in re.sub(r"\x1b\[[0-9;]*m", "", result.output)
 
 
 def test_environment_beats_the_file_for_whoami_and_logout(env_file: Path) -> None:
