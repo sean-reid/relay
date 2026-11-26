@@ -1,23 +1,31 @@
 """Client for Jev, TypeSafe's classification model, whose answers advise the router."""
 
-import logging
 import random
 import threading
 import time
+import weakref
 from collections.abc import Callable, Sequence
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 import typesafe_sdk as sdk
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.money import ceil_nanos
+from relay_routing._http import (
+    MAX_RETRY_AFTER_SECONDS,
+    DeadlineTransport,
+    parse_retry_after,
+    register_key,
+    unregister_key,
+    unregister_later,
+)
 
 JEV_MODEL = "jev-1.14.0"
 INPUT_USD_PER_MILLION_TOKENS = Decimal("0.042")
 DEFAULT_BASE_URL = "https://api.typesafe.ai"
-MAX_RETRY_DELAY_SECONDS = 30.0
+MAX_ATTEMPTS = 10
 BACKOFF_BASE_SECONDS = 0.5
 
 
@@ -27,21 +35,6 @@ class JevUnavailableError(Exception):
 
 class JevRequestError(Exception):
     """Jev refused the request as wrong. Retrying cannot help."""
-
-
-_SECRETS: set[str] = set()
-
-
-class _Redact(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        for secret in _SECRETS:
-            message = message.replace(secret, "***")
-        record.msg, record.args = message, None
-        return True
-
-
-logging.getLogger("typesafe_sdk").addFilter(_Redact())
 
 
 class _RetryableError(JevUnavailableError):
@@ -112,11 +105,11 @@ Answer = Annotated[ChoiceAnswer | ScoreAnswer | NoulAnswer, Field(discriminator=
 class Advice(Contract):
     model: str
     answers: tuple[Answer, ...]
-    input_tokens: int
-    output_tokens: int
-    cost_nanos: int
-    latency_seconds: float
-    attempts: int
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    cost_nanos: int = Field(ge=0)
+    latency_seconds: float = Field(ge=0)
+    attempts: int = Field(ge=1)
 
 
 def _wire(question: ChoiceQuestion | ScoreQuestion | NoulQuestion) -> dict[str, Any]:
@@ -135,30 +128,48 @@ def _wire(question: ChoiceQuestion | ScoreQuestion | NoulQuestion) -> dict[str, 
 def _answer(question: ChoiceQuestion | ScoreQuestion | NoulQuestion, raw: object) -> Answer | None:
     match question, raw:
         case ChoiceQuestion(), sdk.ChoiceAnswer():
-            return ChoiceAnswer(
-                id=question.id,
-                choice=raw.choice,
-                confidence=raw.confidence,
-                probabilities=raw.probabilities,
-            )
+            options = set(question.criteria)
+            if raw.choice in options and set(raw.probabilities) == options:
+                return ChoiceAnswer(
+                    id=question.id,
+                    choice=raw.choice,
+                    confidence=raw.confidence,
+                    probabilities=raw.probabilities,
+                )
         case ScoreQuestion(), sdk.ScoreAnswer():
-            return ScoreAnswer(
-                id=question.id,
-                score=raw.score,
-                confidence=raw.confidence,
-                probabilities=raw.probabilities,
-            )
+            if set(raw.probabilities) == set(range(len(question.criteria))):
+                return ScoreAnswer(
+                    id=question.id,
+                    score=raw.score,
+                    confidence=raw.confidence,
+                    probabilities=raw.probabilities,
+                )
         case NoulQuestion(), sdk.NoulAnswer():
             return NoulAnswer(id=question.id, noul=raw.noul)
     return None
 
 
-def _retry_after(error: sdk.TypeSafeAPIError) -> float | None:
-    try:
-        seconds = float(error.headers.get("retry-after", ""))
-    except ValueError:
-        return None
-    return seconds if seconds >= 0 else None
+def input_cost_nanos(
+    input_tokens: int, usd_per_million: Decimal = INPUT_USD_PER_MILLION_TOKENS
+) -> int:
+    return ceil_nanos(Decimal(input_tokens) * usd_per_million / 1_000_000)
+
+
+def _failure(error: sdk.TypeSafeError) -> JevUnavailableError | JevRequestError:
+    if isinstance(error, sdk.TypeSafeAPIResponseValidationError):
+        return JevUnavailableError("the response did not match the expected shape")
+    if isinstance(error, sdk.TypeSafeAPITimeoutError):
+        return _RetryableError("the request timed out")
+    if isinstance(error, sdk.TypeSafeAPIConnectionError):
+        return _RetryableError("the connection failed")
+    if isinstance(error, sdk.TypeSafeAPIError):
+        message = f"Jev answered HTTP {error.status}"
+        if error.status == 429 or error.status >= 500:
+            return _RetryableError(message, parse_retry_after(error.headers.get("retry-after")))
+        if error.status >= 400:
+            return JevRequestError(message)
+        return JevUnavailableError(message)
+    return JevUnavailableError("the request could not be sent")
 
 
 class JevClient:
@@ -168,25 +179,36 @@ class JevClient:
         *,
         base_url: str = DEFAULT_BASE_URL,
         timeout_seconds: float = 10.0,
+        deadline_seconds: float = 30.0,
         max_attempts: int = 3,
         max_concurrency: int = 2,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        if timeout_seconds <= 0 or max_attempts < 1 or max_concurrency < 1:
-            raise ValueError("timeout, attempts, and concurrency must be positive")
+        if timeout_seconds <= 0 or deadline_seconds <= 0 or max_concurrency < 1:
+            raise ValueError("timeouts and concurrency must be positive")
+        if not 1 <= max_attempts <= MAX_ATTEMPTS:
+            raise ValueError(f"attempts must be between 1 and {MAX_ATTEMPTS}")
+        transport = DeadlineTransport(deadline_seconds)
+        client: sdk.TypeSafeClient | None
         try:
-            self._sdk = sdk.TypeSafeClient(
+            client = sdk.TypeSafeClient(
                 api_key=api_key,
                 model=JEV_MODEL,
                 base_url=base_url,
                 timeout=timeout_seconds,
                 retry=sdk.RetryPolicy(max_retries=0),
                 compression=False,
+                transport=transport,
             )
         except sdk.TypeSafeError:
-            raise ValueError("the API key is not usable") from None
-        _SECRETS.add(api_key)
+            client = None
+        if client is None:
+            transport.close()
+            raise ValueError("the API key is not usable")
+        self._sdk = client
+        self._token = register_key(api_key.strip())
+        self._finalizer = weakref.finalize(self, unregister_later, self._token)
         self._max_attempts = max_attempts
         self._slots = threading.BoundedSemaphore(max_concurrency)
         self._sleep = sleep
@@ -194,6 +216,18 @@ class JevClient:
 
     def __repr__(self) -> str:
         return f"JevClient(model={JEV_MODEL!r}, max_attempts={self._max_attempts})"
+
+    def close(self) -> None:
+        """Release the connection pool and stop masking this client's key."""
+        self._finalizer.detach()
+        unregister_key(self._token)
+        self._sdk.close()
+
+    def __enter__(self) -> "JevClient":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def ask(self, state: str, questions: Sequence[Question]) -> Advice:
         ids = [question.id for question in questions]
@@ -217,9 +251,9 @@ class JevClient:
 
     def _delay(self, attempt: int, retry_after: float | None) -> float:
         if retry_after is not None:
-            return min(retry_after, MAX_RETRY_DELAY_SECONDS)
-        backoff = BACKOFF_BASE_SECONDS * (1 << (attempt - 1)) * random.uniform(0.5, 1.0)
-        return min(backoff, MAX_RETRY_DELAY_SECONDS)
+            return min(retry_after, MAX_RETRY_AFTER_SECONDS)
+        backoff = BACKOFF_BASE_SECONDS * (1 << min(attempt - 1, 10)) * random.uniform(0.5, 1.0)
+        return min(backoff, MAX_RETRY_AFTER_SECONDS)
 
     def _send(self, state: str, wire: dict[str, Any]) -> tuple[sdk.SystemOneResponse, float]:
         try:
@@ -227,21 +261,9 @@ class JevClient:
                 started = self._clock()
                 response = self._sdk.system_one(state=state, questions=wire)
                 return response, self._clock() - started
-        except sdk.TypeSafeAPIResponseValidationError:
-            raise JevUnavailableError("the response did not match the expected shape") from None
-        except sdk.TypeSafeAPITimeoutError:
-            raise _RetryableError("the request timed out") from None
-        except sdk.TypeSafeAPIConnectionError:
-            raise _RetryableError("the connection failed") from None
-        except sdk.TypeSafeAPIError as error:
-            message = f"Jev answered HTTP {error.status}"
-            if error.status == 429 or error.status >= 500:
-                raise _RetryableError(message, _retry_after(error)) from None
-            if error.status >= 400:
-                raise JevRequestError(message) from None
-            raise JevUnavailableError(message) from None
-        except sdk.TypeSafeError:
-            raise JevUnavailableError("the request could not be sent") from None
+        except sdk.TypeSafeError as error:
+            failure = _failure(error)
+        raise failure
 
     def _advice(
         self,
@@ -259,14 +281,17 @@ class JevClient:
             raise JevUnavailableError("the answers do not match the questions")
         answers = [_answer(question, response.answers[question.id]) for question in questions]
         if any(answer is None for answer in answers):
-            raise JevUnavailableError("an answer does not match its question's kind")
-        cost = ceil_nanos(Decimal(usage.input_tokens) * INPUT_USD_PER_MILLION_TOKENS / 1_000_000)
-        return Advice(
-            model=response.model,
-            answers=tuple(answer for answer in answers if answer is not None),
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            cost_nanos=cost,
-            latency_seconds=latency,
-            attempts=attempts,
-        )
+            raise JevUnavailableError("an answer does not match its question")
+        try:
+            return Advice(
+                model=response.model,
+                answers=tuple(answer for answer in answers if answer is not None),
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                cost_nanos=input_cost_nanos(max(usage.input_tokens, 0)),
+                latency_seconds=latency,
+                attempts=attempts,
+            )
+        except ValidationError:
+            failure = JevUnavailableError("the response reported impossible numbers")
+        raise failure

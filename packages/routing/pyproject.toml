@@ -13,6 +13,7 @@ dependencies = [
   "relay-domain",
   "pydantic>=2.14.4",
   "typesafe-sdk==0.7.6",
+  "httpx2==2.16.2",
 ]
 
 [tool.uv.sources]

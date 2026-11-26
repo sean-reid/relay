@@ -19,6 +19,8 @@ class Reply:
     input_tokens: int = 510
     drop_answers: int = 0
     stall_seconds: float = 0.0
+    drip_seconds: float = 0.0
+    echo_header: bool = False
 
 
 def _answer(question: dict[str, Any]) -> dict[str, Any]:
@@ -69,7 +71,9 @@ class FakeJev:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
 
     @property
     def url(self) -> str:
@@ -99,12 +103,11 @@ class FakeJev:
             time.sleep(self.hold_seconds)
             if reply.stall_seconds:
                 self._release.wait(reply.stall_seconds)
+            with self._lock:
+                self._in_flight -= 1
             self._respond(handler, reply, body)
         except (BrokenPipeError, ConnectionResetError):
             pass
-        finally:
-            with self._lock:
-                self._in_flight -= 1
 
     def _respond(self, handler: BaseHTTPRequestHandler, reply: Reply, body: dict[str, Any]) -> None:
         if reply.body is not None:
@@ -126,5 +129,14 @@ class FakeJev:
         handler.send_header("Content-Length", str(len(payload)))
         for name, value in reply.headers.items():
             handler.send_header(name, value)
+        if reply.echo_header:
+            handler.send_header("X-Echo", handler.headers.get("Authorization", ""))
         handler.end_headers()
-        handler.wfile.write(payload)
+        if not reply.drip_seconds:
+            handler.wfile.write(payload)
+            return
+        for index in range(len(payload)):
+            handler.wfile.write(payload[index : index + 1])
+            handler.wfile.flush()
+            if self._release.wait(reply.drip_seconds):
+                return
