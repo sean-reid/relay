@@ -65,7 +65,7 @@ resource "aws_cloudfront_function" "spa_routes" {
   code    = <<-EOT
     function handler(event) {
       var request = event.request;
-      if (!/\.[^\/]+$/.test(request.uri)) {
+      if (!/\.(js|mjs|css|map|json|txt|html|ico|png|jpg|jpeg|gif|svg|webp|avif|woff|woff2|ttf|webmanifest|xml)$/i.test(request.uri)) {
         request.uri = "/index.html";
       }
       return request;
