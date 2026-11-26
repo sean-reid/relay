@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-gateway"
+version = "0.0.0"
+description = "Model admission, reservation, and settlement for relay"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "pydantic>=2.14.4",
+]
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_gateway"]

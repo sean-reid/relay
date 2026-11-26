@@ -3,7 +3,7 @@ name = "relay-workspace"
 version = "0.0.0"
 description = "Workspace root for relay"
 requires-python = ">=3.12"
-dependencies = ["relay-domain"]
+dependencies = ["relay-domain", "relay-gateway"]
 
 [dependency-groups]
 dev = [
@@ -21,6 +21,7 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 relay-domain = { workspace = true }
+relay-gateway = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -31,14 +32,14 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "C4", "PIE", "PT", "
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["relay_domain"]
+known-first-party = ["relay_domain", "relay_gateway"]
 
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
 files = ["packages"]
 explicit_package_bases = true
-mypy_path = ["packages/domain/src"]
+mypy_path = ["packages/domain/src", "packages/gateway/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
