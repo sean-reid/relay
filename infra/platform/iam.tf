@@ -73,6 +73,18 @@ data "aws_iam_policy_document" "api" {
   }
 
   statement {
+    sid       = "DeleteStagedUploads"
+    actions   = ["s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.data["inputs"].arn}/uploads/*"]
+  }
+
+  statement {
+    sid       = "AbortInputUploads"
+    actions   = ["s3:AbortMultipartUpload"]
+    resources = ["${aws_s3_bucket.data["inputs"].arn}/*"]
+  }
+
+  statement {
     sid = "ReadEvidenceAndReports"
     actions = [
       "s3:GetObject",
