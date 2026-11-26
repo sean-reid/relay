@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import os
 import select
+import shutil
 import signal
 import stat
 import subprocess
@@ -84,6 +85,19 @@ def _kill_group(process: subprocess.Popen[bytes]) -> int:
     return process.wait()
 
 
+def _start_failure(program: str, path: str, error: OSError) -> str:
+    if (
+        isinstance(error, FileNotFoundError)
+        and os.sep not in program
+        and shutil.which(program, path=path) is None
+    ):
+        return (
+            f"could not start {program}: it is not on the controller's PATH. "
+            "The local runner resolves check programs on the PATH the controller was started with."
+        )
+    return f"could not start {program}: {error}"
+
+
 def _run_to(
     definition: CheckDefinition, tree: Path, sink: BinaryIO, home: str, scratch: str
 ) -> tuple[CheckOutcome, int | None, str]:
@@ -108,7 +122,7 @@ def _run_to(
         return (
             CheckOutcome.ENVIRONMENT_ERROR,
             None,
-            f"could not start {definition.argv[0]}: {error}",
+            _start_failure(definition.argv[0], env["PATH"], error),
         )
     try:
         exited = _exited(process, definition.timeout_seconds)

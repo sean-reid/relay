@@ -151,10 +151,45 @@ def test_timeout_is_inconclusive_and_kills_children(tree: Path, run_dir: Path) -
 def test_missing_program_is_environment_error(tree: Path, run_dir: Path) -> None:
     record = run(definition("relay-no-such-program"), tree, run_dir)
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
-    assert "relay-no-such-program" in record.detail
+    assert record.detail == (
+        "could not start relay-no-such-program: it is not on the controller's PATH. "
+        "The local runner resolves check programs on the PATH the controller was started with."
+    )
+    assert os.environ["PATH"] not in record.detail
     assert record.exit_status is None
     assert (run_dir / str(record.output)).read_bytes() == b""
     assert record.output_sha256 == hashlib.sha256(b"").hexdigest()
+
+
+def test_a_program_path_that_does_not_exist_keeps_the_system_message(
+    tree: Path, run_dir: Path
+) -> None:
+    record = run(definition("./relay-no-such-program"), tree, run_dir)
+    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert "not on the controller's PATH" not in record.detail
+    assert "No such file or directory" in record.detail
+
+
+def test_a_script_with_a_missing_interpreter_does_not_blame_the_path(
+    tree: Path, run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "relay-broken-script"
+    script.write_text("#!/nonexistent-interpreter\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    record = run(definition("relay-broken-script"), tree, run_dir)
+    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert record.detail.startswith("could not start relay-broken-script: ")
+    assert "not on the controller's PATH" not in record.detail
+
+
+def test_a_missing_tree_does_not_blame_the_path(tmp_path: Path, run_dir: Path) -> None:
+    record = run(sh("true"), tmp_path / "no-such-tree", run_dir)
+    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert record.detail.startswith("could not start sh: ")
+    assert "not on the controller's PATH" not in record.detail
 
 
 def test_non_executable_program_is_environment_error(tree: Path, run_dir: Path) -> None:

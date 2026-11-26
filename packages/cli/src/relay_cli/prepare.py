@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import shutil
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -11,7 +12,12 @@ from typing import Any
 import yaml
 
 from relay_cli.source import Capture, capture, write_bundle
-from relay_domain.acceptance import AcceptanceManifest, bundle_problems, bundle_warnings
+from relay_domain.acceptance import (
+    AcceptanceManifest,
+    CheckAdapter,
+    bundle_problems,
+    bundle_warnings,
+)
 from relay_domain.bundle import (
     ATTACHMENTS_DIR,
     DECISIONS_FILE,
@@ -94,6 +100,7 @@ def prepare(
     if acceptance is not None:
         result.problems += bundle_problems(manifest, acceptance)
         result.warnings += bundle_warnings(manifest, acceptance)
+        result.warnings += _path_warnings(acceptance)
     context = _load(directory / manifest.context, ContextManifest, result)
     if context is not None:
         result.problems += _context_problems(context, manifest, repo, captured.commit)
@@ -215,6 +222,18 @@ def _decisions(path: Path, result: Prepared) -> tuple[Decision, ...]:
     found, problems = parse_decisions(text)
     result.problems += problems
     return found
+
+
+def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
+    return [
+        f"check {check.id} runs {check.argv[0]}, which is not on this PATH; "
+        "the local runner will not be able to start it"
+        for check in acceptance.checks
+        if check.adapter is CheckAdapter.COMMAND
+        and check.argv
+        and "/" not in check.argv[0]
+        and shutil.which(check.argv[0]) is None
+    ]
 
 
 def _budget_warnings(manifest: RunManifest) -> list[str]:
