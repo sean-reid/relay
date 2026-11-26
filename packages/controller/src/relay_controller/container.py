@@ -3,7 +3,6 @@
 import contextlib
 import os
 import re
-import subprocess
 import tempfile
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
@@ -11,12 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from relay_controller import sandbox_tree
+from relay_controller.container_start import Finished, start
 from relay_controller.dockerio import SandboxError, available, build_image, docker, image_tag
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
-from relay_controller.sandbox_tree import RefusedError
+from relay_controller.sandbox_tree import Limits, RefusedError
 
 __all__ = [
     "DockerSandbox",
+    "Finished",
     "RefusedError",
     "SandboxError",
     "available",
@@ -29,7 +30,13 @@ HOME = "/home/sandbox"
 PATH = "/usr/local/bin:/usr/bin:/bin"
 RESERVED = frozenset({"HOME", "PATH", "RELAY_IN", "RELAY_OUT", "RELAY_GATEWAY_URL", "HOSTNAME"})
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-STARTED = ("running", "exited", "dead")
+FILE_NAME = re.compile(r"[A-Za-z0-9._-]+")
+UNMOUNTABLE = frozenset(',"\n\r')
+RESOLVE = (
+    'ex() { [ -f "$1" ] && [ $((0$(stat -L -c %a "$1") & 0111)) -ne 0 ]; };'
+    ' case "$1" in */*) ex "$1"; exit;; esac; IFS=:;'
+    ' for d in $PATH; do ex "$d/$1" && exit 0; done; exit 1'
+)
 
 
 @dataclass(frozen=True)
@@ -40,21 +47,27 @@ class _Mount:
 
     def option(self) -> str:
         source = str(self.source.resolve())
-        if "," in source:
-            raise SandboxError(f"cannot mount {source}: the path holds a comma")
+        if UNMOUNTABLE & set(source):
+            raise SandboxError(f"cannot mount {source!r}: the path holds a comma, quote or newline")
         mode = "" if self.writable else ",readonly"
         return f"type=bind,source={source},target={self.target}{mode}"
 
 
-def _user() -> tuple[str, bool]:
-    """The uid the container runs as, and whether the mounts need opening up for it.
+def _host_ids() -> tuple[int, int]:
+    return os.getuid(), os.getgid()
 
-    A bind mount keeps the host owner on Linux, so the container runs as the host user and
-    can write what that user owns. Docker Desktop presents mounts as the host user as well.
-    Root on the host is never mapped through: it runs as nobody and the mounts are opened.
+
+def _user() -> str:
+    """The host user and group the container runs as.
+
+    A bind mount keeps the host owner on Linux, so the container writes what that user
+    owns; Docker Desktop presents mounts as the host user as well. Root is refused rather
+    than mapped, because that would mean opening the caller's directories to everyone.
     """
-    uid, gid = os.getuid(), os.getgid()
-    return (f"{uid}:{gid}", False) if uid != 0 else ("65534:65534", True)
+    uid, gid = _host_ids()
+    if uid == 0:
+        raise SandboxError("the controller runs as root; run it as an unprivileged user")
+    return f"{uid}:{gid}"
 
 
 def _environment(env: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:
@@ -69,10 +82,23 @@ def _environment(env: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, 
 
 
 class DockerSandbox:
-    def __init__(self, image: str, *, memory: str = "2g", pids_limit: int = 512) -> None:
+    def __init__(
+        self,
+        image: str,
+        *,
+        memory: str = "2g",
+        pids_limit: int = 512,
+        max_bytes: int = 256 << 20,
+        max_entries: int = 20_000,
+        max_log_bytes: int = 16 << 20,
+    ) -> None:
+        if image.startswith("-"):
+            raise ValueError(f"{image!r} is not an image name")
         self._image = image
         self._memory = memory
         self._pids = pids_limit
+        self._limits = Limits(max_bytes, max_entries)
+        self._max_log = max_log_bytes
         self._inherited: tuple[str, ...] | None = None
 
     def run(
@@ -91,11 +117,13 @@ class DockerSandbox:
 
         Returns the exit status, or None when the timeout killed the container. Raises
         SandboxError when docker fails and RefusedError, with `tree` as it was, when the
-        container left something a tree may not hold.
+        container left something a tree may not hold. The tree is discardable after any
+        exception.
         """
+        _user()
         mounts = [_Mount(out, "/relay/out", True)]
         for name, source in files.items():
-            if not name or "/" in name or name in (".", ".."):
+            if not FILE_NAME.fullmatch(name) or name in (".", ".."):
                 raise ValueError(f"{name!r} is not a file name")
             mounts.append(_Mount(source, f"/relay/in/{name}", False))
         extra = {"RELAY_IN": "/relay/in", "RELAY_OUT": "/relay/out"}
@@ -104,23 +132,24 @@ class DockerSandbox:
             copy = Path(scratch, "work")
             sandbox_tree.stage(tree, copy)
             mounts.append(_Mount(copy, "/work", True))
-            open_up = _user()[1]
-            if open_up:
-                _open(copy, out)
-            with self._network(gateway_port) as net:
-                if net is not None:
-                    environment["RELAY_GATEWAY_URL"] = net.url
-                status = self._launch(
-                    argv,
-                    mounts,
-                    environment,
-                    net.network if net else "none",
-                    timeout_seconds,
-                    log,
-                )
-            sandbox_tree.merge(tree, copy)
-        sandbox_tree.check_output(out)
-        return status
+            try:
+                with self._network(gateway_port) as net:
+                    if net is not None:
+                        environment["RELAY_GATEWAY_URL"] = net.url
+                    finished = self._launch(
+                        argv,
+                        mounts,
+                        environment,
+                        net.network if net else "none",
+                        timeout_seconds,
+                        log,
+                    )
+                sandbox_tree.check_output(out, self._limits)
+                sandbox_tree.merge(tree, copy, self._limits)
+            finally:
+                with contextlib.suppress(OSError):
+                    sandbox_tree.open_up(copy)
+        return finished.status
 
     def run_in_place(
         self,
@@ -130,21 +159,40 @@ class DockerSandbox:
         env: Mapping[str, str],
         timeout_seconds: float,
         log: Path,
-    ) -> int | None:
+    ) -> Finished:
         """Run `argv` with `tree` itself mounted writable and no network.
 
-        For a tree that is a disposable export; nothing is checked or copied back.
+        For a tree that is a disposable export; nothing is checked or copied back, and the
+        owner's permissions on it are restored afterwards so it can be removed.
         """
-        if _user()[1]:
-            _open(tree)
-        return self._launch(
-            argv,
-            [_Mount(tree, "/work", True)],
-            _environment(env, {}),
-            "none",
-            timeout_seconds,
-            log,
-        )
+        _user()
+        try:
+            return self._launch(
+                argv,
+                [_Mount(tree, "/work", True)],
+                _environment(env, {}),
+                "none",
+                timeout_seconds,
+                log,
+            )
+        finally:
+            with contextlib.suppress(OSError):
+                sandbox_tree.open_up(tree)
+
+    def runnable(self, program: str, tree: Path) -> bool:
+        """Whether `program` resolves to an executable file inside the container."""
+        with tempfile.TemporaryDirectory(prefix="relay-resolve-") as scratch:
+            finished = self._launch(
+                ["sh", "-c", RESOLVE, "sh", program],
+                [_Mount(tree, "/work", True)],
+                _environment({}, {}),
+                "none",
+                60,
+                Path(scratch, "log"),
+            )
+        if finished.status not in (0, 1):
+            raise SandboxError(f"could not look for {program}: status {finished.status}")
+        return finished.status == 0
 
     @contextlib.contextmanager
     def _network(self, port: int | None) -> Iterator[Gateway | None]:
@@ -169,9 +217,9 @@ class DockerSandbox:
         network: str,
         timeout_seconds: float,
         log: Path,
-    ) -> int | None:
-        if not argv or "=" in argv[0] or argv[0].startswith("-"):
-            raise ValueError(f"{argv[:1]} cannot start a command")
+    ) -> Finished:
+        if not argv or "=" in argv[0]:
+            raise ValueError(f"{list(argv[:1])} cannot start a command")
         name = f"relay-run-{uuid.uuid4().hex[:12]}"
         scrub = [
             item
@@ -181,7 +229,7 @@ class DockerSandbox:
         ]
         try:
             self._create(name, argv, mounts, env, network, scrub)
-            return self._start(name, timeout_seconds, log)
+            return start(name, timeout_seconds, log, self._max_log)
         finally:
             docker("rm", "--force", "--volumes", name, check=False)
 
@@ -194,10 +242,9 @@ class DockerSandbox:
         network: str,
         scrub: Sequence[str],
     ) -> None:
-        user = _user()[0]
         options = [
             *("--name", name, "--label", "relay.sandbox=1"),
-            *("--user", user, "--workdir", "/work"),
+            *("--user", _user(), "--workdir", "/work"),
             *("--network", network),
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--pids-limit", str(self._pids)),
@@ -222,48 +269,3 @@ class DockerSandbox:
                 "--",
                 *argv,
             )
-
-    @staticmethod
-    def _start(name: str, timeout_seconds: float, log: Path) -> int | None:
-        with log.open("wb") as sink:
-            try:
-                client = subprocess.Popen(
-                    ["docker", "start", "--attach", name],
-                    stdin=subprocess.DEVNULL,
-                    stdout=sink,
-                    stderr=subprocess.STDOUT,
-                )
-            except OSError as error:
-                raise SandboxError(f"docker start failed: {error}") from error
-            timed_out = False
-            try:
-                client.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                docker("kill", name, check=False)
-                client.wait(timeout=60)
-            finally:
-                if client.poll() is None:
-                    docker("kill", name, check=False)
-                    client.kill()
-                    client.wait()
-            sink.flush()
-        state = docker(
-            "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.Error}}", name
-        ).split(maxsplit=2)
-        if timed_out:
-            return None
-        if state[0] not in STARTED:
-            detail = state[2].strip() if len(state) > 2 else state[0]
-            raise SandboxError(f"the container did not start: {detail}")
-        return int(state[1])
-
-
-def _open(*directories: Path) -> None:
-    for directory in directories:
-        for root, names, files in os.walk(directory):
-            for name in (*names, *files):
-                path = Path(root, name)
-                if not path.is_symlink():
-                    path.chmod(path.stat().st_mode | 0o777)
-        directory.chmod(0o777)

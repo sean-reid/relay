@@ -4,86 +4,16 @@ import signal
 import stat
 import subprocess
 import sys
-import threading
 import time
-from collections.abc import Callable, Iterator
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from sandbox_fixtures import Run, leftovers, snapshot
 
-from relay_controller.container import DockerSandbox, RefusedError, SandboxError, bind_address
+from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.dockerio import docker
 
 pytestmark = pytest.mark.docker
-
-Run = Callable[..., tuple[int | None, str]]
-
-
-def leftovers() -> list[str]:
-    containers = docker("ps", "--all", "--quiet", "--filter", "label=relay.sandbox=1")
-    networks = docker("network", "ls", "--quiet", "--filter", "label=relay.sandbox=1")
-    return [*containers.split(), *networks.split()]
-
-
-@pytest.fixture
-def sandbox(docker_image: str) -> Iterator[DockerSandbox]:
-    yield DockerSandbox(docker_image)
-    assert leftovers() == []
-
-
-@pytest.fixture
-def tree(tmp_path: Path) -> Path:
-    root = tmp_path / "tree"
-    (root / "src").mkdir(parents=True)
-    (root / "src" / "api.txt").write_text("nothing yet\n")
-    (root / "README.md").write_text("# demo\n")
-    (root / "run.sh").write_text("#!/bin/sh\n")
-    (root / "run.sh").chmod(0o755)
-    (root / "link").symlink_to("src/api.txt")
-    (root / ".git").write_text("gitdir: /elsewhere\n")
-    return root
-
-
-@pytest.fixture
-def out(tmp_path: Path) -> Path:
-    path = tmp_path / "out"
-    path.mkdir()
-    return path
-
-
-@pytest.fixture
-def run(sandbox: DockerSandbox, tree: Path, out: Path, tmp_path: Path) -> Run:
-    def go(script: str, **options: object) -> tuple[int | None, str]:
-        log = tmp_path / "log"
-        settings: dict[str, object] = {
-            "env": {},
-            "files": {},
-            "out": out,
-            "gateway_port": None,
-            "timeout_seconds": 60,
-            "log": log,
-        }
-        settings.update(options)
-        argv = options.pop("argv", None) or ["sh", "-c", script]
-        settings.pop("argv", None)
-        status = sandbox.run(argv, tree, **settings)  # type: ignore[arg-type]
-        return status, log.read_text()
-
-    return go
-
-
-def snapshot(root: Path) -> dict[str, str]:
-    found: dict[str, str] = {}
-    for path in sorted(root.rglob("*")):
-        relative = path.relative_to(root).as_posix()
-        if path.is_symlink():
-            found[relative] = f"link {os.readlink(path)}"
-        elif path.is_file():
-            found[relative] = f"{stat.S_IMODE(path.stat().st_mode):o} {path.read_text()}"
-        else:
-            found[relative] = "dir"
-    return found
 
 
 def test_the_process_sees_the_files_and_no_repository(run: Run, tree: Path) -> None:
@@ -137,6 +67,8 @@ def test_a_file_replaced_by_a_directory_and_back(run: Run, tree: Path) -> None:
         "mkfifo pipe",
         "mkdir .git",
         "mkdir src/.git",
+        "mkdir src/.GIT",
+        "ln -s src .git",
         "echo x > .git",
         "ln README.md hard",
     ],
@@ -198,9 +130,14 @@ def test_files_are_read_only_and_out_comes_back(run: Run, tmp_path: Path, out: P
     assert (out / "d/e").read_text() == "y\n"
 
 
-def test_out_with_a_symlink_is_refused(run: Run) -> None:
+@pytest.mark.parametrize("script", ["ln -s /etc/passwd /relay/out/leak", "mkfifo /relay/out/p"])
+def test_out_with_what_a_directory_may_not_hold_is_refused(
+    run: Run, tree: Path, script: str
+) -> None:
+    before = snapshot(tree)
     with pytest.raises(RefusedError):
-        run("ln -s /etc/passwd /relay/out/leak")
+        run(f"echo edited > src/api.txt; rm README.md; {script}")
+    assert snapshot(tree) == before
 
 
 def test_the_home_directory_and_host_files_are_not_visible(
@@ -275,32 +212,6 @@ def test_a_timeout_kills_what_called_setsid(run: Run) -> None:
     assert status is None
     assert time.monotonic() - started < 30
     assert leftovers() == []
-
-
-class Serve(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
-        body = self.server.body  # type: ignore[attr-defined]
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format: str, *args: object) -> None:
-        pass
-
-
-@pytest.fixture
-def listeners() -> Iterator[tuple[int, int]]:
-    servers = []
-    for body in (b"gateway-ok", b"other-port"):
-        server = HTTPServer((bind_address(), 0), Serve)
-        server.body = body  # type: ignore[attr-defined]
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        servers.append(server)
-    yield servers[0].server_port, servers[1].server_port
-    for server in servers:
-        server.shutdown()
-        server.server_close()
 
 
 PROBE = """

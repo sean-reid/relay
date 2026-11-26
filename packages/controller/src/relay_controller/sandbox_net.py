@@ -17,7 +17,7 @@ HOST = "host.docker.internal"
 UNPRIVILEGED = "65534:65534"
 
 FORWARDER = """
-import asyncio, sys
+import asyncio, socket, sys
 port = int(sys.argv[1])
 async def pipe(reader, writer):
     try:
@@ -38,7 +38,7 @@ async def handle(reader, writer):
     writer.close()
     upstream[1].close()
 async def main():
-    server = await asyncio.start_server(handle, "0.0.0.0", port)
+    server = await asyncio.start_server(handle, socket.gethostbyname(sys.argv[3]), port)
     print("ready", flush=True)
     await server.serve_forever()
 asyncio.run(main())
@@ -114,6 +114,7 @@ def gateway(image: str, port: int) -> Iterator[Gateway]:
             FORWARDER,
             str(port),
             HOST,
+            ALIAS,
         )
         docker("network", "connect", "bridge", forwarder)
         docker("start", forwarder)

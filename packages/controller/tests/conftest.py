@@ -8,11 +8,12 @@ from typing import Any
 
 import pytest
 import yaml
+from sandbox_fixtures import Run, leftovers, serving, stop
 
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
+from relay_controller.container import DockerSandbox, bind_address, build_image
 from relay_controller.container import available as docker_available
-from relay_controller.container import build_image
 from relay_domain.events import Actor, ActorKind
 from relay_store.local import LocalStore
 from repo_fixture import Repo, isolated_git
@@ -95,3 +96,59 @@ def docker_image() -> str:
             pytest.fail(message)
         pytest.skip(message)
     return build_image()
+
+
+@pytest.fixture
+def sandbox(docker_image: str) -> Iterator[DockerSandbox]:
+    yield DockerSandbox(docker_image)
+    assert leftovers() == []
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Path:
+    root = tmp_path / "tree"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "api.txt").write_text("nothing yet\n")
+    (root / "README.md").write_text("# demo\n")
+    (root / "run.sh").write_text("#!/bin/sh\n")
+    (root / "run.sh").chmod(0o755)
+    (root / "link").symlink_to("src/api.txt")
+    (root / ".git").write_text("gitdir: /elsewhere\n")
+    return root
+
+
+@pytest.fixture
+def out(tmp_path: Path) -> Path:
+    path = tmp_path / "out"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def run(sandbox: DockerSandbox, tree: Path, out: Path, tmp_path: Path) -> Run:
+    def go(script: str, **options: object) -> tuple[int | None, str]:
+        log = tmp_path / "log"
+        settings: dict[str, object] = {
+            "env": {},
+            "files": {},
+            "out": out,
+            "gateway_port": None,
+            "timeout_seconds": 60,
+            "log": log,
+        }
+        settings.update(options)
+        argv = settings.pop("argv", None) or ["sh", "-c", script]
+        chosen = settings.pop("sandbox", sandbox)
+        assert isinstance(chosen, DockerSandbox)
+        status = chosen.run(argv, tree, **settings)  # type: ignore[arg-type]
+        return status, log.read_text()
+
+    return go
+
+
+@pytest.fixture
+def listeners() -> Iterator[tuple[int, int]]:
+    servers = [serving(bind_address(), body) for body in (b"gateway-ok", b"other-port")]
+    yield servers[0].server_port, servers[1].server_port
+    for server in servers:
+        stop(server)
