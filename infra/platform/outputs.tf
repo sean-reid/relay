@@ -1,0 +1,69 @@
+output "api_url" {
+  description = "Base URL of the control API."
+  value       = aws_apigatewayv2_api.main.api_endpoint
+}
+
+output "dashboard_domain" {
+  description = "CloudFront domain serving the dashboard."
+  value       = aws_cloudfront_distribution.dashboard.domain_name
+}
+
+output "dashboard_bucket" {
+  description = "Bucket the dashboard assets are uploaded to."
+  value       = aws_s3_bucket.dashboard.id
+}
+
+output "dashboard_distribution_id" {
+  description = "CloudFront distribution id, for cache invalidation after an upload."
+  value       = aws_cloudfront_distribution.dashboard.id
+}
+
+output "user_pool_id" {
+  description = "Cognito user pool id."
+  value       = aws_cognito_user_pool.main.id
+}
+
+output "user_pool_domain" {
+  description = "Cognito hosted domain prefix used for the login pages."
+  value       = aws_cognito_user_pool_domain.main.domain
+}
+
+output "dashboard_client_id" {
+  description = "Public Cognito client for the dashboard."
+  value       = aws_cognito_user_pool_client.dashboard.id
+}
+
+output "cli_client_id" {
+  description = "Public Cognito client for the CLI."
+  value       = aws_cognito_user_pool_client.cli.id
+}
+
+output "api_scopes" {
+  description = "Fully qualified OAuth scopes the API requires."
+  value       = [for s in values(local.api_scopes) : "${aws_cognito_resource_server.api.identifier}/${s}"]
+}
+
+output "table_name" {
+  description = "Name of the DynamoDB table."
+  value       = aws_dynamodb_table.main.name
+}
+
+output "bucket_names" {
+  description = "Names of the data buckets, keyed by purpose."
+  value       = { for k, b in aws_s3_bucket.data : k => b.id }
+}
+
+output "topic_arn" {
+  description = "ARN of the owner notification topic."
+  value       = aws_sns_topic.owner.arn
+}
+
+output "api_function_name" {
+  description = "Name of the control API Lambda function."
+  value       = aws_lambda_function.api.function_name
+}
+
+output "lifecycle_role_arn" {
+  description = "Role reserved for the lifecycle Lambda."
+  value       = aws_iam_role.lifecycle.arn
+}
