@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from relay_controller.local import _Session, carry, run_branch
+from relay_controller.main import main
 from relay_controller.scripted import Script, ScriptedWorker, Step, load_script
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
@@ -441,3 +442,19 @@ def test_a_source_bundle_without_the_commit_fails_the_run(
     assert run.state is RunState.FAILED
     assert "the source could not be recovered" in store.events(run_id)[-1].rationale
     assert store.tasks(run_id) == ()
+
+
+def test_the_command_reports_where_the_run_ended(
+    store: LocalStore, submit_slice: Submit, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_id = submit_slice()
+    where = ["--store", str(store.root)]
+    assert main(["run", run_id[:8], "--script", str(SLICE / "script.json"), *where]) == 0
+    assert capsys.readouterr().out == f"run {run_id}  publishing\n"
+
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"tasks": {"api": [{"write": {"../x": "y"}}]}}')
+    assert main(["run", run_id, "--script", str(bad), *where]) == 2
+    assert capsys.readouterr().err.startswith("bad.json: ")
+    assert main(["run", "0000aaaa", "--script", str(SLICE / "script.json"), *where]) == 2
+    assert "no run 0000aaaa" in capsys.readouterr().err

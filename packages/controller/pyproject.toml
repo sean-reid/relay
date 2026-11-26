@@ -15,6 +15,9 @@ dependencies = [
   "pydantic>=2.14.4",
 ]
 
+[project.scripts]
+relay-controller = "relay_controller.main:main"
+
 [tool.uv.sources]
 relay-domain = { workspace = true }
 relay-store = { workspace = true }
