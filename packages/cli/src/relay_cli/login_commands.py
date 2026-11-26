@@ -1,0 +1,148 @@
+"""agentctl login, logout, and whoami."""
+
+import webbrowser
+from datetime import UTC, datetime
+from typing import Annotated
+
+import keyring.errors
+import typer
+
+from relay_cli.auth import (
+    DEFAULT_SCOPES,
+    AuthConfig,
+    AuthError,
+    ConfigError,
+    KeyringStore,
+    Pkce,
+    Tokens,
+    TokenStore,
+    authorize_url,
+    check_callback,
+    check_url,
+    exchange_code,
+    require_client_id,
+    revoke,
+)
+from relay_cli.callback import CALLBACK_PATH, CallbackListener, PortInUseError
+
+AuthUrlOption = Annotated[
+    str | None,
+    typer.Option(
+        "--auth-url",
+        envvar="RELAY_AUTH_URL",
+        help="Hosted UI base URL, such as https://<prefix>.auth.us-west-2.amazoncognito.com.",
+    ),
+]
+ClientIdOption = Annotated[
+    str | None,
+    typer.Option("--client-id", envvar="RELAY_CLI_CLIENT_ID", help="The CLI app client id."),
+]
+ScopesOption = Annotated[
+    str,
+    typer.Option(
+        "--scopes",
+        envvar="RELAY_AUTH_SCOPES",
+        help="Space separated scopes to request. Add the API's runs:read and runs:write scopes.",
+    ),
+]
+
+
+def _fail(message: str, code: int) -> typer.Exit:
+    typer.echo(message, err=True)
+    return typer.Exit(code)
+
+
+def _store(context: typer.Context) -> TokenStore:
+    return context.obj if isinstance(context.obj, TokenStore) else KeyringStore()
+
+
+def login(
+    context: typer.Context,
+    auth_url: AuthUrlOption = None,
+    client_id: ClientIdOption = None,
+    scopes: ScopesOption = DEFAULT_SCOPES,
+    port: Annotated[int, typer.Option(help="Loopback port for the redirect.")] = 8976,
+    timeout: Annotated[float, typer.Option(help="Seconds to wait for the browser.")] = 300,
+    no_browser: Annotated[bool, typer.Option(help="Print the URL without opening it.")] = False,
+) -> None:
+    """Sign in as the owner through the browser and keep the tokens in the keychain."""
+    try:
+        config = AuthConfig.create(auth_url, client_id, scopes)
+    except ConfigError as error:
+        raise _fail(str(error), 2) from None
+    pkce = Pkce.generate()
+    try:
+        with CallbackListener(port) as listener:
+            redirect_uri = f"http://localhost:{listener.port}{CALLBACK_PATH}"
+            url = authorize_url(config, redirect_uri, pkce)
+            typer.echo("Open this URL to sign in:")
+            typer.echo(url)
+            if not no_browser:
+                webbrowser.open(url)
+            params = listener.wait(timeout)
+    except PortInUseError as error:
+        raise _fail(str(error), 2) from None
+    if params is None:
+        raise _fail(f"no sign-in arrived within {timeout:g} seconds", 1)
+    now = datetime.now(UTC)
+    try:
+        code = check_callback(params, pkce.state)
+        tokens = exchange_code(config, code, redirect_uri, pkce, now)
+    except AuthError as error:
+        raise _fail(str(error), 1) from None
+    except OSError as error:
+        raise _fail(f"could not reach the sign-in service: {error}", 2) from None
+    try:
+        _store(context).set(config.client_id, tokens.dump())
+    except keyring.errors.KeyringError as error:
+        raise _fail(f"could not store the login: {error}", 2) from None
+    typer.echo(f"logged in as {tokens.email or 'an unnamed account'}")
+
+
+def _stored(context: typer.Context, client_id: str) -> Tokens | None:
+    try:
+        return Tokens.load(_store(context).get(client_id))
+    except keyring.errors.KeyringError as error:
+        raise _fail(f"could not read the stored login: {error}", 2) from None
+
+
+def logout(
+    context: typer.Context,
+    auth_url: AuthUrlOption = None,
+    client_id: ClientIdOption = None,
+) -> None:
+    """Remove the stored login and ask the provider to revoke its refresh token."""
+    try:
+        account = require_client_id(client_id)
+        base = check_url(auth_url) if auth_url else None
+    except ConfigError as error:
+        raise _fail(str(error), 2) from None
+    stored = _stored(context, account)
+    if stored is not None and stored.refresh_token:
+        if base is None:
+            typer.echo("warning: RELAY_AUTH_URL is not set, so the token was not revoked", err=True)
+        else:
+            try:
+                revoke(base, account, stored.refresh_token)
+            except (AuthError, OSError) as error:
+                typer.echo(f"warning: {error}", err=True)
+    try:
+        _store(context).delete(account)
+    except keyring.errors.KeyringError as error:
+        raise _fail(f"could not remove the stored login: {error}", 2) from None
+    typer.echo("logged out")
+
+
+def whoami(context: typer.Context, client_id: ClientIdOption = None) -> None:
+    """Show who is logged in and when the access token expires."""
+    try:
+        account = require_client_id(client_id)
+    except ConfigError as error:
+        raise _fail(str(error), 2) from None
+    stored = _stored(context, account)
+    if stored is None:
+        raise _fail("no one is logged in; run agentctl login", 1)
+    expires = datetime.fromtimestamp(stored.expires_at, UTC)
+    verb = "expires" if expires > datetime.now(UTC) else "expired"
+    typer.echo(stored.email or "an unnamed account")
+    typer.echo(f"access token {verb} {expires:%Y-%m-%d %H:%M:%S} UTC")

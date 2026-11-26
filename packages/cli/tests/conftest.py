@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from idp_fixture import FakeIdp
 
 from repo_fixture import Repo, isolated_git
 
@@ -46,3 +47,9 @@ def handoff(repo: Repo) -> Path:
     decision = {"id": "api-shape", "summary": "Use an iterator API.", "status": "decided"}
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     return directory
+
+
+@pytest.fixture
+def idp() -> Iterator[FakeIdp]:
+    with FakeIdp() as server:
+        yield server

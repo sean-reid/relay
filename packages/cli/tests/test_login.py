@@ -1,0 +1,372 @@
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from idp_fixture import CLIENT_ID, EMAIL, FakeIdp
+from typer.testing import CliRunner, Result
+
+from relay_cli.auth import MemoryStore, Tokens
+from relay_cli.main import app
+
+runner = CliRunner()
+
+
+class Browser:
+    """Plays the browser: finds the URL login printed, visits it, and follows the redirect."""
+
+    def __init__(self, stray: bool = False) -> None:
+        self.stray = stray
+        self.url = ""
+        self.page = ""
+        self.stray_status = 0
+        self.error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _printed_url(self) -> str:
+        for _ in range(500):
+            buffer: Any = getattr(sys.stdout, "buffer", None)
+            text = buffer.getvalue().decode() if hasattr(buffer, "getvalue") else ""
+            for line in text.splitlines():
+                if "/oauth2/authorize?" in line:
+                    return line.strip()
+            time.sleep(0.02)
+        raise AssertionError("login never printed the authorize URL")
+
+    def _run(self) -> None:
+        try:
+            self.url = self._printed_url()
+            if self.stray:
+                redirect = parse_qs(urlsplit(self.url).query)["redirect_uri"][0]
+                other = redirect.replace("/callback", "/elsewhere")
+                with pytest.raises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(other, timeout=5)
+                self.stray_status = caught.value.code
+            with urllib.request.urlopen(self.url, timeout=10) as response:
+                self.page = response.read().decode()
+        except BaseException as error:
+            self.error = error
+
+    def __enter__(self) -> "Browser":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._thread.join(timeout=15)
+        assert self.error is None, self.error
+
+
+def login(
+    idp: FakeIdp,
+    store: MemoryStore,
+    *extra: str,
+    browser: Browser | None = None,
+    url: str | None = None,
+) -> Result:
+    args = [
+        "login",
+        "--auth-url",
+        url or idp.url,
+        "--client-id",
+        CLIENT_ID,
+        "--port",
+        "0",
+        "--no-browser",
+        *extra,
+    ]
+    with browser or Browser() as _:
+        return runner.invoke(app, args, obj=store)
+
+
+def printed_url(result: Result) -> str:
+    return next(line for line in result.output.splitlines() if "/oauth2/authorize?" in line)
+
+
+def without_url(result: Result) -> str:
+    url = printed_url(result)
+    return result.output.replace(url, "")
+
+
+def secrets_of(idp: FakeIdp) -> list[str]:
+    found = [*idp.issued, idp.authorize_queries[0]["state"]]
+    found += [
+        request["code_verifier"] for request in idp.token_requests if "code_verifier" in request
+    ]
+    found += [request["code"] for request in idp.token_requests if "code" in request]
+    return found
+
+
+def test_full_login_stores_tokens_and_prints_email(idp: FakeIdp) -> None:
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 0, result.output
+    assert result.output.strip().splitlines()[-1] == f"logged in as {EMAIL}"
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    assert stored.email == EMAIL
+    assert stored.access_token in idp.issued
+    assert stored.refresh_token in idp.refresh_tokens
+    assert stored.expires_at > time.time() + 3000
+    assert list(store.entries) == [CLIENT_ID]
+
+
+def test_authorize_request_carries_every_parameter(idp: FakeIdp) -> None:
+    store = MemoryStore()
+    result = login(idp, store, "--scopes", "openid email local-api/runs:read")
+    assert result.exit_code == 0, result.output
+    query = idp.authorize_queries[0]
+    assert query["response_type"] == "code"
+    assert query["client_id"] == CLIENT_ID
+    assert query["scope"] == "openid email local-api/runs:read"
+    assert query["code_challenge_method"] == "S256"
+    assert query["redirect_uri"].startswith("http://localhost:")
+    assert query["redirect_uri"].endswith("/callback")
+    assert len(query["state"]) >= 32
+    assert len(query["nonce"]) >= 32
+    verifier = idp.token_requests[0]["code_verifier"]
+    assert len(verifier) >= 43
+    exchange = idp.token_requests[0]
+    assert exchange["grant_type"] == "authorization_code"
+    assert exchange["redirect_uri"] == query["redirect_uri"]
+    assert exchange["client_id"] == CLIENT_ID
+    assert "client_secret" not in exchange
+
+
+def test_default_scopes_and_environment_configuration(idp: FakeIdp) -> None:
+    store = MemoryStore()
+    env = {"RELAY_AUTH_URL": idp.url, "RELAY_CLI_CLIENT_ID": CLIENT_ID}
+    with Browser():
+        result = runner.invoke(app, ["login", "--port", "0", "--no-browser"], obj=store, env=env)
+    assert result.exit_code == 0, result.output
+    assert idp.authorize_queries[0]["scope"] == "openid email"
+
+    scoped = {**env, "RELAY_AUTH_SCOPES": "openid api/runs:write"}
+    with Browser():
+        result = runner.invoke(app, ["login", "--port", "0", "--no-browser"], obj=store, env=scoped)
+    assert result.exit_code == 0, result.output
+    assert idp.authorize_queries[1]["scope"] == "openid api/runs:write"
+
+
+def test_browser_is_opened_unless_disabled(idp: FakeIdp, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+
+    def visit(url: str) -> bool:
+        opened.append(url)
+        threading.Thread(target=lambda: urllib.request.urlopen(url, timeout=10).read()).start()
+        return True
+
+    monkeypatch.setattr(webbrowser, "open", visit)
+    args = ["login", "--auth-url", idp.url, "--client-id", CLIENT_ID, "--port", "0"]
+    result = runner.invoke(app, args, obj=MemoryStore())
+    assert result.exit_code == 0, result.output
+    assert opened == [printed_url(result)]
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("wrong_state", "state did not match"),
+        ("error", "access_denied: the owner said no"),
+        ("no_code", "no authorization code"),
+    ],
+)
+def test_bad_callbacks_are_refused(idp: FakeIdp, mode: str, expected: str) -> None:
+    idp.authorize_mode = mode
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 1
+    assert expected in result.output
+    assert store.entries == {}
+    assert idp.token_requests == []
+
+
+def test_wrong_nonce_is_refused(idp: FakeIdp) -> None:
+    idp.nonce_override = "somebody-elses-nonce"
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 1
+    assert "nonce" in result.output
+    assert store.entries == {}
+
+
+def test_token_endpoint_refusal_shows_provider_error(idp: FakeIdp) -> None:
+    idp.refuse_token = True
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 1
+    assert "invalid_grant" in result.output
+    assert store.entries == {}
+
+
+def test_token_answer_without_access_token_is_refused(idp: FakeIdp) -> None:
+    idp.omit_access_token = True
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 1
+    assert store.entries == {}
+
+
+def test_output_and_callback_page_hold_no_secrets(idp: FakeIdp) -> None:
+    store = MemoryStore()
+    browser = Browser()
+    result = login(idp, store, browser=browser)
+    assert result.exit_code == 0, result.output
+    hidden = secrets_of(idp)
+    assert len(hidden) >= 6
+    for value in hidden:
+        assert value not in without_url(result)
+        assert value not in browser.page
+    url = printed_url(result)
+    assert idp.authorize_queries[0]["state"] in url
+    assert idp.token_requests[0]["code_verifier"] not in url
+    assert browser.page
+
+
+@pytest.mark.parametrize("mode", ["wrong_state", "error", "no_code"])
+def test_refusals_hold_no_secrets(idp: FakeIdp, mode: str) -> None:
+    idp.authorize_mode = mode
+    result = login(idp, MemoryStore())
+    assert idp.authorize_queries[0]["state"] not in without_url(result)
+
+
+def test_taken_port_is_an_error(idp: FakeIdp) -> None:
+    store = MemoryStore()
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        args = ["login", "--auth-url", idp.url, "--client-id", CLIENT_ID, "--no-browser"]
+        result = runner.invoke(app, [*args, "--port", str(port)], obj=store)
+    assert result.exit_code == 2
+    assert str(port) in result.output
+    assert store.entries == {}
+
+
+def test_wait_times_out(idp: FakeIdp) -> None:
+    store = MemoryStore()
+    args = ["login", "--auth-url", idp.url, "--client-id", CLIENT_ID, "--port", "0"]
+    result = runner.invoke(app, [*args, "--no-browser", "--timeout", "0.3"], obj=store)
+    assert result.exit_code == 1
+    assert "no sign-in arrived within 0.3 seconds" in result.output
+    assert store.entries == {}
+
+
+def test_stray_request_does_not_end_the_wait(idp: FakeIdp) -> None:
+    store = MemoryStore()
+    browser = Browser(stray=True)
+    result = login(idp, store, browser=browser)
+    assert browser.stray_status == 404
+    assert result.exit_code == 0, result.output
+    assert store.get(CLIENT_ID)
+
+
+def test_listener_binds_loopback_only(idp: FakeIdp) -> None:
+    from relay_cli.callback import CallbackListener
+
+    with CallbackListener(0) as listener:
+        assert listener._server is not None
+        assert listener._server.server_address[0] == "127.0.0.1"
+
+
+@pytest.mark.parametrize(
+    ("args", "env", "message"),
+    [
+        ([], {"RELAY_CLI_CLIENT_ID": "c"}, "RELAY_AUTH_URL"),
+        ([], {"RELAY_AUTH_URL": "https://x.example"}, "RELAY_CLI_CLIENT_ID"),
+        (["--client-id", "c"], {"RELAY_AUTH_URL": "http://auth.example.com"}, "https"),
+    ],
+)
+def test_bad_configuration_is_an_error(args: list[str], env: dict[str, str], message: str) -> None:
+    store = MemoryStore()
+    result = runner.invoke(app, ["login", "--no-browser", *args], obj=store, env=env)
+    assert result.exit_code == 2
+    assert message in result.output
+    assert len(result.output.strip().splitlines()) == 1
+    assert store.entries == {}
+
+
+def test_insecure_non_loopback_url_is_refused_and_https_accepted() -> None:
+    from relay_cli.auth import ConfigError, check_url
+
+    assert (
+        check_url("https://x.auth.us-west-2.amazoncognito.com/")
+        == "https://x.auth.us-west-2.amazoncognito.com"
+    )
+    assert check_url("http://localhost:9000") == "http://localhost:9000"
+    assert check_url("http://[::1]:9000") == "http://[::1]:9000"
+    for bad in (
+        "http://example.com",
+        "ftp://localhost",
+        "http://127.0.0.1.example.com",
+        "https://",
+    ):
+        with pytest.raises(ConfigError):
+            check_url(bad)
+
+
+def logged_in(idp: FakeIdp) -> MemoryStore:
+    store = MemoryStore()
+    assert login(idp, store).exit_code == 0
+    return store
+
+
+def test_logout_revokes_and_removes_the_entry(idp: FakeIdp) -> None:
+    store = logged_in(idp)
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    result = runner.invoke(
+        app, ["logout", "--auth-url", idp.url, "--client-id", CLIENT_ID], obj=store
+    )
+    assert result.exit_code == 0, result.output
+    assert store.entries == {}
+    assert idp.revoke_requests == [{"token": stored.refresh_token, "client_id": CLIENT_ID}]
+    assert stored.access_token not in result.output
+    assert stored.refresh_token
+    assert stored.refresh_token not in result.output
+
+
+def test_logout_removes_the_entry_when_revoke_fails(idp: FakeIdp) -> None:
+    store = logged_in(idp)
+    idp.revoke_status = 500
+    result = runner.invoke(
+        app, ["logout", "--auth-url", idp.url, "--client-id", CLIENT_ID], obj=store
+    )
+    assert result.exit_code == 0, result.output
+    assert "warning" in result.output
+    assert store.entries == {}
+
+
+def test_logout_removes_the_entry_when_the_provider_is_unreachable(idp: FakeIdp) -> None:
+    store = logged_in(idp)
+    dead = idp.url
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        dead = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    result = runner.invoke(app, ["logout", "--auth-url", dead, "--client-id", CLIENT_ID], obj=store)
+    assert result.exit_code == 0, result.output
+    assert "warning" in result.output
+    assert store.entries == {}
+
+
+def test_whoami_when_logged_in(idp: FakeIdp) -> None:
+    store = logged_in(idp)
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    result = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID], obj=store)
+    assert result.exit_code == 0, result.output
+    lines = result.output.strip().splitlines()
+    assert lines[0] == EMAIL
+    assert lines[1].startswith("access token expires 20")
+    assert stored.access_token not in result.output
+
+
+def test_whoami_when_nobody_is_logged_in() -> None:
+    result = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID], obj=MemoryStore())
+    assert result.exit_code == 1
+    assert "no one is logged in" in result.output
