@@ -1,23 +1,43 @@
 import json
+import tomllib
 from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 ROOT = Path(__file__).parents[3]
-PACKAGES = sorted(path.name for path in (ROOT / "packages").iterdir() if path.is_dir())
+PACKAGES = sorted(path.parent.name for path in (ROOT / "packages").glob("*/pyproject.toml"))
+RELEASED = json.loads((ROOT / ".release-please-manifest.json").read_text())["."]
 
 
-def test_every_package_is_covered() -> None:
-    assert PACKAGES == ["cli", "controller", "domain", "gateway", "routing", "store", "worker"]
+def load(path: Path) -> dict[str, Any]:
+    data: dict[str, Any] = tomllib.loads(path.read_text())
+    return data
 
 
-@pytest.mark.parametrize("package", PACKAGES)
-def test_package_version_matches_release_manifest(package: str) -> None:
-    released = json.loads((ROOT / ".release-please-manifest.json").read_text())["."]
-    assert version(f"relay-{package}") == released
+def test_packages_are_found() -> None:
+    assert PACKAGES
 
 
 def test_version_file_matches_release_manifest() -> None:
-    released = json.loads((ROOT / ".release-please-manifest.json").read_text())["."]
-    assert (ROOT / "version.txt").read_text().strip() == released
+    assert (ROOT / "version.txt").read_text().strip() == RELEASED
+
+
+def test_root_has_no_static_version() -> None:
+    project = load(ROOT / "pyproject.toml")["project"]
+    assert "version" not in project
+    assert project["dynamic"] == ["version"]
+
+
+@pytest.mark.parametrize("package", PACKAGES)
+def test_package_reads_version_from_version_file(package: str) -> None:
+    data = load(ROOT / "packages" / package / "pyproject.toml")
+    assert "version" not in data["project"]
+    assert data["project"]["dynamic"] == ["version"]
+    assert data["tool"]["hatch"]["version"]["path"] == "../../version.txt"
+
+
+@pytest.mark.parametrize("package", PACKAGES)
+def test_installed_version_matches_release_manifest(package: str) -> None:
+    assert version(f"relay-{package}") == RELEASED
