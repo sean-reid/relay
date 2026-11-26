@@ -1,0 +1,221 @@
+import hashlib
+import hmac
+import json
+import time
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from idp_fixture import (
+    CLIENT_ID,
+    DROP,
+    EMAIL,
+    KID,
+    OTHER_KEY,
+    SIGNING_KEY,
+    SUB,
+    FakeIdp,
+    b64,
+    sign,
+)
+
+from relay_cli import verify
+from relay_cli.verify import CLOCK_SKEW_SECONDS, TokenError, Verifier
+
+
+def claims(idp: FakeIdp, use: str = "access", **changes: Any) -> dict[str, Any]:
+    now = int(time.time())
+    base: dict[str, Any] = {
+        "iss": idp.issuer,
+        "sub": SUB,
+        "iat": now,
+        "exp": now + 3600,
+        "token_use": use,
+    }
+    base.update({"client_id": CLIENT_ID} if use == "access" else {"aud": CLIENT_ID, "email": EMAIL})
+    return {**base, **changes}
+
+
+def check(idp: FakeIdp, token: str, use: str = "access") -> dict[str, Any]:
+    verifier = Verifier(idp.issuer, CLIENT_ID)
+    if use == "access":
+        return verifier.access(token, time.time())
+    return verifier.identity(token, time.time(), None)
+
+
+def unsigned(payload: dict[str, Any], algorithm: str) -> str:
+    head = b64(json.dumps({"alg": algorithm, "kid": KID}).encode())
+    return f"{head}.{b64(json.dumps(payload).encode())}."
+
+
+def test_a_signed_access_and_id_token_pass(idp: FakeIdp) -> None:
+    assert check(idp, sign(claims(idp)))["sub"] == SUB
+    assert check(idp, sign(claims(idp, "id")), "id")["email"] == EMAIL
+
+
+def test_the_none_algorithm_is_refused(idp: FakeIdp) -> None:
+    for name in ("none", "None", "NONE"):
+        with pytest.raises(TokenError, match="RS256"):
+            check(idp, unsigned(claims(idp), name))
+    assert idp.jwks_requests == 0
+
+
+def test_a_symmetric_algorithm_keyed_with_the_public_key_is_refused(idp: FakeIdp) -> None:
+    public = SIGNING_KEY.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    head = b64(json.dumps({"alg": "HS256", "kid": KID}).encode())
+    body = f"{head}.{b64(json.dumps(claims(idp)).encode())}"
+    mac = hmac.new(public, body.encode(), hashlib.sha256).digest()
+    with pytest.raises(TokenError, match="RS256"):
+        check(idp, f"{body}.{b64(mac)}")
+
+
+def test_another_rsa_algorithm_is_refused(idp: FakeIdp) -> None:
+    with pytest.raises(TokenError, match="RS256"):
+        check(idp, sign(claims(idp), header={"alg": "RS512"}))
+
+
+def test_a_token_signed_with_another_key_is_refused(idp: FakeIdp) -> None:
+    with pytest.raises(TokenError, match="signature"):
+        check(idp, sign(claims(idp), key=OTHER_KEY))
+
+
+def test_a_tampered_payload_is_refused(idp: FakeIdp) -> None:
+    head, _, signature = sign(claims(idp)).split(".")
+    forged = b64(json.dumps(claims(idp, sub="somebody-else")).encode())
+    with pytest.raises(TokenError, match="signature"):
+        check(idp, f"{head}.{forged}.{signature}")
+
+
+def test_the_key_is_chosen_by_kid(idp: FakeIdp) -> None:
+    idp.published_keys = {"key-0": OTHER_KEY, KID: SIGNING_KEY}
+    assert check(idp, sign(claims(idp)))
+    with pytest.raises(TokenError, match="signature"):
+        check(idp, sign(claims(idp), header={"kid": "key-0"}))
+    assert check(idp, sign(claims(idp), key=OTHER_KEY, header={"kid": "key-0"}))
+
+
+def test_an_unpublished_or_missing_kid_is_refused(idp: FakeIdp) -> None:
+    with pytest.raises(TokenError, match="does not publish"):
+        check(idp, sign(claims(idp), header={"kid": "ghost"}))
+    with pytest.raises(TokenError, match="names no signing key"):
+        check(idp, sign(claims(idp), header={"kid": DROP}))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"iss": "https://elsewhere.example"}, "another issuer"),
+        ({"token_use": "id"}, "not an access token"),
+        ({"client_id": "someone-elses-client"}, "another client"),
+        ({"exp": DROP}, "no expiry"),
+        ({"exp": "soon"}, "no expiry"),
+        ({"exp": int(time.time()) - CLOCK_SKEW_SECONDS - 5}, "expired"),
+        ({"nbf": int(time.time()) + 86400}, "not valid yet"),
+        ({"sub": DROP}, "no subject"),
+    ],
+)
+def test_bad_access_claims_are_refused(idp: FakeIdp, change: dict[str, Any], message: str) -> None:
+    with pytest.raises(TokenError, match=message):
+        check(idp, sign(claims(idp, **change)))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"aud": "someone-elses-client"}, "another client"),
+        ({"aud": DROP}, "another client"),
+        ({"aud": [CLIENT_ID, "other"]}, "another client"),
+        ({"token_use": "access"}, "not an id token"),
+        ({"iss": "https://elsewhere.example"}, "another issuer"),
+    ],
+)
+def test_bad_id_claims_are_refused(idp: FakeIdp, change: dict[str, Any], message: str) -> None:
+    with pytest.raises(TokenError, match=message):
+        check(idp, sign(claims(idp, "id", **change)), "id")
+
+
+def test_a_multi_audience_id_token_needs_a_matching_azp(idp: FakeIdp) -> None:
+    token = sign(claims(idp, "id", aud=[CLIENT_ID, "other"], azp=CLIENT_ID))
+    assert check(idp, token, "id")
+
+
+def test_the_nonce_must_match_in_constant_time_comparison(idp: FakeIdp) -> None:
+    token = sign(claims(idp, "id", nonce="sent"))
+    verifier = Verifier(idp.issuer, CLIENT_ID)
+    assert verifier.identity(token, time.time(), "sent")
+    for wrong in ("other", ""):
+        with pytest.raises(TokenError, match="nonce"):
+            verifier.identity(token, time.time(), wrong)
+    with pytest.raises(TokenError, match="nonce"):
+        verifier.identity(sign(claims(idp, "id")), time.time(), "sent")
+
+
+def test_expiry_is_checked_with_a_stated_skew(idp: FakeIdp) -> None:
+    assert CLOCK_SKEW_SECONDS == 60
+    now = int(time.time())
+    assert check(idp, sign(claims(idp, exp=now - 30)))
+    verifier = Verifier(idp.issuer, CLIENT_ID)
+    token = sign(claims(idp, exp=now + 100))
+    assert verifier.access(token, now + 100 + CLOCK_SKEW_SECONDS - 1)
+    with pytest.raises(TokenError, match="expired"):
+        verifier.access(token, now + 100 + CLOCK_SKEW_SECONDS)
+
+
+@pytest.mark.parametrize("token", ["", "a.b", "a.b.c.d", "!!!.!!!.!!!", "e30.e30.e30"])
+def test_malformed_tokens_are_refused(idp: FakeIdp, token: str) -> None:
+    with pytest.raises(TokenError):
+        check(idp, token)
+
+
+def test_the_jwks_is_fetched_once_and_cached(idp: FakeIdp) -> None:
+    verifier = Verifier(idp.issuer, CLIENT_ID)
+    for _ in range(3):
+        verifier.access(sign(claims(idp)), time.time())
+    verifier.identity(sign(claims(idp, "id")), time.time(), None)
+    assert idp.jwks_requests == 1
+
+
+def test_an_unknown_kid_refetches_once_when_the_cache_is_old_enough(
+    idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    verifier = Verifier(idp.issuer, CLIENT_ID)
+    verifier.access(sign(claims(idp)), time.time())
+    idp.published_keys = {KID: SIGNING_KEY, "key-2": OTHER_KEY}
+    rotated = sign(claims(idp), key=OTHER_KEY, header={"kid": "key-2"})
+    with pytest.raises(TokenError, match="does not publish"):
+        verifier.access(rotated, time.time())
+    assert idp.jwks_requests == 1
+    monkeypatch.setattr(verify, "JWKS_RETRY_SECONDS", -1)
+    assert verifier.access(rotated, time.time())
+    assert idp.jwks_requests == 2
+
+
+def test_a_failed_jwks_fetch_is_an_error(idp: FakeIdp) -> None:
+    idp.jwks_status = 500
+    with pytest.raises(TokenError, match="HTTP 500"):
+        check(idp, sign(claims(idp)))
+
+
+def test_the_jwks_is_never_fetched_from_a_url_in_the_token(idp: FakeIdp) -> None:
+    with FakeIdp() as attacker:
+        forged = sign(
+            claims(idp),
+            key=OTHER_KEY,
+            header={"jku": f"{attacker.issuer}/.well-known/jwks.json", "x5u": attacker.url},
+        )
+        attacker.published_keys = {KID: OTHER_KEY}
+        with pytest.raises(TokenError, match="signature"):
+            check(idp, forged)
+        assert attacker.jwks_requests == 0
+
+
+def test_a_short_rsa_key_is_not_trusted(idp: FakeIdp) -> None:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    weak = rsa.generate_private_key(65537, 1024)
+    idp.published_keys = {KID: weak}
+    token = sign(claims(idp), key=weak)
+    with pytest.raises(TokenError, match="does not publish"):
+        check(idp, token)

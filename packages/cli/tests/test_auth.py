@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from idp_fixture import CLIENT_ID, FakeIdp
+from idp_fixture import CLIENT_ID, OTHER_KEY, FakeIdp
 
 from relay_cli.auth import (
     AuthConfig,
@@ -13,7 +13,7 @@ from relay_cli.auth import (
     access_token,
 )
 
-NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+NOW = datetime.now(UTC)
 
 
 def seed(store: TokenStore, *, left: float, refresh: str | None = "refresh-1") -> None:
@@ -22,7 +22,7 @@ def seed(store: TokenStore, *, left: float, refresh: str | None = "refresh-1") -
 
 
 def config(idp: FakeIdp) -> AuthConfig:
-    return AuthConfig.create(idp.url, CLIENT_ID, None)
+    return AuthConfig.create(idp.url, CLIENT_ID, None, idp.issuer)
 
 
 def test_fresh_token_is_returned_without_a_request(idp: FakeIdp) -> None:
@@ -98,4 +98,27 @@ def test_a_damaged_entry_counts_as_logged_out(idp: FakeIdp) -> None:
     store = MemoryStore()
     store.set(CLIENT_ID, "not json")
     with pytest.raises(LoginRequiredError):
+        access_token(config(idp), store, NOW)
+
+
+def test_a_refreshed_token_with_a_bad_signature_is_refused_and_the_entry_kept(
+    idp: FakeIdp,
+) -> None:
+    idp.grant_refresh("refresh-1")
+    idp.signing_key = OTHER_KEY
+    store = MemoryStore()
+    seed(store, left=5)
+    with pytest.raises(AuthError, match="signature"):
+        access_token(config(idp), store, NOW)
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    assert stored.access_token == "stored-access"
+
+
+def test_a_refreshed_token_from_another_issuer_is_refused(idp: FakeIdp) -> None:
+    idp.grant_refresh("refresh-1")
+    idp.access_overrides = {"iss": "https://elsewhere.example"}
+    store = MemoryStore()
+    seed(store, left=5)
+    with pytest.raises(AuthError, match="another issuer"):
         access_token(config(idp), store, NOW)

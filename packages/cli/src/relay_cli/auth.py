@@ -14,6 +14,8 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx2
 
+from relay_cli.verify import TokenError, Verifier
+
 DEFAULT_SCOPES = "openid email"
 REFRESH_MARGIN_SECONDS = 60
 REQUEST_TIMEOUT_SECONDS = 10
@@ -63,12 +65,25 @@ class AuthConfig:
     url: str
     client_id: str
     scopes: str
+    issuer: str
 
     @classmethod
-    def create(cls, url: str | None, client_id: str | None, scopes: str | None) -> "AuthConfig":
+    def create(
+        cls, url: str | None, client_id: str | None, scopes: str | None, issuer: str | None
+    ) -> "AuthConfig":
         if not url:
             raise ConfigError("RELAY_AUTH_URL is not set; pass --auth-url or export it")
-        return cls(check_url(url), require_client_id(client_id), (scopes or DEFAULT_SCOPES).strip())
+        if not issuer:
+            raise ConfigError("RELAY_AUTH_ISSUER is not set; pass --issuer or export it")
+        return cls(
+            check_url(url),
+            require_client_id(client_id),
+            (scopes or DEFAULT_SCOPES).strip(),
+            check_url(issuer, "RELAY_AUTH_ISSUER"),
+        )
+
+    def verifier(self) -> Verifier:
+        return Verifier(self.issuer, self.client_id)
 
 
 def require_client_id(client_id: str | None) -> str:
@@ -77,15 +92,15 @@ def require_client_id(client_id: str | None) -> str:
     return client_id
 
 
-def check_url(url: str) -> str:
+def check_url(url: str, name: str = "RELAY_AUTH_URL") -> str:
     """Return url without a trailing slash; plain http is allowed only for loopback hosts."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
-    if parts.scheme == "https" and host:
+    plain = parts.scheme == "http" and _is_loopback(host)
+    clean = host and "@" not in parts.netloc and not (parts.query or parts.fragment)
+    if (parts.scheme == "https" or plain) and clean:
         return url.rstrip("/")
-    if parts.scheme == "http" and _is_loopback(host):
-        return url.rstrip("/")
-    raise ConfigError(f"RELAY_AUTH_URL must be an https URL, or http on a loopback host: {url}")
+    raise ConfigError(f"{name} must be an https URL, or http on a loopback host: {url}")
 
 
 def _is_loopback(host: str) -> bool:
@@ -183,18 +198,6 @@ def _post(url: str, form: dict[str, str]) -> tuple[int, dict[str, Any]]:
     return response.status_code, data if isinstance(data, dict) else {}
 
 
-def claims(token: str) -> dict[str, Any]:
-    # The token came straight from the token endpoint over TLS, so the signature is not checked.
-    try:
-        payload = token.split(".")[1]
-        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    except (IndexError, ValueError):
-        raise AuthError("the ID token is not a JWT") from None
-    if not isinstance(data, dict):
-        raise AuthError("the ID token is not a JWT")
-    return data
-
-
 def _refused(status: int, body: dict[str, Any], what: str) -> AuthError:
     reason = body.get("error")
     detail = f": {reason}" if isinstance(reason, str) else ""
@@ -217,13 +220,24 @@ def exchange_code(
     access = body.get("access_token")
     if status != 200 or not isinstance(access, str) or not access:
         raise _refused(status, body, "the token request")
-    email = sub = None
+    try:
+        return _verified(config, body, access, now, pkce.nonce)
+    except TokenError as error:
+        raise AuthError(str(error)) from None
+
+
+def _verified(
+    config: AuthConfig, body: dict[str, Any], access: str, now: datetime, nonce: str
+) -> Tokens:
+    verifier = config.verifier()
+    claims = verifier.access(access, now.timestamp())
+    email, sub = None, claims.get("sub")
     id_token = body.get("id_token")
     if isinstance(id_token, str) and id_token:
-        identity = claims(id_token)
-        if not hmac.compare_digest(str(identity.get("nonce", "")).encode(), pkce.nonce.encode()):
-            raise AuthError("the ID token's nonce did not match the one sent")
+        identity = verifier.identity(id_token, now.timestamp(), nonce)
         email, sub = identity.get("email"), identity.get("sub")
+    elif "openid" in config.scopes.split():
+        raise TokenError("the token answer carried no ID token")
     return _tokens(body, access, now, email, sub, body.get("refresh_token"))
 
 
@@ -270,8 +284,17 @@ def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
             store.delete(config.client_id)
             raise LoginRequiredError("the login was refused; run agentctl login")
         raise _refused(status, body, "the token refresh")
+    try:
+        verifier = config.verifier()
+        verifier.access(access, now.timestamp())
+        email = stored.email
+        id_token = body.get("id_token")
+        if isinstance(id_token, str) and id_token:
+            email = verifier.identity(id_token, now.timestamp(), None).get("email", email)
+    except TokenError as error:
+        raise AuthError(str(error)) from None
     refresh = body.get("refresh_token") or stored.refresh_token
-    renewed = _tokens(body, access, now, stored.email, stored.sub, refresh)
+    renewed = _tokens(body, access, now, email, stored.sub, refresh)
     store.set(config.client_id, renewed.dump())
     return renewed.access_token
 

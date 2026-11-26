@@ -5,30 +5,69 @@ import hashlib
 import json
 import secrets
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 CLIENT_ID = "cli-client-123"
 EMAIL = "owner@example.com"
 SUB = "11111111-2222-3333-4444-555555555555"
 
 
-def jwt(claims: dict[str, Any]) -> str:
-    def part(data: dict[str, Any]) -> str:
-        return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+KID = "key-1"
+SIGNING_KEY = rsa.generate_private_key(65537, 2048)
+OTHER_KEY = rsa.generate_private_key(65537, 2048)
+DROP: Any = object()
 
-    return f"{part({'alg': 'none'})}.{part(claims)}.{secrets.token_urlsafe(16)}"
+
+def b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def sign(
+    claims: dict[str, Any],
+    *,
+    key: rsa.RSAPrivateKey = SIGNING_KEY,
+    header: dict[str, Any] | None = None,
+) -> str:
+    head = {"alg": "RS256", "typ": "JWT", "kid": KID, **(header or {})}
+    head = {name: value for name, value in head.items() if value is not DROP}
+    body = {name: value for name, value in claims.items() if value is not DROP}
+    signing_input = f"{b64(json.dumps(head).encode())}.{b64(json.dumps(body).encode())}"
+    signature = key.sign(signing_input.encode(), padding.PKCS1v15(), hashes.SHA256())
+    return f"{signing_input}.{b64(signature)}"
+
+
+def jwks(keys: dict[str, rsa.RSAPrivateKey]) -> dict[str, Any]:
+    entries = []
+    for kid, key in keys.items():
+        numbers = key.public_key().public_numbers()
+        entries.append(
+            {
+                "kty": "RSA",
+                "kid": kid,
+                "use": "sig",
+                "alg": "RS256",
+                "n": b64(numbers.n.to_bytes((numbers.n.bit_length() + 7) // 8, "big")),
+                "e": b64(numbers.e.to_bytes((numbers.e.bit_length() + 7) // 8, "big")),
+            }
+        )
+    return {"keys": entries}
 
 
 class FakeIdp:
-    """Serves /oauth2/authorize, /oauth2/token, and /oauth2/revoke on a free loopback port."""
+    """Serves the OAuth endpoints and a JWKS on a free loopback port, signing real RS256 tokens."""
 
     def __init__(self) -> None:
         self.authorize_mode = "ok"
         self.refuse_token = False
         self.omit_access_token = False
+        self.omit_id_token = False
         self.nonce_override: str | None = None
         self.rotate_refresh = False
         self.expires_in = 3600
@@ -36,6 +75,13 @@ class FakeIdp:
         self.revoke_status = 200
         self.redirect_token = False
         self.followed: list[str] = []
+        self.access_overrides: dict[str, Any] = {}
+        self.id_overrides: dict[str, Any] = {}
+        self.header_overrides: dict[str, Any] = {}
+        self.signing_key = SIGNING_KEY
+        self.published_keys = {KID: SIGNING_KEY}
+        self.jwks_status = 200
+        self.jwks_requests = 0
         self.authorize_queries: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
         self.revoke_requests: list[dict[str, str]] = []
@@ -65,23 +111,45 @@ class FakeIdp:
         self._server.server_close()
         self._thread.join()
 
+    @property
+    def issuer(self) -> str:
+        return f"{self.url}/pool"
+
     def grant_refresh(self, refresh_token: str) -> None:
         self.refresh_tokens[refresh_token] = CLIENT_ID
 
     def _issue(self, nonce: str | None, *, refresh: str | None) -> dict[str, Any]:
-        access = jwt({"token_use": "access", "sub": SUB, "jti": secrets.token_hex(8)})
+        now = int(time.time())
+        base = {"iss": self.issuer, "sub": SUB, "iat": now, "exp": now + self.expires_in}
+        access_claims = {
+            **base,
+            "token_use": "access",
+            "client_id": CLIENT_ID,
+            "jti": secrets.token_hex(8),
+            **self.access_overrides,
+        }
+        access = sign(access_claims, key=self.signing_key, header=self.header_overrides)
         body: dict[str, Any] = {"access_token": access, "token_type": "Bearer"}
         body["expires_in"] = self.expires_in
         self.issued.append(access)
         if nonce is not None:
-            claims = {"token_use": "id", "sub": SUB, "email": EMAIL, "nonce": nonce}
-            body["id_token"] = jwt(claims)
+            claims = {
+                **base,
+                "token_use": "id",
+                "aud": CLIENT_ID,
+                "email": EMAIL,
+                "nonce": nonce,
+                **self.id_overrides,
+            }
+            body["id_token"] = sign(claims, key=self.signing_key, header=self.header_overrides)
             self.issued.append(body["id_token"])
         if refresh is not None:
             body["refresh_token"] = refresh
             self.issued.append(refresh)
         if self.omit_access_token:
             del body["access_token"]
+        if self.omit_id_token:
+            body.pop("id_token", None)
         return body
 
     def _authorize(self, query: dict[str, str]) -> str:
@@ -137,6 +205,15 @@ class FakeIdp:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 parts = urlsplit(self.path)
+                if parts.path == "/pool/.well-known/jwks.json":
+                    idp.jwks_requests += 1
+                    payload = json.dumps(jwks(idp.published_keys)).encode()
+                    self.send_response(idp.jwks_status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
                 if parts.path != "/oauth2/authorize":
                     self.send_error(404)
                     return
@@ -150,6 +227,7 @@ class FakeIdp:
                 length = int(self.headers.get("Content-Length", "0"))
                 form = dict(parse_qsl(self.rfile.read(length).decode()))
                 path = urlsplit(self.path).path
+                body: dict[str, Any]
                 if path == "/oauth2/elsewhere":
                     idp.followed.append(path)
                     status, body = 200, {}

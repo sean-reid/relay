@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from idp_fixture import CLIENT_ID, EMAIL, FakeIdp
+from idp_fixture import CLIENT_ID, EMAIL, OTHER_KEY, SUB, FakeIdp
 from typer.testing import CliRunner, Result
 
 from relay_cli.auth import MemoryStore, Tokens
@@ -74,6 +74,8 @@ def login(
         "login",
         "--auth-url",
         url or idp.url,
+        "--issuer",
+        idp.issuer,
         "--client-id",
         CLIENT_ID,
         "--port",
@@ -141,7 +143,11 @@ def test_authorize_request_carries_every_parameter(idp: FakeIdp) -> None:
 
 def test_default_scopes_and_environment_configuration(idp: FakeIdp) -> None:
     store = MemoryStore()
-    env = {"RELAY_AUTH_URL": idp.url, "RELAY_CLI_CLIENT_ID": CLIENT_ID}
+    env = {
+        "RELAY_AUTH_URL": idp.url,
+        "RELAY_AUTH_ISSUER": idp.issuer,
+        "RELAY_CLI_CLIENT_ID": CLIENT_ID,
+    }
     with Browser():
         result = runner.invoke(app, ["login", "--port", "0", "--no-browser"], obj=store, env=env)
     assert result.exit_code == 0, result.output
@@ -163,7 +169,17 @@ def test_browser_is_opened_unless_disabled(idp: FakeIdp, monkeypatch: pytest.Mon
         return True
 
     monkeypatch.setattr(webbrowser, "open", visit)
-    args = ["login", "--auth-url", idp.url, "--client-id", CLIENT_ID, "--port", "0"]
+    args = [
+        "login",
+        "--auth-url",
+        idp.url,
+        "--issuer",
+        idp.issuer,
+        "--client-id",
+        CLIENT_ID,
+        "--port",
+        "0",
+    ]
     result = runner.invoke(app, args, obj=MemoryStore())
     assert result.exit_code == 0, result.output
     assert opened == [printed_url(result)]
@@ -242,7 +258,16 @@ def test_taken_port_is_an_error(idp: FakeIdp) -> None:
         held.bind(("127.0.0.1", 0))
         held.listen()
         port = held.getsockname()[1]
-        args = ["login", "--auth-url", idp.url, "--client-id", CLIENT_ID, "--no-browser"]
+        args = [
+            "login",
+            "--auth-url",
+            idp.url,
+            "--issuer",
+            idp.issuer,
+            "--client-id",
+            CLIENT_ID,
+            "--no-browser",
+        ]
         result = runner.invoke(app, [*args, "--port", str(port)], obj=store)
     assert result.exit_code == 2
     assert str(port) in result.output
@@ -251,7 +276,17 @@ def test_taken_port_is_an_error(idp: FakeIdp) -> None:
 
 def test_wait_times_out(idp: FakeIdp) -> None:
     store = MemoryStore()
-    args = ["login", "--auth-url", idp.url, "--client-id", CLIENT_ID, "--port", "0"]
+    args = [
+        "login",
+        "--auth-url",
+        idp.url,
+        "--issuer",
+        idp.issuer,
+        "--client-id",
+        CLIENT_ID,
+        "--port",
+        "0",
+    ]
     result = runner.invoke(app, [*args, "--no-browser", "--timeout", "0.3"], obj=store)
     assert result.exit_code == 1
     assert "no sign-in arrived within 0.3 seconds" in result.output
@@ -278,9 +313,34 @@ def test_listener_binds_loopback_only(idp: FakeIdp) -> None:
 @pytest.mark.parametrize(
     ("args", "env", "message"),
     [
-        ([], {"RELAY_CLI_CLIENT_ID": "c"}, "RELAY_AUTH_URL"),
-        ([], {"RELAY_AUTH_URL": "https://x.example"}, "RELAY_CLI_CLIENT_ID"),
-        (["--client-id", "c"], {"RELAY_AUTH_URL": "http://auth.example.com"}, "https"),
+        (
+            [],
+            {"RELAY_CLI_CLIENT_ID": "c", "RELAY_AUTH_ISSUER": "https://i.example"},
+            "RELAY_AUTH_URL",
+        ),
+        (
+            [],
+            {"RELAY_AUTH_URL": "https://x.example", "RELAY_CLI_CLIENT_ID": "c"},
+            "RELAY_AUTH_ISSUER",
+        ),
+        (
+            [],
+            {"RELAY_AUTH_URL": "https://x.example", "RELAY_AUTH_ISSUER": "https://i.example"},
+            "RELAY_CLI_CLIENT_ID",
+        ),
+        (
+            ["--client-id", "c"],
+            {"RELAY_AUTH_URL": "http://auth.example.com", "RELAY_AUTH_ISSUER": "https://i.example"},
+            "https",
+        ),
+        (
+            ["--client-id", "c"],
+            {
+                "RELAY_AUTH_URL": "https://x.example",
+                "RELAY_AUTH_ISSUER": "http://issuer.example.com",
+            },
+            "RELAY_AUTH_ISSUER must be an https URL",
+        ),
     ],
 )
 def test_bad_configuration_is_an_error(args: list[str], env: dict[str, str], message: str) -> None:
@@ -377,7 +437,18 @@ def test_login_whoami_logout_through_the_private_file(idp: FakeIdp, auth_directo
     args = ["--client-id", CLIENT_ID]
     with Browser():
         result = runner.invoke(
-            app, ["login", "--auth-url", idp.url, *args, "--port", "0", "--no-browser"]
+            app,
+            [
+                "login",
+                "--auth-url",
+                idp.url,
+                "--issuer",
+                idp.issuer,
+                *args,
+                "--port",
+                "0",
+                "--no-browser",
+            ],
         )
     assert result.exit_code == 0, result.output
     assert auth_directory.stat().st_mode & 0o777 == 0o700
@@ -411,3 +482,65 @@ def test_a_redirect_from_the_token_endpoint_is_not_followed(idp: FakeIdp) -> Non
     assert "HTTP 307" in result.output
     assert idp.followed == []
     assert store.entries == {}
+
+
+def test_every_token_is_verified_against_the_issuers_keys_once(idp: FakeIdp) -> None:
+    result = login(idp, MemoryStore())
+    assert result.exit_code == 0, result.output
+    assert idp.jwks_requests == 1
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "expected"),
+    [
+        ("signing_key", OTHER_KEY, "signature"),
+        ("header_overrides", {"alg": "none"}, "RS256"),
+        ("header_overrides", {"kid": "ghost"}, "does not publish"),
+        ("access_overrides", {"iss": "https://elsewhere.example"}, "another issuer"),
+        ("access_overrides", {"client_id": "someone-else"}, "another client"),
+        ("access_overrides", {"token_use": "id"}, "not an access token"),
+        ("access_overrides", {"exp": 1}, "expired"),
+        ("id_overrides", {"aud": "someone-else"}, "another client"),
+        ("id_overrides", {"token_use": "access"}, "not an id token"),
+    ],
+)
+def test_unverifiable_tokens_are_refused(
+    idp: FakeIdp, setting: str, value: object, expected: str
+) -> None:
+    setattr(idp, setting, value)
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 1
+    assert expected in result.output
+    assert store.entries == {}
+
+
+def test_an_openid_login_without_an_id_token_is_refused(idp: FakeIdp) -> None:
+    idp.omit_id_token = True
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 1
+    assert "no ID token" in result.output
+    assert store.entries == {}
+
+
+def test_a_login_without_openid_needs_no_id_token(idp: FakeIdp) -> None:
+    idp.omit_id_token = True
+    store = MemoryStore()
+    result = login(idp, store, "--scopes", "email")
+    assert result.exit_code == 0, result.output
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    assert stored.sub == SUB
+    assert stored.email is None
+
+
+def test_whoami_prints_the_email_and_expiry_only(idp: FakeIdp) -> None:
+    store = logged_in(idp)
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    result = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID], obj=store)
+    assert len(result.output.strip().splitlines()) == 2
+    for secret in (stored.access_token, stored.refresh_token, stored.sub, *idp.issued):
+        assert secret
+        assert secret not in result.output

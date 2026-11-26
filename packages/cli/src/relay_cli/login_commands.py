@@ -30,7 +30,16 @@ AuthUrlOption = Annotated[
     typer.Option(
         "--auth-url",
         envvar="RELAY_AUTH_URL",
-        help="Hosted UI base URL, such as https://<prefix>.auth.us-west-2.amazoncognito.com.",
+        help="Hosted UI base URL, such as https://<domain>.auth.<region>.amazoncognito.com.",
+    ),
+]
+IssuerOption = Annotated[
+    str | None,
+    typer.Option(
+        "--issuer",
+        envvar="RELAY_AUTH_ISSUER",
+        help="Token issuer URL whose signing keys are trusted, such as "
+        "https://cognito-idp.<region>.amazonaws.com/<user pool id>.",
     ),
 ]
 ClientIdOption = Annotated[
@@ -70,6 +79,7 @@ def login(
     context: typer.Context,
     auth_url: AuthUrlOption = None,
     client_id: ClientIdOption = None,
+    issuer: IssuerOption = None,
     auth_dir: AuthDirOption = None,
     scopes: ScopesOption = DEFAULT_SCOPES,
     port: Annotated[int, typer.Option(help="Loopback port for the redirect.")] = 8976,
@@ -78,7 +88,7 @@ def login(
 ) -> None:
     """Sign in as the owner through the browser and keep the tokens in a private file."""
     try:
-        config = AuthConfig.create(auth_url, client_id, scopes)
+        config = AuthConfig.create(auth_url, client_id, scopes, issuer)
     except ConfigError as error:
         raise _fail(str(error), 2) from None
     pkce = Pkce.generate()
