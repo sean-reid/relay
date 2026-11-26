@@ -4,6 +4,9 @@ import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
+FIXTURE_EMAIL = "fixture@example.invalid"
+OWNERS = (FIXTURE_EMAIL,)
+
 
 class Repo:
     def __init__(self, root: Path) -> None:
@@ -49,7 +52,7 @@ def isolated_git(home: Path) -> Iterator[None]:
         GIT_CONFIG_KEY_0="user.name",
         GIT_CONFIG_VALUE_0="Fixture Author",
         GIT_CONFIG_KEY_1="user.email",
-        GIT_CONFIG_VALUE_1="fixture@example.invalid",
+        GIT_CONFIG_VALUE_1=FIXTURE_EMAIL,
         GIT_CONFIG_KEY_2="init.defaultBranch",
         GIT_CONFIG_VALUE_2="main",
         GIT_CONFIG_KEY_3="protocol.file.allow",

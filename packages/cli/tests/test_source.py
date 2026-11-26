@@ -1,8 +1,10 @@
 import subprocess
 from pathlib import Path
 
-from relay_cli.source import CHECKPOINT_REFS, capture, write_bundle
-from repo_fixture import Repo
+import pytest
+
+from relay_cli.source import CHECKPOINT_REFS, _misattributed, capture, write_bundle
+from repo_fixture import OWNERS, Repo
 
 
 def _blob(root: Path, spec: str) -> bytes:
@@ -39,7 +41,7 @@ def test_selected_dirty_work_is_captured_exactly_and_nothing_else_moves(repo: Re
     repo.git("add", "src/new.rs")
     before = repo.snapshot()
 
-    result = capture(repo.root, include=("src", "README.md", "bin/data.bin"))
+    result = capture(repo.root, include=("src", "README.md", "bin/data.bin"), owner_emails=OWNERS)
     assert result.problems == []
     assert result.checkpoint
     assert result.captured == ("README.md", "bin/data.bin", "src/lib.rs", "src/new.rs")
@@ -59,7 +61,9 @@ def test_selected_dirty_work_is_captured_exactly_and_nothing_else_moves(repo: Re
 def test_an_explicit_exclusion_leaves_a_tracked_change_out(repo: Repo) -> None:
     repo.write("src/lib.rs", "pub fn reach() { todo!() }\n")
     repo.write("README.md", "# demo\n\nlocal note\n")
-    result = capture(repo.root, include=("src/lib.rs",), exclude=("README.md",))
+    result = capture(
+        repo.root, include=("src/lib.rs",), exclude=("README.md",), owner_emails=OWNERS
+    )
     assert result.problems == []
     assert result.excluded == ("README.md",)
     assert _blob(repo.root, f"{result.commit}:README.md") == b"# demo\n"
@@ -67,11 +71,11 @@ def test_an_explicit_exclusion_leaves_a_tracked_change_out(repo: Repo) -> None:
 
 def test_the_same_work_checkpoints_to_the_same_commit(repo: Repo) -> None:
     repo.write("src/lib.rs", "pub fn reach() { todo!() }\n")
-    first = capture(repo.root, include=("src/lib.rs",))
-    second = capture(repo.root, include=("src/lib.rs",))
+    first = capture(repo.root, include=("src/lib.rs",), owner_emails=OWNERS)
+    second = capture(repo.root, include=("src/lib.rs",), owner_emails=OWNERS)
     assert first.commit == second.commit
     repo.write("src/lib.rs", "pub fn reach() { unreachable!() }\n")
-    assert capture(repo.root, include=("src/lib.rs",)).commit != first.commit
+    assert capture(repo.root, include=("src/lib.rs",), owner_emails=OWNERS).commit != first.commit
 
 
 def test_selectors_must_name_something_and_not_contradict(repo: Repo) -> None:
@@ -144,7 +148,7 @@ def test_the_bundle_recovers_the_checkpoint_without_the_original_repository(
     repo: Repo, tmp_path: Path
 ) -> None:
     repo.write("src/lib.rs", "pub fn reach() { todo!() }\n")
-    result = capture(repo.root, include=("src/lib.rs",))
+    result = capture(repo.root, include=("src/lib.rs",), owner_emails=OWNERS)
     bundle = tmp_path / "source.bundle"
     digest = write_bundle(repo.root, result.commit, bundle)
     assert len(digest) == 64
@@ -187,7 +191,9 @@ def test_awkward_file_names_are_captured_literally(repo: Repo) -> None:
     repo.write("a*.txt", "star\n")
     repo.write("ab.txt", "would match the star as a pattern\n")
     result = capture(
-        repo.root, include=("app/[slug]/page.tsx", "docs/caf\u00e9 notes.md", "a*.txt")
+        repo.root,
+        include=("app/[slug]/page.tsx", "docs/caf\u00e9 notes.md", "a*.txt"),
+        owner_emails=OWNERS,
     )
     assert result.problems == []
     assert result.captured == ("a*.txt", "app/[slug]/page.tsx", "docs/caf\u00e9 notes.md")
@@ -201,7 +207,7 @@ def test_renames_and_symlinks_are_captured(repo: Repo) -> None:
     repo.git("mv", "src/lib.rs", "src/reach.rs")
     (repo.root / "latest").symlink_to("src/reach.rs")
     before = repo.snapshot()
-    result = capture(repo.root, include=("src", "latest"))
+    result = capture(repo.root, include=("src", "latest"), owner_emails=OWNERS)
     assert result.problems == []
     assert result.captured == ("latest", "src/lib.rs", "src/reach.rs")
     assert repo.snapshot() == before
@@ -227,7 +233,7 @@ def test_no_checkpoint_ref_is_left_when_the_capture_has_problems(repo: Repo) -> 
     )
     repo.commit("add lfs pointer")
     repo.write("src/lib.rs", "pub fn reach() { 2 }\n")
-    result = capture(repo.root, include=("src/lib.rs",))
+    result = capture(repo.root, include=("src/lib.rs",), owner_emails=OWNERS)
     assert result.problems == [
         "model.bin is a Git LFS pointer whose object is not downloaded; run git lfs fetch"
     ]
@@ -272,3 +278,77 @@ def test_a_submodule_commit_that_was_never_pushed_is_a_problem(repo: Repo, tmp_p
         f"submodule vendor/library pins {local[:12]}, which is on no remote branch; "
         "push it from vendor/library so a worker can fetch it"
     ]
+
+
+def _dirty(repo: Repo) -> None:
+    repo.write("src/lib.rs", "pub fn reach() { todo!() }\n")
+
+
+def _checkpoints(repo: Repo) -> str:
+    return repo.git("for-each-ref", CHECKPOINT_REFS)
+
+
+def test_uncommitted_work_with_no_owner_list_is_refused_before_any_object_exists(
+    repo: Repo,
+) -> None:
+    _dirty(repo)
+    objects = repo.git("count-objects", "-v")
+    result = capture(repo.root, include=("src/lib.rs",))
+    assert result.problems == [
+        "the tree has uncommitted work, and a checkpoint of it would carry "
+        "fixture@example.invalid; no --owner-email is set, so commit the work yourself, "
+        "or pass --owner-email to allow the address"
+    ]
+    assert not result.checkpoint
+    assert _checkpoints(repo) == ""
+    assert repo.git("count-objects", "-v") == objects
+
+
+def test_uncommitted_work_is_captured_when_the_address_is_listed_in_any_case(repo: Repo) -> None:
+    _dirty(repo)
+    result = capture(
+        repo.root, include=("src/lib.rs",), owner_emails=("Other@x.test", "FIXTURE@Example.Invalid")
+    )
+    assert result.problems == []
+    assert result.checkpoint
+    assert repo.git("show", "-s", "--format=%ae %ce", result.commit) == (
+        "fixture@example.invalid fixture@example.invalid"
+    )
+
+
+def test_an_address_that_is_not_listed_is_refused_and_named(repo: Repo) -> None:
+    _dirty(repo)
+    result = capture(repo.root, include=("src/lib.rs",), owner_emails=("someone@else.test",))
+    assert len(result.problems) == 1
+    assert (
+        "would carry fixture@example.invalid, which is not an --owner-email address"
+        in (result.problems[0])
+    )
+    assert _checkpoints(repo) == ""
+
+
+def test_a_committer_that_differs_from_the_author_is_refused(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dirty(repo)
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "committer@elsewhere.test")
+    result = capture(repo.root, include=("src/lib.rs",), owner_emails=OWNERS)
+    assert len(result.problems) == 1
+    assert "committer@elsewhere.test" in result.problems[0]
+    assert _checkpoints(repo) == ""
+
+
+def test_a_clean_checkout_needs_no_owner_list(repo: Repo) -> None:
+    result = capture(repo.root)
+    assert (result.problems, result.checkpoint) == ([], False)
+
+
+def test_a_checkpoint_whose_addresses_differ_from_those_checked_is_reported(repo: Repo) -> None:
+    _dirty(repo)
+    made = capture(repo.root, include=("src/lib.rs",), owner_emails=OWNERS).commit
+    problems = _misattributed(repo.root, made, ("a@x.test", "b@x.test"))
+    assert problems == [
+        "the checkpoint carries fixture@example.invalid and fixture@example.invalid, "
+        "not the a@x.test and b@x.test that were checked"
+    ]
+    assert _misattributed(repo.root, made, ("FIXTURE@example.invalid",) * 2) == []

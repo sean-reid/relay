@@ -2,6 +2,7 @@
 
 import getpass
 import json
+import os
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -62,13 +63,21 @@ def prepare(
         list[str] | None,
         typer.Option(help="Changed path to leave out on purpose. Repeatable."),
     ] = None,
+    owner_email: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Address a checkpoint of uncommitted work may carry, as author and committer. "
+            "Repeatable (default: $RELAY_OWNER_EMAIL, comma separated)."
+        ),
+    ] = None,
 ) -> None:
     """Validate and package a handoff. Nothing leaves this machine and nothing runs."""
     if not (path / "run.yaml").is_file():
         typer.echo(f"{path} has no run.yaml", err=True)
         raise typer.Exit(2)
     try:
-        result = prepare_bundle(path, repo, tuple(include or ()), tuple(exclude or ()))
+        owners = tuple(owner_email or os.environ.get("RELAY_OWNER_EMAIL", "").split(","))
+        result = prepare_bundle(path, repo, tuple(include or ()), tuple(exclude or ()), owners)
     except (GitError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
