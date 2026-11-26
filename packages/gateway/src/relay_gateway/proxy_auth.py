@@ -36,17 +36,13 @@ async def user_api_key_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
     if not isinstance(body, dict):
         raise _refuse("the request body is a JSON object", 403)
     if body.get("model") != binding.model:
-        gateway.audit.append(
-            {"event": "refused", "attempt": binding.attempt_scope, "reason": "model"}
-        )
+        gateway.record("refused", binding.attempt_scope, reason="model")
         raise _refuse(f"attempt is pinned to {binding.model}", 403)
     if request.url.path == "/v1/messages":
         try:
             check_request(body, request.headers)
         except RefusedError as refused:
-            gateway.audit.append(
-                {"event": "refused", "attempt": binding.attempt_scope, "reason": refused.reason}
-            )
+            gateway.record("refused", binding.attempt_scope, reason=refused.reason)
             raise ProxyException(
                 message=str(refused), type="invalid_request_error", param=None, code=400
             ) from None

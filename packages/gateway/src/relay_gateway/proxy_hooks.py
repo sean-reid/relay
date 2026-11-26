@@ -228,9 +228,7 @@ class RelayHooks(CustomLogger):
         self._audit("unknown", binding, request_id, reason=reason)
 
     def _audit(self, event: str, binding: AttemptBinding, request_id: str, **fields: Any) -> None:
-        current().audit.append(
-            {"event": event, "attempt": binding.attempt_scope, "request_id": request_id} | fields
-        )
+        current().record(event, binding.attempt_scope, request_id, **fields)
 
 
 def _betas(headers: Mapping[str, str]) -> tuple[str, ...]:
@@ -291,5 +289,16 @@ hooks = RelayHooks()
 
 
 def registered() -> bool:
-    """Whether the metering hook is installed exactly once, so every request is admitted."""
-    return sum(callback is hooks for callback in litellm.callbacks) == 1
+    """Whether the hook is installed exactly once in every list litellm runs it from.
+
+    `callbacks` carries the pre-call, streaming, and post-call failure hooks;
+    `_async_success_callback` and `_async_failure_callback` carry settlement.
+    """
+    return all(
+        sum(callback is hooks for callback in callbacks) == 1
+        for callbacks in (
+            litellm.callbacks,
+            litellm._async_success_callback,
+            litellm._async_failure_callback,
+        )
+    )

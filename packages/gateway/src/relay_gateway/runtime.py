@@ -1,6 +1,6 @@
 """The gateway's process-wide state, shared by the proxy's auth handler and callbacks."""
 
-from collections import deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -23,9 +23,30 @@ class Gateway:
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     admitter: Admitter = field(init=False)
     audit: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=10_000))
+    tally: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    funds_refusals: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
+
+    def record(
+        self, event: str, attempt: str, request_id: str | None = None, **fields: Any
+    ) -> None:
+        """Append to the audit trail and keep per-attempt counts and the first funds refusal.
+
+        The counts and the refusal outlive the bounded trail, so no attempt can push another's
+        record out of it.
+        """
+        entry = {"event": event, "attempt": attempt} | fields
+        if request_id is not None:
+            entry["request_id"] = request_id
+        self.audit.append(entry)
+        counts = self.tally[attempt]
+        counts[event] += 1
+        counts["input_tokens"] += int(fields.get("input_tokens", 0))
+        counts["output_tokens"] += int(fields.get("output_tokens", 0))
+        if event == "refused" and fields.get("reason") == "funds":
+            self.funds_refusals.setdefault(attempt, str(fields["scope"]))
 
     def revoke(self, attempt_scope: str) -> None:
         """Cancel or fence an attempt: no new admissions and no valid credential."""

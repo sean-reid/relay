@@ -1,6 +1,7 @@
 """The launcher: start in process, serve through the fake provider, settle, revoke, stop."""
 
 import os
+from collections import deque
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
@@ -13,7 +14,7 @@ from relay_gateway.admission import AttemptBinding
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
-from relay_gateway.proxy_hooks import hooks
+from relay_gateway.proxy_hooks import hooks, registered
 from relay_gateway.serve import (
     AlreadyServingError,
     AttemptRevokedError,
@@ -184,3 +185,84 @@ def test_issuing_for_a_revoked_attempt_is_an_error(upstream: tuple[FakeUpstream,
         handle.revoke(binding)
         with pytest.raises(AttemptRevokedError, match=binding.attempt_scope):
             handle.issue(binding, LIMITS, timedelta(minutes=5))
+
+
+def test_startup_fails_when_the_hook_is_not_registered(
+    upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, api_base = upstream
+    monkeypatch.setattr("relay_gateway.serve.registered", lambda: False)
+    with (
+        pytest.raises(RuntimeError, match="not installed after startup"),
+        serving(api_base=api_base, count_tokens=_count),
+    ):
+        pass
+    monkeypatch.undo()
+    with serving(api_base=api_base, count_tokens=_count):
+        pass
+
+
+def test_a_duplicate_registration_is_refused(upstream: tuple[FakeUpstream, str]) -> None:
+    fake, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        assert registered()
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        litellm.callbacks.append(hooks)
+        assert not registered()
+        response = _post(handle, token)
+        assert response.status_code == 403, response.text
+    assert fake.sent() == []
+
+
+@pytest.mark.parametrize("name", ["_async_success_callback", "_async_failure_callback"])
+def test_a_hook_missing_from_a_settlement_list_is_refused(
+    upstream: tuple[FakeUpstream, str], name: str
+) -> None:
+    fake, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        getattr(litellm, name).remove(hooks)
+        assert not registered()
+        assert _post(handle, token).status_code == 403
+    assert fake.sent() == []
+
+
+def test_token_counting_is_refused_when_the_hook_is_gone(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
+        response = httpx.post(
+            f"{handle.base_url}/v1/messages/count_tokens",
+            json={"model": MODEL, "messages": [{"role": "user", "content": "hello"}]},
+            headers=HEADERS | {"Authorization": f"Bearer {token}"},
+            timeout=30,
+        )
+        assert response.status_code == 403, response.text
+    assert fake.sent("/v1/messages/count_tokens") == []
+
+
+def test_a_funds_refusal_outlives_the_bounded_audit_trail(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    binding = _binding()
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        handle.gateway.audit = deque(maxlen=3)
+        token = handle.issue(binding, LIMITS.model_copy(update={"attempt": 1_000}), timedelta(1))
+        assert _post(handle, token).status_code == 402
+        for _ in range(8):
+            response = httpx.post(
+                f"{handle.base_url}/v1/messages",
+                json={"model": "other", "max_tokens": 1, "messages": []},
+                headers=HEADERS | {"Authorization": f"Bearer {token}"},
+                timeout=30,
+            )
+            assert response.status_code == 403
+        assert [entry["reason"] for entry in handle.gateway.audit] == ["model"] * 3
+        refusal = handle.funds_refusal(binding)
+        assert refusal is not None
+        assert (refusal.scope, refusal.limit) == (binding.attempt_scope, 1_000)
+        assert handle.spent(binding).refused == 9

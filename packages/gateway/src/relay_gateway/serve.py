@@ -114,35 +114,28 @@ class Serving:
         return True
 
     def _open(self, scope: str) -> int:
-        events = [
-            entry["event"] for entry in tuple(self.gateway.audit) if entry["attempt"] == scope
-        ]
-        return events.count("admitted") - events.count("settled") - events.count("unknown")
+        counts = self.gateway.tally[scope]
+        return counts["admitted"] - counts["settled"] - counts["unknown"]
 
     def funds_refusal(self, binding: AttemptBinding) -> FundsRefusal | None:
-        """Read from the gateway's own audit trail, never from anything the sandbox wrote."""
-        for entry in tuple(self.gateway.audit):
-            if (
-                entry["attempt"] == binding.attempt_scope
-                and entry["event"] == "refused"
-                and entry.get("reason") == "funds"
-            ):
-                scope = str(entry["scope"])
-                return FundsRefusal(scope=scope, limit=self.ledger.allowance(scope).limit)
-        return None
+        """Read from the gateway's own record, never from anything the sandbox wrote."""
+        scope = self.gateway.funds_refusals.get(binding.attempt_scope)
+        if scope is None:
+            return None
+        return FundsRefusal(scope=scope, limit=self.ledger.allowance(scope).limit)
 
     def spent(self, binding: AttemptBinding) -> Spent:
         scope = binding.attempt_scope
-        entries = [entry for entry in tuple(self.gateway.audit) if entry["attempt"] == scope]
-        settled = [entry for entry in entries if entry["event"] == "settled"]
+        allowance = self.ledger.allowance(scope)
+        counts = self.gateway.tally[scope]
         return Spent(
-            nanos=self.ledger.allowance(scope).settled,
-            held=self.ledger.allowance(scope).reserved,
-            requests=sum(entry["event"] == "admitted" for entry in entries),
-            refused=sum(entry["event"] == "refused" for entry in entries),
+            nanos=allowance.settled,
+            held=allowance.reserved,
+            requests=counts["admitted"],
+            refused=counts["refused"],
             unresolved=len(self.ledger.unresolved(scope)),
-            input_tokens=sum(entry.get("input_tokens", 0) for entry in settled),
-            output_tokens=sum(entry.get("output_tokens", 0) for entry in settled),
+            input_tokens=counts["input_tokens"],
+            output_tokens=counts["output_tokens"],
         )
 
 
