@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,8 @@ import yaml
 
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
+from relay_controller.container import available as docker_available
+from relay_controller.container import build_image
 from relay_domain.events import Actor, ActorKind
 from relay_store.local import LocalStore
 from repo_fixture import Repo, isolated_git
@@ -79,3 +82,16 @@ def submit_slice(repo: Repo, store: LocalStore) -> Submit:
         return run_id
 
     return make
+
+
+@pytest.fixture(scope="session")
+def docker_image() -> str:
+    """The sandbox image, or a skip when Docker is missing unless RELAY_REQUIRE_DOCKER=1."""
+    if "DOCKER_CONFIG" not in os.environ:
+        os.environ["DOCKER_CONFIG"] = str(Path.home() / ".docker")
+    if not docker_available():
+        message = "Docker is not available"
+        if os.environ.get("RELAY_REQUIRE_DOCKER") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+    return build_image()
