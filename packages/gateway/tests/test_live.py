@@ -7,7 +7,9 @@ Run with RELAY_LIVE=1 and RELAY_PROVIDER_API_KEY set. The agent job also needs t
 
 import asyncio
 import os
+import signal
 import socket
+import subprocess
 import threading
 import time
 import uuid
@@ -29,6 +31,7 @@ from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import settled_nanos
 from relay_gateway.ledger import MemoryLedger
 from relay_gateway.provider_count import provider_counter
+from relay_gateway.proxy_auth import BINDING_KEY
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV, render_config
 from relay_gateway.proxy_hooks import hooks
 from relay_gateway.runtime import Gateway, configure
@@ -39,6 +42,8 @@ pytestmark = pytest.mark.skipif(
     reason="live provider checks are opt-in",
 )
 MODEL = "claude-haiku-5-5"
+ATTEMPT_LIMIT = 100_000_000
+MAX_TURNS = 12
 
 
 class Live:
@@ -47,7 +52,9 @@ class Live:
         self.gateway = gateway
         self.ledger = ledger
 
-    def attempt(self, name: str, max_output_tokens: int) -> tuple[AttemptBinding, str]:
+    def attempt(
+        self, name: str, max_output_tokens: int, limit: int = ATTEMPT_LIMIT
+    ) -> tuple[AttemptBinding, str]:
         binding = AttemptBinding(
             run_id="live",
             task_id="probe",
@@ -57,7 +64,7 @@ class Live:
             max_output_tokens=max_output_tokens,
         )
         for scope in binding.scopes:
-            self.ledger.set_limit(scope, 10**9)
+            self.ledger.set_limit(scope, limit if scope == binding.attempt_scope else 10**9)
         now = datetime.now(UTC)
         token = self.gateway.credentials.issue(binding, now + timedelta(minutes=10), now=now)
         return binding, token
@@ -110,6 +117,19 @@ class TimedAudit(deque[dict[str, Any]]):
         super().append(entry | {"t": time.monotonic()})
 
 
+_BLANKED_FOR_AGENT = (
+    PROVIDER_KEY_ENV,
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+)
+
+
 def _agent_env(live: Live, token: str, tmp_path: Path, max_output_tokens: int) -> dict[str, str]:
     return {
         "ANTHROPIC_BASE_URL": live.base_url,
@@ -123,6 +143,7 @@ def _agent_env(live: Live, token: str, tmp_path: Path, max_output_tokens: int) -
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
+        **dict.fromkeys(_BLANKED_FOR_AGENT, ""),
     }
 
 
@@ -213,15 +234,30 @@ def test_a_real_agent_job_is_fully_accounted(live: Live, tmp_path: Path) -> None
     assert all(entry["model_matches"] for entry in settled)
 
 
-def _hand_priced(usage: dict[str, int], tier: Any) -> int:
-    rates = tier.rates
+# Published prices for claude-haiku-5-5, USD per million tokens, from the provider's pricing page.
+_PUBLISHED = {
+    "up to 100k": {"input": "0.10", "write_5m": "0.125", "read": "0.01", "output": "0.50"},
+    "over 100k": {"input": "0.50", "write_5m": "0.625", "read": "0.05", "output": "2.50"},
+}
+
+
+def _published_nanos(usage: dict[str, int]) -> int:
+    prompt = (
+        usage["input_tokens"]
+        + usage["cache_creation_input_tokens"]
+        + usage["cache_read_input_tokens"]
+    )
+    rates = {
+        k: Decimal(v)
+        for k, v in _PUBLISHED["over 100k" if prompt > 100_000 else "up to 100k"].items()
+    }
     per_million = Decimal(1_000_000)
     return ceil_nanos(
         (
-            usage["input_tokens"] * rates.input
-            + usage["cache_creation_input_tokens"] * rates.cache_write_5m
-            + usage["cache_read_input_tokens"] * rates.cache_read
-            + usage["output_tokens"] * rates.output
+            usage["input_tokens"] * rates["input"]
+            + usage["cache_creation_input_tokens"] * rates["write_5m"]
+            + usage["cache_read_input_tokens"] * rates["read"]
+            + usage["output_tokens"] * rates["output"]
         )
         / per_million
     )
@@ -260,9 +296,8 @@ def test_cache_markers_are_priced_at_the_write_and_read_rates(live: Live) -> Non
 
     settled = [entry["settled"] for entry in _wait(live, scope, "settled", 2)]
     for usage, nanos in zip((first, second), settled, strict=True):
-        tier = price.tier(normalize(usage).prompt_tokens)
         assert nanos == settled_nanos(normalize(usage), price)
-        assert nanos == _hand_priced(usage, tier)
+        assert nanos == _published_nanos(usage)
     print(
         f"\ncache: write usage {first['cache_creation_input_tokens']} tokens settled {settled[0]}; "
         f"read usage {second['cache_read_input_tokens']} tokens settled {settled[1]} nanodollars"
@@ -270,11 +305,9 @@ def test_cache_markers_are_priced_at_the_write_and_read_rates(live: Live) -> Non
 
 
 def test_a_prompt_over_the_tier_threshold_settles_at_the_higher_rates(live: Live) -> None:
-    binding, token = live.attempt("long", 64)
+    binding, token = live.attempt("long", 64, 80_000_000)
     scope = binding.attempt_scope
     price = load_catalog().price(MODEL)
-    threshold = price.tiers[0].max_prompt_tokens
-    assert threshold is not None
     text = "".join(f"Line {i} of the filler text is plain and ordinary.\n" for i in range(5_100))
     message = _complete(
         live,
@@ -284,10 +317,10 @@ def test_a_prompt_over_the_tier_threshold_settles_at_the_higher_rates(live: Live
     )
     usage = message.usage.model_dump()
     prompt_tokens = normalize(usage).prompt_tokens
-    assert prompt_tokens > threshold, usage
+    assert prompt_tokens > 100_000, usage
     (admitted,) = live.audit(scope, "admitted")
     (settled,) = _wait(live, scope, "settled")
-    assert settled["settled"] == _hand_priced(usage, price.tiers[-1])
+    assert settled["settled"] == _published_nanos(usage)
     assert settled["settled"] == settled_nanos(normalize(usage), price)
     assert settled["settled"] <= admitted["reserved"]
     print(
@@ -308,6 +341,9 @@ def traced(live: Live, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         headers = (data.get("proxy_server_request") or {}).get("headers") or {}
         arrivals.append(
             {
+                "attempt": AttemptBinding.model_validate(
+                    user_api_key_dict.metadata[BINDING_KEY]
+                ).attempt_scope,
                 "request_id": data["litellm_call_id"],
                 "t": time.monotonic(),
                 "class": next(
@@ -325,6 +361,34 @@ def traced(live: Live, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(hooks, "async_pre_call_hook", record)
     monkeypatch.setattr(live.gateway, "audit", TimedAudit(maxlen=10_000))
     return arrivals
+
+
+def _terminate_children() -> None:
+    """Stop every child of this process, which at this point is the agent CLI."""
+    found = subprocess.run(
+        ["pgrep", "-P", str(os.getpid())], capture_output=True, text=True, check=False
+    )
+    for pid in (int(line) for line in found.stdout.split()):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+
+
+def _wait_resolved(live: Live, scope: str, arrivals: list[dict[str, Any]]) -> None:
+    """Wait until every request that reached the gateway has an outcome in the audit trail."""
+    pending = {arrival["request_id"] for arrival in arrivals}
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        done = {
+            entry["request_id"]
+            for entry in live.gateway.audit
+            if entry["attempt"] == scope and entry["event"] in ("settled", "unknown", "refused")
+        }
+        if pending <= done:
+            return
+        time.sleep(0.1)
+    pytest.fail(f"{len(pending - done)} requests had no outcome 20s after the job ended")
 
 
 def _first_text(system: Any) -> str:
@@ -376,7 +440,7 @@ def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
         setting_sources=[],
         strict_mcp_config=True,
         permission_mode="dontAsk",
-        max_turns=12,
+        max_turns=MAX_TURNS,
         env=_agent_env(live, token, tmp_path, 8_192),
     )
     prompt = (
@@ -392,6 +456,7 @@ def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
                 result = message
         return result
 
+    scope = binding.attempt_scope
     started = time.monotonic()
     timed_out = False
     result = None
@@ -399,31 +464,33 @@ def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
         result = asyncio.run(asyncio.wait_for(run(), timeout=300))
     except TimeoutError:
         timed_out = True
-    time.sleep(3)
-    scope = binding.attempt_scope
+        live.gateway.revoke(scope)
+        _terminate_children()
+    mine = [arrival for arrival in traced if arrival["attempt"] == scope]
+    _wait_resolved(live, scope, mine)
     audit = [entry for entry in live.gateway.audit if entry["attempt"] == scope]
     by_event = {
         event: [entry for entry in audit if entry["event"] == event]
         for event in ("admitted", "settled", "unknown", "refused")
     }
     total = sum(entry["settled"] for entry in by_event["settled"])
-    peak, spans = _concurrency(traced, audit)
-    labels = [str(arrival["class"] or arrival["system"][:30]) for arrival in traced]
+    peak, spans = _concurrency(mine, audit)
+    labels = [str(arrival["class"] or arrival["system"][:30]) for arrival in mine]
     print(
         f"\ntools: elapsed={time.monotonic() - started:.1f}s timed_out={timed_out} "
         f"subtype={getattr(result, 'subtype', None)} turns={getattr(result, 'num_turns', None)} "
         f"sdk_estimate_usd={getattr(result, 'total_cost_usd', None)} "
         f"ledger_usd={total / 10**9:.6f}\n"
-        f"  requests={len(traced)} admitted={len(by_event['admitted'])} "
+        f"  requests={len(mine)} admitted={len(by_event['admitted'])} "
         f"settled={len(by_event['settled'])} unknown={len(by_event['unknown'])} "
         f"refused={[(e['reason'], round(e['t'] - started, 1)) for e in by_event['refused']]}\n"
         f"  classes={ {label: labels.count(label) for label in sorted(set(labels))} } "
         f"peak_in_flight_or_waiting={peak}\n"
-        f"  shapes={[(a['tools'], a['max_tokens'], a['stream']) for a in traced]}\n"
+        f"  shapes={[(a['tools'], a['max_tokens'], a['stream']) for a in mine]}\n"
         f"  seconds_to_resolve={[round(span, 1) for span in spans]}"
     )
     outcomes = {entry["request_id"]: entry for entry in audit if entry["event"] != "admitted"}
-    for arrival in traced:
+    for arrival in mine:
         end = outcomes.get(arrival["request_id"], {})
         print(
             f"  t={arrival['t'] - started:6.2f} end={end.get('t', started) - started:6.2f} "
@@ -433,11 +500,15 @@ def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
     assert not timed_out
     assert result is not None
     assert not result.is_error, result
-    assert len(traced) == len(by_event["admitted"]) + len(by_event["refused"])
+    assert result.total_cost_usd is not None, "the SDK reported no cost estimate"
+    assert 0 < len(mine) <= MAX_TURNS + 1, len(mine)
+    assert len(mine) == len(by_event["admitted"]) + len(by_event["refused"])
     assert len(by_event["settled"]) == len(by_event["admitted"])
     assert by_event["refused"] == []
     assert peak == 1
     assert by_event["unknown"] == []
+    assert not [entry for entry in by_event["settled"] if "provider_error" in entry]
+    assert all(entry["settled"] > 0 for entry in by_event["settled"])
     allowance = live.ledger.allowance(scope)
     assert (allowance.reserved, allowance.settled) == (0, total)
     assert total / 10**9 == pytest.approx(result.total_cost_usd, rel=0.05)
