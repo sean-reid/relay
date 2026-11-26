@@ -315,7 +315,7 @@ def blobs(paths: dict[str, str]) -> Callable[[Workspace], Worker]:
     def make(workspace: Workspace) -> Worker:
         def commit(tree: Path, message: str) -> str:
             workspace._git(tree, "add", "src/api.txt")
-            for path, text in paths.items():
+            for path, text in paths.items() if message == "planted" else ():
                 sha = git(tree, "hash-object", "-w", "--stdin", stdin=text.encode()).stdout
                 entry = f"100644,{sha.decode().strip()},{path}"
                 git(
@@ -516,3 +516,239 @@ def test_an_unbalanced_quote_in_the_command_is_an_error(
     assert run_main(store.root, run_id, "--candidate-scan", "tool 'open") == 2
     assert "quotation" in capsys.readouterr().err
     assert store.run(run_id).state is RunState.QUEUED
+
+
+def test_a_text_file_with_a_nul_byte_is_still_scanned(
+    store: LocalStore, submit_slice: Submit, clock: Clock, scanner: tuple[Path, Path]
+) -> None:
+    program, _ = scanner
+    run_id = submit_slice()
+
+    def plant(tree: Path) -> None:
+        (tree / "src" / "api.txt").write_bytes(b"\0\0 forbidden\n")
+
+    carry(
+        store,
+        run_id,
+        planting(api=plant),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert "found forbidden in src/api.txt" in first.detail
+
+
+def test_added_lines_that_look_like_diff_syntax_reach_the_scanner_under_their_own_file(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    scanner: tuple[Path, Path],
+) -> None:
+    program, record = scanner
+    run_id = submit_slice(manifest=everywhere)
+    plant = plant_files(
+        **{
+            "src/one": "+++ b/src/two\n",
+            "src/two": "diff --git a/src/one b/src/one\n",
+            "src/three": "@@ -1 +1 @@\nno newline at the end",
+        }
+    )
+    run = carry(
+        store,
+        run_id,
+        planting(api=plant),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    assert run.state is RunState.PUBLISHING
+    first, *_ = calls(record)
+    assert "file src/one" in first
+    assert first[first.index("file src/one") + 1] == "+++ b/src/two"
+    assert first[first.index("file src/two") + 1] == "diff --git a/src/one b/src/one"
+    at = first.index("file src/three")
+    assert first[at + 1 : at + 3] == ["@@ -1 +1 @@", "no newline at the end"]
+
+
+def test_a_symlink_replaced_by_a_file_is_scanned_as_the_file(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    repo: Repo,
+    scanner: tuple[Path, Path],
+) -> None:
+    program, _ = scanner
+    (repo.root / "src" / "link").symlink_to("api.txt")
+    repo.commit("add a link")
+    run_id = submit_slice()
+
+    def plant(tree: Path) -> None:
+        (tree / "src" / "link").unlink()
+        (tree / "src" / "link").write_text("forbidden\n")
+        (tree / "src" / "api.txt").write_text("reach\n")
+
+    carry(
+        store,
+        run_id,
+        planting(api=plant),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert first.detail.endswith("found forbidden in src/link)")
+
+
+def test_a_file_replaced_by_a_symlink_is_refused_before_the_scan(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    scanner: tuple[Path, Path],
+) -> None:
+    program, _ = scanner
+    run_id = submit_slice()
+
+    def plant(tree: Path) -> None:
+        (tree / "src" / "api.txt").unlink()
+        (tree / "src" / "api.txt").symlink_to("../README.md")
+
+    carry(
+        store,
+        run_id,
+        planting(api=plant),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert first.detail == "src/api.txt is a symlink, not a regular file"
+    assert first.checks == ()
+
+
+def test_paths_in_a_refusal_are_printable_ascii_and_the_record_serialises(
+    store: LocalStore, submit_slice: Submit, clock: Clock, scanner: tuple[Path, Path]
+) -> None:
+    program, _ = scanner
+    run_id = submit_slice(manifest=everywhere)
+    odd = "src/A\x1b[31m\nb\u202e"
+    carry(
+        store,
+        run_id,
+        blobs({odd: "x\n", odd.lower(): "y\n"}),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert "would be the same file in the scan" in first.detail
+    assert first.detail.isascii()
+    assert "\x1b" not in first.detail
+    assert "\n" not in first.detail
+    assert "\\x1b[31m\\nb\\u202e" in first.detail
+    assert first.model_dump_json()
+
+
+def test_a_name_the_filesystem_cannot_hold_is_a_printable_refusal(
+    store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
+) -> None:
+    program = tmp_path / "ok"
+    program.write_text("#!/bin/sh\nexit 0\n")
+    program.chmod(0o755)
+    run_id = submit_slice(manifest=everywhere)
+    carry(
+        store,
+        run_id,
+        blobs({"src/" + "x" * 300 + "\x1b": "x\n"}),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert first.detail.isascii()
+    assert "cannot be laid out for the scan: File name too long" in first.detail
+    assert first.model_dump_json()
+
+
+def test_too_many_bytes_of_path_names_is_too_large_to_scan(
+    store: LocalStore, submit_slice: Submit, clock: Clock, scanner: tuple[Path, Path]
+) -> None:
+    program, record = scanner
+    run_id = submit_slice()
+    carry(
+        store,
+        run_id,
+        planting(api=plant_files(**{"src/a-long-enough-name.txt": "x\n"})),
+        clock,
+        candidate_scan=CandidateScan((str(program),), max_argv_bytes=20),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert "too large to scan; make a smaller one" in first.detail
+    assert "bytes of added and removed text together" in first.detail
+    assert not any("a-long-enough-name" in line for call in calls(record) for line in call)
+
+
+def test_a_git_failure_in_the_diff_stream_refuses_the_candidate_and_spends_an_attempt(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    scanner: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    program, _ = scanner
+    original = Workspace._stream
+
+    def failing(self: Workspace, args: tuple[str, ...], limit: int, timeout: float) -> bytes:
+        return original(self, ("rev-parse", "--verify", "absent"), limit, timeout)
+
+    monkeypatch.setattr(Workspace, "_stream", failing)
+    run_id = submit_slice()
+    carry(store, run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),)))
+    first, *_ = api_attempts(store, run_id)
+    assert first.failure_category is FailureCategory.SEMANTIC
+    assert first.detail.startswith("git could not process the candidate: git rev-parse failed")
+    [task] = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert (task.semantic_attempts, task.infrastructure_retries) == (2, 0)
+
+
+def test_invisible_formatting_characters_are_dropped_from_the_feedback(
+    store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
+) -> None:
+    program = tmp_path / "bidi"
+    program.write_text(
+        "#!/bin/sh\nprintf 'a\\342\\200\\256b\\342\\200\\213c\\342\\200\\250d\\n'\nexit 2\n"
+    )
+    program.chmod(0o755)
+    run_id = submit_slice()
+    carry(store, run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),)))
+    first, *_ = api_attempts(store, run_id)
+    assert first.detail.endswith("abcd)")
+
+
+def test_a_name_that_is_not_utf8_collides_and_is_reported_in_ascii(
+    store: LocalStore, submit_slice: Submit, clock: Clock, scanner: tuple[Path, Path]
+) -> None:
+    program, _ = scanner
+    run_id = submit_slice(manifest=everywhere)
+    carry(
+        store,
+        run_id,
+        blobs({"src/\udcffA": "x\n", "src/\udcffa": "y\n"}),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert first.detail == (
+        "candidate-scan failed (src/\\udcffA and src/\\udcffa would be the same file in the scan)"
+    )
+    assert first.model_dump_json()
+
+
+def test_a_scope_refusal_names_a_non_utf8_path_in_ascii(
+    store: LocalStore, submit_slice: Submit, clock: Clock, scanner: tuple[Path, Path]
+) -> None:
+    program, _ = scanner
+    run_id = submit_slice()
+    carry(
+        store,
+        run_id,
+        blobs({"other/\udcff\x1b": "x\n"}),
+        clock,
+        candidate_scan=CandidateScan((str(program),)),
+    )
+    first, *_ = api_attempts(store, run_id)
+    assert first.detail == "other/\\udcff\\x1b is outside the task's writable paths"

@@ -285,35 +285,48 @@ class Workspace:
         return data
 
     def added_lines(
-        self, base: str, commit: str, *, max_files: int, max_bytes: int, timeout: float = 60
+        self,
+        base: str,
+        commit: str,
+        *,
+        max_files: int,
+        max_bytes: int,
+        max_stream: int,
+        timeout: float = 60,
     ) -> dict[str, bytes]:
-        """For each regular text file `commit` adds or changes against `base`, the lines it adds.
+        """For each regular file `commit` adds or changes against `base`, the lines it adds.
 
-        Deletions, binary files, and entries that are not regular files are left out. More than
-        `max_files` files or `max_bytes` of added text raises TooLargeError. One diff stream is read.
+        Every file is read as text, whatever git thinks of it. Deletions and entries that are not
+        regular files are left out. More than `max_files` files, `max_bytes` of added text, or
+        `max_stream` bytes of added and removed text together raises TooLargeError. A type change
+        is two patches for one record, a delete and then a create; the create is the one read.
         """
         raw = (
-            *("diff-tree", "-r", "-z", "--raw", "-p", "-U0", "--no-renames"),
+            *("diff-tree", "-r", "-z", "--raw", "-p", "-U0", "--no-renames", "--text"),
             *("--no-ext-diff", "--no-textconv", "--no-abbrev", "--diff-filter=AMT", base, commit),
         )
-        data = self._stream(raw, max_bytes * 4 + (1 << 20), timeout)
-        entries: list[tuple[str, str]] = []
+        data = self._stream(raw, max_stream, timeout)
+        entries: list[tuple[str, str, str]] = []
         at = 0
         while data[at : at + 1] == b":":
             header_end = data.index(b"\0", at)
             path_end = data.index(b"\0", header_end + 1)
-            mode = data[at:header_end].decode().split(" ")[1]
-            entries.append((mode, data[header_end + 1 : path_end].decode(errors="surrogateescape")))
+            fields = data[at:header_end].decode().split(" ")
+            path = data[header_end + 1 : path_end].decode(errors="surrogateescape")
+            entries.append((fields[1], fields[-1], path))
             at = path_end + 1
         blocks = (b"\n" + data[at:].lstrip(b"\0")).split(b"\ndiff --git ")[1:]
-        if len(blocks) != len(entries):
+        wanted = sum(2 if status == "T" else 1 for _, status, _ in entries)
+        if len(blocks) != wanted:
             raise GitError(f"git gave {len(blocks)} patches for {len(entries)} changed files")
         found: dict[str, bytes] = {}
         total = 0
-        for (mode, path), block in zip(entries, blocks, strict=True):
-            head, _, hunks = block.partition(b"\n@@ ")
-            if mode not in ("100644", "100755") or b"\nBinary files " in head:
+        position = 0
+        for mode, status, path in entries:
+            position += 2 if status == "T" else 1
+            if mode not in ("100644", "100755"):
                 continue
+            _, _, hunks = blocks[position - 1].partition(b"\n@@ ")
             lines = hunks.split(b"\n")[1:] if hunks else []
             text = b"".join(line[1:] + b"\n" for line in lines if line[:1] == b"+")
             total += len(text)

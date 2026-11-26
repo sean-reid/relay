@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_controller.candidate_scan import CandidateScan, scan_candidate
+from relay_controller.candidate_scan import CandidateScan, printable, scan_candidate
 from relay_controller.checks import LOCAL, CheckRunner, run_checks
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -64,7 +64,7 @@ KINDS = {"120000": "a symlink", "160000": "a gitlink"}
 
 def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefinition]) -> list[str]:
     return [
-        f"{path} is protected by check {definition.id}"
+        f"{printable(path)} is protected by check {definition.id}"
         for path in paths
         for definition in definitions
         if any(glob_covers(pattern, path) for pattern in definition.protected_paths)
@@ -73,7 +73,9 @@ def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefiniti
 
 def reserved_problems(paths: Sequence[str]) -> list[str]:
     return [
-        f"{path} is reserved: no candidate may change it" for path in paths if is_reserved(path)
+        f"{printable(path)} is reserved: no candidate may change it"
+        for path in paths
+        if is_reserved(path)
     ]
 
 
@@ -92,10 +94,10 @@ def scope_problems(
     changes = workspace.changes(base, candidate)
     for change in changes:
         if not may_write(task.writable_paths, change.path):
-            problems.append(f"{change.path} is outside the task's writable paths")
+            problems.append(f"{printable(change.path)} is outside the task's writable paths")
         if not change.deleted and change.mode not in REGULAR_MODES:
             kind = KINDS.get(change.mode, f"mode {change.mode}")
-            problems.append(f"{change.path} is {kind}, not a regular file")
+            problems.append(f"{printable(change.path)} is {kind}, not a regular file")
     paths = [change.path for change in changes]
     return problems + reserved_problems(paths) + protected_problems(paths, protecting)
 
