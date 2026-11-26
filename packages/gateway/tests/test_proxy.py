@@ -6,8 +6,6 @@ contract and the accounting, not real billing.
 
 import json
 import os
-import socket
-import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -16,7 +14,6 @@ from typing import Any
 
 import httpx
 import pytest
-import uvicorn
 import yaml
 from starlette.testclient import TestClient
 
@@ -27,6 +24,7 @@ from relay_gateway.fake_provider import COUNTED_TOKENS, TRICKLE_SECONDS, USAGE, 
 from relay_gateway.ledger import MemoryLedger, RequestState
 from relay_gateway.proxy_config import render_config
 from relay_gateway.runtime import Gateway, configure
+from relay_gateway.serve import run_app
 from relay_gateway.usage import normalize
 
 MODEL = "claude-sonnet-5-5"
@@ -104,59 +102,34 @@ def _wait_until(condition: Callable[[], object], what: str, seconds: float) -> N
         time.sleep(0.02)
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 @pytest.fixture(scope="module")
 def started(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Harness]:
     upstream = FakeUpstream()
-    port = _free_port()
-    server = uvicorn.Server(
-        uvicorn.Config(upstream.app, host="127.0.0.1", port=port, log_level="error")
-    )
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    _wait_until(lambda: server.started, f"the server on port {port} to start", 10)
+    with run_app(upstream.app) as port:
+        config = render_config(load_catalog(), api_base=f"http://127.0.0.1:{port}")
+        path: Path = tmp_path_factory.mktemp("proxy") / "config.yaml"
+        path.write_text(yaml.safe_dump(config))
+        os.environ.update(
+            CONFIG_FILE_PATH=str(path),
+            RELAY_PROVIDER_API_KEY="sk-ant-provider-secret-for-tests",
+            LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY="true",
+            LITELLM_TELEMETRY="False",
+        )
+        os.environ.pop("DATABASE_URL", None)
+        from litellm.proxy import proxy_server
 
-    config = render_config(load_catalog(), api_base=f"http://127.0.0.1:{port}")
-    path: Path = tmp_path_factory.mktemp("proxy") / "config.yaml"
-    path.write_text(yaml.safe_dump(config))
-    os.environ.update(
-        CONFIG_FILE_PATH=str(path),
-        RELAY_PROVIDER_API_KEY="sk-ant-provider-secret-for-tests",
-        LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY="true",
-        LITELLM_TELEMETRY="False",
-    )
-    os.environ.pop("DATABASE_URL", None)
-    from litellm.proxy import proxy_server
-
-    harness = Harness(TestClient(proxy_server.app), upstream)
-    harness.reset()
-    with harness.client:
-        yield harness
-    server.should_exit = True
-    thread.join(timeout=5)
+        harness = Harness(TestClient(proxy_server.app), upstream)
+        harness.reset()
+        with harness.client:
+            yield harness
 
 
 @pytest.fixture(scope="module")
 def proxy_url(started: Harness) -> Iterator[str]:
     from litellm.proxy import proxy_server
 
-    port = _free_port()
-    server = uvicorn.Server(
-        uvicorn.Config(
-            proxy_server.app, host="127.0.0.1", port=port, log_level="error", lifespan="off"
-        )
-    )
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    _wait_until(lambda: server.started, f"the server on port {port} to start", 10)
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    thread.join(timeout=5)
+    with run_app(proxy_server.app, lifespan="off") as port:
+        yield f"http://127.0.0.1:{port}"
 
 
 @pytest.fixture

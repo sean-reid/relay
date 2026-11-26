@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-worker"
+version = "0.0.0"
+description = "Runs a task attempt as an agent session in a sandbox"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "relay-controller",
+  "relay-gateway",
+  "pydantic>=2.14.4",
+]
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+relay-controller = { workspace = true }
+relay-gateway = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_worker"]
