@@ -132,8 +132,8 @@ def render(report: dict[str, Any]) -> str:
         "| When | Actor | From | To | Why |",
         "| --- | --- | --- | --- | --- |",
         *(
-            f"| {_local(event['at'])} | {event['actor']['kind']} {event['actor']['id']} "
-            f"| {event['prior_state']} | {event['new_state']} | {event['rationale']} |"
+            f"| {_local(event['at'])} | {_cell(event['actor']['kind'])} {_cell(event['actor']['id'])} "
+            f"| {event['prior_state']} | {event['new_state']} | {_cell(event['rationale'])} |"
             for event in report["events"]
         ),
         "",
@@ -178,7 +178,7 @@ def _candidate_lines(candidate: dict[str, Any] | None) -> list[str]:
         ),
         *(
             f"- Combined check {check['check_id']}: {check['outcome']}"
-            + (f" ({check['detail']})" if check["detail"] else "")
+            + (f" ({_line(check['detail'])})" if check["detail"] else "")
             for check in candidate["checks"]
         ),
         "",

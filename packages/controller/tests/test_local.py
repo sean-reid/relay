@@ -313,3 +313,17 @@ def test_the_command_reports_where_the_run_ended(
     assert capsys.readouterr().err.startswith("bad.json: ")
     assert main(["run", "0000aaaa", "--script", str(SLICE / "script.json"), *where]) == 2
     assert "no run 0000aaaa" in capsys.readouterr().err
+
+
+def test_worker_text_in_a_rationale_cannot_break_the_history_table(
+    store: LocalStore, submit_slice: Submit, clock: Clock
+) -> None:
+    blocked = Step(status=ResultStatus.BLOCKED, summary="spell it a | b\nor c")
+    run_id = submit_slice()
+    carry(store, run_id, scripted(altered(api=(blocked,))), clock)
+    text = render(build(store, run_id))
+    assert "| the worker needs the owner: spell it a \\| b or c |" in text
+    history = text.split("## History\n\n")[1].splitlines()
+    rows = [line for line in history[2:] if line]
+    assert len(rows) == len(store.events(run_id))
+    assert all(line.startswith("| 2026-") and line.endswith(" |") for line in rows)
