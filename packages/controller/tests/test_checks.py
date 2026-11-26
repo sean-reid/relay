@@ -1,11 +1,13 @@
 import hashlib
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
+from relay_controller import checks
 from relay_controller.checks import run_check, run_checks
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
@@ -295,3 +297,47 @@ def test_a_target_behind_a_symlinked_directory_fails_without_running(
     record = run(target_check(hashlib.sha256(b"spec").hexdigest(), "dir/spec.txt"), tree, run_dir)
     assert record.outcome is CheckOutcome.FAILED
     assert not (tree / "ran").exists()
+
+
+def test_the_group_is_killed_when_the_wait_is_interrupted(
+    tree: Path, run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(process: object, timeout: float) -> bool:
+        for _ in range(100):
+            if (tree / "child.pid").exists():
+                break
+            time.sleep(0.05)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(checks, "_exited", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run(sh("sleep 30 & echo $! > child.pid; sleep 30"), tree, run_dir)
+    pid = int((tree / "child.pid").read_text())
+    for _ in range(20):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_a_child_already_reaped_by_the_host_still_counts_as_exited(
+    tree: Path, run_dir: Path
+) -> None:
+    previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        record = run(sh("sleep 30 & echo $! > child.pid; exit 0"), tree, run_dir)
+    finally:
+        signal.signal(signal.SIGCHLD, previous)
+    assert record.outcome is CheckOutcome.PASSED
+    pid = int((tree / "child.pid").read_text())
+    for _ in range(20):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

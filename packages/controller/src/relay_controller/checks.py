@@ -55,7 +55,10 @@ def _exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
         deadline = time.monotonic() + timeout
         while True:
             flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
-            if os.waitid(os.P_PID, process.pid, flags) is not None:
+            try:
+                if os.waitid(os.P_PID, process.pid, flags) is not None:
+                    return True
+            except ChildProcessError:
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -107,7 +110,12 @@ def _run_to(
             None,
             f"could not start {definition.argv[0]}: {error}",
         )
-    if not _exited(process, definition.timeout_seconds):
+    try:
+        exited = _exited(process, definition.timeout_seconds)
+    except BaseException:
+        _kill_group(process)
+        raise
+    if not exited:
         _kill_group(process)
         return (
             CheckOutcome.INCONCLUSIVE,
