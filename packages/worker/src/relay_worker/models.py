@@ -1,12 +1,13 @@
 """The files the host and the sandboxed agent exchange, and what the worker keeps as evidence."""
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import Field
 
 from relay_domain.base import Contract
 from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
 
+Nanos = Annotated[int, Field(strict=True, ge=0)]
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -82,9 +83,9 @@ class Evidence(Contract):
     drained: bool = True
     input_tokens: int = 0
     output_tokens: int = 0
-    ledger_nanos: int = 0
+    ledger_nanos: Nanos = 0
     ledger_usd: str = "0.00"
-    held_nanos: int = 0
+    held_nanos: Nanos = 0
     held_usd: str = "0.00"
     refusal_reason: str | None = None
     refusal_scope: str | None = None

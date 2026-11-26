@@ -1,5 +1,6 @@
 """relay-worker's refusals and route overrides, with no Docker."""
 
+import fcntl
 import os
 import signal
 from collections.abc import Callable
@@ -215,6 +216,11 @@ def test_a_route_the_catalog_refuses_is_refused_before_anything_is_built(
         "http://example.com/v1",
         "http://10.0.0.5:8080",
         "http://172.17.0.2:8080",
+        "http://127.0.0.1.evil.example",
+        "http://localhost.evil.example",
+        "http://localhost.",
+        "http://172.17.0.1.evil.example",
+        "http://127.1",
         "ftp://localhost",
         "https://user:secret@api.example.com",
         "https://",
@@ -245,6 +251,7 @@ def test_a_provider_base_that_would_leak_the_key_is_refused_before_anything_is_b
         "http://127.0.0.1:8123",
         "http://127.8.8.8",
         "http://localhost:8123",
+        "HTTP://LOCALHOST:8080",
         "http://[::1]:8123",
         "http://172.17.0.1:8123",
     ],
@@ -356,3 +363,50 @@ def test_a_summary_line_carries_no_control_characters_and_a_fifo_cannot_stall_it
     assert line.endswith(
         "claimed: bad[31m text next line " + "x" * (300 - len("bad[31m text next line "))
     )
+
+
+def test_evidence_that_cannot_be_read_refuses_the_run_unless_told_to_ignore_it(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def stop(*args: Any, **kwargs: Any) -> str:
+        raise RefusedError("stopped at the build")
+
+    monkeypatch.setattr("relay_worker.run.build_image", stop)
+    run_id = submit_one()
+    directory = store.run_directory(run_id) / "evidence" / "ab"
+    directory.mkdir(parents=True)
+    (directory / "torn.json").write_text("{")
+    os.mkfifo(directory / "pipe.json")
+    before = untouched(store, run_id)
+    argv = ["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"]
+
+    assert main(argv) == 2
+    error = capsys.readouterr().err
+    assert "torn.json" in error
+    assert "pipe.json" in error
+    assert "--ignore-damaged-evidence" in error
+    assert "stopped at the build" not in error
+    assert untouched(store, run_id) == before
+
+    assert main([*argv, "--ignore-damaged-evidence"]) == 2
+    assert "stopped at the build" in capsys.readouterr().err
+
+
+def test_a_second_invocation_in_the_same_store_is_refused_at_once(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    before = untouched(store, run_id)
+    with (store.root / "worker.lock").open("ab") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
+    assert status == 2
+    assert f"another relay-worker is already working in {store.root}" in capsys.readouterr().err
+    assert untouched(store, run_id) == before

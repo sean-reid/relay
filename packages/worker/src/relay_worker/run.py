@@ -1,9 +1,11 @@
 """Carry a run with agent sessions in containers behind the metering gateway."""
 
+import contextlib
+import fcntl
 import ipaddress
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -19,7 +21,7 @@ from relay_gateway.serve import serving
 from relay_store.local import LocalStore
 from relay_worker.models import Route
 from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
-from relay_worker.spend import seed_spend
+from relay_worker.spend import prior_spend
 
 
 def _stderr(message: str) -> None:
@@ -97,6 +99,21 @@ def refuse_unless_ready(
     return record
 
 
+@contextlib.contextmanager
+def _one_invocation(store: LocalStore) -> Iterator[None]:
+    """One relay-worker per store: a second one fails at once, because each seeds its limits
+    from the evidence the other is still writing."""
+    with (store.root / "worker.lock").open("ab") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RefusedError(f"another relay-worker is already working in {store.root}") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(file, fcntl.LOCK_UN)
+
+
 def work_run(
     store: LocalStore,
     reference: str,
@@ -104,14 +121,16 @@ def work_run(
     month_limit_usd: Decimal,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
     api_base: str | None = None,
+    ignore_damaged_evidence: bool = False,
     warn: Callable[[str], None] = _stderr,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
 
     The task, run, and month limits count what the store's evidence says was already spent,
-    so they hold across invocations. `api_base` points the gateway at another provider
-    endpoint; None means the real one. The containers, the network, and the gateway are gone
-    when this returns or raises.
+    so they hold across invocations; evidence that cannot be read refuses the run unless
+    `ignore_damaged_evidence`. Only one invocation works a store at a time. `api_base` points
+    the gateway at another provider endpoint; None means the real one. The containers, the
+    network, and the gateway are gone when this returns or raises.
     """
     record = refuse_unless_ready(store, reference, routes, api_base)
     if api_base is not None:
@@ -119,22 +138,31 @@ def work_run(
     month = datetime.now(UTC).strftime("%Y-%m")
     manifest = store.manifest(record.input_revision)
     evidence = store.run_directory(record.run_id) / "evidence"
-    sandbox = DockerSandbox(build_image())
-    with serving(host=bind_address(), api_base=api_base) as gateway:
-        seed_spend(gateway, store, record.run_id, [t.id for t in manifest.tasks], month, warn)
-        return carry(
+    with _one_invocation(store):
+        spend = prior_spend(
             store,
             record.run_id,
-            lambda workspace: SdkWorker(
-                sandbox,
-                gateway,
-                workspace.commit_all,
-                budget=manifest.budget,
-                execution=manifest.execution,
-                month_limit_usd=month_limit_usd,
-                evidence_dir=evidence,
-                routes=routes,
-                month=month,
-            ),
-            runner=ContainerRunner(sandbox),
+            [task.id for task in manifest.tasks],
+            month,
+            warn,
+            ignore_damaged_evidence,
         )
+        sandbox = DockerSandbox(build_image())
+        with serving(host=bind_address(), api_base=api_base) as gateway:
+            spend.seed(gateway)
+            return carry(
+                store,
+                record.run_id,
+                lambda workspace: SdkWorker(
+                    sandbox,
+                    gateway,
+                    workspace.commit_all,
+                    budget=manifest.budget,
+                    execution=manifest.execution,
+                    month_limit_usd=month_limit_usd,
+                    evidence_dir=evidence,
+                    routes=routes,
+                    month=month,
+                ),
+                runner=ContainerRunner(sandbox),
+            )

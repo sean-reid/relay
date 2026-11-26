@@ -5,6 +5,7 @@ import contextlib
 import os
 import signal
 import sys
+import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -69,6 +70,12 @@ def _parser() -> argparse.ArgumentParser:
         help=f"output tokens a request may ask for (default: {standard.max_output_tokens})",
     )
     run.add_argument(
+        "--ignore-damaged-evidence",
+        action="store_true",
+        help="start although evidence files in --store cannot be read; "
+        "the spend recorded in those files is not counted",
+    )
+    run.add_argument(
         "--provider-base",
         metavar="URL",
         help="send the gateway's requests here instead of the provider's API, and the provider "
@@ -86,7 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     overrides = Overrides(args.model, args.effort, args.max_turns, args.max_output_tokens)
     store = LocalStore(args.store)
-    previous = signal.signal(signal.SIGTERM, _terminate)
+    on_main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGTERM, _terminate) if on_main else signal.SIG_DFL
     try:
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(
@@ -95,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
                 month_limit_usd=args.month_limit_usd,
                 routes=overrides.apply(),
                 api_base=args.provider_base,
+                ignore_damaged_evidence=args.ignore_damaged_evidence,
             )
         lines = attempt_lines(store, record.run_id)
     except KeyboardInterrupt:
@@ -104,7 +113,8 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 2
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        if on_main:
+            signal.signal(signal.SIGTERM, previous)
     print(f"run {record.run_id}  {record.state.value}")
     for line in lines:
         print(line)

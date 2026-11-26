@@ -13,7 +13,7 @@ from relay_gateway.serve import Serving
 from relay_store.local import LocalStore
 from relay_worker.models import Evidence
 from relay_worker.sdk_worker import evidence_name
-from relay_worker.spend import seed_spend
+from relay_worker.spend import DamagedEvidenceError, prior_spend
 
 _MONTHS = itertools.count()
 
@@ -74,8 +74,8 @@ def ids() -> Callable[[str], str]:
 
 @pytest.fixture
 def seed(gateway: Serving, store: LocalStore, warnings: list[str]) -> Callable[..., Serving]:
-    def go(run_id: str, tasks: list[str], month: str) -> Serving:
-        seed_spend(gateway, store, run_id, tasks, month, warnings.append)
+    def go(run_id: str, tasks: list[str], month: str, ignore: bool = False) -> Serving:
+        prior_spend(store, run_id, tasks, month, warnings.append, ignore).seed(gateway)
         return gateway
 
     return go
@@ -104,16 +104,32 @@ def test_another_run_sees_the_month_spend_and_nothing_else(
     store: LocalStore, seed: Callable[..., Serving], ids: Callable[[str], str]
 ) -> None:
     this, earlier, later = fresh_month(), fresh_month(), fresh_month()
-    a, b, c, d = (ids(name) for name in "abcd")
+    a, b, c = (ids(name) for name in "abc")
     leave(store, a, "api", 1, settled=100, month=this)
     leave(store, b, "api", 1, settled=40, month=this)
     leave(store, c, "api", 1, settled=900, month=earlier)
-    leave(store, d, "api", 1, settled=5, month=None)
     assert spent(seed(b, ["api"], later), month_scope(later)) == 0
     gateway = seed(b, ["api"], this)
     assert spent(gateway, month_scope(this)) == 140
     assert spent(gateway, run_scope(b)) == 40
     assert spent(gateway, task_scope(b, "api")) == 40
+
+
+def test_evidence_without_a_month_counts_toward_the_current_month_with_a_warning(
+    store: LocalStore,
+    seed: Callable[..., Serving],
+    warnings: list[str],
+    month: str,
+    ids: Callable[[str], str],
+) -> None:
+    a, b = ids("a"), ids("b")
+    leave(store, a, "api", 1, settled=100, month=None)
+    leave(store, b, "api", 1, settled=40, month=month)
+    gateway = seed(b, ["api"], month)
+    assert spent(gateway, month_scope(month)) == 140
+    assert spent(gateway, run_scope(b)) == 40
+    assert len(warnings) == 1
+    assert f"counts toward {month}" in warnings[0]
 
 
 def test_damaged_evidence_is_skipped_with_a_warning_and_the_rest_still_counts(
@@ -133,11 +149,22 @@ def test_damaged_evidence_is_skipped_with_a_warning_and_the_rest_still_counts(
     )
     (directory / "folder.json").mkdir()
     os.mkfifo(directory / "pipe.json")
-    gateway = seed(a, ["api"], month)
+    with pytest.raises(DamagedEvidenceError) as refused:
+        seed(a, ["api"], month)
+    assert {path.name for path in refused.value.paths} == {
+        "torn.json",
+        "list.json",
+        "typed.json",
+        "folder.json",
+        "pipe.json",
+    }
+    assert "--ignore-damaged-evidence" in str(refused.value)
+    assert warnings == []
+    gateway = seed(a, ["api"], month, ignore=True)
     assert spent(gateway, run_scope(a)) == 100
     assert spent(gateway, task_scope(a, "api")) == 100
     assert spent(gateway, month_scope(month)) == 100
-    assert all("skipping evidence" in warning for warning in warnings)
+    assert all("is not counted" in warning for warning in warnings)
     assert {Path(warning.rsplit(": ", 1)[1]).name for warning in warnings} == {
         "torn.json",
         "list.json",
@@ -145,6 +172,43 @@ def test_damaged_evidence_is_skipped_with_a_warning_and_the_rest_still_counts(
         "folder.json",
         "pipe.json",
     }
+
+
+@pytest.mark.parametrize("field", ["ledger_nanos", "held_nanos"])
+@pytest.mark.parametrize("value", ["-5", "1.5", "7.0", '"7"', "true", "null"])
+def test_a_figure_that_is_not_a_non_negative_integer_makes_the_file_damaged(
+    field: str,
+    value: str,
+    store: LocalStore,
+    seed: Callable[..., Serving],
+    month: str,
+    ids: Callable[[str], str],
+) -> None:
+    a = ids("a")
+    good = leave(store, a, "api", 1, settled=0, month=month)
+    good.write_text(good.read_text().replace(f'"{field}":0', f'"{field}":{value}'))
+    with pytest.raises(DamagedEvidenceError):
+        seed(a, ["api"], month)
+
+
+def test_in_an_evidence_directory_only_regular_files_and_directories_are_trusted(
+    store: LocalStore, seed: Callable[..., Serving], month: str, ids: Callable[[str], str]
+) -> None:
+    a = ids("a")
+    good = leave(store, a, "api", 1, settled=100, month=month)
+    (good.parent / "attempt.log").write_text("fine\n")
+    seed(a, ["api"], month)
+    (good.parent / "huge.json").write_text(" " * ((1 << 20) + 1))
+    with pytest.raises(DamagedEvidenceError, match=r"huge\.json"):
+        seed(a, ["api"], month)
+    (good.parent / "huge.json").unlink()
+    os.mkfifo(good.parent / "odd.log")
+    with pytest.raises(DamagedEvidenceError, match=r"odd\.log"):
+        seed(a, ["api"], month)
+    (good.parent / "odd.log").unlink()
+    (good.parent / "link.log").symlink_to(good)
+    with pytest.raises(DamagedEvidenceError, match=r"link\.log"):
+        seed(a, ["api"], month)
 
 
 def test_seeding_twice_does_not_count_twice(

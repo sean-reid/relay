@@ -275,6 +275,52 @@ def test_an_interrupt_while_the_container_runs_records_the_spend_and_cleans_up(
     assert store.run(run_id).state is RunState.RUNNING
 
 
+def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservation(
+    provider: tuple[FakeUpstream, str],
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, api_base = provider
+    release = threading.Event()
+    answer = agent_answers(WRITE_REACH, REPORT)
+
+    def hold(body: dict[str, Any]) -> Any:
+        release.wait(120)
+        return answer(body)
+
+    fake.responder = hold
+    runs = interrupt_when_the_agent_has_asked(fake, monkeypatch)
+    run_id = submit_one()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            work_run(
+                store, run_id, month_limit_usd=Decimal("0.03"), routes=SMALL, api_base=api_base
+            )
+    finally:
+        release.set()
+    for thread in runs:
+        thread.join(60)
+    monkeypatch.undo()
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", SECRET)
+    assert left_behind() == []
+    (evidence,) = evidence_files(store, run_id)
+    assert evidence["outcome"] == "interrupted"
+    assert evidence["unresolved"] == 1
+    # 4524 counted prompt tokens at 2.50 per million plus 1000 output tokens at 10.00.
+    reservation = 21_310_000
+    assert evidence["ledger_nanos"] + evidence["held_nanos"] >= reservation
+
+    asked = len(fake.sent())
+    record = work_run(
+        store, run_id, month_limit_usd=Decimal("0.03"), routes=SMALL, api_base=api_base
+    )
+    assert record.state is RunState.NEEDS_INPUT
+    assert len(fake.sent()) == asked
+    *_, last = store.attempts(run_id, "api")
+    assert "the model budget ran out: month:" in last.detail
+
+
 def test_a_second_invocation_counts_what_an_interrupted_one_spent(
     provider: tuple[FakeUpstream, str],
     store: LocalStore,

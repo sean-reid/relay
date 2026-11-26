@@ -6,11 +6,13 @@ import logging
 import math
 import os
 import re
+import signal
 import stat
 import tempfile
+import threading
 import unicodedata
-from collections.abc import Callable, Mapping
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -52,6 +54,7 @@ USAGE_KEYS = (
 )
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
+PROVISIONAL_DETAIL = "the attempt did not finish; the most it could spend is counted as held"
 LOG = logging.getLogger("relay_worker")
 
 
@@ -215,9 +218,14 @@ class SdkWorker:
         stem.parent.mkdir(parents=True, exist_ok=True)
         facts: dict[str, Any] = {
             "outcome": "crashed",
+            "detail": PROVISIONAL_DETAIL,
             "log": str(_beside(stem, ".log")),
             "month": binding.month,
+            "drained": False,
+            "held_nanos": limits.attempt,
+            "held_usd": format_usd(from_nanos(limits.attempt)),
         }
+        self._write(assignment, route, stem, facts)
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
         report: Report | None = None
         failure: Exception | None = None
@@ -228,12 +236,13 @@ class SdkWorker:
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         except BaseException:
             facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
-            with suppress(Exception):
-                self._gateway.revoke(binding)
-            with suppress(Exception):
-                self._settle(binding, facts, INTERRUPT_DRAIN_SECONDS)
-            with suppress(Exception):
-                self._record(assignment, route, stem, facts)
+            with _signals_ignored():
+                with suppress(Exception):
+                    self._gateway.revoke(binding)
+                with suppress(Exception):
+                    self._settle(binding, facts, INTERRUPT_DRAIN_SECONDS)
+                with suppress(Exception):
+                    self._record(assignment, route, stem, facts)
             raise
         try:
             self._gateway.revoke(binding)
@@ -329,9 +338,12 @@ class SdkWorker:
         """Wait for settlement and read the gateway's books. Never raises."""
         refusal: FundsRefusal | None = None
         try:
-            facts["drained"] = self._gateway.drain(binding, drain_seconds)
+            drained = self._gateway.drain(binding, drain_seconds)
             spent: Spent = self._gateway.spent(binding)
+            if facts.get("detail") == PROVISIONAL_DETAIL:
+                facts["detail"] = ""
             facts |= {
+                "drained": drained,
                 "requests": spent.requests,
                 "refused": spent.refused,
                 "unresolved": spent.unresolved,
@@ -353,24 +365,41 @@ class SdkWorker:
             self._complain(facts, f"settlement bookkeeping failed: {type(error).__name__}: {error}")
         return refusal
 
+    def _write(
+        self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
+    ) -> None:
+        """Replace the attempt's evidence file whole, or leave the earlier one standing."""
+        evidence = Evidence(
+            run_id=assignment.run_id,
+            task_id=assignment.task.id,
+            attempt_id=assignment.attempt_id,
+            number=assignment.number,
+            model=route.model,
+            effort=route.effort,
+            max_output_tokens=route.max_output_tokens,
+            max_turns=route.max_turns,
+            **facts,
+        )
+        text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
+        target = _beside(stem, ".json")
+        scratch = _beside(stem, ".json.tmp")
+        try:
+            with scratch.open("w", encoding="utf-8") as file:
+                file.write(text)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(scratch, target)
+        except BaseException:
+            with suppress(OSError):
+                scratch.unlink()
+            raise
+
     def _record(
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
     ) -> None:
         """Write the attempt's evidence file. Never raises."""
         try:
-            evidence = Evidence(
-                run_id=assignment.run_id,
-                task_id=assignment.task.id,
-                attempt_id=assignment.attempt_id,
-                number=assignment.number,
-                model=route.model,
-                effort=route.effort,
-                max_output_tokens=route.max_output_tokens,
-                max_turns=route.max_turns,
-                **facts,
-            )
-            text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
-            _beside(stem, ".json").write_text(text, encoding="utf-8")
+            self._write(assignment, route, stem, facts)
         except Exception as error:
             self._complain(facts, f"evidence was not written: {type(error).__name__}: {error}")
 
@@ -379,6 +408,24 @@ class SdkWorker:
         LOG.warning("%s", message)
         with suppress(OSError), Path(facts["log"]).open("a", encoding="utf-8") as log:
             log.write(f"relay-worker: {message}\n")
+
+
+@contextmanager
+def _signals_ignored() -> Iterator[None]:
+    """Ignore Ctrl-C and SIGTERM while the record of an interrupted attempt is written.
+
+    Handlers can only be changed from the main thread; elsewhere nothing is changed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    names = (signal.SIGINT, signal.SIGTERM)
+    saved = [(name, signal.signal(name, signal.SIG_IGN)) for name in names]
+    try:
+        yield
+    finally:
+        for name, handler in saved:
+            signal.signal(name, handler)
 
 
 def _beside(stem: Path, suffix: str) -> Path:
