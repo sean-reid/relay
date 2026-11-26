@@ -1,5 +1,6 @@
 """The launcher: start in process, serve through the fake provider, settle, revoke, stop."""
 
+import logging
 import os
 from collections import deque
 from collections.abc import Iterator
@@ -23,6 +24,7 @@ from relay_gateway.serve import (
     run_app,
     serving,
 )
+from relay_gateway.startup_log import PROXY_LOGGER, ExpectedStartup
 from relay_gateway.usage import normalize
 
 MODEL = "claude-sonnet-5-5"
@@ -281,3 +283,47 @@ def test_seeded_spend_counts_against_the_limits_a_credential_is_issued_under(
         assert handle.gateway.funds_refusals[binding.attempt_scope] == binding.scopes[0]
         assert fake.sent() == []
         assert handle.ledger.allowance(binding.scopes[0]).settled == LIMITS.month - each // 2
+
+
+EXPECTED_LINES = (
+    "LITELLM_MASTER_KEY is not set",
+    "dangerously_permit_weak_or_unset_master_key is on",
+    "gc.freeze pinned",
+    "trusted_proxy_ranges is not set",
+    "custom_auth_run_common_checks' is not set",
+    "Proxy initialized with Config",
+)
+
+
+def _launch_and_log(api_base: str, other: str) -> None:
+    with serving(api_base=api_base, count_tokens=_count):
+        logging.getLogger(PROXY_LOGGER).warning(other)
+
+
+def test_startup_is_quiet_and_other_proxy_warnings_still_print(
+    upstream: tuple[FakeUpstream, str], capfd: pytest.CaptureFixture[str]
+) -> None:
+    _, api_base = upstream
+    logger = logging.getLogger(PROXY_LOGGER)
+    filters = list(logger.filters)
+    _launch_and_log(api_base, "a different warning during startup")
+    captured = capfd.readouterr()
+    output = captured.out + captured.err
+    for line in EXPECTED_LINES:
+        assert line not in output
+    assert "a different warning during startup" in output
+    assert logger.filters == filters
+
+
+def test_the_filtered_lines_are_the_ones_the_pinned_litellm_emits(
+    upstream: tuple[FakeUpstream, str],
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, api_base = upstream
+    monkeypatch.setattr(ExpectedStartup, "filter", lambda self, record: True)
+    _launch_and_log(api_base, "unrelated")
+    captured = capfd.readouterr()
+    output = captured.out + captured.err
+    for line in EXPECTED_LINES[:3]:
+        assert line in output

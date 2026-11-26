@@ -29,8 +29,13 @@ def render_config(catalog: PriceCatalog, *, api_base: str | None = None) -> dict
         ],
         "general_settings": {
             "custom_auth": "relay_gateway.proxy_auth.user_api_key_auth",
+            "custom_auth_run_common_checks": True,
+            "trusted_proxy_ranges": [],
             "cancel_on_disconnect": True,
         },
-        "litellm_settings": {"callbacks": ["relay_gateway.proxy_hooks.hooks"]},
+        "litellm_settings": {
+            "callbacks": ["relay_gateway.proxy_hooks.hooks"],
+            "suppress_startup_output": True,
+        },
         "router_settings": {"num_retries": 0, "max_fallbacks": 0},
     }
