@@ -1,0 +1,132 @@
+variable "region" {
+  description = "Region for every resource in the control plane."
+  type        = string
+  default     = "us-west-2"
+
+  validation {
+    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.region))
+    error_message = "region must look like us-west-2."
+  }
+}
+
+variable "name_prefix" {
+  description = "Short prefix for resource names. It ends up in bucket names, so it stays under 13 characters."
+  type        = string
+  default     = "relay"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,10}[a-z0-9]$", var.name_prefix))
+    error_message = "name_prefix must be 3 to 12 lowercase letters, digits, or hyphens, starting with a letter and not ending in a hyphen."
+  }
+}
+
+variable "owner_email" {
+  description = "Address that receives questions, completion notices, and operational events."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$", var.owner_email))
+    error_message = "owner_email must be an email address."
+  }
+}
+
+variable "api_artifact" {
+  description = "Where the control API package comes from: a local zip (filename) or a versioned S3 object (s3_bucket, s3_key, s3_object_version), not both."
+  type = object({
+    filename          = optional(string)
+    s3_bucket         = optional(string)
+    s3_key            = optional(string)
+    s3_object_version = optional(string)
+  })
+
+  validation {
+    condition = (
+      (var.api_artifact.filename != null && var.api_artifact.s3_bucket == null && var.api_artifact.s3_key == null && var.api_artifact.s3_object_version == null) ||
+      (var.api_artifact.filename == null && var.api_artifact.s3_bucket != null && var.api_artifact.s3_key != null && var.api_artifact.s3_object_version != null)
+    )
+    error_message = "Set either filename, or all of s3_bucket, s3_key, and s3_object_version."
+  }
+}
+
+variable "api_handler" {
+  description = "Lambda handler for the control API (the Mangum entry point)."
+  type        = string
+  default     = "relay_api.handler.handler"
+}
+
+variable "api_runtime" {
+  description = "Lambda Python runtime for the control API."
+  type        = string
+  default     = "python3.13"
+
+  validation {
+    condition     = can(regex("^python3[.][0-9]+$", var.api_runtime))
+    error_message = "api_runtime must be a Python runtime such as python3.13."
+  }
+}
+
+variable "api_memory_mb" {
+  description = "Memory for the control API function, in MB."
+  type        = number
+  default     = 512
+
+  validation {
+    condition     = var.api_memory_mb >= 128 && var.api_memory_mb <= 10240
+    error_message = "api_memory_mb must be between 128 and 10240."
+  }
+}
+
+variable "api_timeout_seconds" {
+  description = "Timeout for the control API function. HTTP APIs cut requests off at 30 seconds."
+  type        = number
+  default     = 29
+
+  validation {
+    condition     = var.api_timeout_seconds >= 1 && var.api_timeout_seconds <= 29
+    error_message = "api_timeout_seconds must be between 1 and 29."
+  }
+}
+
+variable "api_throttle_rate" {
+  description = "Steady-state requests per second allowed on the API stage."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.api_throttle_rate >= 1
+    error_message = "api_throttle_rate must be at least 1."
+  }
+}
+
+variable "api_throttle_burst" {
+  description = "Burst request limit on the API stage."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.api_throttle_burst >= 1
+    error_message = "api_throttle_burst must be at least 1."
+  }
+}
+
+variable "cli_callback_url" {
+  description = "Loopback URL the CLI listens on for the OAuth redirect."
+  type        = string
+  default     = "http://localhost:8976/callback"
+
+  validation {
+    condition     = can(regex("^http://(localhost|127[.]0[.]0[.]1)(:[0-9]+)?/", var.cli_callback_url))
+    error_message = "cli_callback_url must be an http loopback URL with a path, such as http://localhost:8976/callback."
+  }
+}
+
+variable "log_retention_days" {
+  description = "Retention for every CloudWatch log group, in days."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "log_retention_days must be a value CloudWatch Logs accepts."
+  }
+}
