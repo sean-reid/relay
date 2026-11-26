@@ -9,7 +9,7 @@ from pydantic import Field, StringConstraints
 from relay_domain.base import Contract
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event, UtcDatetime, transition
-from relay_domain.identifiers import BranchName, CommitId, Repository, Sha256, Slug
+from relay_domain.identifiers import BranchName, CommitId, Repository, RunId, Sha256, Slug
 from relay_domain.manifest import RunManifest
 from relay_domain.money import Usd
 from relay_domain.states import RunState
@@ -21,7 +21,7 @@ class RunRecord(Contract):
     """A submitted run: the inputs it is bound to and where it stands."""
 
     schema_version: Literal["1.0"]
-    run_id: str = Field(min_length=1)
+    run_id: RunId
     idempotency_key: IdempotencyKey
     project_id: Slug
     repository: Repository

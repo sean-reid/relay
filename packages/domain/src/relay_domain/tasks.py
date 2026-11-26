@@ -9,7 +9,7 @@ from pydantic import Field
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.base import Contract
 from relay_domain.events import Actor, Event, StaleVersionError, UtcDatetime, transition
-from relay_domain.identifiers import CommitId, RelativePath, Sha256, Slug
+from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug
 from relay_domain.leases import Lease
 from relay_domain.results import TaskResult
 from relay_domain.runs import RunRecord
@@ -33,7 +33,7 @@ class CheckRecord(Contract):
 
 class TaskRecord(Contract):
     schema_version: Literal["1.0"]
-    run_id: str = Field(min_length=1)
+    run_id: RunId
     task_id: Slug
     input_revision: Sha256
     state: TaskState
@@ -49,7 +49,7 @@ class TaskRecord(Contract):
 
 class AttemptRecord(Contract):
     schema_version: Literal["1.0"]
-    run_id: str = Field(min_length=1)
+    run_id: RunId
     task_id: Slug
     attempt_id: str = Field(min_length=1)
     number: int = Field(ge=1)
@@ -77,7 +77,7 @@ class CandidateRecord(Contract):
     """The run branch: what was integrated into it, in order, and the checks on the result."""
 
     schema_version: Literal["1.0"]
-    run_id: str = Field(min_length=1)
+    run_id: RunId
     base_commit: CommitId
     head: CommitId
     integrated: tuple[Integration, ...] = ()

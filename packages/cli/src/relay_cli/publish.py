@@ -4,6 +4,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -13,7 +14,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
+from relay_cli import pulltext
 from relay_domain.events import Actor
+from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store import report as reports
@@ -123,6 +126,8 @@ def parse_pulls(listing: str) -> tuple[Found, ...]:
 
 
 def branch_name(run_id: str) -> str:
+    if not re.fullmatch(RUN_ID_PATTERN, run_id):
+        raise PublishError(f"{run_id!r} is not a run id, so it names no branch")
     return f"relay/run-{run_id[:8]}"
 
 
@@ -187,11 +192,6 @@ def _secrets(env: Mapping[str, str] | None) -> tuple[str, ...]:
     return tuple(secret for secret in (header, encoded, token) if secret)
 
 
-def title(run: RunRecord, tasks: int) -> str:
-    noun = "task" if tasks == 1 else "tasks"
-    return f"{run.project_id}: {tasks} {noun} from run {run.run_id[:8]}"
-
-
 def publish(
     store: LocalStore,
     reference: str,
@@ -253,15 +253,9 @@ def publish(
         rationale = f"{mine.url} was merged before publishing finished"
     else:
         with _git_environment(secret) as env:
-            body = "" if mine else _body(store, run, _target_head(repo, where, run, env))
+            page = ("", "") if mine else _page(store, run, _target_head(repo, where, run, env))
             _push(repo, where, candidate.head, branch, env)
-        url = (
-            mine.url
-            if mine
-            else pulls.open(
-                run.repository, branch, run.target_branch, title(run, _count(store, run)), body
-            )
-        )
+        url = mine.url if mine else pulls.open(run.repository, branch, run.target_branch, *page)
     store.advance(
         run,
         RunState.COMPLETED_WITH_PR,
@@ -290,19 +284,17 @@ def located(remote: str) -> str:
     return remote
 
 
-def _count(store: LocalStore, run: RunRecord) -> int:
-    return len(store.manifest(run.input_revision).tasks)
-
-
-def _body(store: LocalStore, run: RunRecord, target_head: str) -> str:
-    text = reports.render(reports.build(store, run.run_id))
-    if target_head == run.source_commit:
-        return text
-    note = (
-        f"`{run.target_branch}` has moved from `{run.source_commit[:12]}` to "
-        f"`{target_head[:12]}` since this run started. The combined checks ran on the old base.\n\n"
-    )
-    return note + text
+def _page(store: LocalStore, run: RunRecord, target_head: str) -> tuple[str, str]:
+    """The pull request's title and body."""
+    data = reports.build(store, run.run_id)
+    tasks = store.manifest(run.input_revision).tasks
+    moved = ""
+    if target_head != run.source_commit:
+        moved = (
+            f"`{run.target_branch}` has moved from `{run.source_commit[:12]}` to "
+            f"`{target_head[:12]}` since this run started. The combined checks ran on the old base."
+        )
+    return pulltext.title(data, tasks), pulltext.body(data, tasks, moved)
 
 
 def _has_commit(repo: Path, commit: str) -> bool:

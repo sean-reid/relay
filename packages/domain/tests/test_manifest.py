@@ -195,3 +195,20 @@ def test_execution_limits_are_bounded(run_data: dict[str, Any], field: str, valu
     run_data["execution"][field] = value
     with pytest.raises(ValidationError, match="less than or equal"):
         RunManifest.model_validate(run_data)
+
+
+def test_a_task_defaults_to_a_feature_and_carries_any_listed_change_type(
+    run_data: dict[str, Any],
+) -> None:
+    assert RunManifest.model_validate(run_data).tasks[0].change_type.value == "feat"
+    _task(run_data, "documentation")["change_type"] = "docs"
+    manifest = RunManifest.model_validate(run_data)
+    assert manifest.task("documentation").change_type.value == "docs"
+    assert manifest.model_dump(mode="json")["tasks"][2]["change_type"] == "docs"
+
+
+@pytest.mark.parametrize("value", ["feature", "FIX", "", "ci", 3])
+def test_an_unlisted_change_type_is_refused(run_data: dict[str, Any], value: object) -> None:
+    _task(run_data, "documentation")["change_type"] = value
+    with pytest.raises(ValidationError, match="change_type"):
+        RunManifest.model_validate(run_data)

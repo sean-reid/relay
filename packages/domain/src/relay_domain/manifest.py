@@ -7,6 +7,7 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
+from relay_domain.conventional import ChangeType
 from relay_domain.identifiers import (
     BranchName,
     CommitId,
@@ -86,6 +87,7 @@ class Execution(Contract):
 class Task(Contract):
     id: Slug
     kind: TaskKind
+    change_type: ChangeType = ChangeType.FEAT
     depends_on: tuple[Slug, ...] = ()
     environment: VersionedRef
     goal: str = Field(min_length=1)

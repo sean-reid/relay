@@ -102,7 +102,7 @@ def test_a_naive_clock_is_an_error_not_a_guess() -> None:
 
 def _submission(**overrides: object) -> SubmittedResult:
     base: dict[str, object] = {
-        "run_id": "run-1",
+        "run_id": "run-0001",
         "task_id": "lean-proof",
         "attempt_id": "attempt-2",
         "holder": "worker-b",
@@ -127,7 +127,7 @@ def _gate(lease: object, submitted: SubmittedResult, now: datetime) -> None:
         lease,  # type: ignore[arg-type]
         submitted,
         now,
-        run_id="run-1",
+        run_id="run-0001",
         task_id="lean-proof",
         attempt_id="attempt-2",
         expected_revision=REVISION,
@@ -143,7 +143,7 @@ def test_a_submission_is_gated_on_everything_it_is_bound_to() -> None:
         {"holder": "worker-a"},
         {"task_id": "documentation"},
         {"attempt_id": "attempt-1"},
-        {"run_id": "run-9"},
+        {"run_id": "run-0009"},
         {"input_revision": "b" * 64},
     ):
         with pytest.raises(FencedError):

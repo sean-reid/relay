@@ -21,11 +21,15 @@ from scripted import (
     writes,
 )
 
+from relay_cli.pulltext import title
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
+from relay_domain.manifest import Task
 from relay_domain.results import ResultStatus
 from relay_gateway.serve import Serving
 from relay_worker import SdkWorker
+from relay_worker.models import Report
+from relay_worker.sdk_worker import _subject
 
 
 def _message(tree: Path) -> str:
@@ -44,9 +48,41 @@ def _log(tmp_path: Path, assignment: Assignment) -> Path:
 def test_the_commit_subject_is_the_first_line_only(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
-    summary = "Fix\x07 it\n\nCo-Authored-By: someone <someone@example.invalid>"
+    summary = "Fix\x07 it\n\nand then some more"
     make_worker(ScriptedSandbox(writes(REPORT | {"summary": summary}))).work(assignment)
-    assert _message(assignment.tree).strip() == f"{assignment.task.id}: Fix it"
+    assert _message(assignment.tree).strip() == f"feat({assignment.task.id}): fix it"
+
+
+def test_a_trailer_on_a_later_line_refuses_the_whole_summary(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    summary = "Fix it\n\nCo-Authored-By: someone <someone@example.invalid>"
+    make_worker(ScriptedSandbox(writes(REPORT | {"summary": summary}))).work(assignment)
+    goal = assignment.task.goal.rstrip(".")
+    assert _message(assignment.tree).strip() == (
+        f"feat({assignment.task.id}): {goal[0].lower()}{goal[1:]}"
+    )
+    assert evidence_of(tmp_path, assignment)["subject_replaced"] is True
+
+
+def test_the_workers_own_subject_is_the_commit_subject(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    report = REPORT | {"summary": "Added the reach notes, at length.", "subject": "add reach notes"}
+    result = make_worker(ScriptedSandbox(writes(report))).work(assignment)
+    assert _message(assignment.tree).strip() == f"feat({assignment.task.id}): add reach notes"
+    assert result.subject == "add reach notes"
+    assert result.summary == "Added the reach notes, at length."
+    assert evidence_of(tmp_path, assignment)["subject_replaced"] is False
+
+
+def test_a_refused_subject_gives_way_to_a_clean_summary_and_is_recorded(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    report = REPORT | {"summary": "Added the reach notes.", "subject": "ask Claude for notes"}
+    make_worker(ScriptedSandbox(writes(report))).work(assignment)
+    assert _message(assignment.tree).strip() == f"feat({assignment.task.id}): added the reach notes"
+    assert evidence_of(tmp_path, assignment)["subject_replaced"] is True
 
 
 def test_the_subject_is_the_first_non_blank_line_without_format_characters(
@@ -54,14 +90,50 @@ def test_the_subject_is_the_first_non_blank_line_without_format_characters(
 ) -> None:
     summary = "\n  \n\u202eFix\u200b it\u2066\nsecond line"
     make_worker(ScriptedSandbox(writes(REPORT | {"summary": summary}))).work(assignment)
-    assert _message(assignment.tree).strip() == f"{assignment.task.id}: Fix it"
+    assert _message(assignment.tree).strip() == f"feat({assignment.task.id}): fix it"
 
 
 def test_a_long_summary_is_cut_in_the_commit_subject(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
-    make_worker(ScriptedSandbox(writes(REPORT | {"summary": "a" * 500}))).work(assignment)
-    assert _message(assignment.tree).strip() == f"{assignment.task.id}: {'a' * 200}"
+    summary = "add the retry " + "and more " * 30
+    make_worker(ScriptedSandbox(writes(REPORT | {"summary": summary}))).work(assignment)
+    line = _message(assignment.tree).strip()
+    assert len(line) <= 72
+    assert line.startswith(f"feat({assignment.task.id}): add the retry and more")
+
+
+def test_a_clean_summary_is_kept_and_not_flagged(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    make_worker(ScriptedSandbox(writes(REPORT | {"summary": "Add the reach notes."}))).work(
+        assignment
+    )
+    assert _message(assignment.tree).strip() == f"feat({assignment.task.id}): add the reach notes"
+    assert evidence_of(tmp_path, assignment)["subject_replaced"] is False
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Co-authored-by: someone <someone@example.invalid>",
+        "Generated with a tool",
+        "Add the notes \U0001f680",
+        "Ask CLAUDE about it",
+        "Wire up the OpenAI client",
+    ],
+)
+def test_a_summary_with_a_refused_form_is_replaced_by_the_goal(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    summary: str,
+) -> None:
+    make_worker(ScriptedSandbox(writes(REPORT | {"summary": summary}))).work(assignment)
+    goal = assignment.task.goal.rstrip(".")
+    expected = f"feat({assignment.task.id}): {goal[0].lower()}{goal[1:]}"
+    assert _message(assignment.tree).strip() == expected
+    assert evidence_of(tmp_path, assignment)["subject_replaced"] is True
 
 
 def test_ids_that_look_like_paths_stay_inside_the_evidence_directory(
@@ -190,7 +262,7 @@ def test_a_refusal_for_funds_is_a_blocked_result_not_a_crash(
     result = make_worker(sandbox).work(assignment)
     assert result.status is ResultStatus.BLOCKED
     assert result.candidate_commit is None
-    scope = f"task:run-1/{assignment.task.id}"
+    scope = f"task:run-0001/{assignment.task.id}"
     assert scope in result.summary
     assert "0.000001" in result.summary
     assert fake.sent() == []
@@ -287,3 +359,35 @@ def test_a_credential_that_cannot_be_revoked_fails_the_attempt(
     assert isinstance(raised.value.__cause__, WorkerCrashError) is crashes
     assert "was not revoked" in evidence_of(tmp_path, assignment)["detail"]
     assert head(assignment.tree)
+
+
+@pytest.mark.parametrize(
+    ("summary", "subject", "replaced"),
+    [
+        ("Added a flag.", None, False),
+        ("Added\x07 a\u200b flag.", "add\x1b the flag", False),
+        ("Ask Claude to retry", None, True),
+        ("Fine summary.", "Cl@aude", True),
+        ("Cl:a:ude", None, True),
+    ],
+)
+def test_the_title_and_the_commit_subject_say_the_same_for_the_same_result(
+    task: Task, summary: str, subject: str | None, replaced: bool
+) -> None:
+    report = Report.model_validate(
+        REPORT | {"summary": summary} | ({"subject": subject} if subject else {})
+    )
+    commit, was_replaced = _subject(task, report)
+    result = report.model_dump()
+    data = {
+        "run": {"run_id": "0123456789abcdef"},
+        "candidate": {
+            "integrated": [{"task_id": task.id, "attempt_id": "a-1"}],
+        },
+        "tasks": [{"id": task.id, "attempts": [{"attempt_id": "a-1", "result": result}]}],
+    }
+    page = title(data, [task])
+    assert commit.removeprefix(f"{task.change_type.value}({task.id}): ") == page.removeprefix(
+        f"{task.change_type.value}: "
+    )
+    assert was_replaced is replaced

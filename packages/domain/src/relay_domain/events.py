@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import AfterValidator, Field, model_validator
 
 from relay_domain.base import Contract
-from relay_domain.identifiers import Sha256, Slug
+from relay_domain.identifiers import RunId, Sha256, Slug
 from relay_domain.states import (
     ATTEMPT_TRANSITIONS,
     RUN_TRANSITIONS,
@@ -55,7 +55,7 @@ class Event(Contract):
     at: UtcDatetime
     actor: Actor
     entity: EntityKind
-    run_id: str = Field(min_length=1)
+    run_id: RunId
     task_id: Slug | None = None
     attempt_id: str | None = None
     input_revision: Sha256

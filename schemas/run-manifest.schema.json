@@ -75,6 +75,18 @@
       "title": "Budget",
       "type": "object"
     },
+    "ChangeType": {
+      "enum": [
+        "feat",
+        "fix",
+        "docs",
+        "refactor",
+        "test",
+        "chore"
+      ],
+      "title": "ChangeType",
+      "type": "string"
+    },
     "Execution": {
       "additionalProperties": false,
       "properties": {
@@ -223,6 +235,10 @@
           "minItems": 1,
           "title": "Acceptance Checks",
           "type": "array"
+        },
+        "change_type": {
+          "$ref": "#/$defs/ChangeType",
+          "default": "feat"
         },
         "depends_on": {
           "default": [],

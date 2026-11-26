@@ -3,6 +3,7 @@ import os
 from datetime import UTC, datetime
 
 from bundle_fixture import Bundle
+from relay_domain.conventional import markdown
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import AttemptState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -186,6 +187,7 @@ def test_an_attempt_shows_what_its_evidence_file_says(store: LocalStore, bundle:
         "requests": 2,
         "input_tokens": 9048,
         "output_tokens": 84,
+        "subject_replaced": None,
         "ledger_usd": "0.023444",
     }
     assert second["evidence"]["model"] == "other-model"
@@ -193,9 +195,21 @@ def test_an_attempt_shows_what_its_evidence_file_says(store: LocalStore, bundle:
     assert "| Attempt | State | Base | Candidate | Checks | Why | Model | Effort | Turns " in text
     assert (
         "| rust-implementation-1 | claimed | `1111111111111111111111111111111111111111` "
-        "|  |  |  | claude-sonnet-5-5 | medium | 3 | 2 | 9048 | 84 | $0.023444 |"
+        "|  |  |  | claude-sonnet-5-5 | medium | 3 | 2 | 9048 | 84 | $0.023444 |  |"
     ) in text
-    assert "| other-model | medium | 3 | 2 | 9048 | 84 | $1.50 |" in text
+    assert "| other-model | medium | 3 | 2 | 9048 | 84 | $1.50 |  |" in text
+
+
+def test_a_replaced_subject_shows_in_the_report(store: LocalStore, bundle: Bundle) -> None:
+    run_id = _two_attempts(store, bundle)
+    _evidence(store, run_id, "first.json", _file(1, subject_replaced=True))
+    _evidence(store, run_id, "second.json", _file(2, subject_replaced="yes"))
+    first, second = build(store, run_id)["tasks"][0]["attempts"]
+    assert first["evidence"]["subject_replaced"] is True
+    assert second["evidence"]["subject_replaced"] is None
+    text = render(build(store, run_id))
+    assert "| Cost | Subject replaced |" in text
+    assert "| $0.023444 | yes |" in text
 
 
 def test_a_run_with_no_evidence_reports_as_before(store: LocalStore, bundle: Bundle) -> None:
@@ -232,11 +246,12 @@ def test_damaged_evidence_leaves_those_cells_empty(store: LocalStore, bundle: Bu
         "requests": None,
         "input_tokens": 9048,
         "output_tokens": 84,
+        "subject_replaced": None,
         "ledger_usd": None,
     }
     text = render(report)
     assert "| rust-implementation-1 | claimed |" in text
-    assert "|  |  |  |  |  |  |  |\n" in text
+    assert "|  |  |  |  |  |  |  |  |\n" in text
     json.dumps(report)
 
 
@@ -244,3 +259,14 @@ def test_evidence_text_cannot_break_a_table_row(store: LocalStore, bundle: Bundl
     run_id = _two_attempts(store, bundle)
     _evidence(store, run_id, "first.json", _file(1, model="a | b\nc"))
     assert "| a \\| b c | medium |" in render(build(store, run_id))
+
+
+def test_model_and_effort_cells_are_made_safe_on_request(store: LocalStore, bundle: Bundle) -> None:
+    run_id = _two_attempts(store, bundle)
+    _evidence(
+        store, run_id, "first.json", _file(1, model="</details>", effort="[x](http://e.invalid)")
+    )
+    text = render(build(store, run_id), safe=markdown)
+    assert "</details>" not in text
+    assert "\\<\\/details\\> | \\[x\\]\\(http\\:\\/\\/e\\.invalid\\) |" in text
+    assert "</details>" in render(build(store, run_id))

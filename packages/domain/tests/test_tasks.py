@@ -23,7 +23,7 @@ REVISION = "a" * 64
 def _task(state: TaskState = TaskState.PENDING, version: int = 0) -> TaskRecord:
     return TaskRecord(
         schema_version="1.0",
-        run_id="run-1",
+        run_id="run-0001",
         task_id="api",
         input_revision=REVISION,
         state=state,
@@ -35,7 +35,7 @@ def _task(state: TaskState = TaskState.PENDING, version: int = 0) -> TaskRecord:
 def _attempt() -> AttemptRecord:
     return AttemptRecord(
         schema_version="1.0",
-        run_id="run-1",
+        run_id="run-0001",
         task_id="api",
         attempt_id="api-1",
         number=1,

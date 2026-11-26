@@ -38,7 +38,7 @@ def _task() -> Task:
 
 def _assign(tree: Path, number: int = 1, task: Task | None = None) -> Assignment:
     return Assignment(
-        run_id="run-1",
+        run_id="run-0001",
         task=task or _task(),
         attempt_id=f"attempt-{number}",
         number=number,
