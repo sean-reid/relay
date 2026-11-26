@@ -31,7 +31,7 @@ variable "owner_email" {
 }
 
 variable "api_artifact" {
-  description = "Where the control API package comes from: a local zip (filename) or a versioned S3 object (s3_bucket, s3_key, s3_object_version), not both."
+  description = "Where the control API package comes from: a local zip (filename) or a versioned S3 object (s3_bucket, s3_key, s3_object_version), not both. The package must be built for arm64: native wheels built for x86 fail at import."
   type = object({
     filename          = optional(string)
     s3_bucket         = optional(string)
