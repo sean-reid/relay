@@ -75,22 +75,21 @@ def scope_problems(
     task: Task,
     base: str,
     candidate: str,
-    definitions: Sequence[CheckDefinition],
+    protecting: Sequence[CheckDefinition],
 ) -> list[str]:
     if not workspace.has_commit(candidate):
         return [f"the candidate commit {candidate} does not exist"]
     if not workspace.is_ancestor(base, candidate):
         return [f"the candidate {candidate} does not build on its base {base}"]
     problems: list[str] = []
-    for change in workspace.changes(base, candidate):
+    changes = workspace.changes(base, candidate)
+    for change in changes:
         if not may_write(task.writable_paths, change.path):
             problems.append(f"{change.path} is outside the task's writable paths")
         if not change.deleted and change.mode not in REGULAR_MODES:
             kind = KINDS.get(change.mode, f"mode {change.mode}")
             problems.append(f"{change.path} is {kind}, not a regular file")
-    return problems + protected_problems(
-        [change.path for change in workspace.changes(base, candidate)], definitions
-    )
+    return problems + protected_problems([change.path for change in changes], protecting)
 
 
 def checked(
@@ -118,8 +117,9 @@ def verify(
     name: str,
     run_directory: Path,
     evidence: str,
+    protecting: Sequence[CheckDefinition],
 ) -> Verdict:
-    problems = scope_problems(workspace, task, base, candidate, definitions)
+    problems = scope_problems(workspace, task, base, candidate, protecting)
     if problems:
         return Verdict(problems=tuple(problems))
     return Verdict(checks=checked(workspace, definitions, candidate, name, run_directory, evidence))

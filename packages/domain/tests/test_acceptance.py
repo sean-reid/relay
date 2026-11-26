@@ -179,5 +179,42 @@ def test_another_tasks_protected_path_that_a_task_may_write_is_a_warning(
     manifest = RunManifest.model_validate(run_data)
     assert bundle_warnings(manifest, AcceptanceManifest.model_validate(acceptance_data)) == [
         "task documentation may write tests/**, which check rust-tests protects, "
-        "so the combined candidate will be refused if it does"
+        "so the task's candidate will be refused if it does"
     ]
+
+
+@pytest.mark.parametrize(
+    ("pin", "writable", "refused"),
+    [
+        ("tests/*", "tests/**", False),
+        ("src/*.rs", "src/**", False),
+        ("tests/**", "tests/unit/**", True),
+        ("tests", "tests/**", True),
+        ("tests/**", "tests/*", True),
+        ("tests/**", "tests*/**", False),
+        ("TESTS/**", "tests/unit/**", True),
+    ],
+)
+def test_only_a_certain_cover_makes_a_task_unwritable(
+    run_data: dict[str, Any],
+    acceptance_data: dict[str, Any],
+    pin: str,
+    writable: str,
+    refused: bool,
+) -> None:
+    run_data["tasks"][0]["writable_paths"] = [writable]
+    acceptance_data["checks"][0]["protected_paths"] = [pin]
+    manifest = RunManifest.model_validate(run_data)
+    problems = bundle_problems(manifest, AcceptanceManifest.model_validate(acceptance_data))
+    assert bool(problems) is refused
+
+
+def test_the_cross_task_warning_needs_a_certain_cover(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    run_data["tasks"][2]["writable_paths"] = ["docs/**", "tests/**"]
+    acceptance_data["checks"][0]["protected_paths"] = ["tests/**"]
+    manifest = RunManifest.model_validate(run_data)
+    assert len(bundle_warnings(manifest, AcceptanceManifest.model_validate(acceptance_data))) == 1
+    acceptance_data["checks"][0]["protected_paths"] = ["tests/*"]
+    assert bundle_warnings(manifest, AcceptanceManifest.model_validate(acceptance_data)) == []

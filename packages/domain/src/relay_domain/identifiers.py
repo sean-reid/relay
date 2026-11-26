@@ -1,6 +1,7 @@
 """Identifier and path types shared by every contract."""
 
 import re
+import unicodedata
 from typing import Annotated
 
 from pydantic import AfterValidator, StringConstraints
@@ -94,12 +95,16 @@ def glob_matches(pattern: str, path: str) -> bool:
     return re.fullmatch("".join(parts), path) is not None
 
 
+def fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
 def glob_covers(pattern: str, path: str) -> bool:
     """Whether write access to `pattern` reaches `path`, on a case-insensitive filesystem too.
 
     A pattern that names a directory covers everything under it.
     """
-    pattern, path = pattern.casefold(), path.casefold()
+    pattern, path = fold(pattern), fold(path)
     segments = path.split("/")
     return any(
         glob_matches(pattern, "/".join(segments[:count])) for count in range(1, len(segments) + 1)

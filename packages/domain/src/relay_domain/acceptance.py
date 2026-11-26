@@ -12,6 +12,7 @@ from relay_domain.identifiers import (
     Sha256,
     Slug,
     VersionedRef,
+    fold,
     glob_covers,
 )
 from relay_domain.manifest import RunManifest, TaskKind
@@ -110,6 +111,27 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
     return problems
 
 
+def _literal_prefix(glob: str) -> list[str]:
+    segments = []
+    for segment in fold(glob).split("/"):
+        if any(char in segment for char in "*?"):
+            break
+        segments.append(segment)
+    return segments
+
+
+def certainly_covers(pin: str, writable: str) -> bool:
+    """Whether every path `writable` can match lies under `pin`, which must be a directory or `dir/**`."""
+    if fold(pin) == fold(writable):
+        return True
+    segments = fold(pin).split("/")
+    if segments[-1] == "**":
+        segments = segments[:-1]
+    if any(char in segment for segment in segments for char in "*?"):
+        return False
+    return _literal_prefix(writable)[: len(segments)] == segments
+
+
 def _unwritable_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
     problems: list[str] = []
     for task in manifest.tasks:
@@ -123,7 +145,7 @@ def _unwritable_problems(manifest: RunManifest, defined: dict[str, CheckDefiniti
             protected
             and task.writable_paths
             and all(
-                any(glob_covers(pin, pattern) for pin in protected)
+                any(certainly_covers(pin, pattern) for pin in protected)
                 for pattern in task.writable_paths
             )
         ):
@@ -149,9 +171,9 @@ def bundle_warnings(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
             if check.id in task.acceptance_checks:
                 continue
             for pattern in task.writable_paths:
-                if any(glob_covers(pin, pattern) for pin in check.protected_paths):
+                if any(certainly_covers(pin, pattern) for pin in check.protected_paths):
                     warnings.append(
                         f"task {task.id} may write {pattern}, which check {check.id} protects, "
-                        "so the combined candidate will be refused if it does"
+                        "so the task's candidate will be refused if it does"
                     )
     return warnings

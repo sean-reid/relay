@@ -307,6 +307,7 @@ class _Session(Session):
                 f"verify-{attempt.attempt_id}",
                 self.directory,
                 f"tasks/{task.id}/attempts/{attempt.number}/checks",
+                self._run_definitions(),
             )
         except GitError as error:
             self._turn_down(record, attempt, error)
@@ -382,27 +383,35 @@ class _Session(Session):
         target = RunState.INCOMPLETE if TaskState.ACCEPTED in states else RunState.FAILED
         return self._move_run(target, f"failed tasks: {', '.join(failed)}")
 
-    def _combined(self) -> RunRecord:
-        if self.record.state is RunState.RUNNING:
-            self._move_run(RunState.VERIFYING, "every task was accepted")
-        candidate = self._candidate()
+    def _run_definitions(self) -> list[CheckDefinition]:
         definitions: dict[str, CheckDefinition] = {}
         for task in self.manifest.tasks:
             for check_id in task.acceptance_checks:
                 definitions.setdefault(check_id, self.acceptance.check(check_id))
-        violations = protected_problems(
-            self.workspace.changed_paths(self.record.source_commit, candidate.head),
-            list(definitions.values()),
-        )
+        return list(definitions.values())
+
+    def _combined(self) -> RunRecord:
+        if self.record.state is RunState.RUNNING:
+            self._move_run(RunState.VERIFYING, "every task was accepted")
+        candidate = self._candidate()
+        definitions = self._run_definitions()
+        try:
+            violations = protected_problems(
+                self.workspace.changed_paths(self.record.source_commit, candidate.head),
+                definitions,
+            )
+        except GitError as error:
+            return self._move_run(
+                RunState.FAILED, f"git could not process the combined candidate: {error}"
+            )
         if violations:
             return self._move_run(
                 RunState.FAILED,
                 f"the combined candidate changed protected paths: {'; '.join(violations)}",
-                ("candidate.json",),
             )
         checks = checked(
             self.workspace,
-            list(definitions.values()),
+            definitions,
             candidate.head,
             "combined",
             self.directory,
