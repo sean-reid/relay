@@ -3048,12 +3048,14 @@ name = "relay-cli"
 version = "0.0.0"
 source = { editable = "packages/cli" }
 dependencies = [
+    { name = "pyyaml" },
     { name = "relay-domain" },
     { name = "typer" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "relay-domain", editable = "packages/domain" },
     { name = "typer", specifier = ">=0.29.2" },
 ]

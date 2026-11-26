@@ -8,9 +8,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import ValidationError
 
-from relay_cli.gitio import git
+from relay_cli.gitio import GitError, git
 from relay_cli.source import Capture, capture, write_bundle
 from relay_domain.acceptance import AcceptanceManifest, bundle_problems
 from relay_domain.bundle import (
@@ -59,20 +60,18 @@ def prepare(
 ) -> Prepared:
     """Capture the source, validate every bundle file, and write the index and the report."""
     result = Prepared(directory=directory)
-    for stale in (INDEX_FILE, SOURCE_FILE):
+    for stale in (INDEX_FILE, SOURCE_FILE, SOURCE_BUNDLE_FILE):
         (directory / stale).unlink(missing_ok=True)
     run_path = directory / RUN_FILE
     manifest = _load_manifest(run_path, result)
     if manifest is None:
         return _finish(result)
 
-    bundle_name = manifest.source.source_bundle or SOURCE_BUNDLE_FILE
-    reserved = {RUN_FILE, DECISIONS_FILE, SOURCE_FILE, INDEX_FILE, *REPORT_FILES}
-    reserved |= {manifest.brief, manifest.context, manifest.acceptance.checks_manifest}
-    if bundle_name in reserved or bundle_name.startswith(f"{ATTACHMENTS_DIR}/"):
-        result.problems.append(f"source_bundle {bundle_name} is the name of another bundle file")
+    if manifest.source.source_bundle not in (None, SOURCE_BUNDLE_FILE):
+        result.problems.append(
+            f"{RUN_FILE}: source.source_bundle is {SOURCE_BUNDLE_FILE}, the file prepare writes"
+        )
         return _finish(result)
-    (directory / bundle_name).unlink(missing_ok=True)
 
     captured = capture(repo, include, exclude, ignore=directory)
     result.source = captured
@@ -105,7 +104,11 @@ def prepare(
     if result.problems:
         return _finish(result)
 
-    digest = write_bundle(repo, captured.commit, directory / bundle_name)
+    try:
+        digest = write_bundle(repo, captured.commit, directory / SOURCE_BUNDLE_FILE)
+    except (GitError, OSError) as error:
+        result.problems.append(f"could not write {SOURCE_BUNDLE_FILE}: {error}")
+        return _finish(result)
     record = SourceRecord(
         schema_version="1.0",
         repository=manifest.source.repository,
@@ -116,7 +119,7 @@ def prepare(
         excluded_paths=captured.excluded,
         submodules=captured.submodules,
         lfs_paths=captured.lfs_paths,
-        source_bundle=bundle_name,
+        source_bundle=SOURCE_BUNDLE_FILE,
         source_bundle_sha256=digest,
     )
     (directory / SOURCE_FILE).write_text(_dump(record.model_dump(mode="json")))
@@ -141,7 +144,7 @@ def _dump(data: Any) -> str:
 def _load_manifest(path: Path, result: Prepared) -> RunManifest | None:
     try:
         return RunManifest.model_validate(load_yaml(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, yaml.YAMLError) as error:
         result.problems.append(f"{path.name}: {_brief(error)}")
         return None
 
@@ -164,6 +167,8 @@ def _brief(error: Exception) -> str:
         )
     if isinstance(error, FileNotFoundError):
         return "is missing"
+    if isinstance(error, yaml.YAMLError):
+        return " ".join(str(error).split())
     return str(error)
 
 
@@ -256,7 +261,7 @@ def _list_files(directory: Path, result: Prepared) -> tuple[BundleFile, ...]:
         manifest.acceptance.checks_manifest,
         DECISIONS_FILE,
         SOURCE_FILE,
-        manifest.source.source_bundle or SOURCE_BUNDLE_FILE,
+        SOURCE_BUNDLE_FILE,
     }
     files: list[BundleFile] = []
     for path in sorted(directory.rglob("*")):

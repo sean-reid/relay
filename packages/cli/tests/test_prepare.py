@@ -208,17 +208,32 @@ def test_unusual_untracked_names_do_not_break_the_record(repo: Repo, handoff: Pa
     assert record.excluded_paths == ("caf\u00e9.md", "pages/[id].tsx")
 
 
-def test_the_source_bundle_cannot_take_another_files_name(repo: Repo, handoff: Path) -> None:
-    text = (
-        (handoff / "run.yaml")
-        .read_text()
-        .replace("source_bundle: source.bundle", "source_bundle: brief.md")
+@pytest.mark.parametrize(
+    "name", ["brief.md", "Run.yaml", "attachments/notes.pdf", "sub/out.bundle"]
+)
+def test_the_source_bundle_has_one_name_and_never_replaces_a_file(
+    repo: Repo, handoff: Path, name: str
+) -> None:
+    (handoff / "attachments").mkdir()
+    (handoff / "attachments" / "notes.pdf").write_bytes(b"%PDF-1.7 keep me")
+    text = (handoff / "run.yaml").read_text()
+    (handoff / "run.yaml").write_text(
+        text.replace("source_bundle: source.bundle", f"source_bundle: {name}")
     )
-    (handoff / "run.yaml").write_text(text)
     assert prepare(handoff, repo.root).problems == [
-        "source_bundle brief.md is the name of another bundle file"
+        "run.yaml: source.source_bundle is source.bundle, the file prepare writes"
     ]
     assert (handoff / "brief.md").read_text().startswith("# Goal")
+    assert (handoff / "run.yaml").is_file()
+    assert (handoff / "attachments" / "notes.pdf").read_bytes() == b"%PDF-1.7 keep me"
+
+
+def test_an_invalid_manifest_still_clears_an_earlier_bundle(repo: Repo, handoff: Path) -> None:
+    assert prepare(handoff, repo.root).ready
+    (handoff / "run.yaml").write_text("schema_version: [unclosed\n")
+    assert not prepare(handoff, repo.root).ready
+    for name in ("bundle.json", "source.json", "source.bundle"):
+        assert not (handoff / name).exists(), name
 
 
 def test_finder_metadata_is_not_a_stray_file(repo: Repo, handoff: Path) -> None:
