@@ -1,7 +1,6 @@
 """Owner login for agentctl: OAuth authorization code flow with PKCE, token storage, refresh."""
 
 import base64
-import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -10,14 +9,11 @@ import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
-import keyring
-import keyring.errors
-
-SERVICE = "relay-agentctl"
 DEFAULT_SCOPES = "openid email"
 REFRESH_MARGIN_SECONDS = 60
 REQUEST_TIMEOUT_SECONDS = 10
@@ -40,24 +36,11 @@ class TokenStore(Protocol):
     def get(self, account: str) -> str | None: ...
     def set(self, account: str, value: str) -> None: ...
     def delete(self, account: str) -> None: ...
-
-
-class KeyringStore:
-    """Stores entries in the platform keyring (the Keychain on macOS)."""
-
-    def get(self, account: str) -> str | None:
-        return keyring.get_password(SERVICE, account)
-
-    def set(self, account: str, value: str) -> None:
-        keyring.set_password(SERVICE, account, value)
-
-    def delete(self, account: str) -> None:
-        with contextlib.suppress(keyring.errors.PasswordDeleteError):
-            keyring.delete_password(SERVICE, account)
+    def exclusive(self) -> AbstractContextManager[None]: ...
 
 
 class MemoryStore:
-    """Keeps entries in a dict, for tests and machines without a keychain."""
+    """Keeps entries in a dict."""
 
     def __init__(self) -> None:
         self.entries: dict[str, str] = {}
@@ -70,6 +53,9 @@ class MemoryStore:
 
     def delete(self, account: str) -> None:
         self.entries.pop(account, None)
+
+    def exclusive(self) -> AbstractContextManager[None]:
+        return nullcontext()
 
 
 @dataclass(frozen=True)
@@ -256,6 +242,11 @@ def _tokens(
 
 def access_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
     """Return a valid access token, refreshing it when under a minute remains."""
+    with store.exclusive():
+        return _current_token(config, store, now)
+
+
+def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
     stored = Tokens.load(store.get(config.client_id))
     if stored is None:
         raise LoginRequiredError("not logged in; run agentctl login")

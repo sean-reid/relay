@@ -2,9 +2,9 @@
 
 import webbrowser
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
 
-import keyring.errors
 import typer
 
 from relay_cli.auth import (
@@ -12,7 +12,6 @@ from relay_cli.auth import (
     AuthConfig,
     AuthError,
     ConfigError,
-    KeyringStore,
     Pkce,
     Tokens,
     TokenStore,
@@ -24,6 +23,7 @@ from relay_cli.auth import (
     revoke,
 )
 from relay_cli.callback import CALLBACK_PATH, CallbackListener, PortInUseError
+from relay_cli.tokenstore import FileStore, TokenStoreError, default_directory
 
 AuthUrlOption = Annotated[
     str | None,
@@ -45,6 +45,14 @@ ScopesOption = Annotated[
         help="Space separated scopes to request. Add the API's runs:read and runs:write scopes.",
     ),
 ]
+AuthDirOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--auth-dir",
+        envvar="RELAY_AUTH_DIR",
+        help="Directory holding the stored login. Defaults to ~/.relay/auth.",
+    ),
+]
 
 
 def _fail(message: str, code: int) -> typer.Exit:
@@ -52,20 +60,23 @@ def _fail(message: str, code: int) -> typer.Exit:
     return typer.Exit(code)
 
 
-def _store(context: typer.Context) -> TokenStore:
-    return context.obj if isinstance(context.obj, TokenStore) else KeyringStore()
+def _store(context: typer.Context, auth_dir: Path | None) -> TokenStore:
+    if isinstance(context.obj, TokenStore):
+        return context.obj
+    return FileStore(auth_dir or default_directory())
 
 
 def login(
     context: typer.Context,
     auth_url: AuthUrlOption = None,
     client_id: ClientIdOption = None,
+    auth_dir: AuthDirOption = None,
     scopes: ScopesOption = DEFAULT_SCOPES,
     port: Annotated[int, typer.Option(help="Loopback port for the redirect.")] = 8976,
     timeout: Annotated[float, typer.Option(help="Seconds to wait for the browser.")] = 300,
     no_browser: Annotated[bool, typer.Option(help="Print the URL without opening it.")] = False,
 ) -> None:
-    """Sign in as the owner through the browser and keep the tokens in the keychain."""
+    """Sign in as the owner through the browser and keep the tokens in a private file."""
     try:
         config = AuthConfig.create(auth_url, client_id, scopes)
     except ConfigError as error:
@@ -93,16 +104,16 @@ def login(
     except OSError as error:
         raise _fail(f"could not reach the sign-in service: {error}", 2) from None
     try:
-        _store(context).set(config.client_id, tokens.dump())
-    except keyring.errors.KeyringError as error:
+        _store(context, auth_dir).set(config.client_id, tokens.dump())
+    except TokenStoreError as error:
         raise _fail(f"could not store the login: {error}", 2) from None
     typer.echo(f"logged in as {tokens.email or 'an unnamed account'}")
 
 
-def _stored(context: typer.Context, client_id: str) -> Tokens | None:
+def _stored(context: typer.Context, client_id: str, auth_dir: Path | None) -> Tokens | None:
     try:
-        return Tokens.load(_store(context).get(client_id))
-    except keyring.errors.KeyringError as error:
+        return Tokens.load(_store(context, auth_dir).get(client_id))
+    except TokenStoreError as error:
         raise _fail(f"could not read the stored login: {error}", 2) from None
 
 
@@ -110,6 +121,7 @@ def logout(
     context: typer.Context,
     auth_url: AuthUrlOption = None,
     client_id: ClientIdOption = None,
+    auth_dir: AuthDirOption = None,
 ) -> None:
     """Remove the stored login and ask the provider to revoke its refresh token."""
     try:
@@ -117,7 +129,7 @@ def logout(
         base = check_url(auth_url) if auth_url else None
     except ConfigError as error:
         raise _fail(str(error), 2) from None
-    stored = _stored(context, account)
+    stored = _stored(context, account, auth_dir)
     if stored is not None and stored.refresh_token:
         if base is None:
             typer.echo("warning: RELAY_AUTH_URL is not set, so the token was not revoked", err=True)
@@ -127,19 +139,21 @@ def logout(
             except (AuthError, OSError) as error:
                 typer.echo(f"warning: {error}", err=True)
     try:
-        _store(context).delete(account)
-    except keyring.errors.KeyringError as error:
+        _store(context, auth_dir).delete(account)
+    except TokenStoreError as error:
         raise _fail(f"could not remove the stored login: {error}", 2) from None
     typer.echo("logged out")
 
 
-def whoami(context: typer.Context, client_id: ClientIdOption = None) -> None:
+def whoami(
+    context: typer.Context, client_id: ClientIdOption = None, auth_dir: AuthDirOption = None
+) -> None:
     """Show who is logged in and when the access token expires."""
     try:
         account = require_client_id(client_id)
     except ConfigError as error:
         raise _fail(str(error), 2) from None
-    stored = _stored(context, account)
+    stored = _stored(context, account, auth_dir)
     if stored is None:
         raise _fail("no one is logged in; run agentctl login", 1)
     expires = datetime.fromtimestamp(stored.expires_at, UTC)

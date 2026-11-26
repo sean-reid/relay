@@ -111,6 +111,7 @@ class FakeIdp:
                 return 400, {"error": "invalid_grant"}
             fresh = secrets.token_hex(12) if self.rotate_refresh else None
             if fresh:
+                del self.refresh_tokens[form["refresh_token"]]
                 self.grant_refresh(fresh)
             return 200, self._issue(None, refresh=fresh)
         original = self.codes.pop(form.get("code", ""), None)

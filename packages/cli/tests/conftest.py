@@ -18,6 +18,13 @@ def git_isolation(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
         yield
 
 
+@pytest.fixture(autouse=True)
+def auth_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    directory = tmp_path / "auth"
+    monkeypatch.setenv("RELAY_AUTH_DIR", str(directory))
+    return directory
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Repo:
     root = tmp_path / "project"

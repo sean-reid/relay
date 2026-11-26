@@ -9,13 +9,14 @@ from relay_cli.auth import (
     LoginRequiredError,
     MemoryStore,
     Tokens,
+    TokenStore,
     access_token,
 )
 
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 
 
-def seed(store: MemoryStore, *, left: float, refresh: str | None = "refresh-1") -> None:
+def seed(store: TokenStore, *, left: float, refresh: str | None = "refresh-1") -> None:
     tokens = Tokens("stored-access", refresh, NOW.timestamp() + left, "owner@example.com", "sub-1")
     store.set(CLIENT_ID, tokens.dump())
 

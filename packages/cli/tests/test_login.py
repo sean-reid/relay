@@ -5,6 +5,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -370,3 +371,33 @@ def test_whoami_when_nobody_is_logged_in() -> None:
     result = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID], obj=MemoryStore())
     assert result.exit_code == 1
     assert "no one is logged in" in result.output
+
+
+def test_login_whoami_logout_through_the_private_file(idp: FakeIdp, auth_directory: Path) -> None:
+    args = ["--client-id", CLIENT_ID]
+    with Browser():
+        result = runner.invoke(
+            app, ["login", "--auth-url", idp.url, *args, "--port", "0", "--no-browser"]
+        )
+    assert result.exit_code == 0, result.output
+    assert auth_directory.stat().st_mode & 0o777 == 0o700
+    (file,) = auth_directory.glob("*.json")
+    assert file.stat().st_mode & 0o777 == 0o600
+    stored = Tokens.load(file.read_text())
+    assert stored is not None
+    assert stored.access_token not in result.output
+    whoami = runner.invoke(app, ["whoami", *args])
+    assert whoami.exit_code == 0, whoami.output
+    assert whoami.output.splitlines()[0] == EMAIL
+    out = runner.invoke(app, ["logout", "--auth-url", idp.url, *args])
+    assert out.exit_code == 0, out.output
+    assert list(auth_directory.glob("*.json")) == []
+    assert idp.revoke_requests[0]["token"] == stored.refresh_token
+
+
+def test_unsafe_store_is_an_error_not_a_traceback(idp: FakeIdp, auth_directory: Path) -> None:
+    auth_directory.mkdir(mode=0o755)
+    auth_directory.chmod(0o755)
+    result = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID])
+    assert result.exit_code == 2
+    assert "0700" in result.output
