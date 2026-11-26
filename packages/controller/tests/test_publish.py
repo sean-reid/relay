@@ -3,11 +3,13 @@ import os
 import shutil
 import stat
 import subprocess
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
+from fake_github import APP_ID, FakeGitHub, private_pem
 from memory_pulls import MemoryPulls
 from slice_support import OWNER, scripted, submit_local_slice
 from typer.testing import CliRunner
@@ -395,7 +397,7 @@ def test_the_app_push_environment_reads_no_global_or_system_configuration(
 
 
 def test_the_app_remote_defaults_to_https_and_the_owner_remote_to_ssh() -> None:
-    assert default_remote("OWNER/REPO", TOKEN) == "https://github.com/OWNER/REPO.git"
+    assert default_remote("OWNER/REPO", True) == "https://github.com/OWNER/REPO.git"
     assert default_remote("OWNER/REPO") == "git@github.com:OWNER/REPO.git"
 
 
@@ -426,25 +428,120 @@ def test_the_command_publishes_to_a_relative_remote(
     assert result.output == f"published as owner\n{ready.branch}  {ready.pulls.opened[0].url}\n"
 
 
-def test_the_command_publishes_as_the_app_by_default(
-    ready: Published, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    signed_in: list[str] = []
+@pytest.fixture
+def github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGitHub]:
+    fake = FakeGitHub()
+    fake.installed.add("OWNER/REPO")
+    fake.start()
+    key = tmp_path / "app.pem"
+    key.write_bytes(private_pem(fake.key))
+    key.chmod(0o600)
+    monkeypatch.setenv("RELAY_GITHUB_APP_ID", APP_ID)
+    monkeypatch.setenv("RELAY_GITHUB_APP_KEY_FILE", str(key))
+    monkeypatch.setenv("RELAY_GITHUB_API", fake.url)
+    yield fake
+    fake.stop()
 
-    def sign_in(repository: str) -> tuple[str, MemoryPulls]:
-        signed_in.append(repository)
-        return TOKEN, ready.pulls
 
-    monkeypatch.setattr(cli, "sign_in", sign_in)
-    result = runner.invoke(
+def _as_app(ready: Published, *args: str) -> Any:
+    return runner.invoke(
         app,
-        ["publish", ready.run_id, "--remote", str(ready.remote), "--store", str(ready.store.root)],
+        [
+            "publish",
+            ready.run_id,
+            "--remote",
+            str(ready.remote),
+            *args,
+            "--store",
+            str(ready.store.root),
+        ],
     )
+
+
+def test_the_command_publishes_as_the_app_through_the_api_by_default(
+    ready: Published, github: FakeGitHub
+) -> None:
+    result = _as_app(ready)
     assert result.exit_code == 0, result.output
-    assert signed_in == ["OWNER/REPO"]
+    (pull,) = github.pulls
+    assert (pull["repository"], pull["branch"], pull["base"]) == (
+        "OWNER/REPO",
+        ready.branch,
+        "main",
+    )
+    assert result.output == f"published as app\n{ready.branch}  {pull['html_url']}\n"
+    assert github.minted == [
+        {"repositories": ["REPO"], "permissions": {"contents": "write", "pull_requests": "write"}}
+    ]
     assert ready.remote_branch() == ready.head
-    assert result.output == f"published as app\n{ready.branch}  {ready.pulls.opened[0].url}\n"
     assert ready.run().state is RunState.COMPLETED_WITH_PR
+    sent = len(github.requests)
+    again = _as_app(ready)
+    assert again.output == f"{ready.branch}  {pull['html_url']}\n"
+    assert len(github.requests) == sent
+
+
+def test_a_run_that_is_refused_never_reaches_github(
+    repo: Repo, store: LocalStore, tmp_path: Path, github: FakeGitHub
+) -> None:
+    run_id = submit_local_slice(repo, store)
+    result = runner.invoke(app, ["publish", run_id, "--store", str(store.root)])
+    assert result.exit_code == 1
+    assert "queued" in result.output
+    assert github.requests == []
+
+
+@pytest.mark.parametrize(
+    "remote", ["git@evil.example:OWNER/REPO.git", "https://evil.example/OWNER/REPO.git", "origin"]
+)
+def test_the_apps_token_cannot_be_aimed_at_another_remote(
+    ready: Published, github: FakeGitHub, remote: str
+) -> None:
+    result = runner.invoke(
+        app, ["publish", ready.run_id, "--remote", remote, "--store", str(ready.store.root)]
+    )
+    assert result.exit_code == 1
+    assert "nothing was pushed" in result.output
+    assert github.requests == []
+    assert ready.run().state is RunState.PUBLISHING
+
+
+def test_an_unexpected_failure_prints_the_class_and_nothing_else(
+    ready: Published, github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def explode(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError(f"boom {TOKEN} {args!r}")
+
+    monkeypatch.setattr(cli, "publish_run", explode)
+    result = _as_app(ready)
+    assert result.exit_code == 1
+    assert result.output == "publish failed unexpectedly (RuntimeError)\n"
+    assert TOKEN not in result.output
+
+
+@pytest.mark.parametrize("base", ["not a url", "http://[::1", "http://127.0.0.1:1"])
+def test_a_bad_api_base_is_a_plain_refusal(
+    ready: Published, github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, base: str
+) -> None:
+    monkeypatch.setenv("RELAY_GITHUB_API", base)
+    result = _as_app(ready)
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert "RELAY_GITHUB_API" in result.output or "could not be reached" in result.output
+    assert ready.run().state is RunState.PUBLISHING
+
+
+def test_git_output_never_carries_the_credential_into_a_message(
+    ready: Published, tmp_path: Path
+) -> None:
+    header = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    hook = ready.remote / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\necho 'saw {TOKEN} and {header}' >&2\nexit 1\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+    with pytest.raises(PublishError, match="redacted") as refused:
+        ready.go(token=TOKEN)
+    assert TOKEN not in str(refused.value)
+    assert header not in str(refused.value)
 
 
 def test_the_app_is_refused_without_its_configuration(

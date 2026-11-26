@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -126,8 +126,11 @@ def branch_name(run_id: str) -> str:
     return f"relay/run-{run_id[:8]}"
 
 
-def default_remote(repository: str, token: str | None = None) -> str:
-    if token is not None:
+GITHUB_URL = "https://github.com/"
+
+
+def default_remote(repository: str, app: bool = False) -> str:
+    if app:
         return f"https://github.com/{repository}.git"
     return f"git@github.com:{repository}.git"
 
@@ -137,7 +140,7 @@ def refuse_option_like(remote: str | None) -> None:
         raise PublishError(f"{remote} is not a remote; it starts with a dash")
 
 
-def push_environment(token: str, home: Path) -> dict[str, str]:
+def push_environment(token: str, home: Path, scope: str = GITHUB_URL) -> dict[str, str]:
     """The only environment an App push runs in: no personal credential, config, or url rewrite."""
     credentials = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     return {
@@ -149,7 +152,7 @@ def push_environment(token: str, home: Path) -> dict[str, str]:
         "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": "credential.helper",
         "GIT_CONFIG_VALUE_0": "",
-        "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
+        "GIT_CONFIG_KEY_1": f"http.{scope}.extraheader",
         "GIT_CONFIG_VALUE_1": f"Authorization: Basic {credentials}",
     }
 
@@ -161,6 +164,27 @@ def _git_environment(token: str | None) -> Iterator[dict[str, str] | None]:
         return
     with tempfile.TemporaryDirectory(prefix="relay-push-") as home:
         yield push_environment(token, Path(home))
+
+
+def refuse_foreign_remote(remote: str) -> None:
+    """With the App's token, only GitHub over HTTPS or a local path may receive a push."""
+    if remote.startswith(GITHUB_URL) or Path(remote).is_absolute():
+        return
+    raise PublishError(
+        f"{remote} is neither {GITHUB_URL}... nor a local path; "
+        "the App's token goes only to GitHub, so nothing was pushed"
+    )
+
+
+def _secrets(env: Mapping[str, str] | None) -> tuple[str, ...]:
+    """The credential in an App push environment, in each form git could echo it."""
+    header = (env or {}).get("GIT_CONFIG_VALUE_1", "")
+    encoded = header.removeprefix("Authorization: Basic ")
+    try:
+        token = base64.b64decode(encoded).decode().partition(":")[2]
+    except ValueError:
+        token = ""
+    return tuple(secret for secret in (header, encoded, token) if secret)
 
 
 def title(run: RunRecord, tasks: int) -> str:
@@ -175,12 +199,12 @@ def publish(
     actor: Actor,
     now: datetime,
     remote: str | None = None,
-    token: str | None = None,
+    token: str | Callable[[], str] | None = None,
 ) -> Published:
     """Push the run's candidate, open or reuse its pull request, and record it on the run.
 
-    With a `token`, git runs in `push_environment` and the remote defaults to HTTPS; without
-    one it runs as the caller.
+    With a `token`, or a function that mints one once the run has passed its checks, git runs
+    in `push_environment` and the remote defaults to HTTPS; without one it runs as the caller.
 
     Each step looks for its own result first, so a call after an interruption finishes only
     what is left.
@@ -203,7 +227,12 @@ def publish(
     if not _has_commit(repo, candidate.head):
         raise PublishError(f"{repo} does not hold the candidate {candidate.head}")
 
-    where = located(remote or default_remote(run.repository, token))
+    where = located(remote or default_remote(run.repository, token is not None))
+    if token is not None:
+        refuse_foreign_remote(where)
+        secret = token() if callable(token) else token
+    else:
+        secret = None
     found = pulls.find(run.repository, branch, run.target_branch)
     mine = next((pull for pull in found if pull.head == candidate.head), None)
     taken = next(
@@ -223,7 +252,7 @@ def publish(
         url = mine.url
         rationale = f"{mine.url} was merged before publishing finished"
     else:
-        with _git_environment(token) as env:
+        with _git_environment(secret) as env:
             body = "" if mine else _body(store, run, _target_head(repo, where, run, env))
             _push(repo, where, candidate.head, branch, env)
         url = (
@@ -308,7 +337,10 @@ def _plain_git(repo: Path, env: Mapping[str, str] | None, *args: str) -> str:
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False, env=env
     )
     if done.returncode != 0:
-        raise PublishError(f"git {args[0]} failed: {done.stderr.strip()}")
+        message = done.stderr.strip()
+        for secret in _secrets(env):
+            message = message.replace(secret, "[redacted]")
+        raise PublishError(f"git {args[0]} failed: {message}")
     return done.stdout
 
 

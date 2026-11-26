@@ -1,8 +1,12 @@
+import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fake_github import (
     APP_ID,
     HEAD_SHA,
@@ -17,12 +21,12 @@ from relay_cli.github_app import (
     APP_ID_VARIABLE,
     KEY_FILE_VARIABLE,
     AppConfig,
+    AppSession,
     GitHubApp,
     app_jwt,
     configuration,
     installation_token,
     read_key,
-    sign_in,
 )
 from relay_cli.publish import Found, PublishError, PullState
 
@@ -159,18 +163,15 @@ def test_the_configuration_reads_the_environment_and_the_api_override() -> None:
     assert local.api == "http://127.0.0.1:1"
 
 
-def test_sign_in_returns_the_token_and_a_working_client(
+def test_a_session_contacts_github_only_when_it_is_used(
     github: FakeGitHub, config: AppConfig
 ) -> None:
-    env = {
-        APP_ID_VARIABLE: APP_ID,
-        KEY_FILE_VARIABLE: str(config.key_file),
-        API_VARIABLE: github.url,
-    }
-    token, pulls = sign_in(REPOSITORY, env)
-    assert token == TOKEN
-    assert pulls.find(REPOSITORY, BRANCH, "main") == ()
-    pulls.close()
+    session = AppSession(REPOSITORY, config)
+    assert not github.requests
+    assert session.find(REPOSITORY, BRANCH, "main") == ()
+    assert session.token() == TOKEN
+    assert len(github.minted) == 1
+    session.close()
 
 
 def test_find_maps_open_merged_and_closed_and_ranks_them(
@@ -187,8 +188,12 @@ def test_find_maps_open_merged_and_closed_and_ranks_them(
         Found(closed, PullState.CLOSED, "c" * 40),
     )
     (request,) = github.requests
-    assert "head=sean-reid:relay/run-abcd1234" in request.path
-    assert "state=all" in request.path
+    assert parse_qs(urlsplit(request.path).query) == {
+        "head": ["sean-reid:relay/run-abcd1234"],
+        "base": ["main"],
+        "state": ["all"],
+        "per_page": ["100"],
+    }
     assert request.authorization == f"Bearer {TOKEN}"
 
 
@@ -245,6 +250,7 @@ def test_a_second_rate_limit_is_an_error_and_is_not_retried_again(github: FakeGi
         Reply(403, "Resource not accessible by integration"),
         Reply(500, "boom", {"Retry-After": "1"}),
         Reply(429, "slow down", {"Retry-After": "3600"}),
+        Reply(403, "Resource not accessible by integration", {"Retry-After": "1"}),
     ],
 )
 def test_nothing_but_a_rate_limit_with_a_short_retry_after_is_retried(
@@ -264,5 +270,186 @@ def test_nothing_but_a_rate_limit_with_a_short_retry_after_is_retried(
 def test_an_unreachable_api_is_an_error_without_the_token() -> None:
     pulls = GitHubApp(TOKEN, "http://127.0.0.1:1")
     with pytest.raises(PublishError, match="could not be reached") as refused:
+        pulls.find(REPOSITORY, BRANCH, "main")
+    assert TOKEN not in str(refused.value)
+
+
+def test_a_primary_rate_limit_waits_for_the_reset_and_retries_once(github: FakeGitHub) -> None:
+    waited: list[float] = []
+    reset = str(int(time.time()) + 2)
+    github.script(
+        Reply(403, "API limit", {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset})
+    )
+    pulls = GitHubApp(TOKEN, github.url, sleep=waited.append)
+    assert pulls.find(REPOSITORY, BRANCH, "main") == ()
+    assert len(waited) == 1
+    assert 0 <= waited[0] <= 3
+    assert len(github.requests) == 2
+
+
+def test_a_reset_that_is_far_off_is_not_waited_for(github: FakeGitHub) -> None:
+    waited: list[float] = []
+    reset = str(int(time.time()) + 3600)
+    github.script(
+        Reply(403, "API limit", {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset})
+    )
+    pulls = GitHubApp(TOKEN, github.url, sleep=waited.append)
+    with pytest.raises(PublishError, match="403"):
+        pulls.find(REPOSITORY, BRANCH, "main")
+    assert waited == []
+
+
+def test_a_repeating_next_link_stops_at_the_page_cap(github: FakeGitHub) -> None:
+    github.endless = True
+    github.page_size = 1
+    github.plant(REPOSITORY, BRANCH, "main", "open", "a" * 40)
+    with pytest.raises(PublishError, match="more than 50 pages"):
+        GitHubApp(TOKEN, github.url).find(REPOSITORY, BRANCH, "main")
+    assert len(github.requests) == 50
+
+
+def test_branch_names_are_encoded_in_the_query(github: FakeGitHub) -> None:
+    base = "release&state=open#x"
+    url = github.plant(REPOSITORY, BRANCH, base, "open", "a" * 40)
+    found = GitHubApp(TOKEN, github.url).find(REPOSITORY, BRANCH, base)
+    assert [pull.url for pull in found] == [url]
+    query = urlsplit(github.requests[0].path).query
+    assert "&state=open" not in query
+    assert "#" not in query
+
+
+@pytest.mark.parametrize("status", [403, 422])
+def test_a_refused_mint_says_the_app_lacks_write_permission(
+    github: FakeGitHub, config: AppConfig, status: int
+) -> None:
+    github.refusals["access_tokens"] = Reply(status, "Resource not accessible")
+    with pytest.raises(PublishError, match="lacks Contents or Pull requests write") as refused:
+        installation_token(config, REPOSITORY)
+    assert REPOSITORY in str(refused.value)
+    _no_secret_in(str(refused.value), github)
+
+
+def test_a_rate_limited_mint_is_not_called_a_permission_problem(
+    github: FakeGitHub, config: AppConfig
+) -> None:
+    github.refusals["access_tokens"] = Reply(403, "API rate limit exceeded")
+    with pytest.raises(PublishError, match="rate limit") as refused:
+        installation_token(config, REPOSITORY)
+    assert "lacks" not in str(refused.value)
+
+
+@pytest.mark.parametrize("suffix", ["installation", "access_tokens"])
+def test_a_renamed_repository_is_named_in_the_refusal(
+    github: FakeGitHub, config: AppConfig, suffix: str
+) -> None:
+    github.refusals[suffix] = Reply(301, "Moved Permanently")
+    with pytest.raises(PublishError, match="moved or been renamed") as refused:
+        installation_token(config, REPOSITORY)
+    assert REPOSITORY in str(refused.value)
+    _no_secret_in(str(refused.value), github)
+
+
+def test_a_key_owned_by_another_user_is_refused(
+    config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(config.key_file).st_uid + 1)
+    with pytest.raises(PublishError, match="owned by another user"):
+        read_key(config.key_file)
+
+
+def test_a_directory_and_an_oversized_file_are_not_keys(tmp_path: Path, config: AppConfig) -> None:
+    with pytest.raises(PublishError, match="not a regular file"):
+        read_key(tmp_path)
+    config.key_file.write_bytes(b"x" * (64 * 1024 + 1))
+    with pytest.raises(PublishError, match="not a key"):
+        read_key(config.key_file)
+
+
+def test_the_checks_read_the_descriptor_not_the_path(
+    config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = config.key_file.read_bytes()
+    loose = tmp_path / "loose.pem"
+    loose.write_bytes(b"swapped after the open")
+    loose.chmod(0o644)
+    real_open = os.open
+    opened: list[int] = []
+
+    def swapping(path: Path, flags: int, *args: int) -> int:
+        descriptor = real_open(path, flags, *args)
+        opened.append(descriptor)
+        os.replace(loose, path)
+        return descriptor
+
+    inspected: list[int] = []
+    real_fstat = os.fstat
+
+    def recording(descriptor: int) -> os.stat_result:
+        inspected.append(descriptor)
+        return real_fstat(descriptor)
+
+    monkeypatch.setattr(os, "open", swapping)
+    monkeypatch.setattr(os, "fstat", recording)
+    assert read_key(config.key_file) == original
+    assert inspected == opened
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        real_fstat(opened[0])
+
+
+def test_the_descriptor_is_closed_when_a_check_refuses(
+    config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config.key_file.chmod(0o644)
+    opened: list[int] = []
+    real_open = os.open
+
+    def recording(path: Path, flags: int, *args: int) -> int:
+        opened.append(real_open(path, flags, *args))
+        return opened[-1]
+
+    monkeypatch.setattr(os, "open", recording)
+    with pytest.raises(PublishError, match="chmod 600"):
+        read_key(config.key_file)
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(opened[0])
+
+
+def test_a_password_protected_key_is_refused_without_the_password(
+    github: FakeGitHub, config: AppConfig
+) -> None:
+    encrypted = github.key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(b"hunter2-passphrase"),
+    )
+    config.key_file.write_bytes(encrypted)
+    with pytest.raises(PublishError, match="unencrypted") as refused:
+        installation_token(config, REPOSITORY)
+    assert "hunter2" not in str(refused.value)
+    assert not github.requests
+
+
+def test_a_key_that_is_not_rsa_is_refused(github: FakeGitHub, config: AppConfig) -> None:
+    other = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    config.key_file.write_bytes(other)
+    with pytest.raises(PublishError, match="RSA"):
+        installation_token(config, REPOSITORY)
+    assert not github.requests
+
+
+@pytest.mark.parametrize("base", ["not a url", "ftp://example.com", "http://", "/relative"])
+def test_a_malformed_api_base_is_refused_by_name(base: str) -> None:
+    with pytest.raises(PublishError, match=API_VARIABLE):
+        configuration({APP_ID_VARIABLE: "1", KEY_FILE_VARIABLE: "/k", API_VARIABLE: base})
+
+
+@pytest.mark.parametrize("base", ["http://[::1", "http://exa mple.com", "http://127.0.0.1:99999"])
+def test_an_api_base_the_http_client_rejects_is_a_fixed_message(base: str) -> None:
+    pulls = GitHubApp(TOKEN, base)
+    with pytest.raises(PublishError, match=r"could not be reached \(\w+\)") as refused:
         pulls.find(REPOSITORY, BRANCH, "main")
     assert TOKEN not in str(refused.value)

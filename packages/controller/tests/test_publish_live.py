@@ -3,12 +3,14 @@ import json
 import os
 import subprocess
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from relay_cli.github_app import Api, configuration, sign_in
+from relay_cli.github_app import Api, AppSession, configuration
 from relay_cli.publish import Found, GitHubCli, PullState, push_environment
+from relay_controller.workspace import commit_environment
 
 REPOSITORY = os.environ.get("RELAY_LIVE_PUBLISH_REPO", "")
 
@@ -25,9 +27,50 @@ def git_isolation() -> None:
     return
 
 
-def _run(*command: str, cwd: Path | None = None, check: bool = True) -> str:
-    done = subprocess.run(command, capture_output=True, text=True, check=check, cwd=cwd)
+PLACEHOLDER = "relay@localhost.invalid"
+
+
+def _run(
+    *command: str,
+    cwd: Path | None = None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+) -> str:
+    done = subprocess.run(command, capture_output=True, text=True, check=check, cwd=cwd, env=env)
     return done.stdout.strip()
+
+
+def commit_test_change(clone: Path) -> None:
+    """An empty commit that uses no ambient git configuration, checked before anything is pushed."""
+    env = {"PATH": os.environ["PATH"], **commit_environment(datetime.now(UTC))}
+    _run(
+        "git", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty",
+        "-m", "test: live publish check", cwd=clone, env=env,
+    )  # fmt: skip
+    emails = _run("git", "log", "-1", "--format=%ae %ce", cwd=clone, env=env)
+    assert emails == f"{PLACEHOLDER} {PLACEHOLDER}", "the test commit carries a real identity"
+
+
+def test_the_live_test_commit_carries_only_the_placeholder_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[user]\n\tname = Someone\n\temail = someone@example.com\n")
+    for name, value in {"HOME": str(home), "GIT_AUTHOR_EMAIL": "someone@example.com"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    _run("git", "init", "--quiet", cwd=clone)
+    _run("git", "config", "user.email", "local@example.com", cwd=clone)
+    _run("git", "config", "commit.gpgsign", "true", cwd=clone)
+    commit_test_change(clone)
+    assert _run("git", "log", "-1", "--format=%an <%ae> %cn <%ce>", cwd=clone) == (
+        f"relay <{PLACEHOLDER}> relay <{PLACEHOLDER}>"
+    )
+    assert "gpgsig" not in _run("git", "cat-file", "-p", "HEAD", cwd=clone)
 
 
 def _clean_up(branch: str, clone: Path) -> None:
@@ -85,7 +128,8 @@ def _clean_up_as_app(branch: str, clone: Path, env: dict[str, str], token: str) 
 
 @app_only
 def test_the_app_pushes_over_https_and_opens_a_pull_request(tmp_path: Path) -> None:
-    token, pulls = sign_in(REPOSITORY)
+    pulls = AppSession(REPOSITORY, configuration())
+    token = pulls.token()
     branch = f"relay/live-{uuid.uuid4().hex[:8]}"
     clone = tmp_path / "clone"
     home = tmp_path / "home"
@@ -99,7 +143,7 @@ def test_the_app_pushes_over_https_and_opens_a_pull_request(tmp_path: Path) -> N
         head_ref = _run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=clone)
         base = head_ref.removeprefix("origin/")
         _run("git", "switch", "--quiet", "-c", branch, cwd=clone)
-        _run("git", "commit", "--quiet", "--allow-empty", "-m", "test: live app check", cwd=clone)
+        commit_test_change(clone)
         subprocess.run(
             ["git", "push", "--quiet", "origin", branch],
             cwd=clone, env=env, capture_output=True, check=True,

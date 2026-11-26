@@ -53,6 +53,8 @@ class FakeGitHub:
         self.installed: set[str] = set()
         self.pulls: list[dict[str, Any]] = []
         self.page_size = 100
+        self.endless = False
+        self.refusals: dict[str, Reply] = {}
         self.requests: list[Seen] = []
         self.minted: list[Any] = []
         self._script: list[Reply] = []
@@ -131,6 +133,11 @@ class FakeGitHub:
             message = f"{scripted.message} {seen.authorization}"
             self._send(handler, scripted.status, {"message": message}, scripted.headers)
             return
+        for suffix, refusal in self.refusals.items():
+            if split.path.endswith(suffix):
+                message = f"{refusal.message} {seen.authorization}"
+                self._send(handler, refusal.status, {"message": message}, refusal.headers)
+                return
         parts = split.path.strip("/").split("/")
         query = {name: values[0] for name, values in parse_qs(split.query).items()}
         if parts[0] == "app" or parts[-1] == "installation":
@@ -217,7 +224,7 @@ class FakeGitHub:
         size = min(self.page_size, int(query.get("per_page", "30")))
         chunk = matching[(page - 1) * size : page * size]
         headers = {}
-        if page * size < len(matching):
+        if page * size < len(matching) or self.endless:
             following = f"{self.url}/repos/{repository}/pulls?" + "&".join(
                 f"{name}={value}" for name, value in query.items() if name != "page"
             )
