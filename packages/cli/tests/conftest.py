@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from idp_fixture import FakeIdp
 
 from repo_fixture import Repo, isolated_git
 
@@ -15,6 +16,13 @@ REFERENCE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "finite-model-
 def git_isolation(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     with isolated_git(tmp_path_factory.mktemp("home")):
         yield
+
+
+@pytest.fixture(autouse=True)
+def auth_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    directory = tmp_path / "auth"
+    monkeypatch.setenv("RELAY_AUTH_DIR", str(directory))
+    return directory
 
 
 @pytest.fixture
@@ -46,3 +54,9 @@ def handoff(repo: Repo) -> Path:
     decision = {"id": "api-shape", "summary": "Use an iterator API.", "status": "decided"}
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     return directory
+
+
+@pytest.fixture
+def idp() -> Iterator[FakeIdp]:
+    with FakeIdp() as server:
+        yield server

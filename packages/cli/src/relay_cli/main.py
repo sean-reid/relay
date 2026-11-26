@@ -11,6 +11,7 @@ from typing import Annotated, Any
 import typer
 
 from relay_cli.github_app import AppSession, configuration
+from relay_cli.login_commands import login, logout, whoami
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.publish import GitHubCli, PublishError, refuse_option_like
 from relay_cli.publish import publish as publish_run
@@ -47,6 +48,11 @@ app = typer.Typer(
 @app.callback()
 def _root() -> None:
     pass
+
+
+app.command()(login)
+app.command()(logout)
+app.command()(whoami)
 
 
 @app.command()
