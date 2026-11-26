@@ -167,25 +167,11 @@ class FileStore:
             raise TokenStoreError(f"cannot use the parent {parent}: {error.strerror}") from None
         info = os.fstat(descriptor)
         try:
-            self._require_safe_parent(parent, info)
+            require_safe_parent(parent, info)
         except TokenStoreError:
             os.close(descriptor)
             raise
         return descriptor
-
-    @staticmethod
-    def _require_safe_parent(parent: Path, info: os.stat_result) -> None:
-        sticky = bool(info.st_mode & stat.S_ISVTX)
-        if info.st_uid != os.getuid() and not (info.st_uid == 0 and sticky):
-            raise TokenStoreError(
-                f"the parent {parent} is owned by uid {info.st_uid}; use a directory you own"
-            )
-        if info.st_mode & 0o022 and not sticky:
-            mode = stat.S_IMODE(info.st_mode)
-            raise TokenStoreError(
-                f"the parent {parent} is mode {mode:04o}, writable by others; "
-                f"run: chmod go-w {parent}"
-            )
 
     def _require_private(self, info: os.stat_result, *, regular: bool, strict: bool = True) -> None:
         kind = stat.S_ISREG(info.st_mode) if regular else stat.S_ISDIR(info.st_mode)
@@ -196,6 +182,19 @@ class FileStore:
 
     def _unsafe(self, message: str) -> TokenStoreError:
         return TokenStoreError(f"{message} ({self._directory})")
+
+
+def require_safe_parent(parent: Path, info: os.stat_result) -> None:
+    sticky = bool(info.st_mode & stat.S_ISVTX)
+    if info.st_uid != os.getuid() and not (info.st_uid == 0 and sticky):
+        raise TokenStoreError(
+            f"the parent {parent} is owned by uid {info.st_uid}; use a directory you own"
+        )
+    if info.st_mode & 0o022 and not sticky:
+        mode = stat.S_IMODE(info.st_mode)
+        raise TokenStoreError(
+            f"the parent {parent} is mode {mode:04o}, writable by others; run: chmod go-w {parent}"
+        )
 
 
 def _make_levels(directory: Path) -> None:
