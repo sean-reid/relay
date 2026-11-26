@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "DecisionStatus": {
+      "enum": [
+        "decided",
+        "open"
+      ],
+      "title": "DecisionStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One line of `decisions.jsonl`.",
+  "properties": {
+    "evidence": {
+      "default": "",
+      "title": "Evidence",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/DecisionStatus"
+    },
+    "summary": {
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "summary",
+    "status"
+  ],
+  "title": "Decision",
+  "type": "object"
+}

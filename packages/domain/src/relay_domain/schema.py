@@ -9,6 +9,7 @@ import yaml
 from pydantic import BaseModel
 
 from relay_domain.acceptance import AcceptanceManifest, bundle_problems
+from relay_domain.bundle import BundleIndex, ContextManifest, Decision, SourceRecord
 from relay_domain.events import Event
 from relay_domain.hashing import manifest_hash
 from relay_domain.leases import Lease
@@ -22,6 +23,10 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "task-result": TaskResult,
     "submitted-result": SubmittedResult,
     "lease": Lease,
+    "source-record": SourceRecord,
+    "context-manifest": ContextManifest,
+    "decision": Decision,
+    "bundle-index": BundleIndex,
     "event": Event,
 }
 

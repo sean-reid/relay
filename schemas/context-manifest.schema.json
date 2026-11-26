@@ -1,0 +1,64 @@
+{
+  "$defs": {
+    "ContextEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "symbols": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Symbols",
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "ContextEntry",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "`context.json`: the source files each task should start from, pinned by content.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tasks": {
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9-]{0,62}$": {
+          "items": {
+            "$ref": "#/$defs/ContextEntry"
+          },
+          "type": "array"
+        }
+      },
+      "title": "Tasks",
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "tasks"
+  ],
+  "title": "ContextManifest",
+  "type": "object"
+}
