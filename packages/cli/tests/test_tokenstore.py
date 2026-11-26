@@ -1,7 +1,10 @@
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -267,3 +270,95 @@ def test_two_processes_refreshing_at_once_spend_one_refresh_token(
     stored = Tokens.load(FileStore(directory).get(CLIENT_ID))
     assert stored is not None
     assert stored.access_token in tokens
+
+
+def test_every_level_the_store_creates_is_0700(tmp_path: Path) -> None:
+    previous = os.umask(0o022)
+    try:
+        FileStore(tmp_path / "a" / "b" / "c" / "auth").set("client", "value")
+    finally:
+        os.umask(previous)
+    for name in ("a", "a/b", "a/b/c", "a/b/c/auth"):
+        assert mode(tmp_path / name) == 0o700, name
+
+
+def test_every_level_is_0700_even_under_a_narrowing_umask(tmp_path: Path) -> None:
+    previous = os.umask(0o277)
+    try:
+        FileStore(tmp_path / "a" / "b" / "auth").set("client", "value")
+    finally:
+        os.umask(previous)
+    for name in ("a", "a/b", "a/b/auth"):
+        assert mode(tmp_path / name) == 0o700, name
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root owns everything it can open")
+def test_a_parent_owned_by_another_user_is_refused() -> None:
+    with pytest.raises(TokenStoreError, match=r"owned by uid 0; use a directory you own"):
+        FileStore(Path("/usr") / "relay-auth-test").get("client")
+
+
+def test_a_root_owned_sticky_parent_is_accepted() -> None:
+    shared = Path("/tmp").resolve()
+    info = shared.stat()
+    if info.st_uid != 0 or not info.st_mode & stat.S_ISVTX:
+        pytest.skip("no root-owned sticky temp directory here")
+    directory = shared / f"relay-auth-test-{os.getpid()}"
+    try:
+        store = FileStore(directory)
+        store.set("client", "value")
+        assert store.get("client") == "value"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_the_parent_errors_name_the_path_and_the_fix(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (tmp_path / "link").symlink_to(real)
+    with pytest.raises(TokenStoreError) as symlinked:
+        FileStore(tmp_path / "link" / "auth").get("client")
+    assert str(tmp_path / "link") in str(symlinked.value)
+    assert "symlink" in str(symlinked.value)
+    assert "RELAY_AUTH_DIR" in str(symlinked.value)
+
+    wide = tmp_path / "wide"
+    wide.mkdir()
+    wide.chmod(0o775)
+    with pytest.raises(TokenStoreError) as loose:
+        FileStore(wide / "auth").get("client")
+    assert str(wide) in str(loose.value)
+    assert "0775" in str(loose.value)
+    assert f"chmod go-w {wide}" in str(loose.value)
+
+
+def test_a_second_command_gives_up_on_the_lock_with_a_message(tmp_path: Path) -> None:
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        with FileStore(tmp_path / "auth").exclusive():
+            held.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert held.wait(5)
+        started = time.monotonic()
+        with (
+            pytest.raises(TokenStoreError, match=r"held the login lock for over 0\.3s"),
+            FileStore(tmp_path / "auth", lock_timeout=0.3).exclusive(),
+        ):
+            pass
+        assert time.monotonic() - started < 3
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_the_lock_is_free_again_once_the_holder_leaves(tmp_path: Path) -> None:
+    with FileStore(tmp_path / "auth").exclusive():
+        pass
+    with FileStore(tmp_path / "auth", lock_timeout=0.3).exclusive():
+        pass

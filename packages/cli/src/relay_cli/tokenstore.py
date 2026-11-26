@@ -1,6 +1,7 @@
 """Owner login storage: one JSON file per client id in a private directory."""
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import os
@@ -12,6 +13,8 @@ from pathlib import Path
 
 MAX_BYTES = 65536
 LOCK_ATTEMPTS = 50
+LOCK_WAIT_SECONDS = 90.0
+LOCK_POLL_SECONDS = 0.05
 
 
 class TokenStoreError(OSError):
@@ -25,8 +28,9 @@ def default_directory() -> Path:
 class FileStore:
     """Entries live in a 0700 directory you own, as 0600 files written by atomic rename."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, lock_timeout: float = LOCK_WAIT_SECONDS) -> None:
         self._directory = directory
+        self._lock_timeout = lock_timeout
 
     def get(self, account: str) -> str | None:
         directory = self._open_directory(create=False)
@@ -90,10 +94,25 @@ class FileStore:
         finally:
             os.close(directory)
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            self._lock(descriptor)
             yield
         finally:
             os.close(descriptor)
+
+    def _lock(self, descriptor: int) -> None:
+        cutoff = time.monotonic() + self._lock_timeout
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= cutoff:
+                    raise TokenStoreError(
+                        f"another agentctl command has held the login lock for over "
+                        f"{self._lock_timeout:g}s; wait for it, or stop it and try again "
+                        f"({self._directory})"
+                    ) from None
+                time.sleep(LOCK_POLL_SECONDS)
 
     def _open_directory(self, *, create: bool, private: bool = True) -> int | None:
         """Open the directory by a descriptor taken through a checked parent.
@@ -135,18 +154,38 @@ class FileStore:
     def _open_parent(self, *, create: bool) -> int | None:
         parent = self._directory.parent
         if create:
-            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _make_levels(parent)
         try:
             descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except FileNotFoundError:
             return None
         except OSError as error:
-            raise self._unsafe(f"cannot use the parent directory: {error.strerror}") from None
+            if error.errno in (errno.ELOOP, errno.ENOTDIR) and parent.is_symlink():
+                raise TokenStoreError(
+                    f"the parent {parent} is a symlink; point RELAY_AUTH_DIR at a real directory"
+                ) from None
+            raise TokenStoreError(f"cannot use the parent {parent}: {error.strerror}") from None
         info = os.fstat(descriptor)
-        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+        try:
+            self._require_safe_parent(parent, info)
+        except TokenStoreError:
             os.close(descriptor)
-            raise self._unsafe("the parent directory is writable by others")
+            raise
         return descriptor
+
+    @staticmethod
+    def _require_safe_parent(parent: Path, info: os.stat_result) -> None:
+        sticky = bool(info.st_mode & stat.S_ISVTX)
+        if info.st_uid != os.getuid() and not (info.st_uid == 0 and sticky):
+            raise TokenStoreError(
+                f"the parent {parent} is owned by uid {info.st_uid}; use a directory you own"
+            )
+        if info.st_mode & 0o022 and not sticky:
+            mode = stat.S_IMODE(info.st_mode)
+            raise TokenStoreError(
+                f"the parent {parent} is mode {mode:04o}, writable by others; "
+                f"run: chmod go-w {parent}"
+            )
 
     def _require_private(self, info: os.stat_result, *, regular: bool, strict: bool = True) -> None:
         kind = stat.S_ISREG(info.st_mode) if regular else stat.S_ISDIR(info.st_mode)
@@ -157,6 +196,25 @@ class FileStore:
 
     def _unsafe(self, message: str) -> TokenStoreError:
         return TokenStoreError(f"{message} ({self._directory})")
+
+
+def _make_levels(directory: Path) -> None:
+    """Create each missing level of directory as 0700, whatever the umask."""
+    missing = []
+    level = directory
+    while not os.path.lexists(level):
+        missing.append(level)
+        level = level.parent
+    for level in reversed(missing):
+        try:
+            os.mkdir(level, 0o700)
+        except FileExistsError:
+            continue
+        descriptor = os.open(level, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fchmod(descriptor, 0o700)
+        finally:
+            os.close(descriptor)
 
 
 def _open_lock(directory: int) -> int:
