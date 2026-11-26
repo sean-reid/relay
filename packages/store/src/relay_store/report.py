@@ -140,11 +140,7 @@ def status(report: dict[str, Any]) -> str:
             lines.append(f"    {_line(task['record']['blocker'])}")
     candidate = report["candidate"]
     if candidate:
-        lines.append(
-            "candidate  nothing integrated yet"
-            if _unintegrated(candidate)
-            else f"candidate  {candidate['head']}"
-        )
+        lines.append(f"candidate  {_candidate_head(candidate)}")
     if report["pull_request"]:
         lines.append(f"pull request  {report['pull_request']}")
     return "\n".join(lines) + "\n"
@@ -259,18 +255,24 @@ def _commit(commit: str | None) -> str:
     return f"`{commit}`" if commit else ""
 
 
-def _unintegrated(candidate: dict[str, Any]) -> bool:
-    return not candidate["integrated"] and candidate["head"] == candidate["base_commit"]
+def _candidate_head(candidate: dict[str, Any]) -> str:
+    if candidate["head"] != candidate["base_commit"]:
+        return str(candidate["head"])
+    return "no change from the source" if candidate["integrated"] else "nothing integrated yet"
 
 
 def _candidate_lines(candidate: dict[str, Any] | None, line: Callable[[str], str]) -> list[str]:
     if candidate is None:
         return []
-    placed = (
-        f"- Head `{candidate['head']}` on top of `{candidate['base_commit']}`"
-        if not _unintegrated(candidate)
-        else f"- Nothing has been integrated yet; the source commit is `{candidate['base_commit']}`"
-    )
+    head, base = candidate["head"], candidate["base_commit"]
+    if head != base:
+        placed = f"- Head `{head}` on top of `{base}`"
+    elif candidate["integrated"]:
+        placed = (
+            f"- The integrated work changed nothing; the head is still the source commit `{base}`"
+        )
+    else:
+        placed = f"- Nothing has been integrated yet; the source commit is `{base}`"
     return [
         "## Candidate",
         "",

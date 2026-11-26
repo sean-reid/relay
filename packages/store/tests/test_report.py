@@ -272,14 +272,14 @@ def test_model_and_effort_cells_are_made_safe_on_request(store: LocalStore, bund
     assert "</details>" in render(build(store, run_id))
 
 
-def _candidate(run_id: str, *, integrated: bool) -> CandidateRecord:
+def _candidate(run_id: str, *, integrated: bool, moved: bool = True) -> CandidateRecord:
     steps = (
         (
             Integration(
                 task_id="rust-implementation",
                 attempt_id="rust-implementation-1",
                 candidate_commit="2" * 40,
-                head="3" * 40,
+                head="3" * 40 if moved else "1" * 40,
             ),
         )
         if integrated
@@ -289,7 +289,7 @@ def _candidate(run_id: str, *, integrated: bool) -> CandidateRecord:
         schema_version="1.0",
         run_id=run_id,
         base_commit="1" * 40,
-        head="3" * 40 if integrated else "1" * 40,
+        head="3" * 40 if integrated and moved else "1" * 40,
         integrated=steps,
     )
 
@@ -319,3 +319,22 @@ def test_a_candidate_with_an_integrated_task_reads_as_before(
     assert f"- Integrated rust-implementation from `{'2' * 40}`, giving `{'3' * 40}`" in lines
     assert "Nothing has been integrated yet" not in "\n".join(lines)
     assert f"candidate  {'3' * 40}\n" in status(report)
+
+
+def test_integrated_work_that_changed_nothing_names_the_source_once(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    store.save_candidate(_candidate(run.run_id, integrated=True, moved=False))
+    report = build(store, run.run_id)
+
+    lines = render(report).splitlines()
+    source = "1" * 40
+    assert (
+        f"- The integrated work changed nothing; the head is still the source commit `{source}`"
+        in lines
+    )
+    assert f"- Integrated rust-implementation from `{'2' * 40}`, giving `{source}`" in lines
+    assert "on top of" not in "\n".join(lines)
+    assert "candidate  no change from the source\n" in status(report)
+    assert f"candidate  {source}" not in status(report)
