@@ -1,24 +1,14 @@
-import json
-import shutil
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
-import yaml
+from slice_support import Submit, submit_local_slice
 
-from relay_cli.prepare import prepare
-from relay_cli.submit import submit
-from relay_domain.events import Actor, ActorKind
 from relay_store.local import LocalStore
 from repo_fixture import Repo, isolated_git
 
-SLICE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "local-slice"
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
-OWNER = Actor(kind=ActorKind.OWNER, id="owner")
-
-Submit = Callable[..., str]
 
 
 @pytest.fixture(autouse=True)
@@ -53,29 +43,6 @@ def clock() -> Callable[[], datetime]:
 @pytest.fixture
 def submit_slice(repo: Repo, store: LocalStore) -> Submit:
     """Prepare and submit the local-slice handoff from a real checkout, optionally altered."""
-
-    def make(
-        manifest: Callable[[dict[str, Any]], None] | None = None,
-        acceptance: Callable[[dict[str, Any]], None] | None = None,
-    ) -> str:
-        directory = repo.root / ".relay" / "handoffs" / "slice"
-        directory.mkdir(parents=True)
-        run = yaml.safe_load((SLICE / "run.yaml").read_text())
-        checks = json.loads((SLICE / "acceptance.json").read_text())
-        if manifest is not None:
-            manifest(run)
-        if acceptance is not None:
-            acceptance(checks)
-        (directory / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
-        (directory / "acceptance.json").write_text(json.dumps(checks))
-        (directory / "brief.md").write_text("# Goal\n\nDescribe reach in three places.\n")
-        (directory / "context.json").write_text('{"schema_version": "1.0", "tasks": {}}')
-        decision = {"id": "wording", "summary": "Call it reach.", "status": "decided"}
-        (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
-        prepared = prepare(directory, repo.root)
-        assert prepared.ready, prepared.problems
-        run_id = submit(directory, store, OWNER, T0).run.run_id
-        shutil.rmtree(directory)
-        return run_id
-
-    return make
+    return lambda manifest=None, acceptance=None: submit_local_slice(
+        repo, store, manifest, acceptance
+    )

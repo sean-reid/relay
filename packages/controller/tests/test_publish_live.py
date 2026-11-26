@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from relay_cli.publish import GitHubCli
+from relay_cli.publish import Found, GitHubCli, PullState
 
 REPOSITORY = os.environ.get("RELAY_LIVE_PUBLISH_REPO", "")
 
@@ -18,9 +18,24 @@ def git_isolation() -> None:
     return
 
 
-def _run(*command: str, cwd: Path | None = None) -> str:
-    done = subprocess.run(command, capture_output=True, text=True, check=True, cwd=cwd)
+def _run(*command: str, cwd: Path | None = None, check: bool = True) -> str:
+    done = subprocess.run(command, capture_output=True, text=True, check=check, cwd=cwd)
     return done.stdout.strip()
+
+
+def _clean_up(branch: str, clone: Path) -> None:
+    """Best effort: close whatever pull request names the branch, then delete the branch."""
+    listing = _run(
+        "gh", "pr", "list", "--repo", REPOSITORY, "--head", branch, "--state", "open",
+        "--json", "url", check=False,
+    )  # fmt: skip
+    try:
+        urls = [item["url"] for item in json.loads(listing or "[]")]
+    except (ValueError, KeyError, TypeError):
+        urls = []
+    for url in urls:
+        _run("gh", "pr", "close", url, check=False)
+    _run("git", "push", "--quiet", "origin", "--delete", branch, cwd=clone, check=False)
 
 
 def test_the_github_cli_finds_and_opens_a_pull_request(tmp_path: Path) -> None:
@@ -33,14 +48,10 @@ def test_the_github_cli_finds_and_opens_a_pull_request(tmp_path: Path) -> None:
     _run("git", "switch", "--quiet", "-c", branch, cwd=clone)
     _run("git", "commit", "--quiet", "--allow-empty", "-m", "test: live publish check", cwd=clone)
     _run("git", "push", "--quiet", "origin", branch, cwd=clone)
-    pulls = GitHubCli()
-    url = None
     try:
+        pulls = GitHubCli()
         assert pulls.find(REPOSITORY, branch, base) is None
         url = pulls.open(REPOSITORY, branch, base, "Live publish check", "Opened by a test.\n")
-        assert pulls.find(REPOSITORY, branch, base) == url
+        assert pulls.find(REPOSITORY, branch, base) == Found(url, PullState.OPEN)
     finally:
-        if url is not None:
-            _run("gh", "pr", "close", url, "--delete-branch")
-        else:
-            _run("git", "push", "--quiet", "origin", "--delete", branch, cwd=clone)
+        _clean_up(branch, clone)

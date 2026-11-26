@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -22,9 +23,21 @@ class PublishError(Exception):
     pass
 
 
+class PullState(StrEnum):
+    OPEN = "open"
+    MERGED = "merged"
+    CLOSED = "closed"
+
+
+@dataclass(frozen=True)
+class Found:
+    url: str
+    state: PullState
+
+
 class PullRequests(Protocol):
-    def find(self, repository: str, head: str, base: str) -> str | None:
-        """The URL of the open pull request from `head` into `base`, if there is one."""
+    def find(self, repository: str, head: str, base: str) -> Found | None:
+        """The pull request from `head` into `base` in any state, an open one first."""
         ...
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
@@ -41,7 +54,7 @@ class Published:
 class GitHubCli:
     """Pull requests through `gh`, signed in as whoever runs this."""
 
-    def find(self, repository: str, head: str, base: str) -> str | None:
+    def find(self, repository: str, head: str, base: str) -> Found | None:
         done = _gh(
             "pr",
             "list",
@@ -52,9 +65,9 @@ class GitHubCli:
             "--base",
             base,
             "--state",
-            "open",
+            "all",
             "--json",
-            "url",
+            "url,state",
         )
         try:
             found = json.loads(done)
@@ -62,7 +75,9 @@ class GitHubCli:
             raise PublishError(
                 f"gh pr list printed something other than JSON: {done[:200]}"
             ) from None
-        return str(found[0]["url"]) if found else None
+        pulls = [Found(str(item["url"]), PullState(str(item["state"]).lower())) for item in found]
+        pulls.sort(key=lambda pull: pull.state is not PullState.OPEN)
+        return pulls[0] if pulls else None
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
         with tempfile.TemporaryDirectory(prefix="relay-pr-") as directory:
@@ -114,6 +129,8 @@ def publish(
     Each step looks for its own result first, so a call after an interruption finishes only
     what is left.
     """
+    if remote is not None and remote.startswith("-"):
+        raise PublishError(f"{remote} is not a remote; it starts with a dash")
     run = store.run(reference)
     branch = branch_name(run.run_id)
     if run.state is RunState.COMPLETED_WITH_PR:
@@ -131,26 +148,48 @@ def publish(
     if not _has_commit(repo, candidate.head):
         raise PublishError(f"{repo} does not hold the candidate {candidate.head}")
 
-    where = remote or default_remote(run.repository)
-    _push(repo, where, candidate.head, branch)
-    url = pulls.find(run.repository, branch, run.target_branch)
-    if url is None:
-        moved = _remote_head(repo, where, f"refs/heads/{run.target_branch}")
-        if moved is None:
-            raise PublishError(f"{where} has no branch {run.target_branch}")
-        body = _body(store, run, moved)
-        url = pulls.open(
-            run.repository, branch, run.target_branch, title(run, _count(store, run)), body
+    where = _located(remote or default_remote(run.repository))
+    found = pulls.find(run.repository, branch, run.target_branch)
+    if found is not None and found.state is PullState.CLOSED:
+        raise PublishError(
+            f"{found.url} was closed without merging; the owner closed it, so nothing was opened"
+        )
+    rationale = f"published as {branch}"
+    if found is not None and found.state is PullState.MERGED:
+        url = found.url
+        rationale = f"{found.url} was merged before publishing finished"
+    else:
+        body = "" if found else _body(store, run, _target_head(repo, where, run))
+        _push(repo, where, candidate.head, branch)
+        url = (
+            found.url
+            if found
+            else pulls.open(
+                run.repository, branch, run.target_branch, title(run, _count(store, run)), body
+            )
         )
     store.advance(
         run,
         RunState.COMPLETED_WITH_PR,
         actor=actor,
         at=now,
-        rationale=f"published as {branch}",
+        rationale=rationale,
         evidence=(url,),
     )
     return Published(url, branch)
+
+
+def _target_head(repo: Path, remote: str, run: RunRecord) -> str:
+    head = _remote_head(repo, remote, f"refs/heads/{run.target_branch}")
+    if head is None:
+        raise PublishError(f"{remote} has no branch {run.target_branch}")
+    return head
+
+
+def _located(remote: str) -> str:
+    """A remote that is a local path, made absolute against the caller's directory."""
+    path = Path(remote)
+    return str(path.resolve()) if path.exists() else remote
 
 
 def _count(store: LocalStore, run: RunRecord) -> int:
@@ -173,7 +212,7 @@ def _has_commit(repo: Path, commit: str) -> bool:
 
 
 def _remote_head(repo: Path, remote: str, ref: str) -> str | None:
-    done = _plain_git(repo, "ls-remote", remote, ref)
+    done = _plain_git(repo, "ls-remote", "--", remote, ref)
     for line in done.splitlines():
         sha, _, name = line.partition("\t")
         if name == ref:
@@ -191,7 +230,7 @@ def _push(repo: Path, remote: str, head: str, branch: str) -> None:
         raise PublishError(
             f"{remote} already has {branch} at {existing}, not the run's {head}; nothing was pushed"
         )
-    _plain_git(repo, "push", "--quiet", remote, f"{head}:{ref}")
+    _plain_git(repo, "push", "--quiet", "--", remote, f"{head}:{ref}")
 
 
 def _plain_git(repo: Path, *args: str) -> str:

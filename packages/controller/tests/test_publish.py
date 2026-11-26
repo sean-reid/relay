@@ -1,26 +1,27 @@
+import shutil
 import stat
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from memory_pulls import MemoryPulls
-from slice_support import Clock, Submit, scripted
+from slice_support import OWNER, scripted, submit_local_slice
 from typer.testing import CliRunner
 
+import relay_cli.main as cli
 from relay_cli.main import app
-from relay_cli.publish import PublishError, branch_name, publish
+from relay_cli.publish import PublishError, PullState, branch_name, publish
 from relay_controller.local import carry
-from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store.local import LocalStore
 from relay_store.report import build, render, status
-from repo_fixture import Repo
+from repo_fixture import Repo, isolated_git
 
-OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 NOW = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
+START = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 runner = CliRunner()
 
 
@@ -31,14 +32,49 @@ def _git(directory: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
+class Template(NamedTuple):
+    root: Path
+    run_id: str
+
+
+@pytest.fixture(scope="module")
+def carried(tmp_path_factory: pytest.TempPathFactory) -> Template:
+    """One run carried to publishing, copied for each test that needs one."""
+    root = tmp_path_factory.mktemp("carried")
+    with isolated_git(tmp_path_factory.mktemp("home")):
+        project = root / "project"
+        project.mkdir()
+        repo = Repo(project)
+        repo.git("init", "--quiet")
+        repo.write("README.md", "# demo\n")
+        repo.write("src/api.txt", "nothing yet\n")
+        repo.commit("initial")
+        store = LocalStore(root / "store")
+        run_id = submit_local_slice(repo, store)
+        ticks = iter(range(100_000))
+        run = carry(store, run_id, scripted(), lambda: START + timedelta(seconds=next(ticks)))
+        assert run.state is RunState.PUBLISHING
+        remote = root / "remote.git"
+        _git(root, "init", "--quiet", "--bare", str(remote))
+        repo.git("push", "--quiet", str(remote), "HEAD:refs/heads/main")
+    own = str(root).encode()
+    assert not [
+        p
+        for p in root.rglob("*")
+        if p.is_file() and p.name != "FETCH_HEAD" and own in p.read_bytes()
+    ]
+    return Template(root, run_id)
+
+
 class Published:
-    def __init__(self, repo: Repo, store: LocalStore, run: RunRecord, remote: Path) -> None:
-        self.repo = repo
-        self.store = store
-        self.run_id = run.run_id
-        self.remote = remote
+    def __init__(self, root: Path, run_id: str) -> None:
+        self.root = root
+        self.repo = Repo(root / "project")
+        self.store = LocalStore(root / "store")
+        self.remote = root / "remote.git"
+        self.run_id = run_id
         self.pulls = MemoryPulls()
-        self.branch = branch_name(run.run_id)
+        self.branch = branch_name(run_id)
 
     @property
     def head(self) -> str:
@@ -62,17 +98,21 @@ class Published:
         )
         return done.stdout.strip()
 
+    def command(self, *args: str) -> Any:
+        return runner.invoke(app, [*args, "--store", str(self.store.root)])
+
 
 @pytest.fixture
-def ready(
-    repo: Repo, store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
-) -> Published:
-    remote = tmp_path / "remote.git"
-    _git(tmp_path, "init", "--quiet", "--bare", str(remote))
-    repo.git("push", "--quiet", str(remote), "HEAD:refs/heads/main")
-    run = carry(store, submit_slice(), scripted(), clock)
-    assert run.state is RunState.PUBLISHING
-    return Published(repo, store, run, remote)
+def ready(carried: Template, tmp_path: Path) -> Published:
+    copy = tmp_path / "copy"
+    shutil.copytree(carried.root, copy, symlinks=True)
+    return Published(copy, carried.run_id)
+
+
+@pytest.fixture
+def through_the_command(ready: Published, monkeypatch: pytest.MonkeyPatch) -> Published:
+    monkeypatch.setattr(cli, "GitHubCli", lambda: ready.pulls)
+    return ready
 
 
 class FailingAdvance(LocalStore):
@@ -88,8 +128,7 @@ def test_a_publishing_run_is_pushed_opened_and_moved(ready: Published) -> None:
     assert pull.title == f"local-slice: 3 tasks from run {ready.run_id[:8]}"
     assert pull.body.startswith(f"# Run {ready.run_id}")
     assert url == pull.url
-    moved = ready.run()
-    assert moved.state is RunState.COMPLETED_WITH_PR
+    assert ready.run().state is RunState.COMPLETED_WITH_PR
     last = ready.store.events(ready.run_id)[-1]
     assert (last.new_state, last.evidence, last.actor) == ("completed_with_pr", (url,), OWNER)
 
@@ -134,10 +173,36 @@ def test_a_crash_after_the_pull_request_resumes(ready: Published) -> None:
     assert ready.run().state is RunState.COMPLETED_WITH_PR
 
 
+def test_a_pull_request_merged_before_the_move_is_recorded(ready: Published) -> None:
+    with pytest.raises(OSError, match="disk"):
+        ready.go(FailingAdvance(ready.store.root))
+    (pull,) = ready.pulls.opened
+    ready.pulls.states[pull.url] = PullState.MERGED
+    _git(ready.remote, "branch", "--delete", "--force", ready.branch)
+    assert ready.go() == pull.url
+    assert ready.run().state is RunState.COMPLETED_WITH_PR
+    assert ready.store.events(ready.run_id)[-1].evidence == (pull.url,)
+    assert ready.remote_branch() == ""
+    assert len(ready.pulls.opened) == 1
+
+
+def test_a_pull_request_the_owner_closed_is_not_reopened(ready: Published) -> None:
+    with pytest.raises(OSError, match="disk"):
+        ready.go(FailingAdvance(ready.store.root))
+    (pull,) = ready.pulls.opened
+    ready.pulls.states[pull.url] = PullState.CLOSED
+    with pytest.raises(PublishError, match="closed") as refused:
+        ready.go()
+    assert pull.url in str(refused.value)
+    assert "the owner closed it" in str(refused.value)
+    assert len(ready.pulls.opened) == 1
+    assert ready.run().state is RunState.PUBLISHING
+
+
 def test_a_run_that_is_not_publishing_is_refused(
-    store: LocalStore, submit_slice: Submit, tmp_path: Path
+    repo: Repo, store: LocalStore, tmp_path: Path
 ) -> None:
-    run_id = submit_slice()
+    run_id = submit_local_slice(repo, store)
     pulls = MemoryPulls()
     with pytest.raises(PublishError, match="queued"):
         publish(store, run_id, pulls, OWNER, NOW, str(tmp_path / "nowhere.git"))
@@ -190,8 +255,63 @@ def test_the_push_uses_the_callers_environment_and_rewrites_nothing(
     assert _git(ready.remote, *log) == _git(workspace, *log)
 
 
-def test_the_command_prints_the_url_of_a_published_run(ready: Published) -> None:
-    url = ready.go()
-    result = runner.invoke(app, ["publish", ready.run_id, "--store", str(ready.store.root)])
+def test_a_remote_that_looks_like_an_option_is_refused_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a subprocess ran")
+
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    result = runner.invoke(
+        app,
+        ["publish", "abcd1234", "--store", str(tmp_path), "--remote=--upload-pack=touch pwned"],
+    )
+    assert result.exit_code == 1
+    assert "starts with a dash" in result.output
+    assert not (tmp_path / "pwned").exists()
+
+
+def test_the_command_publishes_to_a_relative_remote(
+    through_the_command: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready = through_the_command
+    monkeypatch.chdir(ready.root)
+    result = ready.command("publish", ready.run_id, "--remote", "remote.git")
     assert result.exit_code == 0, result.output
-    assert url in result.output
+    assert ready.remote_branch() == ready.head
+    assert result.output == f"{ready.branch}  {ready.pulls.opened[0].url}\n"
+
+
+def test_status_and_report_through_the_command_show_the_url(
+    through_the_command: Published,
+) -> None:
+    ready = through_the_command
+    url = ready.go()
+    for name in ("status", "report"):
+        result = ready.command(name, ready.run_id)
+        assert result.exit_code == 0, result.output
+        assert url in result.output
+    again = ready.command("publish", ready.run_id, "--remote", str(ready.remote))
+    assert again.exit_code == 0
+    assert url in again.output
+    assert len(ready.pulls.opened) == 1
+
+
+def test_a_missing_target_branch_is_refused_before_the_push(
+    through_the_command: Published, tmp_path: Path
+) -> None:
+    ready = through_the_command
+    bare = tmp_path / "empty.git"
+    _git(tmp_path, "init", "--quiet", "--bare", str(bare))
+    result = ready.command("publish", ready.run_id, "--remote", str(bare))
+    assert result.exit_code == 1
+    assert "no branch main" in result.output
+    assert _git(bare, "for-each-ref") == ""
+    assert not ready.pulls.opened
+    assert ready.run().state is RunState.PUBLISHING
+
+
+def test_an_unknown_run_exits_with_two(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["publish", "abcd1234", "--store", str(tmp_path)])
+    assert result.exit_code == 2
+    assert "no run abcd1234" in result.output
