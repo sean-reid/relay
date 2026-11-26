@@ -17,6 +17,7 @@ from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest
 from relay_domain.results import SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
+from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord
 
 PUBLISHED: dict[str, type[BaseModel]] = {
     "run-manifest": RunManifest,
@@ -30,6 +31,9 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "bundle-index": BundleIndex,
     "event": Event,
     "run-record": RunRecord,
+    "task-record": TaskRecord,
+    "attempt-record": AttemptRecord,
+    "candidate-record": CandidateRecord,
 }
 
 

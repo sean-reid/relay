@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from relay_cli.gitio import GitError, git
+from relay_store.gitio import GitError, git
 from relay_cli.source import Capture, capture, write_bundle
 from relay_domain.acceptance import AcceptanceManifest, bundle_problems
 from relay_domain.bundle import (

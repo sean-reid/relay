@@ -1,0 +1,415 @@
+{
+  "$defs": {
+    "Artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "Artifact",
+      "type": "object"
+    },
+    "AttemptState": {
+      "enum": [
+        "claimed",
+        "running",
+        "submitted",
+        "accepted",
+        "rejected",
+        "fenced",
+        "timed_out",
+        "crashed",
+        "cancelled"
+      ],
+      "title": "AttemptState",
+      "type": "string"
+    },
+    "CheckAdapter": {
+      "enum": [
+        "command",
+        "lean_build",
+        "lean_axioms",
+        "lean_challenge",
+        "lean_recheck",
+        "document_build",
+        "claim_map"
+      ],
+      "title": "CheckAdapter",
+      "type": "string"
+    },
+    "CheckOutcome": {
+      "enum": [
+        "passed",
+        "failed",
+        "inconclusive",
+        "not_run",
+        "environment_error"
+      ],
+      "title": "CheckOutcome",
+      "type": "string"
+    },
+    "CheckRecord": {
+      "additionalProperties": false,
+      "description": "One check as the verifier ran it. `output` is an evidence path inside the run.",
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/CheckAdapter"
+        },
+        "argv": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Argv",
+          "type": "array"
+        },
+        "check_id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Check Id",
+          "type": "string"
+        },
+        "commit": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Commit",
+          "type": "string"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        },
+        "exit_status": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit Status"
+        },
+        "outcome": {
+          "$ref": "#/$defs/CheckOutcome"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output"
+        },
+        "output_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Sha256"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "check_id",
+        "version",
+        "adapter",
+        "outcome",
+        "commit"
+      ],
+      "title": "CheckRecord",
+      "type": "object"
+    },
+    "ClaimedCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "check_id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Check Id",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/CheckOutcome"
+        }
+      },
+      "required": [
+        "check_id",
+        "outcome"
+      ],
+      "title": "ClaimedCheck",
+      "type": "object"
+    },
+    "FailureCategory": {
+      "enum": [
+        "semantic",
+        "infrastructure",
+        "provider",
+        "budget",
+        "timeout"
+      ],
+      "title": "FailureCategory",
+      "type": "string"
+    },
+    "ProposedDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "changes_budget": {
+          "title": "Changes Budget",
+          "type": "boolean"
+        },
+        "changes_scope": {
+          "title": "Changes Scope",
+          "type": "boolean"
+        },
+        "changes_theorem_meaning": {
+          "title": "Changes Theorem Meaning",
+          "type": "boolean"
+        },
+        "rationale": {
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "summary": {
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "rationale",
+        "changes_scope",
+        "changes_theorem_meaning",
+        "changes_budget"
+      ],
+      "title": "ProposedDecision",
+      "type": "object"
+    },
+    "ResultStatus": {
+      "enum": [
+        "candidate",
+        "blocked",
+        "failed"
+      ],
+      "title": "ResultStatus",
+      "type": "string"
+    },
+    "TaskResult": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "candidate_commit": {
+          "anyOf": [
+            {
+              "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Candidate Commit"
+        },
+        "checks_claimed": {
+          "items": {
+            "$ref": "#/$defs/ClaimedCheck"
+          },
+          "title": "Checks Claimed",
+          "type": "array"
+        },
+        "next_context": {
+          "title": "Next Context",
+          "type": "string"
+        },
+        "proposed_decisions": {
+          "items": {
+            "$ref": "#/$defs/ProposedDecision"
+          },
+          "title": "Proposed Decisions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ResultStatus"
+        },
+        "summary": {
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "uncertainties": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Uncertainties",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "summary",
+        "candidate_commit",
+        "artifacts",
+        "checks_claimed",
+        "uncertainties",
+        "proposed_decisions",
+        "next_context"
+      ],
+      "title": "TaskResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "attempt_id": {
+      "minLength": 1,
+      "title": "Attempt Id",
+      "type": "string"
+    },
+    "base_commit": {
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "title": "Base Commit",
+      "type": "string"
+    },
+    "checks": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/CheckRecord"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "detail": {
+      "default": "",
+      "title": "Detail",
+      "type": "string"
+    },
+    "failure_category": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FailureCategory"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "fencing_token": {
+      "minimum": 1,
+      "title": "Fencing Token",
+      "type": "integer"
+    },
+    "holder": {
+      "minLength": 1,
+      "title": "Holder",
+      "type": "string"
+    },
+    "input_revision": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Input Revision",
+      "type": "string"
+    },
+    "number": {
+      "minimum": 1,
+      "title": "Number",
+      "type": "integer"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TaskResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/AttemptState"
+    },
+    "task_id": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "title": "Task Id",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "task_id",
+    "attempt_id",
+    "number",
+    "input_revision",
+    "state",
+    "version",
+    "holder",
+    "fencing_token",
+    "base_commit",
+    "updated_at"
+  ],
+  "title": "AttemptRecord",
+  "type": "object"
+}

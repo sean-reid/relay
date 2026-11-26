@@ -10,6 +10,7 @@ resolution-markers = [
 [manifest]
 members = [
     "relay-cli",
+    "relay-controller",
     "relay-domain",
     "relay-gateway",
     "relay-store",
@@ -3064,6 +3065,23 @@ requires-dist = [
 ]
 
 [[package]]
+name = "relay-controller"
+version = "0.0.0"
+source = { editable = "packages/controller" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "relay-domain" },
+    { name = "relay-store" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pydantic", specifier = ">=2.14.4" },
+    { name = "relay-domain", editable = "packages/domain" },
+    { name = "relay-store", editable = "packages/store" },
+]
+
+[[package]]
 name = "relay-domain"
 version = "0.0.0"
 source = { editable = "packages/domain" }
@@ -3120,6 +3138,7 @@ version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
     { name = "relay-cli" },
+    { name = "relay-controller" },
     { name = "relay-domain" },
     { name = "relay-gateway" },
     { name = "relay-store" },
@@ -3136,6 +3155,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "relay-cli", editable = "packages/cli" },
+    { name = "relay-controller", editable = "packages/controller" },
     { name = "relay-domain", editable = "packages/domain" },
     { name = "relay-gateway", editable = "packages/gateway" },
     { name = "relay-store", editable = "packages/store" },
