@@ -34,7 +34,9 @@ def test_the_report_reads_in_the_owners_time_zone(store: LocalStore, bundle: Bun
     assert "- Gross ceiling $20.00" in text
     assert "- Submitted 2026-11-25 04:00 PST" in text
     assert "- Deadline 2026-11-28 04:00 PST" in text
-    assert "| documentation | documentation | rust-implementation, lean-proof |" in text
+    assert (
+        "| documentation | not started | documentation | rust-implementation, lean-proof |" in text
+    )
     assert f"| `brief.md` | {len(bundle.files['brief.md'])} |" in text
     assert (
         "| 2026-11-25 04:00 PST | owner owner | ready | queued "
@@ -47,4 +49,23 @@ def test_status_is_the_short_form(store: LocalStore, bundle: Bundle) -> None:
     lines = status(build(store, run.run_id[:8])).splitlines()
     assert lines[0] == f"run        {run.run_id}"
     assert lines[1] == "state      queued (version 1)"
-    assert lines[-1] == "  documentation  documentation  after rust-implementation, lean-proof"
+    assert lines[-1] == "  documentation  not started  after rust-implementation, lean-proof"
+
+
+def test_a_run_with_no_task_records_shows_its_tasks_as_not_started(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    report = build(store, run.run_id)
+    assert report["candidate"] is None
+    assert [task["record"] for task in report["tasks"]] == [None, None, None]
+    assert [task["attempts"] for task in report["tasks"]] == [[], [], []]
+
+    text = render(report)
+    assert "| rust-implementation | not started | " in text
+    assert "## Attempts" not in text
+    assert "## Candidate" not in text
+    short = status(report)
+    assert "  lean-proof  not started" in short
+    assert "attempts" not in short
+    assert "candidate" not in short

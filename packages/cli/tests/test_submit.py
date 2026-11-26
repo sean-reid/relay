@@ -159,7 +159,7 @@ def test_status_and_report_read_the_submitted_run(prepared: Path, store: LocalSt
     status = runner.invoke(app, ["status", run_id[:8], *where])
     assert status.exit_code == 0, status.output
     assert status.output.startswith(f"run        {run_id}\nstate      queued (version 1)\n")
-    assert "  lean-proof  lean_proof\n" in status.output
+    assert "  lean-proof  not started\n" in status.output
 
     markdown = runner.invoke(app, ["report", run_id, *where])
     assert markdown.exit_code == 0, markdown.output

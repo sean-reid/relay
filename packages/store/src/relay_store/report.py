@@ -4,15 +4,18 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from relay_domain.base import Contract
 from relay_store.local import LocalStore
 
 OWNER_ZONE = ZoneInfo("America/Los_Angeles")
 
 
 def build(store: LocalStore, reference: str) -> dict[str, Any]:
-    """The run record, its tasks, its inputs, and its history, as plain data."""
+    """The run record, its tasks and attempts, its candidate, inputs, and history, as data."""
     run = store.run(reference)
     manifest = store.manifest(run.input_revision)
+    records = {record.task_id: record for record in store.tasks(run.run_id)}
+    candidate = store.candidate(run.run_id)
     return {
         "run": run.model_dump(mode="json"),
         "tasks": [
@@ -24,12 +27,30 @@ def build(store: LocalStore, reference: str) -> dict[str, Any]:
                 "route_policy": task.route_policy,
                 "model_budget_usd": str(task.model_budget_usd),
                 "checks": list(task.acceptance_checks),
+                "record": _dump(records.get(task.id)),
+                "attempts": [
+                    attempt.model_dump(mode="json")
+                    for attempt in store.attempts(run.run_id, task.id)
+                ],
             }
             for task in manifest.tasks
         ],
+        "candidate": _dump(candidate),
         "inputs": store.index(run.input_revision).model_dump(mode="json"),
         "events": [event.model_dump(mode="json") for event in store.events(run.run_id)],
     }
+
+
+def _dump(record: Contract | None) -> dict[str, Any] | None:
+    return None if record is None else record.model_dump(mode="json")
+
+
+def _state(task: dict[str, Any]) -> str:
+    return task["record"]["state"] if task["record"] else "not started"
+
+
+def _checks(checks: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{check['check_id']} {check['outcome']}" for check in checks)
 
 
 def _local(timestamp: str) -> str:
@@ -51,7 +72,12 @@ def status(report: dict[str, Any]) -> str:
     ]
     for task in report["tasks"]:
         after = f"  after {', '.join(task['depends_on'])}" if task["depends_on"] else ""
-        lines.append(f"  {task['id']}  {task['kind']}{after}")
+        tries = f"  {len(task['attempts'])} attempts" if task["attempts"] else ""
+        lines.append(f"  {task['id']}  {_state(task)}{tries}{after}")
+        if task["record"] and task["record"]["blocker"]:
+            lines.append(f"    {task['record']['blocker']}")
+    if report["candidate"]:
+        lines.append(f"candidate  {report['candidate']['head']}")
     return "\n".join(lines) + "\n"
 
 
@@ -73,15 +99,17 @@ def render(report: dict[str, Any]) -> str:
         "",
         "## Tasks",
         "",
-        "| Task | Kind | Depends on | Environment | Route policy | Model budget | Checks |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Task | State | Kind | Depends on | Environment | Route policy | Model budget | Checks |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
         *(
-            f"| {task['id']} | {task['kind']} | {', '.join(task['depends_on'])} "
+            f"| {task['id']} | {_state(task)} | {task['kind']} | {', '.join(task['depends_on'])} "
             f"| {task['environment']} | {task['route_policy']} | ${task['model_budget_usd']} "
             f"| {', '.join(task['checks'])} |"
             for task in report["tasks"]
         ),
         "",
+        *_attempt_lines(report["tasks"]),
+        *_candidate_lines(report["candidate"]),
         "## Inputs",
         "",
         "| File | Bytes | sha256 |",
@@ -103,3 +131,47 @@ def render(report: dict[str, Any]) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _attempt_lines(tasks: list[dict[str, Any]]) -> list[str]:
+    attempts = [attempt for task in tasks for attempt in task["attempts"]]
+    if not attempts:
+        return []
+    return [
+        "## Attempts",
+        "",
+        "| Attempt | State | Base | Candidate | Checks | Why |",
+        "| --- | --- | --- | --- | --- | --- |",
+        *(
+            f"| {attempt['attempt_id']} | {attempt['state']} | `{attempt['base_commit']}` "
+            f"| {_commit(attempt['result'] and attempt['result']['candidate_commit'])} "
+            f"| {_checks(attempt['checks'])} | {attempt['detail']} |"
+            for attempt in attempts
+        ),
+        "",
+    ]
+
+
+def _commit(commit: str | None) -> str:
+    return f"`{commit}`" if commit else ""
+
+
+def _candidate_lines(candidate: dict[str, Any] | None) -> list[str]:
+    if candidate is None:
+        return []
+    return [
+        "## Candidate",
+        "",
+        f"- Head `{candidate['head']}` on top of `{candidate['base_commit']}`",
+        *(
+            f"- Integrated {step['task_id']} from `{step['candidate_commit']}`, "
+            f"giving `{step['head']}`"
+            for step in candidate["integrated"]
+        ),
+        *(
+            f"- Combined check {check['check_id']}: {check['outcome']}"
+            + (f" ({check['detail']})" if check["detail"] else "")
+            for check in candidate["checks"]
+        ),
+        "",
+    ]

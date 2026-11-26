@@ -52,6 +52,10 @@ _TAKEN = (errno.EEXIST, errno.ENOTEMPTY)
 LEFTOVER_SECONDS = 24 * 60 * 60
 
 
+def default_root() -> Path:
+    return Path.home() / ".relay" / "store"
+
+
 class StoreError(Exception):
     pass
 
