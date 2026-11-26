@@ -1,0 +1,32 @@
+"""LiteLLM custom auth: an attempt credential is the only key the proxy accepts."""
+
+from fastapi import Request
+from litellm.proxy._types import ProxyException, UserAPIKeyAuth
+
+from relay_gateway.credentials import credential_hash
+from relay_gateway.runtime import current
+
+BINDING_KEY = "relay_binding"
+_ALLOWED_PATHS = ("/v1/messages", "/v1/messages/count_tokens")
+
+
+def _refuse(message: str, code: int) -> ProxyException:
+    kind = "authentication_error" if code == 401 else "permission_error"
+    return ProxyException(message=message, type=kind, param=None, code=code)
+
+
+async def user_api_key_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
+    gateway = current()
+    token = api_key.removeprefix("Bearer ").strip()
+    binding = gateway.credentials.resolve(token, gateway.clock())
+    if binding is None:
+        raise _refuse("unknown, expired, or revoked attempt credential", 401)
+    if request.url.path not in _ALLOWED_PATHS:
+        raise _refuse(f"{request.url.path} is not served to attempt credentials", 403)
+    return UserAPIKeyAuth(
+        api_key=credential_hash(token),
+        user_id=binding.attempt_scope,
+        key_alias=binding.attempt_id,
+        models=[binding.model],
+        metadata={BINDING_KEY: binding.model_dump(mode="json"), "disable_fallbacks": True},
+    )

@@ -1,0 +1,359 @@
+"""The LiteLLM proxy with our auth and callbacks, against a local stand-in for the provider.
+
+These exercise the real proxy code path. The upstream is simulated, so they show the wire
+contract and the accounting, not real billing.
+"""
+
+import json
+import os
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import uvicorn
+import yaml
+from starlette.testclient import TestClient
+
+from relay_gateway.admission import AttemptBinding
+from relay_gateway.catalog import load_catalog
+from relay_gateway.cost import reservation_nanos, settled_nanos
+from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
+from relay_gateway.ledger import MemoryLedger, RequestState
+from relay_gateway.proxy_config import render_config
+from relay_gateway.runtime import Gateway, configure
+from relay_gateway.usage import normalize
+
+MODEL = "claude-sonnet-5-5"
+HEADERS = {"anthropic-version": "2023-06-01", "anthropic-beta": "context-management-2025-06-27"}
+
+
+class Harness:
+    def __init__(self, client: TestClient, upstream: FakeUpstream) -> None:
+        self.client = client
+        self.upstream = upstream
+        self.gateway: Gateway
+        self.ledger: MemoryLedger
+        self.count_failures = False
+        self._serial = 0
+
+    def reset(self) -> None:
+        self.upstream.requests.clear()
+        self.count_failures = False
+        self.ledger = MemoryLedger({})
+
+        async def count(body: Any, betas: tuple[str, ...]) -> int:
+            if self.count_failures:
+                raise RuntimeError("count unavailable")
+            return int(COUNTED_TOKENS)
+
+        self.gateway = Gateway(catalog=load_catalog(), ledger=self.ledger, count_tokens=count)
+        configure(self.gateway)
+
+    def attempt(
+        self, *, model: str = MODEL, limit_usd: int = 5, ttl: int = 3600
+    ) -> tuple[AttemptBinding, str]:
+        self._serial += 1
+        binding = AttemptBinding(
+            run_id="r1",
+            task_id="lean-proof",
+            attempt_id=f"a{self._serial}",
+            month="2026-11",
+            model=model,
+            max_output_tokens=16_000,
+        )
+        for scope in binding.scopes:
+            self.ledger.set_limit(scope, limit_usd * 10**9)
+        expires = datetime.now(UTC) + timedelta(seconds=ttl)
+        return binding, self.gateway.credentials.issue(binding, expires)
+
+    def post(self, token: str, text: str = "hello", **overrides: Any) -> Any:
+        body = {
+            "model": MODEL,
+            "max_tokens": 1024,
+            "system": [
+                {"type": "text", "text": "Be terse.", "cache_control": {"type": "ephemeral"}}
+            ],
+            "messages": [{"role": "user", "content": text}],
+        } | overrides
+        return self.client.post(
+            "/v1/messages?beta=true",
+            json=body,
+            headers=HEADERS | {"Authorization": f"Bearer {token}"},
+        )
+
+    def events(self, kind: str) -> list[dict[str, Any]]:
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            found = [entry for entry in self.gateway.audit if entry["event"] == kind]
+            if found:
+                return found
+            time.sleep(0.02)
+        return []
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def started(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Harness]:
+    upstream = FakeUpstream()
+    port = _free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(upstream.app, host="127.0.0.1", port=port, log_level="error")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+
+    config = render_config(load_catalog(), api_base=f"http://127.0.0.1:{port}")
+    path: Path = tmp_path_factory.mktemp("proxy") / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    os.environ.update(
+        CONFIG_FILE_PATH=str(path),
+        ANTHROPIC_API_KEY="sk-ant-provider-secret-for-tests",
+        LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY="true",
+        LITELLM_TELEMETRY="False",
+    )
+    os.environ.pop("DATABASE_URL", None)
+    from litellm.proxy import proxy_server
+
+    harness = Harness(TestClient(proxy_server.app), upstream)
+    harness.reset()
+    with harness.client:
+        yield harness
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+@pytest.fixture
+def proxy(started: Harness) -> Harness:
+    started.reset()
+    return started
+
+
+def test_a_request_is_reserved_forwarded_once_and_settled(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    response = proxy.post(token)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["content"][-1] == {"type": "text", "text": "ok"}
+    assert body["usage"]["cache_creation_input_tokens"] == 4508
+
+    (sent,) = proxy.upstream.sent()
+    assert sent["headers"]["x-api-key"] == "sk-ant-provider-secret-for-tests"
+    assert token not in json.dumps(sent)
+    assert sent["headers"]["anthropic-version"] == "2023-06-01"
+    assert "context-management-2025-06-27" in sent["headers"]["anthropic-beta"]
+    assert sent["body"]["model"] == MODEL
+    assert sent["body"]["max_tokens"] == 1024
+    assert sent["body"]["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+    price = load_catalog().price(MODEL)
+    (admitted,) = proxy.events("admitted")
+    assert admitted["reserved"] == reservation_nanos(COUNTED_TOKENS, 1024, price)
+    assert admitted["counted_by"] == "provider"
+    (settled,) = proxy.events("settled")
+    assert settled["settled"] == settled_nanos(normalize(USAGE), price)
+    assert settled["provider_request_id"].startswith("req_fake")
+    assert settled["model_matches"] is True
+    for scope in binding.scopes:
+        allowance = proxy.ledger.allowance(scope)
+        assert (allowance.reserved, allowance.settled) == (0, settled["settled"])
+
+
+def _sse(text: str) -> list[dict[str, Any]]:
+    return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
+
+
+def test_streaming_tool_use_passes_through_and_settles_once(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    response = proxy.post(token, "scenario:tool", stream=True)
+    assert response.status_code == 200, response.text
+    events = _sse(response.text)
+    kinds = [event["type"] for event in events]
+    assert kinds[0] == "message_start"
+    assert kinds[-2:] == ["message_delta", "message_stop"]
+
+    blocks = [event["content_block"] for event in events if event["type"] == "content_block_start"]
+    assert [block["type"] for block in blocks] == ["thinking", "text", "tool_use"]
+    assert blocks[2]["name"] == "Read"
+    partial = "".join(
+        event["delta"]["partial_json"]
+        for event in events
+        if event["type"] == "content_block_delta" and event["delta"]["type"] == "input_json_delta"
+    )
+    assert json.loads(partial) == {"file_path": "/work/src/lib.rs"}
+    signatures = [
+        event["delta"]["signature"]
+        for event in events
+        if event["type"] == "content_block_delta" and event["delta"]["type"] == "signature_delta"
+    ]
+    assert signatures == ["c2lnbmF0dXJl"]
+
+    assert len(proxy.upstream.sent()) == 1
+    (settled,) = proxy.events("settled")
+    assert settled["settled"] == settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == 0
+
+
+def test_token_counting_is_served_and_reserves_nothing(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    response = proxy.client.post(
+        "/v1/messages/count_tokens?beta=true",
+        json={"model": MODEL, "messages": [{"role": "user", "content": "hello"}]},
+        headers=HEADERS | {"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["input_tokens"] == COUNTED_TOKENS
+    assert len(proxy.upstream.sent("/v1/messages/count_tokens")) == 1
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == 0
+
+
+@pytest.mark.parametrize(
+    ("overrides", "status", "reason"),
+    [
+        ({"model": "claude-fable-5-2"}, 403, "model"),
+        ({"max_tokens": 16_001}, 400, "output_ceiling"),
+        ({"fallbacks": [{"model": "claude-haiku-5-5"}]}, 400, "routing"),
+        ({"num_retries": 3}, 400, "routing"),
+        ({"speed": "fast"}, 400, "premium_mode"),
+        ({"tools": [{"type": "web_search_20260209", "name": "web_search"}]}, 400, "server_tool"),
+        (
+            {
+                "system": [
+                    {
+                        "type": "text",
+                        "text": "x",
+                        "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                    }
+                ]
+            },
+            400,
+            "cache_ttl",
+        ),
+    ],
+)
+def test_requests_outside_policy_never_reach_the_provider(
+    proxy: Harness, overrides: dict[str, Any], status: int, reason: str
+) -> None:
+    binding, token = proxy.attempt()
+    response = proxy.post(token, **overrides)
+    assert response.status_code == status, response.text
+    assert response.json()["type"] == "error"
+    assert proxy.upstream.sent() == []
+    assert proxy.events("refused")[0]["reason"] == reason
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == 0
+
+
+def test_client_tools_are_allowed(proxy: Harness) -> None:
+    _, token = proxy.attempt()
+    tools = [
+        {"name": "Read", "description": "Read a file", "input_schema": {"type": "object"}},
+        {"type": "bash_20250124", "name": "bash"},
+    ]
+    assert proxy.post(token, tools=tools).status_code == 200
+
+
+def test_a_request_the_budget_cannot_cover_is_refused_before_it_is_sent(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.ledger.set_limit(binding.attempt_scope, 1_000)
+    response = proxy.post(token)
+    assert response.status_code == 402, response.text
+    assert proxy.upstream.sent() == []
+    refused = proxy.events("refused")[0]
+    assert (refused["reason"], refused["scope"]) == ("funds", binding.attempt_scope)
+
+
+@pytest.mark.parametrize("credential", ["", "relay-not-issued", "sk-ant-provider-secret-for-tests"])
+def test_only_an_issued_attempt_credential_is_accepted(proxy: Harness, credential: str) -> None:
+    response = proxy.post(credential)
+    assert response.status_code == 401, response.text
+    assert proxy.upstream.requests == []
+
+
+def test_an_expired_or_revoked_credential_stops_working(proxy: Harness) -> None:
+    _, expired = proxy.attempt(ttl=-1)
+    assert proxy.post(expired).status_code == 401
+    binding, token = proxy.attempt()
+    assert proxy.post(token).status_code == 200
+    proxy.gateway.revoke(binding.attempt_scope)
+    assert proxy.post(token).status_code == 401
+    assert len(proxy.upstream.sent()) == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/v1/chat/completions"),
+        ("POST", "/chat/completions"),
+        ("POST", "/v1/embeddings"),
+        ("GET", "/v1/models"),
+        ("GET", "/model/info"),
+        ("POST", "/key/generate"),
+        ("POST", "/model/new"),
+        ("GET", "/config/yaml"),
+    ],
+)
+def test_an_attempt_credential_reaches_nothing_but_messages(
+    proxy: Harness, method: str, path: str
+) -> None:
+    _, token = proxy.attempt()
+    response = proxy.client.request(
+        method,
+        path,
+        json={"model": MODEL, "messages": [{"role": "user", "content": "hi"}], "input": "hi"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code in (401, 403, 404, 405), (response.status_code, response.text[:200])
+    assert proxy.upstream.requests == []
+
+
+def test_a_failed_count_falls_back_to_a_bound_that_needs_no_provider(proxy: Harness) -> None:
+    _, token = proxy.attempt()
+    proxy.count_failures = True
+    assert proxy.post(token, "x" * 5_000).status_code == 200
+    (admitted,) = proxy.events("admitted")
+    assert admitted["counted_by"].startswith("bytes")
+    assert admitted["prompt_tokens"] > 5_000
+
+
+def test_a_different_answering_model_is_recorded(proxy: Harness) -> None:
+    _, token = proxy.attempt()
+    assert proxy.post(token, "scenario:other_model").status_code == 200
+    (settled,) = proxy.events("settled")
+    assert (settled["response_model"], settled["model_matches"]) == ("claude-haiku-5-5", False)
+
+
+@pytest.mark.parametrize(("scenario", "status"), [("overloaded", 529), ("invalid", 400)])
+def test_a_provider_error_is_sent_once_and_settles_at_zero(
+    proxy: Harness, scenario: str, status: int
+) -> None:
+    binding, token = proxy.attempt()
+    response = proxy.post(token, f"scenario:{scenario}")
+    assert response.status_code == status, response.text
+    assert len(proxy.upstream.sent()) == 1
+    (settled,) = proxy.events("settled")
+    assert settled["settled"] == 0
+    assert settled["provider_error"].endswith("_error")
+    assert proxy.ledger.allowance(binding.attempt_scope).available == 5 * 10**9
+
+
+def test_a_stream_that_ends_without_final_usage_keeps_its_reservation(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.post(token, "scenario:truncated", stream=True)
+    (admitted,) = proxy.events("admitted")
+    assert proxy.events("settled") == []
+    assert proxy.events("unknown")
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == admitted["reserved"]
+    assert [record.state for record in proxy.ledger.unresolved(binding.attempt_scope)] == [
+        RequestState.UNKNOWN
+    ]

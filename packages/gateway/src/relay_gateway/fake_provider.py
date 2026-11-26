@@ -1,0 +1,206 @@
+"""A stand-in for the provider's Messages API that records what the gateway sends it.
+
+It simulates the wire format only. It says nothing about real billing or real model behavior.
+"""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+
+USAGE: dict[str, Any] = {
+    "input_tokens": 16,
+    "cache_creation_input_tokens": 4508,
+    "cache_creation": {"ephemeral_5m_input_tokens": 4508, "ephemeral_1h_input_tokens": 0},
+    "cache_read_input_tokens": 0,
+    "output_tokens": 42,
+    "service_tier": "standard",
+    "speed": "standard",
+    "inference_geo": "global",
+}
+COUNTED_TOKENS = 4524
+
+
+class FakeUpstream:
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.disconnects = 0
+        self._serial = 0
+        self.app = Starlette(
+            routes=[
+                Route("/v1/messages", self._messages, methods=["POST"]),
+                Route("/v1/messages/count_tokens", self._count, methods=["POST"]),
+            ]
+        )
+
+    def _record(self, request: Request, body: dict[str, Any]) -> str:
+        self._serial += 1
+        self.requests.append(
+            {
+                "path": request.url.path,
+                "query": request.url.query,
+                "headers": dict(request.headers),
+                "body": body,
+            }
+        )
+        return f"{self._serial:04d}"
+
+    def sent(self, path: str = "/v1/messages") -> list[dict[str, Any]]:
+        return [entry for entry in self.requests if entry["path"] == path]
+
+    async def _count(self, request: Request) -> Response:
+        self._record(request, await request.json())
+        return JSONResponse({"input_tokens": COUNTED_TOKENS})
+
+    async def _messages(self, request: Request) -> Response:
+        body = await request.json()
+        serial = self._record(request, body)
+        headers = {"request-id": f"req_fake{serial}"}
+        scenario = _scenario(body)
+
+        if scenario == "overloaded":
+            error = {
+                "type": "error",
+                "error": {"type": "overloaded_error", "message": "Overloaded"},
+            }
+            return JSONResponse(error, status_code=529, headers=headers)
+        if scenario == "invalid":
+            error = {
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": "max_tokens: too large"},
+            }
+            return JSONResponse(error, status_code=400, headers=headers)
+
+        model = "claude-haiku-5-5" if scenario == "other_model" else body["model"]
+        message = {
+            "id": f"msg_fake{serial}",
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": _content(scenario),
+            "stop_reason": "tool_use" if scenario == "tool" else "end_turn",
+            "stop_sequence": None,
+            "usage": USAGE,
+        }
+        if not body.get("stream"):
+            return JSONResponse(message, headers=headers)
+        return StreamingResponse(
+            self._stream(request, message, scenario),
+            media_type="text/event-stream",
+            headers=headers,
+        )
+
+    async def _stream(
+        self, request: Request, message: dict[str, Any], scenario: str
+    ) -> AsyncIterator[bytes]:
+        start_usage = message["usage"] | {"output_tokens": 1}
+        yield _sse("message_start", {"message": message | {"content": [], "usage": start_usage}})
+        try:
+            for index, block in enumerate(message["content"]):
+                for event, data in _block_events(index, block):
+                    yield _sse(event, data)
+                    if scenario == "slow":
+                        await asyncio.sleep(0.2)
+                        if await request.is_disconnected():
+                            self.disconnects += 1
+                            return
+            if scenario == "truncated":
+                return
+            delta_usage = {
+                key: message["usage"][key]
+                for key in (
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                    "output_tokens",
+                )
+            }
+            yield _sse(
+                "message_delta",
+                {
+                    "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None},
+                    "usage": delta_usage,
+                },
+            )
+            yield _sse("message_stop", {})
+        except asyncio.CancelledError:
+            self.disconnects += 1
+            raise
+
+
+def _scenario(body: dict[str, Any]) -> str:
+    """The last user message picks the behavior, e.g. `scenario:tool`."""
+    content = body["messages"][-1]["content"]
+    text = content if isinstance(content, str) else json.dumps(content)
+    marker = "scenario:"
+    if marker not in text:
+        return "text"
+    return text.split(marker, 1)[1].split()[0].strip('"}]')
+
+
+def _content(scenario: str) -> list[dict[str, Any]]:
+    thinking = {"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"}
+    if scenario == "tool":
+        return [
+            thinking,
+            {"type": "text", "text": "Reading the file."},
+            {
+                "type": "tool_use",
+                "id": "toolu_fake01",
+                "name": "Read",
+                "input": {"file_path": "/work/src/lib.rs"},
+            },
+        ]
+    if scenario == "slow":
+        return [{"type": "text", "text": "word " * 40}]
+    return [thinking, {"type": "text", "text": "ok"}]
+
+
+def _block_events(index: int, block: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    stop = ("content_block_stop", {"index": index})
+    if block["type"] == "thinking":
+        empty = {"type": "thinking", "thinking": "", "signature": ""}
+        signature = {"type": "signature_delta", "signature": block["signature"]}
+        return [
+            ("content_block_start", {"index": index, "content_block": empty}),
+            ("content_block_delta", {"index": index, "delta": signature}),
+            stop,
+        ]
+    if block["type"] == "tool_use":
+        start = block | {"input": {}}
+        raw = json.dumps(block["input"])
+        halves = [raw[: len(raw) // 2], raw[len(raw) // 2 :]]
+        return [
+            ("content_block_start", {"index": index, "content_block": start}),
+            *(
+                (
+                    "content_block_delta",
+                    {"index": index, "delta": {"type": "input_json_delta", "partial_json": half}},
+                )
+                for half in halves
+            ),
+            stop,
+        ]
+    words = block["text"].split(" ")
+    return [
+        ("content_block_start", {"index": index, "content_block": {"type": "text", "text": ""}}),
+        *(
+            (
+                "content_block_delta",
+                {"index": index, "delta": {"type": "text_delta", "text": word + " "}},
+            )
+            for word in words
+            if word
+        ),
+        stop,
+    ]
+
+
+def _sse(event: str, data: dict[str, Any]) -> bytes:
+    payload = json.dumps({"type": event} | data)
+    return f"event: {event}\ndata: {payload}\n\n".encode()
