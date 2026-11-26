@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,7 @@ _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 _RUN_REFERENCE = re.compile(r"[0-9a-f-]{4,36}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _TAKEN = (errno.EEXIST, errno.ENOTEMPTY)
+LEFTOVER_SECONDS = 24 * 60 * 60
 
 
 class StoreError(Exception):
@@ -83,8 +85,13 @@ class LocalStore:
         """Declare the files about to be uploaded. Returns the upload's id."""
         upload_id = uuid4().hex
         staging = self.root / "uploads" / upload_id
+        self._sweep()
         self._make(staging / _FILES)
-        _write(staging / INDEX_FILE, _dump(index))
+        try:
+            _write(staging / INDEX_FILE, _dump(index))
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         return upload_id
 
     def put(self, upload_id: str, path: str, source: BinaryIO) -> None:
@@ -222,6 +229,23 @@ class LocalStore:
         for path in missing:
             _sync(path.parent)
 
+    def _sweep(self) -> None:
+        """Remove what an interrupted upload or write left behind a day or more ago."""
+        cutoff = time.time() - LEFTOVER_SECONDS
+        leftovers = [
+            *(self.root / "uploads").glob("*"),
+            *(self.root / "keys").glob(".*"),
+            *(self.root / "runs").glob(".*"),
+        ]
+        for path in leftovers:
+            with contextlib.suppress(OSError):
+                if path.lstat().st_mtime >= cutoff:
+                    continue
+                if path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink()
+
     def _written(self, claim: Claim) -> bool:
         return (self.root / "runs" / claim.run_id / RUN_RECORD_FILE).is_file()
 
@@ -256,6 +280,8 @@ class LocalStore:
             os.link(draft, path)
         except FileExistsError:
             pass
+        except OSError as error:
+            raise StoreError(f"{path.parent} cannot hold hard links: {error}") from None
         finally:
             draft.unlink()
         _sync(path.parent)

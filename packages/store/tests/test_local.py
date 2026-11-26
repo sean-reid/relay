@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import threading
 from datetime import UTC, datetime, timedelta
 
@@ -11,6 +12,7 @@ from relay_domain.events import Actor, ActorKind
 from relay_domain.hashing import manifest_hash
 from relay_domain.states import RunState
 from relay_store.local import (
+    LEFTOVER_SECONDS,
     Claim,
     IdempotencyConflictError,
     LocalStore,
@@ -299,3 +301,50 @@ def test_abandoning_twice_is_harmless(store: LocalStore, bundle: Bundle) -> None
     store.abandon(upload_id)
     store.abandon("../inputs")
     assert not any((store.root / "uploads").iterdir())
+
+
+def test_concurrent_submissions_of_one_key_with_different_content_have_one_winner(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    first = bundle.store_in(store)
+    bundle.files["brief.md"] += b"\nOne more requirement.\n"
+    second = bundle.store_in(store)
+    start = threading.Barrier(8)
+    won: list[str] = []
+    refused: list[IdempotencyConflictError] = []
+
+    def submit(content: str) -> None:
+        start.wait()
+        try:
+            won.append(store.submit(content, "key-1", OWNER, T0).run.input_revision)
+        except IdempotencyConflictError as error:
+            refused.append(error)
+
+    threads = [threading.Thread(target=submit, args=(content,)) for content in (first, second) * 4]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert (len(won), len(refused)) == (4, 4)
+    assert len(set(won)) == 1
+    assert len(list((store.root / "runs").iterdir())) == 1
+
+
+def test_old_leftovers_are_swept_and_fresh_ones_are_not(store: LocalStore, bundle: Bundle) -> None:
+    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    stale_upload = store.root / "uploads" / bundle.upload(store)
+    stale_key = store.root / "keys" / ".0123abcd"
+    stale_run = store.root / "runs" / ".0123abcd"
+    stale_key.write_text("{")
+    stale_run.mkdir()
+    long_ago = stale_upload.stat().st_mtime - LEFTOVER_SECONDS - 60
+    for path in (stale_upload, stale_key, stale_run):
+        os.utime(path, (long_ago, long_ago))
+    fresh = store.root / "uploads" / bundle.upload(store)
+
+    assert not stale_upload.exists()
+    assert not stale_key.exists()
+    assert not stale_run.exists()
+    assert fresh.is_dir()
+    assert store.run(run.run_id) == run
+    assert store.existing("key-1", run.input_revision) == run
