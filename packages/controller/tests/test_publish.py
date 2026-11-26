@@ -32,7 +32,7 @@ from relay_controller.local import carry
 from relay_domain.conventional import ChangeType
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
-from relay_store.local import CANDIDATE_FILE, LocalStore
+from relay_store.local import CANDIDATE_FILE, RUN_RECORD_FILE, LocalStore
 from relay_store.report import build, render, status
 from repo_fixture import Repo, isolated_git
 
@@ -284,6 +284,19 @@ def test_a_candidate_with_the_sources_tree_is_refused_before_anything_is_pushed(
     emptied = _git(repo, "commit-tree", tree, "-p", candidate.head, "-m", "empty")
     ready.store.save_candidate(candidate.model_copy(update={"head": emptied}))
     with pytest.raises(PublishError, match=r"changed nothing against .*no pull request was opened"):
+        ready.go()
+    assert ready.remote_branch() == ""
+    assert not ready.pulls.opened
+    assert ready.run().state is RunState.PUBLISHING
+
+
+def test_a_source_commit_missing_from_the_workspace_is_refused_before_anything_is_pushed(
+    ready: Published,
+) -> None:
+    record = ready.store.root / "runs" / ready.run_id / RUN_RECORD_FILE
+    source = ready.run().source_commit
+    record.write_text(record.read_text().replace(source, "2" * 40))
+    with pytest.raises(PublishError, match=r"does not hold the source commit " + "2" * 40):
         ready.go()
     assert ready.remote_branch() == ""
     assert not ready.pulls.opened

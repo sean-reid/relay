@@ -226,6 +226,8 @@ def publish(
     repo = store.workspace(run.run_id) / WORKSPACE_REPOSITORY
     if not _has_commit(repo, candidate.head):
         raise PublishError(f"{repo} does not hold the candidate {candidate.head}")
+    if not _has_commit(repo, run.source_commit):
+        raise PublishError(f"{repo} does not hold the source commit {run.source_commit}")
     if _tree(repo, candidate.head) == _tree(repo, run.source_commit):
         raise PublishError(
             f"run {run.run_id} changed nothing against {run.source_commit}; "

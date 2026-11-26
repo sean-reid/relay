@@ -63,6 +63,21 @@ def test_a_task_that_never_changes_a_file_fails_and_the_run_does_not_publish(
     assert {a.detail for a in store.attempts(run_id, "api")} == {"the attempt changed no file"}
 
 
+def test_a_dependent_task_that_changes_a_file_on_top_of_another_tasks_work_is_accepted(
+    store: LocalStore, submit_slice: Submit, clock: Clock
+) -> None:
+    script = altered(
+        api=(write("src/api.txt", "reach\n"),),
+        cli=(write("src/other.txt", "more\n"),),
+    )
+    run_id = submit_slice(manifest=cli_undoes_api, acceptance=checks_that_pass_anywhere)
+    run = carry(store, run_id, scripted(script), clock)
+    assert run.state is RunState.PUBLISHING
+    (attempt,) = store.attempts(run_id, "cli")
+    assert attempt.state is AttemptState.ACCEPTED
+    assert attempt.base_commit != run.source_commit
+
+
 def test_tasks_that_cancel_out_fail_the_run_before_any_check_runs(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
