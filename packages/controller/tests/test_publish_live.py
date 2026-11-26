@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import subprocess
@@ -25,17 +26,16 @@ def _run(*command: str, cwd: Path | None = None, check: bool = True) -> str:
 
 def _clean_up(branch: str, clone: Path) -> None:
     """Best effort: close whatever pull request names the branch, then delete the branch."""
-    listing = _run(
-        "gh", "pr", "list", "--repo", REPOSITORY, "--head", branch, "--state", "open",
-        "--json", "url", check=False,
-    )  # fmt: skip
-    try:
-        urls = [item["url"] for item in json.loads(listing or "[]")]
-    except (ValueError, KeyError, TypeError):
-        urls = []
-    for url in urls:
-        _run("gh", "pr", "close", url, check=False)
-    _run("git", "push", "--quiet", "origin", "--delete", branch, cwd=clone, check=False)
+    with contextlib.suppress(Exception):
+        listing = _run(
+            "gh", "pr", "list", "--repo", REPOSITORY, "--head", branch, "--state", "open",
+            "--json", "url", check=False,
+        )  # fmt: skip
+        for item in json.loads(listing or "[]"):
+            with contextlib.suppress(Exception):
+                _run("gh", "pr", "close", item["url"], check=False)
+    with contextlib.suppress(Exception):
+        _run("git", "push", "--quiet", "origin", "--delete", branch, cwd=clone, check=False)
 
 
 def test_the_github_cli_finds_and_opens_a_pull_request(tmp_path: Path) -> None:
@@ -47,11 +47,12 @@ def test_the_github_cli_finds_and_opens_a_pull_request(tmp_path: Path) -> None:
     _run("gh", "repo", "clone", REPOSITORY, str(clone))
     _run("git", "switch", "--quiet", "-c", branch, cwd=clone)
     _run("git", "commit", "--quiet", "--allow-empty", "-m", "test: live publish check", cwd=clone)
-    _run("git", "push", "--quiet", "origin", branch, cwd=clone)
     try:
+        _run("git", "push", "--quiet", "origin", branch, cwd=clone)
+        head = _run("git", "rev-parse", "HEAD", cwd=clone)
         pulls = GitHubCli()
-        assert pulls.find(REPOSITORY, branch, base) is None
+        assert pulls.find(REPOSITORY, branch, base) == ()
         url = pulls.open(REPOSITORY, branch, base, "Live publish check", "Opened by a test.\n")
-        assert pulls.find(REPOSITORY, branch, base) == Found(url, PullState.OPEN)
+        assert pulls.find(REPOSITORY, branch, base) == (Found(url, PullState.OPEN, head),)
     finally:
         _clean_up(branch, clone)

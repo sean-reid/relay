@@ -3,6 +3,7 @@
 import json
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -33,11 +34,20 @@ class PullState(StrEnum):
 class Found:
     url: str
     state: PullState
+    head: str
+
+
+_RANK = {PullState.OPEN: 0, PullState.MERGED: 1, PullState.CLOSED: 2}
+
+
+def ranked(pulls: Iterable[Found]) -> tuple[Found, ...]:
+    """Open pull requests first, then merged, then closed, whatever order they arrived in."""
+    return tuple(sorted(pulls, key=lambda pull: _RANK[pull.state]))
 
 
 class PullRequests(Protocol):
-    def find(self, repository: str, head: str, base: str) -> Found | None:
-        """The pull request from `head` into `base` in any state, an open one first."""
+    def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:
+        """Every pull request from branch `head` into `base`, ranked by `ranked`."""
         ...
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
@@ -54,7 +64,7 @@ class Published:
 class GitHubCli:
     """Pull requests through `gh`, signed in as whoever runs this."""
 
-    def find(self, repository: str, head: str, base: str) -> Found | None:
+    def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:
         done = _gh(
             "pr",
             "list",
@@ -67,17 +77,9 @@ class GitHubCli:
             "--state",
             "all",
             "--json",
-            "url,state",
+            "url,state,headRefOid",
         )
-        try:
-            found = json.loads(done)
-        except ValueError:
-            raise PublishError(
-                f"gh pr list printed something other than JSON: {done[:200]}"
-            ) from None
-        pulls = [Found(str(item["url"]), PullState(str(item["state"]).lower())) for item in found]
-        pulls.sort(key=lambda pull: pull.state is not PullState.OPEN)
-        return pulls[0] if pulls else None
+        return parse_pulls(done)
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
         with tempfile.TemporaryDirectory(prefix="relay-pr-") as directory:
@@ -101,6 +103,20 @@ class GitHubCli:
         if not lines or not lines[-1].startswith("http"):
             raise PublishError(f"gh pr create did not print a URL: {done[:200]}")
         return lines[-1]
+
+
+def parse_pulls(listing: str) -> tuple[Found, ...]:
+    """The pull requests in the JSON `gh pr list --json url,state,headRefOid` prints."""
+    try:
+        items = json.loads(listing)
+        if not isinstance(items, list):
+            raise TypeError("a list was expected")
+        return ranked(
+            Found(str(item["url"]), PullState(str(item["state"]).lower()), str(item["headRefOid"]))
+            for item in items
+        )
+    except (ValueError, KeyError, TypeError):
+        raise PublishError(f"gh pr list printed something unexpected: {listing[:200]}") from None
 
 
 def branch_name(run_id: str) -> str:
@@ -148,22 +164,31 @@ def publish(
     if not _has_commit(repo, candidate.head):
         raise PublishError(f"{repo} does not hold the candidate {candidate.head}")
 
-    where = _located(remote or default_remote(run.repository))
+    where = located(remote or default_remote(run.repository))
     found = pulls.find(run.repository, branch, run.target_branch)
-    if found is not None and found.state is PullState.CLOSED:
+    mine = next((pull for pull in found if pull.head == candidate.head), None)
+    taken = next(
+        (pull for pull in found if pull.state is PullState.OPEN and pull is not mine), None
+    )
+    if mine is not None and mine.state is PullState.CLOSED:
         raise PublishError(
-            f"{found.url} was closed without merging; the owner closed it, so nothing was opened"
+            f"{mine.url} was closed without merging; the owner closed it, so nothing was opened"
+        )
+    if mine is None and taken is not None:
+        raise PublishError(
+            f"{taken.url} is open from {branch} at {taken.head}, not the run's "
+            f"{candidate.head}; the branch is taken"
         )
     rationale = f"published as {branch}"
-    if found is not None and found.state is PullState.MERGED:
-        url = found.url
-        rationale = f"{found.url} was merged before publishing finished"
+    if mine is not None and mine.state is PullState.MERGED:
+        url = mine.url
+        rationale = f"{mine.url} was merged before publishing finished"
     else:
-        body = "" if found else _body(store, run, _target_head(repo, where, run))
+        body = "" if mine else _body(store, run, _target_head(repo, where, run))
         _push(repo, where, candidate.head, branch)
         url = (
-            found.url
-            if found
+            mine.url
+            if mine
             else pulls.open(
                 run.repository, branch, run.target_branch, title(run, _count(store, run)), body
             )
@@ -186,10 +211,14 @@ def _target_head(repo: Path, remote: str, run: RunRecord) -> str:
     return head
 
 
-def _located(remote: str) -> str:
-    """A remote that is a local path, made absolute against the caller's directory."""
-    path = Path(remote)
-    return str(path.resolve()) if path.exists() else remote
+def located(remote: str) -> str:
+    """A remote that names a local path, made absolute against the caller's directory."""
+    scp = ":" in remote and "/" not in remote.partition(":")[0]
+    if "://" in remote or scp:
+        return remote
+    if "/" in remote or remote.startswith((".", "~")):
+        return str(Path(remote).expanduser().resolve())
+    return remote
 
 
 def _count(store: LocalStore, run: RunRecord) -> int:

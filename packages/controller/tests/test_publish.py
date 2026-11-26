@@ -73,7 +73,7 @@ class Published:
         self.store = LocalStore(root / "store")
         self.remote = root / "remote.git"
         self.run_id = run_id
-        self.pulls = MemoryPulls()
+        self.pulls = MemoryPulls(self.remote)
         self.branch = branch_name(run_id)
 
     @property
@@ -191,19 +191,61 @@ def test_a_pull_request_the_owner_closed_is_not_reopened(ready: Published) -> No
         ready.go(FailingAdvance(ready.store.root))
     (pull,) = ready.pulls.opened
     ready.pulls.states[pull.url] = PullState.CLOSED
+    _git(ready.remote, "branch", "--delete", "--force", ready.branch)
     with pytest.raises(PublishError, match="closed") as refused:
         ready.go()
     assert pull.url in str(refused.value)
     assert "the owner closed it" in str(refused.value)
+    assert ready.remote_branch() == ""
     assert len(ready.pulls.opened) == 1
     assert ready.run().state is RunState.PUBLISHING
+
+
+def _elsewhere(ready: Published) -> str:
+    ready.repo.write("older.txt", "an older run\n")
+    return ready.repo.commit("an older run")
+
+
+@pytest.mark.parametrize("state", [PullState.MERGED, PullState.CLOSED])
+def test_a_settled_pull_request_at_another_commit_is_ignored(
+    ready: Published, state: PullState
+) -> None:
+    older = ready.pulls.plant("OWNER/REPO", ready.branch, "main", state, _elsewhere(ready))
+    url = ready.go()
+    assert url != older
+    assert [pull.url for pull in ready.pulls.opened] == [url]
+    assert ready.remote_branch() == ready.head
+    assert ready.run().state is RunState.COMPLETED_WITH_PR
+
+
+def test_an_open_pull_request_at_another_commit_means_the_branch_is_taken(
+    ready: Published,
+) -> None:
+    older = ready.pulls.plant("OWNER/REPO", ready.branch, "main", PullState.OPEN, _elsewhere(ready))
+    with pytest.raises(PublishError, match="taken") as refused:
+        ready.go()
+    assert older in str(refused.value)
+    assert ready.remote_branch() == ""
+    assert not ready.pulls.opened
+    assert ready.run().state is RunState.PUBLISHING
+
+
+def test_a_merged_pull_request_outranks_a_closed_one_whatever_the_order(
+    ready: Published,
+) -> None:
+    ready.pulls.plant("OWNER/REPO", ready.branch, "main", PullState.CLOSED, ready.head)
+    merged = ready.pulls.plant("OWNER/REPO", ready.branch, "main", PullState.MERGED, ready.head)
+    assert ready.go() == merged
+    assert not ready.pulls.opened
+    assert ready.remote_branch() == ""
+    assert ready.run().state is RunState.COMPLETED_WITH_PR
 
 
 def test_a_run_that_is_not_publishing_is_refused(
     repo: Repo, store: LocalStore, tmp_path: Path
 ) -> None:
     run_id = submit_local_slice(repo, store)
-    pulls = MemoryPulls()
+    pulls = MemoryPulls(tmp_path / "nowhere.git")
     with pytest.raises(PublishError, match="queued"):
         publish(store, run_id, pulls, OWNER, NOW, str(tmp_path / "nowhere.git"))
     assert not pulls.opened
@@ -276,7 +318,7 @@ def test_the_command_publishes_to_a_relative_remote(
 ) -> None:
     ready = through_the_command
     monkeypatch.chdir(ready.root)
-    result = ready.command("publish", ready.run_id, "--remote", "remote.git")
+    result = ready.command("publish", ready.run_id, "--remote", "./remote.git")
     assert result.exit_code == 0, result.output
     assert ready.remote_branch() == ready.head
     assert result.output == f"{ready.branch}  {ready.pulls.opened[0].url}\n"
