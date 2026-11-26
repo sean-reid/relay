@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-routing"
+version = "0.0.0"
+description = "Model and effort routing for relay"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "pydantic>=2.14.4",
+  "typesafe-sdk==0.7.6",
+  "httpx2==2.16.2",
+]
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_routing"]
