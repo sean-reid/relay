@@ -66,6 +66,7 @@ known-first-party = [
   "relay_store",
   "relay_worker",
   "repo_fixture",
+  "s3_server",
   "fake_jev",
   "jev_harness",
 ]
