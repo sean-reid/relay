@@ -240,3 +240,38 @@ class Workspace:
         if self.ref(name) == expected:
             raise GitError(f"git update-ref failed: {done.stderr.decode(errors='replace').strip()}")
         return False
+
+    def subject(self, commit: str) -> str:
+        return self._text(self.repo, "log", "-1", "--format=%s", commit)
+
+    def added_lines(self, base: str, commit: str) -> dict[str, bytes]:
+        """For each regular file `commit` adds or changes against `base`, the lines it adds.
+
+        Binary files, deletions, and entries that are not regular files are left out.
+        """
+        counted = self._git(
+            self.repo, "diff-tree", "-r", "-z", "--numstat", "--no-renames", base, commit
+        )
+        rows = (item.split(b"\t", 2) for item in counted.split(b"\0") if item)
+        binary = {row[2].decode(errors="surrogateescape") for row in rows if row[0] == b"-"}
+        found: dict[str, bytes] = {}
+        for change in self.changes(base, commit):
+            if change.deleted or change.mode not in ("100644", "100755") or change.path in binary:
+                continue
+            patch = self._git(
+                self.repo,
+                "diff-tree",
+                "-p",
+                "-U0",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                base,
+                commit,
+                "--",
+                f":(literal){change.path}",
+            )
+            _, _, hunks = patch.partition(b"\n@@ ")
+            lines = hunks.split(b"\n")[1:]
+            found[change.path] = b"".join(line[1:] + b"\n" for line in lines if line[:1] == b"+")
+        return found

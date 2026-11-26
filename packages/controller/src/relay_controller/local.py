@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.session import (
@@ -50,6 +51,7 @@ def carry(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     runner: CheckRunner = LOCAL,
     identity: CommitIdentity = PLACEHOLDER,
+    candidate_scan: CandidateScan | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -61,7 +63,7 @@ def carry(
         record = store.run(run_id)
         if record.state not in CARRIED:
             return record
-        return _Session(store, record, make_worker, clock, runner, identity).carry()
+        return _Session(store, record, make_worker, clock, runner, identity, candidate_scan).carry()
 
 
 @contextlib.contextmanager
@@ -328,6 +330,7 @@ class _Session(Session):
                 f"tasks/{task.id}/attempts/{attempt.number}/checks",
                 self._run_definitions(),
                 self.runner,
+                self.candidate_scan,
             )
         except GitError as error:
             self._turn_down(record, attempt, error)

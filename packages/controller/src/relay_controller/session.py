@@ -4,6 +4,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import NamedTuple
 
+from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.verify import Verdict
@@ -51,8 +52,10 @@ class Session:
         clock: Callable[[], datetime],
         runner: CheckRunner = LOCAL,
         identity: CommitIdentity = PLACEHOLDER,
+        candidate_scan: CandidateScan | None = None,
     ) -> None:
         self.runner = runner
+        self.candidate_scan = candidate_scan
         self.store = store
         self.record = record
         self.run_id = record.run_id

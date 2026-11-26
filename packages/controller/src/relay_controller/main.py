@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 
+from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
@@ -30,6 +31,13 @@ def main(argv: list[str] | None = None) -> int:
         help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store)",
     )
     add_commit_as(run)
+    run.add_argument(
+        "--candidate-scan",
+        metavar="COMMAND",
+        default=os.environ.get("RELAY_CANDIDATE_SCAN"),
+        help="run COMMAND PATH... on the lines each candidate adds before its checks "
+        "(default: $RELAY_CANDIDATE_SCAN); a nonzero exit refuses the candidate",
+    )
     args = parser.parse_args(argv)
     try:
         script = load_script(args.script)
@@ -38,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
             args.run,
             lambda workspace: ScriptedWorker(script, workspace.commit_all),
             identity=args.commit_as,
+            candidate_scan=parse_command(args.candidate_scan),
         )
     except (ScriptError, StoreError, ControllerError, GitError, OSError, ValueError) as error:
         print(error, file=sys.stderr)

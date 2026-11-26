@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from relay_controller.candidate_scan import CandidateScan, scan_candidate
 from relay_controller.checks import LOCAL, CheckRunner, run_checks
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -127,10 +128,18 @@ def verify(
     evidence: str,
     protecting: Sequence[CheckDefinition],
     runner: CheckRunner = LOCAL,
+    scan: CandidateScan | None = None,
 ) -> Verdict:
     problems = scope_problems(workspace, task, base, candidate, protecting)
     if problems:
         return Verdict(problems=tuple(problems))
+    scanned = ()
+    if scan is not None:
+        record = scan_candidate(workspace, scan, base, candidate, run_directory, evidence)
+        if record.outcome is not CheckOutcome.PASSED:
+            return Verdict(checks=(record,))
+        scanned = (record,)
     return Verdict(
-        checks=checked(workspace, definitions, candidate, name, run_directory, evidence, runner)
+        checks=scanned
+        + checked(workspace, definitions, candidate, name, run_directory, evidence, runner)
     )
