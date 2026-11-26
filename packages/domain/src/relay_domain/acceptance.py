@@ -1,0 +1,81 @@
+"""The approved checks a run is judged by, `acceptance.json` in the bundle."""
+
+from enum import StrEnum
+from typing import Literal, Self
+
+from pydantic import Field, model_validator
+
+from relay_domain.base import Contract
+from relay_domain.identifiers import RelativePath, Sha256, Slug, VersionedRef
+from relay_domain.manifest import RunManifest
+
+
+class CheckOutcome(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    INCONCLUSIVE = "inconclusive"
+    NOT_RUN = "not_run"
+    ENVIRONMENT_ERROR = "environment_error"
+
+
+class CheckAdapter(StrEnum):
+    COMMAND = "command"
+    LEAN_BUILD = "lean_build"
+    LEAN_AXIOMS = "lean_axioms"
+    LEAN_CHALLENGE = "lean_challenge"
+    LEAN_RECHECK = "lean_recheck"
+    DOCUMENT_BUILD = "document_build"
+    CLAIM_MAP = "claim_map"
+
+
+class CheckDefinition(Contract):
+    id: Slug
+    adapter: CheckAdapter
+    version: int = Field(ge=1)
+    environment: VersionedRef
+    argv: tuple[str, ...] = ()
+    timeout_seconds: int = Field(ge=1, le=6 * 3600)
+    target: RelativePath | None = None
+    target_sha256: Sha256 | None = None
+    required_outputs: tuple[RelativePath, ...] = ()
+    allowed_axioms: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _shape(self) -> Self:
+        if self.adapter is CheckAdapter.COMMAND and not self.argv:
+            raise ValueError(f"command check {self.id} has no argv")
+        if self.adapter is CheckAdapter.LEAN_CHALLENGE and not (self.target and self.target_sha256):
+            raise ValueError(f"challenge check {self.id} needs a target and its sha256")
+        if (self.target is None) != (self.target_sha256 is None):
+            raise ValueError(f"check {self.id} gives a target without its hash, or the reverse")
+        return self
+
+
+class AcceptanceManifest(Contract):
+    schema_version: Literal["1.0"]
+    checks: tuple[CheckDefinition, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique(self) -> Self:
+        ids = [check.id for check in self.checks]
+        duplicates = sorted({check_id for check_id in ids if ids.count(check_id) > 1})
+        if duplicates:
+            raise ValueError(f"duplicate check ids: {', '.join(duplicates)}")
+        return self
+
+    def check(self, check_id: str) -> CheckDefinition:
+        for check in self.checks:
+            if check.id == check_id:
+                return check
+        raise KeyError(check_id)
+
+
+def missing_checks(manifest: RunManifest, acceptance: AcceptanceManifest) -> dict[str, list[str]]:
+    """Checks each task requires that the acceptance manifest does not define."""
+    defined = {check.id for check in acceptance.checks}
+    gaps: dict[str, list[str]] = {}
+    for task in manifest.tasks:
+        absent = [check_id for check_id in task.acceptance_checks if check_id not in defined]
+        if absent:
+            gaps[task.id] = absent
+    return gaps
