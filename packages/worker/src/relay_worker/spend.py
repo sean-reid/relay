@@ -6,11 +6,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from relay_domain.money import format_usd, from_nanos
 from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
 from relay_store.evidence import store_evidence
 from relay_store.local import LocalStore
 from relay_worker.models import Evidence
+from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 
 
 class DamagedEvidenceError(Exception):
@@ -67,6 +69,11 @@ def prior_spend(
             damaged.append(path)
             continue
         spent = item.ledger_nanos + item.held_nanos
+        if item.detail == PROVISIONAL_DETAIL:
+            warn(
+                f"{path}: attempt {item.attempt_id} of task {item.task_id} did not finish, so "
+                f"its whole limit of ${format_usd(from_nanos(item.held_nanos))} is counted"
+            )
         if item.month is None:
             warn(f"evidence without a month counts toward {month}: {path}")
         if item.month in (None, month):

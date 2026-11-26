@@ -1,9 +1,11 @@
 """relay-worker's refusals and route overrides, with no Docker."""
 
+import contextlib
 import fcntl
 import os
 import signal
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -410,3 +412,89 @@ def test_a_second_invocation_in_the_same_store_is_refused_at_once(
     assert status == 2
     assert f"another relay-worker is already working in {store.root}" in capsys.readouterr().err
     assert untouched(store, run_id) == before
+
+
+def test_a_directory_that_cannot_be_listed_refuses_the_run(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    hidden = store.run_directory(run_id) / "evidence" / "ab"
+    hidden.mkdir(parents=True)
+    hidden.chmod(0)
+    try:
+        status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
+    finally:
+        hidden.chmod(0o700)
+    assert status == 2
+    assert str(hidden) in capsys.readouterr().err
+
+
+def test_the_terminate_handler_is_not_installed_off_the_main_thread(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    seen: list[Any] = []
+
+    def look(given: LocalStore, reference: str, **options: Any) -> RunRecord:
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return given.run(reference)
+
+    monkeypatch.setattr("relay_worker.main.work_run", look)
+    before = signal.getsignal(signal.SIGTERM)
+    result: list[int] = []
+    argv = ["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"]
+    thread = threading.Thread(target=lambda: result.append(main(argv)))
+    thread.start()
+    thread.join()
+    assert result == [1]
+    assert seen == [before]
+    assert signal.getsignal(signal.SIGTERM) == before
+    assert capsys.readouterr().err == ""
+
+
+def free(store: LocalStore) -> bool:
+    with (store.root / "worker.lock").open("ab") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def test_the_store_lock_is_free_again_after_the_run_returns_and_after_it_raises(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Gateway:
+        def seed(self, scope: str, nanos: int) -> None:
+            assert free(store) is False
+
+    @contextlib.contextmanager
+    def serving(**options: Any) -> Iterator[Gateway]:
+        yield Gateway()
+
+    monkeypatch.setattr("relay_worker.run.build_image", lambda: "relay-python:test")
+    monkeypatch.setattr("relay_worker.run.serving", serving)
+    outcomes: list[Any] = [None, RuntimeError("the controller failed")]
+
+    def carried(given: LocalStore, run_id: str, *args: Any, **kwargs: Any) -> RunRecord:
+        outcome = outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+        return given.run(run_id)
+
+    monkeypatch.setattr("relay_worker.run.carry", carried)
+    run_id = submit_one()
+    assert work_run(store, run_id, month_limit_usd=LIMIT).run_id == run_id
+    assert free(store)
+    with pytest.raises(RuntimeError, match="controller failed"):
+        work_run(store, run_id, month_limit_usd=LIMIT)
+    assert free(store)

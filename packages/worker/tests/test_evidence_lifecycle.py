@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import stat
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -16,7 +17,7 @@ from relay_domain.money import to_nanos
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.serve import Serving, Spent
 from relay_worker import SdkWorker
-from relay_worker.sdk_worker import _signals_ignored
+from relay_worker.sdk_worker import _signals_held
 
 Make = Callable[..., SdkWorker]
 
@@ -189,10 +190,56 @@ def test_handlers_are_left_alone_off_the_main_thread() -> None:
     inside: list[Any] = []
 
     def probe() -> None:
-        with _signals_ignored():
+        with _signals_held(redeliver=True):
             inside.append(signal.getsignal(signal.SIGINT))
 
     thread = threading.Thread(target=probe)
     thread.start()
     thread.join()
     assert inside == [signal.getsignal(signal.SIGINT)]
+
+
+def test_a_signal_during_the_settle_still_writes_the_real_figures_then_interrupts(
+    make_worker: Make, assignment: Assignment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drain = Serving.drain
+
+    def signalled(self: Serving, binding: AttemptBinding, timeout: float = 15) -> bool:
+        os.kill(os.getpid(), signal.SIGINT)
+        return drain(self, binding, timeout)
+
+    before = signal.getsignal(signal.SIGINT)
+    monkeypatch.setattr(Serving, "drain", signalled)
+    with pytest.raises(KeyboardInterrupt):
+        make_worker(ScriptedSandbox(writes())).work(assignment)
+    assert signal.getsignal(signal.SIGINT) is before
+    kept = stored(tmp_path, assignment)
+    assert kept["outcome"] == "candidate"
+    assert kept["commit"]
+    assert kept["drained"] is True
+    assert kept["held_nanos"] == 0
+
+
+def test_every_replacement_is_synced_in_its_directory_after_the_swap(
+    make_worker: Make, assignment: Assignment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+    fsync, replace = os.fsync, os.replace
+
+    def watched_fsync(descriptor: int) -> None:
+        events.append("sync directory" if stat.S_ISDIR(os.fstat(descriptor).st_mode) else "sync")
+        fsync(descriptor)
+
+    def watched_replace(source: Any, target: Any) -> None:
+        events.append("replace")
+        replace(source, target)
+
+    monkeypatch.setattr("relay_worker.sdk_worker.os.fsync", watched_fsync)
+    monkeypatch.setattr("relay_worker.sdk_worker.os.replace", watched_replace)
+    make_worker(ScriptedSandbox(writes())).work(assignment)
+    swaps = [index for index, event in enumerate(events) if event == "replace"]
+    assert len(swaps) == 2
+    for swap in swaps:
+        assert events[swap - 1] == "sync"
+        assert events[swap + 1] == "sync directory"
+    assert events[0] == "sync directory"

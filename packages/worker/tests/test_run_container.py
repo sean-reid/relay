@@ -3,6 +3,7 @@ the scripted provider. Nothing here reaches the real provider."""
 
 import fcntl
 import json
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -319,6 +320,65 @@ def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservati
     assert len(fake.sent()) == asked
     *_, last = store.attempts(run_id, "api")
     assert "the model budget ran out: month:" in last.detail
+
+
+def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_why(
+    provider: tuple[FakeUpstream, str],
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, api_base = provider
+    swaps: list[str] = []
+    swap = os.replace
+
+    def only_the_first(source: Any, target: Any) -> None:
+        if "/evidence/" in str(target):
+            if swaps:
+                raise OSError("the process was killed here")
+            swaps.append(str(target))
+        swap(source, target)
+
+    def die(self: DockerSandbox, *args: Any, **kwargs: Any) -> int | None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(DockerSandbox, "run", die)
+    monkeypatch.setattr("relay_worker.sdk_worker.os.replace", only_the_first)
+    run_id = submit_one()
+    with pytest.raises(KeyboardInterrupt):
+        work_run(store, run_id, month_limit_usd=Decimal("50"), routes=SMALL, api_base=api_base)
+    monkeypatch.undo()
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", SECRET)
+    (left,) = evidence_files(store, run_id)
+    assert (left["outcome"], left["ledger_nanos"], left["held_nanos"]) == (
+        "crashed",
+        0,
+        1_000_000_000,
+    )
+
+    warnings: list[str] = []
+    record = work_run(
+        store,
+        run_id,
+        month_limit_usd=Decimal("50"),
+        routes=SMALL,
+        api_base=api_base,
+        warn=warnings.append,
+    )
+    (provisional,) = [w for w in warnings if "did not finish" in w]
+    assert provisional.endswith(
+        "attempt api-1 of task api did not finish, so its whole limit of $1.00 is counted"
+    )
+    assert provisional.startswith(swaps[0])
+    assert record.state is RunState.NEEDS_INPUT
+    assert fake.sent() == []
+    *_, last = store.attempts(run_id, "api")
+    assert last.detail.endswith(
+        f"the model budget ran out: task:{run_id}/api has a limit of 1.00 USD"
+    )
+    newest = evidence_files(store, run_id)[-1]
+    assert (newest["outcome"], newest["refusal_reason"]) == ("blocked", "funds")
+    assert left_behind() == []
 
 
 def test_a_second_invocation_counts_what_an_interrupted_one_spent(

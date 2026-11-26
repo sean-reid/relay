@@ -216,6 +216,8 @@ class SdkWorker:
             / evidence_name(f"{task.id}-{assignment.attempt_id}")
         )
         stem.parent.mkdir(parents=True, exist_ok=True)
+        for directory in (stem.parent, stem.parent.parent, stem.parent.parent.parent):
+            _sync_directory(directory)
         facts: dict[str, Any] = {
             "outcome": "crashed",
             "detail": PROVISIONAL_DETAIL,
@@ -236,7 +238,7 @@ class SdkWorker:
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         except BaseException:
             facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
-            with _signals_ignored():
+            with _signals_held(redeliver=False):
                 with suppress(Exception):
                     self._gateway.revoke(binding)
                 with suppress(Exception):
@@ -244,6 +246,21 @@ class SdkWorker:
                 with suppress(Exception):
                     self._record(assignment, route, stem, facts)
             raise
+        with _signals_held(redeliver=True):
+            return self._finish(assignment, route, stem, binding, facts, report, failure)
+
+    def _finish(
+        self,
+        assignment: Assignment,
+        route: Route,
+        stem: Path,
+        binding: AttemptBinding,
+        facts: dict[str, Any],
+        report: Report | None,
+        failure: Exception | None,
+    ) -> TaskResult:
+        """Revoke, read the books, and write the record. A signal that arrives meanwhile is
+        raised once the record is written."""
         try:
             self._gateway.revoke(binding)
         except Exception as error:
@@ -389,6 +406,7 @@ class SdkWorker:
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(scratch, target)
+            _sync_directory(target.parent)
         except BaseException:
             with suppress(OSError):
                 scratch.unlink()
@@ -411,21 +429,37 @@ class SdkWorker:
 
 
 @contextmanager
-def _signals_ignored() -> Iterator[None]:
-    """Ignore Ctrl-C and SIGTERM while the record of an interrupted attempt is written.
+def _signals_held(*, redeliver: bool) -> Iterator[None]:
+    """Hold Ctrl-C and SIGTERM while an attempt's record is written.
 
-    Handlers can only be changed from the main thread; elsewhere nothing is changed.
+    With `redeliver`, a signal that arrived is raised as KeyboardInterrupt once the block has
+    finished without an error of its own. Handlers can only be changed from the main thread;
+    elsewhere nothing is held.
     """
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    names = (signal.SIGINT, signal.SIGTERM)
-    saved = [(name, signal.signal(name, signal.SIG_IGN)) for name in names]
+    arrived: list[int] = []
+
+    def note(signum: int, frame: object) -> None:
+        arrived.append(signum)
+
+    saved = [(name, signal.signal(name, note)) for name in (signal.SIGINT, signal.SIGTERM)]
     try:
         yield
     finally:
         for name, handler in saved:
             signal.signal(name, handler)
+    if redeliver and arrived:
+        raise KeyboardInterrupt
+
+
+def _sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _beside(stem: Path, suffix: str) -> Path:

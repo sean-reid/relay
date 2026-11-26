@@ -12,7 +12,7 @@ from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
 from relay_store.local import LocalStore
 from relay_worker.models import Evidence
-from relay_worker.sdk_worker import evidence_name
+from relay_worker.sdk_worker import PROVISIONAL_DETAIL, evidence_name
 from relay_worker.spend import DamagedEvidenceError, prior_spend
 
 _MONTHS = itertools.count()
@@ -219,3 +219,71 @@ def test_seeding_twice_does_not_count_twice(
     seed(a, ["api"], month)
     gateway = seed(a, ["api"], month)
     assert spent(gateway, run_scope(a)) == 100
+
+
+def test_a_directory_that_cannot_be_listed_is_damage_not_zero_spend(
+    store: LocalStore, seed: Callable[..., Serving], month: str, ids: Callable[[str], str]
+) -> None:
+    a = ids("a")
+    good = leave(store, a, "api", 1, settled=100, month=month)
+    hidden = good.parent / "ab12"
+    hidden.mkdir()
+    (hidden / "inner.json").write_text("{}")
+    hidden.chmod(0)
+    try:
+        with pytest.raises(DamagedEvidenceError) as refused:
+            seed(a, ["api"], month)
+        assert refused.value.paths == [hidden]
+        assert spent(seed(a, ["api"], month, ignore=True), run_scope(a)) == 100
+    finally:
+        hidden.chmod(0o700)
+
+
+def test_an_evidence_directory_or_runs_directory_that_cannot_be_listed_is_damage(
+    store: LocalStore, seed: Callable[..., Serving], month: str, ids: Callable[[str], str]
+) -> None:
+    a = ids("a")
+    good = leave(store, a, "api", 1, settled=100, month=month)
+    evidence = good.parent.parent
+    evidence.chmod(0)
+    try:
+        with pytest.raises(DamagedEvidenceError) as refused:
+            seed(a, ["api"], month)
+        assert refused.value.paths == [evidence]
+    finally:
+        evidence.chmod(0o700)
+    runs = store.root / "runs"
+    runs.chmod(0)
+    try:
+        with pytest.raises(DamagedEvidenceError) as refused:
+            seed(a, ["api"], month)
+        assert refused.value.paths == [runs]
+    finally:
+        runs.chmod(0o700)
+
+
+def test_a_missing_runs_or_evidence_directory_is_simply_empty(
+    store: LocalStore, seed: Callable[..., Serving], month: str, ids: Callable[[str], str]
+) -> None:
+    a = ids("a")
+    assert spent(seed(a, ["api"], month), run_scope(a)) == 0
+    (store.root / "runs" / a).mkdir(parents=True)
+    assert spent(seed(a, ["api"], month), run_scope(a)) == 0
+
+
+def test_a_provisional_file_is_warned_about_with_its_whole_limit(
+    store: LocalStore,
+    seed: Callable[..., Serving],
+    warnings: list[str],
+    month: str,
+    ids: Callable[[str], str],
+) -> None:
+    a = ids("a")
+    path = leave(store, a, "api", 1, settled=0, held=1_500_000_000, month=month)
+    path.write_text(path.read_text().replace('"detail":""', f'"detail":"{PROVISIONAL_DETAIL}"'))
+    gateway = seed(a, ["api"], month)
+    assert spent(gateway, task_scope(a, "api")) == 1_500_000_000
+    (warning,) = warnings
+    assert warning == (
+        f"{path}: attempt api-1 of task api did not finish, so its whole limit of $1.50 is counted"
+    )
