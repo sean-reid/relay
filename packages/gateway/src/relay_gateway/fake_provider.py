@@ -5,7 +5,7 @@ It simulates the wire format only. It says nothing about real billing or real mo
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from starlette.applications import Starlette
@@ -28,11 +28,17 @@ TRICKLE_STEP_SECONDS = 0.2
 TRICKLE_WORDS = 40
 TRICKLE_SECONDS = TRICKLE_STEP_SECONDS * TRICKLE_WORDS
 
+Responder = Callable[[dict[str, Any]], list[dict[str, Any]] | None]
+
 
 class FakeUpstream:
+    """`responder`, when set, takes each request body and returns the content blocks to answer
+    with, or None to fall back to the scenario named in the last user message."""
+
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.disconnects = 0
+        self.responder: Responder | None = None
         self._serial = 0
         self.app = Starlette(
             routes=[
@@ -64,7 +70,8 @@ class FakeUpstream:
         body = await request.json()
         serial = self._record(request, body)
         headers = {"request-id": f"req_fake{serial}"}
-        scenario = _scenario(body)
+        scripted = self.responder(body) if self.responder else None
+        scenario = "script" if scripted is not None else _scenario(body)
 
         if scenario == "echo":
             echoed = "upstream rejected: " + json.dumps(body["messages"][-1]["content"])
@@ -83,13 +90,14 @@ class FakeUpstream:
             return JSONResponse(error, status_code=400, headers=headers)
 
         model = "claude-haiku-5-5" if scenario == "other_model" else body["model"]
+        message_content = scripted if scripted is not None else _content(scenario)
         message = {
             "id": f"msg_fake{serial}",
             "type": "message",
             "role": "assistant",
             "model": model,
-            "content": _content(scenario),
-            "stop_reason": "tool_use" if scenario == "tool" else "end_turn",
+            "content": message_content,
+            "stop_reason": "tool_use" if _calls_tool(message_content) else "end_turn",
             "stop_sequence": None,
             "usage": USAGE,
         }
@@ -153,6 +161,10 @@ def _scenario(body: dict[str, Any]) -> str:
     if marker not in text:
         return "text"
     return text.split(marker, 1)[1].split()[0].strip('"}]')
+
+
+def _calls_tool(content: list[dict[str, Any]]) -> bool:
+    return any(block["type"] == "tool_use" for block in content)
 
 
 def _content(scenario: str) -> list[dict[str, Any]]:

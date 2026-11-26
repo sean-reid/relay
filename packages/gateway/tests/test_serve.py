@@ -1,0 +1,268 @@
+"""The launcher: start in process, serve through the fake provider, settle, revoke, stop."""
+
+import os
+from collections import deque
+from collections.abc import Iterator
+from datetime import timedelta
+from typing import Any
+
+import httpx
+import litellm
+import pytest
+
+from relay_gateway.admission import AttemptBinding
+from relay_gateway.catalog import load_catalog
+from relay_gateway.cost import settled_nanos
+from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
+from relay_gateway.proxy_hooks import hooks, registered
+from relay_gateway.serve import (
+    AlreadyServingError,
+    AttemptRevokedError,
+    Limits,
+    Serving,
+    run_app,
+    serving,
+)
+from relay_gateway.usage import normalize
+
+MODEL = "claude-sonnet-5-5"
+USD = 10**9
+HEADERS = {"anthropic-version": "2023-06-01"}
+LIMITS = Limits(attempt=USD, task=USD, run=5 * USD, month=20 * USD)
+
+
+async def _count(body: Any, betas: tuple[str, ...]) -> int:
+    return COUNTED_TOKENS
+
+
+@pytest.fixture
+def upstream(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[FakeUpstream, str]]:
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
+    fake = FakeUpstream()
+    with run_app(fake.app) as port:
+        yield fake, f"http://127.0.0.1:{port}"
+
+
+def _binding(name: str = "a1") -> AttemptBinding:
+    return AttemptBinding(
+        run_id="r1",
+        task_id="t1",
+        attempt_id=name,
+        month="2026-11",
+        model=MODEL,
+        max_output_tokens=4_096,
+    )
+
+
+def _post(handle: Serving, token: str) -> httpx.Response:
+    return httpx.post(
+        f"{handle.base_url}/v1/messages",
+        json={
+            "model": MODEL,
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+        headers=HEADERS | {"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+
+
+def test_a_request_settles_and_a_revoked_credential_is_refused(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    binding = _binding()
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        assert handle.base_url == f"http://127.0.0.1:{handle.port}"
+        token = handle.issue(binding, LIMITS, timedelta(minutes=5))
+        response = _post(handle, token)
+        assert response.status_code == 200, response.text
+        assert handle.drain(binding)
+
+        expected = settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
+        spent = handle.spent(binding)
+        assert spent.model_dump() == {
+            "nanos": expected,
+            "held": 0,
+            "requests": 1,
+            "refused": 0,
+            "unresolved": 0,
+            "input_tokens": normalize(USAGE).prompt_tokens,
+            "output_tokens": USAGE["output_tokens"],
+        }
+        for scope, ceiling in zip(
+            binding.scopes, (LIMITS.month, LIMITS.run, LIMITS.task, LIMITS.attempt), strict=True
+        ):
+            allowance = handle.ledger.allowance(scope)
+            assert (allowance.limit, allowance.reserved, allowance.settled) == (
+                ceiling,
+                0,
+                expected,
+            )
+
+        handle.revoke(binding)
+        assert _post(handle, token).status_code == 401
+        assert len(fake.sent()) == 1
+        url = handle.base_url
+    with pytest.raises(httpx.TransportError):
+        httpx.get(url, timeout=2)
+
+
+def test_a_second_launch_in_the_same_process_works(upstream: tuple[FakeUpstream, str]) -> None:
+    _, api_base = upstream
+    expected = settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
+    for name in ("first", "second"):
+        binding = _binding(name)
+        with serving(api_base=api_base, count_tokens=_count) as handle:
+            token = handle.issue(binding, LIMITS, timedelta(minutes=5))
+            assert _post(handle, token).status_code == 200
+            assert handle.drain(binding)
+            spent = handle.spent(binding)
+            assert (spent.requests, spent.nanos) == (1, expected)
+
+
+def test_the_attempt_limit_bounds_what_a_credential_can_spend(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    binding = _binding()
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(binding, LIMITS.model_copy(update={"attempt": 1_000}), timedelta(1))
+        assert _post(handle, token).status_code == 402
+    assert fake.sent() == []
+
+
+def test_a_missing_provider_key_is_refused_up_front(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RELAY_PROVIDER_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="RELAY_PROVIDER_API_KEY"), serving():
+        pass
+
+
+def test_a_second_gateway_is_refused_while_one_is_serving(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        with pytest.raises(AlreadyServingError), serving(api_base=api_base, count_tokens=_count):
+            pass
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        assert _post(handle, token).status_code == 200
+    with serving(api_base=api_base, count_tokens=_count):
+        pass
+
+
+def test_a_request_is_refused_and_not_forwarded_when_the_hook_is_gone(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
+        response = _post(handle, token)
+        assert response.status_code == 403, response.text
+        assert "metering hook" in response.text
+    assert fake.sent() == []
+
+
+def test_the_environment_is_restored_on_exit(
+    upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, api_base = upstream
+    monkeypatch.setenv("DATABASE_URL", "postgres://kept")
+    monkeypatch.delenv("CONFIG_FILE_PATH", raising=False)
+    with serving(api_base=api_base, count_tokens=_count):
+        assert "DATABASE_URL" not in os.environ
+        assert "CONFIG_FILE_PATH" in os.environ
+    assert os.environ["DATABASE_URL"] == "postgres://kept"
+    assert "CONFIG_FILE_PATH" not in os.environ
+
+
+def test_issuing_for_a_revoked_attempt_is_an_error(upstream: tuple[FakeUpstream, str]) -> None:
+    _, api_base = upstream
+    binding = _binding()
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        handle.issue(binding, LIMITS, timedelta(minutes=5))
+        handle.revoke(binding)
+        with pytest.raises(AttemptRevokedError, match=binding.attempt_scope):
+            handle.issue(binding, LIMITS, timedelta(minutes=5))
+
+
+def test_startup_fails_when_the_hook_is_not_registered(
+    upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, api_base = upstream
+    monkeypatch.setattr("relay_gateway.serve.registered", lambda: False)
+    with (
+        pytest.raises(RuntimeError, match="not installed after startup"),
+        serving(api_base=api_base, count_tokens=_count),
+    ):
+        pass
+    monkeypatch.undo()
+    with serving(api_base=api_base, count_tokens=_count):
+        pass
+
+
+def test_a_duplicate_registration_is_refused(upstream: tuple[FakeUpstream, str]) -> None:
+    fake, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        assert registered()
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        litellm.callbacks.append(hooks)
+        assert not registered()
+        response = _post(handle, token)
+        assert response.status_code == 403, response.text
+    assert fake.sent() == []
+
+
+@pytest.mark.parametrize("name", ["_async_success_callback", "_async_failure_callback"])
+def test_a_hook_missing_from_a_settlement_list_is_refused(
+    upstream: tuple[FakeUpstream, str], name: str
+) -> None:
+    fake, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        getattr(litellm, name).remove(hooks)
+        assert not registered()
+        assert _post(handle, token).status_code == 403
+    assert fake.sent() == []
+
+
+def test_token_counting_is_refused_when_the_hook_is_gone(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
+        response = httpx.post(
+            f"{handle.base_url}/v1/messages/count_tokens",
+            json={"model": MODEL, "messages": [{"role": "user", "content": "hello"}]},
+            headers=HEADERS | {"Authorization": f"Bearer {token}"},
+            timeout=30,
+        )
+        assert response.status_code == 403, response.text
+    assert fake.sent("/v1/messages/count_tokens") == []
+
+
+def test_a_funds_refusal_outlives_the_bounded_audit_trail(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    binding = _binding()
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        handle.gateway.audit = deque(maxlen=3)
+        token = handle.issue(binding, LIMITS.model_copy(update={"attempt": 1_000}), timedelta(1))
+        assert _post(handle, token).status_code == 402
+        for _ in range(8):
+            response = httpx.post(
+                f"{handle.base_url}/v1/messages",
+                json={"model": "other", "max_tokens": 1, "messages": []},
+                headers=HEADERS | {"Authorization": f"Bearer {token}"},
+                timeout=30,
+            )
+            assert response.status_code == 403
+        assert [entry["reason"] for entry in handle.gateway.audit] == ["model"] * 3
+        refusal = handle.funds_refusal(binding)
+        assert refusal is not None
+        assert (refusal.scope, refusal.limit) == (binding.attempt_scope, 1_000)
+        assert handle.spent(binding).refused == 9

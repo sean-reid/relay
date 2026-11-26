@@ -34,6 +34,16 @@ jobs:
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
       - run: uv run pytest -q -m docker
 
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --group agent
+      - run: uv run pytest -q packages/worker/tests/test_agent_sdk.py
+        env:
+          RELAY_REQUIRE_AGENT: "1"
+
   infra:
     runs-on: ubuntu-latest
     strategy:
