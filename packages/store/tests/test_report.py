@@ -6,7 +6,7 @@ from bundle_fixture import Bundle
 from relay_domain.conventional import markdown
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import AttemptState, TaskState
-from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
 from relay_store.local import LocalStore
 from relay_store.report import build, render, status
 
@@ -270,3 +270,52 @@ def test_model_and_effort_cells_are_made_safe_on_request(store: LocalStore, bund
     assert "</details>" not in text
     assert "\\<\\/details\\> | \\[x\\]\\(http\\:\\/\\/e\\.invalid\\) |" in text
     assert "</details>" in render(build(store, run_id))
+
+
+def _candidate(run_id: str, *, integrated: bool) -> CandidateRecord:
+    steps = (
+        (
+            Integration(
+                task_id="rust-implementation",
+                attempt_id="rust-implementation-1",
+                candidate_commit="2" * 40,
+                head="3" * 40,
+            ),
+        )
+        if integrated
+        else ()
+    )
+    return CandidateRecord(
+        schema_version="1.0",
+        run_id=run_id,
+        base_commit="1" * 40,
+        head="3" * 40 if integrated else "1" * 40,
+        integrated=steps,
+    )
+
+
+def test_a_candidate_with_nothing_integrated_says_so(store: LocalStore, bundle: Bundle) -> None:
+    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    store.save_candidate(_candidate(run.run_id, integrated=False))
+    report = build(store, run.run_id)
+
+    text = render(report, safe=lambda value: value)
+    assert f"- Nothing has been integrated yet; the source commit is `{'1' * 40}`\n" in text
+    assert "on top of" not in text
+    assert "Head `" not in text
+    assert "candidate  nothing integrated yet\n" in status(report)
+    assert "1" * 40 not in status(report).split("candidate  ")[1]
+
+
+def test_a_candidate_with_an_integrated_task_reads_as_before(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    store.save_candidate(_candidate(run.run_id, integrated=True))
+    report = build(store, run.run_id)
+
+    lines = render(report).splitlines()
+    assert f"- Head `{'3' * 40}` on top of `{'1' * 40}`" in lines
+    assert f"- Integrated rust-implementation from `{'2' * 40}`, giving `{'3' * 40}`" in lines
+    assert "Nothing has been integrated yet" not in "\n".join(lines)
+    assert f"candidate  {'3' * 40}\n" in status(report)
