@@ -157,7 +157,9 @@ def test_default_scopes_and_environment_configuration(idp: FakeIdp) -> None:
     with Browser():
         result = runner.invoke(app, ["login", "--port", "0", "--no-browser"], obj=store, env=env)
     assert result.exit_code == 0, result.output
-    assert idp.authorize_queries[0]["scope"] == "openid email"
+    assert (
+        idp.authorize_queries[0]["scope"] == "openid email relay-api/runs:read relay-api/runs:write"
+    )
 
     scoped = {**env, "RELAY_AUTH_SCOPES": "openid api/runs:write"}
     with Browser():

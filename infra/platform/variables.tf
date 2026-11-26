@@ -130,3 +130,13 @@ variable "log_retention_days" {
     error_message = "log_retention_days must be a value CloudWatch Logs accepts."
   }
 }
+
+variable "controller_principal_arn" {
+  description = "IAM user or role allowed to assume the controller role: the ARN of one user or role in your account."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]+$", var.controller_principal_arn))
+    error_message = "controller_principal_arn must be the ARN of an IAM user or role."
+  }
+}

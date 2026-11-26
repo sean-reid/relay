@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
+from relay_cli.config import ENV_FILE_META_KEY
 from relay_cli.github_app import AppSession, configuration
 from relay_cli.login_commands import login, logout, whoami
 from relay_cli.prepare import prepare as prepare_bundle
@@ -46,8 +47,19 @@ app = typer.Typer(
 
 
 @app.callback()
-def _root() -> None:
-    pass
+def _root(
+    context: typer.Context,
+    env_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--env-file",
+            envvar="RELAY_ENV_FILE",
+            help="File of KEY=value settings read when the environment lacks them. "
+            "Defaults to ~/.relay/env.",
+        ),
+    ] = None,
+) -> None:
+    context.meta[ENV_FILE_META_KEY] = env_file
 
 
 app.command()(login)

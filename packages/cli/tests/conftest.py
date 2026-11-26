@@ -25,6 +25,13 @@ def auth_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return directory
 
 
+@pytest.fixture(autouse=True)
+def env_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    path = tmp_path / "relay-config" / "env"
+    monkeypatch.setenv("RELAY_ENV_FILE", str(path))
+    return path
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Repo:
     root = tmp_path / "project"

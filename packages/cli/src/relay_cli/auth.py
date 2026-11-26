@@ -16,7 +16,7 @@ from relay_cli import strictjson
 from relay_cli.netio import TooLargeError, request
 from relay_cli.verify import TokenError, Verifier
 
-DEFAULT_SCOPES = "openid email"
+DEFAULT_SCOPES = "openid email relay-api/runs:read relay-api/runs:write"
 REFRESH_MARGIN_SECONDS = 60
 MAX_LIFETIME_SECONDS = 10 * 365 * 24 * 3600
 CLIENT_ERRORS = ("invalid_client", "unauthorized_client")
@@ -101,7 +101,7 @@ def check_url(url: str, name: str = "RELAY_AUTH_URL") -> str:
     clean = host and "@" not in parts.netloc and "?" not in url and "#" not in url
     if (parts.scheme == "https" or plain) and clean:
         return url.rstrip("/")
-    raise ConfigError(f"{name} must be an https URL, or http on a loopback host: {url}")
+    raise ConfigError(f"{name} must be an https URL, or http on a loopback host")
 
 
 def _is_loopback(host: str) -> bool:
