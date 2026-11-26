@@ -12,9 +12,9 @@ from relay_domain.acceptance import AcceptanceManifest, bundle_problems
 from relay_domain.events import Event
 from relay_domain.hashing import manifest_hash
 from relay_domain.leases import Lease
+from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest
 from relay_domain.results import SubmittedResult, TaskResult
-from relay_domain.yamlio import load_yaml
 
 PUBLISHED: dict[str, type[BaseModel]] = {
     "run-manifest": RunManifest,
@@ -58,7 +58,9 @@ def validate(run_path: Path) -> tuple[RunManifest | None, list[str]]:
         return None, [f"{run_path}: {error}"]
     checks_path = run_path.parent / manifest.acceptance.checks_manifest
     try:
-        acceptance = AcceptanceManifest.model_validate_json(checks_path.read_bytes())
+        acceptance = AcceptanceManifest.model_validate(
+            load_json(checks_path.read_text(encoding="utf-8"))
+        )
     except (ValueError, OSError) as error:
         return None, [f"{checks_path}: {error}"]
     return manifest, bundle_problems(manifest, acceptance)

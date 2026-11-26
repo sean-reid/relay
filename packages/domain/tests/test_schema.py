@@ -60,3 +60,19 @@ def test_validate_reports_a_missing_acceptance_manifest(
     (tmp_path / "run.yaml").write_text(yaml.safe_dump(run_data))
     assert main(["validate", str(tmp_path / "run.yaml")]) == 1
     assert "acceptance.json" in capsys.readouterr().err
+
+
+def test_validate_refuses_an_acceptance_file_with_a_repeated_key(
+    tmp_path: Path, run_data: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "run.yaml").write_text(yaml.safe_dump(run_data))
+    text = (
+        (HANDOFF / "acceptance.json")
+        .read_text()
+        .replace(
+            '"adapter": "lean_challenge",', '"adapter": "lean_challenge", "adapter": "command",'
+        )
+    )
+    (tmp_path / "acceptance.json").write_text(text)
+    assert main(["validate", str(tmp_path / "run.yaml")]) == 1
+    assert "duplicate key 'adapter'" in capsys.readouterr().err

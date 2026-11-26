@@ -11,7 +11,9 @@ from relay_domain.leases import (
     heartbeat,
     release,
     require_acceptable,
+    require_acceptable_submission,
 )
+from relay_domain.results import SubmittedResult
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 REVISION = "a" * 64
@@ -96,3 +98,53 @@ def test_a_result_from_another_input_revision_is_refused() -> None:
 def test_a_naive_clock_is_an_error_not_a_guess() -> None:
     with pytest.raises(ValueError, match="UTC"):
         claim(None, "worker-a", T0.replace(tzinfo=None))
+
+
+def _submission(**overrides: object) -> SubmittedResult:
+    base: dict[str, object] = {
+        "run_id": "run-1",
+        "task_id": "lean-proof",
+        "attempt_id": "attempt-2",
+        "holder": "worker-b",
+        "fencing_token": 2,
+        "input_revision": REVISION,
+        "result": {
+            "status": "blocked",
+            "summary": "Needs a decision.",
+            "candidate_commit": None,
+            "artifacts": [],
+            "checks_claimed": [],
+            "uncertainties": [],
+            "proposed_decisions": [],
+            "next_context": "",
+        },
+    }
+    return SubmittedResult.model_validate(base | overrides)
+
+
+def _gate(lease: object, submitted: SubmittedResult, now: datetime) -> None:
+    require_acceptable_submission(
+        lease,  # type: ignore[arg-type]
+        submitted,
+        now,
+        run_id="run-1",
+        task_id="lean-proof",
+        attempt_id="attempt-2",
+        expected_revision=REVISION,
+    )
+
+
+def test_a_submission_is_gated_on_everything_it_is_bound_to() -> None:
+    later = T0 + LEASE_TTL
+    lease = claim(claim(None, "worker-a", T0), "worker-b", later)
+    _gate(lease, _submission(), later)
+    for change in (
+        {"fencing_token": 1},
+        {"holder": "worker-a"},
+        {"task_id": "documentation"},
+        {"attempt_id": "attempt-1"},
+        {"run_id": "run-9"},
+        {"input_revision": "b" * 64},
+    ):
+        with pytest.raises(FencedError):
+            _gate(lease, _submission(**change), later)

@@ -31,6 +31,8 @@ def test_decimal_string_round_trips_with_its_scale() -> None:
         "\u0662\u0660",
         Decimal("1e30"),
         Decimal("-1"),
+        Decimal("-0"),
+        Decimal("-0.00"),
         Decimal("NaN"),
         Decimal("0.0000000001"),
     ],
@@ -67,3 +69,10 @@ def test_long_amounts_still_round_up() -> None:
     assert ceil_nanos(Decimal("123456789012345678901234567890.0000000001")) == (
         123456789012345678901234567890 * 10**9 + 1
     )
+
+
+def test_rounding_is_exact_at_any_length() -> None:
+    barely_over = Decimal("1." + "0" * 198 + "1")
+    assert ceil_nanos(barely_over) == 1_000_000_001
+    with pytest.raises(ValueError, match="finer"):
+        to_nanos(barely_over)

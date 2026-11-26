@@ -10,6 +10,7 @@ from pydantic import Field
 
 from relay_domain.base import Contract
 from relay_domain.events import UtcDatetime, require_utc
+from relay_domain.results import SubmittedResult
 
 HEARTBEAT_INTERVAL = timedelta(seconds=30)
 LEASE_TTL = timedelta(seconds=120)
@@ -81,3 +82,27 @@ def require_acceptable(
         raise FencedError(
             f"result was produced from {result_revision}, the task expects {expected_revision}"
         )
+
+
+def require_acceptable_submission(
+    lease: Lease | None,
+    submitted: SubmittedResult,
+    now: datetime,
+    *,
+    run_id: str,
+    task_id: str,
+    attempt_id: str,
+    expected_revision: str,
+) -> None:
+    """Gate a submitted result against the task it claims and the lease that task holds now."""
+    claimed = (submitted.run_id, submitted.task_id, submitted.attempt_id)
+    if claimed != (run_id, task_id, attempt_id):
+        raise FencedError(f"result is bound to {claimed}, not {(run_id, task_id, attempt_id)}")
+    require_acceptable(
+        lease,
+        submitted.holder,
+        submitted.fencing_token,
+        now,
+        expected_revision=expected_revision,
+        result_revision=submitted.input_revision,
+    )

@@ -17,7 +17,7 @@ def _check_repository(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}", value):
         raise ValueError("repository is OWNER/NAME")
     name = value.split("/")[1]
-    if name in (".", "..") or name.endswith(".git"):
+    if name in (".", "..") or name.casefold().endswith(".git"):
         raise ValueError("repository name is not '.', '..', or a .git path")
     return value
 
@@ -36,16 +36,25 @@ def _check_branch(value: str) -> str:
 def _check_relative(value: str) -> str:
     if not value or value != value.strip():
         raise ValueError("path is empty or padded with whitespace")
-    if "\\" in value or any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise ValueError("path contains a backslash or a control character")
+    if "\\" in value or not all(32 <= ord(char) < 127 for char in value):
+        raise ValueError("path is printable ASCII without backslashes")
     if value.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", value):
         raise ValueError("path is not relative")
     segments = value.split("/")
     if any(segment in ("", ".", "..") for segment in segments):
         raise ValueError("path has an empty, '.', or '..' segment")
-    if any(segment.casefold() == ".git" for segment in segments):
+    if any(_is_git_dir(segment) for segment in segments):
         raise ValueError("path reaches into .git")
     return value
+
+
+def _is_git_dir(segment: str) -> bool:
+    return segment.rstrip(". ").casefold() in (".git", "git~1")
+
+
+def reaches_git(path: str) -> bool:
+    """Whether a concrete path lies in a git directory, under any spelling a filesystem accepts."""
+    return any(_is_git_dir(segment) for segment in path.split("/"))
 
 
 def _check_plain(value: str) -> str:
@@ -95,3 +104,11 @@ def glob_covers(pattern: str, path: str) -> bool:
     return any(
         glob_matches(pattern, "/".join(segments[:count])) for count in range(1, len(segments) + 1)
     )
+
+
+def may_write(patterns: tuple[str, ...], path: str) -> bool:
+    """Whether a task holding `patterns` may write `path`.
+
+    A wildcard can match a git directory, so that is refused here and not in the pattern.
+    """
+    return not reaches_git(path) and any(glob_covers(pattern, path) for pattern in patterns)

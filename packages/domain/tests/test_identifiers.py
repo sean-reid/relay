@@ -8,6 +8,7 @@ from relay_domain.identifiers import (
     Repository,
     glob_covers,
     glob_matches,
+    may_write,
 )
 
 _path = TypeAdapter(RelativePath)
@@ -103,3 +104,20 @@ def test_branch_is_a_valid_ref_name(bad: str) -> None:
     with pytest.raises(ValidationError):
         TypeAdapter(BranchName).validate_python(bad)
     assert TypeAdapter(BranchName).validate_python("release/1.2-x") == "release/1.2-x"
+
+
+@pytest.mark.parametrize(
+    "bad", ["caf\u00e9/x", "a\u200cb", "a\u2028b", ".git./x", ".git /x", "GIT~1/x"]
+)
+def test_paths_are_ascii_and_stay_out_of_git(bad: str) -> None:
+    with pytest.raises(ValidationError):
+        _glob.validate_python(bad)
+
+
+def test_a_wildcard_grant_still_cannot_write_a_git_directory() -> None:
+    assert may_write(("**",), "src/lib.rs")
+    assert may_write(("src",), "src/deep/lib.rs")
+    assert not may_write(("**",), ".git/hooks/pre-commit")
+    assert not may_write(("*/**",), "vendor/.GIT/config")
+    assert not may_write((".g?t/**",), ".git/config")
+    assert not may_write(("docs/**",), "src/lib.rs")
