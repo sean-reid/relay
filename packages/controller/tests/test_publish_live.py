@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,11 +32,44 @@ def git_isolation() -> None:
 PLACEHOLDER = "relay@localhost.invalid"
 
 
-COMMITTING = frozenset({"commit", "commit-tree", "merge", "cherry-pick", "revert", "rebase", "am"})
+GIT = "git"
+ALLOWED = frozenset(
+    {"clone", "switch", "push", "rev-parse", "symbolic-ref", "log", "cat-file", "init", "config"}
+)
+SETTINGS = ("commit.gpgsign=false",)
 
 
 class _PlaceholderEnvironment(dict[str, str]):
-    """The only environment a git command that creates commits may run in."""
+    """The only environment the one commit these tests make may run in."""
+
+
+def _split(command: Sequence[str]) -> tuple[list[str], str | None]:
+    """The -c settings before a git command's subcommand, and the subcommand."""
+    settings: list[str] = []
+    items = iter(command[1:])
+    for item in items:
+        if item == "-c":
+            settings.append(next(items, ""))
+        elif item == "-C":
+            next(items, None)
+        elif not item.startswith("-"):
+            return settings, item
+    return settings, None
+
+
+def _guard(command: Sequence[str], env: dict[str, str] | None) -> None:
+    if command[:1] != (GIT,):
+        return
+    settings, verb = _split(command)
+    assert all(setting in SETTINGS for setting in settings), "git -c is limited to signing off"
+    if verb == "commit":
+        assert isinstance(env, _PlaceholderEnvironment), (
+            "a commit must use the placeholder identity"
+        )
+        assert env["GIT_AUTHOR_EMAIL"] == env["GIT_COMMITTER_EMAIL"] == PLACEHOLDER
+        assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+        return
+    assert verb in ALLOWED, f"git {verb} is not one the live tests use"
 
 
 def _run(
@@ -44,12 +78,7 @@ def _run(
     check: bool = True,
     env: dict[str, str] | None = None,
 ) -> str:
-    if command[:1] == ("git",) and COMMITTING.intersection(command):
-        assert isinstance(env, _PlaceholderEnvironment), (
-            "a commit must use the placeholder identity"
-        )
-        assert env["GIT_AUTHOR_EMAIL"] == env["GIT_COMMITTER_EMAIL"] == PLACEHOLDER
-        assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    _guard(command, env)
     done = subprocess.run(command, capture_output=True, text=True, check=check, cwd=cwd, env=env)
     return done.stdout.strip()
 
@@ -65,32 +94,86 @@ def commit_test_change(clone: Path) -> None:
     assert emails == f"{PLACEHOLDER} {PLACEHOLDER}", "the test commit carries a real identity"
 
 
-def test_no_git_command_in_this_module_commits_outside_the_helper() -> None:
+def _literal_git_commands(tree: ast.Module) -> list[tuple[int, list[str], bool]]:
+    """Every literal git command in the module: its line, its leading literals, and whether
+    anything non-literal came before its subcommand."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_run":
+            args = node.args
+        elif isinstance(node, ast.List | ast.Tuple):
+            args = node.elts
+        else:
+            continue
+        if not args or not (isinstance(args[0], ast.Constant) and args[0].value == "git"):
+            continue
+        words: list[str] = []
+        for arg in args:
+            if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                break
+            words.append(arg.value)
+        settings, verb = _split(words)
+        complete = verb is not None and len(words) > len(settings)
+        found.append((node.lineno, words, complete))
+    return found
+
+
+def test_every_git_command_in_this_module_is_on_the_allow_list() -> None:
     tree = ast.parse(Path(__file__).read_text())
-    allowed: set[int] = set()
-    for node in tree.body:
-        is_helper = isinstance(node, ast.FunctionDef) and node.name == "commit_test_change"
-        is_list = isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "COMMITTING" for target in node.targets
-        )
-        if is_helper or is_list:
-            allowed.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
-    found = [
+    commands = _literal_git_commands(tree)
+    assert commands
+    outside = [
+        line
+        for line, words, complete in commands
+        if not complete or _split(words)[1] not in ALLOWED | {"commit"}
+    ]
+    assert outside == []
+    commits = [line for line, words, _ in commands if _split(words)[1] == "commit"]
+    helper = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "commit_test_change"
+    )
+    assert all(helper.lineno <= line <= (helper.end_lineno or 0) for line in commits)
+    direct = [
         node.lineno
         for node in ast.walk(tree)
-        if isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and node.value in COMMITTING
-        and node.lineno not in allowed
+        if isinstance(node, ast.Attribute)
+        and node.attr in ("run", "Popen", "call", "check_call", "check_output")
+        and getattr(node.value, "id", "") == "subprocess"
     ]
-    assert found == []
+    runner = next(
+        node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_run"
+    )
+    assert [line for line in direct if not runner.lineno <= line <= (runner.end_lineno or 0)] == []
 
 
-def test_a_commit_without_the_placeholder_environment_is_refused(tmp_path: Path) -> None:
+REFUSED = ("commit", "commit-tree", "tag", "stash", "pull", "notes", "replace", "merge", "am")
+
+
+def test_a_git_command_off_the_list_is_refused_and_the_repository_does_not_move(
+    tmp_path: Path,
+) -> None:
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    _run("git", "init", "--quiet", cwd=clone)
+    commit_test_change(clone)
+    before = (
+        _run("git", "rev-parse", "HEAD", cwd=clone),
+        _run("git", "log", "--format=%H", cwd=clone),
+    )
     for env in (None, dict(os.environ), commit_environment(datetime.now(UTC))):
-        with pytest.raises(AssertionError, match="placeholder"):
-            _run("git", *sorted(COMMITTING), cwd=tmp_path, env=env)
-    assert _run("git", "log", cwd=tmp_path, check=False) == ""
+        for verb in REFUSED:
+            with pytest.raises(AssertionError):
+                _run(*(GIT, verb, "--help"), cwd=clone, env=env)
+    with pytest.raises(AssertionError, match="limited to signing off"):
+        _run(*(GIT, "-c", "alias.log=commit", "log"), cwd=clone)
+    after = (
+        _run("git", "rev-parse", "HEAD", cwd=clone),
+        _run("git", "log", "--format=%H", cwd=clone),
+    )
+    assert after == before
+    assert not any((clone / ".git" / "refs" / "tags").iterdir())
 
 
 def test_the_live_test_commit_carries_only_the_placeholder_identity(
@@ -162,10 +245,9 @@ def _clean_up_as_app(branch: str, clone: Path, env: dict[str, str], token: str) 
                     "PATCH", f"/repos/{REPOSITORY}/pulls/{item['number']}", {"state": "closed"}
                 )
     with contextlib.suppress(Exception):
-        subprocess.run(
-            ["git", "push", "--quiet", "origin", "--delete", branch],
-            cwd=clone, env=env, capture_output=True, check=False,
-        )  # fmt: skip
+        _run(
+            "git", "push", "--quiet", "origin", "--delete", branch, cwd=clone, env=env, check=False
+        )
 
 
 @app_only
@@ -178,18 +260,12 @@ def test_the_app_pushes_over_https_and_opens_a_pull_request(tmp_path: Path) -> N
     home.mkdir()
     env = push_environment(token, home)
     try:
-        subprocess.run(
-            ["git", "clone", "--quiet", f"https://github.com/{REPOSITORY}.git", str(clone)],
-            env=env, capture_output=True, check=True,
-        )  # fmt: skip
+        _run("git", "clone", "--quiet", f"https://github.com/{REPOSITORY}.git", str(clone), env=env)
         head_ref = _run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=clone)
         base = head_ref.removeprefix("origin/")
         _run("git", "switch", "--quiet", "-c", branch, cwd=clone)
         commit_test_change(clone)
-        subprocess.run(
-            ["git", "push", "--quiet", "origin", branch],
-            cwd=clone, env=env, capture_output=True, check=True,
-        )  # fmt: skip
+        _run("git", "push", "--quiet", "origin", branch, cwd=clone, env=env)
         head = _run("git", "rev-parse", "HEAD", cwd=clone)
         assert pulls.find(REPOSITORY, branch, base) == ()
         opened = pulls.open(REPOSITORY, branch, base, "Live app check", "Opened by a test.\n")
