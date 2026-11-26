@@ -53,6 +53,14 @@ def _checks(checks: list[dict[str, Any]]) -> str:
     return ", ".join(f"{check['check_id']} {check['outcome']}" for check in checks)
 
 
+def _line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _cell(text: str) -> str:
+    return _line(text).replace("|", "\\|")
+
+
 def _local(timestamp: str) -> str:
     return datetime.fromisoformat(timestamp).astimezone(OWNER_ZONE).strftime("%Y-%m-%d %H:%M %Z")
 
@@ -75,7 +83,7 @@ def status(report: dict[str, Any]) -> str:
         tries = f"  {len(task['attempts'])} attempts" if task["attempts"] else ""
         lines.append(f"  {task['id']}  {_state(task)}{tries}{after}")
         if task["record"] and task["record"]["blocker"]:
-            lines.append(f"    {task['record']['blocker']}")
+            lines.append(f"    {_line(task['record']['blocker'])}")
     if report["candidate"]:
         lines.append(f"candidate  {report['candidate']['head']}")
     return "\n".join(lines) + "\n"
@@ -145,7 +153,7 @@ def _attempt_lines(tasks: list[dict[str, Any]]) -> list[str]:
         *(
             f"| {attempt['attempt_id']} | {attempt['state']} | `{attempt['base_commit']}` "
             f"| {_commit(attempt['result'] and attempt['result']['candidate_commit'])} "
-            f"| {_checks(attempt['checks'])} | {attempt['detail']} |"
+            f"| {_cell(_checks(attempt['checks']))} | {_cell(attempt['detail'])} |"
             for attempt in attempts
         ),
         "",
