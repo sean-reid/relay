@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.0](https://github.com/sean-reid/relay/compare/v0.1.0...v0.2.0) (2026-11-26)
+
+
+### Features
+
+* **cli:** add owner login, logout, and whoami ([#37](https://github.com/sean-reid/relay/issues/37)) ([4ec038b](https://github.com/sean-reid/relay/commit/4ec038b1bab800b86dfbfbc0008fc00d0b88573f))
+* **cli:** open pull requests with a conventional title and a readable body ([#30](https://github.com/sean-reid/relay/issues/30)) ([750a5ae](https://github.com/sean-reid/relay/commit/750a5ae20ad77cfcc1802f91b33e84870341cb42))
+* **controller:** commit as a GitHub App bot ([#25](https://github.com/sean-reid/relay/issues/25)) ([1e576e1](https://github.com/sean-reid/relay/commit/1e576e154918a8c8a41465484d7dde2e97cfc4ba))
+* refuse reserved paths, scan candidate additions, and vet checkpoint identity ([#34](https://github.com/sean-reid/relay/issues/34)) ([c6f1bdb](https://github.com/sean-reid/relay/commit/c6f1bdb45de782af0201be07056c8e74eca409ef))
+* **store:** keep bundle inputs in S3 ([#35](https://github.com/sean-reid/relay/issues/35)) ([79988a2](https://github.com/sean-reid/relay/commit/79988a2a0a60abf7f578154ab34448ce2b91be26))
+* **store:** keep run records and events in DynamoDB ([#36](https://github.com/sean-reid/relay/issues/36)) ([09970dd](https://github.com/sean-reid/relay/commit/09970dd4cb3d31d849d40e56b18bf729927ed684))
+
+
+### Bug Fixes
+
+* **cli:** publish a finished run without the GitHub App ([#26](https://github.com/sean-reid/relay/issues/26)) ([efd71e4](https://github.com/sean-reid/relay/commit/efd71e41ec4f56120293d2fd5157ca81886b29ba))
+* **gateway:** silence the expected LiteLLM startup lines ([#29](https://github.com/sean-reid/relay/issues/29)) ([23b478f](https://github.com/sean-reid/relay/commit/23b478ff2d7524a8e69e92b0a12b11838058ec0f))
+* let the lock re-resolve with a dynamic root version ([#31](https://github.com/sean-reid/relay/issues/31)) ([7f49a0b](https://github.com/sean-reid/relay/commit/7f49a0b65a214cbd355ac504b11f795aea6c9c19))
+* read package versions from version.txt ([#28](https://github.com/sean-reid/relay/issues/28)) ([9cccaf6](https://github.com/sean-reid/relay/commit/9cccaf6b12574da03bc68c0477ad9865eff0eb6e))
+* **report:** say when a run has integrated nothing ([#32](https://github.com/sean-reid/relay/issues/32)) ([83141a4](https://github.com/sean-reid/relay/commit/83141a488a3f009dc744c8cb25796cba1e74e4a4))
+
 ## 0.1.0 (2026-11-26)
 
 
