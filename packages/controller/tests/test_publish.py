@@ -632,12 +632,38 @@ def test_a_finished_run_prints_its_url_without_the_app_or_the_cli(
 ) -> None:
     ready = through_the_command
     url = ready.go()
+    refs = _git(ready.remote, "for-each-ref")
+    opened = list(ready.pulls.opened)
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a finished run reached the pull request API")
+
+    monkeypatch.setattr(ready.pulls, "find", forbidden)
+    monkeypatch.setattr(ready.pulls, "open", forbidden)
     monkeypatch.delenv("RELAY_GITHUB_APP_ID", raising=False)
     monkeypatch.delenv("RELAY_GITHUB_APP_KEY_FILE", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path))
-    result = runner.invoke(
-        app, ["publish", ready.run_id, "--as", identity, "--store", str(ready.store.root)]
-    )
+    away = ready.remote.with_name("remote-away.git")
+    ready.remote.rename(away)
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "publish",
+                ready.run_id,
+                "--as",
+                identity,
+                "--remote",
+                str(ready.remote),
+                "--store",
+                str(ready.store.root),
+            ],
+        )
+    finally:
+        away.rename(ready.remote)
+        monkeypatch.undo()
     assert result.exit_code == 0, result.output
     assert result.output == f"{ready.branch}  {url}\n"
     assert ready.run().state is RunState.COMPLETED_WITH_PR
+    assert _git(ready.remote, "for-each-ref") == refs
+    assert ready.pulls.opened == opened
