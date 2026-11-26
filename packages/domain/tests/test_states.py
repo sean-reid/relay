@@ -81,6 +81,25 @@ def test_a_changed_head_sends_publishing_back_to_verifying() -> None:
     assert RunState.VERIFYING in RUN_TRANSITIONS[RunState.PUBLISHING]
 
 
+def test_publishing_can_stop_without_merging() -> None:
+    assert {RunState.FAILED, RunState.INCOMPLETE, RunState.PAUSED, RunState.CANCELLED} <= (
+        RUN_TRANSITIONS[RunState.PUBLISHING]
+    )
+
+
+def test_every_live_run_state_can_be_cancelled() -> None:
+    for state in RunState:
+        if not is_terminal(state):
+            assert RunState.CANCELLED in RUN_TRANSITIONS[state], state
+
+
+def test_a_fenced_attempt_stays_fenced() -> None:
+    assert is_terminal(AttemptState.FENCED)
+    for state in (AttemptState.CLAIMED, AttemptState.RUNNING, AttemptState.SUBMITTED):
+        assert AttemptState.FENCED in ATTEMPT_TRANSITIONS[state]
+    assert AttemptState.ACCEPTED not in ATTEMPT_TRANSITIONS[AttemptState.RUNNING]
+
+
 def test_transition_writes_an_event_and_advances_the_version() -> None:
     state, version, event = transition(
         current=RunState.QUEUED,

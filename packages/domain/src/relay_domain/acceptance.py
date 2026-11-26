@@ -6,8 +6,8 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
-from relay_domain.identifiers import RelativePath, Sha256, Slug, VersionedRef
-from relay_domain.manifest import RunManifest
+from relay_domain.identifiers import RelativePath, Sha256, Slug, VersionedRef, glob_covers
+from relay_domain.manifest import RunManifest, TaskKind
 
 
 class CheckOutcome(StrEnum):
@@ -70,12 +70,32 @@ class AcceptanceManifest(Contract):
         raise KeyError(check_id)
 
 
-def missing_checks(manifest: RunManifest, acceptance: AcceptanceManifest) -> dict[str, list[str]]:
-    """Checks each task requires that the acceptance manifest does not define."""
-    defined = {check.id for check in acceptance.checks}
-    gaps: dict[str, list[str]] = {}
+def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> list[str]:
+    """Faults that only show when the run manifest and its acceptance manifest are read together."""
+    defined = {check.id: check for check in acceptance.checks}
+    problems: list[str] = []
     for task in manifest.tasks:
         absent = [check_id for check_id in task.acceptance_checks if check_id not in defined]
         if absent:
-            gaps[task.id] = absent
-    return gaps
+            problems.append(f"task {task.id} requires undefined checks: {', '.join(absent)}")
+        if task.kind is TaskKind.LEAN_PROOF and not any(
+            check_id in defined
+            and defined[check_id].adapter is CheckAdapter.LEAN_CHALLENGE
+            and defined[check_id].target == task.trusted_target
+            for check_id in task.acceptance_checks
+        ):
+            problems.append(
+                f"proof task {task.id} has no challenge check against its trusted target "
+                f"{task.trusted_target}"
+            )
+    for check in acceptance.checks:
+        if check.target is None:
+            continue
+        for task in manifest.tasks:
+            for pattern in task.writable_paths:
+                if glob_covers(pattern, check.target):
+                    problems.append(
+                        f"task {task.id} may write {pattern}, which covers the target "
+                        f"{check.target} of check {check.id}"
+                    )
+    return problems

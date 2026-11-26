@@ -15,7 +15,7 @@ from relay_domain.identifiers import (
     Repository,
     Slug,
     VersionedRef,
-    glob_matches,
+    glob_covers,
 )
 from relay_domain.money import Usd
 
@@ -71,10 +71,10 @@ class Budget(Contract):
 
 class Execution(Contract):
     max_parallel_tasks: int = Field(ge=1, le=PLATFORM_WORKER_CEILING)
-    deadline_hours: int = Field(default=168, ge=1)
-    max_attempt_hours: int = Field(default=2, ge=1)
-    max_infrastructure_retries: int = Field(default=2, ge=0)
-    max_semantic_attempts_per_task: int = Field(default=3, ge=1)
+    deadline_hours: int = Field(default=168, ge=1, le=720)
+    max_attempt_hours: int = Field(default=2, ge=1, le=24)
+    max_infrastructure_retries: int = Field(default=2, ge=0, le=10)
+    max_semantic_attempts_per_task: int = Field(default=3, ge=1, le=10)
 
     @model_validator(mode="after")
     def _attempt_fits_deadline(self) -> Self:
@@ -153,7 +153,7 @@ class RunManifest(Contract):
         for target in sorted({task.trusted_target for task in self.tasks if task.trusted_target}):
             for task in self.tasks:
                 for pattern in task.writable_paths:
-                    if glob_matches(pattern, target):
+                    if glob_covers(pattern, target):
                         raise ValueError(
                             f"task {task.id} may write {pattern}, which covers the trusted target {target}"
                         )

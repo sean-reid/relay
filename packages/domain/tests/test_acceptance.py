@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from relay_domain.acceptance import AcceptanceManifest, CheckOutcome, missing_checks
+from relay_domain.acceptance import AcceptanceManifest, CheckOutcome, bundle_problems
 from relay_domain.manifest import RunManifest
 from relay_domain.results import TaskResult
 
@@ -13,18 +13,45 @@ def test_reference_acceptance_covers_every_task(
 ) -> None:
     manifest = RunManifest.model_validate(run_data)
     acceptance = AcceptanceManifest.model_validate(acceptance_data)
-    assert missing_checks(manifest, acceptance) == {}
+    assert bundle_problems(manifest, acceptance) == []
 
 
 def test_reports_checks_a_task_needs_but_nobody_defined(
     run_data: dict[str, Any], acceptance_data: dict[str, Any]
 ) -> None:
     acceptance_data["checks"] = [
-        check for check in acceptance_data["checks"] if check["id"] != "lean-challenge"
+        check for check in acceptance_data["checks"] if check["id"] != "docs-build"
     ]
     manifest = RunManifest.model_validate(run_data)
     acceptance = AcceptanceManifest.model_validate(acceptance_data)
-    assert missing_checks(manifest, acceptance) == {"lean-proof": ["lean-challenge"]}
+    assert bundle_problems(manifest, acceptance) == [
+        "task documentation requires undefined checks: docs-build"
+    ]
+
+
+def test_a_proof_task_is_checked_against_its_own_trusted_target(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    acceptance_data["checks"][2]["target"] = "challenges/easier.json"
+    manifest = RunManifest.model_validate(run_data)
+    acceptance = AcceptanceManifest.model_validate(acceptance_data)
+    assert bundle_problems(manifest, acceptance) == [
+        "proof task lean-proof has no challenge check against its trusted target "
+        "challenges/reachability.json"
+    ]
+
+
+def test_a_check_target_stays_outside_every_writable_path(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    acceptance_data["checks"][3]["target"] = "docs/claims.json"
+    acceptance_data["checks"][3]["target_sha256"] = "4" * 64
+    manifest = RunManifest.model_validate(run_data)
+    acceptance = AcceptanceManifest.model_validate(acceptance_data)
+    assert bundle_problems(manifest, acceptance) == [
+        "task documentation may write docs/**, which covers the target docs/claims.json "
+        "of check docs-build"
+    ]
 
 
 def test_command_check_needs_argv(acceptance_data: dict[str, Any]) -> None:
@@ -81,6 +108,17 @@ def test_candidate_result_names_its_commit() -> None:
     with pytest.raises(ValidationError, match="names its commit"):
         TaskResult.model_validate(_result(candidate_commit=None))
     TaskResult.model_validate(_result(status="blocked", candidate_commit=None))
+    with pytest.raises(ValidationError, match="only a candidate does"):
+        TaskResult.model_validate(_result(status="failed"))
+
+
+def test_a_check_cannot_be_claimed_twice() -> None:
+    claims = [
+        {"check_id": "rust-tests", "outcome": "passed"},
+        {"check_id": "rust-tests", "outcome": "failed"},
+    ]
+    with pytest.raises(ValidationError, match="claimed twice"):
+        TaskResult.model_validate(_result(checks_claimed=claims))
 
 
 def test_a_decision_that_changes_meaning_needs_the_owner() -> None:

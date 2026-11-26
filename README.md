@@ -24,7 +24,7 @@ Validate a handoff manifest and the acceptance checks it names:
 uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
 ```
 
-The JSON Schemas for every contract are published under `schemas/`. Regenerate them after changing a contract:
+JSON Schemas for the manifests, results, leases, and events are published under `schemas/`. They describe shape only; rules that span fields, such as budget sums and dependency cycles, are enforced by `validate`. Regenerate them after changing a contract:
 
 ```sh
 uv run relay-schema export schemas

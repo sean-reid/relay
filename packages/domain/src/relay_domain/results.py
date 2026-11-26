@@ -48,8 +48,11 @@ class TaskResult(Contract):
 
     @model_validator(mode="after")
     def _candidate_has_commit(self) -> Self:
-        if self.status is ResultStatus.CANDIDATE and self.candidate_commit is None:
-            raise ValueError("a candidate result names its commit")
+        if (self.status is ResultStatus.CANDIDATE) != (self.candidate_commit is not None):
+            raise ValueError("a candidate result names its commit, and only a candidate does")
+        claimed = [claim.check_id for claim in self.checks_claimed]
+        if len(set(claimed)) != len(claimed):
+            raise ValueError("a check is claimed twice")
         return self
 
     @property
@@ -58,3 +61,18 @@ class TaskResult(Contract):
             decision.changes_scope or decision.changes_theorem_meaning or decision.changes_budget
             for decision in self.proposed_decisions
         )
+
+
+class SubmittedResult(Contract):
+    """A result as the controller receives it, bound to the attempt that produced it.
+
+    The binding comes from the trusted launch record, never from the worker's own output.
+    """
+
+    run_id: str = Field(min_length=1)
+    task_id: Slug
+    attempt_id: str = Field(min_length=1)
+    holder: str = Field(min_length=1)
+    fencing_token: int = Field(ge=1)
+    input_revision: Sha256
+    result: TaskResult

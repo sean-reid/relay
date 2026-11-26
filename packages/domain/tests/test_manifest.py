@@ -150,3 +150,48 @@ def test_manifest_is_immutable(run_data: dict[str, Any]) -> None:
     manifest = RunManifest.model_validate(run_data)
     with pytest.raises(ValidationError):
         manifest.project_id = "other"  # type: ignore[misc]
+
+
+def _diamond(data: dict[str, Any]) -> None:
+    extra = dict(_task(data, "rust-implementation"))
+    extra["id"] = "rust-bench"
+    extra["depends_on"] = ["rust-implementation"]
+    extra["model_budget_usd"] = "0.00"
+    data["tasks"].append(extra)
+    _task(data, "documentation")["depends_on"] = ["rust-implementation", "rust-bench", "lean-proof"]
+
+
+def test_a_diamond_is_not_a_cycle(run_data: dict[str, Any]) -> None:
+    _diamond(run_data)
+    RunManifest.model_validate(run_data)
+
+
+def test_a_three_task_cycle_is_found(run_data: dict[str, Any]) -> None:
+    _diamond(run_data)
+    _task(run_data, "rust-implementation")["depends_on"] = ["documentation"]
+    with pytest.raises(ValidationError, match="form a cycle"):
+        RunManifest.model_validate(run_data)
+
+
+@pytest.mark.parametrize("pattern", ["challenges", "Challenges/*", "**/*.json", "*"])
+def test_no_spelling_of_write_access_reaches_the_trusted_target(
+    run_data: dict[str, Any], pattern: str
+) -> None:
+    _task(run_data, "documentation")["writable_paths"] = [pattern]
+    with pytest.raises(ValidationError, match="covers the trusted target"):
+        RunManifest.model_validate(run_data)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("deadline_hours", 721),
+        ("max_attempt_hours", 25),
+        ("max_infrastructure_retries", 11),
+        ("max_semantic_attempts_per_task", 11),
+    ],
+)
+def test_execution_limits_are_bounded(run_data: dict[str, Any], field: str, value: int) -> None:
+    run_data["execution"][field] = value
+    with pytest.raises(ValidationError, match="less than or equal"):
+        RunManifest.model_validate(run_data)

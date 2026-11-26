@@ -45,6 +45,15 @@ def test_validate_reports_an_undefined_check(
     assert "rust-implementation requires undefined checks: rust-clippy" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("content", [b"", b"tasks: [", b"\xff\xfe\x00", b"- just a list\n"])
+def test_validate_reports_unreadable_input_without_a_traceback(
+    tmp_path: Path, content: bytes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "run.yaml").write_bytes(content)
+    assert main(["validate", str(tmp_path / "run.yaml")]) == 1
+    assert "run.yaml" in capsys.readouterr().err
+
+
 def test_validate_reports_a_missing_acceptance_manifest(
     tmp_path: Path, run_data: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:

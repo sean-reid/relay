@@ -1,7 +1,14 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from relay_domain.identifiers import RelativeGlob, RelativePath, glob_matches
+from relay_domain.identifiers import (
+    BranchName,
+    RelativeGlob,
+    RelativePath,
+    Repository,
+    glob_covers,
+    glob_matches,
+)
 
 _path = TypeAdapter(RelativePath)
 _glob = TypeAdapter(RelativeGlob)
@@ -9,7 +16,22 @@ _glob = TypeAdapter(RelativeGlob)
 
 @pytest.mark.parametrize(
     "bad",
-    ["", "/etc/passwd", "../x", "a/../b", "a//b", "./a", "~/x", "C:/x", "a\\b", "a\x00b", " a"],
+    [
+        "",
+        "/etc/passwd",
+        "../x",
+        "a/../b",
+        "a//b",
+        "./a",
+        "~/x",
+        "C:/x",
+        "a\\b",
+        "a\x00b",
+        "a\nb",
+        " a",
+        ".git/config",
+        "sub/.GIT/hooks/pre-commit",
+    ],
 )
 def test_rejects_paths_that_leave_the_tree(bad: str) -> None:
     with pytest.raises(ValidationError):
@@ -41,3 +63,43 @@ def test_a_plain_path_is_not_a_pattern() -> None:
 )
 def test_glob_matching(pattern: str, path: str, expected: bool) -> None:
     assert glob_matches(pattern, path) is expected
+
+
+@pytest.mark.parametrize("bad", ["src/[ab]*", "src/{a,b}", "challenges/r**", "**x/y"])
+def test_globs_use_a_grammar_the_guard_can_reason_about(bad: str) -> None:
+    with pytest.raises(ValidationError):
+        _glob.validate_python(bad)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("challenges/**", True),
+        ("challenges", True),
+        ("Challenges/*", True),
+        ("challenges/r*", True),
+        ("challenges/*.json", True),
+        ("**", True),
+        ("*", True),
+        ("**/*.json", True),
+        ("challenges/reachability.json", True),
+        ("challenge/**", False),
+        ("challenges/*.lean", False),
+        ("Formal/**", False),
+    ],
+)
+def test_write_access_that_reaches_the_trusted_target(pattern: str, expected: bool) -> None:
+    assert glob_covers(pattern, "challenges/reachability.json") is expected
+
+
+@pytest.mark.parametrize("bad", ["OWNER/..", "OWNER/.", "OWNER/repo.git", "OWNER", "a/b/c", "-x/y"])
+def test_repository_is_an_owner_and_a_name(bad: str) -> None:
+    with pytest.raises(ValidationError):
+        TypeAdapter(Repository).validate_python(bad)
+
+
+@pytest.mark.parametrize("bad", ["a..b", "a//b", "x/.", "a/.b", "a.lock", "a/", "-a", "a b"])
+def test_branch_is_a_valid_ref_name(bad: str) -> None:
+    with pytest.raises(ValidationError):
+        TypeAdapter(BranchName).validate_python(bad)
+    assert TypeAdapter(BranchName).validate_python("release/1.2-x") == "release/1.2-x"

@@ -6,18 +6,22 @@ import sys
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
-from relay_domain.acceptance import AcceptanceManifest, missing_checks
+from relay_domain.acceptance import AcceptanceManifest, bundle_problems
 from relay_domain.events import Event
 from relay_domain.hashing import manifest_hash
+from relay_domain.leases import Lease
 from relay_domain.manifest import RunManifest
-from relay_domain.results import TaskResult
+from relay_domain.results import SubmittedResult, TaskResult
+from relay_domain.yamlio import load_yaml
 
 PUBLISHED: dict[str, type[BaseModel]] = {
     "run-manifest": RunManifest,
     "acceptance-manifest": AcceptanceManifest,
     "task-result": TaskResult,
+    "submitted-result": SubmittedResult,
+    "lease": Lease,
     "event": Event,
 }
 
@@ -46,21 +50,18 @@ def stale(directory: Path) -> list[Path]:
     return out
 
 
-def validate(run_path: Path) -> list[str]:
-    """Validate `run.yaml` and the acceptance manifest it names. Returns problems, empty if none."""
+def validate(run_path: Path) -> tuple[RunManifest | None, list[str]]:
+    """Validate `run.yaml` and the acceptance manifest it names."""
     try:
-        manifest = RunManifest.model_validate(yaml.safe_load(run_path.read_text()))
-    except (ValidationError, yaml.YAMLError, OSError) as error:
-        return [f"{run_path}: {error}"]
+        manifest = RunManifest.model_validate(load_yaml(run_path.read_text(encoding="utf-8")))
+    except (ValueError, yaml.YAMLError, OSError) as error:
+        return None, [f"{run_path}: {error}"]
     checks_path = run_path.parent / manifest.acceptance.checks_manifest
     try:
-        acceptance = AcceptanceManifest.model_validate_json(checks_path.read_text())
-    except (ValidationError, OSError) as error:
-        return [f"{checks_path}: {error}"]
-    return [
-        f"task {task_id} requires undefined checks: {', '.join(absent)}"
-        for task_id, absent in missing_checks(manifest, acceptance).items()
-    ]
+        acceptance = AcceptanceManifest.model_validate_json(checks_path.read_bytes())
+    except (ValueError, OSError) as error:
+        return None, [f"{checks_path}: {error}"]
+    return manifest, bundle_problems(manifest, acceptance)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -87,12 +88,11 @@ def main(argv: list[str] | None = None) -> int:
             print(path)
         return 0
 
-    problems = validate(args.run)
+    manifest, problems = validate(args.run)
     for problem in problems:
         print(problem, file=sys.stderr)
-    if problems:
+    if manifest is None or problems:
         return 1
-    manifest = RunManifest.model_validate(yaml.safe_load(args.run.read_text()))
     print(f"valid  manifest sha256 {manifest_hash(manifest)}")
     return 0
 

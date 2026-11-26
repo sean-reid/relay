@@ -19,13 +19,13 @@ from relay_domain.states import (
 )
 
 
-def _require_utc(value: datetime) -> datetime:
+def require_utc(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() != UTC.utcoffset(None):
         raise ValueError("timestamps are timezone-aware UTC")
     return value
 
 
-UtcDatetime = Annotated[datetime, AfterValidator(_require_utc)]
+UtcDatetime = Annotated[datetime, AfterValidator(require_utc)]
 
 
 class ActorKind(StrEnum):
@@ -122,7 +122,9 @@ def transition[S: (RunState, TaskState, AttemptState)](
 ) -> tuple[S, int, Event]:
     """Move an entity to a new state, returning the state, the next version, and the event.
 
-    The caller persists all three in one conditional write keyed on `expected_version`.
+    `version` is the stored version the caller just read. The caller persists the new state,
+    the new version, and the event in one conditional write keyed on `expected_version`; that
+    write, not this function, is what defeats a concurrent writer.
     """
     if version != expected_version:
         raise StaleVersionError(expected_version, version)

@@ -40,27 +40,27 @@
       "additionalProperties": false,
       "properties": {
         "compute_usd": {
-          "pattern": "^\\d{1,9}(\\.\\d{1,9})?$",
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
           "title": "Compute Usd",
           "type": "string"
         },
         "model_usd": {
-          "pattern": "^\\d{1,9}(\\.\\d{1,9})?$",
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
           "title": "Model Usd",
           "type": "string"
         },
         "other_usd": {
-          "pattern": "^\\d{1,9}(\\.\\d{1,9})?$",
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
           "title": "Other Usd",
           "type": "string"
         },
         "total_usd": {
-          "pattern": "^\\d{1,9}(\\.\\d{1,9})?$",
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
           "title": "Total Usd",
           "type": "string"
         },
         "verification_model_reserve_usd": {
-          "pattern": "^\\d{1,9}(\\.\\d{1,9})?$",
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
           "title": "Verification Model Reserve Usd",
           "type": "string"
         }
@@ -80,18 +80,21 @@
       "properties": {
         "deadline_hours": {
           "default": 168,
+          "maximum": 720,
           "minimum": 1,
           "title": "Deadline Hours",
           "type": "integer"
         },
         "max_attempt_hours": {
           "default": 2,
+          "maximum": 24,
           "minimum": 1,
           "title": "Max Attempt Hours",
           "type": "integer"
         },
         "max_infrastructure_retries": {
           "default": 2,
+          "maximum": 10,
           "minimum": 0,
           "title": "Max Infrastructure Retries",
           "type": "integer"
@@ -104,6 +107,7 @@
         },
         "max_semantic_attempts_per_task": {
           "default": 3,
+          "maximum": 10,
           "minimum": 1,
           "title": "Max Semantic Attempts Per Task",
           "type": "integer"
@@ -180,7 +184,6 @@
           "type": "string"
         },
         "repository": {
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$",
           "title": "Repository",
           "type": "string"
         },
@@ -197,7 +200,6 @@
           "title": "Source Bundle"
         },
         "target_branch": {
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
           "title": "Target Branch",
           "type": "string"
         }
@@ -250,7 +252,7 @@
           "$ref": "#/$defs/TaskKind"
         },
         "model_budget_usd": {
-          "pattern": "^\\d{1,9}(\\.\\d{1,9})?$",
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
           "title": "Model Budget Usd",
           "type": "string"
         },
