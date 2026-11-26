@@ -121,3 +121,11 @@ def test_a_wildcard_grant_still_cannot_write_a_git_directory() -> None:
     assert not may_write(("*/**",), "vendor/.GIT/config")
     assert not may_write((".g?t/**",), ".git/config")
     assert not may_write(("docs/**",), "src/lib.rs")
+
+
+def test_a_decomposed_spelling_is_the_same_path() -> None:
+    composed, decomposed = "caf\u00e9", "cafe\u0301"
+    assert composed != decomposed
+    assert glob_covers(f"{composed}/**", f"{decomposed}/menu.txt")
+    assert glob_covers(f"{decomposed}/**", f"{composed}/menu.txt")
+    assert may_write((f"{composed}/**",), f"{decomposed}/menu.txt")

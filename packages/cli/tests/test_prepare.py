@@ -247,3 +247,48 @@ def test_a_directory_that_is_not_a_repository_is_an_error_not_a_traceback(
     result = CliRunner().invoke(app, ["prepare", str(handoff), "--repo", str(plain)])
     assert result.exit_code == 2
     assert "rev-parse" in result.output
+
+
+def test_a_command_check_with_no_protected_paths_is_a_warning(repo: Repo, handoff: Path) -> None:
+    assert not any(
+        "protects no paths" in warning for warning in prepare(handoff, repo.root).warnings
+    )
+    path = handoff / "acceptance.json"
+    checks = json.loads(path.read_text())
+    del checks["checks"][0]["protected_paths"]
+    path.write_text(json.dumps(checks))
+    result = prepare(handoff, repo.root)
+    assert result.ready
+    assert (
+        "check rust-tests runs a command and protects no paths, so nothing pins the files it runs"
+    ) in result.warnings
+
+
+def test_a_task_that_could_write_nothing_is_refused(repo: Repo, handoff: Path) -> None:
+    path = handoff / "run.yaml"
+    path.write_text(
+        path.read_text().replace('writable_paths: ["src/**"]', 'writable_paths: ["tests/**"]')
+    )
+    result = prepare(handoff, repo.root)
+    assert not result.ready
+    assert result.problems == [
+        "every writable path of task rust-implementation is protected by its own checks, "
+        "so it could write nothing"
+    ]
+
+
+def test_the_command_warns_when_a_task_may_write_another_tasks_protected_path(
+    repo: Repo, handoff: Path
+) -> None:
+    path = handoff / "run.yaml"
+    path.write_text(
+        path.read_text().replace(
+            'writable_paths: ["docs/**", "paper/**"]', 'writable_paths: ["docs/**", "tests/**"]'
+        )
+    )
+    done = CliRunner().invoke(app, ["prepare", str(handoff), "--repo", str(repo.root)])
+    assert done.exit_code == 0, done.output
+    assert (
+        "warning: task documentation may write tests/**, which check rust-tests protects, "
+        "so the task's candidate will be refused if it does"
+    ) in done.output

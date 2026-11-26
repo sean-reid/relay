@@ -7,7 +7,8 @@
       "version": 1,
       "environment": "rust@project",
       "argv": ["cargo", "test", "--locked"],
-      "timeout_seconds": 1800
+      "timeout_seconds": 1800,
+      "protected_paths": ["tests/**"]
     },
     {
       "id": "lean-build",

@@ -45,6 +45,14 @@
           "title": "Id",
           "type": "string"
         },
+        "protected_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Protected Paths",
+          "type": "array"
+        },
         "required_outputs": {
           "default": [],
           "items": {
