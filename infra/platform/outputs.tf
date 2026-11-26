@@ -67,3 +67,30 @@ output "lifecycle_role_arn" {
   description = "Role reserved for the lifecycle Lambda."
   value       = aws_iam_role.lifecycle.arn
 }
+
+output "controller_role_arn" {
+  description = "Role the controller and worker assume."
+  value       = aws_iam_role.controller.arn
+}
+
+output "issuer_url" {
+  description = "Token issuer URL for the user pool."
+  value       = local.issuer_url
+}
+
+output "auth_url" {
+  description = "Hosted UI base URL for the login pages."
+  value       = local.auth_url
+}
+
+output "cli_env" {
+  description = "Settings file for the CLI, to save as ~/.relay/env: tofu output -raw cli_env."
+  value = join("\n", [
+    "RELAY_API_URL=${aws_apigatewayv2_api.main.api_endpoint}",
+    "RELAY_AUTH_URL=${local.auth_url}",
+    "RELAY_AUTH_ISSUER=${local.issuer_url}",
+    "RELAY_CLI_CLIENT_ID=${aws_cognito_user_pool_client.cli.id}",
+    "RELAY_AUTH_SCOPES=${join(" ", local.oauth_scopes)}",
+    "",
+  ])
+}
