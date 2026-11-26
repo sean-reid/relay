@@ -134,6 +134,34 @@ def test_a_cursor_the_store_did_not_give_out_is_refused(stores: Stores, cursor: 
         stores.records.runs(2, cursor)
 
 
+def _forged_positions(stores: Stores, run_id: str) -> list[str]:
+    other = "11111111-2222-4333-8444-555555555555"
+    stamp = "2026-11-25T12:00:00.000000Z"
+    if isinstance(stores.records, local.LocalStore):
+        return [
+            encode_cursor({"k": "../../etc/passwd"}),
+            encode_cursor({"k": f"{stamp}#../x"}),
+            encode_cursor({"k": "x"}),
+        ]
+    good = {"pk": f"RUN#{run_id}", "sk": "RUN", "gsi1pk": "RUNS", "gsi1sk": f"{stamp}#{run_id}"}
+    return [
+        encode_cursor({**good, "gsi1pk": "OTHER"}),
+        encode_cursor({**good, "pk": f"KEY#{run_id}"}),
+        encode_cursor({**good, "sk": "EVENT#0000000000"}),
+        encode_cursor({**good, "gsi1sk": f"{stamp}#{other}"}),
+        encode_cursor({**good, "gsi1sk": "not a position"}),
+    ]
+
+
+def test_a_well_formed_cursor_with_a_forged_position_is_refused(
+    stores: Stores, bundle: Bundle
+) -> None:
+    run = submit(stores, bundle).run
+    for cursor in _forged_positions(stores, run.run_id):
+        with pytest.raises(InvalidCursorError):
+            stores.records.runs(2, cursor)
+
+
 def test_a_moved_run_keeps_its_place_in_the_listing(stores: Stores, bundle: Bundle) -> None:
     made = many(stores, bundle, 3)
     oldest = min(made, key=sort_key)
@@ -188,7 +216,15 @@ class TestResolve:
             pytest.skip("the two ids happen to share 12 characters")
         assert resolve(stores.records, longer) == runs[0].run_id
 
-    @pytest.mark.parametrize("reference", ["deadbeef", "0" * 8, "has space", "NOTHEXAA", ".."])
+    def test_a_prefix_outside_hex_is_looked_up_like_any_other(
+        self, stores: Stores, bundle: Bundle
+    ) -> None:
+        submit(stores, bundle)
+        with pytest.raises(UnknownRunError) as raised:
+            resolve(stores.records, "Zebra-Run-9")
+        assert "give a full run id" not in str(raised.value)
+
+    @pytest.mark.parametrize("reference", ["deadbeef", "0" * 8, "has space", ".."])
     def test_a_reference_that_names_nothing_is_unknown(
         self, stores: Stores, bundle: Bundle, reference: str
     ) -> None:

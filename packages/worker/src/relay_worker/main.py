@@ -57,8 +57,9 @@ def _parser() -> argparse.ArgumentParser:
         "--month-limit-usd",
         type=_usd,
         required=True,
-        help="most the gateway may spend this UTC calendar month across every run in --store, "
-        "in USD; spend already recorded in the store counts against it",
+        help="most the gateway may spend this UTC calendar month, in USD; spend already "
+        "recorded in this machine's evidence files, for every run it has worked, counts "
+        "against it",
     )
     standard = DEFAULT_ROUTES["standard-code@1"]
     run.add_argument("--model", help=f"model for every task (default: {standard.model})")

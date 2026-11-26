@@ -275,7 +275,7 @@ class S3Inputs:
 
     def _cache_path(self, content_sha256: str, path: str) -> Path:
         """The cached location of a file, with every directory above it made and none a link."""
-        self.cache.mkdir(parents=True, exist_ok=True)
+        self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = self.cache / content_sha256 / FILES_DIR / path
         current = self.cache
         for part in target.relative_to(self.cache).parts[:-1]:

@@ -11,6 +11,7 @@ from typing import Protocol
 
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
+from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -19,8 +20,12 @@ from relay_store.errors import InvalidCursorError, UnknownRunError
 
 MIN_PREFIX = 8
 LIST_LIMIT_MAX = 200
-_PREFIX = re.compile(r"[0-9a-f-]+")
+_RUN_REFERENCE = re.compile(RUN_ID_PATTERN)
+_SORT_KEY = re.compile(
+    r"(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z)#(?P<id>" + RUN_ID_PATTERN[1:-1] + ")"
+)
 _CURSOR_LIMIT = 2048
+_FORGED = "the cursor is not one this store gave out"
 
 
 @dataclass(frozen=True)
@@ -87,7 +92,7 @@ def resolve(records: Records, reference: str) -> str:
         return records.run(reference).run_id
     except UnknownRunError:
         pass
-    if len(reference) < MIN_PREFIX or not _PREFIX.fullmatch(reference):
+    if not _RUN_REFERENCE.fullmatch(reference):
         raise UnknownRunError(
             f"no run {reference}; give a full run id or the first {MIN_PREFIX} or more characters"
         )
@@ -118,6 +123,14 @@ def sort_key(record: RunRecord) -> str:
     return f"{stamp}#{record.run_id}"
 
 
+def sort_key_run_id(key: str) -> str:
+    """The run id a listing position names. A position that is not one raises."""
+    found = _SORT_KEY.fullmatch(key)
+    if found is None:
+        raise InvalidCursorError(_FORGED)
+    return found["id"]
+
+
 def check_limit(limit: int) -> int:
     if not 1 <= limit <= LIST_LIMIT_MAX:
         raise ValueError(f"limit is 1 to {LIST_LIMIT_MAX}")
@@ -135,8 +148,8 @@ def decode_cursor(cursor: str, names: frozenset[str]) -> dict[str, str]:
             raise ValueError
         position = json.loads(base64.urlsafe_b64decode(cursor.encode()))
     except (ValueError, binascii.Error):
-        raise InvalidCursorError("the cursor is not one this store gave out") from None
+        raise InvalidCursorError(_FORGED) from None
     valid = isinstance(position, dict) and set(position) == names
     if not valid or not all(isinstance(value, str) for value in position.values()):
-        raise InvalidCursorError("the cursor is not one this store gave out")
+        raise InvalidCursorError(_FORGED)
     return dict(position)

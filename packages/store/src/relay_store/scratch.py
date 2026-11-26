@@ -49,11 +49,13 @@ class Scratch:
         return self.root / "work" / run_id
 
     def controller_lock(self, run_id: str) -> Path:
+        """The lock excludes controllers on this machine only."""
         directory = self.run_directory(run_id)
         directory.mkdir(parents=True, exist_ok=True)
         return directory / "controller.lock"
 
     def worker_lock(self) -> Path:
+        """The lock excludes workers on this machine only."""
         self.root.mkdir(parents=True, exist_ok=True)
         return self.root / "worker.lock"
 

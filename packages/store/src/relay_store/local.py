@@ -46,6 +46,7 @@ from relay_store.records import (
     decode_cursor,
     encode_cursor,
     sort_key,
+    sort_key_run_id,
 )
 from relay_store.scratch import Scratch, run_lock
 from relay_store.verify import input_problems
@@ -194,6 +195,7 @@ class LocalStore:
         )
         if before is not None:
             after = decode_cursor(before, _CURSOR_FIELDS)["k"]
+            sort_key_run_id(after)
             found = [item for item in found if item[0] < after]
         page = found[:limit]
         more = len(found) > limit

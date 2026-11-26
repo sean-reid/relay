@@ -42,8 +42,20 @@ from relay_store.dynamo_items import require_fits as _require_fits
 from relay_store.dynamo_items import run_pk as _run_pk
 from relay_store.dynamo_items import s as _s
 from relay_store.dynamo_items import token_of as _token_of
-from relay_store.errors import IdempotencyConflictError, StoreError, UnknownRunError
-from relay_store.records import RunPage, Submission, check_limit, decode_cursor, encode_cursor
+from relay_store.errors import (
+    IdempotencyConflictError,
+    InvalidCursorError,
+    StoreError,
+    UnknownRunError,
+)
+from relay_store.records import (
+    RunPage,
+    Submission,
+    check_limit,
+    decode_cursor,
+    encode_cursor,
+    sort_key_run_id,
+)
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
@@ -163,6 +175,7 @@ class DynamoRecords:
         start: Item | None = None
         if before is not None:
             position = decode_cursor(before, CURSOR_FIELDS)
+            _require_run_position(position)
             start = {name: _s(value) for name, value in position.items()}
         found: list[Item] = []
         while len(found) <= limit:
@@ -512,6 +525,18 @@ class DynamoRecords:
         item = _record_item(record, "RUN", token)
         item["seq"] = _n(1)
         return [self._put(item, _NOT_THERE), self._put(_event_item(event, 0), _NOT_THERE)]
+
+
+def _require_run_position(position: dict[str, str]) -> None:
+    run_id = position["pk"].removeprefix("RUN#")
+    valid = (
+        position["gsi1pk"] == INDEX_PARTITION
+        and position["pk"].startswith("RUN#")
+        and position["sk"] == "RUN"
+        and sort_key_run_id(position["gsi1sk"]) == run_id
+    )
+    if not valid:
+        raise InvalidCursorError("the cursor is not one this store gave out")
 
 
 def _pause(turn: int) -> None:
