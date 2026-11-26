@@ -1,6 +1,5 @@
 import hashlib
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -11,26 +10,6 @@ from relay_cli.prepare import prepare
 from relay_domain.bundle import BundleIndex, SourceRecord
 from relay_domain.loading import load_yaml
 from repo_fixture import Repo
-
-REFERENCE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "finite-model-demo"
-
-
-@pytest.fixture
-def handoff(repo: Repo) -> Path:
-    directory = repo.root / ".relay" / "handoffs" / "demo"
-    directory.mkdir(parents=True)
-    for name in ("run.yaml", "acceptance.json"):
-        shutil.copy(REFERENCE / name, directory / name)
-    (directory / "brief.md").write_text("# Goal\n\nImplement the reachability API.\n")
-    digest = hashlib.sha256((repo.root / "src/lib.rs").read_bytes()).hexdigest()
-    context = {
-        "schema_version": "1.0",
-        "tasks": {"rust-implementation": [{"path": "src/lib.rs", "sha256": digest}]},
-    }
-    (directory / "context.json").write_text(json.dumps(context))
-    decision = {"id": "api-shape", "summary": "Use an iterator API.", "status": "decided"}
-    (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
-    return directory
 
 
 def test_a_clean_checkout_prepares_a_complete_bundle(repo: Repo, handoff: Path) -> None:

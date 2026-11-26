@@ -34,7 +34,7 @@ from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
 
 REPORT_FILES = ("preflight.md", "preflight.json")
-_OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
+OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
 RUN_APPROVAL_USD = Decimal("25")
 RESERVE_FLOOR = Decimal("0.15")
 _COMMIT_LINE = re.compile(r"(?m)^(\s+commit:\s*)[\"']?[0-9a-f]{40,64}[\"']?[ \t]*$")
@@ -243,7 +243,7 @@ def _list_files(directory: Path, result: Prepared) -> tuple[BundleFile, ...]:
         relative = path.relative_to(directory).as_posix()
         if relative in (INDEX_FILE, *REPORT_FILES) or (path.is_dir() and not path.is_symlink()):
             continue
-        if path.name in _OS_NOISE:
+        if path.name in OS_NOISE:
             continue
         if path.is_symlink():
             result.problems.append(f"{relative} is a symlink; bundles hold plain files")
