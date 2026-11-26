@@ -1,4 +1,5 @@
-"""Metered checks against the real provider. They spend real money, a cent or two per run.
+"""Metered checks against the real provider. They spend real money: a cent or two per test,
+except the long-context request at five to six cents and the multi-turn agent job at a few cents.
 
 Run with RELAY_LIVE=1 and RELAY_PROVIDER_API_KEY set. The agent job also needs the agent SDK:
     uv run --with claude-agent-sdk pytest packages/gateway/tests/test_live.py -s
@@ -9,8 +10,10 @@ import os
 import socket
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +22,7 @@ import pytest
 import uvicorn
 import yaml
 
+from relay_domain.money import ceil_nanos
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import settled_nanos
@@ -97,9 +101,24 @@ def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Live]:
     thread.join(timeout=10)
 
 
-def _wait(live: Live, scope: str, event: str) -> list[dict[str, Any]]:
+def _agent_env(live: Live, token: str, tmp_path: Path, max_output_tokens: int) -> dict[str, str]:
+    return {
+        "ANTHROPIC_BASE_URL": live.base_url,
+        "ANTHROPIC_AUTH_TOKEN": token,
+        "ANTHROPIC_API_KEY": "",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": MODEL,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": MODEL,
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max_output_tokens),
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
+    }
+
+
+def _wait(live: Live, scope: str, event: str, count: int = 1) -> list[dict[str, Any]]:
     deadline = time.time() + 15
-    while time.time() < deadline and not live.audit(scope, event):
+    while time.time() < deadline and len(live.audit(scope, event)) < count:
         time.sleep(0.1)
     return live.audit(scope, event)
 
@@ -150,19 +169,8 @@ def test_a_real_agent_job_is_fully_accounted(live: Live, tmp_path: Path) -> None
         strict_mcp_config=True,
         permission_mode="dontAsk",
         max_turns=1,
-        env={
-            "ANTHROPIC_BASE_URL": live.base_url,
-            "ANTHROPIC_AUTH_TOKEN": token,
-            "ANTHROPIC_API_KEY": "",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL": MODEL,
-            "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,
-            "ANTHROPIC_DEFAULT_OPUS_MODEL": MODEL,
-            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "8192",
-            "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-            "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
-        },
+        env=_agent_env(live, token, tmp_path, 8_192)
+        | {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
     )
 
     async def run() -> Any:
@@ -194,3 +202,86 @@ def test_a_real_agent_job_is_fully_accounted(live: Live, tmp_path: Path) -> None
     allowance = live.ledger.allowance(scope)
     assert (allowance.reserved, allowance.settled) == (0, total)
     assert all(entry["model_matches"] for entry in settled)
+
+
+def _hand_priced(usage: dict[str, int], tier: Any) -> int:
+    rates = tier.rates
+    per_million = Decimal(1_000_000)
+    return ceil_nanos(
+        (
+            usage["input_tokens"] * rates.input
+            + usage["cache_creation_input_tokens"] * rates.cache_write_5m
+            + usage["cache_read_input_tokens"] * rates.cache_read
+            + usage["output_tokens"] * rates.output
+        )
+        / per_million
+    )
+
+
+def _complete(live: Live, token: str, **request: Any) -> anthropic.types.Message:
+    client = anthropic.Anthropic(
+        base_url=live.base_url, auth_token=token, api_key=None, max_retries=0, timeout=300
+    )
+    message: anthropic.types.Message = client.messages.create(model=MODEL, **request)
+    return message
+
+
+def test_cache_markers_are_priced_at_the_write_and_read_rates(live: Live) -> None:
+    binding, token = live.attempt("cache", 64)
+    scope = binding.attempt_scope
+    nonce = uuid.uuid4().hex
+    text = f"Cache probe {nonce}. " + "".join(
+        f"Entry {i} is a fixed line of filler. " for i in range(400)
+    )
+    system: list[anthropic.types.TextBlockParam] = [
+        {"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}
+    ]
+    request: dict[str, Any] = {
+        "max_tokens": 16,
+        "system": system,
+        "messages": [{"role": "user", "content": "Reply with the single word: ok"}],
+    }
+    price = load_catalog().price(MODEL)
+    first = _complete(live, token, **request).usage.model_dump()
+    assert first["cache_creation_input_tokens"] > 0, first
+    assert first["cache_read_input_tokens"] == 0, first
+    second = _complete(live, token, **request).usage.model_dump()
+    assert second["cache_read_input_tokens"] > 0, second
+    assert second["cache_creation_input_tokens"] == 0, second
+
+    settled = [entry["settled"] for entry in _wait(live, scope, "settled", 2)]
+    for usage, nanos in zip((first, second), settled, strict=True):
+        tier = price.tier(normalize(usage).prompt_tokens)
+        assert nanos == settled_nanos(normalize(usage), price)
+        assert nanos == _hand_priced(usage, tier)
+    print(
+        f"\ncache: write usage {first['cache_creation_input_tokens']} tokens settled {settled[0]}; "
+        f"read usage {second['cache_read_input_tokens']} tokens settled {settled[1]} nanodollars"
+    )
+
+
+def test_a_prompt_over_the_tier_threshold_settles_at_the_higher_rates(live: Live) -> None:
+    binding, token = live.attempt("long", 64)
+    scope = binding.attempt_scope
+    price = load_catalog().price(MODEL)
+    threshold = price.tiers[0].max_prompt_tokens
+    assert threshold is not None
+    text = "".join(f"Line {i} of the filler text is plain and ordinary.\n" for i in range(5_100))
+    message = _complete(
+        live,
+        token,
+        max_tokens=16,
+        messages=[{"role": "user", "content": text + "Reply with the single word: ok"}],
+    )
+    usage = message.usage.model_dump()
+    prompt_tokens = normalize(usage).prompt_tokens
+    assert prompt_tokens > threshold, usage
+    (admitted,) = live.audit(scope, "admitted")
+    (settled,) = _wait(live, scope, "settled")
+    assert settled["settled"] == _hand_priced(usage, price.tiers[-1])
+    assert settled["settled"] == settled_nanos(normalize(usage), price)
+    assert settled["settled"] <= admitted["reserved"]
+    print(
+        f"\nlong: prompt {prompt_tokens} tokens, reserved {admitted['reserved']} "
+        f"settled {settled['settled']} nanodollars"
+    )
