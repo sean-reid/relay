@@ -10,7 +10,7 @@ from relay_controller.scripted import (
     ScriptedWorker,
     ScriptError,
     Step,
-    WorkerCrash,
+    WorkerCrashError,
     load_script,
 )
 from relay_controller.worker import Assignment, Worker
@@ -105,7 +105,7 @@ def test_missing_task_or_step_fails_untouched(tmp_path: Path, known: bool) -> No
 def test_crash_raises_before_writing(tmp_path: Path) -> None:
     committer = Committer()
     worker = _worker((Step(write={"x": "1"}, crash=True),), committer)
-    with pytest.raises(WorkerCrash):
+    with pytest.raises(WorkerCrashError):
         worker.work(_assign(tmp_path))
     assert _listing(tmp_path) == []
     assert committer.calls == []
@@ -129,7 +129,7 @@ def test_symlink_escape_writes_nothing(tmp_path: Path) -> None:
     (tree / "link").symlink_to(outside, target_is_directory=True)
     committer = Committer()
     step = Step(write={"fine.txt": "1", "link/evil.txt": "2"})
-    with pytest.raises(WorkerCrash, match="link/evil\\.txt"):
+    with pytest.raises(WorkerCrashError, match="link/evil\\.txt"):
         _worker((step,), committer).work(_assign(tree))
     assert _listing(outside) == []
     assert not (tree / "fine.txt").exists()
@@ -152,7 +152,7 @@ def test_symlink_delete_through_directory_refused(tmp_path: Path) -> None:
     outside.mkdir()
     (outside / "victim").write_text("keep")
     (tree / "link").symlink_to(outside, target_is_directory=True)
-    with pytest.raises(WorkerCrash, match="link/victim"):
+    with pytest.raises(WorkerCrashError, match="link/victim"):
         _worker((Step(delete=("link/victim",)),), Committer()).work(_assign(tree))
     assert (outside / "victim").read_text() == "keep"
 

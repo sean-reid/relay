@@ -30,7 +30,7 @@ class ScriptError(Exception):
     pass
 
 
-class WorkerCrash(RuntimeError):  # noqa: N818
+class WorkerCrashError(RuntimeError):
     pass
 
 
@@ -43,7 +43,7 @@ def load_script(path: Path) -> Script:
 
 def _inside(tree: Path, name: str, target: Path) -> None:
     if not target.is_relative_to(tree.resolve()):
-        raise WorkerCrash(f"{name} would land outside the working tree")
+        raise WorkerCrashError(f"{name} would land outside the working tree")
 
 
 def _check(tree: Path, step: Step) -> None:
@@ -85,7 +85,7 @@ class ScriptedWorker:
             )
         step = steps[number - 1]
         if step.crash:
-            raise WorkerCrash(f"scripted crash on attempt {number} of {task_id}")
+            raise WorkerCrashError(f"scripted crash on attempt {number} of {task_id}")
         _apply(assignment.tree, step)
         commit = None
         if step.status is ResultStatus.CANDIDATE:
