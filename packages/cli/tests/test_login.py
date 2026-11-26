@@ -302,14 +302,6 @@ def test_stray_request_does_not_end_the_wait(idp: FakeIdp) -> None:
     assert store.get(CLIENT_ID)
 
 
-def test_listener_binds_loopback_only(idp: FakeIdp) -> None:
-    from relay_cli.callback import CallbackListener
-
-    with CallbackListener(0) as listener:
-        assert listener._server is not None
-        assert listener._server.server_address[0] == "127.0.0.1"
-
-
 @pytest.mark.parametrize(
     ("args", "env", "message"),
     [

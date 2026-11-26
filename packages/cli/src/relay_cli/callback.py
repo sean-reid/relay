@@ -23,6 +23,7 @@ class _Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), _Handler)
         self.params: dict[str, str] | None = None
         self.done = threading.Event()
+        self.lock = threading.Lock()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -32,24 +33,67 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parts = urlsplit(self.path)
         if parts.path != CALLBACK_PATH:
-            self.send_error(404)
+            self._refuse(404)
             return
-        if self.server.params is None:
-            self.server.params = dict(parse_qsl(parts.query))
+        pairs = parse_qsl(parts.query)
+        params = dict(pairs)
+        if len(params) != len(pairs) or "state" not in params:
+            self._refuse(400)
+            return
+        with self.server.lock:
+            if self.server.params is not None:
+                self._refuse(410)
+                return
+            self.server.params = params
             self.server.done.set()
         self.send_response(200)
+        self._finish(_PAGE)
+
+    def _refuse(self, status: int) -> None:
+        self.send_response(status)
+        self._finish(b"")
+
+    def _finish(self, body: bytes) -> None:
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(_PAGE)))
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(_PAGE)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _not_allowed(self) -> None:
+        self.send_response(405)
+        self.send_header("Allow", "GET")
+        self._finish(b"")
+
+    def do_HEAD(self) -> None:
+        self._not_allowed()
+
+    def do_POST(self) -> None:
+        self._not_allowed()
+
+    def do_PUT(self) -> None:
+        self._not_allowed()
+
+    def do_DELETE(self) -> None:
+        self._not_allowed()
+
+    def do_PATCH(self) -> None:
+        self._not_allowed()
+
+    def do_OPTIONS(self) -> None:
+        self._not_allowed()
 
     def log_message(self, format: str, *args: object) -> None:
         pass
 
 
 class CallbackListener:
-    """Binds 127.0.0.1 on entry and records the first request to /callback."""
+    """Binds 127.0.0.1 on entry and records the first request to /callback that names a state."""
 
     def __init__(self, port: int) -> None:
         self._port = port
