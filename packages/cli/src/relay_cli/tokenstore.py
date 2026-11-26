@@ -6,10 +6,12 @@ import hashlib
 import os
 import secrets
 import stat
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 MAX_BYTES = 65536
+LOCK_ATTEMPTS = 50
 
 
 class TokenStoreError(OSError):
@@ -69,8 +71,14 @@ class FileStore:
             os.close(directory)
 
     def delete(self, account: str) -> None:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(self._directory / _name(account))
+        directory = self._open_directory(create=False, private=False)
+        if directory is None:
+            return
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(_name(account), dir_fd=directory)
+        finally:
+            os.close(directory)
 
     @contextlib.contextmanager
     def exclusive(self) -> Iterator[None]:
@@ -78,7 +86,7 @@ class FileStore:
         directory = self._open_directory(create=True)
         assert directory is not None
         try:
-            descriptor = os.open(".lock", os.O_RDWR | os.O_CREAT, 0o600, dir_fd=directory)
+            descriptor = _open_lock(directory)
         finally:
             os.close(directory)
         try:
@@ -87,33 +95,80 @@ class FileStore:
         finally:
             os.close(descriptor)
 
-    def _open_directory(self, *, create: bool) -> int | None:
-        if create:
-            self._directory.parent.mkdir(parents=True, exist_ok=True)
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(self._directory, 0o700)
-        try:
-            descriptor = os.open(self._directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        except FileNotFoundError:
+    def _open_directory(self, *, create: bool, private: bool = True) -> int | None:
+        """Open the directory by a descriptor taken through a checked parent.
+
+        private=False still refuses symlinks and foreign owners but tolerates loose mode bits,
+        which only matters to the secrecy of what a read returns.
+        """
+        parent = self._open_parent(create=create)
+        if parent is None:
             return None
-        except OSError as error:
-            raise self._unsafe(f"cannot open the login directory: {error.strerror}") from None
+        name = self._directory.name
         try:
-            self._require_private(os.fstat(descriptor), regular=False)
-        except TokenStoreError:
+            created = False
+            if create:
+                try:
+                    os.mkdir(name, 0o700, dir_fd=parent)
+                    created = True
+                except FileExistsError:
+                    pass
+            try:
+                descriptor = os.open(
+                    name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+                )
+            except FileNotFoundError:
+                return None
+            except OSError as error:
+                raise self._unsafe(f"cannot open the login directory: {error.strerror}") from None
+        finally:
+            os.close(parent)
+        try:
+            if created:
+                os.fchmod(descriptor, 0o700)
+            self._require_private(os.fstat(descriptor), regular=False, strict=private)
+        except BaseException:
             os.close(descriptor)
             raise
         return descriptor
 
-    def _require_private(self, info: os.stat_result, *, regular: bool) -> None:
+    def _open_parent(self, *, create: bool) -> int | None:
+        parent = self._directory.parent
+        if create:
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise self._unsafe(f"cannot use the parent directory: {error.strerror}") from None
+        info = os.fstat(descriptor)
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            os.close(descriptor)
+            raise self._unsafe("the parent directory is writable by others")
+        return descriptor
+
+    def _require_private(self, info: os.stat_result, *, regular: bool, strict: bool = True) -> None:
         kind = stat.S_ISREG(info.st_mode) if regular else stat.S_ISDIR(info.st_mode)
-        if not kind or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not kind or info.st_uid != os.getuid() or (strict and info.st_mode & 0o077):
             what = "file" if regular else "directory"
             want = "0600" if regular else "0700"
             raise self._unsafe(f"the login {what} must be {want} and owned by you")
 
     def _unsafe(self, message: str) -> TokenStoreError:
         return TokenStoreError(f"{message} ({self._directory})")
+
+
+def _open_lock(directory: int) -> int:
+    """Create-or-open the lock file; macOS can answer ENOENT while another opener creates it."""
+    for attempt in range(LOCK_ATTEMPTS):
+        try:
+            return os.open(".lock", os.O_RDWR | os.O_CREAT, 0o600, dir_fd=directory)
+        except FileNotFoundError:
+            if attempt == LOCK_ATTEMPTS - 1:
+                raise
+            time.sleep(0.001)
+    raise AssertionError("unreachable")
 
 
 def _name(account: str) -> str:
