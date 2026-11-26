@@ -51,11 +51,17 @@ def identity_argument(text: str) -> CommitIdentity:
 
 
 def add_commit_as(parser: argparse.ArgumentParser) -> None:
+    default = PLACEHOLDER
+    if given := os.environ.get("RELAY_COMMIT_AS"):
+        try:
+            default = CommitIdentity.parse(given)
+        except IdentityError as error:
+            parser.error(f"RELAY_COMMIT_AS: {error}")
     parser.add_argument(
         "--commit-as",
         metavar="NAME <EMAIL>",
         type=identity_argument,
-        default=os.environ.get("RELAY_COMMIT_AS") or str(PLACEHOLDER),
+        default=default,
         help=f"author and committer of the commits relay makes: {SHAPES} "
         "(default: $RELAY_COMMIT_AS, else the placeholder)",
     )

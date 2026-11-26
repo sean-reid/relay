@@ -3,10 +3,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from slice_support import SLICE, Submit
 
 from relay_controller.identity import PLACEHOLDER, CommitIdentity, IdentityError
 from relay_controller.main import main as controller_main
 from relay_controller.workspace import Workspace
+from relay_domain.states import RunState
+from relay_store.local import LocalStore
 
 BOT = "examplebot[bot] <12345+examplebot[bot]@users.noreply.github.com>"
 WHEN = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -170,3 +173,61 @@ def test_a_refused_environment_value_exits_too(
         controller_main(["run", "abc", "--script", str(tmp_path / "s.json")])
     assert stop.value.code == 2
     assert "relay <relay@localhost.invalid> or" in capsys.readouterr().err
+
+
+def test_a_refused_environment_value_exits_even_with_a_valid_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("RELAY_COMMIT_AS", "Someone <someone@gmail.com>")
+    with pytest.raises(SystemExit) as stop:
+        controller_main(["run", "abc", "--script", str(tmp_path / "s.json"), "--commit-as", BOT])
+    assert stop.value.code == 2
+    assert "RELAY_COMMIT_AS" in capsys.readouterr().err
+
+
+def test_the_flag_wins_over_a_valid_environment_value(
+    store: LocalStore, submit_slice: Submit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELAY_COMMIT_AS", str(PLACEHOLDER))
+    run_id = submit_slice()
+    where = ["--store", str(store.root), "--script", str(SLICE / "script.json")]
+    assert controller_main(["run", run_id, *where, "--commit-as", BOT]) == 0
+    assert head_identity(store, run_id) == f"{BOT}|{BOT}"
+
+
+def test_an_accepted_flag_reaches_the_candidate_commit(
+    store: LocalStore, submit_slice: Submit
+) -> None:
+    run_id = submit_slice()
+    where = ["--store", str(store.root), "--script", str(SLICE / "script.json")]
+    assert controller_main(["run", run_id, *where, "--commit-as", BOT]) == 0
+    assert head_identity(store, run_id) == f"{BOT}|{BOT}"
+    assert store.run(run_id).state is RunState.PUBLISHING
+
+
+def test_the_environment_value_reaches_the_candidate_commit(
+    store: LocalStore, submit_slice: Submit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELAY_COMMIT_AS", BOT)
+    run_id = submit_slice()
+    where = ["--store", str(store.root), "--script", str(SLICE / "script.json")]
+    assert controller_main(["run", run_id, *where]) == 0
+    assert head_identity(store, run_id) == f"{BOT}|{BOT}"
+
+
+def head_identity(store: LocalStore, run_id: str) -> str:
+    candidate = store.candidate(run_id)
+    assert candidate is not None
+    return shown(store.workspace(run_id) / "repo.git", candidate.head)
+
+
+@pytest.mark.parametrize(
+    ("slug", "accepted"), [("a" * 39, True), ("a" * 40, False), ("a", True), ("", False)]
+)
+def test_the_slug_is_at_most_39_characters(slug: str, accepted: bool) -> None:
+    text = f"{slug}[bot] <1+{slug}[bot]@users.noreply.github.com>"
+    if accepted:
+        assert CommitIdentity.parse(text).name == f"{slug}[bot]"
+    else:
+        with pytest.raises(IdentityError):
+            CommitIdentity.parse(text)
