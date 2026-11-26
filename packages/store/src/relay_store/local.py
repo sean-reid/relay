@@ -86,6 +86,15 @@ class Claim(Contract):
     ]
 
 
+def conflict_message(claim: Claim, written: bool) -> str:
+    holder = (
+        f"belongs to run {claim.run_id}, which was submitted"
+        if written
+        else "was taken by a submission that did not finish,"
+    )
+    return f"idempotency key {claim.key} {holder} with different content ({claim.content_sha256})"
+
+
 @dataclass(frozen=True)
 class Submission:
     run: RunRecord
@@ -363,14 +372,7 @@ class LocalStore:
     def _require_same_content(self, claim: Claim, content_sha256: str) -> None:
         if claim.content_sha256 == content_sha256:
             return
-        holder = (
-            f"belongs to run {claim.run_id}, which was submitted"
-            if self._written(claim)
-            else "was taken by a submission that did not finish,"
-        )
-        raise IdempotencyConflictError(
-            f"idempotency key {claim.key} {holder} with different content ({claim.content_sha256})"
-        )
+        raise IdempotencyConflictError(conflict_message(claim, self._written(claim)))
 
     def _key_path(self, key: str) -> Path:
         return self.root / "keys" / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
