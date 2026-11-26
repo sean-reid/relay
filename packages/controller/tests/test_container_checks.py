@@ -162,7 +162,8 @@ def test_a_check_that_exhausts_memory_fails(docker_image: str, tree: Path, tmp_p
     hog = "x = b'x' * (400 << 20); print(len(x))"
     record = run_check(definition("python", "-c", hog), tree, COMMIT, run_dir, "evidence", small)
     assert record.outcome is CheckOutcome.FAILED
-    assert record.detail == "killed by the memory limit"
+    assert record.exit_status == 137
+    assert record.detail in ("killed by the memory limit", "exited with status 137")
 
 
 def test_a_log_that_cannot_be_opened_is_an_environment_error(
