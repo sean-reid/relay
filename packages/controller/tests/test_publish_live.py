@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import json
 import os
@@ -30,25 +31,66 @@ def git_isolation() -> None:
 PLACEHOLDER = "relay@localhost.invalid"
 
 
+COMMITTING = frozenset({"commit", "commit-tree", "merge", "cherry-pick", "revert", "rebase", "am"})
+
+
+class _PlaceholderEnvironment(dict[str, str]):
+    """The only environment a git command that creates commits may run in."""
+
+
 def _run(
     *command: str,
     cwd: Path | None = None,
     check: bool = True,
     env: dict[str, str] | None = None,
 ) -> str:
+    if command[:1] == ("git",) and COMMITTING.intersection(command):
+        assert isinstance(env, _PlaceholderEnvironment), (
+            "a commit must use the placeholder identity"
+        )
+        assert env["GIT_AUTHOR_EMAIL"] == env["GIT_COMMITTER_EMAIL"] == PLACEHOLDER
+        assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
     done = subprocess.run(command, capture_output=True, text=True, check=check, cwd=cwd, env=env)
     return done.stdout.strip()
 
 
 def commit_test_change(clone: Path) -> None:
     """An empty commit that uses no ambient git configuration, checked before anything is pushed."""
-    env = {"PATH": os.environ["PATH"], **commit_environment(datetime.now(UTC))}
+    env = _PlaceholderEnvironment(PATH=os.environ["PATH"], **commit_environment(datetime.now(UTC)))
     _run(
         "git", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty",
         "-m", "test: live publish check", cwd=clone, env=env,
     )  # fmt: skip
     emails = _run("git", "log", "-1", "--format=%ae %ce", cwd=clone, env=env)
     assert emails == f"{PLACEHOLDER} {PLACEHOLDER}", "the test commit carries a real identity"
+
+
+def test_no_git_command_in_this_module_commits_outside_the_helper() -> None:
+    tree = ast.parse(Path(__file__).read_text())
+    allowed: set[int] = set()
+    for node in tree.body:
+        is_helper = isinstance(node, ast.FunctionDef) and node.name == "commit_test_change"
+        is_list = isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "COMMITTING" for target in node.targets
+        )
+        if is_helper or is_list:
+            allowed.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    found = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value in COMMITTING
+        and node.lineno not in allowed
+    ]
+    assert found == []
+
+
+def test_a_commit_without_the_placeholder_environment_is_refused(tmp_path: Path) -> None:
+    for env in (None, dict(os.environ), commit_environment(datetime.now(UTC))):
+        with pytest.raises(AssertionError, match="placeholder"):
+            _run("git", *sorted(COMMITTING), cwd=tmp_path, env=env)
+    assert _run("git", "log", cwd=tmp_path, check=False) == ""
 
 
 def test_the_live_test_commit_carries_only_the_placeholder_identity(
@@ -96,7 +138,7 @@ def test_the_github_cli_finds_and_opens_a_pull_request(tmp_path: Path) -> None:
     clone = tmp_path / "clone"
     _run("gh", "repo", "clone", REPOSITORY, str(clone))
     _run("git", "switch", "--quiet", "-c", branch, cwd=clone)
-    _run("git", "commit", "--quiet", "--allow-empty", "-m", "test: live publish check", cwd=clone)
+    commit_test_change(clone)
     try:
         _run("git", "push", "--quiet", "origin", branch, cwd=clone)
         head = _run("git", "rev-parse", "HEAD", cwd=clone)
