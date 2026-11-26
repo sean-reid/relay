@@ -24,6 +24,9 @@ USAGE: dict[str, Any] = {
     "inference_geo": "global",
 }
 COUNTED_TOKENS = 4524
+TRICKLE_STEP_SECONDS = 0.2
+TRICKLE_WORDS = 40
+TRICKLE_SECONDS = TRICKLE_STEP_SECONDS * TRICKLE_WORDS
 
 
 class FakeUpstream:
@@ -109,8 +112,8 @@ class FakeUpstream:
                 for event, data in _block_events(index, block):
                     yield _sse(event, data)
                     delivered_delta = delivered_delta or event == "content_block_delta"
-                    if scenario == "slow" or (scenario == "paused" and delivered_delta):
-                        await asyncio.sleep(0.2)
+                    if scenario == "slow" or (scenario == "trickle" and delivered_delta):
+                        await asyncio.sleep(TRICKLE_STEP_SECONDS)
                         if await request.is_disconnected():
                             self.disconnects += 1
                             return
@@ -165,8 +168,8 @@ def _content(scenario: str) -> list[dict[str, Any]]:
                 "input": {"file_path": "/work/src/lib.rs"},
             },
         ]
-    if scenario in ("slow", "paused"):
-        return [{"type": "text", "text": "word " * 40}]
+    if scenario in ("slow", "trickle"):
+        return [{"type": "text", "text": "word " * TRICKLE_WORDS}]
     return [thinking, {"type": "text", "text": "ok"}]
 
 
