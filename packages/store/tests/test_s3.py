@@ -4,17 +4,22 @@ import json
 import os
 import threading
 import time
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
+from botocore.exceptions import ClientError
 
 import relay_store.s3
 import s3_server
 from bundle_fixture import COMMIT, Bundle
 from relay_domain.hashing import manifest_hash
 from relay_store.local import StoreError, UploadError
-from relay_store.s3 import S3Inputs
+from relay_store.s3 import ObjectMissingError, S3Inputs
 
 pytestmark = pytest.mark.docker
 
@@ -348,7 +353,280 @@ def test_old_leftovers_are_swept_and_fresh_ones_are_not(
     time.sleep(2.1)
     fresh = bundle.upload(s3)
     monkeypatch.setattr(relay_store.s3, "LEFTOVER_SECONDS", 2)
+    monkeypatch.setattr(relay_store.s3, "_SWEEP_INTERVAL", 0)
     bundle.upload(s3)
     assert _keys(s3, f"uploads/{stale}/") == []
     assert _keys(s3, f"uploads/{fresh}/")
+    assert _keys(s3, "inputs/") == _expected_keys(bundle)
     assert s3.index(content) == bundle.index()
+
+
+def test_the_sweep_runs_once_an_interval(
+    s3: S3Inputs, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle.upload(s3)
+    listed = _record(s3, "ListObjectsV2")
+    bundle.upload(s3)
+    bundle.upload(s3)
+    assert listed == []
+    monkeypatch.setattr(relay_store.s3, "_SWEEP_INTERVAL", 0)
+    bundle.upload(s3)
+    assert len(listed) == 1
+
+
+def _hook(s3: S3Inputs, operation: str, handler: Callable[..., Any]) -> Callable[[], None]:
+    event = f"before-call.s3.{operation}"
+    s3.client.meta.events.register(event, handler)
+    return lambda: s3.client.meta.events.unregister(event, handler)
+
+
+@pytest.fixture
+def hooks() -> Iterator[list[Callable[[], None]]]:
+    registered: list[Callable[[], None]] = []
+    yield registered
+    for undo in registered:
+        undo()
+
+
+def _record(s3: S3Inputs, operation: str, only: str = "") -> list[str]:
+    urls: list[str] = []
+
+    def note(params: dict[str, Any], **_: object) -> None:
+        if only in params["url"]:
+            urls.append(params["url"])
+
+    _hook(s3, operation, note)
+    return urls
+
+
+class _Respond:
+    """Answers the first calls to an operation with an error, then lets the real server answer."""
+
+    def __init__(self, code: str, status: int, times: int, only: str = "") -> None:
+        self.code, self.status, self.times, self.only = code, status, times, only
+        self.calls = 0
+
+    def __call__(self, params: dict[str, Any], **_: object) -> Any:
+        if self.only not in params["url"] or self.calls >= self.times:
+            return None
+        self.calls += 1
+        error = {"Error": {"Code": self.code, "Message": "injected"}}
+        meta = {"ResponseMetadata": {"HTTPStatusCode": self.status}}
+        return SimpleNamespace(status_code=self.status, headers={}), error | meta
+
+
+class _Partial(_Respond):
+    def __call__(self, params: dict[str, Any], **_: object) -> Any:
+        if self.only not in params["url"] or self.calls >= self.times:
+            return None
+        self.calls += 1
+        body = {"Errors": [{"Key": "uploads/x", "Code": self.code, "Message": "injected"}]}
+        return SimpleNamespace(status_code=200, headers={}), body | {
+            "ResponseMetadata": {"HTTPStatusCode": 200}
+        }
+
+
+def _swap_once(s3: S3Inputs, key_part: str, data: bytes) -> Callable[..., None]:
+    other = s3_server.client_for(str(s3.client.meta.endpoint_url))
+    done: list[str] = []
+
+    def swap(params: dict[str, Any], **_: object) -> None:
+        url: str = params["url"]
+        if key_part in url and not done:
+            done.append(url)
+            other.put_object(Bucket=s3.bucket, Key=url.split(f"/{s3.bucket}/", 1)[1], Body=data)
+
+    return swap
+
+
+def _no_revision(s3: S3Inputs, content: str) -> None:
+    assert not any(key.endswith("/bundle.json") for key in _keys(s3, "inputs/"))
+    with pytest.raises(StoreError, match="no inputs"):
+        s3.index(content)
+
+
+def test_a_copy_replaced_after_it_was_made_is_refused(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = bundle.upload(s3)
+    content = bundle.index().content_sha256
+    swap = _swap_once(s3, f"/inputs/{content}/files/brief.md", b"# Goal\n\nSomething else.\n")
+    hooks.append(_hook(s3, "HeadObject", swap))
+    with pytest.raises(UploadError, match=r"brief\.md changed while it was kept"):
+        s3.finalize(upload_id)
+    _no_revision(s3, content)
+    assert _keys(s3, "uploads/") == []
+
+
+def test_a_source_replaced_between_the_check_and_the_copy_is_refused(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = bundle.upload(s3)
+    content = bundle.index().content_sha256
+    other = s3_server.client_for(str(s3.client.meta.endpoint_url))
+    swapped: list[str] = []
+
+    def swap(params: dict[str, Any], **_: object) -> None:
+        source = unquote(params["headers"]["x-amz-copy-source"]).split("/", 1)[1]
+        if not swapped:
+            swapped.append(source)
+            other.put_object(Bucket=s3.bucket, Key=source, Body=b"swapped\n")
+
+    hooks.append(_hook(s3, "CopyObject", swap))
+    with pytest.raises(UploadError, match="changed while it was kept"):
+        s3.finalize(upload_id)
+    assert swapped[0].startswith(f"uploads/{upload_id}/files/")
+    _no_revision(s3, content)
+
+
+def test_throttling_is_retried(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    content = bundle.store_in(s3)
+    throttle = _Respond("SlowDown", 503, times=2)
+    hooks.append(_hook(s3, "GetObject", throttle))
+    assert s3.index(content) == bundle.index()
+    assert throttle.calls == 2
+
+
+def test_persistent_throttling_surfaces_as_a_store_error(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    content = bundle.store_in(s3)
+    hooks.append(_hook(s3, "GetObject", _Respond("SlowDown", 503, times=99)))
+    with pytest.raises(StoreError, match="SlowDown") as raised:
+        s3.manifest(content)
+    assert not isinstance(raised.value, ClientError)
+
+
+def test_access_denied_on_a_copy_is_an_error_that_keeps_the_upload(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = bundle.upload(s3)
+    hooks.append(_hook(s3, "CopyObject", _Respond("AccessDenied", 403, times=99)))
+    with pytest.raises(StoreError, match="AccessDenied") as raised:
+        s3.finalize(upload_id)
+    assert not isinstance(raised.value, UploadError)
+    assert len(_keys(s3, f"uploads/{upload_id}/")) == len(bundle.files) + 1
+    _no_revision(s3, bundle.index().content_sha256)
+
+
+def test_a_refused_upload_of_a_file_is_a_store_error(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = s3.open_upload(bundle.index())
+    hooks.append(_hook(s3, "PutObject", _Respond("AccessDenied", 403, times=99, only="/files/")))
+    with pytest.raises(StoreError, match="AccessDenied"):
+        s3.put(upload_id, "brief.md", io.BytesIO(bundle.files["brief.md"]))
+
+
+def test_credentials_the_server_rejects_are_a_store_error(
+    s3: S3Inputs, s3_endpoint: str, bundle: Bundle
+) -> None:
+    content = bundle.store_in(s3)
+    client = s3_server.client_for(s3_endpoint, secret_key="wrong")
+    denied = S3Inputs(s3.bucket, client, s3.cache)
+    with pytest.raises(StoreError, match="S3 refused the request"):
+        denied.index(content)
+
+
+def test_a_delete_that_reports_failures_is_an_error(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = bundle.upload(s3)
+    hooks.append(_hook(s3, "DeleteObjects", _Partial("AccessDenied", 200, times=99)))
+    with pytest.raises(StoreError, match="could not delete 1 objects"):
+        s3.abandon(upload_id)
+
+
+def test_a_failed_cleanup_does_not_undo_a_published_revision(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]], caplog: pytest.LogCaptureFixture
+) -> None:
+    upload_id = bundle.upload(s3)
+    hooks.append(_hook(s3, "DeleteObjects", _Partial("AccessDenied", 200, times=99)))
+    with caplog.at_level("WARNING", logger="relay_store.s3"):
+        assert s3.finalize(upload_id) == bundle.index()
+    assert "could not remove upload" in caplog.text
+    assert s3.index(bundle.index().content_sha256) == bundle.index()
+
+
+def test_a_failed_cleanup_does_not_hide_the_refusal(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = bundle.upload(s3, bundle.index(manifest_sha256="0" * 64))
+    hooks.append(_hook(s3, "DeleteObjects", _Partial("AccessDenied", 200, times=99)))
+    with pytest.raises(UploadError, match="does not have the manifest hash"):
+        s3.finalize(upload_id)
+
+
+def test_missing_and_refused_objects_under_a_published_revision_are_store_errors(
+    s3: S3Inputs, bundle: Bundle
+) -> None:
+    content = bundle.store_in(s3)
+    for name in ("files/brief.md", "manifest.json"):
+        s3.client.delete_object(Bucket=s3.bucket, Key=f"inputs/{content}/{name}")
+    with pytest.raises(ObjectMissingError):
+        s3.input_file(content, "brief.md")
+    with pytest.raises(ObjectMissingError):
+        s3.manifest(content)
+    assert s3.input_file(content, "context.json").read_bytes() == bundle.files["context.json"]
+    s3.client.delete_object(Bucket=s3.bucket, Key=f"inputs/{content}/bundle.json")
+    with pytest.raises(StoreError, match="no inputs"):
+        s3.index(content)
+
+
+def test_a_different_manifest_already_kept_is_refused(s3: S3Inputs, bundle: Bundle) -> None:
+    upload_id = bundle.upload(s3)
+    content = bundle.index().content_sha256
+    s3.client.put_object(Bucket=s3.bucket, Key=f"inputs/{content}/manifest.json", Body=b"{}")
+    with pytest.raises(StoreError, match="different manifest"):
+        s3.finalize(upload_id)
+    _no_revision(s3, content)
+
+
+def test_finalize_checks_the_bytes_it_hashed(s3: S3Inputs, bundle: Bundle) -> None:
+    upload_id = bundle.upload(s3)
+    reads = _record(s3, "GetObject", only=f"/uploads/{upload_id}/files/run.yaml")
+    s3.finalize(upload_id)
+    assert len(reads) == 1
+
+
+def test_a_link_in_the_cache_is_refused(s3: S3Inputs, bundle: Bundle, tmp_path: Path) -> None:
+    content = bundle.store_in(s3)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (s3.cache / content).mkdir(parents=True)
+    (s3.cache / content / "files").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(StoreError, match="something other than a directory"):
+        s3.input_file(content, "brief.md")
+    assert list(outside.iterdir()) == []
+
+    (s3.cache / content / "files").unlink()
+    (s3.cache / content / "files").mkdir()
+    (outside / "brief.md").write_bytes(bundle.files["brief.md"])
+    (s3.cache / content / "files" / "brief.md").symlink_to(outside / "brief.md")
+    with pytest.raises(StoreError, match="something other than a file"):
+        s3.input_file(content, "brief.md")
+
+
+def test_a_cache_hit_restores_the_read_only_mode(s3: S3Inputs, bundle: Bundle) -> None:
+    content = bundle.store_in(s3)
+    cached = s3.input_file(content, "brief.md")
+    cached.chmod(0o644)
+    assert s3.input_file(content, "brief.md").stat().st_mode & 0o222 == 0
+
+
+def test_two_threads_fetching_one_uncached_file_both_get_it(s3: S3Inputs, bundle: Bundle) -> None:
+    big = os.urandom(9 << 20)
+    bundle.files["attachments/big.bin"] = big
+    content = bundle.store_in(s3)
+    start = threading.Barrier(2)
+
+    def fetch(_: int) -> bytes:
+        start.wait()
+        return s3.input_file(content, "attachments/big.bin").read_bytes()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(fetch, range(2)))
+    assert results == [big, big]
+    assert [p.name for p in (s3.cache / content / "files" / "attachments").iterdir()] == ["big.bin"]
