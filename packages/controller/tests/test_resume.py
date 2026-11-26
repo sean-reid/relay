@@ -18,6 +18,7 @@ from slice_support import (
     write,
 )
 
+from relay_controller.identity import CommitIdentity
 from relay_controller.local import ControllerError, _Session, carry, run_branch
 from relay_controller.main import main
 from relay_controller.scripted import ScriptedWorker, Step
@@ -356,3 +357,35 @@ def test_a_move_cut_short_inside_the_store_is_finished_by_the_next_carry(
         by_entity.setdefault(key, []).append(event.new_version)
     assert all(versions == list(range(1, len(versions) + 1)) for versions in by_entity.values())
     assert len(store.attempts(run_id, "api")) == 1
+
+
+def test_a_resume_under_another_identity_says_so_once(
+    store: LocalStore,
+    submit_slice: Submit,
+    clock: Clock,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Interrupted(ScriptedWorker):
+        def work(self, assignment: Assignment) -> TaskResult:
+            if assignment.task.id == "cli":
+                raise KeyboardInterrupt
+            return super().work(assignment)
+
+    bot = CommitIdentity.parse("examplebot[bot] <12345+examplebot[bot]@users.noreply.github.com>")
+    run_id = submit_slice()
+    with pytest.raises(KeyboardInterrupt):
+        carry(store, run_id, lambda w: Interrupted(GOOD, w.commit_all), clock)
+    assert capsys.readouterr().err == ""
+
+    again = altered(cli=(Step(), *GOOD.tasks["cli"]))
+    run = carry(store, run_id, scripted(again), clock, identity=bot)
+    assert run.state is RunState.PUBLISHING
+    err = capsys.readouterr().err.splitlines()
+    assert err == [
+        f"run {run_id}: commits so far are by relay <relay@localhost.invalid>, "
+        f"new ones will be by {bot}"
+    ]
+    workspace = Workspace(store.workspace(run_id), run.submitted_at)
+    candidate = store.candidate(run_id)
+    assert candidate is not None
+    assert workspace.author(candidate.head) == str(bot)

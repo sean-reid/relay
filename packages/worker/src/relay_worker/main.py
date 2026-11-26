@@ -9,6 +9,7 @@ import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from relay_controller.identity import add_commit_as
 from relay_domain.states import RunState
 from relay_store.local import LocalStore, default_root
 from relay_worker.run import Overrides, work_run
@@ -82,6 +83,7 @@ def _parser() -> argparse.ArgumentParser:
         "key with them, so only https or http to this machine is accepted; "
         "for tests and dry runs against relay_gateway.fake_provider",
     )
+    add_commit_as(run)
     return parser
 
 
@@ -104,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                 routes=overrides.apply(),
                 api_base=args.provider_base,
                 ignore_damaged_evidence=args.ignore_damaged_evidence,
+                identity=args.commit_as,
             )
         lines = attempt_lines(store, record.run_id)
     except KeyboardInterrupt:

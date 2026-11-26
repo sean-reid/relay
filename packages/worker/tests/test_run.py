@@ -14,6 +14,7 @@ import pytest
 from scripted import ScriptedSandbox, writes
 from slice_support import scripted
 
+from relay_controller.identity import CommitIdentity
 from relay_controller.local import carry
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
@@ -498,3 +499,33 @@ def test_the_store_lock_is_free_again_after_the_run_returns_and_after_it_raises(
     with pytest.raises(RuntimeError, match="controller failed"):
         work_run(store, run_id, month_limit_usd=LIMIT)
     assert free(store)
+
+
+def test_work_run_hands_the_identity_to_carry(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def stop(*args: Any, **kwargs: Any) -> RunRecord:
+        seen.update(kwargs)
+        raise KeyboardInterrupt
+
+    bot = CommitIdentity.parse("examplebot[bot] <12345+examplebot[bot]@users.noreply.github.com>")
+
+    @contextlib.contextmanager
+    def no_gateway(**kwargs: Any) -> Iterator[Any]:
+        yield object()
+
+    monkeypatch.setattr("relay_worker.run.serving", no_gateway)
+    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
+    monkeypatch.setattr("relay_worker.run.DockerSandbox", lambda image: object())
+    monkeypatch.setattr("relay_worker.run.carry", stop)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
+    )
+    with pytest.raises(KeyboardInterrupt):
+        work_run(store, submit_one(), month_limit_usd=LIMIT, identity=bot)
+    assert seen["identity"] == bot
