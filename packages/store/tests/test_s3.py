@@ -20,7 +20,7 @@ import relay_store.s3
 import s3_server
 from bundle_fixture import COMMIT, Bundle
 from relay_domain.hashing import manifest_hash
-from relay_store.local import StoreError, UploadError
+from relay_store.local import LEFTOVER_SECONDS, StoreError, UploadError
 from relay_store.s3 import ObjectMissingError, S3Inputs, _PreconditionError
 
 pytestmark = pytest.mark.docker
@@ -347,15 +347,21 @@ def test_listings_past_one_page_are_read_whole(s3: S3Inputs, bundle: Bundle) -> 
     assert _keys(s3) == []
 
 
+def _sweep_clock_between(monkeypatch: pytest.MonkeyPatch, boundary: float) -> None:
+    """Puts the sweep cutoff 1.5s before boundary: 0.5s clear of whole-second LastModified stamps."""
+    monkeypatch.setattr(relay_store.s3, "_now", lambda: boundary + LEFTOVER_SECONDS - 1.5)
+    monkeypatch.setattr(relay_store.s3, "_SWEEP_INTERVAL", 0)
+
+
 def test_old_leftovers_are_swept_and_fresh_ones_are_not(
     s3: S3Inputs, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     content = bundle.store_in(s3)
     stale = bundle.upload(s3)
-    time.sleep(2.1)
+    time.sleep(2)
+    boundary = time.time()
     fresh = bundle.upload(s3)
-    monkeypatch.setattr(relay_store.s3, "LEFTOVER_SECONDS", 2)
-    monkeypatch.setattr(relay_store.s3, "_SWEEP_INTERVAL", 0)
+    _sweep_clock_between(monkeypatch, boundary)
     bundle.upload(s3)
     assert _keys(s3, f"uploads/{stale}/") == []
     assert _keys(s3, f"uploads/{fresh}/")
@@ -715,12 +721,12 @@ def test_an_upload_is_swept_by_its_index_and_never_by_its_files(
     no_index = uuid4().hex
     s3.client.put_object(Bucket=s3.bucket, Key=f"uploads/{no_index}/files/a", Body=b"a")
     old_index = s3.open_upload(bundle.index())
-    time.sleep(2.1)
+    time.sleep(2)
+    boundary = time.time()
     s3.put(old_index, "brief.md", io.BytesIO(bundle.files["brief.md"]))
     fresh_no_index = uuid4().hex
     s3.client.put_object(Bucket=s3.bucket, Key=f"uploads/{fresh_no_index}/files/a", Body=b"a")
-    monkeypatch.setattr(relay_store.s3, "LEFTOVER_SECONDS", 2)
-    monkeypatch.setattr(relay_store.s3, "_SWEEP_INTERVAL", 0)
+    _sweep_clock_between(monkeypatch, boundary)
     bundle.upload(s3)
     assert _keys(s3, f"uploads/{no_index}/") == []
     assert _keys(s3, f"uploads/{old_index}/") == []

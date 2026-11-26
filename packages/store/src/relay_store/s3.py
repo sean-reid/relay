@@ -77,6 +77,10 @@ _SWEEP_INTERVAL = 60 * 60
 _LOG = logging.getLogger(__name__)
 
 
+def _now() -> float:
+    return time.time()
+
+
 class ObjectMissingError(StoreError):
     pass
 
@@ -463,7 +467,7 @@ class S3Inputs:
         if self._swept is not None and now - self._swept < _SWEEP_INTERVAL:
             return
         self._swept = now
-        cutoff = datetime.fromtimestamp(time.time() - LEFTOVER_SECONDS, UTC)
+        cutoff = datetime.fromtimestamp(_now() - LEFTOVER_SECONDS, UTC)
         try:
             uploads: dict[str, list[Any]] = {}
             for item in self._listing("uploads/"):
