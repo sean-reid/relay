@@ -1,17 +1,24 @@
 import json
-import shutil
-import subprocess
-from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from slice_support import (
+    GOOD,
+    SLICE,
+    Clock,
+    Submit,
+    altered,
+    scripted,
+    show,
+    states,
+    write,
+)
 
-from relay_controller.local import _Session, carry, run_branch
+from relay_controller.local import carry, run_branch
 from relay_controller.main import main
-from relay_controller.scripted import Script, ScriptedWorker, Step, load_script
-from relay_controller.worker import Assignment, Worker
+from relay_controller.scripted import ScriptedWorker, Step
+from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.results import ResultStatus, TaskResult
@@ -19,68 +26,6 @@ from relay_domain.states import AttemptState, FailureCategory, RunState, TaskSta
 from relay_store.local import LocalStore
 from relay_store.report import build, render, status
 from repo_fixture import Repo
-
-Clock = Callable[[], datetime]
-Submit = Callable[..., str]
-SLICE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "local-slice"
-GOOD = load_script(SLICE / "script.json")
-
-
-def scripted(script: Script = GOOD) -> Callable[[Workspace], Worker]:
-    return lambda workspace: ScriptedWorker(script, workspace.commit_all)
-
-
-def altered(**steps: tuple[Step, ...]) -> Script:
-    return Script(tasks={**GOOD.tasks, **steps})
-
-
-def write(path: str, text: str, **more: Any) -> Step:
-    return Step(write={path: text}, **more)
-
-
-def states(store: LocalStore, run_id: str) -> dict[str, TaskState]:
-    return {task.task_id: task.state for task in store.tasks(run_id)}
-
-
-def show(store: LocalStore, run_id: str, spec: str) -> str:
-    repo = store.workspace(run_id) / "repo.git"
-    done = subprocess.run(
-        ["git", "-C", str(repo), "show", spec], capture_output=True, text=True, check=True
-    )
-    return done.stdout
-
-
-class Planting(ScriptedWorker):
-    """Plays the script, except that listed tasks commit whatever `plant` leaves in the tree."""
-
-    def __init__(
-        self,
-        commit: Callable[[Path, str], str],
-        plant: dict[str, Callable[[Path], None]],
-    ) -> None:
-        super().__init__(GOOD, commit)
-        self._commit_all = commit
-        self._plant = plant
-
-    def work(self, assignment: Assignment) -> TaskResult:
-        plant = self._plant.get(assignment.task.id)
-        if plant is None:
-            return super().work(assignment)
-        plant(assignment.tree)
-        return TaskResult(
-            status=ResultStatus.CANDIDATE,
-            summary="planted",
-            candidate_commit=self._commit_all(assignment.tree, "planted"),
-            artifacts=(),
-            checks_claimed=(),
-            uncertainties=(),
-            proposed_decisions=(),
-            next_context="",
-        )
-
-
-def planting(**plant: Callable[[Path], None]) -> Callable[[Workspace], Worker]:
-    return lambda workspace: Planting(workspace.commit_all, plant)
 
 
 def test_a_run_is_carried_to_a_checked_candidate(
@@ -122,6 +67,14 @@ def test_a_run_is_carried_to_a_checked_candidate(
         "running",
         "verifying",
         "publishing",
+    ]
+    accepted = [
+        event
+        for event in store.events(run_id)
+        if event.entity.value == "attempt" and event.new_state == "accepted"
+    ]
+    assert [event.evidence for event in accepted] == [
+        (f"candidate:{step.head}",) for step in candidate.integrated
     ]
     assert carry(store, run_id, scripted(), clock) == run
 
@@ -333,137 +286,6 @@ def test_checks_that_pass_alone_can_fail_on_the_combined_candidate(
     assert "api-has-reach failed" in store.events(run_id)[-1].rationale
 
 
-def test_an_interrupted_run_is_picked_up_from_its_records(
-    store: LocalStore, submit_slice: Submit, clock: Clock
-) -> None:
-    class Interrupted(ScriptedWorker):
-        def work(self, assignment: Assignment) -> TaskResult:
-            if assignment.task.id == "cli":
-                raise KeyboardInterrupt
-            return super().work(assignment)
-
-    run_id = submit_slice()
-    with pytest.raises(KeyboardInterrupt):
-        carry(store, run_id, lambda w: Interrupted(GOOD, w.commit_all), clock)
-    assert store.run(run_id).state is RunState.RUNNING
-    assert states(store, run_id)["cli"] is TaskState.RUNNING
-
-    again = altered(cli=(Step(), *GOOD.tasks["cli"]))
-    run = carry(store, run_id, scripted(again), clock)
-    assert run.state is RunState.PUBLISHING
-    first, second = store.attempts(run_id, "cli")
-    assert first.state is AttemptState.CRASHED
-    assert second.state is AttemptState.ACCEPTED
-    assert len(store.attempts(run_id, "api")) == 1
-
-
-def stop_at(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    def stop(self: _Session, *args: Any, **kwargs: Any) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(_Session, name, stop)
-
-
-def test_an_attempt_accepted_before_the_stop_keeps_its_checks(
-    store: LocalStore, submit_slice: Submit, clock: Clock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    run_id = submit_slice()
-    with monkeypatch.context() as stopped:
-        stop_at(stopped, "_accept_task")
-        with pytest.raises(KeyboardInterrupt):
-            carry(store, run_id, scripted(), clock)
-    (open_attempt,) = store.attempts(run_id, "api")
-    assert open_attempt.state is AttemptState.ACCEPTED
-    assert open_attempt.checks[0].outcome is CheckOutcome.PASSED
-
-    run = carry(store, run_id, scripted(), clock)
-    assert run.state is RunState.PUBLISHING
-    (attempt,) = store.attempts(run_id, "api")
-    assert attempt == open_attempt.model_copy(update={"version": attempt.version})
-    candidate = store.candidate(run_id)
-    assert candidate is not None
-    assert [step.attempt_id for step in candidate.integrated] == ["api-1", "cli-1", "guide-1"]
-
-
-def test_an_attempt_accepted_but_not_integrated_is_integrated_on_resume(
-    store: LocalStore, submit_slice: Submit, clock: Clock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    run_id = submit_slice()
-    with monkeypatch.context() as stopped:
-        stop_at(stopped, "_integrate")
-        with pytest.raises(KeyboardInterrupt):
-            carry(store, run_id, scripted(), clock)
-    candidate = store.candidate(run_id)
-    assert candidate is not None
-    assert candidate.integrated == ()
-
-    run = carry(store, run_id, scripted(), clock)
-    assert run.state is RunState.PUBLISHING
-    candidate = store.candidate(run_id)
-    assert candidate is not None
-    assert [step.attempt_id for step in candidate.integrated] == ["api-1", "cli-1", "guide-1"]
-    assert len(store.attempts(run_id, "api")) == 1
-    workspace = Workspace(store.workspace(run_id), run.submitted_at)
-    assert workspace.ref(run_branch(run_id)) == candidate.head
-
-
-def test_a_rejection_left_unsettled_is_counted_as_a_rejection(
-    store: LocalStore, submit_slice: Submit, clock: Clock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    script = altered(api=(write("src/api.txt", "no such word\n"), *GOOD.tasks["api"]))
-    run_id = submit_slice()
-    with monkeypatch.context() as stopped:
-        stop_at(stopped, "_retry_semantic")
-        with pytest.raises(KeyboardInterrupt):
-            carry(store, run_id, scripted(script), clock)
-    assert states(store, run_id)["api"] is TaskState.VERIFYING
-
-    run = carry(store, run_id, scripted(script), clock)
-    assert run.state is RunState.PUBLISHING
-    (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
-    assert (task.attempts, task.semantic_attempts, task.infrastructure_retries) == (2, 1, 0)
-
-
-def test_a_block_left_unsettled_stays_blocked(
-    store: LocalStore, submit_slice: Submit, clock: Clock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    blocked = Step(status=ResultStatus.BLOCKED, summary="which spelling of reach?")
-    script = altered(api=(blocked, *GOOD.tasks["api"]))
-    run_id = submit_slice()
-    with monkeypatch.context() as stopped:
-        stop_at(stopped, "_block")
-        with pytest.raises(KeyboardInterrupt):
-            carry(store, run_id, scripted(script), clock)
-
-    run = carry(store, run_id, scripted(script), clock)
-    assert run.state is RunState.NEEDS_INPUT
-    assert states(store, run_id)["api"] is TaskState.BLOCKED
-    assert len(store.attempts(run_id, "api")) == 1
-
-
-def test_an_old_rejection_is_not_counted_again_when_a_later_claim_has_no_attempt(
-    store: LocalStore, submit_slice: Submit, clock: Clock
-) -> None:
-    class Interrupted(ScriptedWorker):
-        def work(self, assignment: Assignment) -> TaskResult:
-            if assignment.task.id == "api" and assignment.number == 2:
-                raise KeyboardInterrupt
-            return super().work(assignment)
-
-    bad = write("src/api.txt", "no such word\n")
-    script = altered(api=(bad, bad, *GOOD.tasks["api"]))
-    run_id = submit_slice()
-    with pytest.raises(KeyboardInterrupt):
-        carry(store, run_id, lambda w: Interrupted(script, w.commit_all), clock)
-    second = store.run_directory(run_id) / "tasks/api/attempts/2"
-    shutil.rmtree(second)
-
-    run = carry(store, run_id, scripted(script), clock)
-    assert run.state is RunState.PUBLISHING
-    (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
-    assert (task.semantic_attempts, task.infrastructure_retries) == (1, 1)
-
-
 def test_a_source_bundle_without_the_commit_fails_the_run(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
@@ -491,72 +313,3 @@ def test_the_command_reports_where_the_run_ended(
     assert capsys.readouterr().err.startswith("bad.json: ")
     assert main(["run", "0000aaaa", "--script", str(SLICE / "script.json"), *where]) == 2
     assert "no run 0000aaaa" in capsys.readouterr().err
-
-
-def link_to_another_tasks_file(tree: Path) -> None:
-    (tree / "cli").mkdir(exist_ok=True)
-    (tree / "cli" / "link").symlink_to("../src/api.txt")
-
-
-def link_to_an_absolute_path(tree: Path) -> None:
-    (tree / "cli").mkdir(exist_ok=True)
-    (tree / "cli" / "link").symlink_to("/etc/passwd")
-
-
-def add_a_gitlink(tree: Path) -> None:
-    nested = tree / "cli" / "link"
-    nested.mkdir(parents=True)
-    for args in (["init", "--quiet"], ["commit", "--quiet", "--allow-empty", "-m", "inner"]):
-        subprocess.run(["git", "-C", str(nested), *args], check=True, capture_output=True)
-
-
-@pytest.mark.parametrize(
-    ("plant", "kind"),
-    [
-        (link_to_another_tasks_file, "a symlink"),
-        (link_to_an_absolute_path, "a symlink"),
-        (add_a_gitlink, "a gitlink"),
-    ],
-)
-def test_a_candidate_with_a_link_in_it_is_refused(
-    store: LocalStore,
-    submit_slice: Submit,
-    clock: Clock,
-    plant: Callable[[Path], None],
-    kind: str,
-) -> None:
-    run_id = submit_slice()
-    run = carry(store, run_id, planting(cli=plant), clock)
-    assert run.state is RunState.INCOMPLETE
-    assert states(store, run_id)["cli"] is TaskState.FAILED
-    first, *_ = store.attempts(run_id, "cli")
-    assert (first.state, first.failure_category) == (
-        AttemptState.REJECTED,
-        FailureCategory.SEMANTIC,
-    )
-    assert first.detail == f"cli/link is {kind}, not a regular file"
-    assert first.checks == ()
-    candidate = store.candidate(run_id)
-    assert candidate is not None
-    assert [step.task_id for step in candidate.integrated] == ["api"]
-
-
-def test_checks_run_where_no_repository_can_be_reached(
-    store: LocalStore, submit_slice: Submit, clock: Clock
-) -> None:
-    probe = (
-        "grep -q reach src/api.txt && test ! -e .git && ! git rev-parse --git-dir "
-        "&& ! git update-ref refs/heads/stolen HEAD"
-    )
-
-    def alone(checks: dict[str, Any]) -> None:
-        checks["checks"][0]["argv"] = ["sh", "-c", f"{probe} >/dev/null 2>&1"]
-
-    run_id = submit_slice(acceptance=alone)
-    run = carry(store, run_id, scripted(), clock)
-    assert run.state is RunState.PUBLISHING
-    repo = store.workspace(run_id) / "repo.git"
-    heads = subprocess.run(
-        ["git", "-C", str(repo), "for-each-ref", "refs/heads"], capture_output=True, text=True
-    ).stdout
-    assert "stolen" not in heads

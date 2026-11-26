@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import NamedTuple
 
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
@@ -23,6 +24,11 @@ HELD = (TaskState.RUNNING, TaskState.VERIFYING)
 
 class ControllerError(Exception):
     pass
+
+
+class Merged(NamedTuple):
+    head: str
+    onto: str
 
 
 def run_branch(run_id: str) -> str:
@@ -74,13 +80,16 @@ class Session:
         target: TaskState | AttemptState,
         rationale: str,
         actor: Actor = CONTROLLER,
+        evidence: tuple[str, ...] = (),
         **changes: object,
     ) -> R:
         now = self.clock()
         if isinstance(record, TaskRecord) and target not in HELD and record.lease is not None:
             changes["lease"] = _let_go(record.lease, now)
         changed = record.model_copy(update=changes) if changes else record
-        return self.store.advance(changed, target, actor=actor, at=now, rationale=rationale)
+        return self.store.advance(
+            changed, target, actor=actor, at=now, rationale=rationale, evidence=evidence
+        )
 
     def _tasks(self) -> dict[str, TaskRecord]:
         stored = {record.task_id: record for record in self.store.tasks(self.run_id)}
@@ -123,22 +132,26 @@ class Session:
         if current != head and not self.workspace.set_ref(name, head, current):
             raise ControllerError(f"{name} moved while the controller was updating it")
 
-    def _merged(self, task_id: str, candidate: str) -> str | None:
-        return self.workspace.merge(
-            self._candidate().head, candidate, f"relay: integrate {task_id}"
-        )
+    def _merged(self, task_id: str, candidate: str) -> Merged | None:
+        onto = self._candidate().head
+        head = self.workspace.merge(onto, candidate, f"relay: integrate {task_id}")
+        return None if head is None else Merged(head, onto)
 
-    def _integrate(self, attempt: AttemptRecord, candidate: str, head: str) -> None:
+    def _integrate(self, attempt: AttemptRecord, candidate: str, merged: Merged) -> None:
         current = self._candidate()
+        if current.head != merged.onto:
+            raise ControllerError(
+                f"the run branch moved from {merged.onto} to {current.head} during a merge"
+            )
         step = Integration(
             task_id=attempt.task_id,
             attempt_id=attempt.attempt_id,
             candidate_commit=candidate,
-            head=head,
+            head=merged.head,
         )
-        update = {"head": head, "integrated": (*current.integrated, step)}
+        update = {"head": merged.head, "integrated": (*current.integrated, step)}
         self.store.save_candidate(current.model_copy(update=update))
-        self._point_branch(head)
+        self._point_branch(merged.head)
 
     def _block(self, record: TaskRecord, detail: str) -> None:
         self._move(record, TaskState.BLOCKED, detail, blocker=detail)

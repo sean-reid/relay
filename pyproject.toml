@@ -58,9 +58,10 @@ mypy_path = [
   "packages/controller/src",
   "packages/cli/src",
   "packages/cli/tests",
+  "packages/controller/tests",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
 addopts = "--import-mode=importlib"
-pythonpath = ["packages/cli/tests", "packages/store/tests/support"]
+pythonpath = ["packages/cli/tests", "packages/store/tests/support", "packages/controller/tests"]

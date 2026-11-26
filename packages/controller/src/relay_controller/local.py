@@ -1,7 +1,10 @@
 """Carry one queued run through its tasks on this machine, one attempt at a time."""
 
-from collections.abc import Callable
+import contextlib
+import fcntl
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from relay_controller.session import (
     HELD,
@@ -39,10 +42,26 @@ def carry(
 
     A run that was interrupted is picked up where its records say it stopped.
     """
-    record = store.run(reference)
-    if record.state not in _CARRIED:
-        return record
-    return _Session(store, record, make_worker, clock).carry()
+    run_id = store.run(reference).run_id
+    with _exclusive(store.run_directory(run_id) / "controller.lock", run_id):
+        record = store.run(run_id)
+        if record.state not in _CARRIED:
+            return record
+        return _Session(store, record, make_worker, clock).carry()
+
+
+@contextlib.contextmanager
+def _exclusive(path: Path, run_id: str) -> Iterator[None]:
+    """One controller per run: a second one fails at once instead of waiting."""
+    with path.open("ab") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ControllerError(f"run {run_id} is already being carried") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(file, fcntl.LOCK_UN)
 
 
 class _Session(Session):
@@ -98,10 +117,10 @@ class _Session(Session):
         if result is None or result.candidate_commit is None:
             raise ControllerError(f"{attempt.attempt_id} was accepted without a candidate")
         if not integrated:
-            head = self._merged(record.task_id, result.candidate_commit)
-            if head is None:
+            merged = self._merged(record.task_id, result.candidate_commit)
+            if merged is None:
                 raise ControllerError(f"{attempt.attempt_id} no longer merges into the run branch")
-            self._integrate(attempt, result.candidate_commit, head)
+            self._integrate(attempt, result.candidate_commit, merged)
         self._accept_task(record, result.candidate_commit)
 
     def _after_rejection(self, record: TaskRecord, attempt: AttemptRecord) -> None:
@@ -110,8 +129,12 @@ class _Session(Session):
         asks_owner = result is not None and (
             result.status is ResultStatus.BLOCKED or result.needs_owner
         )
-        integrates = bool(attempt.checks) and all_passed(attempt.checks)
-        if asks_owner or integrates or attempt.failure_category is FailureCategory.INFRASTRUCTURE:
+        verdict = Verdict(checks=attempt.checks)
+        if asks_owner or verdict.passed:
+            self._block(record, attempt.detail)
+        elif verdict.transient:
+            self._retry_infrastructure(record, attempt.detail)
+        elif attempt.failure_category is FailureCategory.INFRASTRUCTURE:
             self._block(record, attempt.detail)
         else:
             self._retry_semantic(record, attempt.detail)
@@ -266,17 +289,26 @@ class _Session(Session):
 
         record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
         definitions = [self.acceptance.check(check_id) for check_id in task.acceptance_checks]
-        verdict = verify(
-            self.workspace,
-            task,
-            attempt.base_commit,
-            result.candidate_commit,
-            definitions,
-            f"verify-{attempt.attempt_id}",
-            self.directory,
-            f"tasks/{task.id}/attempts/{attempt.number}/checks",
-        )
+        try:
+            verdict = verify(
+                self.workspace,
+                task,
+                attempt.base_commit,
+                result.candidate_commit,
+                definitions,
+                f"verify-{attempt.attempt_id}",
+                self.directory,
+                f"tasks/{task.id}/attempts/{attempt.number}/checks",
+            )
+        except GitError as error:
+            self._turn_down(record, attempt, error)
+            return
         self._judge(record, attempt, result.candidate_commit, verdict)
+
+    def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
+        detail = f"git could not process the candidate: {error}"
+        self._reject(attempt, FailureCategory.SEMANTIC, detail)
+        self._retry_semantic(record, detail)
 
     def _judge(
         self, record: TaskRecord, attempt: AttemptRecord, candidate: str, verdict: Verdict
@@ -288,10 +320,17 @@ class _Session(Session):
         if not verdict.passed:
             detail = f"the checks could not be run to a verdict: {verdict.summary}"
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
-            self._block(record, detail)
+            if verdict.transient:
+                self._retry_infrastructure(record, detail)
+            else:
+                self._block(record, detail)
             return
-        head = self._merged(record.task_id, candidate)
-        if head is None:
+        try:
+            merged = self._merged(record.task_id, candidate)
+        except GitError as error:
+            self._turn_down(record, attempt, error)
+            return
+        if merged is None:
             detail = f"the candidate conflicts with the run branch at {self._candidate().head}"
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
             self._block(record, detail)
@@ -301,9 +340,10 @@ class _Session(Session):
             AttemptState.ACCEPTED,
             "every check passed and it merged into the run branch",
             VERIFIER,
+            (f"candidate:{merged.head}",),
             checks=verdict.checks,
         )
-        self._integrate(attempt, candidate, head)
+        self._integrate(attempt, candidate, merged)
         self._accept_task(record, candidate)
 
     def _accept_task(self, record: TaskRecord, candidate: str) -> None:
