@@ -52,7 +52,8 @@ class Live:
         )
         for scope in binding.scopes:
             self.ledger.set_limit(scope, 10**9)
-        token = self.gateway.credentials.issue(binding, datetime.now(UTC) + timedelta(minutes=10))
+        now = datetime.now(UTC)
+        token = self.gateway.credentials.issue(binding, now + timedelta(minutes=10), now=now)
         return binding, token
 
     def audit(self, attempt_scope: str, event: str) -> list[dict[str, Any]]:

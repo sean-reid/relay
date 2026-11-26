@@ -18,12 +18,13 @@ class CredentialStore:
         self._lock = threading.Lock()
         self._bindings: dict[str, tuple[AttemptBinding, datetime]] = {}
 
-    def issue(self, binding: AttemptBinding, expires_at: datetime) -> str:
+    def issue(self, binding: AttemptBinding, expires_at: datetime, *, now: datetime) -> str:
         """Mint a bearer token for one attempt. The token itself is never stored."""
+        now = require_utc(now)
         token = "relay-" + secrets.token_urlsafe(32)
         with self._lock:
             self._bindings = {
-                digest: entry for digest, entry in self._bindings.items() if entry[1] > expires_at
+                digest: entry for digest, entry in self._bindings.items() if entry[1] > now
             } | {credential_hash(token): (binding, require_utc(expires_at))}
         return token
 

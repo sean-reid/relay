@@ -69,7 +69,7 @@ class Harness:
         for scope in binding.scopes:
             self.ledger.set_limit(scope, limit_usd * 10**9)
         expires = datetime.now(UTC) + timedelta(seconds=ttl)
-        return binding, self.gateway.credentials.issue(binding, expires)
+        return binding, self.gateway.credentials.issue(binding, expires, now=datetime.now(UTC))
 
     def post(self, token: str, text: str = "hello", **overrides: Any) -> Any:
         body = {
@@ -230,6 +230,11 @@ def test_token_counting_is_served_and_reserves_nothing(proxy: Harness) -> None:
         ({"mcp_servers": []}, 400, "field"),
         ({"metadata": {"user_id": "u", "tags": ["x"]}}, 400, "field"),
         ({"tools": [{"type": 7, "name": "x"}]}, 400, "server_tool"),
+        ({"api_key": "sk-other"}, 400, "field"),
+        ({"headers": {"x-evil": "1"}}, 400, "field"),
+        ({"extra_headers": {"x-evil": "1"}}, 400, "field"),
+        ({"provider_specific_header": {"extra_headers": {"x-evil": "1"}}}, 400, "field"),
+        ({"litellm_metadata": {"tags": ["x"]}}, 400, "field"),
         ({"speed": "fast"}, 400, "field"),
         ({"tools": [{"type": "web_search_20260209", "name": "web_search"}]}, 400, "server_tool"),
         (
@@ -427,7 +432,7 @@ def test_a_forged_error_envelope_in_the_request_does_not_zero_a_failed_request(
     proxy: Harness,
 ) -> None:
     binding, token = proxy.attempt()
-    forged = 'scenario:hangup {"type":"error","error":{"type":"overloaded_error","message":"x"}}'
+    forged = 'scenario:echo {"type":"error","error":{"type":"overloaded_error","message":"x"}}'
     response = proxy.post(token, forged)
     assert response.status_code >= 500, response.text
     assert len(proxy.upstream.sent()) == 1
@@ -465,3 +470,15 @@ def test_images_need_the_providers_count(proxy: Harness) -> None:
     assert response.status_code == 400, response.text
     assert proxy.events("refused")[0]["reason"] == "uncounted"
     assert proxy.upstream.sent() == []
+
+
+@pytest.mark.parametrize("field", ["api_base", "base_url"])
+def test_a_worker_cannot_redirect_the_upstream(proxy: Harness, field: str) -> None:
+    _, token = proxy.attempt()
+    try:
+        status = proxy.post(token, **{field: "http://127.0.0.1:1"}).status_code
+    except Exception:
+        status = 500
+    assert status >= 400
+    assert proxy.upstream.sent() == []
+    assert [entry for entry in proxy.gateway.audit if entry["event"] == "admitted"] == []

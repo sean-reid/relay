@@ -26,9 +26,22 @@ _UNCOUNTED_FIELDS = (
     "top_k",
 )
 ALLOWED_FIELDS = frozenset(COUNTED_FIELDS + _UNCOUNTED_FIELDS)
-# LiteLLM writes these into the body it hands to callbacks: its metadata bucket and the
-# session and trace ids it derives from request headers. Nothing here reads them.
-_PROXY_FIELDS = frozenset({"litellm_metadata", "litellm_session_id", "litellm_trace_id"})
+# What the proxy itself adds to a request before the pre-call callback sees it.
+PROXY_FIELDS = frozenset(
+    {
+        "disable_fallbacks",
+        "drop_params",
+        "litellm_call_id",
+        "litellm_logging_obj",
+        "litellm_metadata",
+        "litellm_session_id",
+        "litellm_trace_id",
+        "provider_specific_header",
+        "proxy_server_request",
+        "secret_fields",
+    }
+)
+_FORWARDED_HEADERS = frozenset({"anthropic-beta", "anthropic-version"})
 _CLIENT_TOOL_TYPES = ("custom", "bash_", "text_editor_", "memory_")
 _BINARY_BLOCKS = frozenset({"image", "document"})
 
@@ -36,13 +49,14 @@ _BINARY_BLOCKS = frozenset({"image", "document"})
 def check_request(body: Mapping[str, Any], headers: Mapping[str, str]) -> None:
     """Refuse anything that changes the price, the model, or the number of upstream calls.
 
-    `body` is the request as the worker sent it. Only fields of the Messages API that have a
-    known price are let through, so routing overrides and premium modes have no way in.
+    `body` is the request exactly as the worker sent it, before the proxy adds anything. Only
+    fields of the Messages API that have a known price are let through, so routing overrides,
+    credential overrides, and premium modes have no way in.
     """
     for name in headers:
         if name.lower().startswith("x-litellm-"):
             raise RefusedError("routing", f"header {name} is not accepted from a worker")
-    extra = sorted(set(body) - ALLOWED_FIELDS - _PROXY_FIELDS)
+    extra = sorted(set(body) - ALLOWED_FIELDS)
     if extra:
         raise RefusedError("field", f"request fields not served: {', '.join(extra)}")
     metadata = body.get("metadata")
@@ -89,3 +103,22 @@ def byte_bound(body: Mapping[str, Any]) -> int:
     """A prompt-token ceiling for text that needs no provider: a token is at least one byte."""
     counted = {key: body[key] for key in COUNTED_FIELDS if key in body}
     return len(json.dumps(counted, ensure_ascii=False).encode())
+
+
+def check_forwarded(data: Mapping[str, Any]) -> None:
+    """Refuse what the proxy is about to forward if it holds anything the worker's body did not.
+
+    This is the second look, at the request after the proxy has processed it: no field outside
+    the Messages fields and the proxy's own, no caller-supplied credential, and no upstream
+    header other than the provider's version and beta headers.
+    """
+    extra = sorted(set(data) - ALLOWED_FIELDS - PROXY_FIELDS)
+    if extra:
+        raise RefusedError("field", f"request fields not served: {', '.join(extra)}")
+    supplied = (data.get("proxy_server_request") or {}).get("caller_credential_fields") or ()
+    if supplied:
+        raise RefusedError("field", f"credential overrides not served: {', '.join(supplied)}")
+    for entry in data.get("provider_specific_header") or ():
+        names = set((entry.get("extra_headers") or {}) if isinstance(entry, Mapping) else {"?"})
+        if not names <= _FORWARDED_HEADERS:
+            raise RefusedError("routing", "only the provider's version and beta headers pass")

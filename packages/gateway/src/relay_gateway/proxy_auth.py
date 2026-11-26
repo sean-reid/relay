@@ -3,7 +3,9 @@
 from fastapi import Request
 from litellm.proxy._types import ProxyException, UserAPIKeyAuth
 
+from relay_gateway.admission import RefusedError
 from relay_gateway.credentials import credential_hash
+from relay_gateway.request_policy import check_request
 from relay_gateway.runtime import current
 
 BINDING_KEY = "relay_binding"
@@ -23,13 +25,27 @@ async def user_api_key_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
         raise _refuse("unknown, expired, or revoked attempt credential", 401)
     if request.url.path not in _ALLOWED_PATHS:
         raise _refuse(f"{request.url.path} is not served to attempt credentials", 403)
-    if request.url.path.endswith("/count_tokens"):
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise _refuse("the request body is a JSON object", 403)
+    if body.get("model") != binding.model:
+        gateway.audit.append(
+            {"event": "refused", "attempt": binding.attempt_scope, "reason": "model"}
+        )
+        raise _refuse(f"attempt is pinned to {binding.model}", 403)
+    if request.url.path == "/v1/messages":
         try:
-            model = (await request.json()).get("model")
-        except (ValueError, AttributeError):
-            model = None
-        if model != binding.model:
-            raise _refuse(f"attempt is pinned to {binding.model}", 403)
+            check_request(body, request.headers)
+        except RefusedError as refused:
+            gateway.audit.append(
+                {"event": "refused", "attempt": binding.attempt_scope, "reason": refused.reason}
+            )
+            raise ProxyException(
+                message=str(refused), type="invalid_request_error", param=None, code=400
+            ) from None
     return UserAPIKeyAuth(
         api_key=credential_hash(token),
         user_id=binding.attempt_scope,

@@ -63,8 +63,9 @@ class FakeUpstream:
         headers = {"request-id": f"req_fake{serial}"}
         scenario = _scenario(body)
 
-        if scenario == "hangup":
-            return Response(status_code=502, content=b"bad gateway", headers=headers)
+        if scenario == "echo":
+            echoed = "upstream rejected: " + json.dumps(body["messages"][-1]["content"])
+            return Response(status_code=502, content=echoed.encode(), headers=headers)
         if scenario == "overloaded":
             error = {
                 "type": "error",

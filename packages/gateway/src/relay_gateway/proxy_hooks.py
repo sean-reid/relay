@@ -14,12 +14,19 @@ from relay_gateway.admission import AttemptBinding, RefusedError
 from relay_gateway.cost import RequestTooLargeError
 from relay_gateway.ledger import InsufficientFundsError, LedgerError, RequestState
 from relay_gateway.proxy_auth import BINDING_KEY
-from relay_gateway.request_policy import byte_bound, check_request, has_binary_input
+from relay_gateway.request_policy import (
+    ALLOWED_FIELDS,
+    byte_bound,
+    check_forwarded,
+    check_request,
+    has_binary_input,
+)
 from relay_gateway.runtime import current
 from relay_gateway.stream import StreamObserver
 from relay_gateway.usage import UnpricedUsageError, merged_stream_usage
 
 MESSAGES = "anthropic_messages"
+_MAX_OPEN_STREAMS = 1_000
 _STATUS = {"revoked": 401, "model": 403, "concurrent": 429, "binding": 403}
 _PROVIDER_ERROR = re.compile(r"^litellm\.\w+: Anthropic(?:Error|Exception) - (\{.*)$", re.DOTALL)
 
@@ -42,10 +49,10 @@ class RelayHooks(CustomLogger):
             raise HTTPException(status_code=403, detail=f"{call_type} is not served")
         binding = AttemptBinding.model_validate(user_api_key_dict.metadata[BINDING_KEY])
         request_id = data["litellm_call_id"]
-        original = data.get("proxy_server_request") or {}
-        body: Mapping[str, Any] = original.get("body") or {}
-        headers: Mapping[str, str] = original.get("headers") or {}
+        headers: Mapping[str, str] = (data.get("proxy_server_request") or {}).get("headers") or {}
+        body = {key: value for key, value in data.items() if key in ALLOWED_FIELDS}
         try:
+            check_forwarded(data)
             check_request(body, headers)
             try:
                 prompt_tokens = await gateway.count_tokens(body, _betas(headers))
@@ -74,25 +81,39 @@ class RelayHooks(CustomLogger):
             raise HTTPException(status_code=402, detail=f"budget: {short}") from None
 
         self._admitted[request_id] = binding
-        gateway.ledger.mark_sent(request_id)
-        self._audit(
-            "admitted",
-            binding,
-            request_id,
-            reserved=record.reserved,
-            prompt_tokens=prompt_tokens,
-            counted_by=counted_by,
-        )
+        try:
+            gateway.ledger.mark_sent(request_id)
+            self._audit(
+                "admitted",
+                binding,
+                request_id,
+                reserved=record.reserved,
+                prompt_tokens=prompt_tokens,
+                counted_by=counted_by,
+            )
+        except Exception:
+            self._admitted.pop(request_id, None)
+            if gateway.ledger.record(request_id).state is RequestState.RESERVED:
+                gateway.ledger.release_unsent(request_id)
+            else:
+                gateway.ledger.mark_unknown(request_id, "the gateway failed after marking it sent")
+            raise
         data["num_retries"] = 0
         data["disable_fallbacks"] = True
+        data["drop_params"] = False
         return data
 
     async def async_post_call_streaming_iterator_hook(
         self, user_api_key_dict: UserAPIKeyAuth, response: Any, request_data: dict[str, Any]
     ) -> AsyncGenerator[Any, None]:
-        observer = self._streams.setdefault(request_data["litellm_call_id"], StreamObserver())
+        request_id = request_data.get("litellm_call_id") or ""
+        observer = None
+        if request_id in self._admitted:
+            while len(self._streams) >= _MAX_OPEN_STREAMS:
+                self._streams.pop(next(iter(self._streams)))
+            observer = self._streams.setdefault(request_id, StreamObserver())
         async for chunk in response:
-            if isinstance(chunk, bytes | str):
+            if observer is not None and isinstance(chunk, bytes | str):
                 observer.feed(chunk)
             yield chunk
 
