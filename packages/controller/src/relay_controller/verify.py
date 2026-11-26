@@ -7,7 +7,7 @@ from pathlib import Path
 from relay_controller.checks import LOCAL, CheckRunner, run_checks
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
-from relay_domain.identifiers import glob_covers, may_write
+from relay_domain.identifiers import glob_covers, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 
@@ -70,6 +70,12 @@ def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefiniti
     ]
 
 
+def reserved_problems(paths: Sequence[str]) -> list[str]:
+    return [
+        f"{path} is reserved: no candidate may change it" for path in paths if is_reserved(path)
+    ]
+
+
 def scope_problems(
     workspace: Workspace,
     task: Task,
@@ -89,7 +95,8 @@ def scope_problems(
         if not change.deleted and change.mode not in REGULAR_MODES:
             kind = KINDS.get(change.mode, f"mode {change.mode}")
             problems.append(f"{change.path} is {kind}, not a regular file")
-    return problems + protected_problems([change.path for change in changes], protecting)
+    paths = [change.path for change in changes]
+    return problems + reserved_problems(paths) + protected_problems(paths, protecting)
 
 
 def checked(

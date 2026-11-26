@@ -277,6 +277,20 @@ def test_a_task_that_could_write_nothing_is_refused(repo: Repo, handoff: Path) -
     ]
 
 
+def test_a_task_that_may_only_write_reserved_paths_is_refused(repo: Repo, handoff: Path) -> None:
+    path = handoff / "run.yaml"
+    path.write_text(
+        path.read_text().replace(
+            'writable_paths: ["src/**"]', 'writable_paths: [".github/**", "CHANGELOG.md"]'
+        )
+    )
+    result = prepare(handoff, repo.root)
+    assert not result.ready
+    assert result.problems == [
+        "every writable path of task rust-implementation is reserved, so it could write nothing"
+    ]
+
+
 def test_the_command_warns_when_a_task_may_write_another_tasks_protected_path(
     repo: Repo, handoff: Path
 ) -> None:

@@ -23,6 +23,7 @@ from relay_controller.verify import (
     checked,
     describe,
     protected_problems,
+    reserved_problems,
     verify,
 )
 from relay_controller.worker import Assignment, Worker
@@ -415,10 +416,8 @@ class _Session(Session):
         candidate = self._candidate()
         definitions = self._run_definitions()
         try:
-            violations = protected_problems(
-                self.workspace.changed_paths(self.record.source_commit, candidate.head),
-                definitions,
-            )
+            changed = self.workspace.changed_paths(self.record.source_commit, candidate.head)
+            violations = reserved_problems(changed) + protected_problems(changed, definitions)
         except GitError as error:
             return self._move_run(
                 RunState.FAILED, f"git could not process the combined candidate: {error}"

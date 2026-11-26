@@ -7,6 +7,7 @@ from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.identifiers import (
+    RESERVED_PATHS,
     RelativeGlob,
     RelativePath,
     Sha256,
@@ -132,9 +133,22 @@ def certainly_covers(pin: str, writable: str) -> bool:
     return _literal_prefix(writable)[: len(segments)] == segments
 
 
+def certainly_reserved(writable: str) -> bool:
+    """Whether every path `writable` can match is one no candidate may change."""
+    if any(certainly_covers(pin, writable) for pin in RESERVED_PATHS):
+        return True
+    return not any(char in writable for char in "*?") and any(
+        glob_covers(pin, writable) for pin in RESERVED_PATHS
+    )
+
+
 def _unwritable_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
     problems: list[str] = []
     for task in manifest.tasks:
+        if task.writable_paths and all(certainly_reserved(item) for item in task.writable_paths):
+            problems.append(
+                f"every writable path of task {task.id} is reserved, so it could write nothing"
+            )
         protected = tuple(
             pattern
             for check_id in task.acceptance_checks
