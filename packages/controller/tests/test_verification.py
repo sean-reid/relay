@@ -73,12 +73,14 @@ def test_a_candidate_with_a_link_in_it_is_refused(
     assert [step.task_id for step in candidate.integrated] == ["api"]
 
 
-def test_checks_run_where_no_repository_can_be_reached(
+def test_checks_cannot_walk_up_to_the_repository_or_the_records(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
     probe = (
         "grep -q reach src/api.txt && test ! -e .git && ! git rev-parse --git-dir "
-        "&& ! git update-ref refs/heads/stolen HEAD"
+        "&& ! git update-ref refs/heads/stolen HEAD && "
+        "d=$PWD; while :; do for n in repo.git run.json events.jsonl; do "
+        'test ! -e "$d/$n" || exit 1; done; test "$d" = / && break; d=$(dirname "$d"); done'
     )
 
     def alone(checks: dict[str, Any]) -> None:

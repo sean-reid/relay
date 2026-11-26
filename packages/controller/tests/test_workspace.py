@@ -275,3 +275,46 @@ def test_changes_carry_the_raw_mode_of_what_was_added_or_deleted(
         Change("link", "120000", False),
         Change("run.sh", "100755", False),
     )
+
+
+@pytest.mark.parametrize(
+    ("attributes", "name", "content"),
+    [
+        ("needed.txt export-ignore\n", "needed.txt", "keep me\n"),
+        ("stamp.txt export-subst\n", "stamp.txt", "$Format:%H$\n"),
+        ("* text eol=crlf\n", "lines.txt", "a\nb\n"),
+        ("* ident\n", "id.txt", "$Id$\n"),
+    ],
+)
+def test_export_is_the_commits_bytes_whatever_its_attributes_say(
+    workspace: Workspace, source: Source, attributes: str, name: str, content: str
+) -> None:
+    tree = workspace.checkout(source.head, "t")
+    (tree / ".gitattributes").write_text(attributes)
+    (tree / name).write_text(content)
+    made = workspace.commit_all(tree, "attributes")
+    workspace.remove(tree)
+
+    exported = workspace.export(made, "attrs")
+    stored = subprocess.run(
+        ["git", "-C", str(workspace.repo), "cat-file", "blob", f"{made}:{name}"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    assert (exported / name).read_bytes() == stored == content.encode()
+    assert (exported / ".gitattributes").read_text() == attributes
+
+
+def test_export_keeps_the_executable_bit_and_lives_outside_the_workspace(
+    workspace: Workspace, source: Source
+) -> None:
+    tree = workspace.checkout(source.head, "t")
+    (tree / "run.sh").write_text("echo\n")
+    (tree / "run.sh").chmod(0o755)
+    made = workspace.commit_all(tree, "script")
+    exported = workspace.export(made, "mode")
+    assert os.access(exported / "run.sh", os.X_OK)
+    assert not os.access(exported / "a.txt", os.X_OK)
+    assert workspace.root not in exported.parents
+    workspace.remove(exported)
+    assert not exported.exists()

@@ -1,9 +1,9 @@
 """A bare git repository the controller owns, with per-attempt worktrees."""
 
-import io
+import os
 import re
 import shutil
-import tarfile
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +26,27 @@ class Change:
     path: str
     mode: str
     deleted: bool
+
+
+def _tidy(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "-", name)[:40]
+
+
+def _safe(tree: Path, path: str) -> Path:
+    parts = Path(path).parts
+    if not parts or ".." in parts or ".git" in parts or Path(path).is_absolute():
+        raise ValueError(f"{path} is not a path a tree may hold")
+    return tree.joinpath(*parts)
+
+
+def _place(tree: Path, mode: str, path: str, content: bytes) -> None:
+    target = _safe(tree, path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if mode == "120000":
+        os.symlink(os.fsdecode(content), target)
+        return
+    target.write_bytes(content)
+    target.chmod(0o755 if mode == "100755" else 0o644)
 
 
 class Workspace:
@@ -87,16 +108,59 @@ class Workspace:
         return tree
 
     def export(self, commit: str, name: str) -> Path:
-        """The tree of `commit` as plain files, with no repository in or behind it."""
-        tree = self._tree(name)
-        archive = self._git(self.repo, "archive", "--format=tar", commit)
-        tree.mkdir()
+        """The tree of `commit` as plain files in a fresh temporary directory, byte for byte.
+
+        Blobs are copied as stored, with no attribute processing, and no repository is in or
+        behind the directory.
+        """
+        entries = self._entries(commit)
+        found = self._blobs({sha for _, kind, sha, _ in entries if kind == "blob"})
+        tree = Path(tempfile.mkdtemp(prefix=f"relay-{_tidy(name)}-"))
         try:
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                tar.extractall(tree, filter="tar")
-        except (tarfile.TarError, OSError) as error:
+            for mode, kind, sha, path in entries:
+                if kind == "blob":
+                    _place(tree, mode, path, found[sha])
+                elif kind == "commit":
+                    _safe(tree, path).mkdir(parents=True, exist_ok=True)
+        except (OSError, ValueError) as error:
+            shutil.rmtree(tree, ignore_errors=True)
             raise GitError(f"cannot export {commit}: {error}") from error
+        except BaseException:
+            shutil.rmtree(tree, ignore_errors=True)
+            raise
         return tree
+
+    def _entries(self, commit: str) -> list[tuple[str, str, str, str]]:
+        listing = self._git(self.repo, "ls-tree", "-r", "-z", "--full-tree", commit)
+        found = []
+        for item in listing.split(b"\0"):
+            if item:
+                head, _, path = item.partition(b"\t")
+                mode, kind, sha = head.decode().split(" ")
+                found.append((mode, kind, sha, path.decode(errors="surrogateescape")))
+        return found
+
+    def _blobs(self, shas: set[str]) -> dict[str, bytes]:
+        if not shas:
+            return {}
+        done = git(
+            self.repo,
+            *CLEAN,
+            "cat-file",
+            "--batch",
+            env=self._env,
+            stdin="".join(f"{sha}\n" for sha in sorted(shas)).encode(),
+        )
+        data, at, found = done.stdout, 0, {}
+        while at < len(data):
+            end = data.index(b"\n", at)
+            fields = data[at:end].decode().split(" ")
+            if len(fields) != 3:
+                raise GitError(f"git cannot read object {fields[0]}")
+            size = int(fields[2])
+            found[fields[0]] = data[end + 1 : end + 1 + size]
+            at = end + 1 + size + 1
+        return found
 
     def remove(self, tree: Path) -> None:
         shutil.rmtree(tree, ignore_errors=True)
