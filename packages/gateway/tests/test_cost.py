@@ -204,3 +204,93 @@ def test_a_new_cache_total_cannot_erase_reported_one_hour_writes() -> None:
     }
     with pytest.raises(UnpricedUsageError, match="disagrees"):
         final_stream_usage([start, delta])
+
+
+# Usage objects as the provider returned them on 2026-11-25, ids removed.
+LIVE_CACHE_WRITE: dict[str, Any] = {
+    "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 4508},
+    "cache_creation_input_tokens": 4508,
+    "cache_read_input_tokens": 0,
+    "inference_geo": "global",
+    "input_tokens": 16,
+    "output_tokens": 4,
+    "output_tokens_details": {"thinking_tokens": 0},
+    "server_tool_use": None,
+    "service_tier": "standard",
+    "speed": "standard",
+}
+LIVE_STREAM_START: dict[str, Any] = {
+    "type": "message_start",
+    "message": {
+        "usage": {
+            "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 4508,
+            "inference_geo": "global",
+            "input_tokens": 16,
+            "output_tokens": 4,
+            "output_tokens_details": None,
+            "server_tool_use": None,
+            "service_tier": "standard",
+            "speed": "standard",
+        }
+    },
+}
+LIVE_STREAM_DELTA: dict[str, Any] = {
+    "type": "message_delta",
+    "usage": {
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 4508,
+        "input_tokens": 16,
+        "output_tokens": 4,
+        "output_tokens_details": {"thinking_tokens": 0},
+        "server_tool_use": None,
+    },
+}
+
+
+def test_real_usage_objects_normalize(small: ModelPrice) -> None:
+    write = normalize(LIVE_CACHE_WRITE)
+    assert (write.uncached_input_tokens, write.cache_write_5m_tokens, write.prompt_tokens) == (
+        16,
+        4508,
+        4524,
+    )
+    assert settled_nanos(write, small) == 16 * 100 + 4508 * 125 + 4 * 500
+    read = final_stream_usage([LIVE_STREAM_START, LIVE_STREAM_DELTA])
+    assert read is not None
+    assert (read.cache_read_tokens, read.output_tokens) == (4508, 4)
+    assert settled_nanos(read, small) == 16 * 100 + 4508 * 10 + 4 * 500
+
+
+def test_a_stream_total_agrees_with_one_hour_writes_reported_at_the_start() -> None:
+    start: dict[str, Any] = {
+        "type": "message_start",
+        "message": {
+            "usage": {
+                "cache_creation_input_tokens": 60,
+                "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 60},
+            }
+        },
+    }
+    delta: dict[str, Any] = {
+        "type": "message_delta",
+        "usage": {"cache_creation_input_tokens": 60, "output_tokens": 2},
+    }
+    usage = final_stream_usage([start, delta])
+    assert usage is not None
+    assert usage.cache_write_1h_tokens == 60
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("speed", "fast"),
+        ("service_tier", "priority"),
+        ("service_tier", "batch"),
+        ("inference_geo", "us"),
+    ],
+)
+def test_premium_modes_are_unpriced(field: str, value: str) -> None:
+    with pytest.raises(UnpricedUsageError, match=field):
+        normalize(LIVE_CACHE_WRITE | {field: value})

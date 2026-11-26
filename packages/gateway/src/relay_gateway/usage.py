@@ -25,6 +25,9 @@ class Usage(Contract):
         )
 
 
+_STANDARD_MODES = {"speed": "standard", "service_tier": "standard", "inference_geo": "global"}
+
+
 class UnpricedUsageError(Exception):
     """The response reports usage this gateway has no price for."""
 
@@ -62,6 +65,13 @@ def normalize(raw: Mapping[str, Any]) -> Usage:
         billed = {name: count for name, count in server_tools.items() if count}
         if billed:
             raise UnpricedUsageError(f"server tool use has no price here: {billed}")
+
+    for field, standard in _STANDARD_MODES.items():
+        mode = raw.get(field)
+        if mode is not None and mode != standard:
+            raise UnpricedUsageError(
+                f"{field} {mode!r} is billed at a rate this gateway has no price for"
+            )
 
     return Usage(
         uncached_input_tokens=_count(raw, "input_tokens"),
