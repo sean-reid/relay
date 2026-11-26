@@ -5,6 +5,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from relay_domain.base import Contract
+from relay_domain.events import EntityKind, Event
+from relay_domain.states import RunState
 from relay_store.local import LocalStore
 
 OWNER_ZONE = ZoneInfo("America/Los_Angeles")
@@ -36,9 +38,18 @@ def build(store: LocalStore, reference: str) -> dict[str, Any]:
             for task in manifest.tasks
         ],
         "candidate": _dump(candidate),
+        "pull_request": pull_request(store.events(run.run_id)),
         "inputs": store.index(run.input_revision).model_dump(mode="json"),
         "events": [event.model_dump(mode="json") for event in store.events(run.run_id)],
     }
+
+
+def pull_request(events: tuple[Event, ...]) -> str | None:
+    """The pull request URL the run's move to completed_with_pr cites."""
+    for event in reversed(events):
+        if event.entity is EntityKind.RUN and event.new_state == RunState.COMPLETED_WITH_PR:
+            return event.evidence[0] if event.evidence else None
+    return None
 
 
 def _dump(record: Contract | None) -> dict[str, Any] | None:
@@ -86,6 +97,8 @@ def status(report: dict[str, Any]) -> str:
             lines.append(f"    {_line(task['record']['blocker'])}")
     if report["candidate"]:
         lines.append(f"candidate  {report['candidate']['head']}")
+    if report["pull_request"]:
+        lines.append(f"pull request  {report['pull_request']}")
     return "\n".join(lines) + "\n"
 
 
@@ -104,6 +117,7 @@ def render(report: dict[str, Any]) -> str:
         f"- Gross ceiling ${run['budget_total_usd']}",
         f"- Submitted {_local(run['submitted_at'])}",
         f"- Deadline {_local(run['deadline_at'])}",
+        *([f"- Pull request {report['pull_request']}"] if report["pull_request"] else []),
         "",
         "## Tasks",
         "",
