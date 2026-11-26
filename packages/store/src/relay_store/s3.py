@@ -14,10 +14,11 @@ import logging
 import os
 import stat
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 from uuid import uuid4
@@ -26,7 +27,14 @@ from boto3.exceptions import S3UploadFailedError
 from boto3.s3.transfer import TransferConfig
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_domain.bundle import INDEX_FILE, BundleFile, BundleIndex
+from relay_domain.bundle import (
+    DECISIONS_FILE,
+    INDEX_FILE,
+    RUN_FILE,
+    SOURCE_FILE,
+    BundleFile,
+    BundleIndex,
+)
 from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.manifest import RunManifest
 from relay_store.fsio import dump
@@ -63,6 +71,8 @@ _ATTEMPTS = 4
 _CONFLICT_RETRIES = 5
 _DELETE_BATCH = 1000
 _CAPTURE = 1 << 20
+_CAPTURED = {RUN_FILE, DECISIONS_FILE, SOURCE_FILE}
+_DEADLINE_SECONDS = 120.0
 _SWEEP_INTERVAL = 60 * 60
 _LOG = logging.getLogger(__name__)
 
@@ -79,19 +89,55 @@ class _ConflictError(StoreError):
     pass
 
 
+def _bounded[**P, R](method: Callable[P, R]) -> Callable[P, R]:
+    """Give a public operation its deadline. A call made from inside one shares it."""
+
+    @wraps(method)
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        owner = args[0]
+        assert isinstance(owner, S3Inputs)
+        if getattr(owner._clock, "deadline", None) is not None:
+            return method(*args, **kwargs)
+        owner._clock.deadline = time.monotonic() + owner.deadline
+        try:
+            return method(*args, **kwargs)
+        finally:
+            owner._clock.deadline = None
+
+    return run
+
+
 class S3Inputs:
     """Inputs are complete if and only if inputs/<content sha256>/bundle.json exists.
+
+    The role that writes here can write under inputs/, so reads always verify: every object
+    is checked against the index, and a revision with a damaged file is repaired by finalizing
+    the same content again. Files copied for a revision whose marker was never written stay as
+    unreachable objects until that content is finalized.
+
+    Each public operation has `deadline` seconds in all. The client should be built with short
+    timeouts and few retries, for example Config(connect_timeout=2, read_timeout=10,
+    retries={"max_attempts": 2, "mode": "standard"}), since this class retries on top of them.
 
     Files read for the controller are verified and kept under `cache`. The cache directory
     must be private to the process, and nothing in it is ever evicted.
     """
 
-    def __init__(self, bucket: str, client: "S3Client", cache: Path) -> None:
+    def __init__(
+        self,
+        bucket: str,
+        client: "S3Client",
+        cache: Path,
+        deadline: float = _DEADLINE_SECONDS,
+    ) -> None:
         self.bucket = bucket
         self.client = client
         self.cache = cache
+        self.deadline = deadline
         self._swept: float | None = None
+        self._clock = threading.local()
 
+    @_bounded
     def open_upload(self, index: BundleIndex) -> str:
         """Declare the files about to be uploaded. Returns the upload's id."""
         upload_id = uuid4().hex
@@ -99,6 +145,7 @@ class S3Inputs:
         self._put(_upload(upload_id) + INDEX_FILE, dump(index))
         return upload_id
 
+    @_bounded
     def put(self, upload_id: str, path: str, source: BinaryIO) -> None:
         """Store one declared file, refusing bytes that differ from what was declared."""
         index = self._upload_index(upload_id)
@@ -124,11 +171,13 @@ class S3Inputs:
                     Config=_TRANSFER,
                 )
 
+    @_bounded
     def abandon(self, upload_id: str) -> None:
         """Drop an upload. One that was already kept or dropped is left alone."""
         if UPLOAD_ID.fullmatch(upload_id):
             self._delete(self._keys(_upload(upload_id)))
 
+    @_bounded
     def finalize(self, upload_id: str) -> BundleIndex:
         """Verify the upload against its index and keep it under its content hash."""
         index = self._upload_index(upload_id)
@@ -158,9 +207,22 @@ class S3Inputs:
                 _require_same(winner, index)
         else:
             _require_same(existing, index)
+            self._repair(kept, index, files, versions, canonical_json(manifest) + b"\n")
         self._discard(upload_id)
         return index
 
+    def _repair(
+        self, kept: str, index: BundleIndex, files: str, versions: dict[str, str], manifest: bytes
+    ) -> None:
+        """Copy again, from the verified upload, whatever a kept revision lost or had changed."""
+        for entry in index.files:
+            target = f"{kept}{FILES_DIR}/{entry.path}"
+            if not self._intact(target, entry):
+                self._keep(files + entry.path, target, entry, versions[entry.path])
+        if self._read(kept + MANIFEST_FILE) != manifest:
+            self._put(kept + MANIFEST_FILE, manifest)
+
+    @_bounded
     def index(self, content_sha256: str) -> BundleIndex:
         _require_hash(content_sha256)
         data = self._read(_inputs(content_sha256) + INDEX_FILE)
@@ -171,6 +233,7 @@ class S3Inputs:
             raise StoreError(f"the index under {content_sha256} describes other inputs")
         return index
 
+    @_bounded
     def manifest(self, content_sha256: str) -> RunManifest:
         index = self.index(content_sha256)
         try:
@@ -183,6 +246,7 @@ class S3Inputs:
             raise StoreError(f"the manifest under {content_sha256} is damaged")
         return manifest
 
+    @_bounded
     def input_file(self, content_sha256: str, path: str) -> Path:
         """One stored file, verified against its index and kept under the cache."""
         entry = next((item for item in self.index(content_sha256).files if item.path == path), None)
@@ -244,7 +308,8 @@ class S3Inputs:
         versions = {}
         captured = {}
         for entry in index.files:
-            sink = io.BytesIO() if entry.size <= _CAPTURE else None
+            wanted = entry.path in _CAPTURED and entry.size <= _CAPTURE
+            sink = io.BytesIO() if wanted else None
             try:
                 size, sha256, version = self._measure(files + entry.path, sink)
             except ObjectMissingError:
@@ -309,17 +374,26 @@ class S3Inputs:
             raise UploadError([f"{entry.path} changed while it was kept"]) from error
 
     def _verify_kept(self, key: str, entry: BundleFile) -> None:
-        """Compare the copy with the index by its stored SHA-256, or by reading it back."""
-        head = self._call(
-            partial(self.client.head_object, Bucket=self.bucket, Key=key, ChecksumMode="ENABLED")
-        )
+        if not self._intact(key, entry):
+            raise _PreconditionError(key)
+
+    def _intact(self, key: str, entry: BundleFile) -> bool:
+        """Whether the object matches the index, by its stored SHA-256 or by reading it back."""
+        try:
+            head = self._call(
+                partial(
+                    self.client.head_object, Bucket=self.bucket, Key=key, ChecksumMode="ENABLED"
+                )
+            )
+        except ObjectMissingError:
+            return False
         checksum = head.get("ChecksumSHA256")
         if checksum and head.get("ChecksumType") != "COMPOSITE" and "-" not in checksum:
-            matches = checksum == _b64(bytes.fromhex(entry.sha256))
-        else:
-            matches = self._measure(key)[:2] == (entry.size, entry.sha256)
-        if not matches:
-            raise _PreconditionError(key)
+            return checksum == _b64(bytes.fromhex(entry.sha256))
+        try:
+            return self._measure(key)[:2] == (entry.size, entry.sha256)
+        except ObjectMissingError:
+            return False
 
     def _put(self, key: str, data: bytes) -> None:
         self._call(
@@ -335,6 +409,7 @@ class S3Inputs:
     def _create(self, key: str, data: bytes) -> bytes | None:
         """Write the object unless it exists. None when written, else the bytes already there."""
         for attempt in range(_CONFLICT_RETRIES):
+            self._check_deadline()
             try:
                 self._call(
                     partial(
@@ -432,9 +507,15 @@ class S3Inputs:
                     f"{failures[0].get('Key')}: {failures[0].get('Code')}"
                 )
 
+    def _check_deadline(self) -> None:
+        deadline = getattr(self._clock, "deadline", None)
+        if deadline is not None and time.monotonic() > deadline:
+            raise StoreError(f"the deadline of {self.deadline:g} seconds passed")
+
     def _call[T](self, request: Callable[[], T]) -> T:
         """Run a request. Throttling and server errors are retried; the rest become StoreError."""
         for attempt in range(_ATTEMPTS):
+            self._check_deadline()
             try:
                 return request()
             except StoreError:

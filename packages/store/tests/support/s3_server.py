@@ -31,14 +31,19 @@ def require_local(endpoint: str) -> str:
     return endpoint
 
 
-def client_for(endpoint: str, secret_key: str = SECRET_KEY) -> S3Client:
+def client_for(endpoint: str, secret_key: str = SECRET_KEY, read_timeout: float = 10) -> S3Client:
     return boto3.session.Session().client(
         "s3",
         endpoint_url=require_local(endpoint),
         region_name=REGION,
         aws_access_key_id=ACCESS_KEY,
         aws_secret_access_key=secret_key,
-        config=Config(s3={"addressing_style": "path"}),
+        config=Config(
+            s3={"addressing_style": "path"},
+            connect_timeout=2,
+            read_timeout=read_timeout,
+            retries={"max_attempts": 2, "mode": "standard"},
+        ),
     )
 
 

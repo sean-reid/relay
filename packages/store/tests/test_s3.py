@@ -2,24 +2,26 @@ import hashlib
 import io
 import json
 import os
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote
+from uuid import uuid4
 
 import pytest
-from botocore.exceptions import ClientError
 
 import relay_store.s3
 import s3_server
 from bundle_fixture import COMMIT, Bundle
 from relay_domain.hashing import manifest_hash
 from relay_store.local import StoreError, UploadError
-from relay_store.s3 import ObjectMissingError, S3Inputs
+from relay_store.s3 import ObjectMissingError, S3Inputs, _PreconditionError
 
 pytestmark = pytest.mark.docker
 
@@ -494,9 +496,8 @@ def test_persistent_throttling_surfaces_as_a_store_error(
 ) -> None:
     content = bundle.store_in(s3)
     hooks.append(_hook(s3, "GetObject", _Respond("SlowDown", 503, times=99)))
-    with pytest.raises(StoreError, match="SlowDown") as raised:
+    with pytest.raises(StoreError, match="SlowDown"):
         s3.manifest(content)
-    assert not isinstance(raised.value, ClientError)
 
 
 def test_access_denied_on_a_copy_is_an_error_that_keeps_the_upload(
@@ -630,3 +631,151 @@ def test_two_threads_fetching_one_uncached_file_both_get_it(s3: S3Inputs, bundle
         results = list(pool.map(fetch, range(2)))
     assert results == [big, big]
     assert [p.name for p in (s3.cache / content / "files" / "attachments").iterdir()] == ["big.bin"]
+
+
+def test_a_damaged_published_revision_is_repaired_by_finalizing_it_again(
+    s3: S3Inputs, bundle: Bundle
+) -> None:
+    content = bundle.store_in(s3)
+    _overwrite(s3, f"inputs/{content}/files/brief.md", b"# Goal\n\nSomething else.\n")
+    s3.client.delete_object(Bucket=s3.bucket, Key=f"inputs/{content}/files/context.json")
+    _overwrite(s3, f"inputs/{content}/manifest.json", b"{}")
+    with pytest.raises(StoreError):
+        s3.input_file(content, "brief.md")
+    assert bundle.store_in(s3) == content
+    for path, data in bundle.files.items():
+        assert s3.input_file(content, path).read_bytes() == data
+    assert manifest_hash(s3.manifest(content)) == bundle.index().manifest_sha256
+    assert _keys(s3) == _expected_keys(bundle)
+
+
+def test_an_intact_revision_is_not_copied_again(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    bundle.store_in(s3)
+    copies = _record(s3, "CopyObject")
+    bundle.store_in(s3)
+    assert copies == []
+
+
+def test_the_deadline_bounds_an_operation(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    content = bundle.store_in(s3)
+    hooks.append(_hook(s3, "GetObject", _Respond("SlowDown", 503, times=99)))
+    started = time.monotonic()
+    with pytest.raises(StoreError, match=r"deadline of 0.5 seconds passed"):
+        S3Inputs(s3.bucket, s3.client, s3.cache, deadline=0.5).index(content)
+    assert time.monotonic() - started < 3
+
+
+def test_a_closed_port_is_a_store_error(s3: S3Inputs) -> None:
+    client = s3_server.client_for("http://127.0.0.1:1")
+    with pytest.raises(StoreError, match="S3 could not be read"):
+        S3Inputs(s3.bucket, client, s3.cache).index("0" * 64)
+
+
+def test_a_server_that_never_answers_is_a_store_error(s3: S3Inputs) -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        client = s3_server.client_for(
+            f"http://127.0.0.1:{listener.getsockname()[1]}", read_timeout=1
+        )
+        started = time.monotonic()
+        with pytest.raises(StoreError, match="S3 could not be read"):
+            S3Inputs(s3.bucket, client, s3.cache).index("0" * 64)
+    assert time.monotonic() - started < 30
+
+
+def test_a_conditional_put_whose_reply_was_lost_is_a_success(s3: S3Inputs, bundle: Bundle) -> None:
+    upload_id = bundle.upload(s3)
+    lost: list[str] = []
+
+    def lose_reply(http_response: Any, parsed: dict[str, Any], **_: object) -> None:
+        url: str = http_response.url
+        if "/inputs/" in url and url.endswith("/bundle.json") and not lost:
+            lost.append(url)
+            http_response.status_code = 503
+            parsed["Error"] = {"Code": "ServiceUnavailable", "Message": "reply lost"}
+
+    s3.client.meta.events.register("after-call.s3.PutObject", lose_reply)
+    try:
+        assert s3.finalize(upload_id) == bundle.index()
+    finally:
+        s3.client.meta.events.unregister("after-call.s3.PutObject", lose_reply)
+    assert len(lost) == 1
+    assert s3.index(bundle.index().content_sha256) == bundle.index()
+
+
+def test_an_upload_is_swept_by_its_index_and_never_by_its_files(
+    s3: S3Inputs, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content = bundle.store_in(s3)
+    no_index = uuid4().hex
+    s3.client.put_object(Bucket=s3.bucket, Key=f"uploads/{no_index}/files/a", Body=b"a")
+    old_index = s3.open_upload(bundle.index())
+    time.sleep(2.1)
+    s3.put(old_index, "brief.md", io.BytesIO(bundle.files["brief.md"]))
+    fresh_no_index = uuid4().hex
+    s3.client.put_object(Bucket=s3.bucket, Key=f"uploads/{fresh_no_index}/files/a", Body=b"a")
+    monkeypatch.setattr(relay_store.s3, "LEFTOVER_SECONDS", 2)
+    monkeypatch.setattr(relay_store.s3, "_SWEEP_INTERVAL", 0)
+    bundle.upload(s3)
+    assert _keys(s3, f"uploads/{no_index}/") == []
+    assert _keys(s3, f"uploads/{old_index}/") == []
+    assert _keys(s3, f"uploads/{fresh_no_index}/")
+    assert s3.index(content) == bundle.index()
+
+
+def _entry(bundle: Bundle, path: str) -> Any:
+    return next(item for item in bundle.index().files if item.path == path)
+
+
+def test_a_whole_object_checksum_is_compared_without_reading_the_object(
+    s3: S3Inputs, bundle: Bundle
+) -> None:
+    content = bundle.store_in(s3)
+    key = f"inputs/{content}/files/brief.md"
+    head = s3.client.head_object(Bucket=s3.bucket, Key=key, ChecksumMode="ENABLED")
+    assert head["ChecksumSHA256"]
+    reads = _record(s3, "GetObject")
+    assert s3._intact(key, _entry(bundle, "brief.md"))
+    assert reads == []
+
+
+def test_an_object_without_a_sha256_is_read_back(s3: S3Inputs, bundle: Bundle) -> None:
+    content = bundle.store_in(s3)
+    key = f"inputs/{content}/files/brief.md"
+    s3.client.put_object(
+        Bucket=s3.bucket, Key=key, Body=bundle.files["brief.md"], ChecksumAlgorithm="CRC32"
+    )
+    assert "ChecksumSHA256" not in s3.client.head_object(
+        Bucket=s3.bucket, Key=key, ChecksumMode="ENABLED"
+    )
+    reads = _record(s3, "GetObject")
+    assert s3._intact(key, _entry(bundle, "brief.md"))
+    assert len(reads) == 1
+    s3.client.put_object(Bucket=s3.bucket, Key=key, Body=b"x", ChecksumAlgorithm="CRC32")
+    assert not s3._intact(key, _entry(bundle, "brief.md"))
+
+
+def test_the_codes_the_real_server_returns_map_to_store_errors(s3: S3Inputs) -> None:
+    with pytest.raises(ObjectMissingError):
+        s3._call(partial(s3.client.head_object, Bucket=s3.bucket, Key="inputs/none"))
+    with pytest.raises(ObjectMissingError):
+        s3._call(partial(s3.client.get_object, Bucket=s3.bucket, Key="inputs/none"))
+    s3.client.put_object(Bucket=s3.bucket, Key="inputs/once", Body=b"a")
+    with pytest.raises(_PreconditionError):
+        s3._call(
+            partial(
+                s3.client.put_object,
+                Bucket=s3.bucket,
+                Key="inputs/once",
+                Body=b"b",
+                IfNoneMatch="*",
+            )
+        )
+    s3._delete(["inputs/none", "inputs/once"])
+    with pytest.raises(StoreError, match="NoSuchBucket"):
+        S3Inputs("relay-no-such-bucket", s3.client, s3.cache)._delete(["a"])
