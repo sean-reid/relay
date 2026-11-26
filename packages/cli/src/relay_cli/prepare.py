@@ -1,0 +1,414 @@
+"""Turn a handoff directory into a validated, hashed bundle. Nothing is sent anywhere."""
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import ValidationError
+
+from relay_cli.gitio import GitError, git
+from relay_cli.source import Capture, capture, write_bundle
+from relay_domain.acceptance import AcceptanceManifest, bundle_problems
+from relay_domain.bundle import (
+    ATTACHMENTS_DIR,
+    DECISIONS_FILE,
+    INDEX_FILE,
+    RUN_FILE,
+    SOURCE_BUNDLE_FILE,
+    SOURCE_FILE,
+    BundleFile,
+    BundleIndex,
+    ContextManifest,
+    Decision,
+    DecisionStatus,
+    SourceRecord,
+    content_hash,
+)
+from relay_domain.hashing import manifest_hash
+from relay_domain.loading import load_json, load_yaml
+from relay_domain.manifest import Publication, RunManifest
+
+REPORT_FILES = ("preflight.md", "preflight.json")
+_OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
+RUN_APPROVAL_USD = Decimal("25")
+RESERVE_FLOOR = Decimal("0.15")
+_COMMIT_LINE = re.compile(r"(?m)^(\s+commit:\s*)[\"']?[0-9a-f]{40,64}[\"']?[ \t]*$")
+
+
+@dataclass
+class Prepared:
+    directory: Path
+    manifest: RunManifest | None = None
+    source: Capture | None = None
+    index: BundleIndex | None = None
+    decisions: tuple[Decision, ...] = ()
+    problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def ready(self) -> bool:
+        return not self.problems and self.index is not None
+
+
+def prepare(
+    directory: Path, repo: Path, include: tuple[str, ...] = (), exclude: tuple[str, ...] = ()
+) -> Prepared:
+    """Capture the source, validate every bundle file, and write the index and the report."""
+    result = Prepared(directory=directory)
+    for stale in (INDEX_FILE, SOURCE_FILE, SOURCE_BUNDLE_FILE):
+        (directory / stale).unlink(missing_ok=True)
+    run_path = directory / RUN_FILE
+    manifest = _load_manifest(run_path, result)
+    if manifest is None:
+        return _finish(result)
+
+    if manifest.source.source_bundle not in (None, SOURCE_BUNDLE_FILE):
+        result.problems.append(
+            f"{RUN_FILE}: source.source_bundle is {SOURCE_BUNDLE_FILE}, the file prepare writes"
+        )
+        return _finish(result)
+
+    captured = capture(repo, include, exclude, ignore=directory)
+    result.source = captured
+    result.problems += captured.problems
+    if captured.problems:
+        result.manifest = manifest
+        return _finish(result)
+
+    if manifest.source.commit != captured.commit:
+        manifest = _pin_commit(run_path, captured.commit, result)
+        if manifest is None:
+            return _finish(result)
+    result.manifest = manifest
+
+    acceptance = _load(directory / manifest.acceptance.checks_manifest, AcceptanceManifest, result)
+    if acceptance is not None:
+        result.problems += bundle_problems(manifest, acceptance)
+    context = _load(directory / manifest.context, ContextManifest, result)
+    if context is not None:
+        result.problems += _context_problems(context, manifest, repo, captured.commit)
+    if not (directory / manifest.brief).is_file():
+        result.problems.append(f"{manifest.brief} is missing")
+    result.decisions = _decisions(directory / DECISIONS_FILE, result)
+    result.problems += [
+        f"decision {decision.id} is still open: {decision.summary}"
+        for decision in result.decisions
+        if decision.status is DecisionStatus.OPEN
+    ]
+    result.warnings += _budget_warnings(manifest)
+    if result.problems:
+        return _finish(result)
+
+    try:
+        digest = write_bundle(repo, captured.commit, directory / SOURCE_BUNDLE_FILE)
+    except (GitError, OSError) as error:
+        result.problems.append(f"could not write {SOURCE_BUNDLE_FILE}: {error}")
+        return _finish(result)
+    record = SourceRecord(
+        schema_version="1.0",
+        repository=manifest.source.repository,
+        commit=captured.commit,
+        base_commit=captured.base_commit,
+        checkpoint=captured.checkpoint,
+        captured_paths=captured.captured,
+        excluded_paths=captured.excluded,
+        submodules=captured.submodules,
+        lfs_paths=captured.lfs_paths,
+        source_bundle=SOURCE_BUNDLE_FILE,
+        source_bundle_sha256=digest,
+    )
+    (directory / SOURCE_FILE).write_text(_dump(record.model_dump(mode="json")))
+
+    files = _list_files(directory, result)
+    if result.problems:
+        return _finish(result)
+    result.index = BundleIndex(
+        schema_version="1.0",
+        manifest_sha256=manifest_hash(manifest),
+        content_sha256=content_hash(files),
+        files=files,
+    )
+    (directory / INDEX_FILE).write_text(_dump(result.index.model_dump(mode="json")))
+    return _finish(result)
+
+
+def _dump(data: Any) -> str:
+    return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+
+def _load_manifest(path: Path, result: Prepared) -> RunManifest | None:
+    try:
+        return RunManifest.model_validate(load_yaml(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        result.problems.append(f"{path.name}: {_brief(error)}")
+        return None
+
+
+def _load[T: (AcceptanceManifest, ContextManifest)](
+    path: Path, model: type[T], result: Prepared
+) -> T | None:
+    try:
+        return model.model_validate(load_json(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as error:
+        result.problems.append(f"{path.name}: {_brief(error)}")
+        return None
+
+
+def _brief(error: Exception) -> str:
+    if isinstance(error, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(part) for part in issue['loc']) or 'file'}: {issue['msg']}"
+            for issue in error.errors()
+        )
+    if isinstance(error, FileNotFoundError):
+        return "is missing"
+    if isinstance(error, yaml.YAMLError):
+        return " ".join(str(error).split())
+    return str(error)
+
+
+def _pin_commit(path: Path, commit: str, result: Prepared) -> RunManifest | None:
+    """Write the captured commit into run.yaml, touching that one value and nothing else."""
+    original = path.read_text(encoding="utf-8")
+    updated, count = _COMMIT_LINE.subn(rf'\g<1>"{commit}"', original)
+    if count != 1:
+        result.problems.append(
+            f"{path.name}: source.commit must be {commit}; set it by hand, "
+            "the file has no single commit line to update"
+        )
+        return None
+    path.write_text(updated, encoding="utf-8")
+    manifest = _load_manifest(path, result)
+    if manifest is not None and manifest.source.commit != commit:
+        path.write_text(original, encoding="utf-8")
+        result.problems.append(f"{path.name}: source.commit must be {commit}; set it by hand")
+        return None
+    result.warnings.append(f"{path.name}: source.commit set to {commit}")
+    return manifest
+
+
+def _context_problems(
+    context: ContextManifest, manifest: RunManifest, repo: Path, commit: str
+) -> list[str]:
+    known = {task.id for task in manifest.tasks}
+    problems = [
+        f"context names unknown task {task_id}" for task_id in context.tasks if task_id not in known
+    ]
+    for task_id, entries in context.tasks.items():
+        for entry in entries:
+            blob = git(repo, "cat-file", "blob", f"{commit}:{entry.path}", check=False)
+            if blob.returncode != 0:
+                problems.append(f"context for {task_id}: {entry.path} is not in the source commit")
+            elif hashlib.sha256(blob.stdout).hexdigest() != entry.sha256:
+                problems.append(
+                    f"context for {task_id}: {entry.path} changed since its hash was recorded"
+                )
+    return problems
+
+
+def _decisions(path: Path, result: Prepared) -> tuple[Decision, ...]:
+    if not path.is_file():
+        result.problems.append(f"{path.name} is missing")
+        return ()
+    found: list[Decision] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as error:
+        result.problems.append(f"{path.name}: {error}")
+        return ()
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            found.append(Decision.model_validate(load_json(line)))
+        except ValueError as error:
+            result.problems.append(f"{path.name} line {number}: {_brief(error)}")
+    ids = [decision.id for decision in found]
+    result.problems += [
+        f"{path.name}: decision {name} appears twice"
+        for name in sorted(set(ids))
+        if ids.count(name) > 1
+    ]
+    return tuple(found)
+
+
+def _budget_warnings(manifest: RunManifest) -> list[str]:
+    budget = manifest.budget
+    warnings = []
+    if (
+        budget.model_usd
+        and budget.verification_model_reserve_usd < budget.model_usd * RESERVE_FLOOR
+    ):
+        warnings.append(
+            f"the verification reserve is {budget.verification_model_reserve_usd} of a "
+            f"{budget.model_usd} model budget, under the usual 15 percent"
+        )
+    return warnings
+
+
+def _list_files(directory: Path, result: Prepared) -> tuple[BundleFile, ...]:
+    assert result.manifest is not None
+    manifest = result.manifest
+    expected = {
+        RUN_FILE,
+        manifest.brief,
+        manifest.context,
+        manifest.acceptance.checks_manifest,
+        DECISIONS_FILE,
+        SOURCE_FILE,
+        SOURCE_BUNDLE_FILE,
+    }
+    files: list[BundleFile] = []
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory).as_posix()
+        if relative in (INDEX_FILE, *REPORT_FILES) or (path.is_dir() and not path.is_symlink()):
+            continue
+        if path.name in _OS_NOISE:
+            continue
+        if path.is_symlink():
+            result.problems.append(f"{relative} is a symlink; bundles hold plain files")
+            continue
+        if relative not in expected and not relative.startswith(f"{ATTACHMENTS_DIR}/"):
+            result.problems.append(
+                f"{relative} is not part of a bundle; move it under {ATTACHMENTS_DIR}/ or remove it"
+            )
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError as error:
+            result.problems.append(f"{relative}: {error}")
+            continue
+        files.append(
+            BundleFile(path=relative, sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+        )
+    return tuple(files)
+
+
+def _finish(result: Prepared) -> Prepared:
+    report = summarize(result)
+    (result.directory / "preflight.json").write_text(_dump(report))
+    (result.directory / "preflight.md").write_text(render(report))
+    return result
+
+
+def summarize(result: Prepared) -> dict[str, Any]:
+    """The preflight report as data: what would be submitted and what stands in the way."""
+    report: dict[str, Any] = {
+        "ready": result.ready,
+        "problems": result.problems,
+        "warnings": result.warnings,
+    }
+    if result.source is not None:
+        report["source"] = {
+            "commit": result.source.commit,
+            "base_commit": result.source.base_commit,
+            "checkpoint": result.source.checkpoint,
+            "captured": list(result.source.captured),
+            "excluded": list(result.source.excluded),
+            "submodules": [module.path for module in result.source.submodules],
+            "lfs_paths": list(result.source.lfs_paths),
+        }
+    manifest = result.manifest
+    if manifest is not None:
+        total = manifest.budget.total_usd
+        report["run"] = {
+            "project": manifest.project_id,
+            "repository": manifest.source.repository,
+            "target_branch": manifest.source.target_branch,
+            "tasks": [
+                {
+                    "id": task.id,
+                    "kind": task.kind.value,
+                    "environment": task.environment,
+                    "route_policy": task.route_policy,
+                    "model_budget_usd": str(task.model_budget_usd),
+                    "checks": list(task.acceptance_checks),
+                }
+                for task in manifest.tasks
+            ],
+            "gross_ceiling_usd": str(total),
+            "needs_run_approval": total > RUN_APPROVAL_USD,
+            "auto_merge": manifest.policy.publication is Publication.AUTO_MERGE_AFTER_CHECKS,
+            "sandbox_deployment": manifest.policy.sandbox_deployment_profile,
+        }
+        report["unresolved_decisions"] = [
+            decision.id for decision in result.decisions if decision.status is DecisionStatus.OPEN
+        ]
+    if result.index is not None:
+        report["bundle"] = {
+            "manifest_sha256": result.index.manifest_sha256,
+            "content_sha256": result.index.content_sha256,
+            "files": [entry.path for entry in result.index.files],
+            "attachments": [
+                entry.path
+                for entry in result.index.files
+                if entry.path.startswith(f"{ATTACHMENTS_DIR}/")
+            ],
+        }
+    return report
+
+
+def render(report: dict[str, Any]) -> str:
+    lines = [
+        "# Preflight",
+        "",
+        "Ready to submit." if report["ready"] else "Not ready to submit.",
+        "",
+    ]
+    for title, key in (("Problems", "problems"), ("Warnings", "warnings")):
+        if report[key]:
+            lines += [f"## {title}", "", *(f"- {item}" for item in report[key]), ""]
+    source = report.get("source")
+    if source:
+        kind = (
+            "checkpoint of uncommitted work" if source["checkpoint"] else "the checked-out commit"
+        )
+        lines += ["## Source", "", f"- Commit `{source['commit']}` ({kind})"]
+        if source["checkpoint"]:
+            lines.append(f"- On top of `{source['base_commit']}`")
+        lines += [f"- Captured: `{path}`" for path in source["captured"]]
+        lines += [f"- Left out: `{path}`" for path in source["excluded"]]
+        lines += [f"- Submodule: `{path}`" for path in source["submodules"]]
+        lines += [f"- Git LFS: `{path}`" for path in source["lfs_paths"]]
+        lines.append("")
+    run = report.get("run")
+    if run:
+        merge = (
+            "merges automatically after checks"
+            if run["auto_merge"]
+            else "opens a pull request only"
+        )
+        approval = " (above $25, needs approval)" if run["needs_run_approval"] else ""
+        lines += [
+            "## Run",
+            "",
+            f"- Project `{run['project']}` on `{run['repository']}`, target `{run['target_branch']}`",
+            f"- Gross ceiling ${run['gross_ceiling_usd']}{approval}",
+            f"- Publication: {merge}",
+            f"- Sandbox deployment: {run['sandbox_deployment'] or 'not authorized'}",
+            "",
+            "| Task | Kind | Environment | Route policy | Model budget | Checks |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *(
+                f"| {task['id']} | {task['kind']} | {task['environment']} | {task['route_policy']} "
+                f"| ${task['model_budget_usd']} | {', '.join(task['checks'])} |"
+                for task in run["tasks"]
+            ),
+            "",
+        ]
+    bundle = report.get("bundle")
+    if bundle:
+        lines += [
+            "## Bundle",
+            "",
+            f"- Manifest sha256 `{bundle['manifest_sha256']}`",
+            f"- Content sha256 `{bundle['content_sha256']}`",
+            *(f"- `{path}`" for path in bundle["files"]),
+            "",
+        ]
+    return "\n".join(lines)

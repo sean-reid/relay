@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "Submodule": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Commit",
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "commit",
+        "url"
+      ],
+      "title": "Submodule",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "`source.json`: where the source came from and how to recover it.",
+  "properties": {
+    "base_commit": {
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "title": "Base Commit",
+      "type": "string"
+    },
+    "captured_paths": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Captured Paths",
+      "type": "array"
+    },
+    "checkpoint": {
+      "title": "Checkpoint",
+      "type": "boolean"
+    },
+    "commit": {
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "title": "Commit",
+      "type": "string"
+    },
+    "excluded_paths": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Excluded Paths",
+      "type": "array"
+    },
+    "lfs_paths": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Lfs Paths",
+      "type": "array"
+    },
+    "repository": {
+      "title": "Repository",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_bundle": {
+      "title": "Source Bundle",
+      "type": "string"
+    },
+    "source_bundle_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Source Bundle Sha256",
+      "type": "string"
+    },
+    "submodules": {
+      "items": {
+        "$ref": "#/$defs/Submodule"
+      },
+      "title": "Submodules",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "repository",
+    "commit",
+    "base_commit",
+    "checkpoint",
+    "captured_paths",
+    "excluded_paths",
+    "submodules",
+    "lfs_paths",
+    "source_bundle",
+    "source_bundle_sha256"
+  ],
+  "title": "SourceRecord",
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-cli"
+version = "0.0.0"
+description = "The agentctl command for relay"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "pyyaml>=6.0.2",
+  "typer>=0.29.2",
+]
+
+[project.scripts]
+agentctl = "relay_cli.main:app"
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_cli"]
