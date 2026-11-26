@@ -1,4 +1,7 @@
+import contextlib
+import os
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -32,3 +35,28 @@ class Repo:
             self.git("status", "--porcelain=v1", "--untracked-files=all"),
             self.git("write-tree"),
         )
+
+
+@contextlib.contextmanager
+def isolated_git(home: Path) -> Iterator[None]:
+    """Give temporary repositories their own identity and no user or system config."""
+    saved = dict(os.environ)
+    os.environ.update(
+        HOME=str(home),
+        GIT_CONFIG_GLOBAL=str(home / "gitconfig"),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_COUNT="4",
+        GIT_CONFIG_KEY_0="user.name",
+        GIT_CONFIG_VALUE_0="Fixture Author",
+        GIT_CONFIG_KEY_1="user.email",
+        GIT_CONFIG_VALUE_1="fixture@example.invalid",
+        GIT_CONFIG_KEY_2="init.defaultBranch",
+        GIT_CONFIG_VALUE_2="main",
+        GIT_CONFIG_KEY_3="protocol.file.allow",
+        GIT_CONFIG_VALUE_3="always",
+    )
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
