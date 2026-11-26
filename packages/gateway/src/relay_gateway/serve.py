@@ -25,6 +25,7 @@ from relay_gateway.provider_count import provider_counter
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV, render_config
 from relay_gateway.proxy_hooks import hooks, registered
 from relay_gateway.runtime import Gateway, TokenCounter, configure
+from relay_gateway.startup_log import expected_startup_silenced
 
 _START_SECONDS = 30
 _STOP_SECONDS = 10
@@ -190,7 +191,10 @@ def serving(
         raise AlreadyServingError("a gateway is already serving in this process")
     saved = {key: os.environ.get(key) for key in _ENV_KEYS}
     try:
-        with _started(host, api_base, count_tokens, catalog or load_catalog()) as handle:
+        with (
+            expected_startup_silenced(),
+            _started(host, api_base, count_tokens, catalog or load_catalog()) as handle,
+        ):
             yield handle
     finally:
         for key, value in saved.items():
