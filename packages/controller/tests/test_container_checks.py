@@ -141,28 +141,36 @@ def test_a_check_that_exits_127_itself_is_a_failure(check: Callable[..., CheckRe
     assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, 127)
 
 
-def test_a_check_that_kills_itself_is_inconclusive(check: Callable[..., CheckRecord]) -> None:
+def test_a_check_that_kills_itself_fails(check: Callable[..., CheckRecord]) -> None:
     record = check(sh("kill -9 $$"))
-    assert (record.outcome, record.exit_status) == (CheckOutcome.INCONCLUSIVE, -9)
-    assert record.detail == "killed by signal 9"
+    assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, 137)
+    assert record.detail == "exited with status 137"
 
 
-def test_a_plain_exit_above_128_is_read_as_a_signal(check: Callable[..., CheckRecord]) -> None:
-    record = check(sh("exit 130"))
-    assert record.outcome is CheckOutcome.INCONCLUSIVE
-    assert record.detail == "killed by signal 2"
-
-
-def test_a_check_that_exhausts_memory_is_inconclusive(
-    docker_image: str, tree: Path, tmp_path: Path
+def test_every_exit_status_above_zero_fails_including_those_that_read_as_signals(
+    check: Callable[..., CheckRecord],
 ) -> None:
+    for status in (1, 130, 192):
+        record = check(sh(f"exit {status}"))
+        assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, status)
+
+
+def test_a_check_that_exhausts_memory_fails(docker_image: str, tree: Path, tmp_path: Path) -> None:
     small = ContainerRunner(DockerSandbox(docker_image, memory="64m"))
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     hog = "x = b'x' * (400 << 20); print(len(x))"
     record = run_check(definition("python", "-c", hog), tree, COMMIT, run_dir, "evidence", small)
-    assert record.outcome is CheckOutcome.INCONCLUSIVE
+    assert record.outcome is CheckOutcome.FAILED
     assert record.detail == "killed by the memory limit"
+
+
+def test_a_log_that_cannot_be_opened_is_an_environment_error(
+    runner: ContainerRunner, tree: Path, tmp_path: Path
+) -> None:
+    outcome, status, detail = runner.execute(sh("true"), tree, tmp_path / "missing" / "x.log")
+    assert (outcome, status) == (CheckOutcome.ENVIRONMENT_ERROR, None)
+    assert detail.startswith("the sandbox failed:")
 
 
 def test_a_tree_the_check_locked_can_still_be_removed(

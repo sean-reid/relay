@@ -1,9 +1,25 @@
+import resource
+import shutil
+import signal
 import stat
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
-from sandbox_fixtures import Run, connect, first, running, serving, snapshot, stop, wait_for
+from sandbox_fixtures import (
+    Run,
+    connect,
+    first,
+    leftovers,
+    running,
+    serving,
+    snapshot,
+    stop,
+    wait_for,
+)
 
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.dockerio import docker
@@ -90,17 +106,144 @@ def test_a_copy_that_grew_too_large_is_refused(run: Run, tree: Path, docker_imag
     assert snapshot(tree) == before
 
 
-def test_an_out_directory_that_grew_too_large_is_refused(
+def test_an_out_directory_with_too_many_bytes_is_refused(
     run: Run, tree: Path, docker_image: str
 ) -> None:
     before = snapshot(tree)
-    limited = DockerSandbox(docker_image, max_bytes=1 << 20, max_entries=50)
-    with pytest.raises(RefusedError, match="out"):
+    limited = DockerSandbox(docker_image, max_bytes=1 << 20)
+    with pytest.raises(RefusedError, match="out holds more than 1048576 bytes"):
         run("echo edited > README.md; head -c 3000000 /dev/zero > /relay/out/big", sandbox=limited)
     assert snapshot(tree) == before
+
+
+def test_an_out_directory_with_too_many_entries_is_refused(
+    run: Run, tree: Path, docker_image: str, tmp_path: Path
+) -> None:
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    limited = DockerSandbox(docker_image, max_entries=50)
     script = "i=0; while [ $i -lt 80 ]; do : > /relay/out/f$i; i=$((i+1)); done"
-    with pytest.raises(RefusedError, match="out"):
-        run(script, sandbox=limited)
+    with pytest.raises(RefusedError, match="out holds more than 50 entries"):
+        run(script, sandbox=limited, out=fresh)
+
+
+def test_a_tree_already_over_the_limits_passes_when_left_alone(
+    run: Run, tree: Path, docker_image: str
+) -> None:
+    (tree / "bulk").mkdir()
+    for number in range(100):
+        (tree / "bulk" / f"f{number}").write_text("x")
+    (tree / "big").write_bytes(b"\0" * 3_000_000)
+    limited = DockerSandbox(docker_image, max_entries=30, max_bytes=1 << 20)
+    status, _ = run("echo edited > README.md", sandbox=limited)
+    assert status == 0
+    assert (tree / "README.md").read_text() == "edited\n"
+    assert (tree / "big").stat().st_size == 3_000_000
+
+
+def test_growth_is_measured_beyond_what_was_staged(run: Run, tree: Path, docker_image: str) -> None:
+    (tree / "bulk").mkdir()
+    for number in range(100):
+        (tree / "bulk" / f"f{number}").write_text("x")
+    before = snapshot(tree)
+    limited = DockerSandbox(docker_image, max_entries=30)
+    with pytest.raises(RefusedError, match="the copy holds more than 30 entries"):
+        run("i=0; while [ $i -lt 60 ]; do : > bulk/n$i; i=$((i+1)); done", sandbox=limited)
+    assert snapshot(tree) == before
+
+
+def test_an_out_directory_left_unreadable_is_opened_and_removable(run: Run, out: Path) -> None:
+    run(
+        "echo x > /relay/out/f; chmod 000 /relay/out/f; mkdir /relay/out/d; echo y > /relay/out/d/z; chmod 000 /relay/out/d"
+    )
+    assert (out / "f").read_text() == "x\n"
+    assert (out / "d" / "z").read_text() == "y\n"
+    shutil.rmtree(out)
+
+
+def test_a_path_too_long_to_stat_is_refused(run: Run, tree: Path) -> None:
+    before = snapshot(tree)
+    script = "i=0; while [ $i -lt 3000 ]; do mkdir d && cd d || exit 1; i=$((i+1)); done"
+    with pytest.raises(RefusedError, match="cannot be read"):
+        run(script)
+    assert snapshot(tree) == before
+
+
+def test_a_container_that_is_still_running_is_never_a_status(
+    sandbox: DockerSandbox, tree: Path, out: Path, tmp_path: Path
+) -> None:
+    errors: list[BaseException] = []
+
+    def go() -> None:
+        try:
+            sandbox.run(
+                ["sleep", "30"],
+                tree,
+                env={},
+                files={},
+                out=out,
+                gateway_port=None,
+                timeout_seconds=120,
+                log=tmp_path / "log",
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    box = wait_for(lambda: first("--filter", "name=relay-run-"))
+    attach = f"start --attach {box}"
+    wait_for(lambda: "attached" if subprocess.run(["pgrep", "-f", attach]).returncode == 0 else "")
+    subprocess.run(["pkill", "-9", "-f", attach], check=False)
+    thread.join(60)
+    assert len(errors) == 1
+    assert isinstance(errors[0], SandboxError)
+    assert "did not run to the end" in str(errors[0])
+
+
+def test_a_log_that_cannot_be_written_stops_the_run_without_blocking(
+    sandbox: DockerSandbox, tree: Path, out: Path, tmp_path: Path
+) -> None:
+    previous = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    started = time.monotonic()
+    log = tmp_path / "log"
+    resource.setrlimit(resource.RLIMIT_FSIZE, (4096, hard))
+    try:
+        with pytest.raises(SandboxError, match="could not write the log"):
+            sandbox.run(
+                ["sh", "-c", "yes | head -c 3000000"],
+                tree,
+                env={},
+                files={},
+                out=out,
+                gateway_port=None,
+                timeout_seconds=120,
+                log=log,
+            )
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, previous)
+    assert time.monotonic() - started < 60
+
+
+def test_the_pre_flight_container_has_no_network_and_leaves_nothing(
+    sandbox: DockerSandbox, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def recording(*args: str, **options: object) -> str:
+        calls.append(args)
+        return docker(*args, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("relay_controller.container.docker", recording)
+    assert sandbox.runnable("sh", tree)
+    assert not sandbox.runnable("no-such-program", tree)
+    creates = [call for call in calls if call[0] == "create"]
+    assert len(creates) == 2
+    for call in creates:
+        assert call[call.index("--network") + 1] == "none"
+    assert leftovers() == []
 
 
 def test_a_flood_of_output_is_cut_and_the_container_still_finishes(

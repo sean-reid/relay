@@ -5,7 +5,7 @@ import filecmp
 import os
 import shutil
 import stat
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,21 +51,59 @@ def _unreadable(error: OSError) -> RefusedError:
     return RefusedError(f"{error.filename} cannot be read: {error.strerror}")
 
 
-def _raise(error: OSError) -> None:
-    raise _unreadable(error)
+def prepare(root: Path) -> None:
+    """Open up `root` for reading, refusing what cannot be opened."""
+    try:
+        open_up(root)
+    except OSError as error:
+        raise _unreadable(error) from error
 
 
-def _entries(
-    root: Path, skip_git: bool, onerror: Callable[[OSError], None] | None = None
-) -> dict[str, os.stat_result]:
+@dataclass(frozen=True)
+class Budget:
+    """What a walk may count beyond `base_entries` and `base_bytes` before it stops."""
+
+    label: str
+    limits: Limits
+    base_entries: int = 0
+    base_bytes: int = 0
+
+    def check(self, entries: int, size: int) -> None:
+        if entries - self.base_entries > self.limits.max_entries:
+            raise _refuse(self.label, f"holds more than {self.limits.max_entries} entries")
+        if size - self.base_bytes > self.limits.max_bytes:
+            raise _refuse(self.label, f"holds more than {self.limits.max_bytes} bytes")
+
+
+def _entries(root: Path, skip_git: bool, budget: Budget | None = None) -> dict[str, os.stat_result]:
+    """Every entry under `root` by relative path, counted as it is found.
+
+    With a budget the contents are untrusted: a failure to read becomes a refusal and the
+    walk stops the moment a limit is crossed.
+    """
     found: dict[str, os.stat_result] = {}
-    for directory, names, files in os.walk(root, followlinks=False, onerror=onerror):
-        if skip_git:
-            names[:] = [name for name in names if name.lower() != GIT]
-            files = [name for name in files if name.lower() != GIT]
-        for name in (*names, *files):
-            path = Path(directory, name)
-            found[path.relative_to(root).as_posix()] = path.lstat()
+    entries = size = 0
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as listing:
+                for entry in listing:
+                    if skip_git and entry.name.lower() == GIT:
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    found[Path(entry.path).relative_to(root).as_posix()] = info
+                    entries += 1
+                    if stat.S_ISREG(info.st_mode):
+                        size += info.st_size
+                    elif stat.S_ISDIR(info.st_mode):
+                        pending.append(Path(entry.path))
+                    if budget is not None:
+                        budget.check(entries, size)
+        except OSError as error:
+            if budget is None:
+                raise
+            raise _unreadable(error) from error
     return found
 
 
@@ -73,14 +111,8 @@ def _refuse(relative: str, why: str) -> RefusedError:
     return RefusedError(f"{relative} {why}")
 
 
-def _bounded(found: dict[str, os.stat_result], limits: Limits, name: str) -> None:
-    if len(found) > limits.max_entries:
-        raise _refuse(
-            name, f"holds {len(found)} entries, more than the {limits.max_entries} allowed"
-        )
-    size = sum(info.st_size for info in found.values() if stat.S_ISREG(info.st_mode))
-    if size > limits.max_bytes:
-        raise _refuse(name, f"holds {size} bytes, more than the {limits.max_bytes} allowed")
+def _size(found: dict[str, os.stat_result]) -> int:
+    return sum(info.st_size for info in found.values() if stat.S_ISREG(info.st_mode))
 
 
 def _check(
@@ -88,9 +120,7 @@ def _check(
     copy: Path,
     before: dict[str, os.stat_result],
     after: dict[str, os.stat_result],
-    limits: Limits,
 ) -> None:
-    _bounded(after, limits, "the copy")
     for relative, info in after.items():
         if GIT in (part.lower() for part in relative.split("/")):
             raise _refuse(relative, "is a repository entry")
@@ -139,14 +169,15 @@ def _delete(tree: Path, gone: Iterable[str]) -> None:
 
 
 def merge(tree: Path, copy: Path, limits: Limits) -> None:
-    """Make `tree` match `copy`, or raise RefusedError and leave `tree` as it was."""
-    try:
-        open_up(copy)
-    except OSError as error:
-        raise _unreadable(error) from error
+    """Make `tree` match `copy`, or raise RefusedError and leave `tree` as it was.
+
+    The limits apply to what the copy holds beyond the tree it was staged from.
+    """
+    prepare(copy)
     before = _entries(tree, skip_git=True)
-    after = _entries(copy, skip_git=False, onerror=_raise)
-    _check(tree, copy, before, after, limits)
+    budget = Budget("the copy", limits, len(before), _size(before))
+    after = _entries(copy, skip_git=False, budget=budget)
+    _check(tree, copy, before, after)
     _delete(tree, set(before) - set(after))
     for relative in sorted(after, key=_depth):
         info = after[relative]
@@ -167,8 +198,8 @@ def merge(tree: Path, copy: Path, limits: Limits) -> None:
 
 def check_output(out: Path, limits: Limits) -> None:
     """The directory a sandbox wrote results into holds only directories and plain files."""
-    found = _entries(out, skip_git=False, onerror=_raise)
-    _bounded(found, limits, "out")
+    prepare(out)
+    found = _entries(out, skip_git=False, budget=Budget("out", limits))
     for relative, info in found.items():
         if stat.S_ISREG(info.st_mode):
             if info.st_nlink > 1:

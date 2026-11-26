@@ -1,5 +1,6 @@
 """Run acceptance checks in a container with no network."""
 
+import contextlib
 from pathlib import Path
 
 from relay_controller.checks import _is_regular
@@ -7,8 +8,6 @@ from relay_controller.container import DockerSandbox, SandboxError
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
 ENVIRONMENT = {"LANG": "C.UTF-8", "PYTHONPYCACHEPREFIX": "/tmp/pycache"}
-KILLED = 9
-SIGNAL_STATUSES = range(129, 193)
 
 Result = tuple[CheckOutcome, int | None, str]
 
@@ -20,8 +19,9 @@ class ContainerRunner:
     def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Result:
         try:
             return self._execute(definition, tree, log)
-        except (SandboxError, ValueError) as error:
-            log.touch()
+        except (SandboxError, ValueError, OSError) as error:
+            with contextlib.suppress(OSError):
+                log.touch()
             return CheckOutcome.ENVIRONMENT_ERROR, None, f"the sandbox failed: {error}"
 
     def _execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Result:
@@ -41,9 +41,7 @@ class ContainerRunner:
             detail = f"timed out after {definition.timeout_seconds} seconds"
             return CheckOutcome.INCONCLUSIVE, None, detail
         if finished.oom_killed:
-            return CheckOutcome.INCONCLUSIVE, -KILLED, "killed by the memory limit"
-        if status in SIGNAL_STATUSES:
-            return CheckOutcome.INCONCLUSIVE, 128 - status, f"killed by signal {status - 128}"
+            return CheckOutcome.FAILED, status, "killed by the memory limit"
         if status != 0:
             return CheckOutcome.FAILED, status, f"exited with status {status}"
         missing = [path for path in definition.required_outputs if not _is_regular(tree, path)]
