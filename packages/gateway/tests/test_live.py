@@ -186,10 +186,12 @@ def test_a_real_streamed_request_settles_at_the_price_of_its_real_usage(live: Li
     print(f"\nstream: reserved {admitted['reserved']} settled {settled['settled']} nanodollars")
 
 
-def test_a_real_agent_job_is_fully_accounted(live: Live, tmp_path: Path) -> None:
+def test_a_real_agent_job_is_fully_accounted(
+    live: Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sdk = pytest.importorskip("claude_agent_sdk")
     binding, token = live.attempt("agent", 8_192)
-    os.environ.pop("ANTHROPIC_API_KEY", None)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     workdir = tmp_path / "work"
     workdir.mkdir()
     options = sdk.ClaudeAgentOptions(
@@ -241,11 +243,20 @@ _PUBLISHED = {
 }
 
 
-def _published_nanos(usage: dict[str, int]) -> int:
+_TOKEN_KEYS = (
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "output_tokens",
+)
+
+
+def _published_nanos(usage: dict[str, int | None]) -> int:
+    counts = {key: usage.get(key) or 0 for key in _TOKEN_KEYS}
     prompt = (
-        usage["input_tokens"]
-        + usage["cache_creation_input_tokens"]
-        + usage["cache_read_input_tokens"]
+        counts["input_tokens"]
+        + counts["cache_creation_input_tokens"]
+        + counts["cache_read_input_tokens"]
     )
     rates = {
         k: Decimal(v)
@@ -254,10 +265,10 @@ def _published_nanos(usage: dict[str, int]) -> int:
     per_million = Decimal(1_000_000)
     return ceil_nanos(
         (
-            usage["input_tokens"] * rates["input"]
-            + usage["cache_creation_input_tokens"] * rates["write_5m"]
-            + usage["cache_read_input_tokens"] * rates["read"]
-            + usage["output_tokens"] * rates["output"]
+            counts["input_tokens"] * rates["input"]
+            + counts["cache_creation_input_tokens"] * rates["write_5m"]
+            + counts["cache_read_input_tokens"] * rates["read"]
+            + counts["output_tokens"] * rates["output"]
         )
         / per_million
     )
@@ -363,16 +374,47 @@ def traced(live: Live, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return arrivals
 
 
-def _terminate_children() -> None:
-    """Stop every child of this process, which at this point is the agent CLI."""
-    found = subprocess.run(
-        ["pgrep", "-P", str(os.getpid())], capture_output=True, text=True, check=False
-    )
-    for pid in (int(line) for line in found.stdout.split()):
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            continue
+def _process_table() -> dict[int, int]:
+    """Every process's parent, by pid. Empty when ps is unavailable."""
+    try:
+        found = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        return {}
+    pairs = [line.split() for line in found.stdout.splitlines()]
+    return {int(pid): int(parent) for pid, parent in (p for p in pairs if len(p) == 2)}
+
+
+def _children_of_self() -> set[int]:
+    return {pid for pid, parent in _process_table().items() if parent == os.getpid()}
+
+
+def _stop(roots: set[int]) -> None:
+    """Terminate these processes and their descendants, escalating to a kill after a few seconds."""
+    table = _process_table()
+    doomed = set(roots)
+    while grown := {pid for pid, parent in table.items() if parent in doomed} - doomed:
+        doomed |= grown
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        alive = {pid for pid in doomed if _alive(pid)}
+        for pid in alive:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                continue
+        deadline = time.monotonic() + 3
+        while alive and time.monotonic() < deadline:
+            alive = {pid for pid in alive if _alive(pid)}
+            time.sleep(0.1)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
 def _wait_resolved(live: Live, scope: str, arrivals: list[dict[str, Any]]) -> None:
@@ -423,20 +465,27 @@ def _concurrency(
 
 
 def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
-    live: Live, traced: list[dict[str, Any]], tmp_path: Path
+    live: Live, traced: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sdk = pytest.importorskip("claude_agent_sdk")
     binding, token = live.attempt("tools", 8_192)
-    os.environ.pop("ANTHROPIC_API_KEY", None)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     workdir = tmp_path / "work"
     workdir.mkdir()
+    inside = f"{workdir.resolve()}/**"
     (workdir / "a.txt").write_text("12\n7\n30\n")
     (workdir / "b.txt").write_text("5\n18\n9\n")
     options = sdk.ClaudeAgentOptions(
         model=MODEL,
         cwd=str(workdir),
         tools=["Read", "Write", "Bash"],
-        allowed_tools=["Read", "Write", "Bash(sort:*)", "Bash(wc:*)"],
+        allowed_tools=[
+            f"Read(/{inside})",
+            f"Edit(/{inside})",
+            "Bash(sort -n -c total.txt)",
+            "Bash(wc -l < total.txt)",
+            "Bash(wc -l total.txt)",
+        ],
         setting_sources=[],
         strict_mcp_config=True,
         permission_mode="dontAsk",
@@ -449,9 +498,13 @@ def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
         "Then run `sort -n -c total.txt && wc -l < total.txt` and reply with the line count."
     )
 
+    before = _children_of_self()
+    agent_pids: set[int] = set()
+
     async def run() -> Any:
         result = None
         async for message in sdk.query(prompt=prompt, options=options):
+            agent_pids.update(_children_of_self() - before)
             if isinstance(message, sdk.ResultMessage):
                 result = message
         return result
@@ -459,13 +512,17 @@ def test_a_multi_turn_agent_job_with_tools_is_fully_accounted(
     scope = binding.attempt_scope
     started = time.monotonic()
     timed_out = False
+    finished = False
     result = None
     try:
         result = asyncio.run(asyncio.wait_for(run(), timeout=300))
+        finished = True
     except TimeoutError:
         timed_out = True
+    finally:
         live.gateway.revoke(scope)
-        _terminate_children()
+        if not finished:
+            _stop(agent_pids | (_children_of_self() - before))
     mine = [arrival for arrival in traced if arrival["attempt"] == scope]
     _wait_resolved(live, scope, mine)
     audit = [entry for entry in live.gateway.audit if entry["attempt"] == scope]
