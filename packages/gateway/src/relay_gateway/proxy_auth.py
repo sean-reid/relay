@@ -18,7 +18,11 @@ def _refuse(message: str, code: int) -> ProxyException:
 
 
 async def user_api_key_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
+    from relay_gateway.proxy_hooks import registered
+
     gateway = current()
+    if not registered():
+        raise _refuse("the metering hook is not installed; nothing is served", 403)
     token = api_key.removeprefix("Bearer ").strip()
     binding = gateway.credentials.resolve(token, gateway.clock())
     if binding is None:

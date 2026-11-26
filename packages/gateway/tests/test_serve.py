@@ -1,17 +1,27 @@
 """The launcher: start in process, serve through the fake provider, settle, revoke, stop."""
 
+import os
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
 
 import httpx
+import litellm
 import pytest
 
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
-from relay_gateway.serve import Limits, Serving, run_app, serving
+from relay_gateway.proxy_hooks import hooks
+from relay_gateway.serve import (
+    AlreadyServingError,
+    AttemptRevokedError,
+    Limits,
+    Serving,
+    run_app,
+    serving,
+)
 from relay_gateway.usage import normalize
 
 MODEL = "claude-sonnet-5-5"
@@ -98,11 +108,15 @@ def test_a_request_settles_and_a_revoked_credential_is_refused(
 
 def test_a_second_launch_in_the_same_process_works(upstream: tuple[FakeUpstream, str]) -> None:
     _, api_base = upstream
+    expected = settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
     for name in ("first", "second"):
         binding = _binding(name)
         with serving(api_base=api_base, count_tokens=_count) as handle:
             token = handle.issue(binding, LIMITS, timedelta(minutes=5))
             assert _post(handle, token).status_code == 200
+            assert handle.drain(binding)
+            spent = handle.spent(binding)
+            assert (spent.requests, spent.nanos) == (1, expected)
 
 
 def test_the_attempt_limit_bounds_what_a_credential_can_spend(
@@ -120,3 +134,52 @@ def test_a_missing_provider_key_is_refused_up_front(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("RELAY_PROVIDER_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="RELAY_PROVIDER_API_KEY"), serving():
         pass
+
+
+def test_a_second_gateway_is_refused_while_one_is_serving(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        with pytest.raises(AlreadyServingError), serving(api_base=api_base, count_tokens=_count):
+            pass
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        assert _post(handle, token).status_code == 200
+    with serving(api_base=api_base, count_tokens=_count):
+        pass
+
+
+def test_a_request_is_refused_and_not_forwarded_when_the_hook_is_gone(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(_binding(), LIMITS, timedelta(minutes=5))
+        litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
+        response = _post(handle, token)
+        assert response.status_code == 403, response.text
+        assert "metering hook" in response.text
+    assert fake.sent() == []
+
+
+def test_the_environment_is_restored_on_exit(
+    upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, api_base = upstream
+    monkeypatch.setenv("DATABASE_URL", "postgres://kept")
+    monkeypatch.delenv("CONFIG_FILE_PATH", raising=False)
+    with serving(api_base=api_base, count_tokens=_count):
+        assert "DATABASE_URL" not in os.environ
+        assert "CONFIG_FILE_PATH" in os.environ
+    assert os.environ["DATABASE_URL"] == "postgres://kept"
+    assert "CONFIG_FILE_PATH" not in os.environ
+
+
+def test_issuing_for_a_revoked_attempt_is_an_error(upstream: tuple[FakeUpstream, str]) -> None:
+    _, api_base = upstream
+    binding = _binding()
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        handle.issue(binding, LIMITS, timedelta(minutes=5))
+        handle.revoke(binding)
+        with pytest.raises(AttemptRevokedError, match=binding.attempt_scope):
+            handle.issue(binding, LIMITS, timedelta(minutes=5))

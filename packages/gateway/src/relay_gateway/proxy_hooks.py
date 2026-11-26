@@ -288,3 +288,8 @@ def _provider_error_type(error: object) -> str | None:
 
 
 hooks = RelayHooks()
+
+
+def registered() -> bool:
+    """Whether the metering hook is installed exactly once, so every request is admitted."""
+    return sum(callback is hooks for callback in litellm.callbacks) == 1

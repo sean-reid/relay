@@ -65,6 +65,10 @@ class Admitter:
         with self._lock:
             self._revoked.add(attempt_scope)
 
+    def is_revoked(self, attempt_scope: str) -> bool:
+        with self._lock:
+            return attempt_scope in self._revoked
+
     def admit(
         self,
         binding: AttemptBinding,

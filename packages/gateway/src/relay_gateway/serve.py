@@ -23,11 +23,28 @@ from relay_gateway.ledger import MemoryLedger
 from relay_gateway.pricing import PriceCatalog
 from relay_gateway.provider_count import provider_counter
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV, render_config
-from relay_gateway.proxy_hooks import hooks
+from relay_gateway.proxy_hooks import hooks, registered
 from relay_gateway.runtime import Gateway, TokenCounter, configure
 
 _START_SECONDS = 30
 _STOP_SECONDS = 10
+
+
+class AttemptRevokedError(Exception):
+    pass
+
+
+class AlreadyServingError(RuntimeError):
+    pass
+
+
+_serving = threading.Lock()
+_ENV_KEYS = (
+    "CONFIG_FILE_PATH",
+    "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY",
+    "LITELLM_TELEMETRY",
+    "DATABASE_URL",
+)
 
 
 class Limits(Contract):
@@ -67,6 +84,8 @@ class Serving:
 
     def issue(self, binding: AttemptBinding, limits: Limits, ttl: timedelta) -> str:
         """Set the ledger limits for the binding's scopes and mint its credential."""
+        if self.gateway.admitter.is_revoked(binding.attempt_scope):
+            raise AttemptRevokedError(f"{binding.attempt_scope} was revoked and admits nothing")
         ceilings = (limits.month, limits.run, limits.task, limits.attempt)
         for scope, ceiling in zip(binding.scopes, ceilings, strict=True):
             self.ledger.set_limit(scope, ceiling)
@@ -149,7 +168,25 @@ def serving(
     The provider key is read from `RELAY_PROVIDER_API_KEY` here and by the proxy, never passed on.
     Without `count_tokens`, prompt tokens are counted by the provider at `api_base`.
     """
-    catalog = catalog or load_catalog()
+    if not _serving.acquire(blocking=False):
+        raise AlreadyServingError("a gateway is already serving in this process")
+    saved = {key: os.environ.get(key) for key in _ENV_KEYS}
+    try:
+        with _started(host, api_base, count_tokens, catalog or load_catalog()) as handle:
+            yield handle
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        _serving.release()
+
+
+@contextmanager
+def _started(
+    host: str, api_base: str | None, count_tokens: TokenCounter | None, catalog: PriceCatalog
+) -> Iterator[Serving]:
     key = os.environ.get(PROVIDER_KEY_ENV)
     if not key:
         raise RuntimeError(f"{PROVIDER_KEY_ENV} is not set")
@@ -174,6 +211,8 @@ def serving(
         litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
         try:
             with run_app(proxy_server.app, host) as port:
+                if not registered():
+                    raise RuntimeError("the metering hook is not installed after startup")
                 yield Serving(gateway=gateway, ledger=ledger, host=host, port=port)
         finally:
             litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
