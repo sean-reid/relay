@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_fixtures import sandbox_image
+from slice_support import init_repo, submit_local_slice
 
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
@@ -14,6 +16,7 @@ from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest, Task
 from relay_gateway.fake_provider import COUNTED_TOKENS, FakeUpstream
 from relay_gateway.serve import Serving, run_app, serving
+from relay_store.local import LocalStore
 from relay_worker import SdkWorker
 from relay_worker.sandbox import Sandbox
 from repo_fixture import isolated_git
@@ -47,6 +50,41 @@ def gateway(upstream: tuple[FakeUpstream, str]) -> Iterator[Serving]:
         patch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
         with serving(api_base=upstream[1], count_tokens=_count) as handle:
             yield handle
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> LocalStore:
+    return LocalStore(tmp_path / "store")
+
+
+@pytest.fixture
+def submit_one(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
+    """Submit the first task of the local-slice handoff, alone, optionally altered."""
+    repo = init_repo(tmp_path / "project")
+
+    def submit(
+        acceptance: Callable[[dict[str, Any]], None] | None = None,
+        manifest: Callable[[dict[str, Any]], None] | None = None,
+    ) -> str:
+        def first_task(run: dict[str, Any]) -> None:
+            run["tasks"] = run["tasks"][:1]
+            run["execution"]["max_semantic_attempts_per_task"] = 1
+            if manifest is not None:
+                manifest(run)
+
+        def only_its_check(checks: dict[str, Any]) -> None:
+            checks["checks"] = checks["checks"][:1]
+            if acceptance is not None:
+                acceptance(checks)
+
+        return submit_local_slice(repo, store, first_task, only_its_check)
+
+    return submit
+
+
+@pytest.fixture(scope="session")
+def docker_image() -> str:
+    return sandbox_image()
 
 
 @pytest.fixture(scope="module")

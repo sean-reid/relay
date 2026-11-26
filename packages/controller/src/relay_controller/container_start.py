@@ -3,6 +3,7 @@
 import contextlib
 import subprocess
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -53,8 +54,26 @@ def _finished(name: str) -> Finished:
         raise SandboxError(f"docker reported an exit status of {fields[1]!r}") from error
 
 
+@contextlib.contextmanager
+def _open_log(log: Path, failed: threading.Event) -> Iterator[BinaryIO]:
+    """The log for writing. An open that fails raises SandboxError; a close that fails, because
+    buffered bytes cannot be written, marks `failed` like a write that failed."""
+    try:
+        sink = log.open("wb")
+    except OSError as error:
+        raise SandboxError(f"could not write the log {log}") from error
+    try:
+        yield sink
+    finally:
+        try:
+            sink.close()
+        except OSError:
+            failed.set()
+
+
 def start(name: str, timeout_seconds: float, log: Path, max_log_bytes: int) -> Finished:
-    with log.open("wb") as sink:
+    failed = threading.Event()
+    with _open_log(log, failed) as sink:
         try:
             client = subprocess.Popen(
                 ["docker", "start", "--attach", name],
@@ -65,7 +84,7 @@ def start(name: str, timeout_seconds: float, log: Path, max_log_bytes: int) -> F
         except OSError as error:
             raise SandboxError(f"docker start failed: {error}") from error
         assert client.stdout is not None
-        cut, failed = threading.Event(), threading.Event()
+        cut = threading.Event()
         reader = threading.Thread(
             target=_drain, args=(client.stdout, sink, max_log_bytes, cut, failed), daemon=True
         )

@@ -100,6 +100,22 @@ class MemoryLedger:
                 else current.model_copy(update={"limit": limit})
             )
 
+    def seed(self, scope: str, spent: int) -> None:
+        """Count spend a scope made before this ledger existed.
+
+        Repeating a seed changes nothing, and a seed never lowers what the scope has settled.
+        A scope created here has a limit of zero until `set_limit` gives it one.
+        """
+        if spent < 0:
+            raise LedgerError("spend is a non-negative amount")
+        with self._lock:
+            current = self._allowances.get(scope)
+            self._allowances[scope] = (
+                Allowance(scope=scope, limit=0, settled=spent)
+                if current is None
+                else current.model_copy(update={"settled": max(current.settled, spent)})
+            )
+
     def reserve(
         self,
         request_id: str,

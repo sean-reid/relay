@@ -1,15 +1,21 @@
 """A run as its owner reads it, built only from what the store holds."""
 
+import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from relay_domain.base import Contract
 from relay_domain.events import EntityKind, Event
 from relay_domain.states import RunState
+from relay_store.evidence import EVIDENCE_DIRECTORY, read_evidence
 from relay_store.local import LocalStore
 
 OWNER_ZONE = ZoneInfo("America/Los_Angeles")
+EVIDENCE_COUNTS = ("turns", "requests", "input_tokens", "output_tokens")
+EVIDENCE_TEXT = ("model", "effort")
+USD = re.compile(r"\d{1,15}\.\d{2,12}")
 
 
 def build(store: LocalStore, reference: str) -> dict[str, Any]:
@@ -18,6 +24,7 @@ def build(store: LocalStore, reference: str) -> dict[str, Any]:
     manifest = store.manifest(run.input_revision)
     records = {record.task_id: record for record in store.tasks(run.run_id)}
     candidate = store.candidate(run.run_id)
+    evidence = _evidence(store.run_directory(run.run_id) / EVIDENCE_DIRECTORY)
     return {
         "run": run.model_dump(mode="json"),
         "tasks": [
@@ -31,7 +38,10 @@ def build(store: LocalStore, reference: str) -> dict[str, Any]:
                 "checks": list(task.acceptance_checks),
                 "record": _dump(records.get(task.id)),
                 "attempts": [
-                    attempt.model_dump(mode="json")
+                    {
+                        **attempt.model_dump(mode="json"),
+                        "evidence": evidence.get((attempt.task_id, attempt.attempt_id)),
+                    }
                     for attempt in store.attempts(run.run_id, task.id)
                 ],
             }
@@ -42,6 +52,36 @@ def build(store: LocalStore, reference: str) -> dict[str, Any]:
         "inputs": store.index(run.input_revision).model_dump(mode="json"),
         "events": [event.model_dump(mode="json") for event in store.events(run.run_id)],
     }
+
+
+def _evidence(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """What each attempt's evidence file says, keyed by the task and attempt ids inside it.
+
+    A file that cannot be read, or a field of the wrong type, leaves that attempt's cells empty
+    and nothing else.
+    """
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    for _, data in read_evidence(directory):
+        if data is None:
+            continue
+        task, attempt = data.get("task_id"), data.get("attempt_id")
+        if isinstance(task, str) and isinstance(attempt, str):
+            found[task, attempt] = _fields(data)
+    return found
+
+
+def _fields(data: dict[str, Any]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for name in EVIDENCE_TEXT:
+        value = data.get(name)
+        fields[name] = value if isinstance(value, str) else None
+    for name in EVIDENCE_COUNTS:
+        value = data.get(name)
+        counted = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        fields[name] = value if counted else None
+    cost = data.get("ledger_usd")
+    fields["ledger_usd"] = cost if isinstance(cost, str) and USD.fullmatch(cost) else None
+    return fields
 
 
 def pull_request(events: tuple[Event, ...]) -> str | None:
@@ -159,19 +199,33 @@ def _attempt_lines(tasks: list[dict[str, Any]]) -> list[str]:
     attempts = [attempt for task in tasks for attempt in task["attempts"]]
     if not attempts:
         return []
+    metered = any(attempt["evidence"] for attempt in attempts)
+    heads = ["Attempt", "State", "Base", "Candidate", "Checks", "Why"]
+    if metered:
+        heads += ["Model", "Effort", "Turns", "Requests", "Input tokens", "Output tokens", "Cost"]
     return [
         "## Attempts",
         "",
-        "| Attempt | State | Base | Candidate | Checks | Why |",
-        "| --- | --- | --- | --- | --- | --- |",
+        f"| {' | '.join(heads)} |",
+        f"|{' --- |' * len(heads)}",
         *(
             f"| {attempt['attempt_id']} | {attempt['state']} | `{attempt['base_commit']}` "
             f"| {_commit(attempt['result'] and attempt['result']['candidate_commit'])} "
             f"| {_cell(_checks(attempt['checks']))} | {_cell(attempt['detail'])} |"
+            + (_metered(attempt["evidence"]) if metered else "")
             for attempt in attempts
         ),
         "",
     ]
+
+
+def _metered(evidence: dict[str, Any] | None) -> str:
+    found = evidence or {}
+    cost = found.get("ledger_usd")
+    shown = [found.get(name) for name in (*EVIDENCE_TEXT, *EVIDENCE_COUNTS)]
+    cells = [_cell(str(value)) if value is not None else "" for value in shown]
+    cells.append(f"${cost}" if cost else "")
+    return "".join(f" {cell} |" for cell in cells)
 
 
 def _commit(commit: str | None) -> str:

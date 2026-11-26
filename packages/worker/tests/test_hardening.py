@@ -127,7 +127,9 @@ def test_an_evidence_file_that_cannot_be_written_does_not_replace_the_result(
     make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
 ) -> None:
     def behave(tree: Path, out: Path) -> int | None:
-        _log(tmp_path, assignment).with_suffix(".json").mkdir()
+        target = _log(tmp_path, assignment).with_suffix(".json")
+        target.unlink()
+        target.mkdir()
         return writes()(tree, out)
 
     result = make_worker(ScriptedSandbox(behave)).work(assignment)

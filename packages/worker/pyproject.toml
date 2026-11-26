@@ -13,13 +13,18 @@ dependencies = [
   "relay-domain",
   "relay-controller",
   "relay-gateway",
+  "relay-store",
   "pydantic>=2.14.4",
 ]
+
+[project.scripts]
+relay-worker = "relay_worker.main:main"
 
 [tool.uv.sources]
 relay-domain = { workspace = true }
 relay-controller = { workspace = true }
 relay-gateway = { workspace = true }
+relay-store = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/relay_worker"]

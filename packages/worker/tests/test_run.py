@@ -1,0 +1,500 @@
+"""relay-worker's refusals and route overrides, with no Docker."""
+
+import contextlib
+import fcntl
+import os
+import signal
+import threading
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from scripted import ScriptedSandbox, writes
+from slice_support import scripted
+
+from relay_controller.local import carry
+from relay_domain.manifest import RunManifest
+from relay_domain.runs import RunRecord
+from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_gateway.serve import Serving
+from relay_store.local import LocalStore
+from relay_worker import DEFAULT_ROUTES, RouteError, SdkWorker
+from relay_worker.main import main
+from relay_worker.models import Evidence
+from relay_worker.run import Overrides, RefusedError, check_provider_base, work_run
+from relay_worker.summary import attempt_lines
+
+LIMIT = Decimal("50.00")
+T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("relay_worker.run.available", lambda: True)
+    monkeypatch.setattr("relay_worker.run.bind_address", lambda: "172.17.0.1")
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
+
+    def no_image(*args: Any, **kwargs: Any) -> str:
+        raise AssertionError("the run was refused after the image was built")
+
+    monkeypatch.setattr("relay_worker.run.build_image", no_image)
+
+
+def untouched(store: LocalStore, run_id: str) -> tuple[RunState, int]:
+    record = store.run(run_id)
+    return record.state, record.version
+
+
+def test_no_docker_refuses_before_the_run_is_touched(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("relay_worker.run.available", lambda: False)
+    run_id = submit_one()
+    before = untouched(store, run_id)
+    with pytest.raises(RefusedError, match="Docker is not available"):
+        work_run(store, run_id, month_limit_usd=LIMIT)
+    status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
+    assert status == 2
+    assert "Docker is not available" in capsys.readouterr().err
+    assert untouched(store, run_id) == before
+
+
+def test_no_provider_key_refuses_before_the_run_is_touched(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    before = untouched(store, run_id)
+    for value in (None, ""):
+        if value is None:
+            monkeypatch.delenv("RELAY_PROVIDER_API_KEY")
+        else:
+            monkeypatch.setenv("RELAY_PROVIDER_API_KEY", value)
+        status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
+        assert status == 2
+        assert "RELAY_PROVIDER_API_KEY is not set" in capsys.readouterr().err
+    assert untouched(store, run_id) == before
+
+
+def test_a_run_that_carry_would_not_work_is_refused(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    ticks = iter(range(100_000))
+    carry(store, run_id, scripted(), lambda: T0 + timedelta(seconds=next(ticks)))
+    assert store.run(run_id).state is RunState.PUBLISHING
+    before = untouched(store, run_id)
+    status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
+    assert status == 2
+    assert f"run {run_id} is publishing; only queued, running, verifying can be worked" in (
+        capsys.readouterr().err
+    )
+    assert untouched(store, run_id) == before
+
+
+def test_an_unknown_run_is_refused(ready: None, store: LocalStore, capsys: Any) -> None:
+    status = main(["run", "no-such-run", "--store", str(store.root), "--month-limit-usd", "5"])
+    assert status == 2
+    assert "no-such-run" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("limit", ["0", "-3", "lots", "nan", "inf"])
+def test_a_month_limit_that_is_not_a_positive_amount_is_refused(
+    limit: str, store: LocalStore, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["run", "r", "--store", str(store.root), "--month-limit-usd", limit])
+    assert stopped.value.code == 2
+    assert "positive amount in USD" in capsys.readouterr().err
+
+
+def test_overrides_replace_those_fields_of_every_route() -> None:
+    routes = Overrides(model="m", effort="high", max_turns=7, max_output_tokens=900).apply()
+    assert set(routes) == set(DEFAULT_ROUTES)
+    for route in routes.values():
+        assert (route.model, route.effort, route.max_turns, route.max_output_tokens) == (
+            "m",
+            "high",
+            7,
+            900,
+        )
+
+    kept = Overrides(effort="low").apply()
+    for policy, route in kept.items():
+        assert route == DEFAULT_ROUTES[policy].model_copy(update={"effort": "low"})
+    assert Overrides().apply() == dict(DEFAULT_ROUTES)
+
+
+def test_the_command_line_reaches_the_composition(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def record_options(given: LocalStore, reference: str, **options: Any) -> RunRecord:
+        seen.update(options, reference=reference)
+        return given.run(reference)
+
+    monkeypatch.setattr("relay_worker.main.work_run", record_options)
+    run_id = submit_one()
+    argv = ["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"]
+    assert main(argv) == 1
+    assert capsys.readouterr().out == f"run {run_id}  queued\n"
+    assert seen["month_limit_usd"] == Decimal(5)
+    assert seen["api_base"] is None
+    assert seen["routes"] == dict(DEFAULT_ROUTES)
+
+    main([*argv, "--model", "m", "--max-turns", "9", "--provider-base", "http://x"])
+    assert seen["api_base"] == "http://x"
+    assert {(route.model, route.max_turns) for route in seen["routes"].values()} == {("m", 9)}
+
+
+def test_an_unknown_model_or_effort_is_refused_by_the_worker(
+    gateway: Serving,
+    manifest: RunManifest,
+    commit: Callable[[Any, str], str],
+    tmp_path: Any,
+) -> None:
+    def worker(overrides: Overrides) -> SdkWorker:
+        return SdkWorker(
+            ScriptedSandbox(writes()),
+            gateway,
+            commit,
+            budget=manifest.budget,
+            execution=manifest.execution,
+            month_limit_usd=LIMIT,
+            evidence_dir=tmp_path / "evidence",
+            routes=overrides.apply(),
+        )
+
+    with pytest.raises(RouteError, match="not-a-model"):
+        worker(Overrides(model="not-a-model"))
+    with pytest.raises(RouteError, match="extreme"):
+        worker(Overrides(effort="extreme"))
+    worker(Overrides(model="claude-sonnet-5-5", effort="high"))
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--model", "not-a-model"],
+        ["--effort", "extreme"],
+        ["--model", "claude-opus-5-5", "--effort", "none"],
+    ],
+)
+def test_a_route_the_catalog_refuses_is_refused_before_anything_is_built(
+    flags: list[str],
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    before = untouched(store, run_id)
+    status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5", *flags])
+    assert status == 2
+    assert "standard-code@1" in capsys.readouterr().err
+    assert untouched(store, run_id) == before
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com/v1",
+        "http://10.0.0.5:8080",
+        "http://172.17.0.2:8080",
+        "http://127.0.0.1.evil.example",
+        "http://localhost.evil.example",
+        "http://localhost.",
+        "http://172.17.0.1.evil.example",
+        "http://127.1",
+        "ftp://localhost",
+        "https://user:secret@api.example.com",
+        "https://",
+        "localhost:9",
+        "http://host:notaport",
+    ],
+)
+def test_a_provider_base_that_would_leak_the_key_is_refused_before_anything_is_built(
+    url: str,
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    before = untouched(store, run_id)
+    argv = ["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"]
+    assert main([*argv, "--provider-base", url]) == 2
+    error = capsys.readouterr().err
+    assert "sk-ant" not in error
+    assert untouched(store, run_id) == before
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.example.com",
+        "http://127.0.0.1:8123",
+        "http://127.8.8.8",
+        "http://localhost:8123",
+        "HTTP://LOCALHOST:8080",
+        "http://[::1]:8123",
+        "http://172.17.0.1:8123",
+    ],
+)
+def test_an_https_or_local_provider_base_is_accepted(url: str, ready: None) -> None:
+    check_provider_base(url)
+
+
+def test_a_provider_base_is_announced_on_stderr_before_the_image_is_built(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    def stop(*args: Any, **kwargs: Any) -> str:
+        raise RefusedError("stopped at the build")
+
+    monkeypatch.setattr("relay_worker.run.build_image", stop)
+    with pytest.raises(RefusedError, match="stopped at the build"):
+        work_run(
+            store,
+            submit_one(),
+            month_limit_usd=LIMIT,
+            api_base="http://127.0.0.1:8123",
+            warn=seen.append,
+        )
+    assert seen == ["the provider key will be sent to http://127.0.0.1:8123"]
+
+
+def test_interrupts_and_other_errors_end_the_command_cleanly(
+    store: LocalStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["run", "r", "--store", str(store.root), "--month-limit-usd", "5"]
+
+    def interrupt(*args: Any, **kwargs: Any) -> RunRecord:
+        raise KeyboardInterrupt
+
+    def terminate(*args: Any, **kwargs: Any) -> RunRecord:
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise AssertionError("the signal did not interrupt")
+
+    def break_(*args: Any, **kwargs: Any) -> RunRecord:
+        raise ZeroDivisionError("boom")
+
+    before = signal.getsignal(signal.SIGTERM)
+    for work, status in ((interrupt, 130), (terminate, 130), (break_, 2)):
+        monkeypatch.setattr("relay_worker.main.work_run", work)
+        assert main(argv) == status
+        assert signal.getsignal(signal.SIGTERM) == before
+    assert "boom" in capsys.readouterr().err
+
+
+def test_a_summary_line_carries_no_control_characters_and_a_fifo_cannot_stall_it(
+    store: LocalStore, submit_one: Callable[..., str]
+) -> None:
+    run_id = submit_one()
+    record = store.run(run_id)
+    store.create(
+        TaskRecord(
+            schema_version="1.0",
+            run_id=run_id,
+            task_id="api",
+            input_revision=record.input_revision,
+            state=TaskState.RUNNING,
+            version=0,
+            updated_at=T0,
+        )
+    )
+    store.create(
+        AttemptRecord(
+            schema_version="1.0",
+            run_id=run_id,
+            task_id="api",
+            attempt_id="api-1",
+            number=1,
+            input_revision=record.input_revision,
+            state=AttemptState.CLAIMED,
+            version=0,
+            holder="local-worker",
+            fencing_token=1,
+            base_commit="1" * 40,
+            detail="bad\x1b[31m‮ text\nnext line " + "x" * 1000,
+            updated_at=T0,
+        )
+    )
+    evidence = Evidence(
+        run_id=run_id,
+        task_id="api",
+        attempt_id="api-1",
+        number=1,
+        model="m\x1b[0m\x07",
+        effort="medium",
+        max_output_tokens=1,
+        max_turns=1,
+        outcome="candidate",
+    )
+    directory = store.run_directory(run_id) / "evidence" / "ab"
+    directory.mkdir(parents=True)
+    (directory / "a.json").write_text(evidence.model_dump_json())
+    os.mkfifo(directory / "pipe.json")
+    (directory / "folder.json").mkdir()
+    (line,) = attempt_lines(store, run_id)
+    assert line.isprintable()
+    assert "\x1b" not in line
+    assert "m[0m  medium" in line
+    assert len(line) < 500
+    assert line.endswith(
+        "claimed: bad[31m text next line " + "x" * (300 - len("bad[31m text next line "))
+    )
+
+
+def test_evidence_that_cannot_be_read_refuses_the_run_unless_told_to_ignore_it(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def stop(*args: Any, **kwargs: Any) -> str:
+        raise RefusedError("stopped at the build")
+
+    monkeypatch.setattr("relay_worker.run.build_image", stop)
+    run_id = submit_one()
+    directory = store.run_directory(run_id) / "evidence" / "ab"
+    directory.mkdir(parents=True)
+    (directory / "torn.json").write_text("{")
+    os.mkfifo(directory / "pipe.json")
+    before = untouched(store, run_id)
+    argv = ["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"]
+
+    assert main(argv) == 2
+    error = capsys.readouterr().err
+    assert "torn.json" in error
+    assert "pipe.json" in error
+    assert "--ignore-damaged-evidence" in error
+    assert "stopped at the build" not in error
+    assert untouched(store, run_id) == before
+
+    assert main([*argv, "--ignore-damaged-evidence"]) == 2
+    assert "stopped at the build" in capsys.readouterr().err
+
+
+def test_a_second_invocation_in_the_same_store_is_refused_at_once(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    before = untouched(store, run_id)
+    with (store.root / "worker.lock").open("ab") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
+    assert status == 2
+    assert f"another relay-worker is already working in {store.root}" in capsys.readouterr().err
+    assert untouched(store, run_id) == before
+
+
+def test_a_directory_that_cannot_be_listed_refuses_the_run(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    hidden = store.run_directory(run_id) / "evidence" / "ab"
+    hidden.mkdir(parents=True)
+    hidden.chmod(0)
+    try:
+        status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
+    finally:
+        hidden.chmod(0o700)
+    assert status == 2
+    assert str(hidden) in capsys.readouterr().err
+
+
+def test_the_terminate_handler_is_not_installed_off_the_main_thread(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id = submit_one()
+    seen: list[Any] = []
+
+    def look(given: LocalStore, reference: str, **options: Any) -> RunRecord:
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return given.run(reference)
+
+    monkeypatch.setattr("relay_worker.main.work_run", look)
+    before = signal.getsignal(signal.SIGTERM)
+    result: list[int] = []
+    argv = ["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"]
+    thread = threading.Thread(target=lambda: result.append(main(argv)))
+    thread.start()
+    thread.join()
+    assert result == [1]
+    assert seen == [before]
+    assert signal.getsignal(signal.SIGTERM) == before
+    assert capsys.readouterr().err == ""
+
+
+def free(store: LocalStore) -> bool:
+    with (store.root / "worker.lock").open("ab") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def test_the_store_lock_is_free_again_after_the_run_returns_and_after_it_raises(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Gateway:
+        def seed(self, scope: str, nanos: int) -> None:
+            assert free(store) is False
+
+    @contextlib.contextmanager
+    def serving(**options: Any) -> Iterator[Gateway]:
+        yield Gateway()
+
+    monkeypatch.setattr("relay_worker.run.build_image", lambda: "relay-python:test")
+    monkeypatch.setattr("relay_worker.run.serving", serving)
+    outcomes: list[Any] = [None, RuntimeError("the controller failed")]
+
+    def carried(given: LocalStore, run_id: str, *args: Any, **kwargs: Any) -> RunRecord:
+        outcome = outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+        return given.run(run_id)
+
+    monkeypatch.setattr("relay_worker.run.carry", carried)
+    run_id = submit_one()
+    assert work_run(store, run_id, month_limit_usd=LIMIT).run_id == run_id
+    assert free(store)
+    with pytest.raises(RuntimeError, match="controller failed"):
+        work_run(store, run_id, month_limit_usd=LIMIT)
+    assert free(store)

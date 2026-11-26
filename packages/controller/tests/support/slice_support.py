@@ -29,6 +29,17 @@ OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 GOOD = load_script(SLICE / "script.json")
 
 
+def init_repo(root: Path) -> Repo:
+    """A checkout with one commit holding the files the local-slice handoff works on."""
+    root.mkdir()
+    made = Repo(root)
+    made.git("init", "--quiet")
+    made.write("README.md", "# demo\n")
+    made.write("src/api.txt", "nothing yet\n")
+    made.commit("initial")
+    return made
+
+
 def submit_local_slice(
     repo: Repo,
     store: LocalStore,

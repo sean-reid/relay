@@ -10,11 +10,10 @@ import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 from local_sandbox import LocalSandbox
-from scripted import evidence_of
+from scripted import agent_answers, evidence_of
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
@@ -41,29 +40,11 @@ REPORT = {
 }
 
 
-def _answer(body: dict[str, Any]) -> list[dict[str, Any]]:
-    turns = sum(message["role"] == "assistant" for message in body["messages"])
-    if turns == 0:
-        return [
-            {"type": "text", "text": "Writing the notes."},
-            {
-                "type": "tool_use",
-                "id": "toolu_fake01",
-                "name": "Bash",
-                "input": {"command": "printf 'reach: three places\\n' > src/reach.txt"},
-            },
-        ]
-    if turns == 1:
-        (name,) = [tool["name"] for tool in body["tools"] if "StructuredOutput" in tool["name"]]
-        return [{"type": "tool_use", "id": "toolu_fake02", "name": name, "input": REPORT}]
-    return [{"type": "text", "text": "Done."}]
-
-
 @pytest.fixture
 def scripted(upstream: tuple[FakeUpstream, str]) -> Iterator[FakeUpstream]:
     fake, _ = upstream
     fake.requests.clear()
-    fake.responder = _answer
+    fake.responder = agent_answers("printf 'reach: three places\\n' > src/reach.txt", REPORT)
     yield fake
     fake.responder = None
 

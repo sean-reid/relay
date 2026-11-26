@@ -1,0 +1,168 @@
+"""Carry a run with agent sessions in containers behind the metering gateway."""
+
+import contextlib
+import fcntl
+import ipaddress
+import os
+import sys
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from urllib.parse import urlsplit
+
+from relay_controller.container import DockerSandbox, available, bind_address, build_image
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.local import CARRIED, carry
+from relay_domain.runs import RunRecord
+from relay_gateway.catalog import load_catalog
+from relay_gateway.proxy_config import PROVIDER_KEY_ENV
+from relay_gateway.serve import serving
+from relay_store.local import LocalStore
+from relay_worker.models import Route
+from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
+from relay_worker.spend import prior_spend
+
+
+def _stderr(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+class RefusedError(Exception):
+    """The run was not started, and nothing about it changed."""
+
+
+@dataclass(frozen=True)
+class Overrides:
+    """Fields that replace those of every route in a run. None keeps the route's own."""
+
+    model: str | None = None
+    effort: str | None = None
+    max_turns: int | None = None
+    max_output_tokens: int | None = None
+
+    def apply(self, routes: Mapping[str, Route] = DEFAULT_ROUTES) -> dict[str, Route]:
+        changes = {name: value for name, value in vars(self).items() if value is not None}
+        return {policy: route.model_copy(update=changes) for policy, route in routes.items()}
+
+
+def check_provider_base(url: str) -> None:
+    """Accept https, or http only to this machine, because the provider key goes to this URL."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018
+    except ValueError:
+        raise RefusedError(f"{url!r} is not a URL") from None
+    if not host or parts.username or parts.password:
+        raise RefusedError(f"{url!r} is not a plain host URL")
+    if parts.scheme == "https":
+        return
+    if parts.scheme == "http" and (_loopback(host) or host == bind_address()):
+        return
+    raise RefusedError(
+        f"{url!r}: the provider key goes to this URL, so it must be https, or http to a "
+        "loopback or the Docker bridge address"
+    )
+
+
+def _loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def refuse_unless_ready(
+    store: LocalStore,
+    reference: str,
+    routes: Mapping[str, Route] = DEFAULT_ROUTES,
+    api_base: str | None = None,
+) -> RunRecord:
+    """The run, once Docker, the provider key, the endpoint, the routes, and the run's state
+    are all in order. Nothing has been built or changed by then."""
+    if not available():
+        raise RefusedError("Docker is not available")
+    if not os.environ.get(PROVIDER_KEY_ENV):
+        raise RefusedError(f"{PROVIDER_KEY_ENV} is not set")
+    if api_base is not None:
+        check_provider_base(api_base)
+    catalog = load_catalog()
+    for policy, route in routes.items():
+        check_route(catalog, policy, route)
+    record = store.run(reference)
+    if record.state not in CARRIED:
+        wanted = ", ".join(state.value for state in CARRIED)
+        raise RefusedError(
+            f"run {record.run_id} is {record.state.value}; only {wanted} can be worked"
+        )
+    return record
+
+
+@contextlib.contextmanager
+def _one_invocation(store: LocalStore) -> Iterator[None]:
+    """One relay-worker per store: a second one fails at once, because each seeds its limits
+    from the evidence the other is still writing."""
+    with (store.root / "worker.lock").open("ab") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RefusedError(f"another relay-worker is already working in {store.root}") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(file, fcntl.LOCK_UN)
+
+
+def work_run(
+    store: LocalStore,
+    reference: str,
+    *,
+    month_limit_usd: Decimal,
+    routes: Mapping[str, Route] = DEFAULT_ROUTES,
+    api_base: str | None = None,
+    ignore_damaged_evidence: bool = False,
+    warn: Callable[[str], None] = _stderr,
+) -> RunRecord:
+    """Work the run to a stop with every attempt and every check in a container.
+
+    The task, run, and month limits count what the store's evidence says was already spent,
+    so they hold across invocations; evidence that cannot be read refuses the run unless
+    `ignore_damaged_evidence`. Only one invocation works a store at a time. `api_base` points
+    the gateway at another provider endpoint; None means the real one. The containers, the
+    network, and the gateway are gone when this returns or raises.
+    """
+    record = refuse_unless_ready(store, reference, routes, api_base)
+    if api_base is not None:
+        warn(f"the provider key will be sent to {api_base}")
+    month = datetime.now(UTC).strftime("%Y-%m")
+    manifest = store.manifest(record.input_revision)
+    evidence = store.run_directory(record.run_id) / "evidence"
+    with _one_invocation(store):
+        spend = prior_spend(
+            store,
+            record.run_id,
+            [task.id for task in manifest.tasks],
+            month,
+            warn,
+            ignore_damaged_evidence,
+        )
+        sandbox = DockerSandbox(build_image())
+        with serving(host=bind_address(), api_base=api_base) as gateway:
+            spend.seed(gateway)
+            return carry(
+                store,
+                record.run_id,
+                lambda workspace: SdkWorker(
+                    sandbox,
+                    gateway,
+                    workspace.commit_all,
+                    budget=manifest.budget,
+                    execution=manifest.execution,
+                    month_limit_usd=month_limit_usd,
+                    evidence_dir=evidence,
+                    routes=routes,
+                    month=month,
+                ),
+                runner=ContainerRunner(sandbox),
+            )

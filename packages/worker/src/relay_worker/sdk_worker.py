@@ -6,11 +6,13 @@ import logging
 import math
 import os
 import re
+import signal
 import stat
 import tempfile
+import threading
 import unicodedata
-from collections.abc import Callable, Mapping
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -25,7 +27,7 @@ from relay_domain.manifest import Budget, Execution
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.pricing import UnknownModelError
+from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route, SessionFile
 from relay_worker.sandbox import IN_DIR, Sandbox
@@ -51,11 +53,23 @@ USAGE_KEYS = (
     "cache_read_input_tokens",
 )
 CREDENTIAL_GRACE = timedelta(minutes=1)
+INTERRUPT_DRAIN_SECONDS = 3.0
+PROVISIONAL_DETAIL = "the attempt did not finish; the most it could spend is counted as held"
 LOG = logging.getLogger("relay_worker")
 
 
 class RouteError(Exception):
     pass
+
+
+def check_route(catalog: PriceCatalog, policy: str, route: Route) -> None:
+    """Refuse a route whose model the catalog does not price or whose effort the model lacks."""
+    try:
+        efforts = catalog.price(route.model).efforts or EFFORTS
+    except UnknownModelError as error:
+        raise RouteError(f"{policy}: {error}") from error
+    if route.effort not in efforts:
+        raise RouteError(f"{policy}: {route.model} has no effort {route.effort}")
 
 
 def _unreadable(path: Path, reason: str) -> WorkerCrashError:
@@ -80,7 +94,7 @@ def read_untrusted(path: Path, limit: int) -> bytes:
     return data
 
 
-def _text(value: object, cap: int = MAX_TEXT) -> str | None:
+def clean_text(value: object, cap: int = MAX_TEXT) -> str | None:
     """A short string without control or format characters, or None for anything else."""
     if not isinstance(value, str):
         return None
@@ -111,15 +125,15 @@ def _session(out: Path) -> SessionFile | None:
     counts = {key: _count(usage.get(key)) for key in USAGE_KEYS} if isinstance(usage, dict) else {}
     errors = data.get("errors")
     return SessionFile(
-        subtype=_text(data.get("subtype"), 80),
-        stop_reason=_text(data.get("stop_reason"), 80),
+        subtype=clean_text(data.get("subtype"), 80),
+        stop_reason=clean_text(data.get("stop_reason"), 80),
         turns=_count(data.get("turns")),
         total_cost_usd=_cost(data.get("total_cost_usd")),
         usage={key: count for key, count in counts.items() if count is not None},
         errors=tuple(
             text
             for item in (errors[:MAX_ERRORS] if isinstance(errors, list) else ())
-            if (text := _text(item)) is not None
+            if (text := clean_text(item)) is not None
         ),
     )
 
@@ -142,7 +156,7 @@ def evidence_name(raw: str) -> str:
 
 def _subject(summary: str) -> str:
     for line in summary.splitlines():
-        cleaned = (_text(line, MAX_SUBJECT) or "").strip()
+        cleaned = (clean_text(line, MAX_SUBJECT) or "").strip()
         if cleaned:
             return cleaned
     return "agent changes"
@@ -161,7 +175,9 @@ class SdkWorker:
         evidence_dir: Path,
         routes: Mapping[str, Route] = DEFAULT_ROUTES,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        month: str | None = None,
     ) -> None:
+        self._month = month
         self._sandbox = sandbox
         self._gateway = gateway
         self._commit = commit
@@ -172,15 +188,7 @@ class SdkWorker:
         self._routes = dict(routes)
         self._clock = clock
         for policy, route in self._routes.items():
-            self._check(policy, route)
-
-    def _check(self, policy: str, route: Route) -> None:
-        try:
-            efforts = self._gateway.catalog.price(route.model).efforts or EFFORTS
-        except UnknownModelError as error:
-            raise RouteError(f"{policy}: {error}") from error
-        if route.effort not in efforts:
-            raise RouteError(f"{policy}: {route.model} has no effort {route.effort}")
+            check_route(self._gateway.catalog, policy, route)
 
     def work(self, assignment: Assignment) -> TaskResult:
         task = assignment.task
@@ -191,7 +199,7 @@ class SdkWorker:
             run_id=assignment.run_id,
             task_id=task.id,
             attempt_id=assignment.attempt_id,
-            month=self._clock().strftime("%Y-%m"),
+            month=self._month or self._clock().strftime("%Y-%m"),
             model=route.model,
             max_output_tokens=route.max_output_tokens,
         )
@@ -208,7 +216,18 @@ class SdkWorker:
             / evidence_name(f"{task.id}-{assignment.attempt_id}")
         )
         stem.parent.mkdir(parents=True, exist_ok=True)
-        facts: dict[str, Any] = {"outcome": "crashed", "log": str(_beside(stem, ".log"))}
+        for directory in (stem.parent, stem.parent.parent, stem.parent.parent.parent):
+            _sync_directory(directory)
+        facts: dict[str, Any] = {
+            "outcome": "crashed",
+            "detail": PROVISIONAL_DETAIL,
+            "log": str(_beside(stem, ".log")),
+            "month": binding.month,
+            "drained": False,
+            "held_nanos": limits.attempt,
+            "held_usd": format_usd(from_nanos(limits.attempt)),
+        }
+        self._write(assignment, route, stem, facts)
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
         report: Report | None = None
         failure: Exception | None = None
@@ -218,9 +237,30 @@ class SdkWorker:
             failure = error
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         except BaseException:
-            with suppress(Exception):
-                self._gateway.revoke(binding)
+            facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
+            with _signals_held(redeliver=False):
+                with suppress(Exception):
+                    self._gateway.revoke(binding)
+                with suppress(Exception):
+                    self._settle(binding, facts, INTERRUPT_DRAIN_SECONDS)
+                with suppress(Exception):
+                    self._record(assignment, route, stem, facts)
             raise
+        with _signals_held(redeliver=True):
+            return self._finish(assignment, route, stem, binding, facts, report, failure)
+
+    def _finish(
+        self,
+        assignment: Assignment,
+        route: Route,
+        stem: Path,
+        binding: AttemptBinding,
+        facts: dict[str, Any],
+        report: Report | None,
+        failure: Exception | None,
+    ) -> TaskResult:
+        """Revoke, read the books, and write the record. A signal that arrives meanwhile is
+        raised once the record is written."""
         try:
             self._gateway.revoke(binding)
         except Exception as error:
@@ -309,13 +349,18 @@ class SdkWorker:
         facts["outcome"] = report.status.value
         return TaskResult(candidate_commit=commit, artifacts=(), **report.model_dump())
 
-    def _settle(self, binding: AttemptBinding, facts: dict[str, Any]) -> FundsRefusal | None:
+    def _settle(
+        self, binding: AttemptBinding, facts: dict[str, Any], drain_seconds: float = 15
+    ) -> FundsRefusal | None:
         """Wait for settlement and read the gateway's books. Never raises."""
         refusal: FundsRefusal | None = None
         try:
-            facts["drained"] = self._gateway.drain(binding)
+            drained = self._gateway.drain(binding, drain_seconds)
             spent: Spent = self._gateway.spent(binding)
+            if facts.get("detail") == PROVISIONAL_DETAIL:
+                facts["detail"] = ""
             facts |= {
+                "drained": drained,
                 "requests": spent.requests,
                 "refused": spent.refused,
                 "unresolved": spent.unresolved,
@@ -337,24 +382,42 @@ class SdkWorker:
             self._complain(facts, f"settlement bookkeeping failed: {type(error).__name__}: {error}")
         return refusal
 
+    def _write(
+        self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
+    ) -> None:
+        """Replace the attempt's evidence file whole, or leave the earlier one standing."""
+        evidence = Evidence(
+            run_id=assignment.run_id,
+            task_id=assignment.task.id,
+            attempt_id=assignment.attempt_id,
+            number=assignment.number,
+            model=route.model,
+            effort=route.effort,
+            max_output_tokens=route.max_output_tokens,
+            max_turns=route.max_turns,
+            **facts,
+        )
+        text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
+        target = _beside(stem, ".json")
+        scratch = _beside(stem, ".json.tmp")
+        try:
+            with scratch.open("w", encoding="utf-8") as file:
+                file.write(text)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(scratch, target)
+            _sync_directory(target.parent)
+        except BaseException:
+            with suppress(OSError):
+                scratch.unlink()
+            raise
+
     def _record(
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
     ) -> None:
         """Write the attempt's evidence file. Never raises."""
         try:
-            evidence = Evidence(
-                run_id=assignment.run_id,
-                task_id=assignment.task.id,
-                attempt_id=assignment.attempt_id,
-                number=assignment.number,
-                model=route.model,
-                effort=route.effort,
-                max_output_tokens=route.max_output_tokens,
-                max_turns=route.max_turns,
-                **facts,
-            )
-            text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
-            _beside(stem, ".json").write_text(text, encoding="utf-8")
+            self._write(assignment, route, stem, facts)
         except Exception as error:
             self._complain(facts, f"evidence was not written: {type(error).__name__}: {error}")
 
@@ -363,6 +426,40 @@ class SdkWorker:
         LOG.warning("%s", message)
         with suppress(OSError), Path(facts["log"]).open("a", encoding="utf-8") as log:
             log.write(f"relay-worker: {message}\n")
+
+
+@contextmanager
+def _signals_held(*, redeliver: bool) -> Iterator[None]:
+    """Hold Ctrl-C and SIGTERM while an attempt's record is written.
+
+    With `redeliver`, a signal that arrived is raised as KeyboardInterrupt once the block has
+    finished without an error of its own. Handlers can only be changed from the main thread;
+    elsewhere nothing is held.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    arrived: list[int] = []
+
+    def note(signum: int, frame: object) -> None:
+        arrived.append(signum)
+
+    saved = [(name, signal.signal(name, note)) for name in (signal.SIGINT, signal.SIGTERM)]
+    try:
+        yield
+    finally:
+        for name, handler in saved:
+            signal.signal(name, handler)
+    if redeliver and arrived:
+        raise KeyboardInterrupt
+
+
+def _sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _beside(stem: Path, suffix: str) -> Path:

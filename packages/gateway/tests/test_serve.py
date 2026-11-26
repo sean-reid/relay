@@ -191,13 +191,13 @@ def test_startup_fails_when_the_hook_is_not_registered(
     upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, api_base = upstream
-    monkeypatch.setattr("relay_gateway.serve.registered", lambda: False)
-    with (
-        pytest.raises(RuntimeError, match="not installed after startup"),
-        serving(api_base=api_base, count_tokens=_count),
-    ):
-        pass
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        patch.setattr("relay_gateway.serve.registered", lambda: False)
+        with (
+            pytest.raises(RuntimeError, match="not installed after startup"),
+            serving(api_base=api_base, count_tokens=_count),
+        ):
+            pass
     with serving(api_base=api_base, count_tokens=_count):
         pass
 
@@ -266,3 +266,18 @@ def test_a_funds_refusal_outlives_the_bounded_audit_trail(
         assert refusal is not None
         assert (refusal.scope, refusal.limit) == (binding.attempt_scope, 1_000)
         assert handle.spent(binding).refused == 9
+
+
+def test_seeded_spend_counts_against_the_limits_a_credential_is_issued_under(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    fake, api_base = upstream
+    binding = _binding("seeded")
+    each = settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        handle.seed(binding.scopes[0], LIMITS.month - each // 2)
+        token = handle.issue(binding, LIMITS, timedelta(minutes=5))
+        assert _post(handle, token).status_code == 402
+        assert handle.gateway.funds_refusals[binding.attempt_scope] == binding.scopes[0]
+        assert fake.sent() == []
+        assert handle.ledger.allowance(binding.scopes[0]).settled == LIMITS.month - each // 2
