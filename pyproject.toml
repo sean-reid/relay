@@ -3,7 +3,7 @@ name = "relay-workspace"
 version = "0.0.0"
 description = "Workspace root for relay"
 requires-python = ">=3.12"
-dependencies = ["relay-cli", "relay-domain", "relay-gateway", "relay-store"]
+dependencies = ["relay-cli", "relay-domain", "relay-gateway", "relay-routing", "relay-store"]
 
 [dependency-groups]
 dev = [
@@ -22,6 +22,7 @@ members = ["packages/*"]
 [tool.uv.sources]
 relay-domain = { workspace = true }
 relay-gateway = { workspace = true }
+relay-routing = { workspace = true }
 relay-cli = { workspace = true }
 relay-store = { workspace = true }
 
@@ -39,8 +40,10 @@ known-first-party = [
   "relay_cli",
   "relay_domain",
   "relay_gateway",
+  "relay_routing",
   "relay_store",
   "repo_fixture",
+  "fake_jev",
 ]
 
 [tool.mypy]
@@ -51,6 +54,8 @@ explicit_package_bases = true
 mypy_path = [
   "packages/domain/src",
   "packages/gateway/src",
+  "packages/routing/src",
+  "packages/routing/tests/support",
   "packages/store/src",
   "packages/store/tests/support",
   "packages/cli/src",
@@ -60,4 +65,4 @@ mypy_path = [
 [tool.pytest.ini_options]
 testpaths = ["packages"]
 addopts = "--import-mode=importlib"
-pythonpath = ["packages/cli/tests", "packages/store/tests/support"]
+pythonpath = ["packages/cli/tests", "packages/store/tests/support", "packages/routing/tests/support"]
