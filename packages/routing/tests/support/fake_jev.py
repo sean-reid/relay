@@ -1,5 +1,6 @@
 """A local HTTP server that speaks the Jev wire format and records what it receives."""
 
+import contextlib
 import json
 import threading
 import time
@@ -53,6 +54,8 @@ class FakeJev:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.peak_in_flight = 0
+        self.accepted = 0
+        self.open_connections = 0
         self.hold_seconds = 0.0
         self._script: list[Reply] = []
         self._in_flight = 0
@@ -61,6 +64,20 @@ class FakeJev:
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:
+                super().setup()
+                with fake._lock:
+                    fake.accepted += 1
+                    fake.open_connections += 1
+
+            def finish(self) -> None:
+                with fake._lock:
+                    fake.open_connections -= 1
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                    super().finish()
+
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length))

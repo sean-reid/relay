@@ -20,6 +20,8 @@ _LOCK = threading.Lock()
 _FORMS: dict[int, tuple[str, ...]] = {}
 _TOKENS = itertools.count()
 _STALE: deque[int] = deque()
+_SNAPSHOT: tuple[str, ...] = ()
+KEEPALIVE_SECONDS = 30.0
 
 
 def _forms(key: str) -> tuple[str, ...]:
@@ -30,29 +32,11 @@ def _forms(key: str) -> tuple[str, ...]:
     return tuple(sorted(spellings, key=len, reverse=True))
 
 
-def register_key(key: str) -> int:
-    """Mask the key, as sent and in its escaped spellings, in log records until it is unregistered."""
-    token = next(_TOKENS)
-    with _LOCK:
-        _drain()
-        _FORMS[token] = _forms(key)
-    return token
-
-
-def unregister_key(token: int) -> None:
-    with _LOCK:
-        _FORMS.pop(token, None)
-
-
-def unregister_later(token: int) -> None:
-    """Safe from a garbage-collection callback, which may run while the lock is held."""
-    _STALE.append(token)
-
-
-def registered() -> int:
-    with _LOCK:
-        _drain()
-        return len(_FORMS)
+def _publish() -> None:
+    """Replace the snapshot the filter reads. Callers hold the lock."""
+    global _SNAPSHOT
+    spellings = {form for group in _FORMS.values() for form in group}
+    _SNAPSHOT = tuple(sorted(spellings, key=len, reverse=True))
 
 
 def _drain() -> None:
@@ -60,14 +44,44 @@ def _drain() -> None:
         _FORMS.pop(_STALE.popleft(), None)
 
 
+def register_key(key: str) -> int:
+    """Mask the key, as sent and in its escaped spellings, in log records until it is unregistered."""
+    token = next(_TOKENS)
+    forms = _forms(key)
+    with _LOCK:
+        _drain()
+        _FORMS[token] = forms
+        _publish()
+    return token
+
+
+def unregister_key(token: int) -> None:
+    with _LOCK:
+        _drain()
+        _FORMS.pop(token, None)
+        _publish()
+
+
+def unregister_later(token: int) -> None:
+    """Safe from a finalizer or signal handler, which may run while the lock is held."""
+    _STALE.append(token)
+
+
+def registered() -> int:
+    with _LOCK:
+        _drain()
+        _publish()
+        return len(_FORMS)
+
+
 class _Mask(logging.Filter):
+    """Reads the snapshot without taking the lock, so a record logged anywhere cannot deadlock."""
+
     def filter(self, record: logging.LogRecord) -> bool:
-        with _LOCK:
-            _drain()
-            forms = [form for group in _FORMS.values() for form in group]
+        forms = _SNAPSHOT
         if forms:
             message = record.getMessage()
-            for form in sorted(forms, key=len, reverse=True):
+            for form in forms:
                 message = message.replace(form, MASK)
             record.msg, record.args = message, None
         return True
@@ -95,9 +109,14 @@ class _BoundedStream(httpx2.SyncByteStream):
 class DeadlineTransport(httpx2.BaseTransport):
     """Fails a response whose body is still arriving after a total number of seconds."""
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, max_connections: int) -> None:
         self._seconds = seconds
-        self._inner = httpx2.HTTPTransport()
+        limits = httpx2.Limits(
+            max_connections=max_connections,
+            max_keepalive_connections=max_connections,
+            keepalive_expiry=KEEPALIVE_SECONDS,
+        )
+        self._inner = httpx2.HTTPTransport(limits=limits)
 
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
         deadline = time.monotonic() + self._seconds
