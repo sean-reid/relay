@@ -170,6 +170,28 @@ def test_a_program_path_that_does_not_exist_keeps_the_system_message(
     assert "No such file or directory" in record.detail
 
 
+def test_a_script_with_a_missing_interpreter_does_not_blame_the_path(
+    tree: Path, run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "relay-broken-script"
+    script.write_text("#!/nonexistent-interpreter\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    record = run(definition("relay-broken-script"), tree, run_dir)
+    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert record.detail.startswith("could not start relay-broken-script: ")
+    assert "not on the controller's PATH" not in record.detail
+
+
+def test_a_missing_tree_does_not_blame_the_path(tmp_path: Path, run_dir: Path) -> None:
+    record = run(sh("true"), tmp_path / "no-such-tree", run_dir)
+    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert record.detail.startswith("could not start sh: ")
+    assert "not on the controller's PATH" not in record.detail
+
+
 def test_non_executable_program_is_environment_error(tree: Path, run_dir: Path) -> None:
     (tree / "tool").write_text("echo hi\n")
     record = run(definition("./tool"), tree, run_dir)
