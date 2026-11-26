@@ -32,6 +32,15 @@ BLANKED = (
     "CLAUDE_CODE_USE_VERTEX",
 )
 
+STANDING_RULES = (
+    "Write a comment only to state a constraint the code cannot show, in the present tense, "
+    'and never with "used to", "previously", or "no longer". Leave no scratch files or '
+    "leftovers behind. Never write the # character followed by a number. Make the summary one "
+    "plain sentence that says what changed, with no test counts and no praise. Make the "
+    "subject a short imperative phrase of at most 60 characters that says what the change "
+    "does: lower-case start, no trailing period, no test counts."
+)
+
 
 def prompt(assignment: dict[str, Any]) -> str:
     parts = [
@@ -42,6 +51,7 @@ def prompt(assignment: dict[str, Any]) -> str:
         "You may change only files matching: " + ", ".join(assignment["writable_paths"]) + ".",
         "Someone else runs the checks after you stop, so you will not see them pass. "
         "Run the project's own tests and builds yourself when you can.",
+        STANDING_RULES,
     ]
     if assignment["feedback"]:
         notes = "\n".join(f"- {note}" for note in assignment["feedback"])

@@ -33,7 +33,7 @@ def test_queueing_binds_the_run_to_its_inputs(run_data: dict[str, Any]) -> None:
     record, event = queue(
         manifest,
         index,
-        run_id="run-1",
+        run_id="run-0001",
         idempotency_key="key-1",
         actor=OWNER,
         at=T0,
@@ -46,7 +46,7 @@ def test_queueing_binds_the_run_to_its_inputs(run_data: dict[str, Any]) -> None:
     assert record.deadline_at == T0 + timedelta(hours=72)
     assert record.model_dump(mode="json")["budget_total_usd"] == "20.00"
 
-    assert (event.entity, event.run_id) == (EntityKind.RUN, "run-1")
+    assert (event.entity, event.run_id) == (EntityKind.RUN, "run-0001")
     assert (event.prior_state, event.new_state) == ("ready", "queued")
     assert (event.prior_version, event.new_version) == (0, 1)
     assert event.input_revision == index.content_sha256
@@ -60,7 +60,7 @@ def test_an_idempotency_key_is_short_printable_ascii(run_data: dict[str, Any], k
         queue(
             manifest,
             _index(manifest),
-            run_id="run-1",
+            run_id="run-0001",
             idempotency_key=key,
             actor=OWNER,
             at=T0,
@@ -73,7 +73,7 @@ def test_a_record_round_trips_through_json(run_data: dict[str, Any]) -> None:
     record, _ = queue(
         manifest,
         _index(manifest),
-        run_id="run-1",
+        run_id="run-0001",
         idempotency_key="key-1",
         actor=OWNER,
         at=T0,

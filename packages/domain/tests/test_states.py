@@ -109,7 +109,7 @@ def test_transition_writes_an_event_and_advances_the_version() -> None:
         event_id=EVENT_ID,
         at=NOW,
         actor=CONTROLLER,
-        run_id="run-1",
+        run_id="run-0001",
         input_revision=REVISION,
         rationale="capacity and budget available",
     )
@@ -129,7 +129,7 @@ def test_a_stale_writer_loses() -> None:
             event_id=EVENT_ID,
             at=NOW,
             actor=CONTROLLER,
-            run_id="run-1",
+            run_id="run-0001",
             input_revision=REVISION,
             rationale="late",
         )
@@ -145,7 +145,7 @@ def test_illegal_moves_are_refused() -> None:
             event_id=EVENT_ID,
             at=NOW,
             actor=CONTROLLER,
-            run_id="run-1",
+            run_id="run-0001",
             input_revision=REVISION,
             rationale="reopen",
         )
@@ -158,7 +158,7 @@ def test_illegal_moves_are_refused() -> None:
             event_id=EVENT_ID,
             at=NOW,
             actor=CONTROLLER,
-            run_id="run-1",
+            run_id="run-0001",
             task_id="lean-proof",
             input_revision=REVISION,
             rationale="worker says it passed",
@@ -177,7 +177,7 @@ def test_events_are_utc_and_scoped() -> None:
                 event_id=EVENT_ID,
                 at=bad_time,
                 actor=CONTROLLER,
-                run_id="run-1",
+                run_id="run-0001",
                 input_revision=REVISION,
                 rationale="start",
             )
@@ -190,7 +190,7 @@ def test_events_are_utc_and_scoped() -> None:
             event_id=EVENT_ID,
             at=NOW,
             actor=CONTROLLER,
-            run_id="run-1",
+            run_id="run-0001",
             task_id="lean-proof",
             input_revision=REVISION,
             rationale="start",

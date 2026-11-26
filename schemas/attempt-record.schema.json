@@ -273,6 +273,18 @@
         "status": {
           "$ref": "#/$defs/ResultStatus"
         },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
+        },
         "summary": {
           "minLength": 1,
           "title": "Summary",
@@ -368,7 +380,7 @@
       "default": null
     },
     "run_id": {
-      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
       "title": "Run Id",
       "type": "string"
     },

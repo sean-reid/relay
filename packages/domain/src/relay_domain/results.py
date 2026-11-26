@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.base import Contract
-from relay_domain.identifiers import CommitId, RelativePath, Sha256, Slug
+from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug
 
 
 class ResultStatus(StrEnum):
@@ -39,6 +39,7 @@ class ProposedDecision(Contract):
 class TaskResult(Contract):
     status: ResultStatus
     summary: str = Field(min_length=1)
+    subject: str | None = None
     candidate_commit: CommitId | None
     artifacts: tuple[Artifact, ...]
     checks_claimed: tuple[ClaimedCheck, ...]
@@ -69,7 +70,7 @@ class SubmittedResult(Contract):
     The binding comes from the trusted launch record, never from the worker's own output.
     """
 
-    run_id: str = Field(min_length=1)
+    run_id: RunId
     task_id: Slug
     attempt_id: str = Field(min_length=1)
     holder: str = Field(min_length=1)

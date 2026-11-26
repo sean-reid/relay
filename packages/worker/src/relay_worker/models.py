@@ -17,6 +17,7 @@ class Report(Contract):
 
     status: ResultStatus
     summary: str = Field(min_length=1)
+    subject: str | None = None
     checks_claimed: tuple[ClaimedCheck, ...]
     uncertainties: tuple[str, ...]
     proposed_decisions: tuple[ProposedDecision, ...]
@@ -76,6 +77,7 @@ class Evidence(Contract):
     exit_status: int | None = None
     timed_out: bool = False
     commit: str | None = None
+    subject_replaced: bool | None = None
     turns: int | None = None
     requests: int = 0
     refused: int = 0

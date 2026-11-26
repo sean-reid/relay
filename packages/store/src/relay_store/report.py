@@ -1,6 +1,7 @@
 """A run as its owner reads it, built only from what the store holds."""
 
 import re
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -79,6 +80,8 @@ def _fields(data: dict[str, Any]) -> dict[str, Any]:
         value = data.get(name)
         counted = isinstance(value, int) and not isinstance(value, bool) and value >= 0
         fields[name] = value if counted else None
+    replaced = data.get("subject_replaced")
+    fields["subject_replaced"] = replaced if isinstance(replaced, bool) else None
     cost = data.get("ledger_usd")
     fields["ledger_usd"] = cost if isinstance(cost, str) and USD.fullmatch(cost) else None
     return fields
@@ -142,13 +145,22 @@ def status(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render(report: dict[str, Any]) -> str:
+def render(
+    report: dict[str, Any],
+    state: RunState | None = None,
+    safe: Callable[[str], str] | None = None,
+) -> str:
+    """The report as markdown. `state` names the state the run will have once the caller's
+    step lands, shown in place of the stored state and version. `safe` turns a free-text cell
+    (an attempt or check detail, an event rationale) into one that is safe to publish."""
+    cell, line = (_cell, _line) if safe is None else (safe, safe)
     run = report["run"]
     inputs = report["inputs"]
+    shown = f"{run['state']} (version {run['version']})" if state is None else state.value
     lines = [
         f"# Run {run['run_id']}",
         "",
-        f"- State: {run['state']} (version {run['version']})",
+        f"- State: {shown}",
         f"- Project `{run['project_id']}` on `{run['repository']}`, "
         f"target `{run['target_branch']}`",
         f"- Source commit `{run['source_commit']}`",
@@ -170,8 +182,8 @@ def render(report: dict[str, Any]) -> str:
             for task in report["tasks"]
         ),
         "",
-        *_attempt_lines(report["tasks"]),
-        *_candidate_lines(report["candidate"]),
+        *_attempt_lines(report["tasks"], cell),
+        *_candidate_lines(report["candidate"], line),
         "## Inputs",
         "",
         "| File | Bytes | sha256 |",
@@ -186,8 +198,8 @@ def render(report: dict[str, Any]) -> str:
         "| When | Actor | From | To | Why |",
         "| --- | --- | --- | --- | --- |",
         *(
-            f"| {_local(event['at'])} | {_cell(event['actor']['kind'])} {_cell(event['actor']['id'])} "
-            f"| {event['prior_state']} | {event['new_state']} | {_cell(event['rationale'])} |"
+            f"| {_local(event['at'])} | {cell(event['actor']['kind'])} {cell(event['actor']['id'])} "
+            f"| {event['prior_state']} | {event['new_state']} | {cell(event['rationale'])} |"
             for event in report["events"]
         ),
         "",
@@ -195,14 +207,23 @@ def render(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _attempt_lines(tasks: list[dict[str, Any]]) -> list[str]:
+def _attempt_lines(tasks: list[dict[str, Any]], cell: Callable[[str], str]) -> list[str]:
     attempts = [attempt for task in tasks for attempt in task["attempts"]]
     if not attempts:
         return []
     metered = any(attempt["evidence"] for attempt in attempts)
     heads = ["Attempt", "State", "Base", "Candidate", "Checks", "Why"]
     if metered:
-        heads += ["Model", "Effort", "Turns", "Requests", "Input tokens", "Output tokens", "Cost"]
+        heads += [
+            "Model",
+            "Effort",
+            "Turns",
+            "Requests",
+            "Input tokens",
+            "Output tokens",
+            "Cost",
+            "Subject replaced",
+        ]
     return [
         "## Attempts",
         "",
@@ -211,28 +232,29 @@ def _attempt_lines(tasks: list[dict[str, Any]]) -> list[str]:
         *(
             f"| {attempt['attempt_id']} | {attempt['state']} | `{attempt['base_commit']}` "
             f"| {_commit(attempt['result'] and attempt['result']['candidate_commit'])} "
-            f"| {_cell(_checks(attempt['checks']))} | {_cell(attempt['detail'])} |"
-            + (_metered(attempt["evidence"]) if metered else "")
+            f"| {cell(_checks(attempt['checks']))} | {cell(attempt['detail'])} |"
+            + (_metered(attempt["evidence"], cell) if metered else "")
             for attempt in attempts
         ),
         "",
     ]
 
 
-def _metered(evidence: dict[str, Any] | None) -> str:
+def _metered(evidence: dict[str, Any] | None, cell: Callable[[str], str]) -> str:
     found = evidence or {}
     cost = found.get("ledger_usd")
     shown = [found.get(name) for name in (*EVIDENCE_TEXT, *EVIDENCE_COUNTS)]
-    cells = [_cell(str(value)) if value is not None else "" for value in shown]
+    cells = [cell(str(value)) if value is not None else "" for value in shown]
     cells.append(f"${cost}" if cost else "")
-    return "".join(f" {cell} |" for cell in cells)
+    cells.append("yes" if found.get("subject_replaced") else "")
+    return "".join(f" {text} |" for text in cells)
 
 
 def _commit(commit: str | None) -> str:
     return f"`{commit}`" if commit else ""
 
 
-def _candidate_lines(candidate: dict[str, Any] | None) -> list[str]:
+def _candidate_lines(candidate: dict[str, Any] | None, line: Callable[[str], str]) -> list[str]:
     if candidate is None:
         return []
     return [
@@ -246,7 +268,7 @@ def _candidate_lines(candidate: dict[str, Any] | None) -> list[str]:
         ),
         *(
             f"- Combined check {check['check_id']}: {check['outcome']}"
-            + (f" ({_line(check['detail'])})" if check["detail"] else "")
+            + (f" ({line(check['detail'])})" if check["detail"] else "")
             for check in candidate["checks"]
         ),
         "",

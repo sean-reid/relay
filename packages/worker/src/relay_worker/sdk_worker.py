@@ -22,8 +22,9 @@ from pydantic import ValidationError
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
+from relay_domain.conventional import choose
 from relay_domain.loading import load_json
-from relay_domain.manifest import Budget, Execution
+from relay_domain.manifest import Budget, Execution, Task
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
 from relay_gateway.admission import AttemptBinding
@@ -154,12 +155,17 @@ def evidence_name(raw: str) -> str:
     return f"{prefix}-{hashlib.sha256(raw.encode()).hexdigest()[:12]}"
 
 
-def _subject(summary: str) -> str:
-    for line in summary.splitlines():
-        cleaned = (clean_text(line, MAX_SUBJECT) or "").strip()
-        if cleaned:
-            return cleaned
-    return "agent changes"
+def _subject(task: Task, report: Report) -> tuple[str, bool]:
+    """The commit subject, and whether the worker's own words were refused and replaced."""
+    chosen = choose(
+        task.change_type,
+        task.id,
+        subject_text=report.subject,
+        summary=report.summary,
+        goal=task.goal,
+        neutral="agent changes",
+    )
+    return chosen.subject, chosen.replaced
 
 
 class SdkWorker:
@@ -343,8 +349,9 @@ class SdkWorker:
         """Commit a candidate, only after the gateway's books are read."""
         commit = None
         if report.status is ResultStatus.CANDIDATE:
-            subject = _subject(report.summary)
-            commit = self._commit(assignment.tree, f"{assignment.task.id}: {subject}")
+            message, replaced = _subject(assignment.task, report)
+            commit = self._commit(assignment.tree, message)
+            facts["subject_replaced"] = replaced
             facts["commit"] = commit
         facts["outcome"] = report.status.value
         return TaskResult(candidate_commit=commit, artifacts=(), **report.model_dump())

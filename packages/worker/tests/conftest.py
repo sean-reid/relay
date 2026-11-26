@@ -115,7 +115,7 @@ def tree(tmp_path: Path, commit: Callable[[Path, str], str]) -> Path:
 @pytest.fixture
 def assignment(task: Task, tree: Path) -> Assignment:
     return Assignment(
-        run_id="run-1",
+        run_id="run-0001",
         task=task,
         attempt_id=f"{task.id}-{next(_ATTEMPTS)}",
         number=1,

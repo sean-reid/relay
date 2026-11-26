@@ -148,6 +148,18 @@
     "status": {
       "$ref": "#/$defs/ResultStatus"
     },
+    "subject": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Subject"
+    },
     "summary": {
       "minLength": 1,
       "title": "Summary",

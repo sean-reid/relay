@@ -1,4 +1,5 @@
 import base64
+import copy
 import os
 import shutil
 import stat
@@ -11,6 +12,7 @@ from typing import Any, NamedTuple
 import pytest
 from fake_github import APP_ID, FakeGitHub, private_pem
 from memory_pulls import MemoryPulls
+from pydantic import ValidationError
 from slice_support import OWNER, scripted, submit_local_slice
 from typer.testing import CliRunner
 
@@ -24,7 +26,10 @@ from relay_cli.publish import (
     publish,
     push_environment,
 )
+from relay_cli.pulltext import body as pull_body
+from relay_cli.pulltext import title as pull_title
 from relay_controller.local import carry
+from relay_domain.conventional import ChangeType
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store.local import CANDIDATE_FILE, LocalStore
@@ -139,8 +144,8 @@ def test_a_publishing_run_is_pushed_opened_and_moved(ready: Published) -> None:
     assert ready.remote_branch() == ready.head
     (pull,) = ready.pulls.opened
     assert (pull.repository, pull.head, pull.base) == ("OWNER/REPO", ready.branch, "main")
-    assert pull.title == f"local-slice: 3 tasks from run {ready.run_id[:8]}"
-    assert pull.body.startswith(f"# Run {ready.run_id}")
+    assert pull.title == f"feat: 3 tasks from run {ready.run_id[:8]}"
+    assert "<summary>Run record</summary>" in pull.body
     assert url == pull.url
     assert ready.run().state is RunState.COMPLETED_WITH_PR
     last = ready.store.events(ready.run_id)[-1]
@@ -667,3 +672,262 @@ def test_a_finished_run_prints_its_url_without_the_app_or_the_cli(
     assert ready.run().state is RunState.COMPLETED_WITH_PR
     assert _git(ready.remote, "for-each-ref") == refs
     assert ready.pulls.opened == opened
+
+
+def test_the_pull_request_body_leads_with_what_changed_and_folds_the_record(
+    ready: Published,
+) -> None:
+    ready.go()
+    (pull,) = ready.pulls.opened
+    text = pull.body
+    order = [
+        "## What changed",
+        "## Checks",
+        "- combined, ",
+        "## Cost",
+        "<details>",
+        "<summary>Run record</summary>\n\n# Run " + ready.run_id,
+        "\n\n</details>",
+    ]
+    positions = [text.index(part) for part in order]
+    assert positions == sorted(positions)
+    assert not text.startswith("# Run")
+    for task_id, goal in {
+        "api": "Add the reach function to the API notes\\.",
+        "cli": "Add the command\\-line entry notes\\.",
+        "guide": "Describe the API and the command line together\\.",
+    }.items():
+        assert f"**{task_id}**" in text
+        assert f"Goal: {goal}\n" in text
+
+
+def test_the_published_body_shows_the_state_the_run_reaches(ready: Published) -> None:
+    ready.go()
+    (pull,) = ready.pulls.opened
+    assert "- State: completed_with_pr\n" in pull.body
+    assert "- State: publishing" not in pull.body
+    stored = render(build(ready.store, ready.run_id))
+    assert "- State: completed_with_pr (version" in stored
+
+
+def test_a_report_on_a_publishing_run_still_says_publishing(ready: Published) -> None:
+    data = build(ready.store, ready.run_id)
+    assert "- State: publishing (version" in render(data)
+    assert "state      publishing (version" in status(data)
+    assert "- State: completed_with_pr\n" in render(data, RunState.COMPLETED_WITH_PR)
+
+
+def test_the_note_about_a_moved_target_comes_first(ready: Published) -> None:
+    ready.repo.write("moved.txt", "the target moved\n")
+    moved = ready.repo.commit("move the target")
+    _git(ready.repo.root, "push", "--quiet", str(ready.remote), f"{moved}:refs/heads/main")
+    ready.go()
+    (pull,) = ready.pulls.opened
+    assert pull.body.startswith("`main` has moved from ")
+    assert pull.body.index("## What changed") > 0
+
+
+def _single(ready: Published, summary: str, **result: Any) -> tuple[Any, Any]:
+    data = copy.deepcopy(build(ready.store, ready.run_id))
+    tasks = ready.store.manifest(ready.run().input_revision).tasks[:1]
+    data["tasks"][0]["attempts"][0]["result"] |= {"summary": summary, **result}
+    data["tasks"] = data["tasks"][:1]
+    data["candidate"]["integrated"] = data["candidate"]["integrated"][:1]
+    return data, tasks
+
+
+def _entry_of(text: str) -> str:
+    return text.split("**", 2)[2].split("Goal:")[0].strip()
+
+
+def test_a_single_task_title_comes_from_the_accepted_summary(ready: Published) -> None:
+    data, tasks = _single(ready, "Add the reach notes.\nMore detail.")
+    assert pull_title(data, tasks) == "feat: add the reach notes"
+
+
+def test_the_workers_subject_leads_the_title_and_the_summary_stays_in_the_body(
+    ready: Published,
+) -> None:
+    data, tasks = _single(
+        ready, "Added the reach notes to the API page.", subject="add reach notes"
+    )
+    assert pull_title(data, tasks) == "feat: add reach notes"
+    assert _entry_of(pull_body(data, tasks, "")) == "Added the reach notes to the API page\\."
+
+
+@pytest.mark.parametrize(
+    ("summary", "shown"),
+    [
+        (
+            "See [x](http://e.invalid) and www.e.invalid",
+            "See \\[x\\]\\(http\\:\\/\\/e\\.invalid\\) and www\\.e\\.invalid",
+        ),
+        ("Fix \\#12 and #13 for @someone", "Fix \\\\\\#12 and \\#13 for \\@someone"),
+        ("Done </details> now", "Done \\<\\/details\\> now"),
+        ("# Heading\n```py\nx\n```", "\\# Heading \\`\\`\\`py x \\`\\`\\`"),
+        ("owner/repo#1 and GH-7 and :smile:", "owner\\/repo\\#1 and GH\\-7 and \\:smile\\:"),
+    ],
+)
+def test_worker_text_in_the_body_is_escaped_exactly(
+    ready: Published, summary: str, shown: str
+) -> None:
+    data, tasks = _single(ready, summary)
+    assert _entry_of(pull_body(data, tasks, "")) == shown
+
+
+def test_text_in_the_run_record_cannot_close_the_block_or_link(ready: Published) -> None:
+    data, tasks = _single(ready, "Fine.")
+    data["tasks"][0]["attempts"][0]["detail"] = "</details> see #12 @name"
+    data["events"][0]["rationale"] = "[x](http://e.invalid)"
+    data["candidate"]["checks"][0]["detail"] = "www.e.invalid"
+    text = pull_body(data, tasks, "")
+    assert text.count("</details>") == 1
+    assert "\\<\\/details\\> see \\#12 \\@name" in text
+    assert "\\[x\\]\\(http\\:\\/\\/e\\.invalid\\)" in text
+    assert "(www\\.e\\.invalid)" in text
+    assert "</details> see #12" in render(data)
+
+
+def test_a_refused_summary_is_not_shown_and_the_title_falls_back(ready: Published) -> None:
+    data, tasks = _single(ready, "Add notes.\nDone with Claude")
+    text = pull_body(data, tasks, "")
+    assert "Claude" not in pull_title(data, tasks) + text.split("<details>")[0]
+    assert _entry_of(text) == "The worker's summary was not used."
+    assert pull_title(data, tasks) == f"feat: {_lowered(tasks[0].goal)}"
+    assert "The title comes from the task goal." in text
+
+
+def _lowered(goal: str) -> str:
+    return goal.rstrip(".")[:1].lower() + goal.rstrip(".")[1:]
+
+
+def test_a_replaced_subject_is_said_in_the_entry(ready: Published) -> None:
+    data, tasks = _single(ready, "Fine.")
+    data["tasks"][0]["attempts"][0]["evidence"] = {"subject_replaced": True}
+    assert _entry_of(pull_body(data, tasks, "")) == "Fine\\. The commit subject was replaced."
+
+
+def test_a_task_with_no_accepted_attempt_says_so(ready: Published) -> None:
+    data, tasks = _single(ready, "Fine.")
+    data["candidate"]["integrated"] = []
+    text = pull_body(data, tasks, "")
+    assert _entry_of(text) == "No accepted attempt."
+    assert f"- {tasks[0].id}: no accepted attempt" in text
+    assert pull_title(data, tasks) == f"feat: {_lowered(tasks[0].goal)}"
+
+
+def test_a_run_with_no_candidate_still_has_a_page(ready: Published) -> None:
+    data, tasks = _single(ready, "Fine.")
+    data["candidate"] = None
+    text = pull_body(data, tasks, "")
+    assert _entry_of(text) == "No accepted attempt."
+    assert "- combined," not in text
+    assert text.index("## Cost") < text.index("<details>")
+
+
+def test_an_attempt_with_no_result_or_evidence_still_has_a_page(ready: Published) -> None:
+    data, tasks = _single(ready, "Fine.")
+    attempt = data["tasks"][0]["attempts"][0]
+    attempt["result"], attempt["evidence"] = None, None
+    text = pull_body(data, tasks, "")
+    assert _entry_of(text) == "The worker's summary was not used."
+    assert f"- {tasks[0].id}: no model recorded" in text
+
+
+def test_a_task_never_attempted_still_has_a_page(ready: Published) -> None:
+    data, tasks = _single(ready, "Fine.")
+    data["tasks"][0]["attempts"] = []
+    data["candidate"]["integrated"] = []
+    text = pull_body(data, tasks, "")
+    assert _entry_of(text) == "No accepted attempt."
+    assert pull_title(data, tasks) == f"feat: {_lowered(tasks[0].goal)}"
+
+
+def test_a_run_of_one_type_titles_with_it(ready: Published) -> None:
+    data = copy.deepcopy(build(ready.store, ready.run_id))
+    tasks = [
+        task.model_copy(update={"change_type": ChangeType.DOCS})
+        for task in ready.store.manifest(ready.run().input_revision).tasks
+    ]
+    assert pull_title(data, tasks) == f"docs: 3 tasks from run {ready.run_id[:8]}"
+
+
+def _refs(remote: Path) -> set[str]:
+    return set(_git(remote, "for-each-ref", "--format=%(refname) %(objectname)").splitlines())
+
+
+def test_publishing_adds_the_run_branch_and_changes_no_other_ref(ready: Published) -> None:
+    before = _refs(ready.remote)
+    ready.go()
+    after = _refs(ready.remote)
+    assert before <= after
+    assert after - before == {f"refs/heads/relay/run-{ready.run_id[:8]} {ready.head}"}
+
+
+@pytest.mark.parametrize(
+    "run_id",
+    [
+        "../main",
+        "/../main",
+        ":refs/heads/main",
+        "x:main",
+        "a b",
+        "a~b^",
+        "-f",
+        "-abcdefgh",
+        "ab/../ma",
+        "a*b",
+        "short",
+        "",
+        "abcdefgh\n",
+    ],
+)
+def test_the_model_and_branch_name_refuse_an_id_that_is_not_ref_safe(
+    ready: Published, run_id: str
+) -> None:
+    with pytest.raises(PublishError, match="not a run id"):
+        branch_name(run_id)
+    record = ready.run().model_dump(mode="json") | {"run_id": run_id}
+    with pytest.raises(ValidationError, match="run_id"):
+        RunRecord.model_validate(record)
+
+
+def test_a_uuid_run_id_names_its_branch(ready: Published) -> None:
+    assert branch_name(ready.run_id) == f"relay/run-{ready.run_id[:8]}"
+    assert branch_name("0123abcd-0000-4000-8000-000000000000") == "relay/run-0123abcd"
+
+
+def test_a_goal_past_the_cut_ends_in_an_ellipsis(ready: Published) -> None:
+    data, tasks = _single(ready, "Fine.")
+    long = tasks[0].model_copy(update={"goal": "word " * 200})
+    text = pull_body(data, [long], "")
+    assert f"Goal: {' '.join(['word'] * 100)}\\.\\.\\.\n" in text
+
+
+def test_a_refused_name_split_by_a_zero_width_character_is_not_published(
+    ready: Published,
+) -> None:
+    data, tasks = _single(ready, "Ask Cl\u200baude\x07 to retry", subject="add\x07 the\u200b flag")
+    assert pull_title(data, tasks) == "feat: add the flag"
+    data["tasks"][0]["attempts"][0]["result"]["subject"] = "Cl\u200baude"
+    text = pull_body(data, tasks, "")
+    assert pull_title(data, tasks) == "feat: add the reach function to the API notes"
+    assert _entry_of(text) == "The worker's summary was not used."
+    assert "\u200b" not in text.split("<details>")[0]
+
+
+@pytest.mark.parametrize("name", ["Cl@aude", "Cl:a:ude", "An@thropic"])
+@pytest.mark.parametrize("field", ["subject", "summary"])
+def test_a_name_assembled_by_the_removals_reaches_neither_title_nor_body(
+    ready: Published, name: str, field: str
+) -> None:
+    extra = {"subject": name} if field == "subject" else {}
+    data, tasks = _single(ready, name if field == "summary" else "Added a flag.", **extra)
+    if field == "subject":
+        assert pull_title(data, tasks) == "feat: added a flag"
+    else:
+        assert pull_title(data, tasks) == "feat: add the reach function to the API notes"
+        assert _entry_of(pull_body(data, tasks, "")) == "The worker's summary was not used."
+    page = pull_title(data, tasks) + pull_body(data, tasks, "").split("<details>")[0]
+    assert "laude" not in page.lower()
+    assert "nthropic" not in page.lower()

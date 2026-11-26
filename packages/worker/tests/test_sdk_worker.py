@@ -50,7 +50,7 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
         text=True,
         check=True,
     ).stdout.splitlines()
-    assert shown[0] == f"{assignment.task.id}: Added the reach notes."
+    assert shown[0] == f"feat({assignment.task.id}): added the reach notes"
     assert "src/reach.txt" in shown
 
     (call,) = sandbox.calls
@@ -97,7 +97,7 @@ def test_limits_come_from_the_manifest_and_the_month_parameter(
 
     def behave(tree: Path, out: Path) -> int | None:
         binding = AttemptBinding(
-            run_id="run-1",
+            run_id="run-0001",
             task_id=assignment.task.id,
             attempt_id=assignment.attempt_id,
             month="2026-11",

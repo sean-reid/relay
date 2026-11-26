@@ -110,7 +110,7 @@ def test_a_real_session_edits_the_tree_reports_and_is_metered(
     assert evidence["turns"] >= 2
     assert evidence["sdk_cost_usd"] is not None
     allowance = gateway.ledger.allowance(
-        f"attempt:run-1/{assignment.task.id}/{assignment.attempt_id}"
+        f"attempt:run-0001/{assignment.task.id}/{assignment.attempt_id}"
     )
     assert (allowance.reserved, allowance.settled) == (0, 2 * each)
 
