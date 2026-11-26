@@ -10,12 +10,13 @@ from typing import Any
 import httpx
 import litellm
 import pytest
-from litellm.proxy.auth import auth_utils
+from litellm.proxy.auth import auth_utils, login_throttle
 
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
+from relay_gateway.proxy_config import render_config
 from relay_gateway.proxy_hooks import hooks, registered
 from relay_gateway.serve import (
     AlreadyServingError,
@@ -25,7 +26,12 @@ from relay_gateway.serve import (
     run_app,
     serving,
 )
-from relay_gateway.startup_log import PROXY_LOGGER, ExpectedStartup
+from relay_gateway.startup_log import (
+    EXPECTED_FORMATTED,
+    EXPECTED_PATTERN,
+    PROXY_LOGGER,
+    ExpectedStartup,
+)
 from relay_gateway.usage import normalize
 
 MODEL = "claude-sonnet-5-5"
@@ -205,6 +211,28 @@ def test_startup_fails_when_the_hook_is_not_registered(
         pass
 
 
+def test_startup_state_is_restored_after_a_normal_exit_and_a_failed_start(
+    upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, api_base = upstream
+    logger = logging.getLogger(PROXY_LOGGER)
+    filters = list(logger.filters)
+    monkeypatch.setattr(litellm, "suppress_startup_output", False)
+    with serving(api_base=api_base, count_tokens=_count):
+        pass
+    assert litellm.suppress_startup_output is False
+    assert logger.filters == filters
+    with monkeypatch.context() as patch:
+        patch.setattr("relay_gateway.serve.registered", lambda: False)
+        with (
+            pytest.raises(RuntimeError, match="not installed after startup"),
+            serving(api_base=api_base, count_tokens=_count),
+        ):
+            pass
+    assert litellm.suppress_startup_output is False
+    assert logger.filters == filters
+
+
 def test_a_duplicate_registration_is_refused(upstream: tuple[FakeUpstream, str]) -> None:
     fake, api_base = upstream
     with serving(api_base=api_base, count_tokens=_count) as handle:
@@ -296,9 +324,10 @@ EXPECTED_LINES = (
 )
 
 
-@pytest.fixture(autouse=False)
-def common_checks_warning_unspent(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def startup_warnings_unspent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth_utils, "_custom_auth_common_checks_warning_emitted", False)
+    login_throttle.warn_source_login_limit_is_off.cache_clear()
 
 
 def _launch_and_log(api_base: str, other: str) -> None:
@@ -309,7 +338,7 @@ def _launch_and_log(api_base: str, other: str) -> None:
 def test_startup_is_quiet_and_other_proxy_warnings_still_print(
     upstream: tuple[FakeUpstream, str],
     capfd: pytest.CaptureFixture[str],
-    common_checks_warning_unspent: None,
+    startup_warnings_unspent: None,
 ) -> None:
     _, api_base = upstream
     logger = logging.getLogger(PROXY_LOGGER)
@@ -327,12 +356,17 @@ def test_the_filtered_lines_are_the_ones_the_pinned_litellm_emits(
     upstream: tuple[FakeUpstream, str],
     capfd: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    common_checks_warning_unspent: None,
+    startup_warnings_unspent: None,
 ) -> None:
     _, api_base = upstream
     monkeypatch.setattr(ExpectedStartup, "filter", lambda self, record: True)
     _launch_and_log(api_base, "unrelated")
     captured = capfd.readouterr()
     output = captured.out + captured.err
-    for line in EXPECTED_LINES[:4]:
-        assert line in output
+    for text in EXPECTED_FORMATTED:
+        assert text in output
+    assert EXPECTED_PATTERN.search(output)
+
+
+def test_the_rendered_config_declares_no_proxy_in_front() -> None:
+    assert render_config(load_catalog())["general_settings"]["trusted_proxy_ranges"] == []

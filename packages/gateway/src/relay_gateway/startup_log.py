@@ -33,11 +33,15 @@ class ExpectedStartup(logging.Filter):
 
 @contextmanager
 def expected_startup_silenced() -> Iterator[None]:
-    """Filter the proxy logger for the gateway's lifetime and leave it as found."""
+    """Filter the proxy logger for the gateway's lifetime and leave it, and the startup flag, as found."""
+    import litellm
+
     logger = logging.getLogger(PROXY_LOGGER)
     drop = ExpectedStartup()
+    suppressed = litellm.suppress_startup_output
     logger.addFilter(drop)
     try:
         yield
     finally:
         logger.removeFilter(drop)
+        litellm.suppress_startup_output = suppressed
