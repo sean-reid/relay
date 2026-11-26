@@ -12,14 +12,12 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
-import httpx2
-
+from relay_cli.netio import TooLargeError, request
 from relay_cli.verify import TokenError, Verifier
 
 DEFAULT_SCOPES = "openid email"
 REFRESH_MARGIN_SECONDS = 60
-REQUEST_TIMEOUT_SECONDS = 10
-REVOKING_ERRORS = frozenset({"invalid_grant", "invalid_client", "unauthorized_client"})
+CLIENT_ERRORS = ("invalid_client", "unauthorized_client")
 
 
 class ConfigError(ValueError):
@@ -98,7 +96,7 @@ def check_url(url: str, name: str = "RELAY_AUTH_URL") -> str:
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
     plain = parts.scheme == "http" and _is_loopback(host)
-    clean = host and "@" not in parts.netloc and not (parts.query or parts.fragment)
+    clean = host and "@" not in parts.netloc and "?" not in url and "#" not in url
     if (parts.scheme == "https" or plain) and clean:
         return url.rstrip("/")
     raise ConfigError(f"{name} must be an https URL, or http on a loopback host: {url}")
@@ -148,7 +146,7 @@ def authorize_url(config: AuthConfig, redirect_uri: str, pkce: Pkce) -> str:
     return f"{config.url}/oauth2/authorize?{query}"
 
 
-def _plain(text: str) -> str:
+def plain(text: str) -> str:
     """Printable ASCII only and at most 200 characters, so a callback cannot drive the terminal."""
     return "".join(c if " " <= c <= "~" else "?" for c in text[:200])
 
@@ -158,7 +156,7 @@ def check_callback(params: dict[str, str], state: str) -> str:
     if "error" in params:
         detail = params.get("error_description")
         raise AuthError(
-            f"login refused: {_plain(params['error'])}" + (f": {_plain(detail)}" if detail else "")
+            f"login refused: {plain(params['error'])}" + (f": {plain(detail)}" if detail else "")
         )
     if not hmac.compare_digest(params.get("state", "").encode(), state.encode()):
         raise AuthError("callback state did not match; the login was not started here")
@@ -188,27 +186,21 @@ class Tokens:
 
 
 def _post(url: str, form: dict[str, str]) -> tuple[int, dict[str, Any]]:
-    """POST a form and return the status and JSON object; redirects are never followed."""
+    """POST a form and return the status and JSON object."""
     try:
-        response = httpx2.post(
-            url,
-            data=form,
-            headers={"Accept": "application/json"},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            follow_redirects=False,
-        )
-    except (httpx2.HTTPError, httpx2.InvalidURL) as error:
-        raise ConnectionError(str(error)) from None
+        status, body = request("POST", url, form)
+    except TooLargeError as error:
+        raise AuthError(str(error)) from None
     try:
-        data = response.json()
+        data = json.loads(body)
     except ValueError:
         data = {}
-    return response.status_code, data if isinstance(data, dict) else {}
+    return status, data if isinstance(data, dict) else {}
 
 
 def _refused(status: int, body: dict[str, Any], what: str) -> AuthError:
     reason = body.get("error")
-    detail = f": {_plain(reason)}" if isinstance(reason, str) else ""
+    detail = f": {plain(reason)}" if isinstance(reason, str) else ""
     return AuthError(f"{what} failed with HTTP {status}{detail}")
 
 
@@ -288,9 +280,15 @@ def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
     )
     access = body.get("access_token")
     if status != 200 or not isinstance(access, str) or not access:
-        if body.get("error") in REVOKING_ERRORS:
+        error = body.get("error")
+        if error == "invalid_grant":
             store.delete(config.client_id)
             raise LoginRequiredError("the login was refused; run agentctl login")
+        if error in CLIENT_ERRORS:
+            raise AuthError(
+                f"the provider rejected the client ({error}); check RELAY_CLI_CLIENT_ID "
+                "and the pool's client settings. The stored login was kept"
+            )
         raise _refused(status, body, "the token refresh")
     try:
         verifier = config.verifier()

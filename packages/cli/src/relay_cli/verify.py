@@ -4,21 +4,23 @@ import base64
 import binascii
 import hmac
 import json
+import math
+import re
 import time
-from typing import Any
+from typing import Any, TypeGuard
 
-import httpx2
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from relay_cli.netio import MAX_BODY_BYTES, TooLargeError, request
 
 ALGORITHM = "RS256"
 CLOCK_SKEW_SECONDS = 60
 JWKS_TTL_SECONDS = 3600
 JWKS_RETRY_SECONDS = 30
 MIN_KEY_BITS = 2048
-MAX_JWKS_BYTES = 65536
-TIMEOUT_SECONDS = 10
+SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class TokenError(Exception):
@@ -26,20 +28,41 @@ class TokenError(Exception):
 
 
 def _b64(part: str) -> bytes:
+    if not SEGMENT.fullmatch(part):
+        raise TokenError("the token is not a JWT")
     try:
         return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
     except (ValueError, binascii.Error):
         raise TokenError("the token is not a JWT") from None
 
 
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate member")
+    return dict(pairs)
+
+
+def _refuse_constant(name: str) -> Any:
+    raise ValueError(name)
+
+
+def _loads(raw: bytes) -> Any:
+    return json.loads(raw, object_pairs_hook=_object, parse_constant=_refuse_constant)
+
+
 def _json(part: str) -> dict[str, Any]:
     try:
-        data = json.loads(_b64(part))
-    except ValueError:
+        data = _loads(_b64(part))
+    except (ValueError, RecursionError):
         raise TokenError("the token is not a JWT") from None
     if not isinstance(data, dict):
         raise TokenError("the token is not a JWT")
     return data
+
+
+def _number(value: Any) -> TypeGuard[int | float]:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 class Verifier:
@@ -78,6 +101,8 @@ class Verifier:
         if len(parts) != 3:
             raise TokenError("the token is not a JWT")
         header, claims, signature = _json(parts[0]), _json(parts[1]), _b64(parts[2])
+        if "crit" in header:
+            raise TokenError("the token carries critical header extensions")
         if header.get("alg") != ALGORITHM:
             raise TokenError(f"the token is not signed with {ALGORITHM}")
         kid = header.get("kid")
@@ -102,15 +127,16 @@ class Verifier:
         if claims.get("token_use") != use:
             raise TokenError(f"the token is not an {use} token")
         expires = claims.get("exp")
-        if not isinstance(expires, int | float) or isinstance(expires, bool):
+        if not _number(expires):
             raise TokenError("the token has no expiry")
         if expires + CLOCK_SKEW_SECONDS <= now:
             raise TokenError("the token has expired")
         starts = claims.get("nbf")
-        if starts is not None and (
-            not isinstance(starts, int | float) or starts - CLOCK_SKEW_SECONDS > now
-        ):
+        if starts is not None and (not _number(starts) or starts - CLOCK_SKEW_SECONDS > now):
             raise TokenError("the token is not valid yet; check this machine's clock")
+        issued = claims.get("iat")
+        if issued is not None and (not _number(issued) or issued - CLOCK_SKEW_SECONDS > now):
+            raise TokenError("the token was issued in the future; check this machine's clock")
         if not isinstance(claims.get("sub"), str):
             raise TokenError("the token names no subject")
 
@@ -130,17 +156,14 @@ class Verifier:
     def _fetch(self) -> None:
         url = f"{self._issuer}/.well-known/jwks.json"
         try:
-            response = httpx2.get(url, timeout=TIMEOUT_SECONDS, follow_redirects=False)
-            body = response.content
-        except httpx2.HTTPError as error:
+            status, body = request("GET", url, limit=MAX_BODY_BYTES)
+        except (ConnectionError, TooLargeError) as error:
             raise TokenError(f"could not fetch the issuer's signing keys: {error}") from None
-        if response.status_code != 200 or len(body) > MAX_JWKS_BYTES:
-            raise TokenError(
-                f"the issuer's signing keys were refused (HTTP {response.status_code})"
-            )
+        if status != 200:
+            raise TokenError(f"the issuer's signing keys were refused (HTTP {status})")
         try:
-            listed = json.loads(body).get("keys")
-        except (ValueError, AttributeError):
+            listed = _loads(body).get("keys")
+        except (ValueError, AttributeError, RecursionError):
             raise TokenError("the issuer's signing keys are not JSON") from None
         keys: dict[str, rsa.RSAPublicKey] = {}
         for entry in listed if isinstance(listed, list) else []:

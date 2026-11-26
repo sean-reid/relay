@@ -8,6 +8,7 @@ from idp_fixture import CLIENT_ID, OTHER_KEY, FakeIdp
 from relay_cli.auth import (
     AuthConfig,
     AuthError,
+    ConfigError,
     LoginRequiredError,
     MemoryStore,
     Pkce,
@@ -16,6 +17,7 @@ from relay_cli.auth import (
     access_token,
     authorize_url,
     check_callback,
+    check_url,
     s256,
 )
 
@@ -191,3 +193,84 @@ def test_provider_error_text_cannot_carry_control_characters() -> None:
     assert "\x1b" not in text
     assert "\n" not in text
     assert len(text) < 300
+
+
+@pytest.mark.parametrize("error", [["invalid_grant"], {"a": 1}, 7, None, True])
+def test_a_refresh_error_that_is_not_a_string_keeps_the_entry(idp: FakeIdp, error: object) -> None:
+    idp.grant_refresh("refresh-1")
+    idp.fail_status = 400
+    idp.fail_error = error
+    store = MemoryStore()
+    seed(store, left=5)
+    with pytest.raises(AuthError, match="400"):
+        access_token(config(idp), store, NOW)
+    assert store.get(CLIENT_ID)
+
+
+@pytest.mark.parametrize("error", ["invalid_client", "unauthorized_client"])
+def test_a_rejected_client_keeps_the_entry_and_says_so(idp: FakeIdp, error: str) -> None:
+    idp.grant_refresh("refresh-1")
+    idp.fail_status = 400
+    idp.fail_error = error
+    store = MemoryStore()
+    seed(store, left=5)
+    with pytest.raises(AuthError, match=f"rejected the client \\({error}\\)"):
+        access_token(config(idp), store, NOW)
+    assert store.get(CLIENT_ID)
+
+
+def test_only_invalid_grant_clears_the_entry(idp: FakeIdp) -> None:
+    idp.grant_refresh("refresh-1")
+    idp.fail_status = 400
+    idp.fail_error = "invalid_grant"
+    store = MemoryStore()
+    seed(store, left=5)
+    with pytest.raises(LoginRequiredError):
+        access_token(config(idp), store, NOW)
+    assert store.entries == {}
+
+
+def test_a_token_answer_is_read_only_up_to_the_cap(idp: FakeIdp) -> None:
+    idp.grant_refresh("refresh-1")
+    idp.flood_token = 50_000_000
+    store = MemoryStore()
+    seed(store, left=5)
+    with pytest.raises(AuthError, match="larger than"):
+        access_token(config(idp), store, NOW)
+    assert idp.flooded < 5_000_000
+    assert store.get(CLIENT_ID)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user@auth.example.com",
+        "https://user:pw@auth.example.com",
+        "https://auth.example.com?x=1",
+        "https://auth.example.com/#frag",
+        "https://auth.example.com/path?",
+        "http://user@localhost:9000",
+        "http://localhost:9000?x=1",
+        "http://localhost:9000/#frag",
+        "http://localhost.evil.example",
+        "http://127.0.0.1.evil.example",
+        "http://127.0.0.1@evil.example",
+        "http://evil.example#@127.0.0.1",
+        "http://2130706433",
+        "http://0x7f000001",
+        "http://0x7f.0.0.1",
+        "http://0177.0.0.1",
+        "http://127.1",
+        "http://localhost.",
+        "http://192.168.0.1",
+        "http://0.0.0.0",
+        "https://",
+        "https:///path",
+        "//auth.example.com",
+        "auth.example.com",
+        "",
+    ],
+)
+def test_check_url_refuses(url: str) -> None:
+    with pytest.raises(ConfigError):
+        check_url(url)

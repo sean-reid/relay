@@ -43,7 +43,9 @@ def sign(
     return f"{signing_input}.{b64(signature)}"
 
 
-def jwks(keys: dict[str, rsa.RSAPrivateKey]) -> dict[str, Any]:
+def jwks(
+    keys: dict[str, rsa.RSAPrivateKey], overrides: dict[str, Any] | None = None
+) -> dict[str, Any]:
     entries = []
     for kid, key in keys.items():
         numbers = key.public_key().public_numbers()
@@ -55,8 +57,10 @@ def jwks(keys: dict[str, rsa.RSAPrivateKey]) -> dict[str, Any]:
                 "alg": "RS256",
                 "n": b64(numbers.n.to_bytes((numbers.n.bit_length() + 7) // 8, "big")),
                 "e": b64(numbers.e.to_bytes((numbers.e.bit_length() + 7) // 8, "big")),
+                **(overrides or {}),
             }
         )
+        entries[-1] = {k: v for k, v in entries[-1].items() if v is not DROP}
     return {"keys": entries}
 
 
@@ -72,7 +76,7 @@ class FakeIdp:
         self.rotate_refresh = False
         self.expires_in = 3600
         self.fail_status: int | None = None
-        self.fail_error = "server_error"
+        self.fail_error: Any = "server_error"
         self.revoke_status = 200
         self.redirect_token = False
         self.followed: list[str] = []
@@ -83,6 +87,12 @@ class FakeIdp:
         self.published_keys = {KID: SIGNING_KEY}
         self.jwks_status = 200
         self.jwks_requests = 0
+        self.jwks_entry_overrides: dict[str, Any] = {}
+        self.redirect_jwks = False
+        self.flood_jwks = 0
+        self.flood_token = 0
+        self.flooded = 0
+        self.jwks_raw: bytes | None = None
         self.authorize_queries: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
         self.revoke_requests: list[dict[str, str]] = []
@@ -206,9 +216,23 @@ class FakeIdp:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 parts = urlsplit(self.path)
+                if parts.path == "/pool/elsewhere":
+                    idp.followed.append(parts.path)
+                    self.send_error(404)
+                    return
                 if parts.path == "/pool/.well-known/jwks.json":
                     idp.jwks_requests += 1
-                    payload = json.dumps(jwks(idp.published_keys)).encode()
+                    if idp.redirect_jwks:
+                        self.send_response(307)
+                        self.send_header("Location", "/pool/elsewhere")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    if idp.flood_jwks:
+                        self._flood(idp.flood_jwks)
+                        return
+                    entries = jwks(idp.published_keys, idp.jwks_entry_overrides)
+                    payload = idp.jwks_raw or json.dumps(entries).encode()
                     self.send_response(idp.jwks_status)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(payload)))
@@ -232,6 +256,9 @@ class FakeIdp:
                 if path == "/oauth2/elsewhere":
                     idp.followed.append(path)
                     status, body = 200, {}
+                elif path == "/oauth2/token" and idp.flood_token:
+                    self._flood(idp.flood_token)
+                    return
                 elif path == "/oauth2/token" and idp.redirect_token:
                     self.send_response(307)
                     self.send_header("Location", "/oauth2/elsewhere")
@@ -252,6 +279,21 @@ class FakeIdp:
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+
+            def _flood(self, total: int) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                chunk = b" " * 1024
+                try:
+                    for _ in range(total // len(chunk)):
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                        idp.flooded += len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                self.close_connection = True
 
             def log_message(self, format: str, *args: object) -> None:
                 pass

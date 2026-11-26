@@ -5,7 +5,8 @@ import time
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
 from idp_fixture import (
     CLIENT_ID,
     DROP,
@@ -43,9 +44,9 @@ def check(idp: FakeIdp, token: str, use: str = "access") -> dict[str, Any]:
     return verifier.identity(token, time.time(), None)
 
 
-def unsigned(payload: dict[str, Any], algorithm: str) -> str:
+def unsigned(payload: dict[str, Any], algorithm: str, signature: str = "") -> str:
     head = b64(json.dumps({"alg": algorithm, "kid": KID}).encode())
-    return f"{head}.{b64(json.dumps(payload).encode())}."
+    return f"{head}.{b64(json.dumps(payload).encode())}.{signature}"
 
 
 def test_a_signed_access_and_id_token_pass(idp: FakeIdp) -> None:
@@ -56,6 +57,8 @@ def test_a_signed_access_and_id_token_pass(idp: FakeIdp) -> None:
 def test_the_none_algorithm_is_refused(idp: FakeIdp) -> None:
     for name in ("none", "None", "NONE"):
         with pytest.raises(TokenError, match="RS256"):
+            check(idp, unsigned(claims(idp), name, "AAAA"))
+        with pytest.raises(TokenError, match="not a JWT"):
             check(idp, unsigned(claims(idp), name))
     assert idp.jwks_requests == 0
 
@@ -141,7 +144,7 @@ def test_a_multi_audience_id_token_needs_a_matching_azp(idp: FakeIdp) -> None:
     assert check(idp, token, "id")
 
 
-def test_the_nonce_must_match_in_constant_time_comparison(idp: FakeIdp) -> None:
+def test_the_nonce_must_equal_the_one_sent(idp: FakeIdp) -> None:
     token = sign(claims(idp, "id", nonce="sent"))
     verifier = Verifier(idp.issuer, CLIENT_ID)
     assert verifier.identity(token, time.time(), "sent")
@@ -219,3 +222,138 @@ def test_a_short_rsa_key_is_not_trusted(idp: FakeIdp) -> None:
     token = sign(claims(idp), key=weak)
     with pytest.raises(TokenError, match="does not publish"):
         check(idp, token)
+
+
+def segments(token: str) -> list[str]:
+    return token.split(".")
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [
+        lambda head, body, sig: (head + "=", body, sig),
+        lambda head, body, sig: (head, body + "==", sig),
+        lambda head, body, sig: (head, body, sig + "="),
+        lambda head, body, sig: (head, body, sig + "!"),
+        lambda head, body, sig: (head + " ", body, sig),
+        lambda head, body, sig: (head, body.replace("e", "+", 1), sig),
+        lambda head, body, sig: (head, body.replace("e", "/", 1), sig),
+        lambda head, body, sig: (head, "\n" + body, sig),
+        lambda head, body, sig: (head, body, ""),
+    ],
+)
+def test_segments_must_be_plain_unpadded_base64url(idp: FakeIdp, mangle: Any) -> None:
+    head, body, signature = segments(sign(claims(idp)))
+    with pytest.raises(TokenError):
+        check(idp, ".".join(mangle(head, body, signature)))
+
+
+def raw_token(idp: FakeIdp, header: str, payload: str) -> str:
+    signing_input = f"{b64(header.encode())}.{b64(payload.encode())}"
+    signature = SIGNING_KEY.sign(signing_input.encode(), padding.PKCS1v15(), hashes.SHA256())
+    return f"{signing_input}.{b64(signature)}"
+
+
+def good_payload(idp: FakeIdp, **extra: Any) -> str:
+    return json.dumps(claims(idp, **extra))
+
+
+GOOD_HEADER = json.dumps({"alg": "RS256", "kid": KID})
+
+
+def test_the_same_token_built_by_hand_passes(idp: FakeIdp) -> None:
+    assert check(idp, raw_token(idp, GOOD_HEADER, good_payload(idp)))
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        '{"alg": "RS256", "kid": "key-1", "kid": "key-1"}',
+        '{"alg": "RS256", "alg": "none", "kid": "key-1"}',
+        '{"alg": "RS256", "kid": "key-1", "crit": ["exp"]}',
+        '{"alg": "RS256", "kid": "key-1", "crit": []}',
+        '{"alg": "RS256", "kid": "key-1", "x": NaN}',
+        "[]",
+    ],
+)
+def test_headers_with_repeats_constants_or_crit_are_refused(idp: FakeIdp, header: str) -> None:
+    with pytest.raises(TokenError):
+        check(idp, raw_token(idp, header, good_payload(idp)))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{{"iss": "{iss}", "sub": "a", "sub": "b", "exp": 9999999999, "token_use": "access", '
+        '"client_id": "cli-client-123"}}',
+        '{{"iss": "{iss}", "sub": "a", "exp": NaN, "token_use": "access", '
+        '"client_id": "cli-client-123"}}',
+        '{{"iss": "{iss}", "sub": "a", "exp": Infinity, "token_use": "access", '
+        '"client_id": "cli-client-123"}}',
+        '{{"iss": "{iss}", "sub": "a", "exp": -Infinity, "token_use": "access", '
+        '"client_id": "cli-client-123"}}',
+        '{{"iss": "{iss}", "sub": "a", "exp": 1e999, "token_use": "access", '
+        '"client_id": "cli-client-123"}}',
+        "[]",
+    ],
+)
+def test_payloads_with_repeats_or_non_finite_numbers_are_refused(
+    idp: FakeIdp, payload: str
+) -> None:
+    with pytest.raises(TokenError):
+        check(idp, raw_token(idp, GOOD_HEADER, payload.format(iss=idp.issuer)))
+
+
+BAD_TIMES = [
+    (claim, value)
+    for claim in ("exp", "nbf", "iat")
+    for value in (True, False, "12", None, [1], {"a": 1})
+    if claim == "exp" or value is not None
+]
+
+
+@pytest.mark.parametrize(("claim", "value"), BAD_TIMES)
+def test_time_claims_must_be_real_numbers(idp: FakeIdp, claim: str, value: Any) -> None:
+    with pytest.raises(TokenError):
+        check(idp, sign(claims(idp, **{claim: value})))
+
+
+def test_a_token_issued_further_ahead_than_the_skew_is_refused(idp: FakeIdp) -> None:
+    now = int(time.time())
+    assert check(idp, sign(claims(idp, iat=now + CLOCK_SKEW_SECONDS - 10)))
+    with pytest.raises(TokenError, match="issued in the future"):
+        check(idp, sign(claims(idp, iat=now + CLOCK_SKEW_SECONDS + 60)))
+
+
+def test_a_redirect_from_the_jwks_endpoint_is_refused(idp: FakeIdp) -> None:
+    idp.redirect_jwks = True
+    with pytest.raises(TokenError, match="HTTP 307"):
+        check(idp, sign(claims(idp)))
+    assert idp.followed == []
+
+
+def test_the_jwks_is_read_only_up_to_the_cap(idp: FakeIdp) -> None:
+    idp.flood_jwks = 50_000_000
+    with pytest.raises(TokenError, match="larger than"):
+        check(idp, sign(claims(idp)))
+    assert idp.flooded < 5_000_000
+
+
+@pytest.mark.parametrize(
+    "override", [{"alg": "RS384"}, {"alg": "HS256"}, {"use": "enc"}, {"kty": "EC"}]
+)
+def test_a_jwks_entry_that_does_not_fit_is_ignored(idp: FakeIdp, override: dict[str, Any]) -> None:
+    idp.jwks_entry_overrides = override
+    with pytest.raises(TokenError, match="does not publish"):
+        check(idp, sign(claims(idp)))
+
+
+def test_a_jwks_entry_without_alg_or_use_still_serves(idp: FakeIdp) -> None:
+    idp.jwks_entry_overrides = {"alg": DROP, "use": DROP}
+    assert check(idp, sign(claims(idp)))
+
+
+def test_a_jwks_with_repeated_members_is_refused(idp: FakeIdp) -> None:
+    idp.jwks_raw = b'{"keys": [], "keys": []}'
+    with pytest.raises(TokenError, match="not JSON"):
+        check(idp, sign(claims(idp)))
