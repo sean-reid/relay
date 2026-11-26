@@ -13,6 +13,7 @@ from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_domain.states import RunState
 from relay_store.local import LocalStore, default_root
+from relay_store.records import resolve
 from relay_worker.run import Overrides, work_run
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.summary import attempt_lines
@@ -110,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(
                 store,
-                args.run,
+                resolve(store, args.run),
                 month_limit_usd=args.month_limit_usd,
                 routes=overrides.apply(),
                 api_base=args.provider_base,

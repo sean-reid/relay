@@ -19,9 +19,9 @@ EVIDENCE_TEXT = ("model", "effort")
 USD = re.compile(r"\d{1,15}\.\d{2,12}")
 
 
-def build(store: LocalStore, reference: str) -> dict[str, Any]:
+def build(store: LocalStore, run_id: str) -> dict[str, Any]:
     """The run record, its tasks and attempts, its candidate, inputs, and history, as data."""
-    run = store.run(reference)
+    run = store.run(run_id)
     manifest = store.manifest(run.input_revision)
     records = {record.task_id: record for record in store.tasks(run.run_id)}
     candidate = store.candidate(run.run_id)

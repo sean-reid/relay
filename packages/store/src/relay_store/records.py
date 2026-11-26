@@ -1,25 +1,58 @@
 """The record operations the file store and the DynamoDB store both implement."""
 
-from datetime import datetime
+import base64
+import binascii
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
 
+from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
+from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord
+from relay_store.errors import InvalidCursorError, UnknownRunError
+
+MIN_PREFIX = 8
+LIST_LIMIT_MAX = 200
+_PREFIX = re.compile(r"[0-9a-f-]+")
+_CURSOR_LIMIT = 2048
+
+
+@dataclass(frozen=True)
+class Submission:
+    run: RunRecord
+    created: bool
+
+
+@dataclass(frozen=True)
+class RunPage:
+    """Runs newest first. `next` goes back to `runs` as `before`; None means the last page."""
+
+    runs: tuple[RunRecord, ...]
+    next: str | None
 
 
 class Records(Protocol):
     """Runs, tasks, attempts, the candidate, and events.
 
-    `run` takes a full run id; resolving a prefix is the caller's job, though `LocalStore`
-    still accepts a unique one. `submit` is not here because it needs the inputs side.
+    `run` takes a full run id; `resolve` turns what a person typed into one.
     The DynamoDB store refuses attempt numbers over 999999; the file store does not.
     """
 
     def existing(self, key: str, content_sha256: str) -> RunRecord | None: ...
 
+    def submit(
+        self, index: BundleIndex, manifest: RunManifest, key: str, actor: Actor, now: datetime
+    ) -> Submission: ...
+
     def run(self, run_id: str, /) -> RunRecord: ...
+
+    def runs(self, limit: int = 50, before: str | None = None) -> RunPage: ...
 
     def events(self, run_id: str) -> tuple[Event, ...]: ...
 
@@ -43,3 +76,67 @@ class Records(Protocol):
     def candidate(self, run_id: str) -> CandidateRecord | None: ...
 
     def save_candidate(self, record: CandidateRecord) -> None: ...
+
+
+def resolve(records: Records, reference: str) -> str:
+    """The id of the run `reference` names: an exact id, or a unique prefix of 8 or more.
+
+    An exact id is read directly, so a run just submitted resolves before any listing sees it.
+    """
+    try:
+        return records.run(reference).run_id
+    except UnknownRunError:
+        pass
+    if len(reference) < MIN_PREFIX or not _PREFIX.fullmatch(reference):
+        raise UnknownRunError(
+            f"no run {reference}; give a full run id or the first {MIN_PREFIX} or more characters"
+        )
+    found = sorted(run.run_id for run in every_run(records) if run.run_id.startswith(reference))
+    if not found:
+        raise UnknownRunError(f"no run {reference}")
+    if len(found) > 1:
+        shown = ", ".join(found[:5]) + (", ..." if len(found) > 5 else "")
+        raise UnknownRunError(
+            f"{reference} matches {len(found)} runs: {shown}; give more of the id"
+        )
+    return found[0]
+
+
+def every_run(records: Records) -> Iterator[RunRecord]:
+    before = None
+    while True:
+        page = records.runs(LIST_LIMIT_MAX, before)
+        yield from page.runs
+        if page.next is None:
+            return
+        before = page.next
+
+
+def sort_key(record: RunRecord) -> str:
+    """Where a run sits in the listing: its submission time, then its id."""
+    stamp = record.submitted_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return f"{stamp}#{record.run_id}"
+
+
+def check_limit(limit: int) -> int:
+    if not 1 <= limit <= LIST_LIMIT_MAX:
+        raise ValueError(f"limit is 1 to {LIST_LIMIT_MAX}")
+    return limit
+
+
+def encode_cursor(position: dict[str, str]) -> str:
+    return base64.urlsafe_b64encode(json.dumps(position, sort_keys=True).encode()).decode()
+
+
+def decode_cursor(cursor: str, names: frozenset[str]) -> dict[str, str]:
+    """The position a cursor holds, if it holds exactly the string fields in `names`."""
+    try:
+        if len(cursor) > _CURSOR_LIMIT:
+            raise ValueError
+        position = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+    except (ValueError, binascii.Error):
+        raise InvalidCursorError("the cursor is not one this store gave out") from None
+    valid = isinstance(position, dict) and set(position) == names
+    if not valid or not all(isinstance(value, str) for value in position.values()):
+        raise InvalidCursorError("the cursor is not one this store gave out")
+    return dict(position)

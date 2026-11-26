@@ -46,7 +46,7 @@ CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
 
 def carry(
     store: LocalStore,
-    reference: str,
+    run_id: str,
     make_worker: Callable[[Workspace], Worker],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     runner: CheckRunner = LOCAL,
@@ -57,7 +57,6 @@ def carry(
 
     A run that was interrupted is picked up where its records say it stopped.
     """
-    run_id = store.run(reference).run_id
     with _exclusive(store.run_directory(run_id) / "controller.lock", run_id):
         store.recover(run_id)
         record = store.run(run_id)

@@ -2,7 +2,7 @@ import json
 import os
 from datetime import UTC, datetime
 
-from bundle_fixture import Bundle
+from bundle_fixture import Bundle, submit_stored
 from relay_domain.conventional import markdown
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import AttemptState, TaskState
@@ -15,7 +15,7 @@ OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 
 
 def test_the_report_is_the_same_every_time_it_is_built(store: LocalStore, bundle: Bundle) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     report = build(store, run.run_id)
     assert json.dumps(build(store, run.run_id)) == json.dumps(report)
     assert render(build(store, run.run_id)) == render(report)
@@ -31,7 +31,7 @@ def test_the_report_is_the_same_every_time_it_is_built(store: LocalStore, bundle
 
 
 def test_the_report_reads_in_the_owners_time_zone(store: LocalStore, bundle: Bundle) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     text = render(build(store, run.run_id))
     assert text.startswith(f"# Run {run.run_id}\n")
     assert "- State: queued (version 1)" in text
@@ -49,8 +49,8 @@ def test_the_report_reads_in_the_owners_time_zone(store: LocalStore, bundle: Bun
 
 
 def test_status_is_the_short_form(store: LocalStore, bundle: Bundle) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
-    lines = status(build(store, run.run_id[:8])).splitlines()
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
+    lines = status(build(store, run.run_id)).splitlines()
     assert lines[0] == f"run        {run.run_id}"
     assert lines[1] == "state      queued (version 1)"
     assert lines[-1] == "  documentation  not started  after rust-implementation, lean-proof"
@@ -59,7 +59,7 @@ def test_status_is_the_short_form(store: LocalStore, bundle: Bundle) -> None:
 def test_a_run_with_no_task_records_shows_its_tasks_as_not_started(
     store: LocalStore, bundle: Bundle
 ) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     report = build(store, run.run_id)
     assert report["candidate"] is None
     assert [task["record"] for task in report["tasks"]] == [None, None, None]
@@ -78,7 +78,7 @@ def test_a_run_with_no_task_records_shows_its_tasks_as_not_started(
 def test_free_text_cannot_break_a_table_row_or_the_status_layout(
     store: LocalStore, bundle: Bundle
 ) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     task = TaskRecord(
         schema_version="1.0",
         run_id=run.run_id,
@@ -167,7 +167,7 @@ def _file(number: int, **fields: object) -> dict[str, object]:
 
 
 def _two_attempts(store: LocalStore, bundle: Bundle) -> str:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     _attempt(store, run.run_id, run.input_revision, 1)
     _attempt(store, run.run_id, run.input_revision, 2)
     return run.run_id
@@ -295,7 +295,7 @@ def _candidate(run_id: str, *, integrated: bool, moved: bool = True) -> Candidat
 
 
 def test_a_candidate_with_nothing_integrated_says_so(store: LocalStore, bundle: Bundle) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     store.save_candidate(_candidate(run.run_id, integrated=False))
     report = build(store, run.run_id)
 
@@ -310,7 +310,7 @@ def test_a_candidate_with_nothing_integrated_says_so(store: LocalStore, bundle: 
 def test_a_candidate_with_an_integrated_task_reads_as_before(
     store: LocalStore, bundle: Bundle
 ) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     store.save_candidate(_candidate(run.run_id, integrated=True))
     report = build(store, run.run_id)
 
@@ -324,7 +324,7 @@ def test_a_candidate_with_an_integrated_task_reads_as_before(
 def test_integrated_work_that_changed_nothing_names_the_source_once(
     store: LocalStore, bundle: Bundle
 ) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     store.save_candidate(_candidate(run.run_id, integrated=True, moved=False))
     report = build(store, run.run_id)
 

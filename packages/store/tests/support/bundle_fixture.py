@@ -1,13 +1,16 @@
 import hashlib
 import io
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from relay_domain.bundle import BundleFile, BundleIndex, content_hash
+from relay_domain.events import Actor
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest
+from relay_store.records import Submission
 
 REFERENCE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "finite-model-demo"
 COMMIT = "1111111111111111111111111111111111111111"
@@ -78,3 +81,22 @@ class Bundle:
 
     def store_in(self, store: Uploads) -> str:
         return store.finalize(self.upload(store)).content_sha256
+
+
+class Stores(Protocol):
+    def index(self, content_sha256: str) -> BundleIndex: ...
+
+    def manifest(self, content_sha256: str) -> RunManifest: ...
+
+    def submit(
+        self, index: BundleIndex, manifest: RunManifest, key: str, actor: Actor, now: datetime
+    ) -> Submission: ...
+
+
+def submit_stored(
+    store: Stores, content_sha256: str, key: str, actor: Actor, now: datetime
+) -> Submission:
+    """Queue a run from inputs the store already holds, as a caller that read them would."""
+    return store.submit(
+        store.index(content_sha256), store.manifest(content_sha256), key, actor, now
+    )

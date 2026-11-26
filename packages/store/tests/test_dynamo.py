@@ -29,8 +29,9 @@ from relay_domain.results import Artifact, ClaimedCheck, ResultStatus, TaskResul
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import CandidateRecord, CheckRecord, Integration, TaskRecord
+from relay_store.claims import Claim
 from relay_store.dynamo import DynamoRecords
-from relay_store.local import Claim, IdempotencyConflictError, StoreError, UnknownRunError
+from relay_store.errors import IdempotencyConflictError, StoreError, UnknownRunError
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
@@ -217,12 +218,20 @@ def test_the_table_has_the_keys_the_infrastructure_declares(
         {"AttributeName": "pk", "KeyType": "HASH"},
         {"AttributeName": "sk", "KeyType": "RANGE"},
     ]
-    assert description["AttributeDefinitions"] == [
-        {"AttributeName": "pk", "AttributeType": "S"},
-        {"AttributeName": "sk", "AttributeType": "S"},
+    assert sorted(item["AttributeName"] for item in description["AttributeDefinitions"]) == [
+        "gsi1pk",
+        "gsi1sk",
+        "pk",
+        "sk",
     ]
     assert description["BillingModeSummary"]["BillingMode"] == "PAY_PER_REQUEST"
-    assert "GlobalSecondaryIndexes" not in description
+    (index,) = description["GlobalSecondaryIndexes"]
+    assert index["IndexName"] == "gsi1"
+    assert index["KeySchema"] == [
+        {"AttributeName": "gsi1pk", "KeyType": "HASH"},
+        {"AttributeName": "gsi1sk", "KeyType": "RANGE"},
+    ]
+    assert index["Projection"] == {"ProjectionType": "INCLUDE", "NonKeyAttributes": ["record"]}
     assert "LocalSecondaryIndexes" not in description
 
 

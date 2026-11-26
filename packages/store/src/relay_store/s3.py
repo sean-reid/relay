@@ -37,6 +37,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.manifest import RunManifest
+from relay_store.errors import StoreError, UploadError
 from relay_store.fsio import dump
 from relay_store.local import (
     CHUNK,
@@ -45,8 +46,6 @@ from relay_store.local import (
     LEFTOVER_SECONDS,
     MANIFEST_FILE,
     UPLOAD_ID,
-    StoreError,
-    UploadError,
     measure,
 )
 from relay_store.verify import input_problems

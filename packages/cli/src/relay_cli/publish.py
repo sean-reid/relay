@@ -194,7 +194,7 @@ def _secrets(env: Mapping[str, str] | None) -> tuple[str, ...]:
 
 def publish(
     store: LocalStore,
-    reference: str,
+    run_id: str,
     pulls: PullRequests,
     actor: Actor,
     now: datetime,
@@ -210,7 +210,7 @@ def publish(
     what is left.
     """
     refuse_option_like(remote)
-    run = store.run(reference)
+    run = store.run(run_id)
     branch = branch_name(run.run_id)
     if run.state is RunState.COMPLETED_WITH_PR:
         url = reports.pull_request(store.events(run.run_id))

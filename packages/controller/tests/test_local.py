@@ -15,6 +15,7 @@ from slice_support import (
     write,
 )
 
+from bundle_fixture import submit_stored
 from relay_controller.local import carry, run_branch
 from relay_controller.main import main
 from relay_controller.scripted import ScriptedWorker, Step
@@ -97,8 +98,8 @@ def test_the_same_run_gives_the_same_commits_and_report(
             other.put(upload, entry.path, file)
     other.finalize(upload)
     origin = store.run(run_id)
-    again = other.submit(
-        index.content_sha256, "again", store.events(run_id)[0].actor, origin.submitted_at
+    again = submit_stored(
+        other, index.content_sha256, "again", store.events(run_id)[0].actor, origin.submitted_at
     )
     carry(other, again.run.run_id, scripted(), clock)
     second = other.candidate(again.run.run_id)

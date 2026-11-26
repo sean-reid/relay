@@ -7,19 +7,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from bundle_fixture import COMMIT, Bundle
+from bundle_fixture import COMMIT, Bundle, submit_stored
 from relay_domain.events import Actor, ActorKind
 from relay_domain.hashing import manifest_hash
 from relay_domain.states import RunState
-from relay_store.local import (
-    LEFTOVER_SECONDS,
-    Claim,
-    IdempotencyConflictError,
-    LocalStore,
-    StoreError,
-    UnknownRunError,
-    UploadError,
-)
+from relay_store.claims import Claim
+from relay_store.errors import IdempotencyConflictError, StoreError, UnknownRunError, UploadError
+from relay_store.local import LEFTOVER_SECONDS, LocalStore
+from relay_store.records import resolve
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
@@ -134,14 +129,14 @@ def test_the_same_content_uploaded_twice_is_kept_once(store: LocalStore, bundle:
 
 def test_submitting_queues_a_run_with_its_event(store: LocalStore, bundle: Bundle) -> None:
     content = bundle.store_in(store)
-    submission = store.submit(content, "key-1", OWNER, T0)
+    submission = submit_stored(store, content, "key-1", OWNER, T0)
     run = submission.run
     assert submission.created
     assert (run.state, run.version) == (RunState.QUEUED, 1)
     assert (run.input_revision, run.source_commit) == (content, COMMIT)
     assert run.deadline_at == T0 + timedelta(hours=72)
     assert store.run(run.run_id) == run
-    assert store.run(run.run_id[:8]) == run
+    assert resolve(store, run.run_id[:8]) == run.run_id
 
     (event,) = store.events(run.run_id)
     assert (event.run_id, event.actor) == (run.run_id, OWNER)
@@ -151,8 +146,8 @@ def test_submitting_queues_a_run_with_its_event(store: LocalStore, bundle: Bundl
 
 def test_the_same_key_returns_the_same_run(store: LocalStore, bundle: Bundle) -> None:
     content = bundle.store_in(store)
-    first = store.submit(content, "key-1", OWNER, T0)
-    again = store.submit(content, "key-1", OWNER, T0 + timedelta(hours=1))
+    first = submit_stored(store, content, "key-1", OWNER, T0)
+    again = submit_stored(store, content, "key-1", OWNER, T0 + timedelta(hours=1))
     assert not again.created
     assert again.run == first.run
     assert store.existing("key-1", content) == first.run
@@ -162,8 +157,8 @@ def test_the_same_key_returns_the_same_run(store: LocalStore, bundle: Bundle) ->
 
 def test_a_new_key_queues_the_same_content_again(store: LocalStore, bundle: Bundle) -> None:
     content = bundle.store_in(store)
-    first = store.submit(content, "key-1", OWNER, T0)
-    second = store.submit(content, "key-2", OWNER, T0)
+    first = submit_stored(store, content, "key-1", OWNER, T0)
+    second = submit_stored(store, content, "key-2", OWNER, T0)
     assert second.created
     assert second.run.run_id != first.run.run_id
     assert second.run.input_revision == first.run.input_revision
@@ -173,12 +168,12 @@ def test_a_key_reused_for_different_content_is_a_conflict(
     store: LocalStore, bundle: Bundle
 ) -> None:
     content = bundle.store_in(store)
-    first = store.submit(content, "key-1", OWNER, T0)
+    first = submit_stored(store, content, "key-1", OWNER, T0)
     bundle.files["brief.md"] += b"\nOne more requirement.\n"
     changed = bundle.store_in(store)
     assert changed != content
     with pytest.raises(IdempotencyConflictError, match=first.run.run_id):
-        store.submit(changed, "key-1", OWNER, T0)
+        submit_stored(store, changed, "key-1", OWNER, T0)
     with pytest.raises(IdempotencyConflictError):
         store.existing("key-1", changed)
     assert [path.name for path in (store.root / "runs").iterdir()] == [first.run.run_id]
@@ -195,7 +190,7 @@ def test_a_claim_left_without_its_run_is_completed_by_the_retry(
     path.parent.mkdir(parents=True)
     path.write_text(claim.model_dump_json())
     assert store.existing("key-1", content) is None
-    submission = store.submit(content, "key-1", OWNER, T0)
+    submission = submit_stored(store, content, "key-1", OWNER, T0)
     assert submission.created
     assert submission.run.run_id == claim.run_id
 
@@ -207,7 +202,7 @@ def test_concurrent_submissions_of_one_key_make_one_run(store: LocalStore, bundl
 
     def submit() -> None:
         start.wait()
-        results.append(store.submit(content, "key-1", OWNER, T0))
+        results.append(submit_stored(store, content, "key-1", OWNER, T0))
 
     threads = [threading.Thread(target=submit) for _ in range(8)]
     for thread in threads:
@@ -222,7 +217,7 @@ def test_concurrent_submissions_of_one_key_make_one_run(store: LocalStore, bundl
 
 def test_inputs_must_be_stored_before_a_run_refers_to_them(store: LocalStore) -> None:
     with pytest.raises(StoreError, match="no inputs"):
-        store.submit("a" * 64, "key-1", OWNER, T0)
+        submit_stored(store, "a" * 64, "key-1", OWNER, T0)
     assert not (store.root / "keys").exists()
 
 
@@ -232,7 +227,7 @@ def test_a_malformed_key_is_refused_before_anything_is_written(
 ) -> None:
     content = bundle.store_in(store)
     with pytest.raises(ValidationError):
-        store.submit(content, key, OWNER, T0)
+        submit_stored(store, content, key, OWNER, T0)
     assert not (store.root / "keys").exists()
     assert not (store.root / "runs").exists()
 
@@ -241,7 +236,7 @@ def test_a_malformed_key_is_refused_before_anything_is_written(
 def test_an_unknown_run_reference_is_an_error(
     store: LocalStore, bundle: Bundle, reference: str
 ) -> None:
-    store.submit(bundle.store_in(store), "key-1", OWNER, T0)
+    submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0)
     with pytest.raises(UnknownRunError):
         store.run(reference)
 
@@ -252,15 +247,15 @@ def test_an_ambiguous_prefix_asks_for_more(store: LocalStore, bundle: Bundle) ->
         claim = Claim(
             key=f"key-{number}",
             content_sha256=content,
-            run_id=f"aaaa000{number}-0000-4000-8000-000000000000",
+            run_id=f"aaaaaaaa-000{number}-4000-8000-000000000000",
         )
         path = store._key_path(claim.key)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(claim.model_dump_json())
-        store.submit(content, claim.key, OWNER, T0)
+        submit_stored(store, content, claim.key, OWNER, T0)
     with pytest.raises(UnknownRunError, match="matches 2 runs"):
-        store.run("aaaa")
-    assert store.run("aaaa0001").idempotency_key == "key-1"
+        resolve(store, "aaaaaaaa")
+    assert store.run(resolve(store, "aaaaaaaa-0001")).idempotency_key == "key-1"
 
 
 def test_a_key_held_by_an_unfinished_submission_says_so(store: LocalStore, bundle: Bundle) -> None:
@@ -272,7 +267,7 @@ def test_a_key_held_by_an_unfinished_submission_says_so(store: LocalStore, bundl
     path.parent.mkdir(parents=True)
     path.write_text(claim.model_dump_json())
     with pytest.raises(IdempotencyConflictError, match="a submission that did not finish"):
-        store.submit(content, "key-1", OWNER, T0)
+        submit_stored(store, content, "key-1", OWNER, T0)
     assert not (store.root / "runs").exists()
 
 
@@ -282,17 +277,17 @@ def test_a_damaged_claim_cannot_point_outside_the_runs(store: LocalStore, bundle
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"key": "key-1", "content_sha256": content, "run_id": "../inputs"}))
     with pytest.raises(ValidationError):
-        store.submit(content, "key-1", OWNER, T0)
+        submit_stored(store, content, "key-1", OWNER, T0)
 
 
 def test_leftovers_of_an_interrupted_write_are_not_runs(store: LocalStore, bundle: Bundle) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     (store.root / "runs" / ".0123abcd").mkdir()
     (store.root / "keys" / ".0123abcd").write_text("{")
-    assert store.run(run.run_id[:4]) == run
+    assert resolve(store, run.run_id[:8]) == run.run_id
     with pytest.raises(UnknownRunError):
         store.run(".0123abcd")
-    assert not store.submit(run.input_revision, "key-1", OWNER, T0).created
+    assert not submit_stored(store, run.input_revision, "key-1", OWNER, T0).created
 
 
 def test_abandoning_twice_is_harmless(store: LocalStore, bundle: Bundle) -> None:
@@ -316,7 +311,7 @@ def test_concurrent_submissions_of_one_key_with_different_content_have_one_winne
     def submit(content: str) -> None:
         start.wait()
         try:
-            won.append(store.submit(content, "key-1", OWNER, T0).run.input_revision)
+            won.append(submit_stored(store, content, "key-1", OWNER, T0).run.input_revision)
         except IdempotencyConflictError as error:
             refused.append(error)
 
@@ -331,7 +326,7 @@ def test_concurrent_submissions_of_one_key_with_different_content_have_one_winne
 
 
 def test_old_leftovers_are_swept_and_fresh_ones_are_not(store: LocalStore, bundle: Bundle) -> None:
-    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     stale_upload = store.root / "uploads" / bundle.upload(store)
     stale_key = store.root / "keys" / ".0123abcd"
     stale_run = store.root / "runs" / ".0123abcd"

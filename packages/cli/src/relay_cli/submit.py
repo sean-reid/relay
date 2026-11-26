@@ -10,7 +10,9 @@ from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor
 from relay_domain.loading import explain
 from relay_domain.runs import IdempotencyKey
-from relay_store.local import LocalStore, Submission, UploadError
+from relay_store.errors import UploadError
+from relay_store.local import LocalStore
+from relay_store.records import Submission
 
 _KEY = TypeAdapter(IdempotencyKey)
 
@@ -62,7 +64,7 @@ def submit(
         raise SubmitError(error.problems) from None
     finally:
         store.abandon(upload_id)
-    return store.submit(index.content_sha256, key, actor, now)
+    return store.submit(index, store.manifest(index.content_sha256), key, actor, now)
 
 
 def _read_index(directory: Path) -> BundleIndex:

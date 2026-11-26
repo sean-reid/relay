@@ -12,7 +12,7 @@ from records_fixture import (
 from relay_domain.events import IllegalTransitionError, StaleVersionError
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import CandidateRecord, Integration
-from relay_store.local import StoreError
+from relay_store.errors import StoreError
 from relay_store.records import Records
 
 

@@ -58,6 +58,7 @@ ignore = ["E501"]
 [tool.ruff.lint.isort]
 known-first-party = [
   "bundle_fixture",
+  "cloud_fixtures",
   "relay_cli",
   "relay_controller",
   "relay_domain",

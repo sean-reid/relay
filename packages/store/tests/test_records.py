@@ -76,5 +76,5 @@ def test_a_torn_last_line_is_ignored_when_read_and_cut_off_by_recovery(
     assert [event.new_version for event in store.events(run_id)] == [1, 1]
 
 
-def test_a_workspace_is_found_by_a_prefix_of_the_run_id(store: LocalStore, run_id: str) -> None:
-    assert store.workspace(run_id[:8]) == store.root / "work" / run_id
+def test_a_workspace_sits_under_the_work_directory(store: LocalStore, run_id: str) -> None:
+    assert store.workspace(run_id) == store.root / "work" / run_id

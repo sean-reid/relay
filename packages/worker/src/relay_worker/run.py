@@ -77,7 +77,7 @@ def _loopback(host: str) -> bool:
 
 def refuse_unless_ready(
     store: LocalStore,
-    reference: str,
+    run_id: str,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
     api_base: str | None = None,
 ) -> RunRecord:
@@ -92,7 +92,7 @@ def refuse_unless_ready(
     catalog = load_catalog()
     for policy, route in routes.items():
         check_route(catalog, policy, route)
-    record = store.run(reference)
+    record = store.run(run_id)
     if record.state not in CARRIED:
         wanted = ", ".join(state.value for state in CARRIED)
         raise RefusedError(
@@ -118,7 +118,7 @@ def _one_invocation(store: LocalStore) -> Iterator[None]:
 
 def work_run(
     store: LocalStore,
-    reference: str,
+    run_id: str,
     *,
     month_limit_usd: Decimal,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
@@ -136,7 +136,7 @@ def work_run(
     the gateway at another provider endpoint; None means the real one. The containers, the
     network, and the gateway are gone when this returns or raises.
     """
-    record = refuse_unless_ready(store, reference, routes, api_base)
+    record = refuse_unless_ready(store, run_id, routes, api_base)
     if api_base is not None:
         warn(f"the provider key will be sent to {api_base}")
     month = datetime.now(UTC).strftime("%Y-%m")

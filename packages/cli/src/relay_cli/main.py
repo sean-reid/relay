@@ -22,8 +22,10 @@ from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
 from relay_store import report as reports
+from relay_store.errors import IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
-from relay_store.local import IdempotencyConflictError, LocalStore, StoreError, default_root
+from relay_store.local import LocalStore, default_root
+from relay_store.records import resolve
 
 
 class Identity(StrEnum):
@@ -186,6 +188,7 @@ def publish(
     try:
         refuse_option_like(remote)
         local = _open(store)
+        run = resolve(local, run)
         record = local.run(run)
         now = datetime.now(UTC)
         if identity is Identity.APP and record.state is not RunState.COMPLETED_WITH_PR:
@@ -216,7 +219,8 @@ def _open(store: Path | None) -> LocalStore:
 
 def _report(run: str, store: Path | None) -> dict[str, Any]:
     try:
-        return reports.build(_open(store), run)
+        local = _open(store)
+        return reports.build(local, resolve(local, run))
     except ValueError as error:
         typer.echo(f"the store's record of {run} is damaged: {explain(error)}", err=True)
         raise typer.Exit(2) from None
