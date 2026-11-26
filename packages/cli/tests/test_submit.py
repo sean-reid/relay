@@ -8,6 +8,7 @@ from typer.testing import CliRunner, Result
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_domain.bundle import BundleIndex
+from relay_domain.tasks import CandidateRecord
 from relay_store.local import LocalStore
 from repo_fixture import Repo
 
@@ -219,3 +220,24 @@ def test_a_damaged_run_record_is_reported_in_one_line(prepared: Path, store: Loc
     assert result.exit_code == 2
     assert result.output.startswith(f"the store's record of {run_id} is damaged: ")
     assert result.output.count("\n") == 1
+
+
+def test_status_and_report_say_when_nothing_is_integrated(
+    prepared: Path, store: LocalStore
+) -> None:
+    run_id = _run_id(_submit(prepared, store))
+    where = ["--store", str(store.root)]
+    source = "1" * 40
+    store.save_candidate(
+        CandidateRecord(schema_version="1.0", run_id=run_id, base_commit=source, head=source)
+    )
+
+    status = runner.invoke(app, ["status", run_id, *where])
+    assert "candidate  nothing integrated yet\n" in status.output
+    assert source not in status.output.split("candidate  ")[1]
+
+    markdown = runner.invoke(app, ["report", run_id, *where])
+    assert f"- Nothing has been integrated yet; the source commit is `{source}`\n" in (
+        markdown.output
+    )
+    assert "on top of" not in markdown.output
