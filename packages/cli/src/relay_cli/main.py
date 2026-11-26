@@ -3,21 +3,30 @@
 import getpass
 import json
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
+from relay_cli.github_app import AppSession, configuration
 from relay_cli.prepare import prepare as prepare_bundle
-from relay_cli.publish import GitHubCli, PublishError
+from relay_cli.publish import GitHubCli, PublishError, refuse_option_like
 from relay_cli.publish import publish as publish_run
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
+from relay_domain.states import RunState
 from relay_store import report as reports
 from relay_store.gitio import GitError
 from relay_store.local import IdempotencyConflictError, LocalStore, StoreError, default_root
+
+
+class Identity(StrEnum):
+    APP = "app"
+    OWNER = "owner"
+
 
 StoreOption = Annotated[
     Path | None,
@@ -29,7 +38,9 @@ StoreOption = Annotated[
 ]
 RunArgument = Annotated[str, typer.Argument(help="Run id, or the start of one.")]
 
-app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
+app = typer.Typer(
+    no_args_is_help=True, add_completion=False, help=__doc__, pretty_exceptions_show_locals=False
+)
 
 
 @app.callback()
@@ -133,17 +144,42 @@ def publish(
             help="Where to push the run's branch. Defaults to git@github.com:<repository>.git."
         ),
     ] = None,
+    identity: Annotated[
+        Identity,
+        typer.Option(
+            "--as",
+            help="app publishes as the GitHub App from RELAY_GITHUB_APP_ID and "
+            "RELAY_GITHUB_APP_KEY_FILE; owner uses your SSH key and GitHub CLI login.",
+        ),
+    ] = Identity.APP,
 ) -> None:
     """Push a finished run's branch and open its pull request. Nothing is merged."""
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
+    session: AppSession | None = None
     try:
-        result = publish_run(_open(store), run, GitHubCli(), actor, datetime.now(UTC), remote)
+        refuse_option_like(remote)
+        local = _open(store)
+        record = local.run(run)
+        now = datetime.now(UTC)
+        if identity is Identity.APP:
+            session = AppSession(record.repository, configuration())
+            result = publish_run(local, run, session, actor, now, remote, session.token)
+        else:
+            result = publish_run(local, run, GitHubCli(), actor, now, remote)
     except (PublishError, StaleVersionError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
     except (StoreError, OSError, ValueError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
+    except Exception as error:
+        typer.echo(f"publish failed unexpectedly ({type(error).__name__})", err=True)
+        raise typer.Exit(1) from None
+    finally:
+        if session is not None:
+            session.close()
+    if record.state is not RunState.COMPLETED_WITH_PR:
+        typer.echo(f"published as {identity.value}")
     typer.echo(f"{result.branch}  {result.url}")
 
 

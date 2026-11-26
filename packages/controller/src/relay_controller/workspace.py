@@ -49,22 +49,27 @@ def _place(tree: Path, mode: str, path: str, content: bytes) -> None:
     target.chmod(0o755 if mode == "100755" else 0o644)
 
 
+def commit_environment(when: datetime) -> dict[str, str]:
+    """No ambient git configuration, and the fixed identity relay's commits carry."""
+    stamp = f"{int(when.astimezone(UTC).timestamp())} +0000"
+    return {
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_COUNT": "0",
+        "GIT_AUTHOR_NAME": "relay",
+        "GIT_AUTHOR_EMAIL": "relay@localhost.invalid",
+        "GIT_AUTHOR_DATE": stamp,
+        "GIT_COMMITTER_NAME": "relay",
+        "GIT_COMMITTER_EMAIL": "relay@localhost.invalid",
+        "GIT_COMMITTER_DATE": stamp,
+    }
+
+
 class Workspace:
     def __init__(self, root: Path, when: datetime) -> None:
         self.root = root
         self.repo = root / "repo.git"
-        stamp = f"{int(when.astimezone(UTC).timestamp())} +0000"
-        self._env = {
-            "GIT_CONFIG_GLOBAL": "/dev/null",
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_COUNT": "0",
-            "GIT_AUTHOR_NAME": "relay",
-            "GIT_AUTHOR_EMAIL": "relay@localhost.invalid",
-            "GIT_AUTHOR_DATE": stamp,
-            "GIT_COMMITTER_NAME": "relay",
-            "GIT_COMMITTER_EMAIL": "relay@localhost.invalid",
-            "GIT_COMMITTER_DATE": stamp,
-        }
+        self._env = commit_environment(when)
 
     def _git(self, repo: Path, *args: str, check: bool = True) -> bytes:
         return git(repo, *CLEAN, *args, env=self._env, check=check).stdout
