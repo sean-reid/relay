@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.session import (
     HELD,
     HOLDER,
@@ -44,6 +45,7 @@ def carry(
     reference: str,
     make_worker: Callable[[Workspace], Worker],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    runner: CheckRunner = LOCAL,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -55,7 +57,7 @@ def carry(
         record = store.run(run_id)
         if record.state not in _CARRIED:
             return record
-        return _Session(store, record, make_worker, clock).carry()
+        return _Session(store, record, make_worker, clock, runner).carry()
 
 
 @contextlib.contextmanager
@@ -308,6 +310,7 @@ class _Session(Session):
                 self.directory,
                 f"tasks/{task.id}/attempts/{attempt.number}/checks",
                 self._run_definitions(),
+                self.runner,
             )
         except GitError as error:
             self._turn_down(record, attempt, error)
@@ -416,6 +419,7 @@ class _Session(Session):
             "combined",
             self.directory,
             "combined",
+            self.runner,
         )
         self.store.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):

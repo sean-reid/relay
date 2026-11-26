@@ -1,0 +1,271 @@
+"""Run untrusted commands in a locked-down container and take the results back safely."""
+
+import contextlib
+import os
+import re
+import tempfile
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from relay_controller import sandbox_tree
+from relay_controller.container_start import Finished, start
+from relay_controller.dockerio import SandboxError, available, build_image, docker, image_tag
+from relay_controller.sandbox_net import Gateway, bind_address, gateway
+from relay_controller.sandbox_tree import Limits, RefusedError
+
+__all__ = [
+    "DockerSandbox",
+    "Finished",
+    "RefusedError",
+    "SandboxError",
+    "available",
+    "bind_address",
+    "build_image",
+    "image_tag",
+]
+
+HOME = "/home/sandbox"
+PATH = "/usr/local/bin:/usr/bin:/bin"
+RESERVED = frozenset({"HOME", "PATH", "RELAY_IN", "RELAY_OUT", "RELAY_GATEWAY_URL", "HOSTNAME"})
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+FILE_NAME = re.compile(r"[A-Za-z0-9._-]+")
+UNMOUNTABLE = frozenset(',"\n\r')
+RESOLVE = (
+    'ex() { [ -f "$1" ] && [ $((0$(stat -L -c %a "$1") & 0111)) -ne 0 ]; };'
+    ' case "$1" in */*) ex "$1"; exit;; esac; IFS=:;'
+    ' for d in $PATH; do ex "$d/$1" && exit 0; done; exit 1'
+)
+
+
+@dataclass(frozen=True)
+class _Mount:
+    source: Path
+    target: str
+    writable: bool
+
+    def option(self) -> str:
+        source = str(self.source.resolve())
+        if UNMOUNTABLE & set(source):
+            raise SandboxError(f"cannot mount {source!r}: the path holds a comma, quote or newline")
+        mode = "" if self.writable else ",readonly"
+        return f"type=bind,source={source},target={self.target}{mode}"
+
+
+def _host_ids() -> tuple[int, int]:
+    return os.getuid(), os.getgid()
+
+
+def _user() -> str:
+    """The host user and group the container runs as.
+
+    A bind mount keeps the host owner on Linux, so the container writes what that user
+    owns; Docker Desktop presents mounts as the host user as well. Root is refused rather
+    than mapped, because that would mean opening the caller's directories to everyone.
+    """
+    uid, gid = _host_ids()
+    if uid == 0:
+        raise SandboxError("the controller runs as root; run it as an unprivileged user")
+    return f"{uid}:{gid}"
+
+
+def _environment(env: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:
+    for name, value in env.items():
+        if not NAME.fullmatch(name):
+            raise ValueError(f"{name!r} is not an environment variable name")
+        if name in RESERVED:
+            raise ValueError(f"{name} is set by the sandbox")
+        if "\n" in value or "\0" in value:
+            raise ValueError(f"the value of {name} holds a newline or a NUL")
+    return {"HOME": HOME, "PATH": PATH, **extra, **env}
+
+
+class DockerSandbox:
+    def __init__(
+        self,
+        image: str,
+        *,
+        memory: str = "2g",
+        pids_limit: int = 512,
+        max_bytes: int = 256 << 20,
+        max_entries: int = 20_000,
+        max_log_bytes: int = 16 << 20,
+    ) -> None:
+        if image.startswith("-"):
+            raise ValueError(f"{image!r} is not an image name")
+        self._image = image
+        self._memory = memory
+        self._pids = pids_limit
+        self._limits = Limits(max_bytes, max_entries)
+        self._max_log = max_log_bytes
+        self._inherited: tuple[str, ...] | None = None
+
+    def run(
+        self,
+        argv: Sequence[str],
+        tree: Path,
+        *,
+        env: Mapping[str, str],
+        files: Mapping[str, Path],
+        out: Path,
+        gateway_port: int | None,
+        timeout_seconds: float,
+        log: Path,
+    ) -> int | None:
+        """Run `argv` on a copy of `tree`, then apply what it changed back to `tree`.
+
+        Returns the exit status, or None when the timeout killed the container. Raises
+        SandboxError when docker fails and RefusedError, with `tree` as it was, when the
+        container left something a tree may not hold. The tree is discardable after any
+        exception.
+        """
+        _user()
+        mounts = [_Mount(out, "/relay/out", True)]
+        for name, source in files.items():
+            if not FILE_NAME.fullmatch(name) or name in (".", ".."):
+                raise ValueError(f"{name!r} is not a file name")
+            mounts.append(_Mount(source, f"/relay/in/{name}", False))
+        extra = {"RELAY_IN": "/relay/in", "RELAY_OUT": "/relay/out"}
+        environment = _environment(env, extra)
+        with tempfile.TemporaryDirectory(prefix="relay-sandbox-") as scratch:
+            copy = Path(scratch, "work")
+            sandbox_tree.stage(tree, copy)
+            mounts.append(_Mount(copy, "/work", True))
+            try:
+                with self._network(gateway_port) as net:
+                    if net is not None:
+                        environment["RELAY_GATEWAY_URL"] = net.url
+                    finished = self._launch(
+                        argv,
+                        mounts,
+                        environment,
+                        net.network if net else "none",
+                        timeout_seconds,
+                        log,
+                    )
+                sandbox_tree.check_output(out, self._limits)
+                sandbox_tree.merge(tree, copy, self._limits)
+            finally:
+                with contextlib.suppress(OSError):
+                    sandbox_tree.open_up(copy)
+        return finished.status
+
+    def run_in_place(
+        self,
+        argv: Sequence[str],
+        tree: Path,
+        *,
+        env: Mapping[str, str],
+        timeout_seconds: float,
+        log: Path,
+    ) -> Finished:
+        """Run `argv` with `tree` itself mounted writable and no network.
+
+        For a tree that is a disposable export; nothing is checked or copied back, and the
+        owner's permissions on it are restored afterwards so it can be removed.
+        """
+        _user()
+        try:
+            return self._launch(
+                argv,
+                [_Mount(tree, "/work", True)],
+                _environment(env, {}),
+                "none",
+                timeout_seconds,
+                log,
+            )
+        finally:
+            with contextlib.suppress(OSError):
+                sandbox_tree.open_up(tree)
+
+    def runnable(self, program: str, tree: Path) -> bool:
+        """Whether `program` resolves to an executable file inside the container."""
+        with tempfile.TemporaryDirectory(prefix="relay-resolve-") as scratch:
+            finished = self._launch(
+                ["sh", "-c", RESOLVE, "sh", program],
+                [_Mount(tree, "/work", True)],
+                _environment({}, {}),
+                "none",
+                60,
+                Path(scratch, "log"),
+            )
+        if finished.status not in (0, 1):
+            raise SandboxError(f"could not look for {program}: status {finished.status}")
+        return finished.status == 0
+
+    @contextlib.contextmanager
+    def _network(self, port: int | None) -> Iterator[Gateway | None]:
+        if port is None:
+            yield None
+        else:
+            with gateway(self._image, port) as net:
+                yield net
+
+    def _image_variables(self) -> tuple[str, ...]:
+        if self._inherited is None:
+            found = docker("image", "inspect", "--format", "{{json .Config.Env}}", self._image)
+            names = re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)=', found)
+            self._inherited = tuple(dict.fromkeys(names))
+        return self._inherited
+
+    def _launch(
+        self,
+        argv: Sequence[str],
+        mounts: Sequence[_Mount],
+        env: Mapping[str, str],
+        network: str,
+        timeout_seconds: float,
+        log: Path,
+    ) -> Finished:
+        if not argv or "=" in argv[0]:
+            raise ValueError(f"{list(argv[:1])} cannot start a command")
+        name = f"relay-run-{uuid.uuid4().hex[:12]}"
+        scrub = [
+            item
+            for variable in (*self._image_variables(), "HOSTNAME")
+            if variable not in env
+            for item in ("-u", variable)
+        ]
+        try:
+            self._create(name, argv, mounts, env, network, scrub)
+            return start(name, timeout_seconds, log, self._max_log)
+        finally:
+            docker("rm", "--force", "--volumes", name, check=False)
+
+    def _create(
+        self,
+        name: str,
+        argv: Sequence[str],
+        mounts: Sequence[_Mount],
+        env: Mapping[str, str],
+        network: str,
+        scrub: Sequence[str],
+    ) -> None:
+        options = [
+            *("--name", name, "--label", "relay.sandbox=1"),
+            *("--user", _user(), "--workdir", "/work"),
+            *("--network", network),
+            *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
+            *("--pids-limit", str(self._pids)),
+            *("--memory", self._memory, "--memory-swap", self._memory),
+            *("--read-only", "--init"),
+            *("--tmpfs", "/tmp:rw,nosuid,nodev,exec,mode=1777,size=512m"),
+            *("--tmpfs", f"{HOME}:rw,nosuid,nodev,exec,mode=1777,size=256m"),
+        ]
+        for mount in mounts:
+            options += ["--mount", mount.option()]
+        with tempfile.TemporaryDirectory(prefix="relay-env-") as scratch:
+            file = Path(scratch, "env")
+            file.write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+            file.chmod(0o600)
+            docker(
+                "create",
+                *options,
+                *("--env-file", str(file)),
+                *("--entrypoint", "env"),
+                self._image,
+                *scrub,
+                "--",
+                *argv,
+            )

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_controller.checks import run_checks
+from relay_controller.checks import LOCAL, CheckRunner, run_checks
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, may_write
@@ -99,11 +99,12 @@ def checked(
     name: str,
     run_directory: Path,
     evidence: str,
+    runner: CheckRunner = LOCAL,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after."""
     tree = workspace.export(commit, name)
     try:
-        return run_checks(definitions, tree, commit, run_directory, evidence)
+        return run_checks(definitions, tree, commit, run_directory, evidence, runner)
     finally:
         workspace.remove(tree)
 
@@ -118,8 +119,11 @@ def verify(
     run_directory: Path,
     evidence: str,
     protecting: Sequence[CheckDefinition],
+    runner: CheckRunner = LOCAL,
 ) -> Verdict:
     problems = scope_problems(workspace, task, base, candidate, protecting)
     if problems:
         return Verdict(problems=tuple(problems))
-    return Verdict(checks=checked(workspace, definitions, candidate, name, run_directory, evidence))
+    return Verdict(
+        checks=checked(workspace, definitions, candidate, name, run_directory, evidence, runner)
+    )

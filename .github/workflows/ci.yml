@@ -19,9 +19,20 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest -q
+      - run: uv run pytest -q -m "not docker"
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
+
+  container:
+    runs-on: ubuntu-latest
+    env:
+      RELAY_REQUIRE_DOCKER: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
+      - run: uv run pytest -q -m docker
 
   agent:
     runs-on: ubuntu-latest

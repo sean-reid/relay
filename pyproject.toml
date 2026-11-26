@@ -87,6 +87,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["packages"]
 addopts = "--import-mode=importlib"
+markers = ["docker: runs real containers and needs a Docker daemon"]
 pythonpath = [
   "packages/cli/tests",
   "packages/store/tests/support",

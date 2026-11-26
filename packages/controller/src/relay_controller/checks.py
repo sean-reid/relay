@@ -12,7 +12,7 @@ import tempfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
 
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
@@ -147,8 +147,33 @@ def _execute(
     return result
 
 
+class CheckRunner(Protocol):
+    def execute(
+        self, definition: CheckDefinition, tree: Path, log: Path
+    ) -> tuple[CheckOutcome, int | None, str]:
+        """Run the check in `tree`, write its output to `log`, and say what happened."""
+        ...
+
+
+class LocalRunner:
+    """A process on this machine with the controller's own user and network."""
+
+    def execute(
+        self, definition: CheckDefinition, tree: Path, log: Path
+    ) -> tuple[CheckOutcome, int | None, str]:
+        return _execute(definition, tree, log)
+
+
+LOCAL = LocalRunner()
+
+
 def run_check(
-    definition: CheckDefinition, tree: Path, commit: str, run_directory: Path, evidence: str
+    definition: CheckDefinition,
+    tree: Path,
+    commit: str,
+    run_directory: Path,
+    evidence: str,
+    runner: CheckRunner = LOCAL,
 ) -> CheckRecord:
     def record(
         outcome: CheckOutcome,
@@ -179,7 +204,7 @@ def run_check(
     relative = f"{evidence}/{definition.id}.log"
     log = run_directory / relative
     log.parent.mkdir(parents=True, exist_ok=True)
-    outcome, status, detail = _execute(definition, tree, log)
+    outcome, status, detail = runner.execute(definition, tree, log)
     return record(outcome, detail, status, relative, _sha256(log))
 
 
@@ -189,5 +214,8 @@ def run_checks(
     commit: str,
     run_directory: Path,
     evidence: str,
+    runner: CheckRunner = LOCAL,
 ) -> tuple[CheckRecord, ...]:
-    return tuple(run_check(item, tree, commit, run_directory, evidence) for item in definitions)
+    return tuple(
+        run_check(item, tree, commit, run_directory, evidence, runner) for item in definitions
+    )

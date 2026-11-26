@@ -4,6 +4,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import NamedTuple
 
+from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
@@ -47,7 +48,9 @@ class Session:
         record: RunRecord,
         make_worker: Callable[[Workspace], Worker],
         clock: Callable[[], datetime],
+        runner: CheckRunner = LOCAL,
     ) -> None:
+        self.runner = runner
         self.store = store
         self.record = record
         self.run_id = record.run_id
