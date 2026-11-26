@@ -7,7 +7,7 @@ from pathlib import Path
 from relay_controller.checks import run_checks
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
-from relay_domain.identifiers import may_write
+from relay_domain.identifiers import glob_covers, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 
@@ -61,7 +61,22 @@ REGULAR_MODES = ("100644", "100755")
 KINDS = {"120000": "a symlink", "160000": "a gitlink"}
 
 
-def scope_problems(workspace: Workspace, task: Task, base: str, candidate: str) -> list[str]:
+def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefinition]) -> list[str]:
+    return [
+        f"{path} is protected by check {definition.id}"
+        for path in paths
+        for definition in definitions
+        if any(glob_covers(pattern, path) for pattern in definition.protected_paths)
+    ]
+
+
+def scope_problems(
+    workspace: Workspace,
+    task: Task,
+    base: str,
+    candidate: str,
+    definitions: Sequence[CheckDefinition],
+) -> list[str]:
     if not workspace.has_commit(candidate):
         return [f"the candidate commit {candidate} does not exist"]
     if not workspace.is_ancestor(base, candidate):
@@ -73,7 +88,9 @@ def scope_problems(workspace: Workspace, task: Task, base: str, candidate: str) 
         if not change.deleted and change.mode not in REGULAR_MODES:
             kind = KINDS.get(change.mode, f"mode {change.mode}")
             problems.append(f"{change.path} is {kind}, not a regular file")
-    return problems
+    return problems + protected_problems(
+        [change.path for change in workspace.changes(base, candidate)], definitions
+    )
 
 
 def checked(
@@ -102,7 +119,7 @@ def verify(
     run_directory: Path,
     evidence: str,
 ) -> Verdict:
-    problems = scope_problems(workspace, task, base, candidate)
+    problems = scope_problems(workspace, task, base, candidate, definitions)
     if problems:
         return Verdict(problems=tuple(problems))
     return Verdict(checks=checked(workspace, definitions, candidate, name, run_directory, evidence))

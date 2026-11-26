@@ -3,7 +3,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from relay_domain.acceptance import AcceptanceManifest, CheckOutcome, bundle_problems
+from relay_domain.acceptance import (
+    AcceptanceManifest,
+    CheckOutcome,
+    bundle_problems,
+    bundle_warnings,
+)
 from relay_domain.manifest import RunManifest
 from relay_domain.results import TaskResult
 
@@ -130,3 +135,49 @@ def test_a_decision_that_changes_meaning_needs_the_owner() -> None:
         "changes_budget": False,
     }
     assert TaskResult.model_validate(_result(proposed_decisions=[decision])).needs_owner is True
+
+
+def test_protected_paths_default_to_none_and_are_relative_globs(
+    acceptance_data: dict[str, Any],
+) -> None:
+    checks = AcceptanceManifest.model_validate(acceptance_data).checks
+    assert checks[0].protected_paths == ("tests/**",)
+    assert checks[1].protected_paths == ()
+    for bad in ("/etc/**", "../tests/**", "tests/[a]*"):
+        acceptance_data["checks"][0]["protected_paths"] = [bad]
+        with pytest.raises(ValidationError):
+            AcceptanceManifest.model_validate(acceptance_data)
+
+
+def test_a_task_whose_writable_paths_are_all_protected_could_write_nothing(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    run_data["tasks"][0]["writable_paths"] = ["tests/**"]
+    manifest = RunManifest.model_validate(run_data)
+    acceptance = AcceptanceManifest.model_validate(acceptance_data)
+    assert bundle_problems(manifest, acceptance) == [
+        "every writable path of task rust-implementation is protected by its own checks, "
+        "so it could write nothing"
+    ]
+
+
+def test_an_unpinned_command_check_is_a_warning(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    assert bundle_warnings(manifest, AcceptanceManifest.model_validate(acceptance_data)) == []
+    acceptance_data["checks"][0]["protected_paths"] = []
+    assert bundle_warnings(manifest, AcceptanceManifest.model_validate(acceptance_data)) == [
+        "check rust-tests runs a command and protects no paths, so nothing pins the files it runs"
+    ]
+
+
+def test_another_tasks_protected_path_that_a_task_may_write_is_a_warning(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    run_data["tasks"][2]["writable_paths"] = ["docs/**", "tests/**"]
+    manifest = RunManifest.model_validate(run_data)
+    assert bundle_warnings(manifest, AcceptanceManifest.model_validate(acceptance_data)) == [
+        "task documentation may write tests/**, which check rust-tests protects, "
+        "so the combined candidate will be refused if it does"
+    ]

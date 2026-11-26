@@ -11,7 +11,7 @@ from typing import Any
 import yaml
 
 from relay_cli.source import Capture, capture, write_bundle
-from relay_domain.acceptance import AcceptanceManifest, bundle_problems
+from relay_domain.acceptance import AcceptanceManifest, bundle_problems, bundle_warnings
 from relay_domain.bundle import (
     ATTACHMENTS_DIR,
     DECISIONS_FILE,
@@ -89,6 +89,7 @@ def prepare(
     acceptance = _load(directory / manifest.acceptance.checks_manifest, AcceptanceManifest, result)
     if acceptance is not None:
         result.problems += bundle_problems(manifest, acceptance)
+        result.warnings += bundle_warnings(manifest, acceptance)
     context = _load(directory / manifest.context, ContextManifest, result)
     if context is not None:
         result.problems += _context_problems(context, manifest, repo, captured.commit)

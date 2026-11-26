@@ -14,7 +14,14 @@ from relay_controller.session import (
     Session,
     run_branch,
 )
-from relay_controller.verify import Verdict, all_passed, checked, describe, verify
+from relay_controller.verify import (
+    Verdict,
+    all_passed,
+    checked,
+    describe,
+    protected_problems,
+    verify,
+)
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace, WorkspaceError
 from relay_domain.acceptance import CheckDefinition
@@ -383,6 +390,16 @@ class _Session(Session):
         for task in self.manifest.tasks:
             for check_id in task.acceptance_checks:
                 definitions.setdefault(check_id, self.acceptance.check(check_id))
+        violations = protected_problems(
+            self.workspace.changed_paths(self.record.source_commit, candidate.head),
+            list(definitions.values()),
+        )
+        if violations:
+            return self._move_run(
+                RunState.FAILED,
+                f"the combined candidate changed protected paths: {'; '.join(violations)}",
+                ("candidate.json",),
+            )
         checks = checked(
             self.workspace,
             list(definitions.values()),
