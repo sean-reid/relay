@@ -23,6 +23,10 @@ resource "aws_dynamodb_table" "main" {
   }
 
   deletion_protection_enabled = true
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 locals {
@@ -33,6 +37,10 @@ resource "aws_s3_bucket" "data" {
   for_each = local.data_buckets
 
   bucket = "${var.name_prefix}-${each.key}-${local.suffix}"
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_versioning" "data" {
@@ -113,10 +121,6 @@ resource "aws_s3_bucket_lifecycle_configuration" "inputs_reports" {
     abort_incomplete_multipart_upload {
       days_after_initiation = 7
     }
-
-    noncurrent_version_expiration {
-      noncurrent_days = 90
-    }
   }
 
   depends_on = [aws_s3_bucket_versioning.data]
@@ -126,31 +130,32 @@ resource "aws_s3_bucket_lifecycle_configuration" "evidence" {
   bucket = aws_s3_bucket.data["evidence"].id
 
   rule {
-    id     = "tier-and-expire"
+    id     = "expire-after-a-year"
     status = "Enabled"
 
     filter {}
-
-    transition {
-      days          = 30
-      storage_class = "STANDARD_IA"
-    }
-
-    transition {
-      days          = 90
-      storage_class = "GLACIER_IR"
-    }
 
     expiration {
       days = 365
     }
 
     noncurrent_version_expiration {
-      noncurrent_days = 90
+      noncurrent_days = 1
     }
 
     abort_incomplete_multipart_upload {
       days_after_initiation = 7
+    }
+  }
+
+  rule {
+    id     = "remove-expired-delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
     }
   }
 

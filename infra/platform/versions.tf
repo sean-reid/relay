@@ -6,6 +6,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "= 6.74.0"
     }
+
+    random = {
+      source  = "hashicorp/random"
+      version = "= 3.9.1"
+    }
   }
 
   backend "s3" {
@@ -25,8 +30,10 @@ provider "aws" {
   }
 }
 
-data "aws_caller_identity" "current" {}
+resource "random_id" "suffix" {
+  byte_length = 4
+}
 
 locals {
-  suffix = substr(sha256("${data.aws_caller_identity.current.account_id}-${var.region}"), 0, 8)
+  suffix = random_id.suffix.hex
 }
