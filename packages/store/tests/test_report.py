@@ -108,3 +108,136 @@ def test_free_text_cannot_break_a_table_row_or_the_status_layout(
     report = build(store, run.run_id)
     assert "| needs a \\| b and more |" in render(report)
     assert "    which of a | b? the second\n" in status(report)
+
+
+def _attempt(store: LocalStore, run_id: str, input_revision: str, number: int) -> None:
+    task = "rust-implementation"
+    if number == 1:
+        store.create(
+            TaskRecord(
+                schema_version="1.0",
+                run_id=run_id,
+                task_id=task,
+                input_revision=input_revision,
+                state=TaskState.RUNNING,
+                version=0,
+                updated_at=T0,
+            )
+        )
+    store.create(
+        AttemptRecord(
+            schema_version="1.0",
+            run_id=run_id,
+            task_id=task,
+            attempt_id=f"{task}-{number}",
+            number=number,
+            input_revision=input_revision,
+            state=AttemptState.CLAIMED,
+            version=0,
+            holder="local-worker",
+            fencing_token=number,
+            base_commit="1" * 40,
+            updated_at=T0,
+        )
+    )
+
+
+def _evidence(store: LocalStore, run_id: str, name: str, content: object) -> None:
+    path = store.run_directory(run_id) / "evidence" / "ab12" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content if isinstance(content, str) else json.dumps(content))
+
+
+def _file(number: int, **fields: object) -> dict[str, object]:
+    return {
+        "run_id": "ignored",
+        "task_id": "rust-implementation",
+        "attempt_id": f"rust-implementation-{number}",
+        "model": "claude-sonnet-5-5",
+        "effort": "medium",
+        "turns": 3,
+        "requests": 2,
+        "input_tokens": 9048,
+        "output_tokens": 84,
+        "ledger_usd": "0.023444",
+        **fields,
+    }
+
+
+def _two_attempts(store: LocalStore, bundle: Bundle) -> str:
+    run = store.submit(bundle.store_in(store), "key-1", OWNER, T0).run
+    _attempt(store, run.run_id, run.input_revision, 1)
+    _attempt(store, run.run_id, run.input_revision, 2)
+    return run.run_id
+
+
+def test_an_attempt_shows_what_its_evidence_file_says(store: LocalStore, bundle: Bundle) -> None:
+    run_id = _two_attempts(store, bundle)
+    _evidence(store, run_id, "second-3f.json", _file(2, model="other-model", ledger_usd="1.50"))
+    _evidence(store, run_id, "first-9a.json", _file(1))
+    report = build(store, run_id)
+
+    first, second = report["tasks"][0]["attempts"]
+    assert first["evidence"] == {
+        "model": "claude-sonnet-5-5",
+        "effort": "medium",
+        "turns": 3,
+        "requests": 2,
+        "input_tokens": 9048,
+        "output_tokens": 84,
+        "ledger_usd": "0.023444",
+    }
+    assert second["evidence"]["model"] == "other-model"
+    text = render(report)
+    assert "| Attempt | State | Base | Candidate | Checks | Why | Model | Effort | Turns " in text
+    assert (
+        "| rust-implementation-1 | claimed | `1111111111111111111111111111111111111111` "
+        "|  |  |  | claude-sonnet-5-5 | medium | 3 | 2 | 9048 | 84 | $0.023444 |"
+    ) in text
+    assert "| other-model | medium | 3 | 2 | 9048 | 84 | $1.50 |" in text
+
+
+def test_a_run_with_no_evidence_reports_as_before(store: LocalStore, bundle: Bundle) -> None:
+    run_id = _two_attempts(store, bundle)
+    report = build(store, run_id)
+    assert [a["evidence"] for a in report["tasks"][0]["attempts"]] == [None, None]
+    text = render(report)
+    assert "| Attempt | State | Base | Candidate | Checks | Why |\n" in text
+    assert "| Model |" not in text
+
+
+def test_damaged_evidence_leaves_those_cells_empty(store: LocalStore, bundle: Bundle) -> None:
+    run_id = _two_attempts(store, bundle)
+    directory = store.run_directory(run_id) / "evidence"
+    _evidence(store, run_id, "first.json", "{not json")
+    _evidence(store, run_id, "list.json", "[1, 2]")
+    _evidence(store, run_id, "dup.json", '{"task_id": "x", "task_id": "y"}')
+    (directory / "ab12" / "binary.json").write_bytes(b"\xff\xfe")
+    (directory / "folder.json").mkdir()
+    (directory / "ab12" / "huge.json").write_text(" " * ((1 << 20) + 1))
+    _evidence(store, run_id, "strangers.json", _file(1, task_id="elsewhere"))
+    damaged = _file(2, model=["x"], effort=None, turns=True, requests=-1.5, ledger_usd="9" * 40)
+    _evidence(store, run_id, "second.json", damaged)
+    report = build(store, run_id)
+
+    first, second = report["tasks"][0]["attempts"]
+    assert first["evidence"] is None
+    assert second["evidence"] == {
+        "model": None,
+        "effort": None,
+        "turns": None,
+        "requests": None,
+        "input_tokens": 9048,
+        "output_tokens": 84,
+        "ledger_usd": None,
+    }
+    text = render(report)
+    assert "| rust-implementation-1 | claimed |" in text
+    assert "|  |  |  |  |  |  |  |\n" in text
+    json.dumps(report)
+
+
+def test_evidence_text_cannot_break_a_table_row(store: LocalStore, bundle: Bundle) -> None:
+    run_id = _two_attempts(store, bundle)
+    _evidence(store, run_id, "first.json", _file(1, model="a | b\nc"))
+    assert "| a \\| b c | medium |" in render(build(store, run_id))
