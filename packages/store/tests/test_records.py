@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+import relay_store.local as local
 from bundle_fixture import Bundle
 from relay_domain.events import Actor, ActorKind, IllegalTransitionError, StaleVersionError
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -128,3 +129,27 @@ def test_the_candidate_is_replaced_whole(store: LocalStore, run_id: str) -> None
     store.save_candidate(second)
     assert store.candidate(run_id) == second
     assert store.workspace(run_id[:8]) == store.root / "work" / run_id
+
+
+def test_a_move_interrupted_between_its_event_and_its_record_is_not_logged_twice(
+    store: LocalStore, run_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = _task(store, run_id)
+    replace = local._replace
+
+    def stop(*args: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(local, "_replace", stop)
+        with pytest.raises(KeyboardInterrupt):
+            _advance(store, task, TaskState.READY)
+    assert store.tasks(run_id) == (task,)
+    assert len(store.events(run_id)) == 2
+
+    monkeypatch.setattr(local, "_replace", replace)
+    ready = _advance(store, task, TaskState.READY, 5)
+    assert (ready.state, ready.version) == (TaskState.READY, 1)
+    assert store.tasks(run_id) == (ready,)
+    events = [event for event in store.events(run_id) if event.task_id == task.task_id]
+    assert [(event.new_state, event.new_version) for event in events] == [("ready", 1)]

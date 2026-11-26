@@ -234,7 +234,8 @@ class LocalStore:
     ) -> R:
         """Move a record to a new state with its event, if nobody moved it since it was read.
 
-        The event is appended before the record is replaced.
+        The event is appended before the record is replaced; a move whose event an interrupted
+        call already appended writes the record only.
         """
         path = self._record_path(record)
         with self._locked(record.run_id):
@@ -249,12 +250,26 @@ class LocalStore:
                 rationale=rationale,
                 evidence=evidence,
             )
-            with (self._run_directory(record.run_id) / EVENTS_FILE).open("ab") as file:
-                file.write(event.model_dump_json().encode() + b"\n")
-                file.flush()
-                os.fsync(file.fileno())
+            if not self._recorded(record.run_id, event):
+                with (self._run_directory(record.run_id) / EVENTS_FILE).open("ab") as file:
+                    file.write(event.model_dump_json().encode() + b"\n")
+                    file.flush()
+                    os.fsync(file.fileno())
             _replace(path, _dump(moved))
         return moved
+
+    def _recorded(self, run_id: str, event: Event) -> bool:
+        """True when the entity's latest event is this very move, left by an interrupted write."""
+        same = [
+            earlier
+            for earlier in self.events(run_id)
+            if (earlier.entity, earlier.task_id, earlier.attempt_id)
+            == (event.entity, event.task_id, event.attempt_id)
+        ]
+        return bool(same) and (
+            (same[-1].prior_state, same[-1].new_state, same[-1].new_version)
+            == (event.prior_state, event.new_state, event.new_version)
+        )
 
     def tasks(self, run_id: str) -> tuple[TaskRecord, ...]:
         paths = sorted((self._run_directory(run_id) / "tasks").glob("*/task.json"))
