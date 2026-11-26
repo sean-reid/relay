@@ -13,6 +13,12 @@ EXPECTED_FORMATTED = (
     "dangerously_permit_weak_or_unset_master_key is on, so the proxy is starting with no master "
     "key, which accepts every request without authentication. Never run this outside local "
     "development.",
+    "custom_auth is configured but 'custom_auth_run_common_checks' is not set. "
+    "Problem: budgets, model-access allowlists, and per-model rate limits configured "
+    "on your DB team/project records will NOT be enforced for custom-auth requests "
+    "(rate limits set directly on the returned UserAPIKeyAuth still apply). "
+    "Fix: set 'general_settings.custom_auth_run_common_checks: true'. "
+    "Docs: https://docs.litellm.ai/docs/proxy/custom_auth",
 )
 EXPECTED_PATTERN = re.compile(r"gc\.freeze pinned \d+ startup objects")
 

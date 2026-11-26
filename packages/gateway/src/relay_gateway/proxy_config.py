@@ -29,7 +29,6 @@ def render_config(catalog: PriceCatalog, *, api_base: str | None = None) -> dict
         ],
         "general_settings": {
             "custom_auth": "relay_gateway.proxy_auth.user_api_key_auth",
-            "custom_auth_run_common_checks": True,
             "trusted_proxy_ranges": [],
             "cancel_on_disconnect": True,
         },
