@@ -3,9 +3,13 @@
 import contextlib
 import hashlib
 import os
+import select
 import signal
+import stat
 import subprocess
+import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO
@@ -22,29 +26,71 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _is_regular(path: Path) -> bool:
-    return path.is_file() and not path.is_symlink()
+def _is_regular(tree: Path, relative: str) -> bool:
+    """A regular file inside the tree, reached without passing through a symlink."""
+    path = tree
+    for part in Path(relative).parts:
+        path = path / part
+        try:
+            mode = path.lstat().st_mode
+        except OSError:
+            return False
+        if stat.S_ISLNK(mode):
+            return False
+    return stat.S_ISREG(mode)
 
 
 def _target_problem(definition: CheckDefinition, tree: Path) -> str | None:
     if definition.target is None:
         return None
     target = tree / definition.target
-    if not _is_regular(target) or _sha256(target) != definition.target_sha256:
+    if not _is_regular(tree, definition.target) or _sha256(target) != definition.target_sha256:
         return f"target {definition.target} is missing or changed"
     return None
 
 
-def _kill_group(process: subprocess.Popen[bytes]) -> None:
-    with contextlib.suppress(ProcessLookupError):
+def _exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
+    """Wait for the leader to exit without reaping it, so its group id stays reserved."""
+    if sys.platform == "linux":
+        deadline = time.monotonic() + timeout
+        while True:
+            flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+            if os.waitid(os.P_PID, process.pid, flags) is not None:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.005)
+    queue = select.kqueue()
+    try:
+        change = select.kevent(
+            process.pid,
+            select.KQ_FILTER_PROC,
+            select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            select.KQ_NOTE_EXIT,
+        )
+        return bool(queue.control([change], 1, timeout))
+    except ProcessLookupError:
+        return True
+    finally:
+        queue.close()
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> int:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
-    process.wait()
+    return process.wait()
 
 
 def _run_to(
-    definition: CheckDefinition, tree: Path, sink: BinaryIO, home: str
+    definition: CheckDefinition, tree: Path, sink: BinaryIO, home: str, scratch: str
 ) -> tuple[CheckOutcome, int | None, str]:
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "LANG": "C.UTF-8"}
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": home,
+        "TMPDIR": scratch,
+        "LANG": "C.UTF-8",
+        "GIT_CEILING_DIRECTORIES": str(tree.parent),
+    }
     try:
         process = subprocess.Popen(
             definition.argv,
@@ -61,21 +107,19 @@ def _run_to(
             None,
             f"could not start {definition.argv[0]}: {error}",
         )
-    try:
-        status = process.wait(timeout=definition.timeout_seconds)
-    except subprocess.TimeoutExpired:
+    if not _exited(process, definition.timeout_seconds):
         _kill_group(process)
         return (
             CheckOutcome.INCONCLUSIVE,
             None,
             f"timed out after {definition.timeout_seconds} seconds",
         )
-    _kill_group(process)
+    status = _kill_group(process)
     if status < 0:
         return CheckOutcome.INCONCLUSIVE, status, f"killed by signal {-status}"
     if status != 0:
         return CheckOutcome.FAILED, status, f"exited with status {status}"
-    missing = [path for path in definition.required_outputs if not _is_regular(tree / path)]
+    missing = [path for path in definition.required_outputs if not _is_regular(tree, path)]
     if missing:
         return CheckOutcome.FAILED, 0, f"missing required outputs: {', '.join(missing)}"
     return CheckOutcome.PASSED, 0, ""
@@ -84,8 +128,12 @@ def _run_to(
 def _execute(
     definition: CheckDefinition, tree: Path, log: Path
 ) -> tuple[CheckOutcome, int | None, str]:
-    with tempfile.TemporaryDirectory() as home, log.open("wb") as sink:
-        result = _run_to(definition, tree, sink, home)
+    with (
+        tempfile.TemporaryDirectory() as home,
+        tempfile.TemporaryDirectory() as scratch,
+        log.open("wb") as sink,
+    ):
+        result = _run_to(definition, tree, sink, home, scratch)
         sink.flush()
         os.fsync(sink.fileno())
     return result

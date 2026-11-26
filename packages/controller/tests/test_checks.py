@@ -1,5 +1,6 @@
 import hashlib
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -83,7 +84,7 @@ def test_runs_in_the_tree_with_closed_stdin(tree: Path, run_dir: Path) -> None:
     assert text == f"{tree.resolve()}\ndone\n"
 
 
-def test_environment_is_exactly_path_home_lang(
+def test_environment_is_exactly_what_a_check_needs(
     tree: Path, run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("RELAY_SECRET", "leak")
@@ -95,8 +96,9 @@ def test_environment_is_exactly_path_home_lang(
     assert pairs["PATH"] == os.environ["PATH"]
     assert pairs["LANG"] == "C.UTF-8"
     assert pairs["HOME"] != str(tmp_path)
-    assert {"PATH", "HOME", "LANG"} <= set(pairs)
-    assert not set(pairs) - {"PATH", "HOME", "LANG", "PWD", "SHLVL", "_", "OLDPWD"}
+    assert {"PATH", "HOME", "LANG", "TMPDIR"} <= set(pairs)
+    allowed = {"PATH", "HOME", "LANG", "TMPDIR", "GIT_CEILING_DIRECTORIES"}
+    assert not set(pairs) - allowed - {"PWD", "SHLVL", "_", "OLDPWD"}
 
 
 def test_home_is_empty_and_removed_afterwards(tree: Path, run_dir: Path) -> None:
@@ -104,6 +106,41 @@ def test_home_is_empty_and_removed_afterwards(tree: Path, run_dir: Path) -> None
     count, home = (run_dir / str(record.output)).read_text().split("\n")[:2]
     assert count.strip() == "0"
     assert not Path(home).exists()
+
+
+def test_tmpdir_is_private_empty_and_removed_afterwards(tree: Path, run_dir: Path) -> None:
+    record = run(sh('ls -A "$TMPDIR" | wc -l; echo "$TMPDIR"; touch "$TMPDIR/x"'), tree, run_dir)
+    count, scratch = (run_dir / str(record.output)).read_text().split("\n")[:2]
+    assert count.strip() == "0"
+    assert scratch != os.environ.get("TMPDIR", "/tmp")
+    assert not Path(scratch).exists()
+
+
+def test_a_check_does_not_find_a_repository_above_its_tree(
+    tree: Path, run_dir: Path, tmp_path: Path
+) -> None:
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    record = run(sh("git rev-parse --git-dir"), tree, run_dir)
+    assert record.outcome is CheckOutcome.FAILED
+
+
+def test_the_leader_is_not_reaped_before_its_group_is_killed(
+    tree: Path, run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    killpg = os.killpg
+    unreaped: list[bool] = []
+
+    def watching(group: int, sig: int) -> None:
+        try:
+            os.kill(group, 0)
+            unreaped.append(True)
+        except ProcessLookupError:
+            unreaped.append(False)
+        killpg(group, sig)
+
+    monkeypatch.setattr(os, "killpg", watching)
+    assert run(sh("exit 0"), tree, run_dir).outcome is CheckOutcome.PASSED
+    assert unreaped == [True]
 
 
 def test_timeout_is_inconclusive_and_kills_children(tree: Path, run_dir: Path) -> None:
@@ -152,8 +189,8 @@ def test_other_adapters_are_not_run(tree: Path, run_dir: Path) -> None:
     assert not (run_dir / EVIDENCE).exists()
 
 
-def target_check(sha: str) -> CheckDefinition:
-    return sh("touch ran", target="spec.txt", target_sha256=sha)
+def target_check(sha: str, path: str = "spec.txt") -> CheckDefinition:
+    return sh("touch ran", target=path, target_sha256=sha)
 
 
 def test_matching_target_runs(tree: Path, run_dir: Path) -> None:
@@ -231,3 +268,30 @@ def test_run_checks_continues_past_failure_in_order(tree: Path, run_dir: Path) -
         CheckOutcome.ENVIRONMENT_ERROR,
     ]
     assert records[1].output == f"{EVIDENCE}/second.log"
+
+
+def test_a_symlinked_directory_does_not_satisfy_a_required_output(
+    tree: Path, run_dir: Path, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "a.txt").write_text("x")
+    record = run(
+        sh(f"ln -s {elsewhere} out", required_outputs=("out/a.txt",)),
+        tree,
+        run_dir,
+    )
+    assert record.outcome is CheckOutcome.FAILED
+    assert "out/a.txt" in record.detail
+
+
+def test_a_target_behind_a_symlinked_directory_fails_without_running(
+    tree: Path, run_dir: Path, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "spec.txt").write_bytes(b"spec")
+    (tree / "dir").symlink_to(elsewhere)
+    record = run(target_check(hashlib.sha256(b"spec").hexdigest(), "dir/spec.txt"), tree, run_dir)
+    assert record.outcome is CheckOutcome.FAILED
+    assert not (tree / "ran").exists()
