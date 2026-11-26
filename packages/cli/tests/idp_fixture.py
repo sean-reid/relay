@@ -8,6 +8,7 @@ import re
 import secrets
 import threading
 import time
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
 from typing import Any
@@ -66,10 +67,21 @@ def jwks(
     return {"keys": entries}
 
 
+class Clock:
+    """A frozen clock that starts at the wall time and moves only when advanced."""
+
+    def __init__(self) -> None:
+        self.seconds = float(int(time.time()))
+
+    def advance(self, seconds: float) -> None:
+        self.seconds += seconds
+
+
 class FakeIdp:
     """Serves the OAuth endpoints and a JWKS on a free loopback port, signing real RS256 tokens."""
 
     def __init__(self) -> None:
+        self.clock = Clock()
         self.authorize_mode = "ok"
         self.refuse_token = False
         self.omit_access_token = False
@@ -128,6 +140,9 @@ class FakeIdp:
         self._server.server_close()
         self._thread.join()
 
+    def now(self) -> datetime:
+        return datetime.fromtimestamp(self.clock.seconds, UTC)
+
     @property
     def issuer(self) -> str:
         return f"{self.url}/pool"
@@ -136,7 +151,7 @@ class FakeIdp:
         self.refresh_tokens[refresh_token] = CLIENT_ID
 
     def _issue(self, nonce: str | None, *, refresh: str | None) -> dict[str, Any]:
-        now = int(time.time())
+        now = int(self.clock.seconds)
         base = {"iss": self.issuer, "sub": SUB, "iat": now, "exp": now + self.expires_in}
         access_claims = {
             **base,

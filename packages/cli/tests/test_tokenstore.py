@@ -6,7 +6,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -120,14 +119,14 @@ def test_concurrent_refreshes_spend_the_refresh_token_once(idp: FakeIdp, tmp_pat
     idp.grant_refresh("refresh-1")
     idp.rotate_refresh = True
     store = FileStore(tmp_path / "auth")
-    seed(store, left=-10)
+    seed(idp, store, left=-10)
     cfg: AuthConfig = config(idp)
     results: list[str] = []
     errors: list[BaseException] = []
 
     def refresh() -> None:
         try:
-            results.append(access_token(cfg, store, datetime.now(UTC)))
+            results.append(access_token(cfg, store, idp.now()))
         except BaseException as error:
             errors.append(error)
 
@@ -253,7 +252,7 @@ def test_two_processes_refreshing_at_once_spend_one_refresh_token(
     idp.grant_refresh("refresh-1")
     idp.rotate_refresh = True
     directory = tmp_path / "auth"
-    seed(FileStore(directory), left=-10)
+    seed(idp, FileStore(directory), left=-10)
     gate = tmp_path / "go"
     command = [sys.executable, "-I", "-c", REFRESHER, idp.url, idp.issuer, CLIENT_ID]
     command += [str(directory), str(gate)]
