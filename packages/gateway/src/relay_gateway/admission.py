@@ -1,5 +1,6 @@
 """Admission of one sampling request against its attempt, its model, and its funds."""
 
+import threading
 from collections.abc import Mapping
 from typing import Any
 
@@ -8,8 +9,8 @@ from pydantic import Field
 from relay_domain.base import Contract
 from relay_domain.identifiers import Slug
 from relay_gateway.cost import reservation_nanos, settled_nanos
-from relay_gateway.ledger import Ledger, RequestRecord
-from relay_gateway.pricing import PriceCatalog
+from relay_gateway.ledger import Ledger, RequestRecord, ScopeBusyError
+from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.usage import normalize
 
 
@@ -57,10 +58,12 @@ class Admitter:
         self._ledger = ledger
         self._catalog = catalog
         self._revoked: set[str] = set()
+        self._lock = threading.Lock()
 
     def revoke(self, attempt_scope: str) -> None:
         """Stop admitting an attempt that was cancelled or fenced. Open requests still settle."""
-        self._revoked.add(attempt_scope)
+        with self._lock:
+            self._revoked.add(attempt_scope)
 
     def admit(
         self,
@@ -75,8 +78,6 @@ class Admitter:
 
         `prompt_tokens` is the provider's exact count for this request body.
         """
-        if binding.attempt_scope in self._revoked:
-            raise RefusedError("revoked", f"{binding.attempt_scope} no longer admits requests")
         if model != binding.model:
             raise RefusedError("model", f"attempt is pinned to {binding.model}, not {model}")
         if max_tokens is None or max_tokens > binding.max_output_tokens:
@@ -84,10 +85,16 @@ class Admitter:
                 "output_ceiling",
                 f"max_tokens {max_tokens} is absent or above {binding.max_output_tokens}",
             )
-        if self._ledger.in_flight(binding.attempt_scope):
-            raise RefusedError("concurrent", "the attempt already has a request in flight")
         bound = reservation_nanos(prompt_tokens, max_tokens, self._catalog.price(model))
-        return self._ledger.reserve(request_id, binding.scopes, bound)
+        with self._lock:
+            if binding.attempt_scope in self._revoked:
+                raise RefusedError("revoked", f"{binding.attempt_scope} no longer admits requests")
+            try:
+                return self._ledger.reserve(
+                    request_id, binding.scopes, bound, exclusive_scope=binding.attempt_scope
+                )
+            except ScopeBusyError as busy:
+                raise RefusedError("concurrent", str(busy)) from None
 
     def settle(
         self,
@@ -98,8 +105,20 @@ class Admitter:
         usage: Mapping[str, Any],
         provider_request_id: str,
     ) -> Settlement:
-        """Settle at the pinned model's price and record which model actually answered."""
-        cost = settled_nanos(normalize(usage), self._catalog.price(binding.model))
+        """Settle once, and record which model actually answered.
+
+        If another priced model answered, the dearer of the two prices is charged.
+        """
+        if self._ledger.record(request_id).scopes != binding.scopes:
+            raise RefusedError("binding", f"request {request_id} belongs to another attempt")
+        normalized = normalize(usage)
+        cost = settled_nanos(normalized, self._catalog.price(binding.model))
+        if response_model != binding.model:
+            try:
+                other = settled_nanos(normalized, self._catalog.price(response_model))
+            except UnknownModelError:
+                other = 0
+            cost = max(cost, other)
         record = self._ledger.settle(request_id, cost, provider_request_id)
         return Settlement(
             record=record,

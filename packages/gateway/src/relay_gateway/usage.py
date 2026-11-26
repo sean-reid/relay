@@ -91,5 +91,9 @@ def final_stream_usage(events: Iterable[Mapping[str, Any]]) -> Usage | None:
         else:
             continue
         if isinstance(usage, Mapping):
-            merged.update({key: value for key, value in usage.items() if value is not None})
+            update = {key: value for key, value in usage.items() if value is not None}
+            if ("cache_creation_input_tokens" in update) != ("cache_creation" in update):
+                merged.pop("cache_creation", None)
+                merged.pop("cache_creation_input_tokens", None)
+            merged.update(update)
     return normalize(merged) if finished else None

@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 
 from relay_gateway.admission import Admitter, AttemptBinding, RefusedError
@@ -27,7 +29,7 @@ def _setup(
 def test_admit_send_settle_leaves_only_the_real_cost(catalog: PriceCatalog) -> None:
     admitter, ledger = _setup(catalog)
     held = admitter.admit(BINDING, "q1", model="standard", prompt_tokens=32_000, max_tokens=16_000)
-    assert held.reserved == 32_000 * 2_500 + 16_000 * 10_000
+    assert held.reserved == 32_000 * 4_000 + 16_000 * 10_000
     ledger.mark_sent("q1")
     done = admitter.settle(
         BINDING, "q1", response_model="standard", usage=USAGE, provider_request_id="req_1"
@@ -113,3 +115,49 @@ def test_a_different_answering_model_is_recorded_not_hidden(catalog: PriceCatalo
         "small",
         False,
     )
+    assert done.record.settled == 2_000 * 2_000 + 30_000 * 100 + 1_500 * 10_000
+
+
+def test_a_dearer_answering_model_is_charged_at_its_own_price(catalog: PriceCatalog) -> None:
+    cheap = BINDING.model_copy(update={"model": "small"})
+    admitter, ledger = _setup(catalog)
+    admitter.admit(cheap, "q1", model="small", prompt_tokens=10, max_tokens=100)
+    ledger.mark_sent("q1")
+    done = admitter.settle(
+        cheap, "q1", response_model="standard", usage=USAGE, provider_request_id="x"
+    )
+    assert done.record.settled == 2_000 * 2_000 + 30_000 * 100 + 1_500 * 10_000
+
+
+def test_one_attempt_cannot_settle_another_attempts_request(catalog: PriceCatalog) -> None:
+    admitter, ledger = _setup(catalog)
+    admitter.admit(BINDING, "q1", model="standard", prompt_tokens=10, max_tokens=100)
+    ledger.mark_sent("q1")
+    other = BINDING.model_copy(update={"attempt_id": "a2"})
+    with pytest.raises(RefusedError, match="another attempt"):
+        admitter.settle(
+            other, "q1", response_model="standard", usage=USAGE, provider_request_id="x"
+        )
+    assert ledger.record("q1").state is RequestState.SENT
+
+
+def test_simultaneous_requests_on_one_attempt_admit_exactly_one(catalog: PriceCatalog) -> None:
+    admitter, ledger = _setup(catalog)
+    start = threading.Barrier(32)
+    outcomes: list[str] = []
+
+    def attempt(index: int) -> None:
+        start.wait()
+        try:
+            admitter.admit(BINDING, f"q{index}", model="standard", prompt_tokens=10, max_tokens=100)
+            outcomes.append("admitted")
+        except RefusedError as refused:
+            outcomes.append(refused.reason)
+
+    threads = [threading.Thread(target=attempt, args=(index,)) for index in range(32)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(outcomes) == ["admitted"] + ["concurrent"] * 31
+    assert len(ledger.in_flight(BINDING.attempt_scope)) == 1

@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 from relay_domain.money import ceil_nanos
-from relay_gateway.pricing import TOKENS_PER_UNIT, ModelPrice
+from relay_gateway.pricing import TOKENS_PER_UNIT, ModelPrice, Rates
 from relay_gateway.usage import UnpricedUsageError, Usage
 
 
@@ -33,8 +33,9 @@ class RequestTooLargeError(Exception):
 def reservation_nanos(prompt_tokens: int, max_output_tokens: int, price: ModelPrice) -> int:
     """Upper bound on what one request can cost.
 
-    Every prompt token is priced at the dearest input-side rate of its tier, as if all of it
-    were written to the cache, and the output at the enforced output ceiling.
+    Every prompt token is priced at the dearest input-side rate and the output at the enforced
+    ceiling. The provider's own count decides the tier at settlement and may land above the
+    count taken here, so the bound covers the counted tier and every tier above it.
     """
     if prompt_tokens < 0 or max_output_tokens < 1:
         raise ValueError("token counts are a non-negative prompt and a positive output ceiling")
@@ -48,7 +49,17 @@ def reservation_nanos(prompt_tokens: int, max_output_tokens: int, price: ModelPr
             f"{prompt_tokens} prompt plus {max_output_tokens} output tokens exceeds the "
             f"{price.context_tokens}-token context of {price.model}"
         )
-    rates = price.tier(prompt_tokens).rates
-    input_rate = max(rates.input, rates.cache_write_5m, rates.cache_read)
-    total = prompt_tokens * _per_token(input_rate) + max_output_tokens * _per_token(rates.output)
-    return ceil_nanos(total)
+    counted = price.tiers.index(price.tier(prompt_tokens))
+    return max(
+        ceil_nanos(
+            prompt_tokens * _per_token(_dearest_input(tier.rates))
+            + max_output_tokens * _per_token(tier.rates.output)
+        )
+        for tier in price.tiers[counted:]
+    )
+
+
+def _dearest_input(rates: Rates) -> Decimal:
+    return max(
+        rates.input, rates.cache_write_5m, rates.cache_write_1h or Decimal(0), rates.cache_read
+    )

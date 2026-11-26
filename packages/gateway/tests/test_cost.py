@@ -77,19 +77,25 @@ def test_settlement_rounds_up_to_a_nanodollar(small: ModelPrice) -> None:
 def test_a_reservation_is_never_below_any_outcome_it_covers(standard: ModelPrice) -> None:
     prompt, ceiling = 80_000, 16_000
     bound = reservation_nanos(prompt, ceiling, standard)
-    assert bound == 80_000 * 2_500 + 16_000 * 10_000
+    assert bound == 80_000 * 4_000 + 16_000 * 10_000
     outcomes = [
         _usage(uncached_input_tokens=prompt, output_tokens=ceiling),
         _usage(cache_write_5m_tokens=prompt, output_tokens=ceiling),
         _usage(cache_read_tokens=prompt, output_tokens=ceiling),
         _usage(uncached_input_tokens=1, cache_write_5m_tokens=prompt - 1, output_tokens=3),
+        _usage(cache_write_1h_tokens=prompt, output_tokens=ceiling),
     ]
     for usage in outcomes:
         assert settled_nanos(usage, standard) <= bound
 
 
-def test_a_reservation_uses_the_tier_of_the_counted_prompt(small: ModelPrice) -> None:
-    assert reservation_nanos(100_000, 1_000, small) == 100_000 * 125 + 1_000 * 500
+def test_a_reservation_covers_a_provider_count_that_lands_in_a_dearer_tier(
+    small: ModelPrice,
+) -> None:
+    bound = reservation_nanos(100_000, 1_000, small)
+    assert bound == 100_000 * 625 + 1_000 * 2_500
+    crossed = _usage(cache_write_5m_tokens=100_001, output_tokens=1_000)
+    assert settled_nanos(crossed, small) <= bound + 625
     assert reservation_nanos(100_001, 1_000, small) == 100_001 * 625 + 1_000 * 2_500
 
 
@@ -157,3 +163,23 @@ def test_replayed_stream_events_change_nothing() -> None:
 def test_a_stream_that_ends_early_has_no_final_usage() -> None:
     assert final_stream_usage([START, {"type": "content_block_delta"}]) is None
     assert final_stream_usage([]) is None
+
+
+def test_a_delta_with_a_new_cache_total_replaces_the_old_breakdown() -> None:
+    start: dict[str, Any] = {
+        "type": "message_start",
+        "message": {
+            "usage": {
+                "input_tokens": 5,
+                "cache_creation_input_tokens": 100,
+                "cache_creation": {"ephemeral_5m_input_tokens": 100},
+            }
+        },
+    }
+    delta: dict[str, Any] = {
+        "type": "message_delta",
+        "usage": {"cache_creation_input_tokens": 140, "output_tokens": 9},
+    }
+    usage = final_stream_usage([start, delta])
+    assert usage is not None
+    assert (usage.cache_write_5m_tokens, usage.output_tokens) == (140, 9)

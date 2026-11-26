@@ -58,8 +58,20 @@ class LedgerError(Exception):
     pass
 
 
+class ScopeBusyError(Exception):
+    """The scope already has a request in flight and admits one at a time."""
+
+
 class Ledger(Protocol):
-    def reserve(self, request_id: str, scopes: tuple[str, ...], amount: int) -> RequestRecord: ...
+    def reserve(
+        self,
+        request_id: str,
+        scopes: tuple[str, ...],
+        amount: int,
+        *,
+        exclusive_scope: str | None = None,
+    ) -> RequestRecord: ...
+    def record(self, request_id: str) -> RequestRecord: ...
     def mark_sent(self, request_id: str) -> RequestRecord: ...
     def release_unsent(self, request_id: str) -> RequestRecord: ...
     def settle(self, request_id: str, actual: int, provider_request_id: str) -> RequestRecord: ...
@@ -76,6 +88,7 @@ class MemoryLedger:
             scope: Allowance(scope=scope, limit=limit) for scope, limit in limits.items()
         }
         self._requests: dict[str, RequestRecord] = {}
+        self._by_provider_id: dict[str, str] = {}
 
     def set_limit(self, scope: str, limit: int) -> None:
         """Create a scope or apply an owner-approved change to its limit."""
@@ -87,13 +100,26 @@ class MemoryLedger:
                 else current.model_copy(update={"limit": limit})
             )
 
-    def reserve(self, request_id: str, scopes: tuple[str, ...], amount: int) -> RequestRecord:
-        """Hold `amount` in every scope, or change nothing and name the scope that fell short."""
+    def reserve(
+        self,
+        request_id: str,
+        scopes: tuple[str, ...],
+        amount: int,
+        *,
+        exclusive_scope: str | None = None,
+    ) -> RequestRecord:
+        """Hold `amount` in every scope, or change nothing and name the scope that fell short.
+
+        With `exclusive_scope`, the hold is refused while that scope has a request reserved or
+        sent, in the same step that takes the funds.
+        """
         if amount < 0 or len(set(scopes)) != len(scopes) or not scopes:
             raise LedgerError("a reservation is a non-negative amount over distinct scopes")
         with self._lock:
             if request_id in self._requests:
                 raise LedgerError(f"request {request_id} already has a reservation")
+            if exclusive_scope is not None and self._in_flight(exclusive_scope):
+                raise ScopeBusyError(f"{exclusive_scope} already has a request in flight")
             for scope in scopes:
                 allowance = self._allowances.get(scope)
                 if allowance is None:
@@ -151,6 +177,11 @@ class MemoryLedger:
                 raise LedgerError(
                     f"request {request_id} is {record.state.value}; nothing to settle"
                 )
+            owner = self._by_provider_id.setdefault(provider_request_id, request_id)
+            if owner != request_id:
+                raise LedgerError(
+                    f"provider request {provider_request_id} already settled request {owner}"
+                )
             for scope in record.scopes:
                 self._adjust(scope, reserved=-record.reserved, settled=actual)
             return self._put(
@@ -161,13 +192,17 @@ class MemoryLedger:
             )
 
     def mark_unknown(self, request_id: str, note: str) -> RequestRecord:
-        """Keep the funds of a sent request whose final usage never arrived."""
+        """Keep the funds of a request whose outcome is not known.
+
+        That covers a sent request whose final usage never arrived and a reserved one whose
+        process died before it could say whether it sent.
+        """
         with self._lock:
             record = self._get(request_id)
             if record.state is RequestState.UNKNOWN:
                 return record
-            if record.state is not RequestState.SENT:
-                raise LedgerError(f"request {request_id} is {record.state.value}, not sent")
+            if record.state not in (RequestState.RESERVED, RequestState.SENT):
+                raise LedgerError(f"request {request_id} is {record.state.value}; it is resolved")
             return self._put(record, state=RequestState.UNKNOWN, note=note)
 
     def allowance(self, scope: str) -> Allowance:
@@ -185,12 +220,18 @@ class MemoryLedger:
     def in_flight(self, scope: str) -> tuple[RequestRecord, ...]:
         """Requests in a scope that are reserved or sent and not yet resolved either way."""
         with self._lock:
-            return tuple(
-                record
-                for record in self._requests.values()
-                if scope in record.scopes
-                and record.state in (RequestState.RESERVED, RequestState.SENT)
-            )
+            return self._in_flight(scope)
+
+    def record(self, request_id: str) -> RequestRecord:
+        with self._lock:
+            return self._get(request_id)
+
+    def _in_flight(self, scope: str) -> tuple[RequestRecord, ...]:
+        return tuple(
+            record
+            for record in self._requests.values()
+            if scope in record.scopes and record.state in (RequestState.RESERVED, RequestState.SENT)
+        )
 
     def _get(self, request_id: str) -> RequestRecord:
         try:

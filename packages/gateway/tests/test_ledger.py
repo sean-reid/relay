@@ -7,6 +7,7 @@ from relay_gateway.ledger import (
     LedgerError,
     MemoryLedger,
     RequestState,
+    ScopeBusyError,
 )
 
 SCOPES = ("month:2026-11", "run:r1", "task:r1/lean-proof", "attempt:a1")
@@ -114,6 +115,34 @@ def test_a_sent_request_with_no_final_usage_keeps_its_funds() -> None:
     ledger.settle("q1", 2_100, "req_found_in_billing")
     assert ledger.unresolved("run:r1") == ()
     assert ledger.allowance("run:r1").settled == 2_100
+
+
+def test_a_process_that_died_before_saying_it_sent_is_unresolved_not_lost() -> None:
+    ledger = _ledger()
+    ledger.reserve("q1", SCOPES, 3_000)
+    ledger.mark_unknown("q1", "controller restarted between reserve and send")
+    assert [record.request_id for record in ledger.unresolved("attempt:a1")] == ["q1"]
+    assert ledger.in_flight("attempt:a1") == ()
+    assert ledger.allowance("attempt:a1").reserved == 3_000
+
+
+def test_one_provider_request_settles_one_record() -> None:
+    ledger = _ledger()
+    for request_id in ("q1", "q2"):
+        ledger.reserve(request_id, SCOPES, 1_000)
+        ledger.mark_sent(request_id)
+    ledger.settle("q1", 800, "req_abc")
+    with pytest.raises(LedgerError, match="already settled request q1"):
+        ledger.settle("q2", 800, "req_abc")
+    assert ledger.allowance("run:r1").settled == 800
+
+
+def test_an_exclusive_scope_admits_one_request_at_a_time() -> None:
+    ledger = _ledger()
+    ledger.reserve("q1", SCOPES, 1_000, exclusive_scope="attempt:a1")
+    with pytest.raises(ScopeBusyError):
+        ledger.reserve("q2", SCOPES, 1_000, exclusive_scope="attempt:a1")
+    assert ledger.allowance("attempt:a1").reserved == 1_000
 
 
 def test_unresolved_requests_can_exhaust_an_allowance() -> None:
