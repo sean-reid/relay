@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -262,6 +263,45 @@ def test_a_command_check_with_no_protected_paths_is_a_warning(repo: Repo, handof
     assert (
         "check rust-tests runs a command and protects no paths, so nothing pins the files it runs"
     ) in result.warnings
+
+
+def _set_program(handoff: Path, program: str) -> None:
+    path = handoff / "acceptance.json"
+    checks = json.loads(path.read_text())
+    checks["checks"][0]["argv"] = [program, "--version"]
+    path.write_text(json.dumps(checks))
+
+
+def test_a_check_program_missing_from_path_is_a_warning(repo: Repo, handoff: Path) -> None:
+    _set_program(handoff, "relay-no-such-program")
+    result = prepare(handoff, repo.root)
+    assert result.ready
+    assert (
+        "check rust-tests runs relay-no-such-program, which is not on this PATH; "
+        "the local runner will not be able to start it"
+    ) in result.warnings
+
+
+def test_a_check_program_found_on_path_is_not_a_warning(
+    repo: Repo, handoff: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tool = bin_dir / "relay-test-tool"
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    _set_program(handoff, "relay-test-tool")
+    result = prepare(handoff, repo.root)
+    assert not any("not on this PATH" in warning for warning in result.warnings)
+
+
+def test_a_check_program_given_as_a_path_is_not_looked_up_on_path(
+    repo: Repo, handoff: Path
+) -> None:
+    _set_program(handoff, "./relay-no-such-program")
+    result = prepare(handoff, repo.root)
+    assert not any("not on this PATH" in warning for warning in result.warnings)
 
 
 def test_a_task_that_could_write_nothing_is_refused(repo: Repo, handoff: Path) -> None:

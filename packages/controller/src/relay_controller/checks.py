@@ -84,6 +84,15 @@ def _kill_group(process: subprocess.Popen[bytes]) -> int:
     return process.wait()
 
 
+def _start_failure(program: str, error: OSError) -> str:
+    if isinstance(error, FileNotFoundError) and os.sep not in program:
+        return (
+            f"could not start {program}: it is not on the controller's PATH. "
+            "The local runner resolves check programs on the PATH the controller was started with."
+        )
+    return f"could not start {program}: {error}"
+
+
 def _run_to(
     definition: CheckDefinition, tree: Path, sink: BinaryIO, home: str, scratch: str
 ) -> tuple[CheckOutcome, int | None, str]:
@@ -105,11 +114,7 @@ def _run_to(
             start_new_session=True,
         )
     except OSError as error:
-        return (
-            CheckOutcome.ENVIRONMENT_ERROR,
-            None,
-            f"could not start {definition.argv[0]}: {error}",
-        )
+        return CheckOutcome.ENVIRONMENT_ERROR, None, _start_failure(definition.argv[0], error)
     try:
         exited = _exited(process, definition.timeout_seconds)
     except BaseException:
