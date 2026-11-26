@@ -401,3 +401,13 @@ def test_unsafe_store_is_an_error_not_a_traceback(idp: FakeIdp, auth_directory: 
     result = runner.invoke(app, ["whoami", "--client-id", CLIENT_ID])
     assert result.exit_code == 2
     assert "0700" in result.output
+
+
+def test_a_redirect_from_the_token_endpoint_is_not_followed(idp: FakeIdp) -> None:
+    idp.redirect_token = True
+    store = MemoryStore()
+    result = login(idp, store)
+    assert result.exit_code == 1
+    assert "HTTP 307" in result.output
+    assert idp.followed == []
+    assert store.entries == {}

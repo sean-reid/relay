@@ -34,6 +34,8 @@ class FakeIdp:
         self.expires_in = 3600
         self.fail_status: int | None = None
         self.revoke_status = 200
+        self.redirect_token = False
+        self.followed: list[str] = []
         self.authorize_queries: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
         self.revoke_requests: list[dict[str, str]] = []
@@ -148,7 +150,16 @@ class FakeIdp:
                 length = int(self.headers.get("Content-Length", "0"))
                 form = dict(parse_qsl(self.rfile.read(length).decode()))
                 path = urlsplit(self.path).path
-                if path == "/oauth2/token":
+                if path == "/oauth2/elsewhere":
+                    idp.followed.append(path)
+                    status, body = 200, {}
+                elif path == "/oauth2/token" and idp.redirect_token:
+                    self.send_response(307)
+                    self.send_header("Location", "/oauth2/elsewhere")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                elif path == "/oauth2/token":
                     status, body = idp._token(form)
                 elif path == "/oauth2/revoke":
                     idp.revoke_requests.append(form)

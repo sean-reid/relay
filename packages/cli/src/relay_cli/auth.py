@@ -6,13 +6,13 @@ import hmac
 import ipaddress
 import json
 import secrets
-import urllib.error
 import urllib.parse
-import urllib.request
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
+
+import httpx2
 
 DEFAULT_SCOPES = "openid email"
 REFRESH_MARGIN_SECONDS = 60
@@ -165,21 +165,22 @@ class Tokens:
 
 
 def _post(url: str, form: dict[str, str]) -> tuple[int, dict[str, Any]]:
-    request = urllib.request.Request(
-        url,
-        urllib.parse.urlencode(form).encode(),
-        {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
-    )
+    """POST a form and return the status and JSON object; redirects are never followed."""
     try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            status, body = response.status, response.read()
-    except urllib.error.HTTPError as error:
-        status, body = error.code, error.read()
+        response = httpx2.post(
+            url,
+            data=form,
+            headers={"Accept": "application/json"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            follow_redirects=False,
+        )
+    except (httpx2.HTTPError, httpx2.InvalidURL) as error:
+        raise ConnectionError(str(error)) from None
     try:
-        data = json.loads(body)
+        data = response.json()
     except ValueError:
         data = {}
-    return status, data if isinstance(data, dict) else {}
+    return response.status_code, data if isinstance(data, dict) else {}
 
 
 def claims(token: str) -> dict[str, Any]:
