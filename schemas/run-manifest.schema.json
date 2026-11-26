@@ -1,0 +1,366 @@
+{
+  "$defs": {
+    "Acceptance": {
+      "additionalProperties": false,
+      "properties": {
+        "checks_manifest": {
+          "title": "Checks Manifest",
+          "type": "string"
+        },
+        "require_all_tasks": {
+          "title": "Require All Tasks",
+          "type": "boolean"
+        },
+        "require_complete_audit": {
+          "title": "Require Complete Audit",
+          "type": "boolean"
+        },
+        "require_integrated_candidate_checks": {
+          "title": "Require Integrated Candidate Checks",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "checks_manifest",
+        "require_all_tasks",
+        "require_integrated_candidate_checks",
+        "require_complete_audit"
+      ],
+      "title": "Acceptance",
+      "type": "object"
+    },
+    "Autonomy": {
+      "enum": [
+        "routine_choices"
+      ],
+      "title": "Autonomy",
+      "type": "string"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "compute_usd": {
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "title": "Compute Usd",
+          "type": "string"
+        },
+        "model_usd": {
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "title": "Model Usd",
+          "type": "string"
+        },
+        "other_usd": {
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "title": "Other Usd",
+          "type": "string"
+        },
+        "total_usd": {
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "title": "Total Usd",
+          "type": "string"
+        },
+        "verification_model_reserve_usd": {
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "title": "Verification Model Reserve Usd",
+          "type": "string"
+        }
+      },
+      "required": [
+        "total_usd",
+        "model_usd",
+        "compute_usd",
+        "other_usd",
+        "verification_model_reserve_usd"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "Execution": {
+      "additionalProperties": false,
+      "properties": {
+        "deadline_hours": {
+          "default": 168,
+          "maximum": 720,
+          "minimum": 1,
+          "title": "Deadline Hours",
+          "type": "integer"
+        },
+        "max_attempt_hours": {
+          "default": 2,
+          "maximum": 24,
+          "minimum": 1,
+          "title": "Max Attempt Hours",
+          "type": "integer"
+        },
+        "max_infrastructure_retries": {
+          "default": 2,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Max Infrastructure Retries",
+          "type": "integer"
+        },
+        "max_parallel_tasks": {
+          "maximum": 6,
+          "minimum": 1,
+          "title": "Max Parallel Tasks",
+          "type": "integer"
+        },
+        "max_semantic_attempts_per_task": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Max Semantic Attempts Per Task",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_parallel_tasks"
+      ],
+      "title": "Execution",
+      "type": "object"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "properties": {
+        "autonomy": {
+          "$ref": "#/$defs/Autonomy"
+        },
+        "project_profile": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
+          "title": "Project Profile",
+          "type": "string"
+        },
+        "publication": {
+          "$ref": "#/$defs/Publication"
+        },
+        "sandbox_deployment_profile": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sandbox Deployment Profile"
+        },
+        "scope_changes": {
+          "const": "ask_owner",
+          "title": "Scope Changes",
+          "type": "string"
+        },
+        "theorem_meaning_changes": {
+          "const": "ask_owner",
+          "title": "Theorem Meaning Changes",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_profile",
+        "autonomy",
+        "publication",
+        "scope_changes",
+        "theorem_meaning_changes"
+      ],
+      "title": "Policy",
+      "type": "object"
+    },
+    "Publication": {
+      "enum": [
+        "auto_merge_after_checks",
+        "pull_request_only"
+      ],
+      "title": "Publication",
+      "type": "string"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Commit",
+          "type": "string"
+        },
+        "repository": {
+          "title": "Repository",
+          "type": "string"
+        },
+        "source_bundle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Bundle"
+        },
+        "target_branch": {
+          "title": "Target Branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "commit",
+        "target_branch"
+      ],
+      "title": "Source",
+      "type": "object"
+    },
+    "Task": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance_checks": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Acceptance Checks",
+          "type": "array"
+        },
+        "depends_on": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "environment": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
+          "title": "Environment",
+          "type": "string"
+        },
+        "goal": {
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TaskKind"
+        },
+        "model_budget_usd": {
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "title": "Model Budget Usd",
+          "type": "string"
+        },
+        "route_policy": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
+          "title": "Route Policy",
+          "type": "string"
+        },
+        "trusted_target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trusted Target"
+        },
+        "writable_paths": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Writable Paths",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "environment",
+        "goal",
+        "writable_paths",
+        "model_budget_usd",
+        "route_policy",
+        "acceptance_checks"
+      ],
+      "title": "Task",
+      "type": "object"
+    },
+    "TaskKind": {
+      "enum": [
+        "code",
+        "lean_proof",
+        "documentation"
+      ],
+      "title": "TaskKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "acceptance": {
+      "$ref": "#/$defs/Acceptance"
+    },
+    "brief": {
+      "title": "Brief",
+      "type": "string"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    },
+    "context": {
+      "title": "Context",
+      "type": "string"
+    },
+    "execution": {
+      "$ref": "#/$defs/Execution"
+    },
+    "policy": {
+      "$ref": "#/$defs/Policy"
+    },
+    "project_id": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "title": "Project Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/Source"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/$defs/Task"
+      },
+      "minItems": 1,
+      "title": "Tasks",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "project_id",
+    "source",
+    "brief",
+    "context",
+    "policy",
+    "budget",
+    "execution",
+    "tasks",
+    "acceptance"
+  ],
+  "title": "RunManifest",
+  "type": "object"
+}

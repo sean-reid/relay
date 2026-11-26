@@ -1,0 +1,170 @@
+{
+  "$defs": {
+    "Actor": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ActorKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "Actor",
+      "type": "object"
+    },
+    "ActorKind": {
+      "enum": [
+        "owner",
+        "api",
+        "controller",
+        "router",
+        "worker",
+        "verifier",
+        "broker",
+        "lifecycle"
+      ],
+      "title": "ActorKind",
+      "type": "string"
+    },
+    "EntityKind": {
+      "enum": [
+        "run",
+        "task",
+        "attempt"
+      ],
+      "title": "EntityKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/$defs/Actor"
+    },
+    "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+    },
+    "attempt_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Attempt Id"
+    },
+    "entity": {
+      "$ref": "#/$defs/EntityKind"
+    },
+    "event_id": {
+      "format": "uuid",
+      "title": "Event Id",
+      "type": "string"
+    },
+    "evidence": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "input_revision": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Input Revision",
+      "type": "string"
+    },
+    "model_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model Version"
+    },
+    "new_state": {
+      "title": "New State",
+      "type": "string"
+    },
+    "new_version": {
+      "minimum": 1,
+      "title": "New Version",
+      "type": "integer"
+    },
+    "policy_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Policy Version"
+    },
+    "prior_state": {
+      "title": "Prior State",
+      "type": "string"
+    },
+    "prior_version": {
+      "minimum": 0,
+      "title": "Prior Version",
+      "type": "integer"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "task_id": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Task Id"
+    }
+  },
+  "required": [
+    "event_id",
+    "at",
+    "actor",
+    "entity",
+    "run_id",
+    "input_revision",
+    "prior_state",
+    "new_state",
+    "prior_version",
+    "new_version",
+    "rationale"
+  ],
+  "title": "Event",
+  "type": "object"
+}

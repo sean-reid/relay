@@ -1,0 +1,78 @@
+"""What a worker hands back. Its claims are inputs to verification, never acceptance."""
+
+from enum import StrEnum
+from typing import Self
+
+from pydantic import Field, model_validator
+
+from relay_domain.acceptance import CheckOutcome
+from relay_domain.base import Contract
+from relay_domain.identifiers import CommitId, RelativePath, Sha256, Slug
+
+
+class ResultStatus(StrEnum):
+    CANDIDATE = "candidate"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+
+
+class Artifact(Contract):
+    path: RelativePath
+    sha256: Sha256
+    description: str = ""
+
+
+class ClaimedCheck(Contract):
+    check_id: Slug
+    outcome: CheckOutcome
+    note: str = ""
+
+
+class ProposedDecision(Contract):
+    summary: str = Field(min_length=1)
+    rationale: str = Field(min_length=1)
+    changes_scope: bool
+    changes_theorem_meaning: bool
+    changes_budget: bool
+
+
+class TaskResult(Contract):
+    status: ResultStatus
+    summary: str = Field(min_length=1)
+    candidate_commit: CommitId | None
+    artifacts: tuple[Artifact, ...]
+    checks_claimed: tuple[ClaimedCheck, ...]
+    uncertainties: tuple[str, ...]
+    proposed_decisions: tuple[ProposedDecision, ...]
+    next_context: str
+
+    @model_validator(mode="after")
+    def _candidate_has_commit(self) -> Self:
+        if (self.status is ResultStatus.CANDIDATE) != (self.candidate_commit is not None):
+            raise ValueError("a candidate result names its commit, and only a candidate does")
+        claimed = [claim.check_id for claim in self.checks_claimed]
+        if len(set(claimed)) != len(claimed):
+            raise ValueError("a check is claimed twice")
+        return self
+
+    @property
+    def needs_owner(self) -> bool:
+        return any(
+            decision.changes_scope or decision.changes_theorem_meaning or decision.changes_budget
+            for decision in self.proposed_decisions
+        )
+
+
+class SubmittedResult(Contract):
+    """A result as the controller receives it, bound to the attempt that produced it.
+
+    The binding comes from the trusted launch record, never from the worker's own output.
+    """
+
+    run_id: str = Field(min_length=1)
+    task_id: Slug
+    attempt_id: str = Field(min_length=1)
+    holder: str = Field(min_length=1)
+    fencing_token: int = Field(ge=1)
+    input_revision: Sha256
+    result: TaskResult

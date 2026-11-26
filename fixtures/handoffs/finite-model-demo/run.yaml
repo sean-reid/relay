@@ -1,0 +1,62 @@
+schema_version: "1.0"
+project_id: finite-model-demo
+source:
+  repository: "OWNER/REPO"
+  commit: "1111111111111111111111111111111111111111"
+  target_branch: main
+  source_bundle: source.bundle
+brief: brief.md
+context: context.json
+policy:
+  project_profile: personal-standard@1
+  autonomy: routine_choices
+  publication: auto_merge_after_checks
+  scope_changes: ask_owner
+  theorem_meaning_changes: ask_owner
+  sandbox_deployment_profile: null
+budget:
+  total_usd: "20.00"
+  model_usd: "16.00"
+  compute_usd: "3.00"
+  other_usd: "1.00"
+  verification_model_reserve_usd: "2.00"
+execution:
+  max_parallel_tasks: 2
+  deadline_hours: 72
+  max_attempt_hours: 2
+  max_infrastructure_retries: 2
+  max_semantic_attempts_per_task: 3
+tasks:
+  - id: rust-implementation
+    kind: code
+    depends_on: []
+    environment: rust@project
+    goal: "Implement the agreed finite-state reachability API."
+    writable_paths: ["src/**", "tests/**"]
+    model_budget_usd: "4.00"
+    route_policy: standard-code@1
+    acceptance_checks: [rust-tests]
+  - id: lean-proof
+    kind: lean_proof
+    depends_on: []
+    environment: lean@project
+    goal: "Prove the fixed reachability lemma in the trusted challenge."
+    writable_paths: ["Formal/**"]
+    model_budget_usd: "8.00"
+    route_policy: proof-engineering@1
+    trusted_target: challenges/reachability.json
+    acceptance_checks: [lean-build, lean-challenge]
+  - id: documentation
+    kind: documentation
+    depends_on: [rust-implementation, lean-proof]
+    environment: docs@project
+    goal: "Document the API and explain the checked lemma and its assumptions."
+    writable_paths: ["docs/**", "paper/**"]
+    model_budget_usd: "2.00"
+    route_policy: grounded-writing@1
+    acceptance_checks: [docs-build, claim-map]
+acceptance:
+  checks_manifest: acceptance.json
+  require_all_tasks: true
+  require_integrated_candidate_checks: true
+  require_complete_audit: true

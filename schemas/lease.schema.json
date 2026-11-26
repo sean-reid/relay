@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "fencing_token": {
+      "minimum": 1,
+      "title": "Fencing Token",
+      "type": "integer"
+    },
+    "holder": {
+      "minLength": 1,
+      "title": "Holder",
+      "type": "string"
+    }
+  },
+  "required": [
+    "holder",
+    "fencing_token",
+    "expires_at"
+  ],
+  "title": "Lease",
+  "type": "object"
+}

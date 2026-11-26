@@ -1,0 +1,197 @@
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from relay_domain.manifest import RunManifest, TaskKind
+
+Edit = Callable[[dict[str, Any]], None]
+
+
+def _task(data: dict[str, Any], task_id: str) -> dict[str, Any]:
+    found: dict[str, Any] = next(task for task in data["tasks"] if task["id"] == task_id)
+    return found
+
+
+def test_reference_handoff_validates(run_data: dict[str, Any]) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    assert [task.kind for task in manifest.tasks] == [
+        TaskKind.CODE,
+        TaskKind.LEAN_PROOF,
+        TaskKind.DOCUMENTATION,
+    ]
+    assert manifest.budget.total_usd == Decimal("20.00")
+    assert manifest.task("documentation").depends_on == ("rust-implementation", "lean-proof")
+
+
+def test_serialization_round_trips(run_data: dict[str, Any]) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    again = RunManifest.model_validate(manifest.model_dump(mode="json"))
+    assert again == manifest
+    assert manifest.model_dump(mode="json")["budget"]["total_usd"] == "20.00"
+
+
+def _unknown_key(data: dict[str, Any]) -> None:
+    data["policy"]["surprise"] = True
+
+
+def _float_money(data: dict[str, Any]) -> None:
+    data["budget"]["total_usd"] = 20.0
+
+
+def _traversal(data: dict[str, Any]) -> None:
+    _task(data, "rust-implementation")["writable_paths"] = ["../outside/**"]
+
+
+def _absolute_brief(data: dict[str, Any]) -> None:
+    data["brief"] = "/etc/passwd"
+
+
+def _duplicate_id(data: dict[str, Any]) -> None:
+    duplicate = _task(data, "documentation")
+    duplicate["id"] = "lean-proof"
+    duplicate["depends_on"] = ["rust-implementation"]
+    duplicate["kind"] = "lean_proof"
+    duplicate["trusted_target"] = "challenges/reachability.json"
+
+
+def _unknown_dependency(data: dict[str, Any]) -> None:
+    _task(data, "documentation")["depends_on"] = ["missing"]
+
+
+def _cycle(data: dict[str, Any]) -> None:
+    _task(data, "rust-implementation")["depends_on"] = ["documentation"]
+
+
+def _self_dependency(data: dict[str, Any]) -> None:
+    _task(data, "lean-proof")["depends_on"] = ["lean-proof"]
+
+
+def _tasks_overspend(data: dict[str, Any]) -> None:
+    _task(data, "lean-proof")["model_budget_usd"] = "8.01"
+
+
+def _parts_overspend(data: dict[str, Any]) -> None:
+    data["budget"]["compute_usd"] = "3.01"
+
+
+def _reserve_over_model(data: dict[str, Any]) -> None:
+    data["budget"]["verification_model_reserve_usd"] = "16.01"
+
+
+def _proof_without_target(data: dict[str, Any]) -> None:
+    del _task(data, "lean-proof")["trusted_target"]
+
+
+def _writable_target(data: dict[str, Any]) -> None:
+    _task(data, "documentation")["writable_paths"] = ["challenges/**"]
+
+
+def _no_checks(data: dict[str, Any]) -> None:
+    _task(data, "documentation")["acceptance_checks"] = []
+
+
+def _too_parallel(data: dict[str, Any]) -> None:
+    data["execution"]["max_parallel_tasks"] = 7
+
+
+def _short_commit(data: dict[str, Any]) -> None:
+    data["source"]["commit"] = "1111111"
+
+
+def _wrong_version(data: dict[str, Any]) -> None:
+    data["schema_version"] = "2.0"
+
+
+def _silent_scope_change(data: dict[str, Any]) -> None:
+    data["policy"]["scope_changes"] = "decide"
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (_unknown_key, "Extra inputs"),
+        (_float_money, "never a float"),
+        (_traversal, "segment"),
+        (_absolute_brief, "not relative"),
+        (_duplicate_id, "duplicate task ids: lean-proof"),
+        (_unknown_dependency, "unknown tasks: missing"),
+        (_cycle, "cycle: rust-implementation -> documentation -> rust-implementation"),
+        (_self_dependency, "depends on itself"),
+        (_tasks_overspend, "exceed the run model budget"),
+        (_parts_overspend, "exceed the run total"),
+        (_reserve_over_model, "reserve exceeds the model budget"),
+        (_proof_without_target, "no trusted target"),
+        (_writable_target, "covers the trusted target"),
+        (_no_checks, "at least 1 item"),
+        (_too_parallel, "less than or equal to 6"),
+        (_short_commit, "match pattern"),
+        (_wrong_version, "1.0"),
+        (_silent_scope_change, "ask_owner"),
+    ],
+)
+def test_rejects_invalid_manifests(run_data: dict[str, Any], edit: Edit, message: str) -> None:
+    edit(run_data)
+    with pytest.raises(ValidationError, match=message):
+        RunManifest.model_validate(run_data)
+
+
+def test_execution_defaults_to_a_seven_day_deadline(run_data: dict[str, Any]) -> None:
+    run_data["execution"] = {"max_parallel_tasks": 1}
+    execution = RunManifest.model_validate(run_data).execution
+    assert execution.deadline_hours == 168
+    assert execution.max_attempt_hours == 2
+    assert execution.max_semantic_attempts_per_task == 3
+
+
+def test_manifest_is_immutable(run_data: dict[str, Any]) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    with pytest.raises(ValidationError):
+        manifest.project_id = "other"  # type: ignore[misc]
+
+
+def _diamond(data: dict[str, Any]) -> None:
+    extra = dict(_task(data, "rust-implementation"))
+    extra["id"] = "rust-bench"
+    extra["depends_on"] = ["rust-implementation"]
+    extra["model_budget_usd"] = "0.00"
+    data["tasks"].append(extra)
+    _task(data, "documentation")["depends_on"] = ["rust-implementation", "rust-bench", "lean-proof"]
+
+
+def test_a_diamond_is_not_a_cycle(run_data: dict[str, Any]) -> None:
+    _diamond(run_data)
+    RunManifest.model_validate(run_data)
+
+
+def test_a_three_task_cycle_is_found(run_data: dict[str, Any]) -> None:
+    _diamond(run_data)
+    _task(run_data, "rust-implementation")["depends_on"] = ["documentation"]
+    with pytest.raises(ValidationError, match="form a cycle"):
+        RunManifest.model_validate(run_data)
+
+
+@pytest.mark.parametrize("pattern", ["challenges", "Challenges/*", "**/*.json", "*"])
+def test_no_spelling_of_write_access_reaches_the_trusted_target(
+    run_data: dict[str, Any], pattern: str
+) -> None:
+    _task(run_data, "documentation")["writable_paths"] = [pattern]
+    with pytest.raises(ValidationError, match="covers the trusted target"):
+        RunManifest.model_validate(run_data)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("deadline_hours", 721),
+        ("max_attempt_hours", 25),
+        ("max_infrastructure_retries", 11),
+        ("max_semantic_attempts_per_task", 11),
+    ],
+)
+def test_execution_limits_are_bounded(run_data: dict[str, Any], field: str, value: int) -> None:
+    run_data["execution"][field] = value
+    with pytest.raises(ValidationError, match="less than or equal"):
+        RunManifest.model_validate(run_data)

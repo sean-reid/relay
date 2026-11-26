@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "CheckAdapter": {
+      "enum": [
+        "command",
+        "lean_build",
+        "lean_axioms",
+        "lean_challenge",
+        "lean_recheck",
+        "document_build",
+        "claim_map"
+      ],
+      "title": "CheckAdapter",
+      "type": "string"
+    },
+    "CheckDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/CheckAdapter"
+        },
+        "allowed_axioms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Axioms",
+          "type": "array"
+        },
+        "argv": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Argv",
+          "type": "array"
+        },
+        "environment": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
+          "title": "Environment",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "required_outputs": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Outputs",
+          "type": "array"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "target_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Sha256"
+        },
+        "timeout_seconds": {
+          "maximum": 21600,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "adapter",
+        "version",
+        "environment",
+        "timeout_seconds"
+      ],
+      "title": "CheckDefinition",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/CheckDefinition"
+      },
+      "minItems": 1,
+      "title": "Checks",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "checks"
+  ],
+  "title": "AcceptanceManifest",
+  "type": "object"
+}

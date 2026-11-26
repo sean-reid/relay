@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "rust-tests",
+      "adapter": "command",
+      "version": 1,
+      "environment": "rust@project",
+      "argv": ["cargo", "test", "--locked"],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "lean-build",
+      "adapter": "lean_build",
+      "version": 1,
+      "environment": "lean@project",
+      "timeout_seconds": 3600
+    },
+    {
+      "id": "lean-challenge",
+      "adapter": "lean_challenge",
+      "version": 1,
+      "environment": "lean@project",
+      "timeout_seconds": 3600,
+      "target": "challenges/reachability.json",
+      "target_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "id": "docs-build",
+      "adapter": "document_build",
+      "version": 1,
+      "environment": "docs@project",
+      "timeout_seconds": 900,
+      "required_outputs": ["paper/main.pdf"]
+    },
+    {
+      "id": "claim-map",
+      "adapter": "claim_map",
+      "version": 1,
+      "environment": "docs@project",
+      "timeout_seconds": 300
+    }
+  ]
+}

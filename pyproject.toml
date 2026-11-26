@@ -30,6 +30,9 @@ target-version = "py312"
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "C4", "PIE", "PT", "RET", "TID"]
 ignore = ["E501"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["relay_domain"]
+
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
