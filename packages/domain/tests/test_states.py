@@ -1,0 +1,178 @@
+import itertools
+from datetime import UTC, datetime, timedelta, timezone
+from uuid import UUID
+
+import pytest
+from pydantic import ValidationError
+
+from relay_domain.events import (
+    Actor,
+    ActorKind,
+    EntityKind,
+    IllegalTransitionError,
+    StaleVersionError,
+    transition,
+)
+from relay_domain.states import (
+    ATTEMPT_TRANSITIONS,
+    RUN_TRANSITIONS,
+    TASK_TRANSITIONS,
+    AttemptState,
+    RunState,
+    TaskState,
+    is_terminal,
+)
+
+NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="controller-1")
+EVENT_ID = UUID("00000000-0000-4000-8000-000000000001")
+REVISION = "a" * 64
+
+
+def test_every_state_has_a_row_and_targets_exist() -> None:
+    assert set(RUN_TRANSITIONS) == set(RunState)
+    assert set(TASK_TRANSITIONS) == set(TaskState)
+    assert set(ATTEMPT_TRANSITIONS) == set(AttemptState)
+
+
+def test_terminal_run_outcomes_are_distinct_and_final() -> None:
+    terminal = {state for state in RunState if is_terminal(state)}
+    assert terminal == {
+        RunState.MERGED,
+        RunState.COMPLETED_WITH_PR,
+        RunState.INCOMPLETE,
+        RunState.FAILED,
+        RunState.CANCELLED,
+    }
+
+
+def test_the_happy_path_is_walkable() -> None:
+    path = [
+        RunState.DRAFT,
+        RunState.PREFLIGHT,
+        RunState.READY,
+        RunState.QUEUED,
+        RunState.RUNNING,
+        RunState.VERIFYING,
+        RunState.PUBLISHING,
+        RunState.MERGED,
+    ]
+    for current, target in itertools.pairwise(path):
+        assert target in RUN_TRANSITIONS[current]
+
+
+def test_only_publishing_reaches_merged() -> None:
+    sources = {state for state, targets in RUN_TRANSITIONS.items() if RunState.MERGED in targets}
+    assert sources == {RunState.PUBLISHING}
+
+
+def test_nothing_skips_verification_on_the_way_to_publishing() -> None:
+    sources = {
+        state for state, targets in RUN_TRANSITIONS.items() if RunState.PUBLISHING in targets
+    }
+    assert sources == {RunState.VERIFYING}
+    accepting = {
+        state for state, targets in TASK_TRANSITIONS.items() if TaskState.ACCEPTED in targets
+    }
+    assert accepting == {TaskState.VERIFYING}
+
+
+def test_a_changed_head_sends_publishing_back_to_verifying() -> None:
+    assert RunState.VERIFYING in RUN_TRANSITIONS[RunState.PUBLISHING]
+
+
+def test_transition_writes_an_event_and_advances_the_version() -> None:
+    state, version, event = transition(
+        current=RunState.QUEUED,
+        target=RunState.RUNNING,
+        version=4,
+        expected_version=4,
+        event_id=EVENT_ID,
+        at=NOW,
+        actor=CONTROLLER,
+        run_id="run-1",
+        input_revision=REVISION,
+        rationale="capacity and budget available",
+    )
+    assert (state, version) == (RunState.RUNNING, 5)
+    assert event.entity is EntityKind.RUN
+    assert (event.prior_state, event.new_state) == ("queued", "running")
+    assert (event.prior_version, event.new_version) == (4, 5)
+
+
+def test_a_stale_writer_loses() -> None:
+    with pytest.raises(StaleVersionError):
+        transition(
+            current=RunState.QUEUED,
+            target=RunState.RUNNING,
+            version=5,
+            expected_version=4,
+            event_id=EVENT_ID,
+            at=NOW,
+            actor=CONTROLLER,
+            run_id="run-1",
+            input_revision=REVISION,
+            rationale="late",
+        )
+
+
+def test_illegal_moves_are_refused() -> None:
+    with pytest.raises(IllegalTransitionError, match="run cannot move from merged to running"):
+        transition(
+            current=RunState.MERGED,
+            target=RunState.RUNNING,
+            version=9,
+            expected_version=9,
+            event_id=EVENT_ID,
+            at=NOW,
+            actor=CONTROLLER,
+            run_id="run-1",
+            input_revision=REVISION,
+            rationale="reopen",
+        )
+    with pytest.raises(IllegalTransitionError, match="task cannot move from running to accepted"):
+        transition(
+            current=TaskState.RUNNING,
+            target=TaskState.ACCEPTED,
+            version=1,
+            expected_version=1,
+            event_id=EVENT_ID,
+            at=NOW,
+            actor=CONTROLLER,
+            run_id="run-1",
+            task_id="lean-proof",
+            input_revision=REVISION,
+            rationale="worker says it passed",
+        )
+
+
+def test_events_are_utc_and_scoped() -> None:
+    pacific = timezone(timedelta(hours=-8))
+    for bad_time in (NOW.replace(tzinfo=None), NOW.astimezone(pacific)):
+        with pytest.raises(ValidationError, match="UTC"):
+            transition(
+                current=RunState.DRAFT,
+                target=RunState.PREFLIGHT,
+                version=0,
+                expected_version=0,
+                event_id=EVENT_ID,
+                at=bad_time,
+                actor=CONTROLLER,
+                run_id="run-1",
+                input_revision=REVISION,
+                rationale="start",
+            )
+    with pytest.raises(ValidationError, match="name their attempt"):
+        transition(
+            current=AttemptState.CLAIMED,
+            target=AttemptState.RUNNING,
+            version=0,
+            expected_version=0,
+            event_id=EVENT_ID,
+            at=NOW,
+            actor=CONTROLLER,
+            run_id="run-1",
+            task_id="lean-proof",
+            input_revision=REVISION,
+            rationale="start",
+        )
