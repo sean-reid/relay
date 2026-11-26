@@ -6,7 +6,7 @@ It is built for one owner with several projects: general coding in Rust, Go, Pyt
 
 ## Status
 
-Early. The typed handoff contract is in place: the run manifest, the acceptance checks, task results, audit events, and the state machines that govern a run. The control plane, the workers, and the dashboard are not built yet, so nothing here runs a job end to end.
+Early. The typed handoff contract is in place: the run manifest, the acceptance checks, task results, audit events, and the state machines that govern a run. So is the budget ledger that reserves an upper bound before a model request and settles the real cost once after it. The control plane, the workers, and the dashboard are not built yet, so nothing here runs a job end to end.
 
 ## Install
 
