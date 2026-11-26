@@ -47,11 +47,11 @@ MANIFEST_FILE = "manifest.json"
 RUN_RECORD_FILE = "run.json"
 EVENTS_FILE = "events.jsonl"
 CANDIDATE_FILE = "candidate.json"
-_FILES = "files"
-_CHUNK = 1 << 20
-_UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
+FILES_DIR = "files"
+CHUNK = 1 << 20
+UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 _RUN_REFERENCE = re.compile(r"[0-9a-f-]{4,36}")
-_SHA256 = re.compile(r"[0-9a-f]{64}")
+CONTENT_HASH = re.compile(r"[0-9a-f]{64}")
 _TAKEN = (errno.EEXIST, errno.ENOTEMPTY)
 LEFTOVER_SECONDS = 24 * 60 * 60
 
@@ -101,7 +101,7 @@ class LocalStore:
         upload_id = uuid4().hex
         staging = self.root / "uploads" / upload_id
         self._sweep()
-        self._make(staging / _FILES)
+        self._make(staging / FILES_DIR)
         try:
             _write(staging / INDEX_FILE, _dump(index))
         except BaseException:
@@ -116,12 +116,12 @@ class LocalStore:
         entry = next((item for item in index.files if item.path == path), None)
         if entry is None:
             raise UploadError([f"{path} is not in the bundle index"])
-        target = staging / _FILES / path
+        target = staging / FILES_DIR / path
         target.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         size = 0
         with target.open("wb") as file:
-            while chunk := source.read(_CHUNK):
+            while chunk := source.read(CHUNK):
                 digest.update(chunk)
                 size += len(chunk)
                 file.write(chunk)
@@ -131,14 +131,14 @@ class LocalStore:
 
     def abandon(self, upload_id: str) -> None:
         """Drop an upload. One that was already kept or dropped is left alone."""
-        if _UPLOAD_ID.fullmatch(upload_id):
+        if UPLOAD_ID.fullmatch(upload_id):
             shutil.rmtree(self.root / "uploads" / upload_id, ignore_errors=True)
 
     def finalize(self, upload_id: str) -> BundleIndex:
         """Verify the upload against its index and keep it under its content hash."""
         staging = self._staging(upload_id)
         index = _read_index(staging)
-        files = staging / _FILES
+        files = staging / FILES_DIR
         problems = _file_problems(index, files)
         manifest = None
         if not problems:
@@ -174,7 +174,7 @@ class LocalStore:
         index = self.index(content_sha256)
         if all(entry.path != path for entry in index.files):
             raise StoreError(f"{path} is not among the inputs {content_sha256}")
-        return self._inputs(content_sha256) / _FILES / path
+        return self._inputs(content_sha256) / FILES_DIR / path
 
     def existing(self, key: str, content_sha256: str) -> RunRecord | None:
         """The run this key already queued, if it has one. The content must be the same."""
@@ -309,13 +309,13 @@ class LocalStore:
 
     def _staging(self, upload_id: str) -> Path:
         staging = self.root / "uploads" / upload_id
-        if not _UPLOAD_ID.fullmatch(upload_id) or not staging.is_dir():
+        if not UPLOAD_ID.fullmatch(upload_id) or not staging.is_dir():
             raise StoreError(f"no upload {upload_id}")
         return staging
 
     def _inputs(self, content_sha256: str) -> Path:
         directory = self.root / "inputs" / content_sha256
-        if not _SHA256.fullmatch(content_sha256) or not directory.is_dir():
+        if not CONTENT_HASH.fullmatch(content_sha256) or not directory.is_dir():
             raise StoreError(f"no inputs {content_sha256}")
         return directory
 
@@ -433,7 +433,7 @@ def _file_problems(index: BundleIndex, files: Path) -> list[str]:
         path = files / entry.path
         if not path.is_file() or path.is_symlink():
             problems.append(f"{entry.path} was not uploaded")
-        elif _measure(path) != (entry.size, entry.sha256):
+        elif measure(path) != (entry.size, entry.sha256):
             problems.append(f"{entry.path} does not match the bundle index")
     stored = (path for path in sorted(files.rglob("*")) if not path.is_dir() or path.is_symlink())
     problems += [
@@ -444,11 +444,11 @@ def _file_problems(index: BundleIndex, files: Path) -> list[str]:
     return problems
 
 
-def _measure(path: Path) -> tuple[int, str]:
+def measure(path: Path) -> tuple[int, str]:
     digest = hashlib.sha256()
     size = 0
     with path.open("rb") as file:
-        while chunk := file.read(_CHUNK):
+        while chunk := file.read(CHUNK):
             digest.update(chunk)
             size += len(chunk)
     return size, digest.hexdigest()
