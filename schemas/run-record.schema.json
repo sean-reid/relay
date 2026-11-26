@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "RunState": {
+      "enum": [
+        "draft",
+        "preflight",
+        "ready",
+        "needs_input",
+        "queued",
+        "running",
+        "verifying",
+        "publishing",
+        "paused",
+        "merged",
+        "completed_with_pr",
+        "incomplete",
+        "failed",
+        "cancelled"
+      ],
+      "title": "RunState",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A submitted run: the inputs it is bound to and where it stands.",
+  "properties": {
+    "budget_total_usd": {
+      "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+      "title": "Budget Total Usd",
+      "type": "string"
+    },
+    "deadline_at": {
+      "format": "date-time",
+      "title": "Deadline At",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "pattern": "^[\\x21-\\x7e]{1,255}$",
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "input_revision": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Input Revision",
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Manifest Sha256",
+      "type": "string"
+    },
+    "project_id": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "title": "Project Id",
+      "type": "string"
+    },
+    "repository": {
+      "title": "Repository",
+      "type": "string"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_commit": {
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "title": "Source Commit",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/RunState"
+    },
+    "submitted_at": {
+      "format": "date-time",
+      "title": "Submitted At",
+      "type": "string"
+    },
+    "target_branch": {
+      "title": "Target Branch",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "idempotency_key",
+    "project_id",
+    "repository",
+    "source_commit",
+    "target_branch",
+    "input_revision",
+    "manifest_sha256",
+    "budget_total_usd",
+    "state",
+    "version",
+    "submitted_at",
+    "updated_at",
+    "deadline_at"
+  ],
+  "title": "RunRecord",
+  "type": "object"
+}
