@@ -44,4 +44,4 @@ def expected_startup_silenced() -> Iterator[None]:
         yield
     finally:
         logger.removeFilter(drop)
-        litellm.suppress_startup_output = suppressed
+        litellm.suppress_startup_output = suppressed  # type: ignore[misc]
