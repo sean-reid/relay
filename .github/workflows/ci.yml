@@ -28,6 +28,15 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RELAY_REQUIRE_DOCKER: "1"
+      RELAY_S3_ENDPOINT: http://127.0.0.1:9000
+    services:
+      s3:
+        image: rustfs/rustfs:1.0.6
+        ports:
+          - 9000:9000
+        env:
+          RUSTFS_ACCESS_KEY: relay-test
+          RUSTFS_SECRET_KEY: relay-test-secret
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7

@@ -107,10 +107,18 @@ resource "aws_s3_bucket_policy" "data" {
   depends_on = [aws_s3_bucket_public_access_block.data]
 }
 
-resource "aws_s3_bucket_lifecycle_configuration" "inputs_reports" {
-  for_each = toset(["inputs", "reports"])
+moved {
+  from = aws_s3_bucket_lifecycle_configuration.inputs_reports["reports"]
+  to   = aws_s3_bucket_lifecycle_configuration.reports
+}
 
-  bucket = aws_s3_bucket.data[each.key].id
+moved {
+  from = aws_s3_bucket_lifecycle_configuration.inputs_reports["inputs"]
+  to   = aws_s3_bucket_lifecycle_configuration.inputs
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "reports" {
+  bucket = aws_s3_bucket.data["reports"].id
 
   rule {
     id     = "housekeeping"
@@ -120,6 +128,51 @@ resource "aws_s3_bucket_lifecycle_configuration" "inputs_reports" {
 
     abort_incomplete_multipart_upload {
       days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.data]
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "inputs" {
+  bucket = aws_s3_bucket.data["inputs"].id
+
+  rule {
+    id     = "housekeeping"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  rule {
+    id     = "expire-staged-uploads"
+    status = "Enabled"
+
+    filter {
+      prefix = "uploads/"
+    }
+
+    expiration {
+      days = 3
+    }
+  }
+
+  rule {
+    id     = "remove-expired-delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
     }
   }
 

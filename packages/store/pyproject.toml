@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "relay-store"
 dynamic = ["version"]
-description = "Run and input storage for relay, on local disk"
+description = "Run and input storage for relay, on local disk and S3"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
@@ -13,6 +13,7 @@ dependencies = [
   "relay-domain",
   "pydantic>=2.14.4",
   "pyyaml>=6.0.2",
+  "boto3==1.44.12",
 ]
 
 [tool.uv.sources]

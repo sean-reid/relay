@@ -2,15 +2,23 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from typing import BinaryIO, Protocol
 
 from relay_domain.bundle import BundleFile, BundleIndex, content_hash
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest
-from relay_store.local import LocalStore
 
 REFERENCE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "finite-model-demo"
 COMMIT = "1111111111111111111111111111111111111111"
+
+
+class Uploads(Protocol):
+    def open_upload(self, index: BundleIndex) -> str: ...
+
+    def put(self, upload_id: str, path: str, source: BinaryIO) -> None: ...
+
+    def finalize(self, upload_id: str) -> BundleIndex: ...
 
 
 def _sha(data: bytes) -> str:
@@ -62,11 +70,11 @@ class Bundle:
             files=files,
         )
 
-    def upload(self, store: LocalStore, index: BundleIndex | None = None) -> str:
+    def upload(self, store: Uploads, index: BundleIndex | None = None) -> str:
         upload_id = store.open_upload(index or self.index())
         for path, data in self.files.items():
             store.put(upload_id, path, io.BytesIO(data))
         return upload_id
 
-    def store_in(self, store: LocalStore) -> str:
+    def store_in(self, store: Uploads) -> str:
         return store.finalize(self.upload(store)).content_sha256

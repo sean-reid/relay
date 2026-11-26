@@ -23,6 +23,7 @@ dev = [
   "ruff>=0.17.6",
   "mypy>=2.4.1",
   "types-pyyaml>=6.0.12",
+  "boto3-stubs[dynamodb,s3]==1.44.12",
 ]
 agent = ["claude-agent-sdk==0.2.189"]
 
@@ -65,6 +66,7 @@ known-first-party = [
   "relay_store",
   "relay_worker",
   "repo_fixture",
+  "s3_server",
   "fake_jev",
   "jev_harness",
 ]
