@@ -1,12 +1,17 @@
 """One-shot loopback HTTP listener that receives the OAuth redirect."""
 
+import contextlib
 import hmac
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
+from typing import Any
 from urllib.parse import parse_qsl
 
 CALLBACK_PATH = "/callback"
+CONNECTION_SECONDS = 5.0
+MAX_CONNECTIONS = 8
 _PAGE = (
     b"<!doctype html><title>agentctl</title><p>You can close this tab and return to the terminal.\n"
 )
@@ -26,18 +31,49 @@ class _Server(ThreadingHTTPServer):
         self.params: dict[str, str] | None = None
         self.done = threading.Event()
         self.lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 class _Handler(BaseHTTPRequestHandler):
     timeout = 5
     server: _Server
 
+    def setup(self) -> None:
+        super().setup()
+        self._expiry = threading.Timer(CONNECTION_SECONDS, self._expire)
+        self._expiry.daemon = True
+        self._expiry.start()
+
+    def finish(self) -> None:
+        self._expiry.cancel()
+        super().finish()
+
+    def _expire(self) -> None:
+        with contextlib.suppress(OSError):
+            self.request.shutdown(socket.SHUT_RDWR)
+
     def do_GET(self) -> None:
         port = self.server.server_address[1]
         if self.headers.get("Host") not in (f"localhost:{port}", f"127.0.0.1:{port}"):
             self._refuse(400)
             return
-        path, _, query = self.requestline.split(" ")[1].partition("?")
+        parts = self.requestline.split(" ")
+        if len(parts) != 3 or any(len(part.split()) != 1 for part in parts):
+            self._refuse(400)
+            return
+        path, _, query = parts[1].partition("?")
         if path != CALLBACK_PATH:
             self._refuse(404)
             return

@@ -8,6 +8,7 @@ import pytest
 from idp_fixture import FakeIdp
 from test_login import Browser, login, printed_url, runner
 
+from relay_cli import callback
 from relay_cli.auth import MemoryStore
 from relay_cli.callback import CallbackListener
 from relay_cli.main import app
@@ -166,7 +167,7 @@ def raw(port: int, request_line: str, host: str | None = None) -> int:
         reply = b""
         while chunk := client.recv(4096):
             reply += chunk
-    return int(reply.split()[1])
+    return int(reply.split()[1]) if reply.startswith(b"HTTP/") else 0
 
 
 @pytest.mark.parametrize(
@@ -204,3 +205,106 @@ def test_both_loopback_host_names_are_taken(name: str) -> None:
         host = f"{name}:{listener.port}"
         assert raw(listener.port, "GET /callback?state=s&code=c HTTP/1.1", host) == 200
         assert listener.wait(1) == {"state": "s", "code": "c"}
+
+
+def test_a_tab_separated_request_line_is_a_400_and_the_wait_goes_on() -> None:
+    with CallbackListener(0, STATE) as listener:
+        host = f"127.0.0.1:{listener.port}"
+        assert raw(listener.port, "GET\t/callback?state=s&code=c\tHTTP/1.1", host) == 400
+        assert raw(listener.port, "GET\t/callback?state=s&code=c", host) in (0, 400)
+        assert raw(listener.port, "GET /callback?state=s&code=c", host) in (0, 400)
+        assert raw(listener.port, "GET\t/callback?state=s&code=c\tHTTP/1.1\tx", host) in (0, 400)
+        assert listener.wait(0.2) is None
+        assert request(listener.port, "/callback?state=s&code=ok")[0] == 200
+        assert listener.wait(1) == {"state": "s", "code": "ok"}
+
+
+def test_a_request_line_with_extra_parts_is_a_400() -> None:
+    with CallbackListener(0, STATE) as listener:
+        line = "GET /callback?state=s&code=c extra HTTP/1.1"
+        assert raw(listener.port, line, f"127.0.0.1:{listener.port}") == 400
+        line = "GET /callback?state=s&code=a\tb HTTP/1.1"
+        assert raw(listener.port, line, f"127.0.0.1:{listener.port}") == 400
+        assert listener.wait(0.2) is None
+
+
+def stall(port: int, count: int) -> list[socket.socket]:
+    held = []
+    for _ in range(count):
+        client = socket.create_connection(("127.0.0.1", port), timeout=5)
+        client.sendall(b"G")
+        held.append(client)
+    return held
+
+
+def test_a_client_that_sends_one_byte_and_stalls_does_not_block_the_redirect() -> None:
+    with CallbackListener(0, STATE) as listener:
+        held = stall(listener.port, 3)
+        try:
+            assert request(listener.port, "/callback?state=s&code=ok")[0] == 200
+            assert listener.wait(1) == {"state": "s", "code": "ok"}
+        finally:
+            for client in held:
+                client.close()
+
+
+def test_stalled_connections_are_closed_at_the_deadline_and_the_cap_frees_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(callback, "CONNECTION_SECONDS", 0.5)
+    with CallbackListener(0, STATE) as listener:
+        held = stall(listener.port, callback.MAX_CONNECTIONS + 12)
+        try:
+            time.sleep(0.8)
+            assert request(listener.port, "/callback?state=s&code=ok")[0] == 200
+            assert listener.wait(1) == {"state": "s", "code": "ok"}
+        finally:
+            for client in held:
+                client.close()
+
+
+def test_the_listener_never_serves_more_than_the_cap_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(callback, "CONNECTION_SECONDS", 30)
+    with CallbackListener(0, STATE) as listener:
+        held = stall(listener.port, callback.MAX_CONNECTIONS)
+        try:
+            time.sleep(0.2)
+            with pytest.raises((ConnectionError, urllib.error.URLError, OSError)):
+                request(listener.port, "/callback?state=s&code=ok")
+        finally:
+            for client in held:
+                client.close()
+
+
+def test_a_client_that_trickles_bytes_is_cut_off_at_the_connection_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(callback, "CONNECTION_SECONDS", 0.5)
+    with CallbackListener(0, STATE) as listener:
+        client = socket.create_connection(("127.0.0.1", listener.port), timeout=5)
+        started = time.monotonic()
+        cut = False
+        try:
+            for _ in range(40):
+                client.sendall(b"G")
+                time.sleep(0.1)
+        except OSError:
+            cut = True
+        finally:
+            client.close()
+        assert cut
+        assert time.monotonic() - started < 3.5
+
+
+def test_a_silent_client_is_closed_at_the_connection_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(callback, "CONNECTION_SECONDS", 0.5)
+    with (
+        CallbackListener(0, STATE) as listener,
+        socket.create_connection(("127.0.0.1", listener.port), timeout=3) as client,
+    ):
+        client.sendall(b"G")
+        assert client.recv(1024) == b""
