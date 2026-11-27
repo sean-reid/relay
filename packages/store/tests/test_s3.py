@@ -748,7 +748,7 @@ def test_a_whole_object_checksum_is_compared_without_reading_the_object(
     head = s3.client.head_object(Bucket=s3.bucket, Key=key, ChecksumMode="ENABLED")
     assert head["ChecksumSHA256"]
     reads = _record(s3, "GetObject")
-    assert s3._intact(key, _entry(bundle, "brief.md"))
+    assert s3._objects.intact(key, _entry(bundle, "brief.md"))
     assert reads == []
 
 
@@ -762,20 +762,20 @@ def test_an_object_without_a_sha256_is_read_back(s3: S3Inputs, bundle: Bundle) -
         Bucket=s3.bucket, Key=key, ChecksumMode="ENABLED"
     )
     reads = _record(s3, "GetObject")
-    assert s3._intact(key, _entry(bundle, "brief.md"))
+    assert s3._objects.intact(key, _entry(bundle, "brief.md"))
     assert len(reads) == 1
     s3.client.put_object(Bucket=s3.bucket, Key=key, Body=b"x", ChecksumAlgorithm="CRC32")
-    assert not s3._intact(key, _entry(bundle, "brief.md"))
+    assert not s3._objects.intact(key, _entry(bundle, "brief.md"))
 
 
 def test_the_codes_the_real_server_returns_map_to_store_errors(s3: S3Inputs) -> None:
     with pytest.raises(ObjectMissingError):
-        s3._call(partial(s3.client.head_object, Bucket=s3.bucket, Key="inputs/none"))
+        s3._objects.call(partial(s3.client.head_object, Bucket=s3.bucket, Key="inputs/none"))
     with pytest.raises(ObjectMissingError):
-        s3._call(partial(s3.client.get_object, Bucket=s3.bucket, Key="inputs/none"))
+        s3._objects.call(partial(s3.client.get_object, Bucket=s3.bucket, Key="inputs/none"))
     s3.client.put_object(Bucket=s3.bucket, Key="inputs/once", Body=b"a")
     with pytest.raises(PreconditionError):
-        s3._call(
+        s3._objects.call(
             partial(
                 s3.client.put_object,
                 Bucket=s3.bucket,
@@ -784,9 +784,9 @@ def test_the_codes_the_real_server_returns_map_to_store_errors(s3: S3Inputs) -> 
                 IfNoneMatch="*",
             )
         )
-    s3._delete(["inputs/none", "inputs/once"])
+    s3._objects.delete(["inputs/none", "inputs/once"])
     with pytest.raises(StoreError, match="NoSuchBucket"):
-        S3Inputs("relay-no-such-bucket", s3.client, s3.cache)._delete(["a"])
+        S3Inputs("relay-no-such-bucket", s3.client, s3.cache)._objects.delete(["a"])
 
 
 def test_a_throttled_read_that_never_clears_is_unavailable(
