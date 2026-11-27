@@ -30,13 +30,16 @@ resource "aws_lambda_function" "api" {
   s3_object_version = var.api_artifact.s3_object_version
 
   environment {
-    variables = {
-      RELAY_TABLE_NAME      = aws_dynamodb_table.main.name
-      RELAY_INPUTS_BUCKET   = aws_s3_bucket.data["inputs"].id
-      RELAY_EVIDENCE_BUCKET = aws_s3_bucket.data["evidence"].id
-      RELAY_REPORTS_BUCKET  = aws_s3_bucket.data["reports"].id
-      RELAY_TOPIC_ARN       = aws_sns_topic.owner.arn
-    }
+    variables = merge(
+      {
+        RELAY_TABLE_NAME      = aws_dynamodb_table.main.name
+        RELAY_INPUTS_BUCKET   = aws_s3_bucket.data["inputs"].id
+        RELAY_EVIDENCE_BUCKET = aws_s3_bucket.data["evidence"].id
+        RELAY_REPORTS_BUCKET  = aws_s3_bucket.data["reports"].id
+        RELAY_TOPIC_ARN       = aws_sns_topic.owner.arn
+      },
+      var.month_limit_usd == null ? {} : { RELAY_MONTH_LIMIT_USD = var.month_limit_usd },
+    )
   }
 
   logging_config {

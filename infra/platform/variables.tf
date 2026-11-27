@@ -140,3 +140,14 @@ variable "controller_principal_arn" {
     error_message = "controller_principal_arn must be the ARN of an IAM user or role."
   }
 }
+
+variable "month_limit_usd" {
+  description = "Monthly spend figure the API reports on GET /budget, as a USD decimal such as 250.00. It is never enforced. Null leaves it unset and the API reports no limit."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.month_limit_usd == null || can(regex("^[0-9]{1,9}([.][0-9]{1,9})?$", var.month_limit_usd))
+    error_message = "month_limit_usd must be a non-negative decimal such as 250.00, with up to 9 digits on each side of the point."
+  }
+}
