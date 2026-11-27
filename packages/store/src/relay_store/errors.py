@@ -21,3 +21,11 @@ class UnknownRunError(StoreError):
 
 class InvalidCursorError(StoreError):
     pass
+
+
+class UnknownUploadError(StoreError):
+    pass
+
+
+class TooLargeError(StoreError):
+    pass

@@ -37,7 +37,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.manifest import RunManifest
-from relay_store.errors import StoreError, UploadError
+from relay_store.errors import StoreError, UnknownUploadError, UploadError
 from relay_store.fsio import dump
 from relay_store.local import (
     CHUNK,
@@ -48,6 +48,7 @@ from relay_store.local import (
     UPLOAD_ID,
     measure,
 )
+from relay_store.presign import Presigned, presign_put
 from relay_store.verify import input_problems
 
 if TYPE_CHECKING:
@@ -175,6 +176,18 @@ class S3Inputs:
                 )
 
     @_bounded
+    def presign_put(self, upload_id: str, path: str, expires_seconds: int) -> Presigned:
+        """A URL that stores one declared file, and only those bytes, for `expires_seconds`."""
+        entry = next(
+            (item for item in self._upload_index(upload_id).files if item.path == path), None
+        )
+        if entry is None:
+            raise UploadError([f"{path} is not in the bundle index"])
+        key = _upload(upload_id) + f"{FILES_DIR}/{path}"
+        with _mapped():
+            return presign_put(self.client, self.bucket, key, entry, expires_seconds)
+
+    @_bounded
     def abandon(self, upload_id: str) -> None:
         """Drop an upload. One that was already kept or dropped is left alone."""
         if UPLOAD_ID.fullmatch(upload_id):
@@ -300,7 +313,7 @@ class S3Inputs:
             self._read(_upload(upload_id) + INDEX_FILE) if UPLOAD_ID.fullmatch(upload_id) else None
         )
         if data is None:
-            raise StoreError(f"no upload {upload_id}")
+            raise UnknownUploadError(f"no upload {upload_id}")
         return _parse_index(data)
 
     def _file_problems(

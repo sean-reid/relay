@@ -14,7 +14,12 @@ if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
 _DYNAMODB = Config(connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 2})
-_S3 = Config(connect_timeout=2, read_timeout=10, retries={"max_attempts": 2, "mode": "standard"})
+_S3 = Config(
+    connect_timeout=2,
+    read_timeout=10,
+    retries={"max_attempts": 2, "mode": "standard"},
+    signature_version="s3v4",
+)
 _S3_AT_ENDPOINT = _S3.merge(Config(s3={"addressing_style": "path"}))
 _EVIDENCE = Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1})
 _EVIDENCE_AT_ENDPOINT = _EVIDENCE.merge(Config(s3={"addressing_style": "path"}))

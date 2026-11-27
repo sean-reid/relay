@@ -39,6 +39,7 @@ def client_for(endpoint: str, secret_key: str = SECRET_KEY, read_timeout: float 
         aws_access_key_id=ACCESS_KEY,
         aws_secret_access_key=secret_key,
         config=Config(
+            signature_version="s3v4",
             s3={"addressing_style": "path"},
             connect_timeout=2,
             read_timeout=read_timeout,

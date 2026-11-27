@@ -34,7 +34,13 @@ from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
 from relay_store import journal
 from relay_store.claims import RUN_ID, Claim, conflict_message
-from relay_store.errors import IdempotencyConflictError, StoreError, UnknownRunError, UploadError
+from relay_store.errors import (
+    IdempotencyConflictError,
+    StoreError,
+    UnknownRunError,
+    UnknownUploadError,
+    UploadError,
+)
 from relay_store.fsio import dump as _dump
 from relay_store.fsio import replace as _replace
 from relay_store.fsio import sync as _sync
@@ -288,7 +294,7 @@ class LocalStore:
     def _staging(self, upload_id: str) -> Path:
         staging = self.root / "uploads" / upload_id
         if not UPLOAD_ID.fullmatch(upload_id) or not staging.is_dir():
-            raise StoreError(f"no upload {upload_id}")
+            raise UnknownUploadError(f"no upload {upload_id}")
         return staging
 
     def _inputs(self, content_sha256: str) -> Path:
