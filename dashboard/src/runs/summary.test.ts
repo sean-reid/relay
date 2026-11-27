@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunSummary, TaskState } from "../api/types.ts";
-import { spendLine, spentShare, taskLine } from "./summary.ts";
+import { overspent, spendLine, spentShare, taskLine } from "./summary.ts";
 
 function summary(counts: Partial<Record<TaskState, number>>, settled = "0.0792"): RunSummary {
   return {
@@ -25,16 +25,19 @@ function summary(counts: Partial<Record<TaskState, number>>, settled = "0.0792")
 
 describe("taskLine", () => {
   it("counts accepted tasks against all of them", () => {
-    expect(taskLine(summary({ accepted: 1, pending: 1 }))).toBe("1 of 2 tasks accepted");
+    expect(taskLine(summary({ accepted: 1, running: 1 }))).toBe("1 of 2 tasks accepted, 1 running");
     expect(taskLine(summary({ accepted: 1 }))).toBe("1 of 1 task accepted");
   });
 
-  it("adds the states that need a look, and leaves out the quiet ones", () => {
-    expect(taskLine(summary({ accepted: 1, blocked: 1, pending: 2 }))).toBe(
-      "1 of 4 tasks accepted · 1 blocked",
+  it("says the rest, so the parts add up to the total", () => {
+    expect(taskLine(summary({ accepted: 1, blocked: 1, pending: 1, ready: 1 }))).toBe(
+      "1 of 4 tasks accepted, 1 blocked, 2 waiting",
     );
     expect(taskLine(summary({ accepted: 2, running: 1, failed: 1, cancelled: 3 }))).toBe(
-      "2 of 7 tasks accepted · 1 failed · 1 running",
+      "2 of 7 tasks accepted, 1 failed, 1 running, 3 cancelled",
+    );
+    expect(taskLine(summary({ verifying: 1, pending: 2 }))).toBe(
+      "0 of 3 tasks accepted, 1 verifying, 2 waiting",
     );
   });
 
@@ -61,5 +64,13 @@ describe("spentShare", () => {
   it("is zero when the budget is zero or unreadable", () => {
     expect(spentShare(summary({}, "1.00"), "0.00")).toBe(0);
     expect(spentShare(summary({}, "1.00"), "lots")).toBe(0);
+  });
+});
+
+describe("overspent", () => {
+  it("is true only when settled spend is past the budget", () => {
+    expect(overspent(summary({}, "1.00"), "1.00")).toBe(false);
+    expect(overspent(summary({}, "1.01"), "1.00")).toBe(true);
+    expect(overspent(summary({}, "0"), "1.00")).toBe(false);
   });
 });

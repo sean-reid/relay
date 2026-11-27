@@ -33,7 +33,6 @@ from relay_domain.money import format_usd, to_nanos
 from relay_domain.results import ResultStatus
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
-from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.backend import Backend
 from relay_store.dynamo import create_table
@@ -205,23 +204,6 @@ class Seeder:
         if problem:
             raise RuntimeError(f"the summary of {run_id} was not saved: {problem}")
 
-    def with_summary(
-        self, run_id: str, counts: dict[str, int], settled: str, blocker: str | None
-    ) -> None:
-        """Store a summary a controller could have written for the run, with these counts."""
-        tasks = dict.fromkeys(TaskState, 0) | {TaskState(name): n for name, n in counts.items()}
-        self.backend.records.save_summary(
-            RunSummary(
-                schema_version="1.0",
-                run_id=run_id,
-                tasks=tasks,
-                attempts=sum(counts.values()),
-                settled_usd=Decimal(settled),
-                blocker=blocker,
-                updated_at=datetime.now(UTC),
-            )
-        )
-
     def clear_evidence(self) -> None:
         """Remove every evidence object, so a scenario starts with the spend it seeds."""
         evidence = self.backend.evidence
@@ -282,6 +264,18 @@ class Seeder:
         ids["cancelled"] = cancelled.run_id
         self.state_ids = ids
         return ids
+
+    def wide(self) -> str:
+        """A run whose project name and blocker are long and unbroken, blocked by a real carry."""
+        script = Script(
+            tasks={
+                **GOOD.tasks,
+                "api": (Step(status=ResultStatus.BLOCKED, summary="x" * 300),),
+            }
+        )
+        run = self.carried("a" * 60, datetime.now(UTC) - MINUTE, script)
+        assert run.state is RunState.NEEDS_INPUT, run.state
+        return run.run_id
 
     def finished(self, count: int) -> list[str]:
         """`count` runs that merged: one real prepare and submit, the same stored bundle queued

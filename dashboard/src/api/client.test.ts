@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Api, ApiError } from "./client.ts";
 
 const session = {
@@ -66,11 +66,22 @@ describe("Api response checks", () => {
   it("returns a run's summary beside it, with a blocker or without", async () => {
     const items = [
       { run, summary },
-      { run: { ...run, run_id: "r-2" }, summary: { ...summary, blocker: "api blocked" } },
+      {
+        run: { ...run, run_id: "r-2" },
+        summary: { ...summary, run_id: "r-2", blocker: "api blocked" },
+      },
     ];
     const page = await api({ items, next: null }).runs(null);
     expect(page.items.map((item) => item.summary?.blocker)).toEqual([null, "api blocked"]);
     expect(page.items[0]?.summary?.tasks.accepted).toBe(2);
+  });
+
+  it("lists the run and shows no summary when the summary is not one it understands", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const items = [{ run, summary: { ...summary, attempts: "3" } }, { run }];
+    const page = await api({ items, next: null }).runs(null);
+    expect(page.items.map((item) => item.summary)).toEqual([null, null]);
+    warn.mockRestore();
   });
 
   it("raises a malformed error for each wrong run list", async () => {
@@ -80,11 +91,6 @@ describe("Api response checks", () => {
       { next: null },
       { items: [{ run: { ...run, state: 5 }, summary: null }], next: null },
       { items: [run], next: null },
-      { items: [{ run }], next: null },
-      { items: [{ run, summary: { ...summary, attempts: "3" } }], next: null },
-      { items: [{ run, summary: { ...summary, blocker: 4 } }], next: null },
-      { items: [{ run, summary: { ...summary, tasks: { accepted: "1" } } }], next: null },
-      { items: [{ run, summary: { ...summary, settled_usd: 1 } }], next: null },
       [],
       "not json",
     ]) {

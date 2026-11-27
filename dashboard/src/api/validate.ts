@@ -7,6 +7,7 @@ import type {
   RunItem,
   RunRecord,
   RunSummary,
+  TaskState,
 } from "./types.ts";
 
 type Obj = Record<string, unknown>;
@@ -67,25 +68,49 @@ function page(value: unknown, what: string): Page<unknown> {
   return { items, next };
 }
 
-function summary(value: unknown): RunSummary | null {
+const TASK_STATES: TaskState[] = [
+  "pending",
+  "ready",
+  "running",
+  "verifying",
+  "blocked",
+  "accepted",
+  "failed",
+  "cancelled",
+];
+const MONEY = /^\d{1,9}(\.\d{1,9})?$/;
+
+function wholeCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/** The summary beside a run, or null when it is not one this page can show for that run. */
+function summary(value: unknown, runId: string): RunSummary | null {
   if (value === null) return null;
-  const what = "a run summary";
-  const record = obj(value, what);
-  strings(record, ["run_id", "settled_usd", "updated_at"], what);
-  const counts = obj(record["tasks"], what);
-  if (!Object.values(counts).every((count) => typeof count === "number")) {
-    throw new MalformedError(what);
-  }
-  const { attempts, blocker } = record;
-  if (typeof attempts !== "number" || (blocker !== null && typeof blocker !== "string")) {
-    throw new MalformedError(what);
+  const record = typeof value === "object" && !Array.isArray(value) ? (value as Obj) : null;
+  const counts = record?.["tasks"];
+  const sound =
+    record !== null &&
+    record["run_id"] === runId &&
+    typeof record["settled_usd"] === "string" &&
+    MONEY.test(record["settled_usd"]) &&
+    wholeCount(record["attempts"]) &&
+    (record["blocker"] === null || typeof record["blocker"] === "string") &&
+    typeof record["updated_at"] === "string" &&
+    typeof counts === "object" &&
+    counts !== null &&
+    TASK_STATES.every((state) => wholeCount((counts as Obj)[state]));
+  if (!sound) {
+    console.warn("a run summary the API sent was not understood and is not shown", runId);
+    return null;
   }
   return record as unknown as RunSummary;
 }
 
 function runItem(value: unknown): RunItem {
   const item = obj(value, "a run");
-  return { run: run(item["run"]), summary: summary(item["summary"]) };
+  const record = run(item["run"]);
+  return { run: record, summary: summary(item["summary"], record.run_id) };
 }
 
 export function runPage(value: unknown): Page<RunItem> {

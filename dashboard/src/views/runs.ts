@@ -2,19 +2,18 @@ import { ApiError } from "../api/client.ts";
 import type { RunItem } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
-import { formatMoney, relativeTime, shortId } from "../format.ts";
+import { relativeTime } from "../format.ts";
 import { Poller } from "../poll.ts";
 import {
   GROUP_ORDER,
   GROUP_TITLES,
-  groupOf,
   groupRuns,
   mergeRuns,
   pillFor,
   type GroupId,
 } from "../runs/group.ts";
 import { runPath } from "../router.ts";
-import { spendLine, spentShare, taskLine } from "../runs/summary.ts";
+import { cardText } from "../runs/card.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
@@ -28,31 +27,19 @@ const FILTERS: [Filter, string][] = [
 ];
 
 export function runCard(item: RunItem, now: number): HTMLElement {
-  const { run, summary } = item;
-  const group = groupOf(run.state);
-  const finished = group === "finished";
+  const { run } = item;
   const { label, tone } = pillFor(run.state);
+  const text = cardText(item, now);
   const money = h(
     "span",
-    { class: "row m spend" },
-    h(
-      "span",
-      {},
-      summary === null
-        ? `${formatMoney(run.budget_total_usd)} run budget`
-        : spendLine(summary, run.budget_total_usd),
-    ),
-    h(
-      "span",
-      {},
-      finished
-        ? `updated ${relativeTime(run.updated_at, now)}`
-        : `deadline ${relativeTime(run.deadline_at, now)}`,
-    ),
+    { class: text.bar === null ? "row m" : "row m metered" },
+    h("span", {}, text.money),
+    h("span", {}, text.when),
   );
-  if (summary !== null) {
-    const share = Math.round(spentShare(summary, run.budget_total_usd) * 100);
-    money.style.setProperty("--spent", `${share}%`);
+  if (text.bar !== null) {
+    const bar = h("i", { class: text.bar.over ? "bar over" : "bar", "aria-hidden": "true" });
+    bar.style.width = `${text.bar.percent}%`;
+    money.append(bar);
   }
   return h(
     "a",
@@ -63,19 +50,10 @@ export function runCard(item: RunItem, now: number): HTMLElement {
       "data-key": `run:${run.run_id}`,
     },
     h("span", { class: "row" }, h("span", { class: "t" }, run.project_id), pill(label, tone)),
-    h("span", { class: "m" }, `${run.repository} · ${run.target_branch} · ${shortId(run.run_id)}`),
-    (summary !== null || !finished) &&
-      h("span", { class: "m counts" }, summary === null ? null : taskLine(summary)),
+    h("span", { class: "m" }, text.meta),
+    text.counts !== null && h("span", { class: "m counts" }, text.counts),
     money,
-    (summary?.blocker || group === "needs_you") &&
-      h(
-        "span",
-        {
-          class: group === "needs_you" ? "run-blocker reserve" : "run-blocker",
-          title: summary?.blocker ?? undefined,
-        },
-        summary?.blocker,
-      ),
+    text.blocker !== null && h("span", { class: "run-blocker" }, text.blocker),
   );
 }
 

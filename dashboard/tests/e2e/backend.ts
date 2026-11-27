@@ -67,6 +67,9 @@ export const seedDecisions = (): Promise<Seeded & Spent & { bulk: string[] }> =>
 /** The spend scenario and one evidence object that is not JSON. */
 export const seedUnusable = (): Promise<Seeded & Spent> => seeded<Seeded & Spent>("unusable");
 
+/** One run whose project name and blocker are long and unbroken. */
+export const seedWide = async (): Promise<{ wide: string }> => seeded<{ wide: string }>("wide");
+
 export const seedEmpty = async (): Promise<void> => {
   await seeded<object>("empty");
 };
@@ -131,13 +134,3 @@ export async function shellServed(): Promise<number> {
 export async function shellDelay(ms: number): Promise<void> {
   await fetch(`${urls.dashboard}/__delay?ms=${ms}`, { method: "POST" });
 }
-
-/** Stores a summary for a run, as a controller would after a move. */
-export const seedSummary = async (
-  run: string,
-  counts: Record<string, number>,
-  settled: string,
-  blocker: string | null,
-): Promise<void> => {
-  await control("/summary", { run, counts, settled, blocker });
-};

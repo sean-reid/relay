@@ -303,6 +303,8 @@ class Stack:
                 ids["bulk"] = seeder.bulk(25)
             if name == "unusable":
                 seeder.damaged()
+            if name == "wide":
+                ids = {"wide": seeder.wide()}
             if name == "long":
                 ids = {"long": seeder.long(30)}
             if name == "long-large":
@@ -316,13 +318,6 @@ class Stack:
             ids = self.seeder.add_finished(count)
             self.state = {"seeded": "mutated", "ids": self.state["ids"]}
             return {"ids": ids}
-
-    def summarise(self, run_id: str, body: dict[str, Any]) -> dict[str, Any]:
-        assert self.seeder is not None
-        with self.lock:
-            self.seeder.with_summary(run_id, body["counts"], body["settled"], body["blocker"])
-            self.state = {"seeded": "mutated", "ids": self.state["ids"]}
-            return {}
 
     def extend_long(self, events: int) -> dict[str, Any]:
         assert self.seeder is not None
@@ -468,8 +463,6 @@ def control_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
                 return stack.seed(str(body["scenario"]))
             if path == "/add-finished":
                 return stack.add_finished(int(body["count"]))
-            if path == "/summary":
-                return stack.summarise(str(body["run"]), body)
             if path == "/extend-long":
                 return stack.extend_long(int(body["events"]))
             if path == "/idp/reset":

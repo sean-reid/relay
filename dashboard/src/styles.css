@@ -194,36 +194,35 @@ a.card:hover {
 
 .counts {
   display: block;
-  min-height: 1.5em;
 }
 
-.spend {
+.metered {
+  position: relative;
   padding-bottom: 7px;
+  background: linear-gradient(
+      color-mix(in srgb, var(--accent) 18%, var(--surface)),
+      color-mix(in srgb, var(--accent) 18%, var(--surface))
+    )
+    left bottom / 100% 3px no-repeat;
 }
 
-.spend[style] {
-  background:
-    linear-gradient(var(--accent), var(--accent)) left bottom / var(--spent) 3px no-repeat,
-    linear-gradient(
-        color-mix(in srgb, var(--accent) 18%, var(--surface)),
-        color-mix(in srgb, var(--accent) 18%, var(--surface))
-      )
-      left bottom / 100% 3px no-repeat;
+.bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
+}
+
+.bar.over {
+  background: var(--warn);
 }
 
 .run-blocker {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
+  display: block;
   font-size: 13px;
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-
-.run-blocker.reserve {
-  min-height: 2.8em;
 }
 
 .pill {
