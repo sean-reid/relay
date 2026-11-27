@@ -3,7 +3,7 @@ import time
 import pytest
 from idp_fixture import FakeIdp
 
-from relay_cli.netio import MAX_BODY_BYTES, TooLargeError, request
+from relay_auth.netio import MAX_BODY_BYTES, TooLargeError, request
 
 CHUNK = 65536
 

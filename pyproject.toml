@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "Workspace root for relay"
 requires-python = ">=3.12"
 dependencies = [
+  "relay-auth",
   "relay-cli",
   "relay-controller",
   "relay-domain",
@@ -39,6 +40,7 @@ package = false
 members = ["packages/*"]
 
 [tool.uv.sources]
+relay-auth = { workspace = true }
 relay-domain = { workspace = true }
 relay-gateway = { workspace = true }
 relay-routing = { workspace = true }
@@ -59,6 +61,7 @@ ignore = ["E501"]
 known-first-party = [
   "bundle_fixture",
   "cloud_fixtures",
+  "relay_auth",
   "relay_cli",
   "relay_controller",
   "relay_domain",
@@ -79,6 +82,7 @@ plugins = ["pydantic.mypy"]
 files = ["packages"]
 explicit_package_bases = true
 mypy_path = [
+  "packages/auth/src",
   "packages/domain/src",
   "packages/gateway/src",
   "packages/routing/src",

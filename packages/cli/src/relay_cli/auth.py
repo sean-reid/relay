@@ -12,9 +12,9 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
-from relay_cli import strictjson
-from relay_cli.netio import TooLargeError, request
-from relay_cli.verify import TokenError, Verifier
+from relay_auth import strictjson
+from relay_auth.netio import TooLargeError, request
+from relay_auth.verify import TokenError, Verifier
 
 DEFAULT_SCOPES = "openid email relay-api/runs:read relay-api/runs:write"
 REFRESH_MARGIN_SECONDS = 60
@@ -84,7 +84,7 @@ class AuthConfig:
         )
 
     def verifier(self) -> Verifier:
-        return Verifier(self.issuer, self.client_id)
+        return Verifier(self.issuer, (self.client_id,))
 
 
 def require_client_id(client_id: str | None) -> str:

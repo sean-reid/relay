@@ -7,6 +7,7 @@ from typing import Annotated
 
 import typer
 
+from relay_auth.verify import MAX_TIMESTAMP
 from relay_cli.auth import (
     DEFAULT_SCOPES,
     AuthConfig,
@@ -26,7 +27,6 @@ from relay_cli.auth import (
 from relay_cli.callback import CALLBACK_PATH, CallbackListener, PortInUseError
 from relay_cli.config import CliConfig, EnvFileError, resolve
 from relay_cli.tokenstore import FileStore, default_directory
-from relay_cli.verify import MAX_TIMESTAMP
 
 AuthUrlOption = Annotated[
     str | None,

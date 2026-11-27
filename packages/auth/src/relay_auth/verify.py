@@ -5,14 +5,15 @@ import binascii
 import hmac
 import re
 import time
+from collections.abc import Collection
 from typing import Any, TypeGuard
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from relay_cli import strictjson
-from relay_cli.netio import MAX_BODY_BYTES, TooLargeError, request
+from relay_auth import strictjson
+from relay_auth.netio import MAX_BODY_BYTES, TooLargeError, request
 
 ALGORITHM = "RS256"
 CLOCK_SKEW_SECONDS = 60
@@ -54,28 +55,33 @@ def _number(value: Any) -> TypeGuard[int | float]:
 
 
 class Verifier:
-    """Verifies RS256 tokens from one issuer for one client, caching the issuer's JWKS."""
+    """Verifies RS256 tokens from one issuer for a set of clients, caching the issuer's JWKS."""
 
-    def __init__(self, issuer: str, client_id: str) -> None:
+    def __init__(self, issuer: str, client_ids: Collection[str]) -> None:
         self._issuer = issuer
-        self._client_id = client_id
+        self._client_ids = frozenset(client_ids)
         self._keys: dict[str, rsa.RSAPublicKey] = {}
         self._fetched: float | None = None
 
     def access(self, token: str, now: float) -> dict[str, Any]:
         claims = self._verify(token, now, "access")
         owner = claims.get("client_id", claims.get("aud"))
-        if owner != self._client_id:
+        if not isinstance(owner, str) or owner not in self._client_ids:
             raise TokenError("the access token was issued to another client")
         return claims
 
     def identity(self, token: str, now: float, nonce: str | None) -> dict[str, Any]:
         claims = self._verify(token, now, "id")
         audience = claims.get("aud")
-        if audience != self._client_id and not (
-            isinstance(audience, list)
-            and self._client_id in audience
-            and claims.get("azp") == self._client_id
+        azp = claims.get("azp")
+        if not (
+            (isinstance(audience, str) and audience in self._client_ids)
+            or (
+                isinstance(audience, list)
+                and isinstance(azp, str)
+                and azp in self._client_ids
+                and azp in audience
+            )
         ):
             raise TokenError("the ID token was issued to another client")
         if nonce is not None:
