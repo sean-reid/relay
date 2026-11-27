@@ -15,3 +15,9 @@ node_modules/
 *.tfplan
 .env
 .dev.vars
+
+dashboard/node_modules/
+dashboard/dist/
+dashboard/test-results/
+dashboard/playwright-report/
+dashboard/screenshots/
