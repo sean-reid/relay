@@ -22,8 +22,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import boto3
+from botocore.config import Config
+from botocore.exceptions import ParamValidationError
 
-from relay_store.backend import S3_ENDPOINT, _endpoint
+from relay_store.backend import S3_ENDPOINT, endpoint_override
 from relay_store.clients import s3_client
 from relay_store.errors import StoreError
 
@@ -135,10 +137,14 @@ def read_dist(dist: Path) -> dict[str, bytes]:
         raise InputError(f"{dist} lacks {', '.join(missing)}; run npm run build in dashboard")
     if not STAMP.search((dist / "sw.js").read_text()):
         raise InputError(f"{dist}/sw.js carries no build stamp; run npm run build in dashboard")
-    files = {p.relative_to(dist).as_posix(): p.read_bytes() for p in dist.rglob("*") if p.is_file()}
-    unknown = sorted({Path(k).suffix or k for k in files if Path(k).suffix.lower() not in TYPES})
+    found = sorted(dist.rglob("*"))
+    links = [p for p in found if p.is_symlink()]
+    if links:
+        raise InputError(f"{links[0]} is a symlink; dist must hold plain files")
+    files = {p.relative_to(dist).as_posix(): p.read_bytes() for p in found if p.is_file()}
+    unknown = [k for k in files if Path(k).suffix.lower() not in TYPES]
     if unknown:
-        raise InputError(f"{dist} holds a file type with no Content-Type: {', '.join(unknown)}")
+        raise InputError(f"{dist / unknown[0]} has no known Content-Type; add it or remove it")
     return files
 
 
@@ -202,8 +208,6 @@ def describe(action: Action) -> str:
 
 def apply(client: Any, bucket: str, actions: Sequence[Action]) -> bool:
     for action in actions:
-        if action.kind == "skip":
-            continue
         print(describe(action))
         try:
             if action.kind == "put":
@@ -214,6 +218,19 @@ def apply(client: Any, bucket: str, actions: Sequence[Action]) -> bool:
             print(f"failed {action.key}: {type(error).__name__}", file=sys.stderr)
             return False
     return True
+
+
+def invalidate(distribution_id: str) -> None:
+    options: dict[str, Any] = {"ignore_configured_endpoint_urls": True}
+    client = boto3.client("cloudfront", config=Config(**options))
+    client.create_invalidation(**invalidation_args(distribution_id, f"dashboard-{time.time_ns()}"))
+    print("invalidated " + " ".join(INVALIDATE))
+
+
+def refuse_ambient_endpoints(environ: Mapping[str, str]) -> None:
+    for name in sorted(environ):
+        if name == "AWS_ENDPOINT_URL" or name.startswith("AWS_ENDPOINT_URL_"):
+            raise InputError(f"{name} is set; unset it, the deploy takes no endpoint from it")
 
 
 def parse(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -227,10 +244,11 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def run(args: argparse.Namespace) -> int:
+    refuse_ambient_endpoints(os.environ)
     outputs = read_outputs(args.outputs)
     config = build_config(outputs)
     files = read_dist(args.dist)
-    endpoint = _endpoint(os.environ, S3_ENDPOINT)
+    endpoint = endpoint_override(os.environ, S3_ENDPOINT)
     client, bucket = s3_client(endpoint), outputs["dashboard_bucket"]
     actions = plan(files, list_remote(client, bucket, [*files, "config.json"]), config)
     actions = [a for a in actions if a.kind != "delete" or args.prune]
@@ -238,14 +256,13 @@ def run(args: argparse.Namespace) -> int:
     if args.dry_run:
         for action in actions:
             print(describe(action))
-    elif not apply(client, bucket, actions):
-        return 1
-    elif not args.no_invalidate and endpoint is None and counts["skip"] < len(actions):
-        reference = f"dashboard-{time.time_ns()}"
-        boto3.client("cloudfront").create_invalidation(
-            **invalidation_args(outputs["dashboard_distribution_id"], reference)
-        )
-        print("invalidated " + " ".join(INVALIDATE))
+    else:
+        if not apply(client, bucket, [a for a in actions if a.kind == "put"]):
+            return 1
+        if not args.no_invalidate and endpoint is None:
+            invalidate(outputs["dashboard_distribution_id"])
+        if not apply(client, bucket, [a for a in actions if a.kind == "delete"]):
+            return 1
     note = "dry run, nothing changed: " if args.dry_run else ""
     print(f"{note}{counts['put']} put, {counts['skip']} skipped, {counts['delete']} deleted")
     return 0
@@ -256,6 +273,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run(parse(argv))
     except (InputError, StoreError, ValueError) as error:
         print(error, file=sys.stderr)
+        return 2
+    except ParamValidationError:
+        print("the AWS client refused a value from the outputs as malformed", file=sys.stderr)
         return 2
     except Exception as error:
         print(f"deploy failed: {type(error).__name__}", file=sys.stderr)
