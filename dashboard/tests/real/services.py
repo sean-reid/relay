@@ -100,6 +100,19 @@ def s3_client(endpoint: str) -> Any:
     )
 
 
+def _remove_when_this_process_ends(names: list[str]) -> None:
+    """Containers outlive a harness that is killed outright, so a detached watcher removes them."""
+    script = (
+        f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; docker rm -f {' '.join(names)}"
+    )
+    subprocess.Popen(
+        ["sh", "-c", script],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def start() -> Services:
     """Use RELAY_DYNAMODB_ENDPOINT and RELAY_S3_ENDPOINT when both are set, else start containers.
 
@@ -129,6 +142,8 @@ def start() -> Services:
         except BaseException:
             services.stop()
             raise
+    if services.containers:
+        _remove_when_this_process_ends(services.containers)
     try:
         _wait(dynamodb_client(services.dynamodb).list_tables)
         _wait(s3_client(services.s3).list_buckets)
