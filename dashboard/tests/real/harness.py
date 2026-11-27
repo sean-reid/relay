@@ -38,6 +38,7 @@ for support in (
 
 import services  # noqa: E402
 from idp_fixture import CLIENT_ID, SUB, FakeIdp, sign  # noqa: E402
+from publisher import Publisher  # noqa: E402
 from seed import Seeder  # noqa: E402
 
 from relay_store.backend import cloud_backend  # noqa: E402
@@ -129,6 +130,7 @@ class Stack:
         self.api: subprocess.Popen[bytes] | None = None
         self.idp: FakeIdp | None = None
         self.seeder: Seeder | None = None
+        self.publisher: Publisher | None = None
         self.work: Path | None = None
         self.clock = threading.Event()
         self.shell_delay = 0.0
@@ -167,6 +169,7 @@ class Stack:
             self.services.s3,
         )
         self.seeder = Seeder(backend, self.table, self.dynamodb)
+        self.publisher = Publisher(backend, self.seeder.repo.root, self.work)
         self.idp = FakeIdp(IDP_PORT)
         self.idp.__enter__()
         self.idp.allowed_origins = (DASHBOARD_URL,)
@@ -292,8 +295,10 @@ class Stack:
             if name in CACHED and self.state["seeded"] == name:
                 return {"ids": self.state["ids"]}
             seeder.reset()
+            assert self.publisher is not None
+            self.publisher.reset()
             ids: dict[str, Any] = {}
-            if name in ("default", "paged", "spend", "decisions", "unusable"):
+            if name in ("default", "paged", "spend", "decisions", "unusable", "publish"):
                 ids = seeder.default()
             if name == "paged":
                 ids["archive"] = seeder.finished(60)
@@ -332,6 +337,7 @@ class Stack:
             self.stop_api,
             self.clock.set,
             lambda: self.idp and self.idp.__exit__(None, None, None),
+            lambda: self.publisher and self.publisher.close(),
             lambda: self.seeder and self.seeder.close(),
             lambda: self.work and shutil.rmtree(self.work, ignore_errors=True),
             lambda: self.services and self.services.stop(),
@@ -463,6 +469,21 @@ def control_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
                 return stack.add_finished(int(body["count"]))
             if path == "/extend-long":
                 return stack.extend_long(int(body["events"]))
+            if path == "/publisher/act":
+                assert stack.publisher is not None
+                return stack.publisher.act()
+            if path == "/publisher/take":
+                assert stack.publisher is not None
+                stack.publisher.take(str(body["run"]))
+                return {}
+            if path == "/publisher/release":
+                assert stack.publisher is not None
+                stack.publisher.release(str(body["run"]))
+                return {}
+            if path == "/publisher/reverify":
+                assert stack.publisher is not None
+                stack.publisher.reverify(str(body["run"]))
+                return {}
             if path == "/idp/reset":
                 stack.idp_reset()
                 return {}

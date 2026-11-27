@@ -67,6 +67,33 @@ export const seedDecisions = (): Promise<Seeded & Spent & { bulk: string[] }> =>
 /** The spend scenario and one evidence object that is not JSON. */
 export const seedUnusable = (): Promise<Seeded & Spent> => seeded<Seeded & Spent>("unusable");
 
+/** The default runs, rebuilt for every test because the tests here ask to publish them. */
+export const seedPublish = (): Promise<Seeded> => seeded<Seeded>("publish");
+
+export interface Pass {
+  lines: string[];
+  failed: boolean;
+}
+
+/** The machine holding the repository looks for requests and publishes them. */
+export async function publisherActs(): Promise<Pass> {
+  return control<Pass>("/publisher/act");
+}
+
+/** Puts the run's branch on the remote at another commit, so publishing it fails. */
+export async function publisherTakesBranch(run: string): Promise<void> {
+  await control("/publisher/take", { run });
+}
+
+export async function publisherReleasesBranch(run: string): Promise<void> {
+  await control("/publisher/release", { run });
+}
+
+/** The run goes back to verifying and on to publishing, so every page showing it is stale. */
+export async function runReverified(run: string): Promise<void> {
+  await control("/publisher/reverify", { run });
+}
+
 export const seedEmpty = async (): Promise<void> => {
   await seeded<object>("empty");
 };

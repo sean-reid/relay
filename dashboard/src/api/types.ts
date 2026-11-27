@@ -88,6 +88,7 @@ export interface RunDetail {
   tasks: RunTask[];
   candidate: Candidate | null;
   pull_request: string | null;
+  publish_request: PublishRequest | null;
 }
 
 export interface RunEvent {
@@ -144,4 +145,18 @@ export interface Decision {
   ledger_usd: string | null;
   detail: string;
   at: string;
+}
+
+export interface PublishRequest {
+  run_id: string;
+  requested_by: { kind: string; id: string };
+  requested_at: string;
+  run_version: number;
+  problem: string | null;
+  attempted_at: string | null;
+}
+
+export interface PublishAnswer {
+  run: RunRecord;
+  publish_request: PublishRequest;
 }

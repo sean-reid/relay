@@ -91,3 +91,62 @@ describe("Api response checks", () => {
     expect(await kindOf(stalled.runs(null))).toBe("network");
   });
 });
+
+const request = {
+  run_id: "r-12345678",
+  requested_by: { kind: "owner", id: "o" },
+  requested_at: "2026-11-27T09:00:00Z",
+  run_version: 4,
+  problem: null,
+  attempted_at: null,
+};
+
+describe("Api.publish", () => {
+  it("posts the version the page saw and reads the answer", async () => {
+    let sent: { url: string; init: RequestInit | undefined } | null = null;
+    const fetcher: typeof fetch = (url, init) => {
+      sent = { url: typeof url === "string" ? url : "", init };
+      return Promise.resolve(
+        new Response(JSON.stringify({ run, publish_request: request }), { status: 202 }),
+      );
+    };
+    const answer = await new Api("https://api.example", session, fetcher).publish("r-1", 4);
+    expect(answer.publish_request.run_version).toBe(4);
+    expect(sent).not.toBeNull();
+    const seen = sent as unknown as { url: string; init: RequestInit };
+    expect(seen.url).toBe("https://api.example/runs/r-1/publish");
+    expect(seen.init.method).toBe("POST");
+    expect(seen.init.body).toBe(JSON.stringify({ expected_version: 4 }));
+    expect(new Headers(seen.init.headers).get("Content-Type")).toBe("application/json");
+  });
+
+  it("keeps the code of a conflict, and refuses an answer without a request", async () => {
+    const stale = {
+      error: { code: "stale_version", message: "The record moved since it was read." },
+    };
+    const failure = await api(stale, 409)
+      .publish("r", 1)
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApiError);
+    expect((failure as ApiError).kind).toBe("conflict");
+    expect((failure as ApiError).code).toBe("stale_version");
+    expect(await kindOf(api({ run }, 202).publish("r", 1))).toBe("malformed");
+  });
+});
+
+describe("run detail with a publish request", () => {
+  const base = { run, tasks: [], candidate: null, pull_request: null };
+
+  it("reads a request, and treats a missing one as none", async () => {
+    const asked = await api({ ...base, publish_request: request }).run("r");
+    expect(asked.publish_request?.requested_at).toBe(request.requested_at);
+    expect((await api({ ...base, publish_request: null }).run("r")).publish_request).toBeNull();
+    expect((await api(base).run("r")).publish_request).toBeNull();
+  });
+
+  it("raises a malformed error for a request with the wrong shape", async () => {
+    for (const bad of [{ ...request, problem: 3 }, { ...request, requested_at: 5 }, "x", []]) {
+      expect(await kindOf(api({ ...base, publish_request: bad }).run("r"))).toBe("malformed");
+    }
+  });
+});

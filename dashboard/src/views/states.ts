@@ -79,6 +79,8 @@ export function errorNotice(error: unknown, handlers: ErrorHandlers): HTMLElemen
           [retry],
           true,
         );
+      case "conflict":
+        return notice("That run changed", error.message, [retry]);
       case "throttled":
         return notice(
           "The API asked for a pause",

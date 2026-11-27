@@ -4,8 +4,16 @@ import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatMoney, relativeTime, shortId } from "../format.ts";
 import { Poller } from "../poll.ts";
+import {
+  announcement,
+  publishBranch,
+  publishView,
+  runMoved,
+  type PublishView,
+} from "../publish/state.ts";
 import { pillFor } from "../runs/group.ts";
 import { pageHeader, pill } from "./chrome.ts";
+import { publishPanel } from "./publish-panel.ts";
 import { candidateCard, history, safeHttpsUrl, taskCard } from "./run-parts.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
@@ -19,10 +27,16 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   let cursor: string | null = null;
   let disposed = false;
   const abort = new AbortController();
+  let confirming = false;
+  let sending = false;
+  let publishError: unknown = null;
+  let lastView: PublishView | null = null;
+  let focusKey: string | null = null;
 
   const header = pageHeader(ctx, `Run ${shortId(id)}`, "", true);
   const body = h("div", { class: "detail" });
-  const el = h("div", { class: "screen" }, header.el, body);
+  const live = h("div", { class: "sr-only", role: "status", "aria-live": "polite" });
+  const el = h("div", { class: "screen" }, header.el, body, live);
 
   const signIn = (): void => {
     void ctx.session.signIn(location.pathname);
@@ -31,6 +45,38 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     error = null;
     safeRender();
     poller.refreshNow();
+  };
+
+  const send = async (): Promise<void> => {
+    if (detail === null || sending) return;
+    sending = true;
+    publishError = null;
+    safeRender();
+    try {
+      const answer = await ctx.api.publish(id, detail.run.version, abort.signal);
+      if (disposed) return;
+      detail = { ...detail, run: answer.run, publish_request: answer.publish_request };
+      focusKey = "publish-status";
+      poller.refreshNow();
+    } catch (failure) {
+      if (disposed) return;
+      if (runMoved(failure)) await tick().catch(() => undefined);
+      else publishError = failure;
+    } finally {
+      sending = false;
+      confirming = false;
+      safeRender();
+    }
+  };
+  const ask = (): void => {
+    confirming = true;
+    focusKey = "confirm";
+    safeRender();
+  };
+  const cancel = (): void => {
+    confirming = false;
+    focusKey = "publish";
+    safeRender();
   };
 
   const render = (): void => {
@@ -56,6 +102,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const now = ctx.now();
     const { label, tone } = pillFor(run.state);
     const pr = safeHttpsUrl(detail.pull_request);
+    const view = publishView(detail);
+    if (view.kind !== "ready") confirming = false;
     header.title.textContent = run.project_id;
     header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
     header.sub.className = "sub mono";
@@ -77,6 +125,18 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
           h("span", { class: "m" }, `updated ${relativeTime(run.updated_at, now)}`),
         ),
         h("p", { class: "m" }, `${formatMoney(run.budget_total_usd)} run budget`),
+        ...publishPanel({
+          view,
+          repository: run.repository,
+          branch: publishBranch(run.run_id),
+          now,
+          confirming,
+          sending,
+          ask,
+          confirm: () => void send(),
+          cancel,
+          retry: () => void send(),
+        }),
         pr !== null &&
           h(
             "a",
@@ -90,6 +150,11 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             "View pull request",
           ),
       ),
+      publishError !== null &&
+        errorNotice(publishError, {
+          retry: () => void send(),
+          signIn,
+        }),
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
         ? detail.tasks.map(taskCard)
@@ -100,6 +165,13 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       h("h2", { class: "sec" }, "History"),
       events.length > 0 ? history(events, now) : h("p", { class: "muted pad" }, "No events yet."),
     );
+    const said = announcement(lastView, view, pr !== null);
+    if (said !== null) live.textContent = said;
+    lastView = view;
+    if (focusKey !== null) {
+      body.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
+      focusKey = null;
+    }
   };
 
   const safeRender = (): void => {
