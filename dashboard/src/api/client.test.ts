@@ -28,6 +28,24 @@ const run = {
   deadline_at: "2026-11-26T20:00:00Z",
 };
 
+const summary = {
+  run_id: "r-12345678",
+  tasks: {
+    pending: 0,
+    ready: 0,
+    running: 1,
+    verifying: 0,
+    blocked: 0,
+    accepted: 2,
+    failed: 0,
+    cancelled: 0,
+  },
+  attempts: 3,
+  settled_usd: "0.0792",
+  blocker: null,
+  updated_at: "2026-11-26T10:00:00Z",
+};
+
 async function kindOf(promise: Promise<unknown>): Promise<string> {
   try {
     await promise;
@@ -39,8 +57,20 @@ async function kindOf(promise: Promise<unknown>): Promise<string> {
 
 describe("Api response checks", () => {
   it("returns a well-formed run list, even with a state it does not know", async () => {
-    const page = await api({ items: [{ ...run, state: "brand_new" }], next: null }).runs(null);
-    expect(page.items[0]?.state).toBe("brand_new");
+    const item = { run: { ...run, state: "brand_new" }, summary: null };
+    const page = await api({ items: [item], next: null }).runs(null);
+    expect(page.items[0]?.run.state).toBe("brand_new");
+    expect(page.items[0]?.summary).toBeNull();
+  });
+
+  it("returns a run's summary beside it, with a blocker or without", async () => {
+    const items = [
+      { run, summary },
+      { run: { ...run, run_id: "r-2" }, summary: { ...summary, blocker: "api blocked" } },
+    ];
+    const page = await api({ items, next: null }).runs(null);
+    expect(page.items.map((item) => item.summary?.blocker)).toEqual([null, "api blocked"]);
+    expect(page.items[0]?.summary?.tasks.accepted).toBe(2);
   });
 
   it("raises a malformed error for each wrong run list", async () => {
@@ -48,7 +78,13 @@ describe("Api response checks", () => {
       { items: "nope", next: null },
       { items: [], next: 3 },
       { next: null },
-      { items: [{ ...run, state: 5 }], next: null },
+      { items: [{ run: { ...run, state: 5 }, summary: null }], next: null },
+      { items: [run], next: null },
+      { items: [{ run }], next: null },
+      { items: [{ run, summary: { ...summary, attempts: "3" } }], next: null },
+      { items: [{ run, summary: { ...summary, blocker: 4 } }], next: null },
+      { items: [{ run, summary: { ...summary, tasks: { accepted: "1" } } }], next: null },
+      { items: [{ run, summary: { ...summary, settled_usd: 1 } }], next: null },
       [],
       "not json",
     ]) {

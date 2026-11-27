@@ -33,9 +33,11 @@ from relay_domain.money import format_usd, to_nanos
 from relay_domain.results import ResultStatus
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.backend import Backend
 from relay_store.dynamo import create_table
+from relay_store.summary import refresh
 from repo_fixture import isolated_git
 
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
@@ -154,6 +156,7 @@ class Seeder:
                 run.run_id,
                 scripted(script),
                 clock,
+                evidence=self.backend.evidence,
             )
 
     def evidence(
@@ -193,6 +196,31 @@ class Seeder:
             held_usd=format_usd(Decimal(holding).scaleb(-9)),
         )
         self.backend.evidence.write(run_id, task, attempt, body.model_dump_json().encode())
+        if run_id in self.backend.records.summaries([run_id]):
+            self.summarise(run_id)
+
+    def summarise(self, run_id: str) -> None:
+        """Rewrite the run's summary from its records, as the controller does after a move."""
+        problem = refresh(self.backend.records, self.backend.evidence, run_id)
+        if problem:
+            raise RuntimeError(f"the summary of {run_id} was not saved: {problem}")
+
+    def with_summary(
+        self, run_id: str, counts: dict[str, int], settled: str, blocker: str | None
+    ) -> None:
+        """Store a summary a controller could have written for the run, with these counts."""
+        tasks = dict.fromkeys(TaskState, 0) | {TaskState(name): n for name, n in counts.items()}
+        self.backend.records.save_summary(
+            RunSummary(
+                schema_version="1.0",
+                run_id=run_id,
+                tasks=tasks,
+                attempts=sum(counts.values()),
+                settled_usd=Decimal(settled),
+                blocker=blocker,
+                updated_at=datetime.now(UTC),
+            )
+        )
 
     def clear_evidence(self) -> None:
         """Remove every evidence object, so a scenario starts with the spend it seeds."""
@@ -237,6 +265,7 @@ class Seeder:
             rationale="the pull request was opened",
             evidence=(PULL_REQUEST,),
         )
+        self.summarise(landed.run_id)
         ids["pullRequest"] = landed.run_id
 
         failed = self.move(

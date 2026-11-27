@@ -1,5 +1,5 @@
 import { ApiError } from "../api/client.ts";
-import type { RunRecord } from "../api/types.ts";
+import type { RunItem } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatMoney, relativeTime, shortId } from "../format.ts";
@@ -14,6 +14,7 @@ import {
   type GroupId,
 } from "../runs/group.ts";
 import { runPath } from "../router.ts";
+import { spendLine, spentShare, taskLine } from "../runs/summary.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
@@ -26,9 +27,33 @@ const FILTERS: [Filter, string][] = [
   ["finished", "Finished"],
 ];
 
-export function runCard(run: RunRecord, now: number): HTMLElement {
-  const finished = groupOf(run.state) === "finished";
+export function runCard(item: RunItem, now: number): HTMLElement {
+  const { run, summary } = item;
+  const group = groupOf(run.state);
+  const finished = group === "finished";
   const { label, tone } = pillFor(run.state);
+  const money = h(
+    "span",
+    { class: "row m spend" },
+    h(
+      "span",
+      {},
+      summary === null
+        ? `${formatMoney(run.budget_total_usd)} run budget`
+        : spendLine(summary, run.budget_total_usd),
+    ),
+    h(
+      "span",
+      {},
+      finished
+        ? `updated ${relativeTime(run.updated_at, now)}`
+        : `deadline ${relativeTime(run.deadline_at, now)}`,
+    ),
+  );
+  if (summary !== null) {
+    const share = Math.round(spentShare(summary, run.budget_total_usd) * 100);
+    money.style.setProperty("--spent", `${share}%`);
+  }
   return h(
     "a",
     {
@@ -39,23 +64,23 @@ export function runCard(run: RunRecord, now: number): HTMLElement {
     },
     h("span", { class: "row" }, h("span", { class: "t" }, run.project_id), pill(label, tone)),
     h("span", { class: "m" }, `${run.repository} · ${run.target_branch} · ${shortId(run.run_id)}`),
-    h(
-      "span",
-      { class: "row m" },
-      h("span", {}, `${formatMoney(run.budget_total_usd)} run budget`),
+    (summary !== null || !finished) &&
+      h("span", { class: "m counts" }, summary === null ? null : taskLine(summary)),
+    money,
+    (summary?.blocker || group === "needs_you") &&
       h(
         "span",
-        {},
-        finished
-          ? `updated ${relativeTime(run.updated_at, now)}`
-          : `deadline ${relativeTime(run.deadline_at, now)}`,
+        {
+          class: group === "needs_you" ? "run-blocker reserve" : "run-blocker",
+          title: summary?.blocker ?? undefined,
+        },
+        summary?.blocker,
       ),
-    ),
   );
 }
 
 export function runsScreen(ctx: Ctx): Screen {
-  let runs: RunRecord[] | null = null;
+  let runs: RunItem[] | null = null;
   let next: string | null = null;
   let loadedMore = false;
   let loadingMore = false;
@@ -147,7 +172,7 @@ export function runsScreen(ctx: Ctx): Screen {
           "section",
           { class: "group", "aria-labelledby": `group-${id}` },
           h("h2", { class: "sec", id: `group-${id}` }, GROUP_TITLES[id]),
-          ...items.map((run) => runCard(run, now)),
+          ...items.map((item) => runCard(item, now)),
         ),
       ];
     });
@@ -220,13 +245,13 @@ export function runsScreen(ctx: Ctx): Screen {
     try {
       const page = await ctx.api.runs(next, abort.signal);
       if (disposed) return;
-      const before = new Set((runs ?? []).map((run) => run.run_id));
-      const fresh = page.items.filter((run) => !before.has(run.run_id));
+      const before = new Set((runs ?? []).map((item) => item.run.run_id));
+      const fresh = page.items.filter((item) => !before.has(item.run.run_id));
       runs = [...(runs ?? []), ...fresh];
       next = page.next;
       loadedMore = true;
       error = null;
-      firstNew = fresh[0]?.run_id;
+      firstNew = fresh[0]?.run.run_id;
     } catch (failure) {
       if (disposed) return;
       error = failure;

@@ -1,4 +1,13 @@
-import type { Budget, Decision, Page, RunDetail, RunEvent, RunRecord } from "./types.ts";
+import type {
+  Budget,
+  Decision,
+  Page,
+  RunDetail,
+  RunEvent,
+  RunItem,
+  RunRecord,
+  RunSummary,
+} from "./types.ts";
 
 type Obj = Record<string, unknown>;
 
@@ -58,9 +67,30 @@ function page(value: unknown, what: string): Page<unknown> {
   return { items, next };
 }
 
-export function runPage(value: unknown): Page<RunRecord> {
+function summary(value: unknown): RunSummary | null {
+  if (value === null) return null;
+  const what = "a run summary";
+  const record = obj(value, what);
+  strings(record, ["run_id", "settled_usd", "updated_at"], what);
+  const counts = obj(record["tasks"], what);
+  if (!Object.values(counts).every((count) => typeof count === "number")) {
+    throw new MalformedError(what);
+  }
+  const { attempts, blocker } = record;
+  if (typeof attempts !== "number" || (blocker !== null && typeof blocker !== "string")) {
+    throw new MalformedError(what);
+  }
+  return record as unknown as RunSummary;
+}
+
+function runItem(value: unknown): RunItem {
+  const item = obj(value, "a run");
+  return { run: run(item["run"]), summary: summary(item["summary"]) };
+}
+
+export function runPage(value: unknown): Page<RunItem> {
   const { items, next } = page(value, "the run list");
-  return { items: items.map(run), next };
+  return { items: items.map(runItem), next };
 }
 
 export function eventPage(value: unknown): Page<RunEvent> {

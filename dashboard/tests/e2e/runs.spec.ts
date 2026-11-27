@@ -1,4 +1,4 @@
-import { addFinished, seedDefault, seedPaged } from "./backend.ts";
+import { addFinished, seedDefault, seedPaged, seedSummary } from "./backend.ts";
 import { advanceUntil, expect, expectAccessible, quiesce, shot, signIn, test } from "./helpers.ts";
 
 test("runs are grouped as needs you, active, finished, each with a text label", async ({
@@ -26,13 +26,72 @@ test("runs are grouped as needs you, active, finished, each with a text label", 
   await expect(finished).toContainText("failed");
   await expect(finished).toContainText("cancelled");
 
-  const card = page.locator(".run-card", { hasText: "iso-durations" }).first();
+  const card = page.locator(".run-card", { hasText: "store-seam" });
   await expect(card).toContainText("OWNER/REPO");
   await expect(card).toContainText("$6.00 run budget");
   await expect(card).toContainText("deadline in");
   await expect(page.getByRole("button", { name: /open pull request/i })).toHaveCount(0);
   await shot(page, info, "runs");
   await expectAccessible(page);
+});
+
+test("a card shows task counts and settled spend from its summary", async ({ page }, info) => {
+  const ids = await seedDefault();
+  await signIn(page);
+  const ready = page.locator(`[data-key="run:${ids.publishing}"]`);
+  await expect(ready).toContainText("3 of 3 tasks accepted");
+  await expect(ready).toContainText("$0.0792 of $6.00");
+  await expect(ready).not.toContainText("run budget");
+  await expect(ready.locator(".run-blocker")).toContainText("Ready to publish");
+  const landed = page.locator(`[data-key="run:${ids.pullRequest}"]`);
+  await expect(landed).toContainText("3 of 3 tasks accepted");
+  await expect(landed).toContainText("$0.0792 of $6.00");
+  await expect(landed.locator(".run-blocker")).toHaveCount(0);
+  await shot(page, info, "runs-summaries");
+});
+
+test("a blocked run in needs you says which task and why", async ({ page }, info) => {
+  const ids = await seedDefault();
+  await signIn(page);
+  const needs = page.locator("section", { has: page.getByRole("heading", { name: "Needs you" }) });
+  const blocked = needs.locator(`[data-key="run:${ids.question}"]`);
+  await expect(blocked).toContainText("1 of 3 tasks accepted · 1 blocked");
+  await expect(blocked.locator(".run-blocker")).toContainText(
+    "api blocked, latest reason: the worker needs the owner: the brief and the protected tests disagree",
+  );
+  const box = await blocked.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await shot(page, info, "runs-blocked");
+  await expectAccessible(page);
+});
+
+test("a run with no summary shows no counts and no placeholder", async ({ page }) => {
+  const ids = await seedDefault();
+  await signIn(page);
+  const running = page.locator(`[data-key="run:${ids.running}"]`);
+  await expect(running).toContainText("$6.00 run budget");
+  await expect(running.locator(".counts")).toHaveText("");
+  await expect(running.locator(".run-blocker")).toHaveCount(0);
+  const failed = page.locator(`[data-key="run:${ids.failed}"]`);
+  await expect(failed).toContainText("$6.00 run budget");
+  await expect(failed.locator(".counts, .run-blocker")).toHaveCount(0);
+  await expect(running).not.toContainText(/\$0\.0000|tasks accepted|n\/a|unknown/i);
+});
+
+test("a summary arriving on a poll does not move the cards", async ({ page }) => {
+  const ids = await seedDefault();
+  await page.clock.install();
+  await signIn(page);
+  const running = page.locator(`[data-key="run:${ids.running}"]`);
+  const after = page.locator(`[data-key="run:${ids.failed}"]`);
+  await expect(running).toContainText("run budget");
+  const before = { card: await running.boundingBox(), next: await after.boundingBox() };
+  await seedSummary(ids.running, { accepted: 1, running: 1 }, "0.0250", null);
+  await advanceUntil(page, async () => (await running.textContent())?.includes("1 of 2") ?? false);
+  await expect(running).toContainText("$0.0250 of $6.00");
+  const now = { card: await running.boundingBox(), next: await after.boundingBox() };
+  expect(now.card?.height).toBe(before.card?.height);
+  expect(now.next?.y).toBe(before.next?.y);
 });
 
 test("the filter chips narrow the list", async ({ page }) => {

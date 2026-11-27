@@ -131,3 +131,13 @@ export async function shellServed(): Promise<number> {
 export async function shellDelay(ms: number): Promise<void> {
   await fetch(`${urls.dashboard}/__delay?ms=${ms}`, { method: "POST" });
 }
+
+/** Stores a summary for a run, as a controller would after a move. */
+export const seedSummary = async (
+  run: string,
+  counts: Record<string, number>,
+  settled: string,
+  blocker: string | null,
+): Promise<void> => {
+  await control("/summary", { run, counts, settled, blocker });
+};
