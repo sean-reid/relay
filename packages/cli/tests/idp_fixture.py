@@ -80,7 +80,7 @@ class Clock:
 class FakeIdp:
     """Serves the OAuth endpoints and a JWKS on a free loopback port, signing real RS256 tokens."""
 
-    def __init__(self) -> None:
+    def __init__(self, port: int = 0) -> None:
         self.clock = Clock()
         self.authorize_mode = "ok"
         self.refuse_token = False
@@ -111,13 +111,16 @@ class FakeIdp:
         self.drip_jwks = 0.0
         self.revoke_raw: bytes | None = None
         self.expires_in_raw: str | None = None
+        self.allowed_origins: tuple[str, ...] = ()
+        self.logouts: list[dict[str, str]] = []
         self.authorize_queries: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
         self.revoke_requests: list[dict[str, str]] = []
         self.issued: list[str] = []
         self.codes: dict[str, dict[str, str]] = {}
         self.refresh_tokens: dict[str, str] = {}
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.refresh_scopes: dict[str, str] = {}
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
         self._thread = threading.Thread(
             target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
         )
@@ -147,10 +150,19 @@ class FakeIdp:
     def issuer(self) -> str:
         return f"{self.url}/pool"
 
-    def grant_refresh(self, refresh_token: str) -> None:
+    def grant_refresh(self, refresh_token: str, scope: str | None = None) -> None:
         self.refresh_tokens[refresh_token] = CLIENT_ID
+        if scope is not None:
+            self.refresh_scopes[refresh_token] = scope
 
-    def _issue(self, nonce: str | None, *, refresh: str | None) -> dict[str, Any]:
+    def _issue(
+        self,
+        nonce: str | None,
+        *,
+        refresh: str | None,
+        scope: str | None = None,
+        identity: bool = False,
+    ) -> dict[str, Any]:
         now = int(self.clock.seconds)
         base = {"iss": self.issuer, "sub": SUB, "iat": now, "exp": now + self.expires_in}
         access_claims = {
@@ -158,19 +170,20 @@ class FakeIdp:
             "token_use": "access",
             "client_id": CLIENT_ID,
             "jti": secrets.token_hex(8),
+            **({"scope": scope} if scope is not None else {}),
             **self.access_overrides,
         }
         access = sign(access_claims, key=self.signing_key, header=self.header_overrides)
         body: dict[str, Any] = {"access_token": access, "token_type": "Bearer"}
         body["expires_in"] = self.expires_in
         self.issued.append(access)
-        if nonce is not None:
+        if nonce is not None or identity:
             claims = {
                 **base,
                 "token_use": "id",
                 "aud": CLIENT_ID,
                 "email": EMAIL,
-                "nonce": nonce,
+                **({"nonce": nonce} if nonce is not None else {}),
                 **self.id_overrides,
             }
             body["id_token"] = sign(claims, key=self.signing_key, header=self.header_overrides)
@@ -211,11 +224,12 @@ class FakeIdp:
             known = self.refresh_tokens.get(form.get("refresh_token", ""))
             if known is None or form.get("client_id") != known:
                 return 400, {"error": "invalid_grant"}
+            scope = self.refresh_scopes.get(form["refresh_token"])
             fresh = secrets.token_hex(12) if self.rotate_refresh else None
             if fresh:
                 del self.refresh_tokens[form["refresh_token"]]
-                self.grant_refresh(fresh)
-            return 200, self._issue(None, refresh=fresh)
+                self.grant_refresh(fresh, scope)
+            return 200, self._issue(None, refresh=fresh, scope=scope, identity=True)
         original = self.codes.pop(form.get("code", ""), None)
         if original is None:
             return 400, {"error": "invalid_grant"}
@@ -228,15 +242,43 @@ class FakeIdp:
         if form.get("client_id") != original["client_id"] or "client_secret" in form:
             return 400, {"error": "invalid_client"}
         refresh = secrets.token_hex(12)
-        self.grant_refresh(refresh)
-        return 200, self._issue(self.nonce_override or original["nonce"], refresh=refresh)
+        scope = original.get("scope")
+        self.grant_refresh(refresh, scope)
+        return 200, self._issue(
+            self.nonce_override or original["nonce"], refresh=refresh, scope=scope
+        )
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         idp = self
 
         class Handler(BaseHTTPRequestHandler):
+            def end_headers(self) -> None:
+                origin = self.headers.get("Origin")
+                if origin is not None and origin in idp.allowed_origins:
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                    self.send_header("Vary", "Origin")
+                super().end_headers()
+
+            def do_OPTIONS(self) -> None:
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "content-type")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def do_GET(self) -> None:
                 parts = urlsplit(self.path)
+                if parts.path == "/logout":
+                    query = dict(parse_qsl(parts.query))
+                    idp.logouts.append(query)
+                    if query.get("client_id") != CLIENT_ID or "logout_uri" not in query:
+                        self.send_error(400)
+                        return
+                    self.send_response(302)
+                    self.send_header("Location", query["logout_uri"])
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if parts.path == "/pool/elsewhere":
                     idp.followed.append(parts.path)
                     self.send_error(404)
