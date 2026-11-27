@@ -80,7 +80,7 @@ def prior_spend(
         except ValidationError:
             damaged.append(path)
             return
-        spent = item.ledger_nanos + item.held_nanos
+        spent = item.spent_nanos
         if item.detail == PROVISIONAL_DETAIL:
             warn(
                 f"{path}: attempt {item.attempt_id} of task {item.task_id} did not finish, so "
@@ -88,7 +88,7 @@ def prior_spend(
             )
         if item.month is None:
             warn(f"evidence without a month counts toward {month}: {path}")
-        if item.month in (None, month):
+        if item.counts_toward(month):
             month_total += spent
         if owner == run_id:
             run_total += spent
