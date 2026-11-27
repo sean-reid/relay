@@ -18,6 +18,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.hashing import manifest_hash
+from relay_domain.held_out import held_out_prefixes, held_out_problems, within
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest
 
@@ -47,8 +48,11 @@ def input_problems(
 
     checks = manifest.acceptance.checks_manifest
     acceptance = load(checks, lambda text: AcceptanceManifest.model_validate(load_json(text)))
+    held: tuple[str, ...] = ()
     if acceptance is not None:
         problems += bundle_problems(manifest, acceptance)
+        problems += held_out_problems(manifest, acceptance, index.files)
+        held = held_out_prefixes(acceptance)
 
     context = load(manifest.context, lambda text: ContextManifest.model_validate(load_json(text)))
     if context is not None:
@@ -88,7 +92,9 @@ def input_problems(
     problems += [
         f"{path} is not part of a bundle"
         for path in listed
-        if path not in expected and not path.startswith(f"{ATTACHMENTS_DIR}/")
+        if path not in expected
+        and not path.startswith(f"{ATTACHMENTS_DIR}/")
+        and not any(within(path, prefix) for prefix in held)
     ]
     return manifest, problems
 

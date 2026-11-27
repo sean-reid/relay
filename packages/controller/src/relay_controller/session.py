@@ -1,11 +1,13 @@
 """The records, workspace, and moves a controller session shares across its steps."""
 
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from typing import NamedTuple
 
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
@@ -36,6 +38,11 @@ class Merged(NamedTuple):
     onto: str
 
 
+def sealed(runner: object, worker: object) -> bool:
+    """Whether both the checks and the worker run in containers, the only place held-out files stay secret."""
+    return getattr(runner, "isolated", False) is True and getattr(worker, "isolated", False) is True
+
+
 def run_branch(run_id: str) -> str:
     return f"refs/heads/relay/run/{run_id}"
 
@@ -57,7 +64,9 @@ class Session:
         runner: CheckRunner = LOCAL,
         identity: CommitIdentity = PLACEHOLDER,
         candidate_scan: CandidateScan | None = None,
+        scripted: bool = False,
     ) -> None:
+        self.scripted = scripted
         self.runner = runner
         self.candidate_scan = candidate_scan
         self.records = records
@@ -70,10 +79,37 @@ class Session:
         self.manifest = inputs.manifest(self.revision)
         checks = inputs.input_file(self.revision, self.manifest.acceptance.checks_manifest)
         self.acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+        self.held_out: HeldOutFiles = collect(
+            self.acceptance,
+            inputs.index(self.revision),
+            lambda path: inputs.input_file(self.revision, path),
+        )
         self.brief = inputs.input_file(self.revision, self.manifest.brief).read_text("utf-8")
         self.directory = scratch.run_directory(self.run_id)
         self.workspace = Workspace(scratch.workspace(self.run_id), record.submitted_at, identity)
         self.worker = make_worker(self.workspace)
+
+    def require_secrecy(self) -> None:
+        """Held-out files are secret only when the worker and the checks run in containers."""
+        held = sorted(self.held_out)
+        if not held or sealed(self.runner, self.worker):
+            return
+        names = ", ".join(held)
+        if not self.scripted:
+            raise ControllerError(
+                f"run {self.run_id} has held-out check {names}, which is secret only when the "
+                "worker and the checks both run in containers; use relay-worker"
+            )
+        print(
+            f"run {self.run_id}: held-out check {names} is not secret under the local runner",
+            file=sys.stderr,
+        )
+
+    def source_problems(self) -> list[str]:
+        """Landing paths the source tree already has; the tree is not listed without held-out files."""
+        if not self.held_out:
+            return []
+        return source_conflicts(self.held_out, self.workspace.paths(self.record.source_commit))
 
     def _move_run(
         self, target: RunState, rationale: str, evidence: tuple[str, ...] = ()

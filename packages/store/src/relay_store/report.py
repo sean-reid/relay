@@ -104,7 +104,11 @@ def _state(task: dict[str, Any]) -> str:
 
 
 def _checks(checks: list[dict[str, Any]]) -> str:
-    return ", ".join(f"{check['check_id']} {check['outcome']}" for check in checks)
+    return ", ".join(f"{check['check_id']}{_held(check)} {check['outcome']}" for check in checks)
+
+
+def _held(check: dict[str, Any]) -> str:
+    return " (held out)" if check.get("held_out") else ""
 
 
 def _line(text: str) -> str:
@@ -283,7 +287,7 @@ def _candidate_lines(candidate: dict[str, Any] | None, line: Callable[[str], str
             for step in candidate["integrated"]
         ),
         *(
-            f"- Combined check {check['check_id']}: {check['outcome']}"
+            f"- Combined check {check['check_id']}{_held(check)}: {check['outcome']}"
             + (f" ({line(check['detail'])})" if check["detail"] else "")
             for check in candidate["checks"]
         ),

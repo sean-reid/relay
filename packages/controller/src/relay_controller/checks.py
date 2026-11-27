@@ -15,6 +15,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
+from relay_controller.held_out import (
+    HeldOutFiles,
+    OverlayError,
+    laid_over,
+    limited_feedback,
+    read_scanned,
+    unavailable,
+)
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
@@ -172,6 +180,8 @@ class CheckRunner(Protocol):
 class LocalRunner:
     """A process on this machine with the controller's own user and network."""
 
+    isolated = False
+
     def execute(
         self, definition: CheckDefinition, tree: Path, log: Path
     ) -> tuple[CheckOutcome, int | None, str]:
@@ -188,6 +198,7 @@ def run_check(
     run_directory: Path,
     evidence: str,
     runner: CheckRunner = LOCAL,
+    held_out: HeldOutFiles | None = None,
 ) -> CheckRecord:
     def record(
         outcome: CheckOutcome,
@@ -207,6 +218,7 @@ def run_check(
             detail=detail,
             output=output,
             output_sha256=output_sha256,
+            held_out=definition.held_out is not None,
         )
 
     if definition.adapter is not CheckAdapter.COMMAND:
@@ -214,12 +226,44 @@ def run_check(
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail)
     problem = _target_problem(definition, tree)
     if problem:
-        return record(CheckOutcome.FAILED, problem)
+        if definition.held_out is None:
+            return record(CheckOutcome.FAILED, problem)
+        return record(CheckOutcome.FAILED, limited_feedback(definition.id, None, b""))
     relative = f"{evidence}/{definition.id}.log"
     log = run_directory / relative
     log.parent.mkdir(parents=True, exist_ok=True)
-    outcome, status, detail = runner.execute(definition, tree, log)
+    try:
+        outcome, status, detail = _execute_in(definition, tree, log, runner, held_out)
+    except OverlayError as error:
+        with log.open("a", encoding="utf-8") as sink:
+            sink.write(f"relay: the held-out files could not be laid over the tree: {error}\n")
+        detail = unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, "")
+        return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
+    if definition.held_out is not None and outcome is not CheckOutcome.PASSED:
+        if outcome is CheckOutcome.FAILED:
+            shown = limited_feedback(definition.id, definition.feedback_pattern, read_scanned(log))
+        else:
+            shown = unavailable(definition.id, outcome, detail)
+        with log.open("a", encoding="utf-8") as sink:
+            sink.write(f"relay: {detail}\n")
+        detail = shown
     return record(outcome, detail, status, relative, _sha256(log))
+
+
+def _execute_in(
+    definition: CheckDefinition,
+    tree: Path,
+    log: Path,
+    runner: CheckRunner,
+    held_out: HeldOutFiles | None,
+) -> tuple[CheckOutcome, int | None, str]:
+    if definition.held_out is None:
+        return runner.execute(definition, tree, log)
+    files = (held_out or {}).get(definition.id)
+    if not files:
+        raise OverlayError("no held-out files were given")
+    with laid_over(tree, files) as copy:
+        return runner.execute(definition, copy, log)
 
 
 def run_checks(
@@ -229,7 +273,9 @@ def run_checks(
     run_directory: Path,
     evidence: str,
     runner: CheckRunner = LOCAL,
+    held_out: HeldOutFiles | None = None,
 ) -> tuple[CheckRecord, ...]:
     return tuple(
-        run_check(item, tree, commit, run_directory, evidence, runner) for item in definitions
+        run_check(item, tree, commit, run_directory, evidence, runner, held_out)
+        for item in definitions
     )

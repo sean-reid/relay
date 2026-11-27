@@ -5,19 +5,26 @@ import fcntl
 import os
 import signal
 import threading
+import types
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from held_out_support import submit_held_out
 from scripted import ScriptedSandbox, writes
-from slice_support import scripted
+from slice_support import init_repo, scripted
 
 from bundle_fixture import file_evidence, seam
 from relay_controller.candidate_scan import CandidateScan
+from relay_controller.checks import LOCAL
+from relay_controller.container import DockerSandbox
+from relay_controller.container_checks import ContainerRunner
 from relay_controller.identity import CommitIdentity
 from relay_controller.local import carry
+from relay_controller.session import ControllerError, sealed
+from relay_controller.workspace import Workspace
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -624,3 +631,92 @@ def test_the_worker_names_the_cloud_variable_that_is_missing(
     monkeypatch.setenv("RELAY_INPUTS_BUCKET", "bucket")
     assert main(["run", "abcdef01", "--month-limit-usd", "5"]) == 2
     assert "RELAY_TABLE_NAME is not set" in capsys.readouterr().err
+
+
+def sdk_worker(
+    sandbox: Any,
+    gateway: Serving,
+    manifest: RunManifest,
+    commit: Callable[[Any, str], str],
+    where: Any,
+) -> SdkWorker:
+    return SdkWorker(
+        sandbox,
+        gateway,
+        commit,
+        budget=manifest.budget,
+        execution=manifest.execution,
+        month_limit_usd=LIMIT,
+        evidence_dir=where / "evidence",
+    )
+
+
+def test_work_run_builds_the_sdk_worker_and_the_container_runner_and_they_seal_the_run(
+    ready: None,
+    gateway: Serving,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def carried(*args: Any, **kwargs: Any) -> RunRecord:
+        seen["worker"] = args[4](Workspace(tmp_path / "workspace", T0))
+        seen.update(kwargs)
+        return store.run(args[3])
+
+    @contextlib.contextmanager
+    def serve(**kwargs: Any) -> Iterator[Serving]:
+        yield gateway
+
+    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
+    monkeypatch.setattr("relay_worker.run.carry", carried)
+    monkeypatch.setattr("relay_worker.run.serving", serve)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a, **k: types.SimpleNamespace(seed=lambda g: None)
+    )
+    work_run(*seam(store), submit_one(), evidence=file_evidence(store), month_limit_usd=LIMIT)
+    assert isinstance(seen["worker"], SdkWorker)
+    assert isinstance(seen["runner"], ContainerRunner)
+    assert sealed(seen["runner"], seen["worker"])
+    assert "scripted" not in seen
+
+
+def test_only_the_container_runner_with_the_sandboxed_sdk_worker_seal_a_run(
+    gateway: Serving,
+    manifest: RunManifest,
+    commit: Callable[[Any, str], str],
+    tmp_path: Any,
+) -> None:
+    real = DockerSandbox("image")
+    sdk = sdk_worker(real, gateway, manifest, commit, tmp_path)
+    fake = sdk_worker(ScriptedSandbox(writes()), gateway, manifest, commit, tmp_path)
+    assert sealed(ContainerRunner(real), sdk)
+    assert not sealed(ContainerRunner(real), fake)
+    assert not sealed(LOCAL, sdk)
+
+
+def test_a_local_runner_with_the_sdk_worker_is_refused_for_a_held_out_run(
+    gateway: Serving,
+    manifest: RunManifest,
+    commit: Callable[[Any, str], str],
+    tmp_path: Any,
+    store: LocalStore,
+) -> None:
+    run_id = submit_held_out(init_repo(tmp_path / "project"), store)
+    ticks = iter(range(100_000))
+
+    def clock() -> datetime:
+        return T0 + timedelta(seconds=next(ticks))
+
+    with pytest.raises(ControllerError, match="held-out check api-held-out"):
+        carry(
+            *seam(store),
+            run_id,
+            lambda workspace: sdk_worker(
+                DockerSandbox("image"), gateway, manifest, workspace.commit_all, tmp_path
+            ),
+            clock,
+        )
+    assert store.run(run_id).state is RunState.QUEUED

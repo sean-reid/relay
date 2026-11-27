@@ -1,0 +1,8 @@
+{
+  "tasks": {
+    "api": [
+      {"write": {"src/api.txt": "reach(start) lists every state reachable from start\n"}, "summary": "describe reach"},
+      {"write": {"src/api.txt": "reach(start) lists every state reachable from start: the sink, the source and the loop\n"}, "summary": "name every state"}
+    ]
+  }
+}

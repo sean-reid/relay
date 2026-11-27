@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
             lambda workspace: ScriptedWorker(script, workspace.commit_all),
             identity=args.commit_as,
             candidate_scan=parse_command(args.candidate_scan),
+            scripted=True,
         )
     except (ScriptError, StoreError, ControllerError, GitError, OSError, ValueError) as error:
         print(error, file=sys.stderr)

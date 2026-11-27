@@ -203,3 +203,34 @@ def test_a_sync_that_runs_out_of_time_reports_every_file_it_did_not_reach(
     assert len(behind.unsent) == 5
     assert behind.unusable == []
     assert time.monotonic() - started < 5
+
+
+def test_a_held_out_paths_log_in_the_evidence_directory_is_ignored_by_a_file_store(
+    store: LocalStore, local: FileEvidence
+) -> None:
+    local.write(RUN, "api", "api-1", record(RUN, final=True, nanos=70))
+    directory = store.scratch.run_directory(RUN) / "evidence"
+    (directory / "held-out-paths.log").write_text("checks/hidden.sh is held out by check unit\n")
+    (directory / "tasks" / "api").mkdir(parents=True)
+    (directory / "tasks" / "api" / "held-out-paths.log").write_text("x\n")
+    warnings: list[str] = []
+    behind = upload_missing(local, local)
+    spend = prior_spend(local, RUN, ["api"], MONTH, warnings.append, False, behind)
+    assert (behind.unusable, behind.unsent) == ([], [])
+    assert spend.month_nanos == spend.run_nanos == 70
+    assert warnings == []
+
+
+def test_a_held_out_paths_log_in_the_evidence_directory_is_not_synced_or_reported(
+    store: LocalStore, local: FileEvidence, evidence_s3: S3Evidence
+) -> None:
+    local.write(RUN, "api", "api-1", record(RUN, final=True, nanos=70))
+    directory = store.scratch.run_directory(RUN) / "evidence"
+    (directory / "held-out-paths.log").write_text("checks/hidden.sh is held out by check unit\n")
+    warnings: list[str] = []
+    behind = upload_missing(local, evidence_s3)
+    spend = prior_spend(evidence_s3, RUN, ["api"], MONTH, warnings.append, False, behind)
+    assert (behind.unusable, behind.unsent) == ([], [])
+    assert spend.month_nanos == spend.run_nanos == 70
+    assert warnings == []
+    assert evidence_s3.read_one(RUN, "api", "api-1") is not None
