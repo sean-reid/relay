@@ -77,15 +77,19 @@ known-first-party = [
   "repo_fixture",
   "s3_server",
   "fake_jev",
+  "deploy_dashboard",
+  "deploy_support",
   "jev_harness",
 ]
 
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["packages"]
+files = ["packages", "scripts"]
 explicit_package_bases = true
 mypy_path = [
+  "scripts",
+  "scripts/tests/support",
   "packages/api/src",
   "packages/api/tests/support",
   "packages/auth/src",
@@ -108,10 +112,12 @@ module = "claude_agent_sdk.*"
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["packages"]
+testpaths = ["packages", "scripts"]
 addopts = "--import-mode=importlib"
 markers = ["docker: runs real containers and needs a Docker daemon"]
 pythonpath = [
+  "scripts",
+  "scripts/tests/support",
   "packages/api/tests/support",
   "packages/cli/tests",
   "packages/store/tests/support",
