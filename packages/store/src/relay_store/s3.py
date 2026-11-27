@@ -37,7 +37,13 @@ from relay_domain.bundle import (
 )
 from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.manifest import RunManifest
-from relay_store.errors import StoreError, UnknownInputsError, UnknownUploadError, UploadError
+from relay_store.errors import (
+    StoreError,
+    StoreUnavailableError,
+    UnknownInputsError,
+    UnknownUploadError,
+    UploadError,
+)
 from relay_store.fsio import dump
 from relay_store.local import (
     CHUNK,
@@ -178,14 +184,28 @@ class S3Inputs:
     @_bounded
     def presign_put(self, upload_id: str, path: str, expires_seconds: int) -> Presigned:
         """A URL that stores one declared file, and only those bytes, for `expires_seconds`."""
-        entry = next(
-            (item for item in self._upload_index(upload_id).files if item.path == path), None
-        )
-        if entry is None:
-            raise UploadError([f"{path} is not in the bundle index"])
-        key = _upload(upload_id) + f"{FILES_DIR}/{path}"
+        return self.presign_many(upload_id, [path], expires_seconds)[0]
+
+    @_bounded
+    def presign_many(
+        self, upload_id: str, paths: list[str], expires_seconds: int
+    ) -> list[Presigned]:
+        """`presign_put` for each path, reading the upload's index once."""
+        entries = {entry.path: entry for entry in self._upload_index(upload_id).files}
+        missing = [f"{path} is not in the bundle index" for path in paths if path not in entries]
+        if missing:
+            raise UploadError(missing)
         with _mapped():
-            return presign_put(self.client, self.bucket, key, entry, expires_seconds)
+            return [
+                presign_put(
+                    self.client,
+                    self.bucket,
+                    _upload(upload_id) + f"{FILES_DIR}/{path}",
+                    entries[path],
+                    expires_seconds,
+                )
+                for path in paths
+            ]
 
     @_bounded
     def abandon(self, upload_id: str) -> None:
@@ -194,8 +214,12 @@ class S3Inputs:
             self._delete(self._keys(_upload(upload_id)))
 
     @_bounded
-    def finalize(self, upload_id: str) -> BundleIndex:
-        """Verify the upload against its index and keep it under its content hash."""
+    def finalize(self, upload_id: str, keep: bool = False) -> BundleIndex:
+        """Verify the upload against its index and keep it under its content hash.
+
+        A rejected upload is dropped. An accepted one is dropped too unless `keep` is set, in
+        which case it stays until `abandon`, so a caller that fails after this can finalize again.
+        """
         index = self._upload_index(upload_id)
         files = _upload(upload_id) + f"{FILES_DIR}/"
         problems, versions, captured = self._file_problems(index, files)
@@ -224,7 +248,8 @@ class S3Inputs:
         else:
             _require_same(existing, index)
             self._repair(kept, index, files, versions, canonical_json(manifest) + b"\n")
-        self._discard(upload_id)
+        if not keep:
+            self._discard(upload_id)
         return index
 
     def _repair(
@@ -526,7 +551,7 @@ class S3Inputs:
     def _check_deadline(self) -> None:
         deadline = getattr(self._clock, "deadline", None)
         if deadline is not None and time.monotonic() > deadline:
-            raise StoreError(f"the deadline of {self.deadline:g} seconds passed")
+            raise StoreUnavailableError(f"the deadline of {self.deadline:g} seconds passed")
 
     def _call[T](self, request: Callable[[], T]) -> T:
         """Run a request. Throttling and server errors are retried; the rest become StoreError."""
@@ -582,13 +607,17 @@ def _translate(error: Exception) -> StoreError | None:
             return _PreconditionError(f"S3 refused a conditional request ({code})")
         if _status(error) == 409 or code == "ConditionalRequestConflict":
             return _ConflictError(f"S3 reported a conflicting request ({code})")
+        if _transient(error):
+            return StoreUnavailableError(f"S3 is not answering: {code or _status(error)}")
         return StoreError(f"S3 refused the request: {code or _status(error)}")
     if isinstance(error, S3UploadFailedError):
         cause = error.__context__
         code = _code(cause) if isinstance(cause, ClientError) else "unknown"
+        if isinstance(cause, ClientError) and _transient(cause):
+            return StoreUnavailableError(f"S3 is not answering: {code}")
         return StoreError(f"S3 refused the upload: {code}")
     if isinstance(error, BotoCoreError):
-        return StoreError(f"S3 could not be read: {type(error).__name__}")
+        return StoreUnavailableError(f"S3 could not be reached: {type(error).__name__}")
     return None
 
 

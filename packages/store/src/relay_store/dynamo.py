@@ -46,6 +46,7 @@ from relay_store.errors import (
     IdempotencyConflictError,
     InvalidCursorError,
     StoreError,
+    StoreUnavailableError,
     UnknownRunError,
 )
 from relay_store.records import (
@@ -137,6 +138,14 @@ class DynamoRecords:
             return None
         self._require_same_content(claim, content_sha256, deadline)
         return self._run(claim.run_id, deadline) if self._written(claim, deadline) else None
+
+    def by_key(self, key: str) -> RunRecord | None:
+        """The run this key queued, whatever its content was, or None."""
+        deadline = self._deadline()
+        claim = self._claim(key, deadline)
+        if claim is None or not self._written(claim, deadline):
+            return None
+        return self._run(claim.run_id, deadline)
 
     def submit(
         self, index: BundleIndex, manifest: RunManifest, key: str, actor: Actor, now: datetime
@@ -253,7 +262,7 @@ class DynamoRecords:
             if moved is not None and _token_of(stored_item) == token:
                 return moved
             if moved is not None and time.monotonic() >= deadline:
-                raise StoreError(
+                raise StoreUnavailableError(
                     f"{sk} of {record.run_id} could not be moved in time; it may have been written"
                 )
             stored = type(record).model_validate_json(stored_item["record"]["S"])
@@ -326,7 +335,9 @@ class DynamoRecords:
             if _UNKNOWN not in failed:
                 break
             if time.monotonic() >= deadline:
-                raise StoreError(f"the candidate of {record.run_id} may have been written")
+                raise StoreUnavailableError(
+                    f"the candidate of {record.run_id} may have been written"
+                )
             _pause(turn)
             turn += 1
         self._refuse(failed, record.run_id, "CANDIDATE")
@@ -338,7 +349,9 @@ class DynamoRecords:
         if failed and failed[0] == "ConditionalCheckFailed":
             raise UnknownRunError(f"no run {run_id}")
         if _UNKNOWN in failed:
-            raise StoreError(f"{sk} of {run_id} was not confirmed; it may have been written")
+            raise StoreUnavailableError(
+                f"{sk} of {run_id} was not confirmed; it may have been written"
+            )
         if failed:
             raise StoreError(f"{run_id} already has a record {sk}")
 
@@ -410,14 +423,14 @@ class DynamoRecords:
             try:
                 return call()
             except BotoCoreError as error:
-                raise StoreError(f"the table could not be read: {error}") from error
+                raise StoreUnavailableError(f"the table could not be read: {error}") from error
             except ClientError as error:
                 code = error.response["Error"]["Code"]
                 if code not in _RETRY_ERRORS:
                     message = error.response["Error"].get("Message", "")
                     raise StoreError(f"the table could not be read: {code} {message}") from error
             if time.monotonic() >= deadline:
-                raise StoreError("the table kept throttling a read")
+                raise StoreUnavailableError("the table kept throttling a read")
             _pause(turn)
             turn += 1
 
@@ -502,7 +515,9 @@ class DynamoRecords:
         if _UNKNOWN in failed:
             if self._token(_claim_pk(claim.key), "CLAIM", deadline) == token:
                 return True
-            raise StoreError(f"run {claim.run_id} was not confirmed; it may have been written")
+            raise StoreUnavailableError(
+                f"run {claim.run_id} was not confirmed; it may have been written"
+            )
         if failed and failed[0] != "ConditionalCheckFailed":
             raise StoreError(f"{claim.run_id} could not be written: {failed}")
         return not failed
@@ -516,7 +531,9 @@ class DynamoRecords:
         if not failed or self._token(_run_pk(claim.run_id), "RUN", deadline) == token:
             return True
         if _UNKNOWN in failed:
-            raise StoreError(f"run {claim.run_id} was not confirmed; it may have been written")
+            raise StoreUnavailableError(
+                f"run {claim.run_id} was not confirmed; it may have been written"
+            )
         return False
 
     def _run_writes(

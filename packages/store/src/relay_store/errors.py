@@ -5,6 +5,10 @@ class StoreError(Exception):
     pass
 
 
+class StoreUnavailableError(StoreError):
+    """A deadline passed, a request was throttled, or the store could not be reached."""
+
+
 class UploadError(StoreError):
     def __init__(self, problems: list[str]) -> None:
         super().__init__("; ".join(problems))
