@@ -7,14 +7,14 @@ import pytest
 from slice_support import Clock, Submit, planting, scripted, states
 
 import relay_controller.verify
-from bundle_fixture import seam
+from bundle_fixture import built, seam
 from relay_controller.local import carry
 from relay_controller.workspace import Workspace
 from relay_domain.identifiers import may_write
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.gitio import GitError
 from relay_store.local import LocalStore
-from relay_store.report import build, render
+from relay_store.report import render
 from repo_fixture import Repo
 
 
@@ -183,7 +183,7 @@ def test_the_combined_check_refuses_a_branch_that_changed_a_protected_path(
         "src/api.txt is protected by check cli-present"
     )
     assert store.events(run_id)[-1].rationale == message
-    assert message in render(build(*seam(store), run_id))
+    assert message in render(built(store, run_id))
     candidate = store.candidate(run_id)
     assert candidate is not None
     assert candidate.checks == ()

@@ -8,7 +8,7 @@ from typing import Any
 
 from relay_controller.worker import Assignment
 from relay_gateway.serve import Serving
-from relay_worker.sdk_worker import evidence_name
+from relay_store.evidence import evidence_name
 
 REPORT: dict[str, Any] = {
     "status": "candidate",

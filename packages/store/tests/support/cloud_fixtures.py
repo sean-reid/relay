@@ -20,6 +20,7 @@ import s3_server
 from relay_store import backend as selection
 from relay_store.backend import Backend, open_backend
 from relay_store.dynamo import DynamoRecords, create_table
+from relay_store.evidence_s3 import S3Evidence
 from relay_store.s3 import S3Inputs
 
 if TYPE_CHECKING:
@@ -52,6 +53,19 @@ def s3(s3_endpoint: str, tmp_path: Path) -> Iterator[S3Inputs]:
     bucket = s3_server.make_bucket(client)
     yield S3Inputs(bucket, client, tmp_path / "cache")
     s3_server.drop_bucket(client, bucket)
+
+
+@pytest.fixture
+def evidence_bucket(s3_endpoint: str) -> Iterator[str]:
+    client = s3_server.client_for(s3_endpoint)
+    bucket = s3_server.make_bucket(client)
+    yield bucket
+    s3_server.drop_bucket(client, bucket)
+
+
+@pytest.fixture
+def evidence_s3(s3_endpoint: str, evidence_bucket: str) -> S3Evidence:
+    return S3Evidence(evidence_bucket, s3_server.client_for(s3_endpoint))
 
 
 def _client(endpoint: str) -> "DynamoDBClient":
@@ -123,6 +137,7 @@ def dynamo(dynamodb: "DynamoDBClient", table: str) -> DynamoRecords:
 def cloud(
     table: str,
     s3: S3Inputs,
+    evidence_bucket: str,
     dynamodb_endpoint: str,
     s3_endpoint: str,
     tmp_path: Path,
@@ -140,6 +155,7 @@ def cloud(
     environ = {
         selection.TABLE: table,
         selection.BUCKET: s3.bucket,
+        selection.EVIDENCE_BUCKET: evidence_bucket,
         selection.WORK: str(tmp_path / "work"),
         selection.DYNAMODB_ENDPOINT: dynamodb_endpoint,
         selection.S3_ENDPOINT: s3_endpoint,

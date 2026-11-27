@@ -10,9 +10,10 @@ import pytest
 
 from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
+from relay_store.evidence import FileEvidence, evidence_name
 from relay_store.local import LocalStore
 from relay_worker.models import Evidence
-from relay_worker.sdk_worker import PROVISIONAL_DETAIL, evidence_name
+from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 from relay_worker.spend import DamagedEvidenceError, prior_spend
 
 _MONTHS = itertools.count()
@@ -75,7 +76,9 @@ def ids() -> Callable[[str], str]:
 @pytest.fixture
 def seed(gateway: Serving, store: LocalStore, warnings: list[str]) -> Callable[..., Serving]:
     def go(run_id: str, tasks: list[str], month: str, ignore: bool = False) -> Serving:
-        prior_spend(store.scratch, run_id, tasks, month, warnings.append, ignore).seed(gateway)
+        prior_spend(
+            FileEvidence(store.scratch), run_id, tasks, month, warnings.append, ignore
+        ).seed(gateway)
         return gateway
 
     return go
@@ -151,7 +154,7 @@ def test_damaged_evidence_is_skipped_with_a_warning_and_the_rest_still_counts(
     os.mkfifo(directory / "pipe.json")
     with pytest.raises(DamagedEvidenceError) as refused:
         seed(a, ["api"], month)
-    assert {path.name for path in refused.value.paths} == {
+    assert {Path(path).name for path in refused.value.paths} == {
         "torn.json",
         "list.json",
         "typed.json",
@@ -233,7 +236,7 @@ def test_a_directory_that_cannot_be_listed_is_damage_not_zero_spend(
     try:
         with pytest.raises(DamagedEvidenceError) as refused:
             seed(a, ["api"], month)
-        assert refused.value.paths == [hidden]
+        assert refused.value.paths == [str(hidden)]
         assert spent(seed(a, ["api"], month, ignore=True), run_scope(a)) == 100
     finally:
         hidden.chmod(0o700)
@@ -249,7 +252,7 @@ def test_an_evidence_directory_or_runs_directory_that_cannot_be_listed_is_damage
     try:
         with pytest.raises(DamagedEvidenceError) as refused:
             seed(a, ["api"], month)
-        assert refused.value.paths == [evidence]
+        assert refused.value.paths == [str(evidence)]
     finally:
         evidence.chmod(0o700)
     runs = store.root / "runs"
@@ -257,7 +260,7 @@ def test_an_evidence_directory_or_runs_directory_that_cannot_be_listed_is_damage
     try:
         with pytest.raises(DamagedEvidenceError) as refused:
             seed(a, ["api"], month)
-        assert refused.value.paths == [runs]
+        assert refused.value.paths == [str(runs)]
     finally:
         runs.chmod(0o700)
 

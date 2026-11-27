@@ -17,7 +17,7 @@ from scripted import agent_answers
 from slice_support import show
 from typer.testing import CliRunner
 
-from bundle_fixture import seam
+from bundle_fixture import file_evidence, seam
 from relay_cli.main import app
 from relay_controller.container import DockerSandbox
 from relay_controller.container_start import start
@@ -113,7 +113,13 @@ def test_a_run_is_worked_by_the_real_agent_in_a_container(
 ) -> None:
     fake, api_base = provider
     run_id = submit_one()
-    record = work_run(*seam(store), run_id, month_limit_usd=Decimal("50.00"), api_base=api_base)
+    record = work_run(
+        *seam(store),
+        run_id,
+        evidence=file_evidence(store),
+        month_limit_usd=Decimal("50.00"),
+        api_base=api_base,
+    )
 
     assert record.state is RunState.PUBLISHING
     (attempt,) = store.attempts(run_id, "api")
@@ -265,7 +271,13 @@ def test_an_interrupt_while_the_container_runs_records_the_spend_and_cleans_up(
     runs = interrupt_when_the_agent_has_asked(fake, monkeypatch)
     run_id = submit_one()
     with pytest.raises(KeyboardInterrupt):
-        work_run(*seam(store), run_id, month_limit_usd=Decimal("50.00"), api_base=api_base)
+        work_run(
+            *seam(store),
+            run_id,
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("50.00"),
+            api_base=api_base,
+        )
     for thread in runs:
         thread.join(60)
     assert left_behind() == []
@@ -299,6 +311,7 @@ def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservati
             work_run(
                 *seam(store),
                 run_id,
+                evidence=file_evidence(store),
                 month_limit_usd=Decimal("0.03"),
                 routes=SMALL,
                 api_base=api_base,
@@ -319,7 +332,12 @@ def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservati
 
     asked = len(fake.sent())
     record = work_run(
-        *seam(store), run_id, month_limit_usd=Decimal("0.03"), routes=SMALL, api_base=api_base
+        *seam(store),
+        run_id,
+        evidence=file_evidence(store),
+        month_limit_usd=Decimal("0.03"),
+        routes=SMALL,
+        api_base=api_base,
     )
     assert record.state is RunState.NEEDS_INPUT
     assert len(fake.sent()) == asked
@@ -352,7 +370,12 @@ def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_wh
     run_id = submit_one()
     with pytest.raises(KeyboardInterrupt):
         work_run(
-            *seam(store), run_id, month_limit_usd=Decimal("50"), routes=SMALL, api_base=api_base
+            *seam(store),
+            run_id,
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("50"),
+            routes=SMALL,
+            api_base=api_base,
         )
     monkeypatch.undo()
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", SECRET)
@@ -367,6 +390,7 @@ def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_wh
     record = work_run(
         *seam(store),
         run_id,
+        evidence=file_evidence(store),
         month_limit_usd=Decimal("50"),
         routes=SMALL,
         api_base=api_base,
@@ -399,7 +423,12 @@ def test_a_second_invocation_counts_what_an_interrupted_one_spent(
     run_id = submit_one()
     with pytest.raises(KeyboardInterrupt):
         work_run(
-            *seam(store), run_id, month_limit_usd=Decimal("0.022"), routes=SMALL, api_base=api_base
+            *seam(store),
+            run_id,
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("0.022"),
+            routes=SMALL,
+            api_base=api_base,
         )
     for thread in runs:
         thread.join(60)
@@ -408,7 +437,12 @@ def test_a_second_invocation_counts_what_an_interrupted_one_spent(
     asked = len(fake.sent())
 
     record = work_run(
-        *seam(store), run_id, month_limit_usd=Decimal("0.022"), routes=SMALL, api_base=api_base
+        *seam(store),
+        run_id,
+        evidence=file_evidence(store),
+        month_limit_usd=Decimal("0.022"),
+        routes=SMALL,
+        api_base=api_base,
     )
     assert record.state is RunState.NEEDS_INPUT
     assert len(fake.sent()) == asked
@@ -440,7 +474,14 @@ def test_a_limit_below_two_requests_blocks_the_attempt_and_names_its_scope(
     month = Decimal("0.022") if scope == "month" else Decimal("50")
     manifest = {"month": None, "run": small_run, "task": small_task}[scope]
     run_id = submit_one(manifest=manifest)
-    record = work_run(*seam(store), run_id, month_limit_usd=month, routes=SMALL, api_base=api_base)
+    record = work_run(
+        *seam(store),
+        run_id,
+        evidence=file_evidence(store),
+        month_limit_usd=month,
+        routes=SMALL,
+        api_base=api_base,
+    )
 
     assert record.state is RunState.NEEDS_INPUT
     assert len(fake.sent()) == 1
@@ -478,11 +519,23 @@ def test_an_interrupted_run_leaves_nothing_behind_and_is_carried_again(
     monkeypatch.setattr("relay_controller.container.start", interrupt)
     run_id = submit_one()
     with pytest.raises(KeyboardInterrupt):
-        work_run(*seam(store), run_id, month_limit_usd=Decimal("50.00"), api_base=provider[1])
+        work_run(
+            *seam(store),
+            run_id,
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("50.00"),
+            api_base=provider[1],
+        )
     assert left_behind() == []
     assert store.run(run_id).state is RunState.RUNNING
 
-    record = work_run(*seam(store), run_id, month_limit_usd=Decimal("50.00"), api_base=provider[1])
+    record = work_run(
+        *seam(store),
+        run_id,
+        evidence=file_evidence(store),
+        month_limit_usd=Decimal("50.00"),
+        api_base=provider[1],
+    )
     assert record.state is RunState.PUBLISHING
     assert left_behind() == []
 

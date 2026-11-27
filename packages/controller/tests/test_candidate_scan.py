@@ -17,7 +17,7 @@ from slice_support import (
     submit_local_slice,
 )
 
-from bundle_fixture import seam
+from bundle_fixture import built, seam
 from relay_controller.candidate_scan import CandidateScan, parse_command
 from relay_controller.local import carry
 from relay_controller.main import main
@@ -27,7 +27,7 @@ from relay_domain.acceptance import CheckOutcome
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.gitio import git
 from relay_store.local import LocalStore
-from relay_store.report import build, render
+from relay_store.report import render
 from repo_fixture import Repo
 
 SCANNER = """#!/bin/sh
@@ -170,7 +170,7 @@ def test_a_candidate_adding_the_marker_is_refused_and_the_feedback_carries_the_m
     assert workers[0].feedback[0] == ()
     assert "found forbidden in src/notes.txt" in workers[0].feedback[1][0]
     assert second.state is AttemptState.ACCEPTED
-    assert "candidate-scan failed" in render(build(*seam(store), run_id))
+    assert "candidate-scan failed" in render(built(store, run_id))
 
 
 def test_a_forbidden_commit_subject_is_refused(

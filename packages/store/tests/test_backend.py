@@ -7,6 +7,8 @@ from relay_store import clients
 from relay_store.backend import Backend, open_backend
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import StoreError
+from relay_store.evidence import FileEvidence
+from relay_store.evidence_s3 import S3Evidence
 from relay_store.local import LocalStore
 from relay_store.s3 import S3Inputs
 
@@ -30,6 +32,7 @@ def test_the_flag_selects_the_file_store_over_the_environment(tmp_path: Path) ->
         "RELAY_STORE": str(tmp_path / "env"),
         "RELAY_TABLE_NAME": "t",
         "RELAY_INPUTS_BUCKET": "b",
+        "RELAY_EVIDENCE_BUCKET": "e",
     }
     chosen = open_backend(tmp_path / "flag", environ)
     assert isinstance(chosen.records, LocalStore)
@@ -53,6 +56,9 @@ def test_relay_store_with_the_cloud_variables_is_refused() -> None:
     [
         ({"RELAY_TABLE_NAME": "table"}, "RELAY_INPUTS_BUCKET"),
         ({"RELAY_INPUTS_BUCKET": "bucket"}, "RELAY_TABLE_NAME"),
+        ({"RELAY_EVIDENCE_BUCKET": "bucket"}, "RELAY_TABLE_NAME"),
+        ({"RELAY_TABLE_NAME": "table", "RELAY_INPUTS_BUCKET": "bucket"}, "RELAY_EVIDENCE_BUCKET"),
+        ({"RELAY_TABLE_NAME": "table", "RELAY_EVIDENCE_BUCKET": "bucket"}, "RELAY_INPUTS_BUCKET"),
     ],
 )
 def test_one_cloud_variable_without_the_other_names_the_missing_one(
@@ -63,8 +69,10 @@ def test_one_cloud_variable_without_the_other_names_the_missing_one(
 
 
 def test_empty_cloud_variables_count_as_unset() -> None:
-    chosen = open_backend(None, {"RELAY_TABLE_NAME": "", "RELAY_INPUTS_BUCKET": ""})
+    environ = {"RELAY_TABLE_NAME": "", "RELAY_INPUTS_BUCKET": "", "RELAY_EVIDENCE_BUCKET": ""}
+    chosen = open_backend(None, environ)
     assert isinstance(chosen.records, LocalStore)
+    assert isinstance(chosen.evidence, FileEvidence)
 
 
 def test_both_cloud_variables_select_dynamodb_and_s3_with_scratch_under_the_work_root(
@@ -72,6 +80,7 @@ def test_both_cloud_variables_select_dynamodb_and_s3_with_scratch_under_the_work
 ) -> None:
     assert isinstance(cloud.records, DynamoRecords)
     assert isinstance(cloud.inputs, S3Inputs)
+    assert isinstance(cloud.evidence, S3Evidence)
     assert cloud.scratch.root == tmp_path / "work"
     assert cloud.inputs.cache == tmp_path / "work" / "inputs"
     assert not cloud.scratch.journaled
@@ -84,12 +93,19 @@ def test_the_work_root_defaults_under_the_home_directory(
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "x")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
-    chosen = open_backend(None, {"RELAY_TABLE_NAME": "t", "RELAY_INPUTS_BUCKET": "b"})
+    environ = {"RELAY_TABLE_NAME": "t", "RELAY_INPUTS_BUCKET": "b", "RELAY_EVIDENCE_BUCKET": "e"}
+    chosen = open_backend(None, environ)
     assert chosen.scratch.root == home / ".relay" / "work"
 
 
 def _cloud_environ(work: Path, **more: str) -> dict[str, str]:
-    return {"RELAY_TABLE_NAME": "t", "RELAY_INPUTS_BUCKET": "b", "RELAY_WORK": str(work), **more}
+    return {
+        "RELAY_TABLE_NAME": "t",
+        "RELAY_INPUTS_BUCKET": "b",
+        "RELAY_EVIDENCE_BUCKET": "e",
+        "RELAY_WORK": str(work),
+        **more,
+    }
 
 
 @pytest.fixture
@@ -165,3 +181,12 @@ def test_the_dynamodb_client_builder_reaches_the_endpoint_it_is_given(
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fakesecretkey")
     records = DynamoRecords(table, clients.dynamodb_client(dynamodb_endpoint))
     assert records.runs().runs == ()
+
+
+@pytest.mark.usefixtures("aws_chain")
+def test_the_s3_endpoint_override_applies_to_the_evidence_bucket_too(tmp_path: Path) -> None:
+    url = "http://localhost:9000"
+    chosen = open_backend(None, _cloud_environ(tmp_path / "work", RELAY_AWS_ENDPOINT_S3=url))
+    assert isinstance(chosen.evidence, S3Evidence)
+    assert chosen.evidence.bucket == "e"
+    assert chosen.evidence.client.meta.endpoint_url == url

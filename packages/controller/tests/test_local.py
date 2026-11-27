@@ -15,7 +15,7 @@ from slice_support import (
     write,
 )
 
-from bundle_fixture import seam, submit_stored
+from bundle_fixture import built, seam, submit_stored
 from relay_controller.local import carry, run_branch
 from relay_controller.main import main
 from relay_controller.scripted import ScriptedWorker, Step
@@ -25,7 +25,7 @@ from relay_domain.acceptance import CheckOutcome
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.local import LocalStore
-from relay_store.report import build, render, status
+from relay_store.report import render, status
 from repo_fixture import Repo
 
 
@@ -88,9 +88,9 @@ def test_the_same_run_gives_the_same_commits_and_report(
     run_id = submit_slice()
     carry(*seam(store), run_id, scripted(), clock)
     first = store.candidate(run_id)
-    report = build(*seam(store), run_id)
-    assert render(build(*seam(store), run_id)) == render(report)
-    assert json.dumps(build(*seam(store), run_id)) == json.dumps(report)
+    report = built(store, run_id)
+    assert render(built(store, run_id)) == render(report)
+    assert json.dumps(built(store, run_id)) == json.dumps(report)
 
     other = LocalStore(tmp_path / "other")
     index = store.index(store.run(run_id).input_revision)
@@ -218,7 +218,7 @@ def test_a_blocked_worker_leaves_the_run_waiting_for_its_owner(
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
     assert task.blocker == "the worker needs the owner: which spelling of reach?"
     assert "    the worker needs the owner: which spelling of reach?" in status(
-        build(*seam(store), run_id)
+        built(store, run_id)
     )
 
 
@@ -324,7 +324,7 @@ def test_worker_text_in_a_rationale_cannot_break_the_history_table(
     blocked = Step(status=ResultStatus.BLOCKED, summary="spell it a | b\nor c")
     run_id = submit_slice()
     carry(*seam(store), run_id, scripted(altered(api=(blocked,))), clock)
-    text = render(build(*seam(store), run_id))
+    text = render(built(store, run_id))
     assert "| the worker needs the owner: spell it a \\| b or c |" in text
     history = text.split("## History\n\n")[1].splitlines()
     rows = [line for line in history[2:] if line]

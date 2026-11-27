@@ -51,15 +51,15 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store); "
-        "without it and RELAY_STORE, RELAY_TABLE_NAME and RELAY_INPUTS_BUCKET select DynamoDB and S3",
+        "without it and RELAY_STORE, RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and "
+        "RELAY_EVIDENCE_BUCKET select DynamoDB and S3",
     )
     run.add_argument(
         "--month-limit-usd",
         type=_usd,
         required=True,
         help="most the gateway may spend this UTC calendar month, in USD; spend already "
-        "recorded in this machine's evidence files, for every run it has worked, counts "
-        "against it",
+        "recorded in the store's evidence, for every run, counts against it",
     )
     standard = DEFAULT_ROUTES["standard-code@1"]
     run.add_argument("--model", help=f"model for every task (default: {standard.model})")
@@ -77,8 +77,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--ignore-damaged-evidence",
         action="store_true",
-        help="start although evidence files in --store cannot be read; "
-        "the spend recorded in those files is not counted",
+        help="start although evidence in the store cannot be read or local evidence cannot be "
+        "uploaded; the spend recorded there is not counted",
     )
     run.add_argument(
         "--provider-base",
@@ -116,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
                 backend.inputs,
                 backend.scratch,
                 resolve(backend.records, args.run),
+                evidence=backend.evidence,
                 month_limit_usd=args.month_limit_usd,
                 routes=overrides.apply(),
                 api_base=args.provider_base,
@@ -123,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
                 identity=args.commit_as,
                 candidate_scan=parse_command(args.candidate_scan),
             )
-        lines = attempt_lines(backend.records, backend.scratch, record.run_id)
+        lines = attempt_lines(backend.records, backend.evidence, record.run_id)
     except KeyboardInterrupt:
         print("interrupted; run the same command again to resume", file=sys.stderr)
         return 130

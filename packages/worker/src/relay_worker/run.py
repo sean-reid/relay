@@ -20,9 +20,11 @@ from relay_domain.runs import RunRecord
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
+from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.scratch import Scratch
+from relay_worker.evidence_sync import upload_missing
 from relay_worker.models import Route
 from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
 from relay_worker.spend import prior_spend
@@ -126,6 +128,7 @@ def work_run(
     scratch: Scratch,
     run_id: str,
     *,
+    evidence: EvidenceStore,
     month_limit_usd: Decimal,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
     api_base: str | None = None,
@@ -137,8 +140,9 @@ def work_run(
     """Work the run to a stop with every attempt and every check in a container.
 
     The task, run, and month limits count what the store's evidence says was already spent,
-    so they hold across invocations; evidence that cannot be read refuses the run unless
-    `ignore_damaged_evidence`. Only one invocation works a store at a time. `api_base` points
+    so they hold across invocations. Local evidence the store lacks is uploaded first. Evidence
+    that cannot be read or uploaded refuses the run unless `ignore_damaged_evidence`. Only one
+    invocation works a store at a time. `api_base` points
     the gateway at another provider endpoint; None means the real one. The containers, the
     network, and the gateway are gone when this returns or raises.
     """
@@ -147,15 +151,18 @@ def work_run(
         warn(f"the provider key will be sent to {api_base}")
     month = datetime.now(UTC).strftime("%Y-%m")
     manifest = inputs.manifest(record.input_revision)
-    evidence = scratch.run_directory(record.run_id) / "evidence"
+    evidence.ready()
+    local = scratch.run_directory(record.run_id) / EVIDENCE_DIRECTORY
     with _one_invocation(scratch):
+        behind = upload_missing(FileEvidence(scratch), evidence)
         spend = prior_spend(
-            scratch,
+            evidence,
             record.run_id,
             [task.id for task in manifest.tasks],
             month,
             warn,
             ignore_damaged_evidence,
+            behind,
         )
         sandbox = DockerSandbox(build_image())
         with serving(host=bind_address(), api_base=api_base) as gateway:
@@ -172,7 +179,8 @@ def work_run(
                     budget=manifest.budget,
                     execution=manifest.execution,
                     month_limit_usd=month_limit_usd,
-                    evidence_dir=evidence,
+                    evidence_dir=local,
+                    evidence=evidence,
                     routes=routes,
                     month=month,
                 ),

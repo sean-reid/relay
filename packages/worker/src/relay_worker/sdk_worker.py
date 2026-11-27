@@ -1,11 +1,9 @@
 """A worker that runs each attempt as an agent session in a sandbox behind the metering gateway."""
 
-import hashlib
 import json
 import logging
 import math
 import os
-import re
 import signal
 import stat
 import tempfile
@@ -30,6 +28,7 @@ from relay_domain.results import ResultStatus, TaskResult
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
+from relay_store.evidence import EvidenceStore, evidence_stem
 from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route, SessionFile
 from relay_worker.sandbox import IN_DIR, Sandbox
 
@@ -55,6 +54,7 @@ USAGE_KEYS = (
 )
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
+PROVISIONAL_SECONDS = 2.0
 PROVISIONAL_DETAIL = "the attempt did not finish; the most it could spend is counted as held"
 LOG = logging.getLogger("relay_worker")
 
@@ -148,13 +148,6 @@ def _report(out: Path) -> Report:
         raise WorkerCrashError(f"the agent's result.json is invalid: {detail}") from error
 
 
-def evidence_name(raw: str) -> str:
-    """A file name for an id: a readable lower-case prefix plus a hash of the raw id, so names
-    are never dot-only, never collide across case, and differ whenever the ids do."""
-    prefix = re.sub(r"[^a-z0-9_-]", "_", raw.lower())[:40]
-    return f"{prefix}-{hashlib.sha256(raw.encode()).hexdigest()[:12]}"
-
-
 def _subject(task: Task, report: Report) -> tuple[str, bool]:
     """The commit subject, and whether the worker's own words were refused and replaced."""
     chosen = choose(
@@ -179,6 +172,7 @@ class SdkWorker:
         execution: Execution,
         month_limit_usd: Decimal,
         evidence_dir: Path,
+        evidence: EvidenceStore | None = None,
         routes: Mapping[str, Route] = DEFAULT_ROUTES,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         month: str | None = None,
@@ -191,6 +185,7 @@ class SdkWorker:
         self._timeout = execution.max_attempt_hours * 3600
         self._month_nanos = to_nanos(month_limit_usd)
         self._evidence = evidence_dir
+        self._store = evidence
         self._routes = dict(routes)
         self._clock = clock
         for policy, route in self._routes.items():
@@ -216,11 +211,7 @@ class SdkWorker:
             run=to_nanos(self._budget.model_usd),
             month=self._month_nanos,
         )
-        stem = (
-            self._evidence
-            / evidence_name(assignment.run_id)
-            / evidence_name(f"{task.id}-{assignment.attempt_id}")
-        )
+        stem = evidence_stem(self._evidence, assignment.run_id, task.id, assignment.attempt_id)
         stem.parent.mkdir(parents=True, exist_ok=True)
         for directory in (stem.parent, stem.parent.parent, stem.parent.parent.parent):
             _sync_directory(directory)
@@ -233,7 +224,9 @@ class SdkWorker:
             "held_nanos": limits.attempt,
             "held_usd": format_usd(from_nanos(limits.attempt)),
         }
-        self._write(assignment, route, stem, facts)
+        self._hand_off(
+            assignment, self._write(assignment, route, stem, facts), facts, PROVISIONAL_SECONDS
+        )
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
         report: Report | None = None
         failure: Exception | None = None
@@ -391,7 +384,7 @@ class SdkWorker:
 
     def _write(
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
-    ) -> None:
+    ) -> bytes:
         """Replace the attempt's evidence file whole, or leave the earlier one standing."""
         evidence = Evidence(
             run_id=assignment.run_id,
@@ -402,9 +395,10 @@ class SdkWorker:
             effort=route.effort,
             max_output_tokens=route.max_output_tokens,
             max_turns=route.max_turns,
-            **facts,
+            **{**facts, "log": self._logged(facts)},
         )
         text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
+        data = text.encode()
         target = _beside(stem, ".json")
         scratch = _beside(stem, ".json.tmp")
         try:
@@ -418,15 +412,43 @@ class SdkWorker:
             with suppress(OSError):
                 scratch.unlink()
             raise
+        return data
 
     def _record(
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
     ) -> None:
-        """Write the attempt's evidence file. Never raises."""
+        """Write the attempt's evidence file and hand it to the store. Never raises."""
         try:
-            self._write(assignment, route, stem, facts)
+            data = self._write(assignment, route, stem, facts)
         except Exception as error:
             self._complain(facts, f"evidence was not written: {type(error).__name__}: {error}")
+            return
+        self._hand_off(assignment, data, facts)
+
+    def _hand_off(
+        self,
+        assignment: Assignment,
+        data: bytes,
+        facts: dict[str, Any],
+        within: float | None = None,
+    ) -> None:
+        """Give the store the evidence just written. With `within`, the record is provisional:
+        it is kept only if the attempt has no object yet, for at most `within` seconds of
+        retrying, so a late provisional never lands over the final. Never raises."""
+        if self._store is None:
+            return
+        ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
+        try:
+            if within is None:
+                self._store.write(*ids, data)
+            else:
+                self._store.replace(*ids, data, None, within=within)
+        except Exception as error:
+            self._complain(facts, f"evidence was not uploaded: {type(error).__name__}: {error}")
+
+    def _logged(self, facts: dict[str, Any]) -> str:
+        """The attempt's log path as the evidence records it: relative to the run directory."""
+        return Path(facts["log"]).relative_to(self._evidence.parent).as_posix()
 
     @staticmethod
     def _complain(facts: dict[str, Any], message: str) -> None:

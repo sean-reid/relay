@@ -20,6 +20,7 @@ from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store import report as reports
+from relay_store.evidence import EvidenceStore
 from relay_store.gitio import git
 from relay_store.inputs import Inputs
 from relay_store.records import Records
@@ -204,6 +205,8 @@ def publish(
     now: datetime,
     remote: str | None = None,
     token: str | Callable[[], str] | None = None,
+    *,
+    evidence: EvidenceStore,
 ) -> Published:
     """Push the run's candidate, open or reuse its pull request, and record it on the run.
 
@@ -267,7 +270,7 @@ def publish(
             page = (
                 ("", "")
                 if mine
-                else _page(records, inputs, scratch, run, _target_head(repo, where, run, env))
+                else _page(records, inputs, evidence, run, _target_head(repo, where, run, env))
             )
             _push(repo, where, candidate.head, branch, env)
         url = mine.url if mine else pulls.open(run.repository, branch, run.target_branch, *page)
@@ -300,10 +303,10 @@ def located(remote: str) -> str:
 
 
 def _page(
-    records: Records, inputs: Inputs, scratch: Scratch, run: RunRecord, target_head: str
+    records: Records, inputs: Inputs, evidence: EvidenceStore, run: RunRecord, target_head: str
 ) -> tuple[str, str]:
     """The pull request's title and body."""
-    data = reports.build(records, inputs, scratch, run.run_id)
+    data = reports.build(records, inputs, evidence, run.run_id)
     tasks = inputs.manifest(run.input_revision).tasks
     moved = ""
     if target_head != run.source_commit:

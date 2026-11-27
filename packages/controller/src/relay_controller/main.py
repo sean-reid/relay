@@ -31,7 +31,8 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store); "
-        "without it and RELAY_STORE, RELAY_TABLE_NAME and RELAY_INPUTS_BUCKET select DynamoDB and S3",
+        "without it and RELAY_STORE, RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and "
+        "RELAY_EVIDENCE_BUCKET select DynamoDB and S3",
     )
     add_commit_as(run)
     run.add_argument(
@@ -47,7 +48,9 @@ def main(argv: list[str] | None = None) -> int:
         script = load_script(args.script)
         backend = open_backend(args.store)
         record = carry(
-            *backend,
+            backend.records,
+            backend.inputs,
+            backend.scratch,
             resolve(backend.records, args.run),
             lambda workspace: ScriptedWorker(script, workspace.commit_all),
             identity=args.commit_as,
