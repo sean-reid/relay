@@ -157,3 +157,25 @@ def test_an_unexpected_failure_while_authenticating_is_a_500_not_a_crash() -> No
     sent = run(Guard(Stub(), broken), [b"{}"])
     assert status(sent) == 500
     assert b"secret detail" not in b"".join(message.get("body", b"") for message in sent)
+
+
+def test_the_budget_ends_with_the_request_it_was_given_to() -> None:
+    app = Stub()
+    guard = Guard(app, allow, request_seconds=5)
+
+    async def two_requests() -> float:
+        for _ in range(2):
+
+            async def receive() -> Message:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message: Message) -> None:
+                return None
+
+            scope: Scope = {"type": "http", "method": "GET", "path": "/", "headers": []}
+            await guard(scope, receive, send)
+        return clip(float("inf"))
+
+    assert asyncio.run(two_requests()) == float("inf")
+    assert app.budget_end is not None
+    assert app.budget_end != float("inf")

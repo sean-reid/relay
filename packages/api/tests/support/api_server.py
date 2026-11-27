@@ -16,6 +16,7 @@ import s3_server
 from bundle_fixture import Bundle
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
+from relay_api.guard import REQUEST_SECONDS
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
 
@@ -29,7 +30,7 @@ def make_app(
     cloud: Backend,
     idp: FakeIdp,
     client_ids: tuple[str, ...] = (CLIENT_ID,),
-    request_seconds: float = 20.0,
+    request_seconds: float = REQUEST_SECONDS,
 ) -> FastAPI:
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
     return create_app(

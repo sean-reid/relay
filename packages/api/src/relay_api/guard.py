@@ -12,7 +12,7 @@ from relay_store.budget import request_budget
 
 LOG = logging.getLogger("relay_api")
 MAX_BODY_BYTES = 5 << 20
-REQUEST_SECONDS = 20.0
+REQUEST_SECONDS = 18.0
 PRINCIPAL = "relay.principal"
 
 
