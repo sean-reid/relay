@@ -38,11 +38,18 @@ def net_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
     under RELAY_REQUIRE_DOCKER=1 it always runs.
     """
     mode: str = request.param
-    if mode == "socket" and not (sys.platform == "linux" and not sandbox_net._docker_desktop()):
-        message = "the socket network needs Linux with a native Docker engine"
-        if os.environ.get("RELAY_REQUIRE_DOCKER") == "1" and sys.platform == "linux":
-            pytest.fail(message)
-        pytest.skip(message)
+    required = os.environ.get("RELAY_REQUIRE_DOCKER") == "1"
+    if mode == "socket":
+        if not available():
+            message = "Docker is not available"
+        elif sys.platform != "linux" or sandbox_net._docker_desktop():
+            message = "the socket network needs Linux with a native Docker engine"
+        else:
+            message = ""
+        if message:
+            if required and (sys.platform == "linux" or not available()):
+                pytest.fail(message)
+            pytest.skip(message)
     monkeypatch.setenv(sandbox_net.MODE_ENV, mode)
     return mode
 

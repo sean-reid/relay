@@ -1,8 +1,10 @@
+import asyncio
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
@@ -148,7 +150,9 @@ def test_a_client_that_disconnects_mid_stream_ends_the_upstream_connection(
     with relay_pipe.unix_to_tcp(path, "127.0.0.1", upstream.port):
         client = unix_client(path)
         client.sendall(b"GET / HTTP/1.1\r\n\r\n")
-        assert b"data: tick" in client.recv(4096)
+        seen = b""
+        while b"data: tick" not in seen:
+            seen += client.recv(4096)
         assert not ended.is_set()
         client.close()
         assert ended.wait(10)
@@ -227,3 +231,111 @@ def test_the_in_container_listener_runs_from_its_source_and_reaches_the_socket(
         finally:
             holder.kill()
             holder.wait()
+
+
+def streaming_one(release: threading.Event) -> Handler:
+    def stream(connection: socket.socket) -> None:
+        read_request(connection)
+        connection.sendall(b"HTTP/1.1 200 OK\r\n\r\ndata: a\n\n")
+        release.wait(30)
+        connection.sendall(b"data: b\n\n")
+
+    return stream
+
+
+def started(path: Path) -> socket.socket:
+    client = unix_client(path)
+    client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+    return client
+
+
+def test_a_connection_over_the_cap_is_served_only_when_a_slot_frees_and_no_stream_is_cut(
+    short_dir: Path, serve: Callable[[Handler], Upstream]
+) -> None:
+    release = threading.Event()
+    upstream = serve(streaming_one(release))
+    path = short_dir / "gateway.sock"
+    with relay_pipe.unix_to_tcp(path, "127.0.0.1", upstream.port, limit=2, wait=30):
+        first, second = started(path), started(path)
+        assert b"data: a" in first.recv(4096)
+        assert b"data: a" in second.recv(4096)
+        third = started(path)
+        third.settimeout(0.5)
+        with pytest.raises(TimeoutError):
+            third.recv(4096)
+        first.close()
+        third.settimeout(10)
+        assert b"data: a" in third.recv(4096)
+        release.set()
+        assert b"data: b" in second.recv(4096)
+        assert b"data: b" in third.recv(4096)
+        second.close()
+        third.close()
+
+
+def test_a_connection_that_waits_too_long_for_a_slot_is_closed(
+    short_dir: Path, serve: Callable[[Handler], Upstream]
+) -> None:
+    release = threading.Event()
+    upstream = serve(streaming_one(release))
+    path = short_dir / "gateway.sock"
+    with relay_pipe.unix_to_tcp(path, "127.0.0.1", upstream.port, limit=1, wait=0.5):
+        held = started(path)
+        assert b"data: a" in held.recv(4096)
+        with closing(started(path)) as waiting:
+            assert waiting.recv(4096) == b""
+        release.set()
+        assert b"data: b" in held.recv(4096)
+        held.close()
+
+
+def test_a_listener_that_is_not_up_in_time_raises(
+    monkeypatch: pytest.MonkeyPatch, short_dir: Path
+) -> None:
+    async def slow(*args: object, **options: object) -> None:
+        await asyncio.sleep(1)
+        raise OSError("late")
+
+    monkeypatch.setattr(asyncio, "start_unix_server", slow)
+    monkeypatch.setattr(relay_pipe, "START_SECONDS", 0.3)
+    with (
+        pytest.raises(relay_pipe.RelayStoppedError, match="did not start"),
+        relay_pipe.unix_to_tcp(short_dir / "gateway.sock", "127.0.0.1", 1),
+    ):
+        pass
+
+
+def test_a_listener_that_closes_while_serving_is_reported_by_check(
+    monkeypatch: pytest.MonkeyPatch, short_dir: Path
+) -> None:
+    servers: list[asyncio.Server] = []
+    real = asyncio.start_unix_server
+
+    async def capture(*args: object, **options: object) -> asyncio.Server:
+        servers.append(await real(*args, **options))  # type: ignore[arg-type]
+        return servers[0]
+
+    monkeypatch.setattr(asyncio, "start_unix_server", capture)
+    with relay_pipe.unix_to_tcp(short_dir / "gateway.sock", "127.0.0.1", 1) as relay:
+        relay.check()
+        servers[0].get_loop().call_soon_threadsafe(servers[0].close)
+        deadline = time.monotonic() + 10
+        while not relay.stopped and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with pytest.raises(relay_pipe.RelayStoppedError, match="the gateway relay stopped"):
+            relay.check()
+
+
+def test_a_holder_that_cannot_reach_the_socket_says_so_and_never_reports_ready(
+    short_dir: Path,
+) -> None:
+    source = Path(relay_pipe.__file__).read_text(encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-c", source, "1", str(short_dir / "nothing.sock")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 1
+    assert done.stdout == "the holder cannot reach the gateway socket through the mount\n"

@@ -18,14 +18,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 from relay_controller import relay_pipe
-from relay_controller.dockerio import SandboxError, docker
+from relay_controller.dockerio import UNMOUNTABLE, SandboxError, docker
 
 MODE_ENV = "RELAY_SANDBOX_NET"
 MODES = ("socket", "internal")
 SOCKET_DIR = "/relay/sock"
 SOCKET_NAME = "gateway.sock"
 LOOPBACK = "127.0.0.1"
-UNMOUNTABLE = frozenset(',"\n\r')
 
 ALIAS = "relay-gateway"
 HOST = "host.docker.internal"
@@ -82,7 +81,23 @@ def mode() -> str:
             f"{MODE_ENV}=socket needs Linux with a native Docker engine; "
             "unix sockets on bind mounts do not work on Docker Desktop"
         )
+    if wanted == "internal" and can_socket:
+        _warn_exposed()
     return wanted
+
+
+_warned = False
+
+
+def _warn_exposed() -> None:
+    global _warned
+    if not _warned:
+        _warned = True
+        print(
+            f"warning: {MODE_ENV}=internal on a native Linux engine leaves host services on "
+            "0.0.0.0 reachable from the sandbox through the network's gateway address",
+            file=sys.stderr,
+        )
 
 
 def bind_address() -> str:
@@ -104,7 +119,9 @@ def _ready(forwarder: str) -> None:
             return
         state = docker("inspect", "--format", "{{.State.Running}}", forwarder, check=False)
         if state.strip() != "true":
-            raise SandboxError("the gateway forwarder exited before it was ready")
+            lines = docker("logs", forwarder, check=False).strip().splitlines()
+            detail = f": {lines[-1]}" if lines else ""
+            raise SandboxError(f"the gateway forwarder exited before it was ready{detail}")
         time.sleep(0.1)
     raise SandboxError("the gateway forwarder did not become ready")
 
@@ -128,14 +145,20 @@ def _socket_gateway(image: str, port: int) -> Iterator[Gateway]:
         if UNMOUNTABLE & set(source):
             raise SandboxError(f"cannot mount {source!r}: the path holds a comma, quote or newline")
         try:
-            with relay_pipe.unix_to_tcp(Path(source, SOCKET_NAME), LOOPBACK, port):
+            with contextlib.ExitStack() as stack:
+                try:
+                    relay = stack.enter_context(
+                        relay_pipe.unix_to_tcp(Path(source, SOCKET_NAME), LOOPBACK, port)
+                    )
+                except (relay_pipe.RelayStoppedError, OSError) as error:
+                    raise SandboxError(f"the gateway relay did not start: {error}") from error
                 docker(
                     "create",
                     *("--name", holder, "--label", "relay.sandbox=1", "--network", "none"),
                     *("--user", f"{os.getuid()}:{os.getgid()}"),
                     *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
                     *("--read-only", "--init", "--pids-limit", "64", "--memory", "128m"),
-                    *("--mount", f"type=bind,source={source},target={SOCKET_DIR}"),
+                    *("--mount", f"type=bind,source={source},target={SOCKET_DIR},readonly"),
                     *("--entrypoint", "python", image),
                     *("-c", Path(relay_pipe.__file__).read_text(encoding="utf-8")),
                     str(port),
@@ -144,6 +167,10 @@ def _socket_gateway(image: str, port: int) -> Iterator[Gateway]:
                 docker("start", holder)
                 _ready(holder)
                 yield Gateway(f"container:{holder}", f"http://{LOOPBACK}:{port}")
+                try:
+                    relay.check()
+                except relay_pipe.RelayStoppedError as error:
+                    raise SandboxError(str(error)) from error
         finally:
             docker("rm", "--force", "--volumes", holder, check=False)
 

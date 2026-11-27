@@ -197,4 +197,5 @@ def test_a_client_that_hangs_up_mid_stream_reaches_the_provider_as_a_disconnect(
         time.sleep(0.1)
     assert stack.fake.disconnects == 1
     assert spent["requests"] == 1
+    # Pins what the gateway does today with a disconnected stream: the reservation stays held.
     assert spent["held"] > 0

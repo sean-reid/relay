@@ -11,7 +11,14 @@ from pathlib import Path
 
 from relay_controller import sandbox_tree
 from relay_controller.container_start import Finished, start
-from relay_controller.dockerio import SandboxError, available, build_image, docker, image_tag
+from relay_controller.dockerio import (
+    UNMOUNTABLE,
+    SandboxError,
+    available,
+    build_image,
+    docker,
+    image_tag,
+)
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
 
@@ -31,7 +38,6 @@ PATH = "/usr/local/bin:/usr/bin:/bin"
 RESERVED = frozenset({"HOME", "PATH", "RELAY_IN", "RELAY_OUT", "RELAY_GATEWAY_URL", "HOSTNAME"})
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 FILE_NAME = re.compile(r"[A-Za-z0-9._-]+")
-UNMOUNTABLE = frozenset(',"\n\r')
 RESOLVE = (
     'ex() { [ -f "$1" ] && [ $((0$(stat -L -c %a "$1") & 0111)) -ne 0 ]; };'
     ' case "$1" in */*) ex "$1"; exit;; esac; IFS=:;'

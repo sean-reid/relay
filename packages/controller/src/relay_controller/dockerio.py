@@ -4,6 +4,7 @@ import hashlib
 import subprocess
 from pathlib import Path
 
+UNMOUNTABLE = frozenset(',"\n\r')
 DOCKERFILE = Path(__file__).resolve().parents[4] / "images" / "python" / "Dockerfile"
 
 

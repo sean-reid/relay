@@ -21,6 +21,7 @@ from sandbox_fixtures import (
     wait_for,
 )
 
+from relay_controller import relay_pipe, sandbox_net
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.dockerio import docker
 from relay_controller.sandbox_net import ALIAS
@@ -343,7 +344,10 @@ def test_a_host_listener_on_every_interface_is_unreachable_from_the_sandbox(
             for name, address in addresses.items()
         }
         seen = {label: reach(connect(*target), box) for label, target in wildcard_probes.items()}
-        seen["gateway listener via docker0"] = reach(connect(docker0, gateway), box)
+        for name, address in addresses.items():
+            seen[f"gateway listener via {name} {address}:{gateway}"] = reach(
+                connect(address, gateway), box
+            )
         through = "127.0.0.1" if net_mode == "socket" else ALIAS
         through_gateway = reach(connect(through, gateway), box)
         seen["dns lookup of example.com"] = reach(LOOKUP, box)
@@ -358,3 +362,22 @@ def test_a_host_listener_on_every_interface_is_unreachable_from_the_sandbox(
     assert through_gateway == "open"
     if net_mode == "socket" or sys.platform == "darwin":
         assert set(seen.values()) == {"closed"}
+
+
+def test_a_holder_that_cannot_reach_the_socket_fails_its_readiness_with_that_reason(
+    docker_image: str, tmp_path: Path
+) -> None:
+    name = "relay-hold-unreachable"
+    source = Path(relay_pipe.__file__).read_text(encoding="utf-8")
+    try:
+        docker(
+            "create",
+            *("--name", name, "--label", "relay.sandbox=1", "--network", "none"),
+            *("--entrypoint", "python", docker_image),
+            *("-c", source, "8123", "/tmp/no-such.sock"),
+        )
+        docker("start", name)
+        with pytest.raises(SandboxError, match="cannot reach the gateway socket"):
+            sandbox_net._ready(name)
+    finally:
+        docker("rm", "--force", name, check=False)
