@@ -17,6 +17,7 @@ from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest
 from relay_domain.results import SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
+from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord
 
 PUBLISHED: dict[str, type[BaseModel]] = {
@@ -34,6 +35,7 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "task-record": TaskRecord,
     "attempt-record": AttemptRecord,
     "candidate-record": CandidateRecord,
+    "run-summary": RunSummary,
 }
 
 
