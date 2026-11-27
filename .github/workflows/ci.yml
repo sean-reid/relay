@@ -137,3 +137,54 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest -q -rs packages/api packages/cli/tests/test_remote.py packages/cli/tests/test_remote_client.py packages/cli/tests/test_remote_interrupt.py packages/store/tests/test_presign.py packages/store/tests/test_unavailable.py packages/store/tests/test_availability.py packages/store/tests/test_s3.py
       - run: scripts/package-api.sh
+
+  dashboard:
+    runs-on: ubuntu-latest
+    env:
+      RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
+      RELAY_S3_ENDPOINT: http://127.0.0.1:9000
+      AWS_ACCESS_KEY_ID: relaytest
+      AWS_SECRET_ACCESS_KEY: relaytestsecret
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.2
+        ports:
+          - 8000:8000
+      s3:
+        image: rustfs/rustfs:1.0.6
+        ports:
+          - 9000:9000
+        env:
+          RUSTFS_ACCESS_KEY: relaytest
+          RUSTFS_SECRET_KEY: relaytestsecret
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+        working-directory: dashboard
+      - run: npm run lint
+        working-directory: dashboard
+      - run: npm run typecheck
+        working-directory: dashboard
+      - run: npm test
+        working-directory: dashboard
+      - run: npm run build
+        working-directory: dashboard
+      - run: npx playwright install --with-deps chromium
+        working-directory: dashboard
+      - run: npx playwright test
+        working-directory: dashboard
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dashboard-playwright
+          path: |
+            dashboard/playwright-report
+            dashboard/test-results
+          retention-days: 7

@@ -1,0 +1,90 @@
+import { seedDefault, seedLong, urls } from "./backend.ts";
+import { bearerOf, expect, signIn, test } from "./helpers.ts";
+
+// The API's answers checked against the contract, with the token the page itself holds.
+
+test("the list and run detail answer in the contract's envelopes", async ({ page, request }) => {
+  const ids = await seedDefault();
+  const bearer = bearerOf(page, urls.api);
+  await signIn(page);
+  const headers = { Authorization: await bearer };
+
+  const list = await request.get(`${urls.api}/runs?limit=50`, { headers });
+  expect(list.status()).toBe(200);
+  const runs = (await list.json()) as { items: Record<string, unknown>[]; next: string | null };
+  expect(Object.keys(runs).sort()).toEqual(["items", "next"]);
+  const times = runs.items.map((item) => String(item["submitted_at"]));
+  expect([...times].sort().reverse()).toEqual(times);
+
+  const detail = await request.get(`${urls.api}/runs/${ids.publishing}`, { headers });
+  const body = (await detail.json()) as {
+    tasks: { attempts: Record<string, unknown>[] }[];
+  } & Record<string, unknown>;
+  expect(Object.keys(body).sort()).toEqual(["candidate", "pull_request", "run", "tasks"]);
+  for (const task of body.tasks) {
+    for (const attempt of task.attempts) expect("evidence" in attempt).toBe(true);
+  }
+
+  const unknown = await request.get(`${urls.api}/runs/99999999-aaaa-4aaa-8aaa-000000000009`, {
+    headers,
+  });
+  expect(unknown.status()).toBe(404);
+  expect(((await unknown.json()) as { error: { code: string } }).error.code).toBe("unknown_run");
+});
+
+test("events always answer with a next, and a caught-up read echoes it", async ({
+  page,
+  request,
+}) => {
+  const long = await seedLong();
+  const bearer = bearerOf(page, urls.api);
+  await signIn(page);
+  const headers = { Authorization: await bearer };
+
+  const first = await request.get(`${urls.api}/runs/${long}/events?limit=10`, { headers });
+  const page1 = (await first.json()) as { items: unknown[]; next: string };
+  expect(Object.keys(page1).sort()).toEqual(["items", "next"]);
+  expect(page1.items).toHaveLength(10);
+  expect(typeof page1.next).toBe("string");
+  const rest = await request.get(`${urls.api}/runs/${long}/events?limit=200&after=${page1.next}`, {
+    headers,
+  });
+  const page2 = (await rest.json()) as { items: unknown[]; next: string };
+  expect(page2.items).toHaveLength(21);
+  const caught = await request.get(
+    `${urls.api}/runs/${long}/events?limit=200&after=${page2.next}`,
+    { headers },
+  );
+  const page3 = (await caught.json()) as { items: unknown[]; next: string };
+  expect(page3.items).toEqual([]);
+  expect(page3.next).toBe(page2.next);
+});
+
+test("a preflight from the dashboard needs no token, and any other request still does", async ({
+  request,
+}) => {
+  const preflight = await request.fetch(`${urls.api}/runs`, {
+    method: "OPTIONS",
+    headers: {
+      Origin: urls.dashboard,
+      "Access-Control-Request-Method": "GET",
+      "Access-Control-Request-Headers": "authorization",
+    },
+  });
+  expect(preflight.status()).toBe(204);
+  expect(preflight.headers()["access-control-allow-origin"]).toBe(urls.dashboard);
+
+  const bare = await request.get(`${urls.api}/runs`, { headers: { Origin: urls.dashboard } });
+  expect(bare.status()).toBe(401);
+  expect(bare.headers()["access-control-allow-origin"]).toBe(urls.dashboard);
+
+  const stranger = await request.fetch(`${urls.api}/runs`, {
+    method: "OPTIONS",
+    headers: {
+      Origin: "https://evil.example.com",
+      "Access-Control-Request-Method": "GET",
+    },
+  });
+  expect(stranger.status()).toBe(401);
+  expect(stranger.headers()["access-control-allow-origin"]).toBeUndefined();
+});

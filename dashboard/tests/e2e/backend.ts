@@ -1,0 +1,111 @@
+// The real stack, started by tests/real/harness.py: the API under uvicorn over DynamoDB Local and
+// RustFS, the local identity provider, and a static server for the built dashboard. The control
+// server seeds runs through the real code paths and adjusts the identity provider.
+const ports = {
+  dashboard: process.env["E2E_DASHBOARD_PORT"] ?? "47173",
+  api: process.env["E2E_API_PORT"] ?? "47174",
+  auth: process.env["E2E_IDP_PORT"] ?? "47175",
+  control: process.env["E2E_CONTROL_PORT"] ?? "47176",
+};
+
+export const urls = {
+  dashboard: `http://localhost:${ports.dashboard}`,
+  api: `http://localhost:${ports.api}`,
+  auth: `http://127.0.0.1:${ports.auth}`,
+  control: `http://localhost:${ports.control}`,
+};
+
+export interface Seeded {
+  question: string;
+  publishing: string;
+  running: string;
+  pullRequest: string;
+  failed: string;
+  cancelled: string;
+}
+
+async function control<T>(path: string, body: unknown = {}): Promise<T> {
+  const response = await fetch(`${urls.control}${path}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (!response.ok)
+    throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
+  return (await response.json()) as T;
+}
+
+async function seeded<T>(scenario: string): Promise<T> {
+  return (await control<{ ids: T }>("/seed", { scenario })).ids;
+}
+
+/** One run in each state the Runs screen groups. */
+export const seedDefault = (): Promise<Seeded> => seeded<Seeded>("default");
+
+/** The default runs and 60 more that merged, so the list needs a second page. */
+export const seedPaged = (): Promise<Seeded & { archive: string[] }> =>
+  seeded<Seeded & { archive: string[] }>("paged");
+
+/** A run whose history is the submission and 30 numbered moves. */
+export const seedLong = async (): Promise<string> => (await seeded<{ long: string }>("long")).long;
+
+/** A run whose history is the submission and 450 numbered moves. */
+export const seedLongLarge = async (): Promise<string> =>
+  (await seeded<{ long: string }>("long-large")).long;
+
+export const seedEmpty = async (): Promise<void> => {
+  await seeded<object>("empty");
+};
+
+export const addFinished = async (count: number): Promise<void> => {
+  await control("/add-finished", { count });
+};
+
+export const extendLong = async (events: number): Promise<void> => {
+  await control("/extend-long", { events });
+};
+
+export interface IdpSettings {
+  authorize_mode?: "ok" | "error";
+  expires_in?: number;
+  access_overrides?: Record<string, unknown>;
+  revoke_status?: number;
+}
+
+export async function idpMode(settings: IdpSettings): Promise<void> {
+  await control("/idp", settings);
+}
+
+export async function idpReset(): Promise<void> {
+  await control("/idp/reset");
+}
+
+export async function idpState(): Promise<{
+  tokenRequests: string[];
+  revoked: string[];
+  logouts: string[];
+}> {
+  const response = await fetch(`${urls.control}/idp`);
+  return (await response.json()) as {
+    tokenRequests: string[];
+    revoked: string[];
+    logouts: string[];
+  };
+}
+
+export const stopApi = async (): Promise<void> => {
+  await control("/api/stop");
+};
+
+export const startApi = async (): Promise<void> => {
+  await control("/api/start");
+};
+
+/** How many delayed shell responses the server has finished sending since the delay was set. */
+export async function shellServed(): Promise<number> {
+  const response = await fetch(`${urls.dashboard}/__delay`);
+  return ((await response.json()) as { served: number }).served;
+}
+
+export async function shellDelay(ms: number): Promise<void> {
+  await fetch(`${urls.dashboard}/__delay?ms=${ms}`, { method: "POST" });
+}

@@ -32,6 +32,23 @@ data "aws_cloudfront_cache_policy" "optimized" {
   name = "Managed-CachingOptimized"
 }
 
+locals {
+  # The API origin is a pattern: naming the API here would make a cycle through its CORS origin.
+  dashboard_csp = join("; ", [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self'",
+    "font-src 'self'",
+    "connect-src 'self' https://*.execute-api.${var.region}.amazonaws.com ${local.auth_url}",
+    "manifest-src 'self'",
+    "worker-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ])
+}
+
 resource "aws_cloudfront_response_headers_policy" "dashboard" {
   name = "${var.name_prefix}-dashboard"
 
@@ -54,6 +71,11 @@ resource "aws_cloudfront_response_headers_policy" "dashboard" {
     referrer_policy {
       referrer_policy = "no-referrer"
       override        = true
+    }
+
+    content_security_policy {
+      content_security_policy = local.dashboard_csp
+      override                = true
     }
   }
 }

@@ -1,0 +1,184 @@
+import {
+  extendLong,
+  seedDefault,
+  seedEmpty,
+  seedLong,
+  seedLongLarge,
+  type Seeded,
+} from "./backend.ts";
+import {
+  advanceUntil,
+  advanceUntilRequest,
+  expect,
+  expectAccessible,
+  quiesce,
+  shot,
+  signIn,
+  test,
+} from "./helpers.ts";
+
+const PULL_REQUEST = "https://github.com/sean-reid/relay-demo/pull/12";
+let ids: Seeded;
+
+test.beforeEach(async () => {
+  ids = await seedDefault();
+});
+
+test("run detail shows the header, state, tasks, candidate, and history", async ({
+  page,
+}, info) => {
+  await signIn(page, `/runs/${ids.publishing}`);
+  await expect(page.getByRole("heading", { name: "iso-durations", level: 1 })).toBeVisible();
+  const sub = page.locator(".sub.mono");
+  await expect(sub).toContainText(ids.publishing.slice(0, 8));
+  await expect(sub).toContainText(/OWNER\/REPO@[0-9a-f]{8} → main/);
+
+  const state = page.getByRole("region", { name: "State" });
+  await expect(state).toContainText("ready to publish");
+  await expect(state).toContainText("$6.00 run budget");
+  await expect(page.getByRole("link", { name: "View pull request" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /open pull request/i })).toHaveCount(0);
+
+  const api = page.locator("article", { has: page.getByRole("heading", { name: "api" }) });
+  await expect(api).toContainText("accepted");
+  await expect(api).toContainText("code · standard-code@1");
+  await expect(api).toContainText("Attempt 1 · sonnet · medium");
+  await expect(api).toContainText("5 turns · 3 requests · 40,792 in / 3,058 out");
+  await expect(api).toContainText("$0.0792");
+  await expect(api).toContainText("Checks: api-has-reach passed");
+  await expect(api).toContainText("1 of 1");
+
+  const cli = page.locator("article", { has: page.getByRole("heading", { name: "cli" }) });
+  await expect(cli).toContainText("accepted");
+  await expect(cli).toContainText("Attempt 1");
+  await expect(cli).not.toContainText("turns");
+
+  const guide = page.locator("article", { has: page.getByRole("heading", { name: "guide" }) });
+  await expect(guide).toContainText("documentation · grounded-writing@1 · after api, cli");
+
+  await expect(page.getByRole("heading", { name: "Candidate" })).toBeVisible();
+  await expect(page.getByText(/^head [0-9a-f]{8}$/)).toBeVisible();
+  await expect(page.getByText(/Combined checks: api-has-reach passed/)).toBeVisible();
+
+  const history = page.locator(".timeline li");
+  await expect(history.first()).toContainText("publishing");
+  await expect(history.last()).toContainText("queued");
+  await expect(history.last()).toContainText("the owner submitted this exact revision");
+  await expect(history.last()).toContainText("owner");
+  expect(await history.count()).toBeGreaterThan(8);
+  await shot(page, info, "run-detail");
+  await expectAccessible(page);
+});
+
+test("a run with a pull request links to it", async ({ page }, info) => {
+  await signIn(page, `/runs/${ids.pullRequest}`);
+  const link = page.getByRole("link", { name: "View pull request" });
+  await expect(link).toHaveAttribute("href", PULL_REQUEST);
+  await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(page.getByRole("region", { name: "State" })).toContainText("pull request");
+  await shot(page, info, "run-detail-pr");
+});
+
+test("a run waiting on the owner shows its blocked task", async ({ page }, info) => {
+  await signIn(page, `/runs/${ids.question}`);
+  await expect(page.getByRole("region", { name: "State" })).toContainText("question");
+  const api = page.locator("article", { has: page.getByRole("heading", { name: "api" }) });
+  await expect(api).toContainText("blocked");
+  await expect(api).toContainText("Blocked:");
+  await expect(page.locator(".timeline li").first()).toContainText("needs input");
+  await shot(page, info, "run-detail-question");
+});
+
+test("a run nothing has started on says so", async ({ page }, info) => {
+  await signIn(page, `/runs/${ids.running}`);
+  await expect(page.getByRole("region", { name: "State" })).toContainText("running");
+  for (const task of ["api", "cli", "guide"]) {
+    const card = page.locator("article", { has: page.getByRole("heading", { name: task }) });
+    await expect(card).toContainText("not started");
+    await expect(card).toContainText("No attempt has started.");
+  }
+  await shot(page, info, "run-detail-bare");
+});
+
+test("reloading a deep link keeps the screen", async ({ page }) => {
+  await signIn(page, `/runs/${ids.publishing}`);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "iso-durations", level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/runs/${ids.publishing}$`));
+  await page.goto("/budget");
+  await expect(page.getByRole("heading", { name: "Budget", level: 1 })).toBeVisible();
+});
+
+test("an unknown run says it does not exist", async ({ page }, info) => {
+  await signIn(page, "/runs/99999999-aaaa-4aaa-8aaa-000000000009");
+  await expect(page.getByRole("heading", { name: "Run not found" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Back to runs" })).toBeVisible();
+  await shot(page, info, "run-unknown");
+});
+
+test("a run with more than 200 events shows the newest first", async ({ page }) => {
+  const long = await seedLongLarge();
+  const afters: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/events")) afters.push(url.searchParams.get("after") ?? "");
+  });
+  await signIn(page, `/runs/${long}`);
+  const history = page.locator(".timeline li");
+  await expect(history).toHaveCount(451);
+  await expect(history.first()).toContainText("event 450");
+  await expect(history.last()).toContainText("the owner submitted this exact revision");
+  expect(afters).toHaveLength(3);
+  expect(afters[0]).toBe("");
+});
+
+test("a caught-up poll makes one events request and appends only what is new", async ({ page }) => {
+  const long = await seedLong();
+  await page.clock.install();
+  await signIn(page, `/runs/${long}`);
+  const history = page.locator(".timeline li");
+  await expect(history).toHaveCount(31);
+
+  const seen: { after: string | null; items: number; next: string }[] = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (!url.pathname.endsWith("/events")) return;
+    response
+      .json()
+      .then((body: { items: unknown[]; next: string }) => {
+        seen.push({
+          after: url.searchParams.get("after"),
+          items: body.items.length,
+          next: body.next,
+        });
+      })
+      .catch(() => undefined);
+  });
+
+  await advanceUntilRequest(page, (url) => url.pathname.endsWith("/events"));
+  await expect.poll(() => seen.length).toBe(1);
+  await quiesce(page);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.after).not.toBeNull();
+  expect(seen[0]?.items).toBe(0);
+  expect(seen[0]?.next).toBe(seen[0]?.after);
+  await expect(history).toHaveCount(31);
+
+  await extendLong(2);
+  seen.length = 0;
+  await advanceUntil(page, async () => (await history.count()) === 33);
+  const fetched = seen.filter((read) => read.items > 0);
+  expect(fetched).toHaveLength(1);
+  expect(fetched[0]?.items).toBe(2);
+  expect(seen.every((read) => read.after !== null)).toBe(true);
+  await expect(history.first()).toContainText("event 32");
+});
+
+test("an empty list says there are no runs yet", async ({ page }, info) => {
+  await seedEmpty();
+  await signIn(page);
+  await expect(page.getByRole("heading", { name: "No runs yet" })).toBeVisible();
+  await expect(page.locator(".run-card")).toHaveCount(0);
+  await shot(page, info, "runs-empty");
+  await expectAccessible(page);
+});

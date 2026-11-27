@@ -1,0 +1,103 @@
+export type RunState =
+  | "draft"
+  | "preflight"
+  | "ready"
+  | "needs_input"
+  | "queued"
+  | "running"
+  | "verifying"
+  | "publishing"
+  | "paused"
+  | "merged"
+  | "completed_with_pr"
+  | "incomplete"
+  | "failed"
+  | "cancelled";
+
+export interface RunRecord {
+  run_id: string;
+  project_id: string;
+  repository: string;
+  source_commit: string;
+  target_branch: string;
+  budget_total_usd: string;
+  state: RunState;
+  version: number;
+  submitted_at: string;
+  updated_at: string;
+  deadline_at: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  next: string | null;
+}
+
+export interface CheckRecord {
+  check_id: string;
+  outcome: string;
+  detail: string;
+}
+
+export interface AttemptEvidence {
+  model: string | null;
+  effort: string | null;
+  turns: number | null;
+  requests: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  ledger_usd: string | null;
+}
+
+export interface AttemptRecord {
+  attempt_id: string;
+  number: number;
+  state: string;
+  failure_category: string | null;
+  detail: string;
+  checks: CheckRecord[];
+  evidence?: AttemptEvidence | null;
+}
+
+export interface TaskRecord {
+  state: string;
+  blocker: string;
+}
+
+export interface RunTask {
+  id: string;
+  kind: string;
+  depends_on: string[];
+  environment: string;
+  route_policy: string;
+  model_budget_usd: string;
+  checks: string[];
+  record: TaskRecord | null;
+  attempts: AttemptRecord[];
+}
+
+export interface Candidate {
+  base_commit: string;
+  head: string;
+  integrated: { task_id: string; attempt_id: string }[];
+  checks: CheckRecord[];
+}
+
+export interface RunDetail {
+  run: RunRecord;
+  tasks: RunTask[];
+  candidate: Candidate | null;
+  pull_request: string | null;
+}
+
+export interface RunEvent {
+  event_id: string;
+  at: string;
+  actor: { kind: string; id: string };
+  entity: "run" | "task" | "attempt";
+  task_id: string | null;
+  attempt_id: string | null;
+  prior_state: string;
+  new_state: string;
+  rationale: string;
+}

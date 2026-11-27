@@ -63,6 +63,20 @@ def test_token_near_expiry_is_refreshed_and_the_old_refresh_token_kept(idp: Fake
     assert expected - 2 <= stored.expires_at <= expected
 
 
+def test_a_refresh_that_returns_an_id_token_is_read_for_the_email(idp: FakeIdp) -> None:
+    idp.grant_refresh("refresh-1")
+    idp.refresh_id_token = True
+    store = MemoryStore()
+    seed(idp, store, left=60)
+    token = access_token(config(idp), store, idp.now())
+    assert token in idp.issued
+    assert len(idp.issued) == 2
+    stored = Tokens.load(store.get(CLIENT_ID))
+    assert stored is not None
+    assert stored.email == "owner@example.com"
+    assert stored.refresh_token == "refresh-1"
+
+
 def test_a_new_refresh_token_replaces_the_old_one(idp: FakeIdp) -> None:
     idp.grant_refresh("refresh-1")
     idp.rotate_refresh = True
