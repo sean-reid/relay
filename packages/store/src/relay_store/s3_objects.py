@@ -33,8 +33,7 @@ _CONFLICT_RETRIES = 5
 
 
 class S3Objects:
-    """The objects of one bucket. Every request runs under the deadline of the enclosing
-    `bounded` scope, and fails with a StoreError."""
+    """The objects of one bucket. Inside a `bounded` scope every request shares its deadline."""
 
     def __init__(self, bucket: str, client: "S3Client", deadline: float) -> None:
         self.bucket = bucket
