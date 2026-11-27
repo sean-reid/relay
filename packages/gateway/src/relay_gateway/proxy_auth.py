@@ -17,14 +17,14 @@ def _refuse(message: str, code: int) -> ProxyException:
     return ProxyException(message=message, type=kind, param=None, code=code)
 
 
-async def user_api_key_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
+async def user_api_key_auth(request: Request, api_key: str | None) -> UserAPIKeyAuth:
     from relay_gateway.proxy_hooks import registered
 
     gateway = current()
     if not registered():
         raise _refuse("the metering hook is not installed; nothing is served", 403)
-    token = api_key.removeprefix("Bearer ").strip()
-    binding = gateway.credentials.resolve(token, gateway.clock())
+    token = (api_key or "").removeprefix("Bearer ").strip()
+    binding = gateway.credentials.resolve(token, gateway.clock()) if token else None
     if binding is None:
         raise _refuse("unknown, expired, or revoked attempt credential", 401)
     if request.url.path not in _ALLOWED_PATHS:
