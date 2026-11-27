@@ -11,7 +11,7 @@ import {
 } from "../decisions/list.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
-import { formatClock, formatCount, formatMoney, shortId } from "../format.ts";
+import { formatClock, formatCount, formatSpend, shortId } from "../format.ts";
 import { Poller } from "../poll.ts";
 import { runPath } from "../router.ts";
 import { pageHeader, pill } from "./chrome.ts";
@@ -29,7 +29,7 @@ function row(label: string, value: string): HTMLElement {
 export function decisionCard(item: Decision, now: number): HTMLElement {
   const chosen = choice(item);
   const cost = [
-    item.ledger_usd === null ? null : formatMoney(item.ledger_usd),
+    item.ledger_usd === null ? null : formatSpend(item.ledger_usd),
     item.turns === null ? null : `${formatCount(item.turns)} turns`,
   ].filter((part): part is string => part !== null);
   return h(

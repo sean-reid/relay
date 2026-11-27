@@ -30,7 +30,7 @@ test("attempts are cards, newest first, with what was chosen and what it cost", 
   await expect(second).toContainText("standard-code@1");
   await expect(second).toContainText("sonnet · medium");
   await expect(second).toContainText("static table");
-  await expect(second).toContainText("$0.031 · 5 turns");
+  await expect(second).toContainText("$0.0310 · 5 turns");
   const keys = await page
     .locator(".decision")
     .evaluateAll((cards) => cards.map((card) => card.getAttribute("data-key")));

@@ -7,6 +7,21 @@ export function formatMoney(amount: string): string {
   return `$${whole}.${fraction}`;
 }
 
+/**
+ * Spend on the Budget and Decisions screens: dollars to four decimal places, rounded half up,
+ * thousands grouped, and "<$0.0001" for a non-zero amount below that.
+ */
+export function formatSpend(amount: string): string {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
+  if (match === null) return amount;
+  const nanos =
+    BigInt(match[1] ?? "0") * 1_000_000_000n + BigInt((match[2] ?? "").padEnd(9, "0").slice(0, 9));
+  const units = (nanos + 50_000n) / 100_000n;
+  if (units === 0n) return nanos === 0n ? "$0.0000" : "<$0.0001";
+  const whole = (units / 10_000n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `$${whole}.${(units % 10_000n).toString().padStart(4, "0")}`;
+}
+
 export function formatCount(value: number): string {
   return value.toLocaleString("en-US");
 }

@@ -5,6 +5,7 @@ import {
   formatCount,
   formatDate,
   formatMoney,
+  formatSpend,
   relativeTime,
   shortId,
 } from "./format.ts";
@@ -31,6 +32,31 @@ describe("formatMoney", () => {
 
   it("returns what it cannot parse, unchanged", () => {
     expect(formatMoney("n/a")).toBe("n/a");
+  });
+});
+
+describe("formatSpend", () => {
+  it("shows four places for every amount", () => {
+    expect(formatSpend("0.50")).toBe("$0.5000");
+    expect(formatSpend("5.00")).toBe("$5.0000");
+    expect(formatSpend("0.2118")).toBe("$0.2118");
+    expect(formatSpend("0")).toBe("$0.0000");
+  });
+
+  it("rounds half up from nanodollars without a float", () => {
+    expect(formatSpend("0.00005")).toBe("$0.0001");
+    expect(formatSpend("0.000049999")).toBe("<$0.0001");
+    expect(formatSpend("0.123449999")).toBe("$0.1234");
+    expect(formatSpend("999999999.999999999")).toBe("$1,000,000,000.0000");
+  });
+
+  it("marks a non-zero amount that rounds to nothing", () => {
+    expect(formatSpend("0.000000001")).toBe("<$0.0001");
+  });
+
+  it("groups thousands and returns what it cannot parse unchanged", () => {
+    expect(formatSpend("12345.6")).toBe("$12,345.6000");
+    expect(formatSpend("n/a")).toBe("n/a");
   });
 });
 

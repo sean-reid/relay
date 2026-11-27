@@ -27,12 +27,12 @@ async function inBothSchemes(
 test("the month's spend is the headline with a meter against the limit", async ({ page }, info) => {
   await seedSpend();
   await signIn(page, "/budget");
-  const hero = page.getByRole("region", { name: "Spent this month" });
+  const hero = page.getByRole("region", { name: "Spent or held this month" });
   await expect(hero).toContainText("$0.7118");
-  await expect(hero).toContainText("14.2% of $5.00 limit");
+  await expect(hero).toContainText("14.2% of $5.0000 limit");
   await expect(hero).toContainText("$4.2882 left");
   const meter = hero.getByRole("meter", { name: "Spent against the monthly limit" });
-  await expect(meter).toHaveAttribute("aria-valuetext", "14.2% of $5.00 limit");
+  await expect(meter).toHaveAttribute("aria-valuetext", "14.2% of $5.0000 limit");
   await expect(page.getByRole("heading", { name: "Budget", level: 1 })).toBeVisible();
   await expect(
     page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Budget" }),
@@ -46,7 +46,7 @@ test("settled and held are two tiles, with runs and the cost per accepted attemp
   await seedSpend();
   await signIn(page, "/budget");
   await expect(page.locator('[data-tile="settled"]')).toContainText("$0.2118");
-  await expect(page.locator('[data-tile="held"]')).toContainText("$0.50");
+  await expect(page.locator('[data-tile="held"]')).toContainText("$0.5000");
   await expect(page.locator('[data-tile="runs"]')).toContainText("4");
   await expect(page.locator('[data-tile="accepted"]')).toContainText("$0.0424");
 });
@@ -75,8 +75,8 @@ test("the per-run table lists each run by spend and links to it", async ({ page 
   await expect(rows.nth(2)).toContainText("durations-retry");
   await expect(rows.nth(2)).toContainText("$0.0534");
   await expect(rows.nth(3)).toContainText("store-seam");
-  await expect(rows.nth(3)).toContainText("$0.50");
-  await expect(rows.nth(3)).toContainText("$0.50 held");
+  await expect(rows.nth(3)).toContainText("$0.5000");
+  await expect(rows.nth(3)).toContainText("$0.5000 held");
   await rows.nth(2).getByRole("link").click();
   await expect(page).toHaveURL(new RegExp(`/runs/${ids.retried}$`));
 });
@@ -88,9 +88,9 @@ test("the previous month holds only what that month spent", async ({ page }) => 
   await expect(next).toBeDisabled();
   await page.getByRole("button", { name: "Previous month" }).click();
   await expect(next).toBeEnabled();
-  const hero = page.getByRole("region", { name: "Spent this month" });
-  await expect(hero).toContainText("$3.00");
-  await expect(hero).toContainText("60% of $5.00 limit");
+  const hero = page.getByRole("region", { name: "Spent or held this month" });
+  await expect(hero).toContainText("$3.0000");
+  await expect(hero).toContainText("60% of $5.0000 limit");
   await expect(page.locator('[data-tile="runs"]')).toContainText("1");
   await expect(page.locator("table.table tbody tr")).toHaveCount(1);
   await next.click();
@@ -102,7 +102,7 @@ test("with no limit set the figure is plain and there is no meter", async ({ pag
   await seedSpend();
   await monthLimit(null);
   await signIn(page, "/budget");
-  const hero = page.getByRole("region", { name: "Spent this month" });
+  const hero = page.getByRole("region", { name: "Spent or held this month" });
   await expect(hero).toContainText("$0.7118");
   await expect(hero).toContainText("No monthly limit is set.");
   await expect(hero.getByRole("meter")).toHaveCount(0);
@@ -115,7 +115,8 @@ test("a limit that is spent shows how far over", async ({ page }) => {
   await seedSpend();
   await monthLimit("0.50");
   await signIn(page, "/budget");
-  const hero = page.getByRole("region", { name: "Spent this month" });
+  const hero = page.getByRole("region", { name: "Spent or held this month" });
+  await expect(hero).toContainText("142.3% of $0.5000 limit");
   await expect(hero).toContainText("$0.2118 over");
   await expect(hero.getByRole("meter")).toHaveAttribute("aria-valuenow", "100");
 });
@@ -128,7 +129,9 @@ test("evidence that could not be read is said in a line above the figures", asyn
   await expect(page.locator("[data-unusable]")).toContainText(
     "1 evidence record could not be read and is left out, so these figures may be low.",
   );
-  await expect(page.getByRole("region", { name: "Spent this month" })).toContainText("$0.7118");
+  await expect(page.getByRole("region", { name: "Spent or held this month" })).toContainText(
+    "$0.7118",
+  );
   await shot(page, info, "budget-unusable");
 });
 
@@ -136,7 +139,7 @@ test("a month with nothing recorded says so", async ({ page }, info) => {
   await seedEmpty();
   await signIn(page, "/budget");
   await expect(page.locator("[data-empty]")).toContainText("No attempts were recorded in");
-  await expect(page.locator('[data-tile="settled"]')).toContainText("$0.00");
+  await expect(page.locator('[data-tile="settled"]')).toContainText("$0.0000");
   await expect(page.locator('[data-tile="accepted"]')).toContainText("None yet");
   await expect(page.getByRole("heading", { name: "By model" })).toHaveCount(0);
   await shot(page, info, "budget-empty");
@@ -173,7 +176,7 @@ test("the figures follow a new attempt on the next poll without a reload", async
   await seedDefault();
   await page.clock.install();
   await signIn(page, "/budget");
-  const hero = page.getByRole("region", { name: "Spent this month" });
+  const hero = page.getByRole("region", { name: "Spent or held this month" });
   await expect(hero).toContainText("$0.1584");
   await seedSpend();
   await advanceUntil(page, async () => (await hero.textContent())?.includes("$0.7118") ?? false);

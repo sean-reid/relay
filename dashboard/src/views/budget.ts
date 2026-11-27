@@ -16,7 +16,7 @@ import {
 } from "../budget/summary.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
-import { formatCount, formatMoney, relativeTime } from "../format.ts";
+import { formatCount, formatSpend, relativeTime } from "../format.ts";
 import { Poller } from "../poll.ts";
 import { runPath } from "../router.ts";
 import { pageHeader } from "./chrome.ts";
@@ -52,12 +52,12 @@ function tile(label: string, value: string, key: string): HTMLElement {
 function hero(budget: Budget): HTMLElement {
   const used = limitUse(budget);
   const total = fromNanos(spent(budget));
-  const limit = formatMoney(budget.limit_usd ?? "0.00");
+  const limit = formatSpend(budget.limit_usd ?? "0");
   return h(
     "section",
-    { class: "card", "aria-label": "Spent this month" },
-    h("span", { class: "m" }, "Spent this month"),
-    h("span", { class: "hero" }, formatMoney(total)),
+    { class: "card", "aria-label": "Spent or held this month" },
+    h("span", { class: "m" }, "Spent or held this month"),
+    h("span", { class: "hero" }, formatSpend(total)),
     ...(used === null
       ? [h("p", { class: "m" }, "No monthly limit is set.")]
       : [
@@ -70,7 +70,7 @@ function hero(budget: Budget): HTMLElement {
             "div",
             { class: "row m" },
             h("span", {}, `${used.percent} of ${limit} limit`),
-            h("span", {}, `${formatMoney(used.remaining)} ${used.over ? "over" : "left"}`),
+            h("span", {}, `${formatSpend(used.remaining)} ${used.over ? "over" : "left"}`),
           ),
         ]),
   );
@@ -88,7 +88,7 @@ function modelRows(meters: Meter[]): HTMLElement {
           "div",
           { class: "row" },
           h("span", {}, item.label),
-          h("span", {}, formatMoney(item.amount)),
+          h("span", {}, formatSpend(item.amount)),
         ),
         meterBar(`${item.label} share of spend`, item.fill, `${item.percent} of the month`),
         h("span", { class: "m" }, `${item.percent} of the month`),
@@ -145,8 +145,8 @@ function runTable(budget: Budget): HTMLElement {
             h(
               "td",
               { class: "num" },
-              formatMoney(fromNanos(toNanos(item.settled_usd) + held)),
-              held > 0n && h("span", { class: "m block" }, `${formatMoney(item.held_usd)} held`),
+              formatSpend(fromNanos(toNanos(item.settled_usd) + held)),
+              held > 0n && h("span", { class: "m block" }, `${formatSpend(item.held_usd)} held`),
             ),
           );
         }),
@@ -273,12 +273,12 @@ export function budgetScreen(ctx: Ctx): Screen {
       h(
         "div",
         { class: "tiles" },
-        tile("Settled", formatMoney(budget.settled_usd), "settled"),
-        tile("Held by running work", formatMoney(budget.held_usd), "held"),
+        tile("Settled", formatSpend(budget.settled_usd), "settled"),
+        tile("Held by running work", formatSpend(budget.held_usd), "held"),
         tile("Runs this month", formatCount(budget.by_run.length), "runs"),
         tile(
           "Cost per accepted attempt",
-          accepted === null ? "None yet" : formatMoney(accepted),
+          accepted === null ? "None yet" : formatSpend(accepted),
           "accepted",
         ),
       ),

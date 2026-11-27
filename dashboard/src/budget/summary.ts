@@ -42,10 +42,15 @@ export function costPerAccepted(budget: Budget): string | null {
   return fromNanos(((each + step / 2n) / step) * step);
 }
 
-/** Tenths of a percent of `whole` that `part` makes, rounded down, never above 1000. */
+/** Tenths of a percent of `whole` that `part` makes, rounded down, and over 1000 when part is more. */
 export function tenths(part: bigint, whole: bigint): number {
   if (whole <= 0n) return 0;
-  return Math.min(1000, Number((part * 1000n) / whole));
+  return Number((part * 1000n) / whole);
+}
+
+/** The width of a bar for `part` of `whole`, capped at full. */
+function fillOf(part: bigint, whole: bigint): number {
+  return Math.min(100, tenths(part, whole) / 10);
 }
 
 export function formatPercent(part: bigint, whole: bigint): string {
@@ -68,7 +73,7 @@ function meter(label: string, item: Spend, total: bigint): Meter {
     label,
     amount: fromNanos(amount),
     percent: formatPercent(amount, total),
-    fill: tenths(amount, total) / 10,
+    fill: fillOf(amount, total),
   };
 }
 
@@ -97,7 +102,7 @@ export function limitUse(budget: Budget): Limit | null {
   const over = used > limit;
   const none = limit === 0n;
   return {
-    fill: none ? (used > 0n ? 100 : 0) : tenths(used, limit) / 10,
+    fill: none ? (used > 0n ? 100 : 0) : fillOf(used, limit),
     percent: none ? (used > 0n ? "over" : "0%") : formatPercent(used, limit),
     remaining: fromNanos(over ? used - limit : limit - used),
     over,

@@ -72,7 +72,13 @@ describe("limitUse", () => {
 
   it("reports an overrun and caps the meter at full", () => {
     const use = limitUse(budget({ settled_usd: "6.00", held_usd: "0.50" }));
-    expect(use).toEqual({ fill: 100, percent: "100%", remaining: "1.50", over: true });
+    expect(use).toEqual({ fill: 100, percent: "130%", remaining: "1.50", over: true });
+  });
+
+  it("shows the true percentage over the limit while the bar stays full", () => {
+    const use = limitUse(budget({ settled_usd: "7.25", held_usd: "0.00" }));
+    expect(use?.percent).toBe("145%");
+    expect(use?.fill).toBe(100);
   });
 
   it("copes with a limit of zero", () => {
