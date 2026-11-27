@@ -137,3 +137,31 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest -q -rs packages/api packages/cli/tests/test_remote.py packages/cli/tests/test_remote_client.py packages/cli/tests/test_remote_interrupt.py packages/store/tests/test_presign.py packages/store/tests/test_unavailable.py packages/store/tests/test_availability.py packages/store/tests/test_s3.py
       - run: scripts/package-api.sh
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dashboard-playwright
+          path: |
+            dashboard/playwright-report
+            dashboard/test-results
+          retention-days: 7
