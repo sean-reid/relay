@@ -1,5 +1,6 @@
 import socket
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,7 @@ def test_a_503_is_retried_after_the_wait_it_asks_for_and_then_surfaces(
 ) -> None:
     away = unreachable_inputs(tmp_path / "cache")
     waits: list[float] = []
-    with serve(make_app(Backend(cloud.records, away, cloud.scratch), idp)) as url:
+    with serve(make_app(replace(cloud, inputs=away), idp)) as url:
         client = ApiClient(url, lambda: access_token(idp), sleep=waits.append)
         index = Bundle().index().model_dump(mode="json")
         with pytest.raises(RemoteError) as caught:

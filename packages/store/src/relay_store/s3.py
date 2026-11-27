@@ -562,10 +562,10 @@ class S3Inputs:
             except StoreError:
                 raise
             except Exception as error:
-                if attempt + 1 < _ATTEMPTS and _transient(error):
+                if attempt + 1 < _ATTEMPTS and transient(error):
                     time.sleep(0.1 * 2**attempt)
                     continue
-                translated = _translate(error)
+                translated = translate(error)
                 if translated is None:
                     raise
                 raise translated from error
@@ -579,7 +579,7 @@ def _mapped() -> Iterator[None]:
     except StoreError:
         raise
     except Exception as error:
-        translated = _translate(error)
+        translated = translate(error)
         if translated is None:
             raise
         raise translated from error
@@ -593,11 +593,11 @@ def _status(error: ClientError) -> int:
     return int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
 
 
-def _transient(error: Exception) -> bool:
+def transient(error: Exception) -> bool:
     return isinstance(error, ClientError) and (_code(error) in _TRANSIENT or _status(error) >= 500)
 
 
-def _translate(error: Exception) -> StoreError | None:
+def translate(error: Exception) -> StoreError | None:
     """The StoreError an S3 failure becomes, or None for an exception that is not S3's."""
     if isinstance(error, ClientError):
         code = _code(error)
@@ -607,13 +607,13 @@ def _translate(error: Exception) -> StoreError | None:
             return _PreconditionError(f"S3 refused a conditional request ({code})")
         if _status(error) == 409 or code == "ConditionalRequestConflict":
             return _ConflictError(f"S3 reported a conflicting request ({code})")
-        if _transient(error):
+        if transient(error):
             return StoreUnavailableError(f"S3 is not answering: {code or _status(error)}")
         return StoreError(f"S3 refused the request: {code or _status(error)}")
     if isinstance(error, S3UploadFailedError):
         cause = error.__context__
         code = _code(cause) if isinstance(cause, ClientError) else "unknown"
-        if isinstance(cause, ClientError) and _transient(cause):
+        if isinstance(cause, ClientError) and transient(cause):
             return StoreUnavailableError(f"S3 is not answering: {code}")
         return StoreError(f"S3 refused the upload: {code}")
     if isinstance(error, BotoCoreError):

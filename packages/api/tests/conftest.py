@@ -8,6 +8,7 @@ from bundle_fixture import Bundle
 from cloud_fixtures import cloud as cloud
 from cloud_fixtures import dynamodb as dynamodb
 from cloud_fixtures import dynamodb_endpoint as dynamodb_endpoint
+from cloud_fixtures import evidence_bucket as evidence_bucket
 from cloud_fixtures import s3 as s3
 from cloud_fixtures import s3_endpoint as s3_endpoint
 from cloud_fixtures import table as table

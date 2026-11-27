@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 import httpx2
@@ -120,7 +121,7 @@ def test_store_unavailable_is_503_and_names_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     away = unreachable_inputs(tmp_path / "cache")
-    app = make_app(Backend(cloud.records, away, cloud.scratch), idp)
+    app = make_app(replace(cloud, inputs=away), idp)
     caplog.set_level(logging.DEBUG, logger="relay_api")
     with serve(app) as url:
         index = Bundle().index().model_dump(mode="json")
@@ -140,7 +141,7 @@ def test_a_store_refusal_that_is_not_an_outage_is_a_500_that_names_only_its_clas
     inputs = cloud.inputs
     assert isinstance(inputs, S3Inputs)
     missing = S3Inputs("relay-no-such-bucket-0", inputs.client, tmp_path / "cache")
-    app = make_app(Backend(cloud.records, missing, cloud.scratch), idp)
+    app = make_app(replace(cloud, inputs=missing), idp)
     caplog.set_level(logging.DEBUG, logger="relay_api")
     with serve(app) as url:
         index = Bundle().index().model_dump(mode="json")

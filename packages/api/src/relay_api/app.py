@@ -7,20 +7,20 @@ from relay_api.auth import Authenticate
 from relay_api.deps import Services
 from relay_api.guard import Guard
 from relay_api.routes import router
+from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
-from relay_store.scratch import Scratch
 
 
 def create_app(
     records: Records,
     inputs: Inputs,
-    scratch: Scratch,
+    evidence: EvidenceStore,
     authenticate: Authenticate,
     version: str,
 ) -> FastAPI:
-    """Build the app. Uploads are presigned, so the inputs half has to be S3."""
+    """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read."""
     if not isinstance(inputs, S3Inputs):
         raise TypeError("the API needs the S3 inputs store; the file store cannot presign uploads")
     app = FastAPI(
@@ -30,7 +30,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    app.state.services = Services(records, inputs, scratch, authenticate, version)
+    app.state.services = Services(records, inputs, evidence, authenticate, version)
     errors.install(app)
     app.add_middleware(Guard, authenticate=authenticate)
     app.include_router(router)

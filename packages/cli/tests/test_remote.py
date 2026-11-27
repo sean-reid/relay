@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +140,7 @@ def test_a_file_replaced_in_the_bucket_before_the_run_is_queued_is_a_422_with_pr
             return super().finalize(upload_id, keep)
 
     swapped = Replacing(inputs.bucket, inputs.client, inputs.cache)
-    with serve(make_app(Backend(cloud.records, swapped, cloud.scratch), idp)) as url:
+    with serve(make_app(replace(cloud, inputs=swapped), idp)) as url:
         monkeypatch.setenv("RELAY_API_URL", url)
         monkeypatch.setenv("RELAY_AUTH_URL", idp.url)
         monkeypatch.setenv("RELAY_AUTH_ISSUER", idp.issuer)
@@ -214,7 +215,7 @@ def test_status_and_report_match_the_store_for_a_full_id_and_a_prefix(
     configured: str, prepared: Path, cloud: Backend
 ) -> None:
     identifier = run_id(cli("submit", str(prepared)))
-    data = reports.build(*cloud, identifier)
+    data = reports.build(cloud.records, cloud.inputs, cloud.evidence, identifier)
     for reference in (identifier, identifier[:8]):
         assert cli("status", reference).output == reports.status(data)
         assert cli("report", reference).output == reports.render(data)

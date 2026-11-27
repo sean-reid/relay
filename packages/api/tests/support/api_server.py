@@ -28,7 +28,7 @@ WRITE_ONLY = f"openid email {RESOURCE}/runs:write"
 
 def make_app(cloud: Backend, idp: FakeIdp, client_ids: tuple[str, ...] = (CLIENT_ID,)) -> FastAPI:
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
-    return create_app(cloud.records, cloud.inputs, cloud.scratch, auth, "test")
+    return create_app(cloud.records, cloud.inputs, cloud.evidence, auth, "test")
 
 
 @contextmanager

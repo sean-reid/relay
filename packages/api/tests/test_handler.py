@@ -74,6 +74,7 @@ def event(
 def lambda_environment(
     cloud: Backend,
     s3: S3Inputs,
+    evidence_bucket: str,
     table: str,
     dynamodb_endpoint: str,
     s3_endpoint: str,
@@ -82,6 +83,7 @@ def lambda_environment(
 ) -> None:
     monkeypatch.setenv("RELAY_TABLE_NAME", table)
     monkeypatch.setenv("RELAY_INPUTS_BUCKET", s3.bucket)
+    monkeypatch.setenv("RELAY_EVIDENCE_BUCKET", evidence_bucket)
     monkeypatch.setenv("RELAY_WORK", str(tmp_path / "work"))
     monkeypatch.setenv("RELAY_AWS_ENDPOINT_DYNAMODB", dynamodb_endpoint)
     monkeypatch.setenv("RELAY_AWS_ENDPOINT_S3", s3_endpoint)

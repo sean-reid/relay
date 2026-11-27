@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +51,7 @@ def test_a_submit_retried_after_a_failure_between_finalize_and_submit_queues_one
             return super().manifest(content_sha256)
 
     flaky = Failing(inputs.bucket, inputs.client, inputs.cache)
-    with serve(make_app(Backend(cloud.records, flaky, cloud.scratch), idp)) as url:
+    with serve(make_app(replace(cloud, inputs=flaky), idp)) as url:
         upload_id = upload(url, idp, bundle)
         first = queue(url, idp, "retried", upload_id=upload_id)
         assert first.status_code == 503
@@ -103,6 +104,7 @@ def test_the_lambda_stores_have_a_deadline_inside_the_function_timeout(
     cloud: Backend,
     table: str,
     s3: S3Inputs,
+    evidence_bucket: str,
     dynamodb_endpoint: str,
     s3_endpoint: str,
     tmp_path: Path,
@@ -110,6 +112,7 @@ def test_the_lambda_stores_have_a_deadline_inside_the_function_timeout(
     environ = {
         "RELAY_TABLE_NAME": table,
         "RELAY_INPUTS_BUCKET": s3.bucket,
+        "RELAY_EVIDENCE_BUCKET": evidence_bucket,
         "RELAY_WORK": str(tmp_path / "work"),
         "RELAY_AWS_ENDPOINT_DYNAMODB": dynamodb_endpoint,
         "RELAY_AWS_ENDPOINT_S3": s3_endpoint,

@@ -7,16 +7,16 @@ from fastapi import Depends, Request
 
 from relay_api.auth import Authenticate, Principal
 from relay_api.guard import PRINCIPAL
+from relay_store.evidence import EvidenceStore
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
-from relay_store.scratch import Scratch
 
 
 @dataclass(frozen=True)
 class Services:
     records: Records
     inputs: S3Inputs
-    scratch: Scratch
+    evidence: EvidenceStore
     authenticate: Authenticate
     version: str
 

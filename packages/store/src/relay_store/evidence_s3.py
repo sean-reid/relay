@@ -29,7 +29,7 @@ from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_store.errors import StoreError
+from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import (
     ATTEMPT_ID,
     MAX_EVIDENCE_BYTES,
@@ -42,7 +42,7 @@ from relay_store.evidence import (
     names,
     parse,
 )
-from relay_store.s3 import ObjectMissingError, _transient, _translate
+from relay_store.s3 import ObjectMissingError, transient, translate
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
@@ -68,15 +68,18 @@ class _Budget:
 
     def check(self) -> None:
         if self.left() <= 0:
-            raise StoreError("the deadline passed")
+            raise StoreUnavailableError("the deadline passed")
 
 
 class S3Evidence:
     """Evidence in `bucket`."""
 
-    def __init__(self, bucket: str, client: "S3Client") -> None:
+    def __init__(
+        self, bucket: str, client: "S3Client", read_seconds: float = _READ_SECONDS
+    ) -> None:
         self.bucket = bucket
         self.client = client
+        self.read_seconds = read_seconds
 
     def write(
         self,
@@ -188,7 +191,7 @@ class S3Evidence:
             raise StoreError(f"{self._where(key)}: {error}") from error
 
     def _found(self, prefix: str) -> Iterator[Found]:
-        budget = _Budget(_READ_SECONDS)
+        budget = _Budget(self.read_seconds)
         try:
             keys = sorted(self._keys(prefix, budget))
         except Exception:
@@ -234,11 +237,11 @@ class S3Evidence:
                 raise
             except (ClientError, BotoCoreError, OSError) as error:
                 last = attempt + 1 == _ATTEMPTS
-                if not last and (_transient(error) or not isinstance(error, ClientError)):
+                if not last and (transient(error) or not isinstance(error, ClientError)):
                     time.sleep(max(0.0, min(0.1 * 2**attempt, budget.left())))
                     continue
                 raise (
-                    _translate(error) or StoreError(f"S3 failed: {type(error).__name__}")
+                    translate(error) or StoreUnavailableError(f"S3 failed: {type(error).__name__}")
                 ) from error
         raise AssertionError("unreachable")
 

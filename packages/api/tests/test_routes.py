@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -7,6 +8,7 @@ from idp_fixture import SUB, FakeIdp
 
 from api_server import call, queue, upload
 from bundle_fixture import Bundle
+from records_fixture import make_attempt, make_task
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
@@ -216,3 +218,35 @@ def test_a_state_filter_stops_after_ten_pages_and_resumes_from_its_cursor(
     second = call(api, idp, "GET", "/runs", params={**params, "before": first["next"]}).json()
     assert [item["run_id"] for item in second["items"]] == [oldest]
     assert second["next"] is None
+
+
+def test_an_attempts_evidence_in_the_bucket_shows_its_cost_in_detail_and_report(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run = queue(api, idp, "metered", upload_id=upload(api, idp, bundle)).json()["run"]
+    task = make_task(cloud.records, run["run_id"])
+    attempt = make_attempt(cloud.records, task, 1)
+    evidence = {
+        "run_id": run["run_id"],
+        "task_id": task.task_id,
+        "attempt_id": attempt.attempt_id,
+        "model": "claude-sonnet-5-5",
+        "effort": "medium",
+        "turns": 3,
+        "requests": 2,
+        "input_tokens": 9048,
+        "output_tokens": 84,
+        "ledger_usd": "0.023444",
+    }
+    cloud.evidence.write(
+        run["run_id"], task.task_id, attempt.attempt_id, json.dumps(evidence).encode()
+    )
+    path = f"/runs/{run['run_id']}"
+    detail = call(api, idp, "GET", path).json()
+    held = next(item for item in detail["tasks"] if item["id"] == task.task_id)
+    assert held["attempts"][0]["evidence"]["ledger_usd"] == "0.023444"
+    report = call(api, idp, "GET", path + "/report").json()
+    reported = next(item for item in report["tasks"] if item["id"] == task.task_id)
+    assert reported["attempts"][0]["evidence"]["ledger_usd"] == "0.023444"
+    text = call(api, idp, "GET", path + "/report", headers={"Accept": "text/markdown"}).text
+    assert "0.023444" in text
