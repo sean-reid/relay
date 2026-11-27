@@ -62,6 +62,7 @@ class Verifier:
         self._client_ids = frozenset(client_ids)
         self._keys: dict[str, rsa.RSAPublicKey] = {}
         self._fetched: float | None = None
+        self._attempted: float | None = None
 
     def access(self, token: str, now: float) -> dict[str, Any]:
         claims = self._verify(token, now, "access")
@@ -135,13 +136,19 @@ class Verifier:
             raise TokenError("the token names no subject")
 
     def _key(self, kid: str) -> rsa.RSAPublicKey:
-        age = None if self._fetched is None else time.monotonic() - self._fetched
-        if (
+        now = time.monotonic()
+        age = None if self._fetched is None else now - self._fetched
+        due = (
             age is None
             or age > JWKS_TTL_SECONDS
             or (kid not in self._keys and age > JWKS_RETRY_SECONDS)
-        ):
-            self._fetch()
+        )
+        if due:
+            if self._attempted is not None and now - self._attempted < JWKS_RETRY_SECONDS:
+                if kid not in self._keys:
+                    raise TokenError("the issuer's signing keys could not be fetched; try again")
+            else:
+                self._fetch()
         key = self._keys.get(kid)
         if key is None:
             raise TokenError("the token was signed with a key the issuer does not publish")
@@ -149,6 +156,7 @@ class Verifier:
 
     def _fetch(self) -> None:
         url = f"{self._issuer}/.well-known/jwks.json"
+        self._attempted = time.monotonic()
         try:
             status, body = request("GET", url, limit=MAX_BODY_BYTES)
         except (ConnectionError, TooLargeError) as error:

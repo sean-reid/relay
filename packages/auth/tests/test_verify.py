@@ -396,3 +396,26 @@ def test_a_compressed_jwks_is_refused(idp: FakeIdp) -> None:
     idp.gzip_jwks = True
     with pytest.raises(TokenError, match="gzip encoded"):
         check(idp, sign(claims(idp)))
+
+
+def test_a_failed_key_fetch_is_not_repeated_within_the_retry_interval(idp: FakeIdp) -> None:
+    idp.jwks_status = 500
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
+    for kid in ("key-1", "random-1", "random-2"):
+        with pytest.raises(TokenError):
+            verifier.access(sign(claims(idp), header={"kid": kid}), time.time())
+    assert idp.jwks_requests == 1
+
+
+def test_keys_are_fetched_again_once_the_retry_interval_has_passed(
+    idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    idp.jwks_status = 500
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
+    with pytest.raises(TokenError):
+        verifier.access(sign(claims(idp)), time.time())
+    started = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: started + verify.JWKS_RETRY_SECONDS + 1)
+    idp.jwks_status = 200
+    assert verifier.access(sign(claims(idp)), time.time())["sub"] == SUB
+    assert idp.jwks_requests == 2
