@@ -1,5 +1,6 @@
 """Presigned uploads and the run they become."""
 
+import json
 import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -19,15 +20,18 @@ from relay_store.errors import (
     IdempotencyConflictError,
     StoreError,
     TooLargeError,
+    UnknownInputsError,
     UnknownUploadError,
     UploadError,
 )
-from relay_store.presign import MAX_PUT_BYTES
+from relay_store.presign import MAX_PUT_BYTES, Presigned
 from relay_store.records import Submission
 
 LOG = logging.getLogger("relay_api")
 URL_SECONDS = 900
-MAX_FILES = 5000
+MAX_FILES = 1000
+MAX_PATH_CHARS = 300
+MAX_RESPONSE_BYTES = 5_000_000
 router = APIRouter()
 _KEY = TypeAdapter(IdempotencyKey)
 
@@ -47,17 +51,21 @@ class RunRequest(Contract):
     content_sha256: Sha256
 
 
+def file_entry(path: str, signed: Presigned) -> dict[str, Any]:
+    return {
+        "path": path,
+        "url": signed.url,
+        "headers": signed.headers,
+        "expires_at": signed.expires_at.isoformat().replace("+00:00", "Z"),
+    }
+
+
 def _urls(stores: Stores, upload_id: str, paths: list[str]) -> list[dict[str, Any]]:
     signed = stores.inputs.presign_many(upload_id, paths, URL_SECONDS)
-    return [
-        {
-            "path": path,
-            "url": item.url,
-            "headers": item.headers,
-            "expires_at": item.expires_at.isoformat().replace("+00:00", "Z"),
-        }
-        for path, item in zip(paths, signed, strict=True)
-    ]
+    files = [file_entry(path, item) for path, item in zip(paths, signed, strict=True)]
+    if len(json.dumps(files)) > MAX_RESPONSE_BYTES:
+        raise ApiError(413, "too_large", "The upload URLs would not fit in one response.")
+    return files
 
 
 def _too_many() -> ApiError:
@@ -66,10 +74,16 @@ def _too_many() -> ApiError:
     )
 
 
+def _long_path() -> ApiError:
+    return ApiError(413, "too_large", f"A path may be at most {MAX_PATH_CHARS} characters.")
+
+
 @router.post("/uploads", status_code=201)
 def open_upload(body: UploadRequest, stores: Stores) -> dict[str, Any]:
     if len(body.index.files) > MAX_FILES:
         raise _too_many()
+    if any(len(entry.path) > MAX_PATH_CHARS for entry in body.index.files):
+        raise _long_path()
     if any(entry.size > MAX_PUT_BYTES for entry in body.index.files):
         raise TooLargeError("a file is larger than a single upload can carry")
     upload_id = stores.inputs.open_upload(body.index)
@@ -83,6 +97,8 @@ def open_upload(body: UploadRequest, stores: Stores) -> dict[str, Any]:
 def fresh_urls(upload_id: str, body: UrlsRequest, stores: Stores) -> dict[str, Any]:
     if len(body.paths) > MAX_FILES:
         raise _too_many()
+    if any(len(path) > MAX_PATH_CHARS for path in body.paths):
+        raise _long_path()
     return {"files": _urls(stores, upload_id, body.paths)}
 
 
@@ -120,9 +136,16 @@ def queue_run(
         index = stores.inputs.finalize(body.upload_id, keep=True)
     except (UnknownUploadError, UploadError) as error:
         done = _already_queued(stores, key, sha, rejected=isinstance(error, UploadError))
-        if done is None:
+        if done is not None:
+            return _answer(Submission(done, False))
+        if not isinstance(error, UploadError):
             raise error from None
-        return _answer(Submission(done, False))
+        try:
+            kept = stores.inputs.index(sha)
+        except UnknownInputsError:
+            raise error from None
+        queued = stores.records.submit(kept, stores.inputs.manifest(sha), key, actor, _now())
+        return _answer(queued)
     try:
         queued = stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
     except IdempotencyConflictError:

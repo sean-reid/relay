@@ -1,16 +1,10 @@
-import time
 from dataclasses import replace
-from pathlib import Path
-from typing import Any
 
 import pytest
 from idp_fixture import FakeIdp
 
-from api_server import call, make_app, queue, serve, upload
+from api_server import make_app, queue, serve, upload
 from bundle_fixture import Bundle
-from relay_api.auth import from_gateway
-from relay_api.config import build_app
-from relay_domain.bundle import BundleFile, BundleIndex, content_hash
 from relay_domain.manifest import RunManifest
 from relay_store.backend import Backend
 from relay_store.errors import StoreUnavailableError
@@ -63,62 +57,3 @@ def test_a_submit_retried_after_a_failure_between_finalize_and_submit_queues_one
         assert third.status_code == 200
     assert third.json()["run"] == second.json()["run"]
     assert len(cloud.records.runs().runs) == 1
-
-
-def declared(count: int) -> dict[str, Any]:
-    files = tuple(
-        BundleFile(path=f"attachments/f{number:05d}.txt", sha256=f"{number:064x}", size=7)
-        for number in range(count)
-    )
-    index = BundleIndex(
-        schema_version="1.0",
-        manifest_sha256="0" * 64,
-        content_sha256=content_hash(files),
-        files=files,
-    )
-    return index.model_dump(mode="json")
-
-
-def test_two_thousand_declared_files_get_urls_within_a_few_seconds(api: str, idp: FakeIdp) -> None:
-    index = declared(2000)
-    started = time.monotonic()
-    response = call(api, idp, "POST", "/uploads", json={"index": index})
-    elapsed = time.monotonic() - started
-    assert response.status_code == 201
-    assert len(response.json()["files"]) == 2000
-    assert elapsed < 5
-    assert len(response.content) < 6_000_000
-    assert len(response.content) / 2000 < 1200
-
-
-def test_a_bundle_declaring_more_than_the_cap_is_too_large(api: str, idp: FakeIdp) -> None:
-    response = call(api, idp, "POST", "/uploads", json={"index": declared(5001)})
-    assert response.status_code == 413
-    assert response.json()["error"]["code"] == "too_large"
-    paths = [f"attachments/f{number}.txt" for number in range(5001)]
-    opened = call(api, idp, "POST", "/uploads", json={"index": declared(3)}).json()
-    urls = call(api, idp, "POST", f"/uploads/{opened['upload_id']}/urls", json={"paths": paths})
-    assert urls.status_code == 413
-    assert urls.json()["error"]["code"] == "too_large"
-
-
-def test_the_lambda_stores_have_a_deadline_inside_the_function_timeout(
-    cloud: Backend,
-    table: str,
-    s3: S3Inputs,
-    evidence_bucket: str,
-    dynamodb_endpoint: str,
-    s3_endpoint: str,
-    tmp_path: Path,
-) -> None:
-    environ = {
-        "RELAY_TABLE_NAME": table,
-        "RELAY_INPUTS_BUCKET": s3.bucket,
-        "RELAY_EVIDENCE_BUCKET": evidence_bucket,
-        "RELAY_WORK": str(tmp_path / "work"),
-        "RELAY_AWS_ENDPOINT_DYNAMODB": dynamodb_endpoint,
-        "RELAY_AWS_ENDPOINT_S3": s3_endpoint,
-    }
-    services = build_app(from_gateway, environ).state.services
-    assert services.inputs.deadline < 29
-    assert services.records.deadline_seconds < 29

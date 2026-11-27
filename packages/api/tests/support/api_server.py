@@ -1,6 +1,5 @@
 """The real API under uvicorn on a free loopback port, over real stores, for any package's tests."""
 
-import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -26,9 +25,16 @@ READ_ONLY = f"openid email {RESOURCE}/runs:read"
 WRITE_ONLY = f"openid email {RESOURCE}/runs:write"
 
 
-def make_app(cloud: Backend, idp: FakeIdp, client_ids: tuple[str, ...] = (CLIENT_ID,)) -> FastAPI:
+def make_app(
+    cloud: Backend,
+    idp: FakeIdp,
+    client_ids: tuple[str, ...] = (CLIENT_ID,),
+    request_seconds: float = 20.0,
+) -> FastAPI:
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
-    return create_app(cloud.records, cloud.inputs, cloud.evidence, auth, "test")
+    return create_app(
+        cloud.records, cloud.inputs, cloud.evidence, auth, "test", request_seconds=request_seconds
+    )
 
 
 @contextmanager
@@ -99,9 +105,7 @@ def queue(api: str, idp: FakeIdp, key: str, **body: str) -> httpx2.Response:
 
 def unreachable_inputs(cache: Path) -> S3Inputs:
     """An inputs store whose endpoint refuses connections, as an S3 outage looks to the API."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        endpoint = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    endpoint = s3_server.closed_endpoint()
     return S3Inputs("bucket", s3_server.client_for(endpoint), cache)
 
 

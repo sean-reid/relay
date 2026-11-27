@@ -1,4 +1,4 @@
-"""Authenticate and bound the body before the request is routed, so every request meets both."""
+"""Authenticate and bound the request before it is routed, so every request meets both."""
 
 import logging
 
@@ -8,9 +8,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from relay_api.auth import Authenticate, scope_for
 from relay_api.errors import ApiError, respond
+from relay_store.budget import request_budget
 
 LOG = logging.getLogger("relay_api")
 MAX_BODY_BYTES = 5 << 20
+REQUEST_SECONDS = 20.0
 PRINCIPAL = "relay.principal"
 
 
@@ -19,18 +21,26 @@ def _too_large() -> ApiError:
 
 
 class Guard:
-    """Refuses a request without a valid caller, or with a body over the cap, before routing.
+    """Refuses a request without a valid caller, or with a body over the cap, before routing,
+    and gives the store calls it makes one time budget.
 
-    A body without a declared length is read here, up to the cap, and handed on whole.
+    The body is read here, counting what arrives and not what was declared, and handed on whole.
     """
 
-    def __init__(self, app: ASGIApp, authenticate: Authenticate) -> None:
+    def __init__(
+        self, app: ASGIApp, authenticate: Authenticate, request_seconds: float = REQUEST_SECONDS
+    ) -> None:
         self._app = app
         self._authenticate = authenticate
+        self._seconds = request_seconds
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             await self._app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
             return
         request = Request(scope)
         try:
@@ -38,10 +48,9 @@ class Guard:
                 self._authenticate, request, scope_for(request.method)
             )
             declared = request.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+            if declared.isascii() and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
                 raise _too_large()
-            if not declared.isdigit():
-                receive = await _buffered(receive)
+            receive = await _buffered(receive)
         except ApiError as error:
             await respond(error)(scope, receive, send)
             return
@@ -50,7 +59,8 @@ class Guard:
             failure = ApiError(500, "internal_error", "The API failed unexpectedly.")
             await respond(failure)(scope, receive, send)
             return
-        await self._app(scope, receive, send)
+        with request_budget(self._seconds):
+            await self._app(scope, receive, send)
 
 
 async def _buffered(receive: Receive) -> Receive:
