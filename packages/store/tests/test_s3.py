@@ -678,7 +678,7 @@ def test_the_deadline_bounds_an_operation(
 
 def test_a_closed_port_is_a_store_error(s3: S3Inputs) -> None:
     client = s3_server.client_for("http://127.0.0.1:1")
-    with pytest.raises(StoreError, match="S3 could not be reached"):
+    with pytest.raises(StoreError, match="S3 could not be read"):
         S3Inputs(s3.bucket, client, s3.cache).index("0" * 64)
 
 
@@ -690,7 +690,7 @@ def test_a_server_that_never_answers_is_a_store_error(s3: S3Inputs) -> None:
             f"http://127.0.0.1:{listener.getsockname()[1]}", read_timeout=1
         )
         started = time.monotonic()
-        with pytest.raises(StoreError, match="S3 could not be reached"):
+        with pytest.raises(StoreError, match="S3 could not be read"):
             S3Inputs(s3.bucket, client, s3.cache).index("0" * 64)
     assert time.monotonic() - started < 30
 

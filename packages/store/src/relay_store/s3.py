@@ -617,7 +617,7 @@ def translate(error: Exception) -> StoreError | None:
             return StoreUnavailableError(f"S3 is not answering: {code}")
         return StoreError(f"S3 refused the upload: {code}")
     if isinstance(error, BotoCoreError):
-        return StoreUnavailableError(f"S3 could not be reached: {type(error).__name__}")
+        return StoreUnavailableError(f"S3 could not be read: {type(error).__name__}")
     return None
 
 
