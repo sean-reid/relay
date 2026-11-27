@@ -50,6 +50,8 @@ CONTROL_PORT = int(os.environ.get("E2E_CONTROL_PORT", "47176"))
 LOOPBACK = "127.0.0.1"
 DASHBOARD_URL = f"http://localhost:{DASHBOARD_PORT}"
 API_URL = f"http://localhost:{API_PORT}"
+MONTH_LIMIT = "5.00"
+CACHED = ("default", "spend", "unusable")
 SCOPES = "openid email relay-api/runs:read relay-api/runs:write"
 FILE = (
     r".*\.(js|mjs|css|map|json|txt|html|ico|png|jpg|jpeg|gif|svg|webp|avif|woff|woff2|ttf"
@@ -131,6 +133,7 @@ class Stack:
         self.clock = threading.Event()
         self.shell_delay = 0.0
         self.shell_served = 0
+        self.month_limit: str | None = MONTH_LIMIT
         self.lock = threading.Lock()
         self.state: dict[str, Any] = {"seeded": None, "ids": {}}
         self.servers: list[ThreadingHTTPServer] = []
@@ -197,6 +200,7 @@ class Stack:
             "RELAY_AUTH_ISSUER": self.idp.issuer,
             "RELAY_API_CLIENT_IDS": CLIENT_ID,
             "RELAY_API_RESOURCE": "relay-api",
+            **({"RELAY_MONTH_LIMIT_USD": self.month_limit} if self.month_limit else {}),
         }
 
     def _answers_as_this_stack(self) -> bool:
@@ -261,6 +265,14 @@ class Stack:
             api.kill()
             api.wait(10)
 
+    def set_month_limit(self, limit: str | None) -> None:
+        """Restart the API with RELAY_MONTH_LIMIT_USD set to `limit`, or unset with None."""
+        if limit == self.month_limit:
+            return
+        self.stop_api()
+        self.month_limit = limit
+        self.start_api()
+
     def idp_reset(self) -> None:
         assert self.idp is not None
         idp = self.idp
@@ -277,14 +289,20 @@ class Stack:
         assert self.seeder is not None
         with self.lock:
             seeder = self.seeder
-            if name == "default" and self.state["seeded"] == "default":
+            if name in CACHED and self.state["seeded"] == name:
                 return {"ids": self.state["ids"]}
             seeder.reset()
             ids: dict[str, Any] = {}
-            if name in ("default", "paged"):
+            if name in ("default", "paged", "spend", "decisions", "unusable"):
                 ids = seeder.default()
             if name == "paged":
                 ids["archive"] = seeder.finished(60)
+            if name in ("spend", "decisions", "unusable"):
+                ids |= seeder.spend()
+            if name == "decisions":
+                ids["bulk"] = seeder.bulk(25)
+            if name == "unusable":
+                seeder.damaged()
             if name == "long":
                 ids = {"long": seeder.long(30)}
             if name == "long-large":
@@ -459,6 +477,9 @@ def control_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
                 return {}
             if path == "/api/start":
                 stack.start_api()
+                return {}
+            if path == "/api/limit":
+                stack.set_month_limit(body.get("limit"))
                 return {}
             raise KeyError(path)
 

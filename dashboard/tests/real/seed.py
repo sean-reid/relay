@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +28,12 @@ from relay_cli.submit import submit
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
 from relay_domain.events import Actor, ActorKind
+from relay_domain.evidence import Evidence
+from relay_domain.money import format_usd, to_nanos
 from relay_domain.results import ResultStatus
 from relay_domain.runs import RunRecord
-from relay_domain.states import RunState
+from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.backend import Backend
 from relay_store.dynamo import create_table
 from repo_fixture import isolated_git
@@ -59,6 +63,17 @@ BLOCKED: Script = Script(
     }
 )
 
+RETRIED: Script = Script(
+    tasks={
+        **GOOD.tasks,
+        "api": (
+            Step(write={"src/api.txt": "nothing to see\n"}, summary="first try"),
+            *GOOD.tasks["api"],
+        ),
+    }
+)
+PROVISIONAL = "the attempt did not finish; the most it could spend is counted as held"
+
 
 class Seeder:
     """Builds runs in `backend`, one checkout and one clock behind all of them."""
@@ -71,6 +86,7 @@ class Seeder:
         with self._git():
             self.repo = init_repo(self.home / "project")
         self.long_run: str | None = None
+        self.state_ids: dict[str, str] = {}
 
     def close(self) -> None:
         shutil.rmtree(self.home, ignore_errors=True)
@@ -81,10 +97,11 @@ class Seeder:
             yield
 
     def reset(self) -> None:
-        """Empty the table. Inputs and evidence are keyed by content and by run, so they stay."""
+        """Empty the table and the evidence. Inputs are keyed by content, so they stay."""
         self.dynamodb.delete_table(TableName=self.table)
         self.dynamodb.get_waiter("table_not_exists").wait(TableName=self.table)
         create_table(self.dynamodb, self.table)
+        self.clear_evidence()
         self.long_run = None
 
     def submit(self, project: str, at: datetime) -> RunRecord:
@@ -139,22 +156,52 @@ class Seeder:
                 clock,
             )
 
-    def evidence(self, run_id: str, task: str, attempt: str, cost: str, model: str) -> None:
-        """Write an attempt's evidence object directly, in the shape a worker leaves, so spend shows."""
-        body = {
-            "run_id": run_id,
-            "task_id": task,
-            "attempt_id": attempt,
-            "model": model,
-            "effort": "medium",
-            "turns": 5,
-            "requests": 3,
-            "input_tokens": 40792,
-            "output_tokens": 3058,
-            "subject_replaced": False,
-            "ledger_usd": cost,
-        }
-        self.backend.evidence.write(run_id, task, attempt, json.dumps(body).encode())
+    def evidence(
+        self,
+        run_id: str,
+        task: str,
+        attempt: str,
+        cost: str,
+        model: str,
+        *,
+        effort: str = "medium",
+        held: str = "0",
+        month: str | None = None,
+        detail: str = "",
+    ) -> None:
+        """Write an attempt's evidence object the way a worker leaves it, so spend shows."""
+        settled, holding = to_nanos(Decimal(cost)), to_nanos(Decimal(held))
+        body = Evidence(
+            run_id=run_id,
+            task_id=task,
+            attempt_id=attempt,
+            number=int(attempt.rsplit("-", 1)[1]),
+            model=model,
+            effort=effort,
+            max_output_tokens=4000,
+            max_turns=20,
+            outcome="candidate",
+            month=month or datetime.now(UTC).strftime("%Y-%m"),
+            detail=detail,
+            turns=5,
+            requests=3,
+            input_tokens=40792,
+            output_tokens=3058,
+            ledger_nanos=settled,
+            ledger_usd=format_usd(Decimal(settled).scaleb(-9)),
+            held_nanos=holding,
+            held_usd=format_usd(Decimal(holding).scaleb(-9)),
+        )
+        self.backend.evidence.write(run_id, task, attempt, body.model_dump_json().encode())
+
+    def clear_evidence(self) -> None:
+        """Remove every evidence object, so a scenario starts with the spend it seeds."""
+        evidence = self.backend.evidence
+        client, bucket = evidence.client, evidence.bucket  # type: ignore[attr-defined]
+        pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
+        keys = [{"Key": item["Key"]} for page in pages for item in page.get("Contents", [])]
+        for start in range(0, len(keys), 500):
+            client.delete_objects(Bucket=bucket, Delete={"Objects": keys[start : start + 500]})
 
     def default(self) -> dict[str, str]:
         """One run in each of the states the Runs screen groups, newest first.
@@ -204,6 +251,7 @@ class Seeder:
             self.submit("durations-second", now - 30 * HOUR), RunState.CANCELLED, at=now - 29 * HOUR
         )
         ids["cancelled"] = cancelled.run_id
+        self.state_ids = ids
         return ids
 
     def finished(self, count: int) -> list[str]:
@@ -252,3 +300,78 @@ class Seeder:
                 rationale=f"event {number}",
             )
             number += 1
+
+    def spend(self) -> dict[str, str]:
+        """Attempts with evidence across two models on top of the default runs: a run whose first
+        attempt a real check rejected and that was retried (real carry), a provisional record that
+        still holds funds on the running run, and a record from the previous month."""
+        now = datetime.now(UTC)
+        retried = self.carried("durations-retry", now - 40 * MINUTE, RETRIED)
+        run_id = retried.run_id
+        self.evidence(run_id, "api", "api-1", "0.0084", "haiku", effort="low")
+        self.evidence(run_id, "api", "api-2", "0.0310", "sonnet")
+        self.evidence(run_id, "cli", "cli-1", "0.0040", "haiku", effort="low")
+        self.evidence(run_id, "guide", "guide-1", "0.0100", "sonnet")
+        running = self.state_ids["running"]
+        self.evidence(running, "api", "api-1", "0", "sonnet", held="0.50", detail=PROVISIONAL)
+        last_month = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+        landed = self.state_ids["pullRequest"]
+        self.evidence(landed, "api", "api-9", "3.00", "sonnet", month=last_month)
+        return {"retried": run_id}
+
+    def damaged(self) -> None:
+        """One evidence object that is not JSON, in the running run's directory."""
+        self.backend.evidence.write(self.state_ids["running"], "api", "api-77", b"{broken")
+
+    def bulk(self, count: int) -> list[str]:
+        """`count` runs with one accepted attempt and its evidence each: the stored bundle queued
+        again under new keys, the task and attempt records written and moved directly."""
+        now = datetime.now(UTC)
+        first = self.submit("bulk", now - 40 * HOUR)
+        index = self.backend.inputs.index(first.input_revision)
+        manifest = self.backend.inputs.manifest(first.input_revision)
+        runs = [first]
+        for number in range(1, count):
+            key = f"bulk-{uuid.uuid4().hex}"
+            at = now - 40 * HOUR - number * MINUTE
+            runs.append(self.backend.records.submit(index, manifest, key, OWNER, at).run)
+        records = self.backend.records
+        for number, run in enumerate(runs):
+            at = now - 39 * HOUR - number * MINUTE
+            records.create(
+                TaskRecord(
+                    schema_version="1.0",
+                    run_id=run.run_id,
+                    task_id="api",
+                    input_revision=run.input_revision,
+                    state=TaskState.PENDING,
+                    version=0,
+                    updated_at=at,
+                )
+            )
+            attempt = AttemptRecord(
+                schema_version="1.0",
+                run_id=run.run_id,
+                task_id="api",
+                attempt_id="api-1",
+                number=1,
+                input_revision=run.input_revision,
+                state=AttemptState.CLAIMED,
+                version=0,
+                holder="controller-1",
+                fencing_token=1,
+                base_commit="1" * 40,
+                updated_at=at,
+            )
+            records.create(attempt)
+            steps = (AttemptState.RUNNING, AttemptState.SUBMITTED, AttemptState.ACCEPTED)
+            for step, target in enumerate(steps):
+                attempt = records.advance(
+                    attempt,
+                    target,
+                    actor=CONTROLLER,
+                    at=at + timedelta(seconds=step + 1),
+                    rationale=f"the attempt moved to {target.value}",
+                )
+            self.evidence(run.run_id, "api", "api-1", "0.0010", "sonnet" if number % 2 else "haiku")
+        return [run.run_id for run in runs]

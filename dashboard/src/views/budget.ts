@@ -137,7 +137,11 @@ function runTable(budget: Budget): HTMLElement {
                 runLabel(item),
               ),
             ),
-            h("td", { class: "m num" }, formatCount(item.attempts)),
+            h(
+              "td",
+              { class: "m num" },
+              `${formatCount(item.attempts)} ${item.attempts === 1 ? "attempt" : "attempts"}`,
+            ),
             h(
               "td",
               { class: "num" },

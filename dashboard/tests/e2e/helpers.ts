@@ -1,12 +1,13 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
-import { idpReset, shellDelay, startApi } from "./backend.ts";
+import { DEFAULT_LIMIT, idpReset, monthLimit, shellDelay, startApi } from "./backend.ts";
 
 // Every test starts with the identity provider at its defaults and the API running.
 export const test = base.extend<{ stack: undefined }>({
   stack: [
     async ({ page: _page }, use) => {
       await idpReset();
+      await monthLimit(DEFAULT_LIMIT);
       await startApi();
       await shellDelay(0);
       await use(undefined);

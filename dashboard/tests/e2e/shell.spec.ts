@@ -5,11 +5,7 @@ test.beforeEach(async () => {
   await seedDefault();
 });
 
-const UNAVAILABLE = [
-  ["Questions", "/questions", "does not list questions"],
-  ["Budget", "/budget", "does not report spend"],
-  ["Decisions", "/decisions", "does not report routing decisions"],
-] as const;
+const UNAVAILABLE = [["Questions", "/questions", "does not list questions"]] as const;
 
 for (const [name, path, reason] of UNAVAILABLE) {
   test(`${name} says plainly that it is not available yet`, async ({ page }, info) => {
