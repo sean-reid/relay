@@ -222,6 +222,18 @@ class S3Inputs:
         """
         index = self._upload_index(upload_id)
         files = upload_prefix(upload_id) + f"{FILES_DIR}/"
+        try:
+            self._accept(index, files)
+        except UploadError:
+            self._discard(upload_id)
+            raise
+        if not keep:
+            self._discard(upload_id)
+        return index
+
+    def _accept(self, index: BundleIndex, files: str) -> None:
+        """Check the uploaded files and copy them under the content hash. An upload that cannot
+        be accepted raises UploadError, once every worker has stopped."""
         problems, versions, captured = self._file_problems(index, files)
         manifest = None
         if not problems:
@@ -229,7 +241,6 @@ class S3Inputs:
                 index, lambda path: self._checked(index, files, path, captured)
             )
         if problems or manifest is None:
-            self._discard(upload_id)
             raise UploadError(problems)
 
         kept = inputs_prefix(index.content_sha256)
@@ -252,9 +263,6 @@ class S3Inputs:
         else:
             require_same(existing, index)
             self._repair(kept, index, files, versions, canonical_json(manifest) + b"\n")
-        if not keep:
-            self._discard(upload_id)
-        return index
 
     def _repair(
         self, kept: str, index: BundleIndex, files: str, versions: dict[str, str], manifest: bytes
@@ -369,7 +377,10 @@ class S3Inputs:
         if path in captured:
             return captured[path]
         entry = next(item for item in index.files if item.path == path)
-        data = self._get(files + path)
+        try:
+            data = self._get(files + path)
+        except ObjectMissingError:
+            raise UploadError([f"{path} was not uploaded"]) from None
         if (len(data), hashlib.sha256(data).hexdigest()) != (entry.size, entry.sha256):
             raise UploadError([f"{path} changed while it was checked"])
         return data
@@ -407,8 +418,9 @@ class S3Inputs:
             )
             self._verify_kept(target, entry)
         except PreconditionError as error:
-            self._discard(source.split("/", 2)[1])
             raise UploadError([f"{entry.path} changed while it was kept"]) from error
+        except ObjectMissingError as error:
+            raise UploadError([f"{entry.path} was not uploaded"]) from error
 
     def _verify_kept(self, key: str, entry: BundleFile) -> None:
         if not self._intact(key, entry):
@@ -529,7 +541,10 @@ class S3Inputs:
                 )
 
     def _parallel[T, R](self, work: Callable[[T], R], items: Sequence[T]) -> list[R]:
-        """Run `work` on each item, a few at a time, each under the caller's deadline."""
+        """Run `work` on each item, a few at a time, each under the caller's deadline.
+
+        Every worker has stopped before this returns or raises, and a problem with the upload
+        outranks the other failures it can cause."""
         deadline = getattr(self._clock, "deadline", None)
 
         def run(item: T) -> R:
@@ -542,7 +557,11 @@ class S3Inputs:
         if len(items) < 2:
             return [work(item) for item in items]
         with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-            return list(pool.map(run, items))
+            futures = [pool.submit(run, item) for item in items]
+        errors = [error for future in futures if (error := future.exception()) is not None]
+        if errors:
+            raise next((error for error in errors if isinstance(error, UploadError)), errors[0])
+        return [future.result() for future in futures]
 
     def _check_deadline(self) -> None:
         deadline = getattr(self._clock, "deadline", None)

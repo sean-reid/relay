@@ -34,6 +34,7 @@ from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import (
     ATTEMPT_ID,
     DAMAGED,
+    FAILED,
     MAX_EVIDENCE_BYTES,
     RUN_ID,
     TASK_ID,
@@ -241,7 +242,7 @@ class S3Evidence:
                 raise
             except (ClientError, BotoCoreError, OSError) as error:
                 last = attempt + 1 == _ATTEMPTS
-                if not last and (transient(error) or not isinstance(error, ClientError)):
+                if not last and (transient(error) or isinstance(error, OSError)):
                     time.sleep(max(0.0, min(0.1 * 2**attempt, budget.left())))
                     continue
                 raise (
@@ -251,7 +252,7 @@ class S3Evidence:
 
 
 def _reason(error: Exception) -> str:
-    return UNAVAILABLE if isinstance(error, StoreUnavailableError) else DAMAGED
+    return UNAVAILABLE if isinstance(error, StoreUnavailableError) else FAILED
 
 
 def _key(run_id: str, task_id: str, attempt_id: str) -> str:

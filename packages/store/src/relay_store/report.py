@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 from relay_domain.base import Contract
 from relay_domain.events import EntityKind, Event
 from relay_domain.states import RunState
-from relay_store.errors import StoreUnavailableError
-from relay_store.evidence import UNAVAILABLE, EvidenceStore
+from relay_store.errors import StoreError, StoreUnavailableError
+from relay_store.evidence import FAILED, UNAVAILABLE, EvidenceStore
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 
@@ -68,6 +68,8 @@ def _evidence(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dic
         if data is None:
             if item.reason == UNAVAILABLE:
                 raise StoreUnavailableError("some of the run's evidence could not be read")
+            if item.reason == FAILED:
+                raise StoreError("some of the run's evidence could not be read")
             continue
         task, attempt = data.get("task_id"), data.get("attempt_id")
         if isinstance(task, str) and isinstance(attempt, str):

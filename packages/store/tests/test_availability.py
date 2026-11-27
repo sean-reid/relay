@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from typing import Any
 
 import boto3
@@ -6,17 +7,19 @@ from botocore.config import Config
 from botocore.exceptions import (
     ClientError,
     EndpointConnectionError,
+    IncompleteReadError,
     NoCredentialsError,
     NoRegionError,
     ParamValidationError,
     ReadTimeoutError,
+    SSLError,
 )
 
 import s3_server
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_io import retryable
 from relay_store.errors import StoreError, StoreUnavailableError
-from relay_store.evidence import DAMAGED, UNAVAILABLE
+from relay_store.evidence import DAMAGED, FAILED, UNAVAILABLE
 from relay_store.evidence_s3 import S3Evidence
 from relay_store.s3_errors import transient, translate
 
@@ -36,6 +39,8 @@ def refusal(code: str, status: int) -> ClientError:
         ReadTimeoutError(endpoint_url="http://x"),
         refusal("SlowDown", 503),
         refusal("InternalError", 500),
+        refusal("RequestTimeout", 400),
+        IncompleteReadError(actual_bytes=1, expected_bytes=10),
     ],
 )
 def test_connection_timeout_and_server_errors_are_unavailable(error: Exception) -> None:
@@ -51,6 +56,8 @@ def test_connection_timeout_and_server_errors_are_unavailable(error: Exception) 
         ParamValidationError(report="bad parameter"),
         refusal("AccessDenied", 403),
         refusal("NoSuchBucket", 400),
+        refusal("NotImplemented", 501),
+        SSLError(endpoint_url="https://x", error=ValueError("certificate verify failed")),
     ],
 )
 def test_a_misconfiguration_is_a_store_error_that_is_not_unavailable(error: Exception) -> None:
@@ -89,3 +96,42 @@ def test_evidence_that_cannot_be_listed_is_reported_unavailable_not_damaged() ->
     assert found.data is None
     assert found.reason == UNAVAILABLE
     assert found.reason != DAMAGED
+
+
+def listing_hook(store: S3Evidence, handler: Any) -> None:
+    store.client.meta.events.register("before-call.s3.ListObjectsV2", handler)
+
+
+def test_a_listing_the_store_refuses_is_failed_not_damaged_or_unavailable() -> None:
+    store = S3Evidence("bucket", s3_server.client_for(s3_server.closed_endpoint()))
+
+    def deny(params: dict[str, Any], **_: object) -> Any:
+        error = {"Error": {"Code": "AccessDenied", "Message": "no"}}
+        meta = {"ResponseMetadata": {"HTTPStatusCode": 403}}
+        return SimpleNamespace(status_code=403, headers={}), error | meta
+
+    listing_hook(store, deny)
+    (found,) = list(store.read_all("11111111-2222-4333-8444-555555555555"))
+    assert found.data is None
+    assert found.reason == FAILED
+
+
+@pytest.mark.parametrize(
+    ("error", "calls"),
+    [
+        (NoCredentialsError(), 1),
+        (ParamValidationError(report="bad"), 1),
+        (ReadTimeoutError(endpoint_url="http://x"), 3),
+    ],
+)
+def test_evidence_retries_only_what_could_succeed(error: Exception, calls: int) -> None:
+    store = S3Evidence("bucket", s3_server.client_for(s3_server.closed_endpoint()))
+    seen: list[int] = []
+
+    def fail(params: dict[str, Any], **_: object) -> None:
+        seen.append(1)
+        raise error
+
+    listing_hook(store, fail)
+    list(store.read_all("11111111-2222-4333-8444-555555555555"))
+    assert len(seen) == calls

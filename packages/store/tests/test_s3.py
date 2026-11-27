@@ -819,3 +819,41 @@ def test_a_write_that_keeps_conflicting_is_unavailable(
     )
     with pytest.raises(StoreUnavailableError, match="contended"):
         s3.finalize(upload_id)
+
+
+@pytest.mark.parametrize("round_", range(5))
+def test_one_worker_failing_during_the_keep_gives_the_same_422_every_time(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]], round_: int
+) -> None:
+    upload_id = bundle.upload(s3)
+    hooks.append(
+        _hook(
+            s3, "CopyObject", _Respond("PreconditionFailed", 412, times=1, only="/files/run.yaml")
+        )
+    )
+    with pytest.raises(UploadError) as caught:
+        s3.finalize(upload_id)
+    assert caught.value.problems == ["run.yaml changed while it was kept"]
+    assert _keys(s3, "uploads/") == []
+
+
+def test_an_object_that_vanishes_between_the_check_and_the_read_is_an_upload_problem(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = bundle.upload(s3)
+    calls: list[str] = []
+
+    def vanish(params: dict[str, Any], **_: object) -> Any:
+        if "/files/acceptance.json" not in params["url"]:
+            return None
+        calls.append(params["url"])
+        if len(calls) < 2:
+            return None
+        error = {"Error": {"Code": "NoSuchKey", "Message": "gone"}}
+        meta = {"ResponseMetadata": {"HTTPStatusCode": 404}}
+        return SimpleNamespace(status_code=404, headers={}), error | meta
+
+    hooks.append(_hook(s3, "GetObject", vanish))
+    with pytest.raises(UploadError) as caught:
+        s3.finalize(upload_id)
+    assert caught.value.problems == ["acceptance.json was not uploaded"]

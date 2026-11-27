@@ -29,12 +29,14 @@ _LONGEST_ATTEMPT = "t" * 63 + "-999999999"
 _UNREADABLE = "unreadable"
 DAMAGED = "damaged"
 UNAVAILABLE = "unavailable"
+FAILED = "failed"
 
 
 class Found(NamedTuple):
     """One evidence object: the run it belongs to, where it lives, and its JSON object or None
-    when it cannot be used. `reason` says why: "damaged" for bytes that are not usable, and
-    "unavailable" when the store could not be read right now, so the object may be fine."""
+    when it cannot be used. `reason` says why: "damaged" for bytes that are not usable,
+    "unavailable" when the store could not be read right now, so the object may be fine, and
+    "failed" when the store refused the read for a reason retrying will not change."""
 
     run_id: str
     where: str

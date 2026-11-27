@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from botocore.exceptions import ClientError, HTTPClientError
+from botocore.exceptions import ClientError, HTTPClientError, SSLError
 from botocore.exceptions import ConnectionError as BotoConnectionError
 
 from relay_store.dynamo_items import Item, names, require_fits, s
@@ -40,7 +40,7 @@ def pause(turn: int) -> None:
 
 def retryable(error: ClientError) -> bool:
     status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
-    return error.response["Error"]["Code"] in RETRY_ERRORS or status >= 500
+    return error.response["Error"]["Code"] in RETRY_ERRORS or (status >= 500 and status != 501)
 
 
 def put_write(
@@ -80,6 +80,8 @@ def transact(
     while True:
         try:
             client.transact_write_items(TransactItems=writes)
+        except SSLError as error:
+            raise StoreError("the table's certificate was refused") from error
         except _NETWORK:
             return (UNKNOWN,)
         except ClientError as error:
@@ -110,6 +112,8 @@ def read[T](deadline: float, call: Callable[[], T]) -> T:
     while True:
         try:
             return call()
+        except SSLError as error:
+            raise StoreError("the table's certificate was refused") from error
         except _NETWORK as error:
             raise StoreUnavailableError(f"the table could not be read: {error}") from error
         except ClientError as error:

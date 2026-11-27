@@ -4,7 +4,13 @@ import contextlib
 from collections.abc import Iterator
 
 from boto3.exceptions import S3UploadFailedError
-from botocore.exceptions import BotoCoreError, ClientError, HTTPClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    HTTPClientError,
+    IncompleteReadError,
+    SSLError,
+)
 from botocore.exceptions import ConnectionError as BotoConnectionError
 
 from relay_store.errors import StoreError, StoreUnavailableError
@@ -18,8 +24,9 @@ _TRANSIENT = {
     "RequestThrottled",
     "ServiceUnavailable",
     "InternalError",
+    "RequestTimeout",
 }
-_NETWORK = (BotoConnectionError, HTTPClientError)
+_NETWORK = (BotoConnectionError, HTTPClientError, IncompleteReadError)
 
 
 class ObjectMissingError(StoreError):
@@ -45,8 +52,8 @@ def _status(error: ClientError) -> int:
 def transient(error: Exception) -> bool:
     """Whether the same request may succeed later: throttling, a server error, or no connection."""
     if isinstance(error, ClientError):
-        return _code(error) in _TRANSIENT or _status(error) >= 500
-    return isinstance(error, _NETWORK)
+        return _code(error) in _TRANSIENT or (_status(error) >= 500 and _status(error) != 501)
+    return isinstance(error, _NETWORK) and not isinstance(error, SSLError)
 
 
 def translate(error: Exception) -> StoreError | None:
@@ -68,7 +75,7 @@ def translate(error: Exception) -> StoreError | None:
         if isinstance(cause, ClientError) and transient(cause):
             return StoreUnavailableError(f"S3 is not answering: {code}")
         return StoreError(f"S3 refused the upload: {code}")
-    if isinstance(error, _NETWORK):
+    if transient(error):
         return StoreUnavailableError(f"S3 could not be read: {type(error).__name__}")
     if isinstance(error, BotoCoreError):
         return StoreError(f"S3 could not be read: {type(error).__name__}")
