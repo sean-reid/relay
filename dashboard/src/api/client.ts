@@ -1,6 +1,6 @@
 import type { Session } from "../auth/session.ts";
-import type { Page, RunDetail, RunEvent, RunRecord } from "./types.ts";
-import { eventPage, MalformedError, runDetail, runPage } from "./validate.ts";
+import type { Budget, Decision, Page, RunDetail, RunEvent, RunRecord } from "./types.ts";
+import { budget, decisionPage, eventPage, MalformedError, runDetail, runPage } from "./validate.ts";
 
 export type ApiErrorKind =
   "network" | "unauthorized" | "forbidden" | "not_found" | "throttled" | "malformed" | "server";
@@ -58,6 +58,7 @@ async function errorFrom(response: Response, now: number): Promise<ApiError> {
 }
 
 export const EVENT_PAGE = 200;
+export const DECISION_RUNS = 20;
 export const REQUEST_TIMEOUT_MS = 20_000;
 
 type SessionLike = Pick<Session, "token" | "refresh" | "state">;
@@ -149,5 +150,16 @@ export class Api {
       eventPage,
       signal,
     );
+  }
+
+  budget(month: string | null, signal?: AbortSignal): Promise<Budget> {
+    const query = month === null ? "" : `?${new URLSearchParams({ month }).toString()}`;
+    return this.get(`/budget${query}`, budget, signal);
+  }
+
+  decisions(before: string | null, signal?: AbortSignal): Promise<Page<Decision>> {
+    const query = new URLSearchParams({ limit: String(DECISION_RUNS) });
+    if (before !== null) query.set("before", before);
+    return this.get(`/decisions?${query.toString()}`, decisionPage, signal);
   }
 }

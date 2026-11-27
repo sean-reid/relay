@@ -5,6 +5,8 @@ import type { Ctx } from "./ctx.ts";
 import { h, icon, replace, type Screen } from "./dom.ts";
 import type { Visibility } from "./poll.ts";
 import { matchRoute, tabFor, type Route } from "./router.ts";
+import { budgetScreen } from "./views/budget.ts";
+import { decisionsScreen } from "./views/decisions.ts";
 import { loginScreen } from "./views/login.ts";
 import { runDetailScreen } from "./views/run-detail.ts";
 import { runsScreen } from "./views/runs.ts";
@@ -45,17 +47,8 @@ const TABS = [
   },
 ] as const;
 
-const UNAVAILABLE: Record<string, [string, string]> = {
-  questions: [
-    "Questions",
-    "This screen is not available yet because the API does not list questions.",
-  ],
-  budget: ["Budget", "This screen is not available yet because the API does not report spend."],
-  decisions: [
-    "Decisions",
-    "This screen is not available yet because the API does not report routing decisions.",
-  ],
-};
+const QUESTIONS_UNAVAILABLE =
+  "This screen is not available yet because the API does not list questions.";
 
 export interface AppDeps {
   root: HTMLElement;
@@ -201,12 +194,15 @@ export class App {
         return runsScreen(ctx);
       case "run":
         return runDetailScreen(ctx, route.id);
-      case "questions":
       case "budget":
-      case "decisions": {
-        const [title, message] = UNAVAILABLE[route.name] ?? ["", ""];
-        return { el: unavailable(ctx, title, message), dispose: () => undefined };
-      }
+        return budgetScreen(ctx);
+      case "decisions":
+        return decisionsScreen(ctx);
+      case "questions":
+        return {
+          el: unavailable(ctx, "Questions", QUESTIONS_UNAVAILABLE),
+          dispose: () => undefined,
+        };
       case "notfound":
         return {
           el: h(

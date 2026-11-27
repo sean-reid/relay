@@ -1,4 +1,4 @@
-import type { Page, RunDetail, RunEvent, RunRecord } from "./types.ts";
+import type { Budget, Decision, Page, RunDetail, RunEvent, RunRecord } from "./types.ts";
 
 type Obj = Record<string, unknown>;
 
@@ -99,4 +99,72 @@ export function runDetail(value: unknown): RunDetail {
   const pr = body["pull_request"];
   if (pr !== null && typeof pr !== "string") throw new MalformedError("a pull request");
   return { run: record, tasks, candidate, pull_request: pr } as unknown as RunDetail;
+}
+
+const USD = /^\d{1,15}\.\d{2,12}$/;
+
+function money(record: Obj, keys: string[], what: string): void {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value !== "string" || !USD.test(value)) throw new MalformedError(what);
+  }
+}
+
+function count(record: Obj, key: string, what: string): void {
+  const value = record[key];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new MalformedError(what);
+  }
+}
+
+function spend(value: unknown, what: string, text: string[]): void {
+  const record = obj(value, what);
+  strings(record, text, what);
+  money(record, ["settled_usd", "held_usd"], what);
+  count(record, "attempts", what);
+}
+
+export function budget(value: unknown): Budget {
+  const body = obj(value, "the budget");
+  strings(body, ["month"], "the budget");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(body["month"] as string)) {
+    throw new MalformedError("the budget");
+  }
+  if (body["limit_usd"] !== null) money(body, ["limit_usd"], "the budget");
+  spend(body, "the budget", []);
+  count(body, "accepted", "the budget");
+  count(body, "unusable", "the budget");
+  for (const item of list(body["by_model"], "the budget")) spend(item, "the budget", ["model"]);
+  for (const item of list(body["by_run"], "the budget")) {
+    spend(item, "the budget", ["run_id"]);
+    const project = (item as Obj)["project_id"];
+    if (project !== null && typeof project !== "string") throw new MalformedError("the budget");
+  }
+  return body as unknown as Budget;
+}
+
+const DECISION_TEXT = ["run_id", "project_id", "task_id", "attempt_id", "state", "chosen_by", "at"];
+const DECISION_OPTIONAL_TEXT = ["route_policy", "model", "effort"];
+const DECISION_OPTIONAL_COUNTS = ["turns", "requests", "input_tokens", "output_tokens"];
+
+function decision(value: unknown): Decision {
+  const record = obj(value, "a decision");
+  strings(record, DECISION_TEXT, "a decision");
+  for (const key of DECISION_OPTIONAL_TEXT) {
+    if (record[key] !== null && typeof record[key] !== "string") {
+      throw new MalformedError("a decision");
+    }
+  }
+  for (const key of DECISION_OPTIONAL_COUNTS) {
+    if (record[key] !== null) count(record, key, "a decision");
+  }
+  if (record["ledger_usd"] !== null) money(record, ["ledger_usd"], "a decision");
+  count(record, "number", "a decision");
+  if (typeof record["detail"] !== "string") throw new MalformedError("a decision");
+  return record as unknown as Decision;
+}
+
+export function decisionPage(value: unknown): Page<Decision> {
+  const { items, next } = page(value, "the decision list");
+  return { items: items.map(decision), next };
 }
