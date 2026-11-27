@@ -1,10 +1,19 @@
-"""Real runs in the stores: bundles prepared and submitted as the CLI does, carried as the controller does."""
+"""Runs in the real stores.
+
+Every run is a bundle prepared and submitted with the CLI's own `prepare` and `submit`. Three
+reach their state through the real carry path with the scripted worker: the one waiting on the
+owner (a blocked task), the one ready to publish, and the one that goes on to its pull request
+after that. The rest are reached by advancing records directly with `Records.advance`, which is
+what the controller's moves write but with no controller running: running, failed, cancelled,
+the move to a pull request (with the URL as event evidence), merged, and the long histories.
+Attempt evidence is written directly to the evidence store as JSON, not by a worker.
+"""
 
 import json
 import shutil
 import tempfile
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -101,6 +110,7 @@ class Seeder:
         return queued.run
 
     def move(self, run: RunRecord, *targets: RunState, at: datetime) -> RunRecord:
+        """Advance the record one state at a time with `Records.advance`; no controller runs."""
         for number, target in enumerate(targets):
             run = self.backend.records.advance(
                 run,
@@ -130,7 +140,7 @@ class Seeder:
             )
 
     def evidence(self, run_id: str, task: str, attempt: str, cost: str, model: str) -> None:
-        """What the worker leaves behind for an attempt, so spend shows on the run."""
+        """Write an attempt's evidence object directly, in the shape a worker leaves, so spend shows."""
         body = {
             "run_id": run_id,
             "task_id": task,
@@ -147,7 +157,12 @@ class Seeder:
         self.backend.evidence.write(run_id, task, attempt, json.dumps(body).encode())
 
     def default(self) -> dict[str, str]:
-        """One run in each of the states the Runs screen groups, newest first."""
+        """One run in each of the states the Runs screen groups, newest first.
+
+        Real prepare, submit and carry: question (a blocked task), publishing, and the run that
+        becomes the pull request (carried to publishing first). Advanced directly: running,
+        failed, cancelled, and the final move to completed_with_pr. Evidence is written directly.
+        """
         now = datetime.now(UTC)
         ids: dict[str, str] = {}
 
@@ -192,7 +207,8 @@ class Seeder:
         return ids
 
     def finished(self, count: int) -> list[str]:
-        """`count` runs that merged, the same bundle queued again under new keys."""
+        """`count` runs that merged: one real prepare and submit, the same stored bundle queued
+        again under new keys, and every state after queued advanced directly."""
         if count < 1:
             return []
         now = datetime.now(UTC)
@@ -214,7 +230,8 @@ class Seeder:
         return self.finished(count)
 
     def long(self, events: int) -> str:
-        """A run with a long history: the submission, then `events` moves with numbered reasons."""
+        """A run with a long history: a real submit, then `events` moves written directly with
+        `Records.advance`, each with a numbered reason."""
         run = self.submit("long-history", datetime.now(UTC) - MINUTE)
         self.long_run = run.run_id
         self.extend_long(events)
@@ -235,6 +252,3 @@ class Seeder:
                 rationale=f"event {number}",
             )
             number += 1
-
-
-Scenario = Callable[[Seeder], dict[str, Any]]

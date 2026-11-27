@@ -10,9 +10,12 @@ adjusts the identity provider. Run from the repository root:
 
 import json
 import os
+import shutil
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -34,7 +37,7 @@ for support in (
     sys.path.insert(0, str(ROOT / support))
 
 import services  # noqa: E402
-from idp_fixture import CLIENT_ID, FakeIdp  # noqa: E402
+from idp_fixture import CLIENT_ID, SUB, FakeIdp, sign  # noqa: E402
 from seed import Seeder  # noqa: E402
 
 from relay_store.backend import cloud_backend  # noqa: E402
@@ -44,6 +47,7 @@ DASHBOARD_PORT = int(os.environ.get("E2E_DASHBOARD_PORT", "47173"))
 API_PORT = int(os.environ.get("E2E_API_PORT", "47174"))
 IDP_PORT = int(os.environ.get("E2E_IDP_PORT", "47175"))
 CONTROL_PORT = int(os.environ.get("E2E_CONTROL_PORT", "47176"))
+LOOPBACK = "127.0.0.1"
 DASHBOARD_URL = f"http://localhost:{DASHBOARD_PORT}"
 API_URL = f"http://localhost:{API_PORT}"
 SCOPES = "openid email relay-api/runs:read relay-api/runs:write"
@@ -62,12 +66,40 @@ TYPES = {
 }
 
 
-def free_port() -> int:
-    import socket
+def require_free_ports(*ports: int) -> None:
+    for port in ports:
+        with socket.socket() as probe:
+            try:
+                probe.bind((LOOPBACK, port))
+            except OSError:
+                raise SystemExit(
+                    f"port {port} is in use; stop whatever holds it, or set the E2E_*_PORT variables"
+                ) from None
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+
+def lan_address() -> str | None:
+    """This machine's address on its network, or None when it has none (no packet is sent)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            address = str(probe.getsockname()[0])
+        except OSError:
+            return None
+    return None if address.startswith("127.") else address
+
+
+def require_loopback_only(ports: dict[str, int]) -> None:
+    """Fail unless every listener this harness opened refuses connections made to the LAN address."""
+    address = lan_address()
+    if address is None:
+        return
+    for name, port in ports.items():
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            if probe.connect_ex((address, port)) == 0:
+                raise SystemExit(
+                    f"the {name} listener on port {port} accepts non-loopback connections"
+                )
 
 
 def csp(idp_url: str) -> str:
@@ -91,6 +123,24 @@ def csp(idp_url: str) -> str:
 
 class Stack:
     def __init__(self) -> None:
+        self.services: services.Services | None = None
+        self.api: subprocess.Popen[bytes] | None = None
+        self.idp: FakeIdp | None = None
+        self.seeder: Seeder | None = None
+        self.work: Path | None = None
+        self.clock = threading.Event()
+        self.shell_delay = 0.0
+        self.shell_served = 0
+        self.lock = threading.Lock()
+        self.state: dict[str, Any] = {"seeded": None, "ids": {}}
+        self.servers: list[ThreadingHTTPServer] = []
+        try:
+            self._build()
+        except BaseException:
+            self.close()
+            raise
+
+    def _build(self) -> None:
         self.services = services.start()
         self.table = f"relay-{uuid.uuid4().hex[:12]}"
         self.dynamodb = services.dynamodb_client(self.services.dynamodb)
@@ -102,14 +152,14 @@ class Stack:
         from relay_store.dynamo import create_table
 
         create_table(self.dynamodb, self.table)
-        self.work = Path(os.environ.get("RELAY_WORK") or Path.home() / ".relay" / "e2e-work")
-        self.work.mkdir(parents=True, exist_ok=True)
-        self.work.chmod(0o700)
+        self.work = Path(
+            tempfile.mkdtemp(prefix="relay-e2e-work-", dir=os.environ.get("RELAY_WORK"))
+        )
         backend = cloud_backend(
             self.table,
             self.inputs_bucket,
             self.evidence_bucket,
-            self.work / uuid.uuid4().hex[:8],
+            self.work / "worker",
             self.services.dynamodb,
             self.services.s3,
         )
@@ -117,22 +167,26 @@ class Stack:
         self.idp = FakeIdp(IDP_PORT)
         self.idp.__enter__()
         self.idp.allowed_origins = (DASHBOARD_URL,)
-        self.clock = threading.Event()
+        self.idp.refresh_id_token = True
         threading.Thread(target=self._follow_wall_clock, daemon=True).start()
-        self.api: subprocess.Popen[bytes] | None = None
-        self.shell_delay = 0.0
-        self.lock = threading.Lock()
-        self.state: dict[str, Any] = {"seeded": None, "ids": {}}
 
     def _follow_wall_clock(self) -> None:
+        assert self.idp is not None
         while not self.clock.wait(0.5):
             self.idp.clock.seconds = float(int(time.time()))
 
-    def start_api(self) -> None:
-        if self.api is not None and self.api.poll() is None:
-            return
-        env = {
-            **os.environ,
+    def _api_environment(self) -> dict[str, str]:
+        """Only what the API needs: nothing inherited that names AWS, the local endpoints forced."""
+        assert self.services is not None
+        assert self.idp is not None
+        assert self.work is not None
+        inherited = {
+            name: os.environ[name]
+            for name in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT")
+            if name in os.environ
+        }
+        return {
+            **inherited,
             **services.credentials(),
             "RELAY_TABLE_NAME": self.table,
             "RELAY_INPUTS_BUCKET": self.inputs_bucket,
@@ -144,39 +198,71 @@ class Stack:
             "RELAY_API_CLIENT_IDS": CLIENT_ID,
             "RELAY_API_RESOURCE": "relay-api",
         }
-        env.pop("RELAY_STORE", None)
+
+    def _answers_as_this_stack(self) -> bool:
+        """An authenticated read that only this stack's API, with this provider's key, answers."""
+        assert self.idp is not None
+        now = int(self.idp.clock.seconds)
+        token = sign(
+            {
+                "iss": self.idp.issuer,
+                "sub": SUB,
+                "iat": now,
+                "exp": now + 300,
+                "token_use": "access",
+                "client_id": CLIENT_ID,
+                "scope": SCOPES,
+            }
+        )
+        request = urllib.request.Request(
+            f"{API_URL}/runs?limit=1", headers={"Authorization": f"Bearer {token}"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=2) as answer:
+                body = json.loads(answer.read())
+        except (OSError, ValueError):
+            return False
+        return isinstance(body, dict) and set(body) == {"items", "next"}
+
+    def start_api(self) -> None:
+        if self.api is not None and self.api.poll() is None:
+            return
         self.api = subprocess.Popen(
             [
                 sys.executable,
                 "-m",
                 "relay_api.main",
                 "serve",
+                "--host",
+                LOOPBACK,
                 "--port",
                 str(API_PORT),
                 "--allow-origin",
                 DASHBOARD_URL,
             ],
-            env=env,
+            env=self._api_environment(),
         )
         deadline = time.monotonic() + 30
-        while True:
+        while not self._answers_as_this_stack():
             if self.api.poll() is not None:
                 raise SystemExit("relay-api exited while starting")
-            try:
-                urllib.request.urlopen(f"{API_URL}/health", timeout=1)
-            except urllib.error.HTTPError:
-                return
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise SystemExit("relay-api did not start") from None
-                time.sleep(0.2)
+            if time.monotonic() > deadline:
+                raise SystemExit("relay-api did not answer an authenticated read in 30 seconds")
+            time.sleep(0.2)
 
     def stop_api(self) -> None:
-        if self.api is not None and self.api.poll() is None:
-            self.api.terminate()
-            self.api.wait(10)
+        api = self.api
+        if api is None or api.poll() is not None:
+            return
+        api.terminate()
+        try:
+            api.wait(10)
+        except subprocess.TimeoutExpired:
+            api.kill()
+            api.wait(10)
 
     def idp_reset(self) -> None:
+        assert self.idp is not None
         idp = self.idp
         idp.authorize_mode = "ok"
         idp.expires_in = 3600
@@ -188,6 +274,7 @@ class Stack:
         idp.logouts.clear()
 
     def seed(self, name: str) -> dict[str, Any]:
+        assert self.seeder is not None
         with self.lock:
             seeder = self.seeder
             if name == "default" and self.state["seeded"] == "default":
@@ -206,23 +293,36 @@ class Stack:
             return {"ids": ids}
 
     def add_finished(self, count: int) -> dict[str, Any]:
+        assert self.seeder is not None
         with self.lock:
             ids = self.seeder.add_finished(count)
             self.state = {"seeded": "mutated", "ids": self.state["ids"]}
             return {"ids": ids}
 
     def extend_long(self, events: int) -> dict[str, Any]:
+        assert self.seeder is not None
         with self.lock:
             self.seeder.extend_long(events)
             self.state = {"seeded": "mutated", "ids": self.state["ids"]}
             return {}
 
     def close(self) -> None:
-        self.stop_api()
-        self.clock.set()
-        self.idp.__exit__(None, None, None)
-        self.seeder.close()
-        self.services.stop()
+        """Every step runs even when an earlier one fails."""
+        steps: list[Any] = [
+            *(server.shutdown for server in self.servers),
+            *(server.server_close for server in self.servers),
+            self.stop_api,
+            self.clock.set,
+            lambda: self.idp and self.idp.__exit__(None, None, None),
+            lambda: self.seeder and self.seeder.close(),
+            lambda: self.work and shutil.rmtree(self.work, ignore_errors=True),
+            lambda: self.services and self.services.stop(),
+        ]
+        for step in steps:
+            try:
+                step()
+            except BaseException as error:
+                print(f"cleanup step failed: {error!r}", file=sys.stderr, flush=True)
 
 
 def dashboard_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
@@ -236,14 +336,17 @@ def dashboard_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
             if parts.path == "/__delay":
                 query = dict(parse_qsl(parts.query))
                 stack.shell_delay = float(query.get("ms", "0")) / 1000
-                self.send_response(200)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                stack.shell_served = 0
+                self._send(200, b"{}", "application/json", "no-store")
                 return
             self.send_error(404)
 
         def do_GET(self) -> None:
             path = urlsplit(self.path).path
+            if path == "/__delay":
+                body = json.dumps({"served": stack.shell_served}).encode()
+                self._send(200, body, "application/json", "no-store")
+                return
             if path == "/config.json":
                 body = json.dumps(
                     {
@@ -258,6 +361,7 @@ def dashboard_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
             shell = not pattern.match(path)
             if shell and stack.shell_delay:
                 time.sleep(stack.shell_delay)
+                stack.shell_served += 1
             relative = "index.html" if shell else path.lstrip("/")
             target = (DIST / relative).resolve()
             if not target.is_relative_to(DIST.resolve()) or not target.is_file():
@@ -364,32 +468,56 @@ def control_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def serve(port: int, handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("", port), handler)
+def serve(stack: Stack, port: int, handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((LOOPBACK, port), handler)
+    stack.servers.append(server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+class Stopped(BaseException):
+    pass
 
 
 def main() -> int:
     if not (DIST / "index.html").is_file():
         print(f"{DIST} has no build; run npm run build in dashboard/ first", file=sys.stderr)
         return 2
-    stack = Stack()
-    stopping = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
-    signal.signal(signal.SIGINT, lambda *_: stopping.set())
+
+    def stop(signum: int, frame: Any) -> None:
+        raise Stopped
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    require_free_ports(DASHBOARD_PORT, API_PORT, IDP_PORT, CONTROL_PORT)
+    stack: Stack | None = None
     try:
+        stack = Stack()
         stack.start_api()
-        serve(DASHBOARD_PORT, dashboard_handler(stack))
-        serve(CONTROL_PORT, control_handler(stack))
+        serve(stack, DASHBOARD_PORT, dashboard_handler(stack))
+        serve(stack, CONTROL_PORT, control_handler(stack))
+        for server in stack.servers:
+            if server.server_address[0] != LOOPBACK:
+                raise SystemExit(f"a harness listener is bound to {server.server_address[0]}")
+        require_loopback_only(
+            {
+                "dashboard": DASHBOARD_PORT,
+                "control": CONTROL_PORT,
+                "identity provider": IDP_PORT,
+                "api": API_PORT,
+            }
+        )
         print(
             f"real stack ready: dashboard {DASHBOARD_URL} api {API_URL} auth {stack.idp.url} "
             f"control http://localhost:{CONTROL_PORT}",
             flush=True,
         )
-        stopping.wait()
+        threading.Event().wait()
+    except Stopped:
+        pass
     finally:
-        stack.close()
+        if stack is not None:
+            stack.close()
     return 0
 
 

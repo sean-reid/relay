@@ -36,16 +36,46 @@ class Services:
         self.containers.clear()
 
 
+AWS_NAMES = (
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+)
+
+
 def credentials() -> dict[str, str]:
-    """The standard AWS variables, set to a pair both services accept and nothing on this machine."""
+    """The standard AWS variables set to the dummy pair, and nothing from this machine's AWS setup."""
     return {
-        "AWS_ACCESS_KEY_ID": os.environ.get("AWS_ACCESS_KEY_ID", ACCESS_KEY),
-        "AWS_SECRET_ACCESS_KEY": os.environ.get("AWS_SECRET_ACCESS_KEY", SECRET_KEY),
+        "AWS_ACCESS_KEY_ID": ACCESS_KEY,
+        "AWS_SECRET_ACCESS_KEY": SECRET_KEY,
         "AWS_DEFAULT_REGION": REGION,
         "AWS_CONFIG_FILE": os.devnull,
         "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
         "AWS_EC2_METADATA_DISABLED": "true",
     }
+
+
+def isolate_environment() -> None:
+    """Make this process's own clients use the dummy pair and ignore any AWS setup around it."""
+    for name in [*AWS_NAMES, *(n for n in os.environ if n.startswith("AWS_ENDPOINT_URL"))]:
+        os.environ.pop(name, None)
+    os.environ.update(credentials())
+
+
+def require_dummy_pair() -> None:
+    """Endpoints supplied from outside must accept the dummy pair; the environment must agree."""
+    for name, expected in (
+        ("AWS_ACCESS_KEY_ID", ACCESS_KEY),
+        ("AWS_SECRET_ACCESS_KEY", SECRET_KEY),
+    ):
+        held = os.environ.get(name)
+        if held is not None and held != expected:
+            raise SystemExit(
+                f"{name} is set to something else, but the endpoints in RELAY_DYNAMODB_ENDPOINT and "
+                f"RELAY_S3_ENDPOINT must be run with the pair {ACCESS_KEY} / {SECRET_KEY} "
+                "(DynamoDB Local refuses a key with a hyphen). Set the pair in the services and here."
+            )
 
 
 def _local(endpoint: str) -> str:
@@ -114,13 +144,16 @@ def _remove_when_this_process_ends(names: list[str]) -> None:
 
 
 def start() -> Services:
-    """Use RELAY_DYNAMODB_ENDPOINT and RELAY_S3_ENDPOINT when both are set, else start containers.
+    """Use RELAY_DYNAMODB_ENDPOINT and RELAY_S3_ENDPOINT when set, else start containers.
 
-    Reused endpoints must accept the AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment.
+    Containers started here use the dummy key pair. Endpoints supplied from outside must accept it,
+    and a pair in the environment that differs from it stops the harness.
     """
-    os.environ.update(credentials())
     dynamodb = os.environ.get("RELAY_DYNAMODB_ENDPOINT")
     s3 = os.environ.get("RELAY_S3_ENDPOINT")
+    if dynamodb or s3:
+        require_dummy_pair()
+    isolate_environment()
     services = Services(_local(dynamodb or ""), _local(s3 or "")) if dynamodb and s3 else None
     if services is None:
         suffix = uuid.uuid4().hex[:8]
