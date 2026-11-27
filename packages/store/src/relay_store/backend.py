@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from relay_store.clients import dynamodb_client, s3_client, s3_evidence_client
+from relay_store.clients import Limits, dynamodb_client, s3_client, s3_evidence_client
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import StoreError
 from relay_store.evidence import EvidenceStore, FileEvidence
@@ -49,12 +49,15 @@ def cloud_backend(
     work: Path,
     dynamodb_endpoint: str | None = None,
     s3_endpoint: str | None = None,
+    limits: Limits | None = None,
 ) -> Backend:
-    """Records in DynamoDB, inputs and evidence in S3, scratch and the input cache under `work`."""
+    """Records in DynamoDB, inputs and evidence in S3, scratch and the input cache under `work`.
+
+    `limits` replaces the clients' default timeouts and attempts."""
     _private(work)
-    records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint))
-    inputs = S3Inputs(bucket, s3_client(s3_endpoint), work / "inputs")
-    evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint))
+    records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint, limits))
+    inputs = S3Inputs(bucket, s3_client(s3_endpoint, limits), work / "inputs")
+    evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint, limits))
     return Backend(records, inputs, Scratch(work), evidence)
 
 
@@ -86,7 +89,9 @@ def _endpoint(environ: Mapping[str, str], name: str) -> str | None:
     return url
 
 
-def open_backend(store: Path | None, environ: Mapping[str, str] = os.environ) -> Backend:
+def open_backend(
+    store: Path | None, environ: Mapping[str, str] = os.environ, limits: Limits | None = None
+) -> Backend:
     """The backend `--store` and the environment select.
 
     `--store` and RELAY_STORE name the file store. Without either, RELAY_TABLE_NAME,
@@ -112,6 +117,7 @@ def open_backend(store: Path | None, environ: Mapping[str, str] = os.environ) ->
             work,
             _endpoint(environ, DYNAMODB_ENDPOINT),
             _endpoint(environ, S3_ENDPOINT),
+            limits,
         )
     if table or bucket or evidence:
         names = {TABLE: table, BUCKET: bucket, EVIDENCE_BUCKET: evidence}
