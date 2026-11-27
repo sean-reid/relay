@@ -1,5 +1,6 @@
 """The approved checks a run is judged by, `acceptance.json` in the bundle."""
 
+import re
 from enum import StrEnum
 from typing import Literal, Self
 
@@ -49,9 +50,22 @@ class CheckDefinition(Contract):
     required_outputs: tuple[RelativePath, ...] = ()
     allowed_axioms: tuple[str, ...] = ()
     protected_paths: tuple[RelativeGlob, ...] = ()
+    held_out: RelativePath | None = None
+    feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
+        if self.held_out is not None and self.adapter is not CheckAdapter.COMMAND:
+            raise ValueError(f"check {self.id} holds out files but is not a command check")
+        if self.feedback_pattern is not None:
+            if self.held_out is None:
+                raise ValueError(f"check {self.id} has a feedback pattern without held-out files")
+            try:
+                re.compile(self.feedback_pattern)
+            except re.error as error:
+                raise ValueError(
+                    f"check {self.id} has a feedback pattern that does not compile: {error}"
+                ) from error
         if self.adapter is CheckAdapter.COMMAND and not self.argv:
             raise ValueError(f"command check {self.id} has no argv")
         if self.adapter is CheckAdapter.LEAN_CHALLENGE and not (self.target and self.target_sha256):

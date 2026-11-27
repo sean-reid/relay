@@ -66,6 +66,11 @@
           "default": null,
           "title": "Exit Status"
         },
+        "held_out": {
+          "default": false,
+          "title": "Held Out",
+          "type": "boolean"
+        },
         "outcome": {
           "$ref": "#/$defs/CheckOutcome"
         },

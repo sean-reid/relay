@@ -29,6 +29,7 @@ class CheckRecord(Contract):
     detail: str = ""
     output: RelativePath | None = None
     output_sha256: Sha256 | None = None
+    held_out: bool = False
 
 
 class TaskRecord(Contract):
