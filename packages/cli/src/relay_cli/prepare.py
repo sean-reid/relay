@@ -11,6 +11,7 @@ from typing import Any
 
 import yaml
 
+from relay_cli.held_out import held_out_problems
 from relay_cli.source import Capture, capture, write_bundle
 from relay_domain.acceptance import (
     AcceptanceManifest,
@@ -35,6 +36,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.hashing import manifest_hash
+from relay_domain.held_out import held_out_prefixes, within
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
 from relay_store.gitio import GitError, git
@@ -136,7 +138,10 @@ def prepare(
     )
     (directory / SOURCE_FILE).write_text(_dump(record.model_dump(mode="json")))
 
-    files = _list_files(directory, result)
+    held = held_out_prefixes(acceptance) if acceptance is not None else ()
+    files = _list_files(directory, result, held)
+    if acceptance is not None:
+        result.problems += held_out_problems(directory, repo, captured, manifest, acceptance, files)
     if result.problems:
         return _finish(result)
     result.index = BundleIndex(
@@ -250,7 +255,7 @@ def _budget_warnings(manifest: RunManifest) -> list[str]:
     return warnings
 
 
-def _list_files(directory: Path, result: Prepared) -> tuple[BundleFile, ...]:
+def _list_files(directory: Path, result: Prepared, held: tuple[str, ...]) -> tuple[BundleFile, ...]:
     assert result.manifest is not None
     manifest = result.manifest
     expected = {
@@ -272,10 +277,17 @@ def _list_files(directory: Path, result: Prepared) -> tuple[BundleFile, ...]:
         if path.is_symlink():
             result.problems.append(f"{relative} is a symlink; bundles hold plain files")
             continue
-        if relative not in expected and not relative.startswith(f"{ATTACHMENTS_DIR}/"):
+        if (
+            relative not in expected
+            and not relative.startswith(f"{ATTACHMENTS_DIR}/")
+            and not any(within(relative, prefix) for prefix in held)
+        ):
             result.problems.append(
                 f"{relative} is not part of a bundle; move it under {ATTACHMENTS_DIR}/ or remove it"
             )
+            continue
+        if not path.is_file():
+            result.problems.append(f"{relative} is not a regular file; bundles hold plain files")
             continue
         try:
             data = path.read_bytes()
