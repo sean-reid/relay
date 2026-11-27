@@ -1,5 +1,6 @@
 """The trusted verdict on a candidate: did it stay in scope, and did the approved checks pass."""
 
+import contextlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,7 @@ from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
+from relay_store.gitio import GitError
 
 
 @dataclass(frozen=True)
@@ -77,11 +79,26 @@ def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefiniti
 
 
 def held_out_problems(paths: Sequence[str], held_out: HeldOutFiles) -> list[str]:
+    """One fixed line per check whose held-out path the candidate touched, naming no path."""
+    touched = {check_id for path in paths for check_id in held_paths(held_out, path)}
     return [
-        f"{printable(path)} is held out by check {check_id}: no candidate may change it"
+        f"a path held out by check {check_id} may not be changed" for check_id in sorted(touched)
+    ]
+
+
+def record_held_out_paths(
+    paths: Sequence[str], held_out: HeldOutFiles, directory: Path, evidence: str
+) -> None:
+    """Which touched paths are held out, for the owner: the problem text does not say."""
+    lines = [
+        f"{printable(path)} is held out by check {check_id}\n"
         for path in paths
         for check_id in held_paths(held_out, path)
     ]
+    if lines:
+        target = directory / evidence / "held-out-paths.log"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("".join(lines), encoding="utf-8")
 
 
 def reserved_problems(paths: Sequence[str]) -> list[str]:
@@ -157,6 +174,11 @@ def verify(
 ) -> Verdict:
     problems = scope_problems(workspace, task, base, candidate, protecting, held_out)
     if problems:
+        if held_out:
+            with contextlib.suppress(GitError):
+                record_held_out_paths(
+                    workspace.changed_paths(base, candidate), held_out, run_directory, evidence
+                )
         return Verdict(problems=tuple(problems))
     scanned: tuple[CheckRecord, ...] = ()
     if scan is not None:

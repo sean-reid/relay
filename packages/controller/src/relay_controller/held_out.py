@@ -7,7 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from relay_controller.sandbox_tree import open_up
@@ -85,8 +85,9 @@ def _lay(tree: Path, files: Mapping[str, Path]) -> None:
 @contextlib.contextmanager
 def laid_over(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
     """A copy of `tree` with `files` laid over it, removed on exit; `tree` is not changed."""
-    scratch = Path(tempfile.mkdtemp(prefix="relay-held-out-"))
+    scratch: Path | None = None
     try:
+        scratch = Path(tempfile.mkdtemp(prefix="relay-held-out-"))
         copy = scratch / tree.name
         try:
             shutil.copytree(tree, copy, symlinks=True)
@@ -94,19 +95,22 @@ def laid_over(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
         except OSError as error:
             raise OverlayError(error.strerror or str(error)) from error
         yield copy
-    finally:
-        _discard(scratch)
+    except BaseException:
+        if scratch is not None and not _discard(scratch):
+            print(f"relay: could not remove {scratch}", file=sys.stderr)
+        raise
+    if not _discard(scratch):
+        raise OverlayError("the overlay copy could not be removed")
 
 
-def _discard(scratch: Path) -> None:
-    """Remove the copy, opening up modes the check left if it must; a copy that stays is an error."""
+def _discard(scratch: Path) -> bool:
+    """Remove the copy, opening up modes the check left if it must; whether it is gone."""
     shutil.rmtree(scratch, ignore_errors=True)
     if scratch.exists():
         with contextlib.suppress(OSError):
             open_up(scratch)
         shutil.rmtree(scratch, ignore_errors=True)
-    if scratch.exists():
-        raise OverlayError("the overlay copy could not be removed")
+    return not scratch.exists()
 
 
 def read_scanned(log: Path) -> bytes:
@@ -121,6 +125,8 @@ def _matches(pattern: str, output: bytes) -> tuple[list[str], int]:
     The matcher runs in a child process with a deadline, so a pattern that backtracks
     without end gives no matches instead of stopping verification.
     """
+    if not output:
+        return [], 0
     lines = [
         line[:MAX_LINE_CHARS]
         for line in output[:MAX_SCANNED_BYTES].decode(errors="replace").splitlines()
@@ -163,7 +169,7 @@ def limited_feedback(check_id: str, pattern: str | None, output: bytes) -> str:
     return "\n".join(lines)
 
 
-def source_conflicts(files: HeldOutFiles, paths: Iterable[str]) -> list[str]:
+def source_conflicts(files: HeldOutFiles, paths: Sequence[str]) -> list[str]:
     """Landing paths that exist in a source tree, or sit under a file in it."""
     taken = {fold(path) for path in paths}
     directories = {
@@ -171,11 +177,12 @@ def source_conflicts(files: HeldOutFiles, paths: Iterable[str]) -> list[str]:
         for parts in (path.split("/") for path in paths)
         for count in range(1, len(parts))
     }
+    occupied = taken | directories
     found: list[str] = []
     for check_id, landed in files.items():
         for landing in landed:
             parts = landing.split("/")
-            if fold(landing) in taken | directories:
+            if fold(landing) in occupied:
                 found.append(
                     f"held-out check {check_id} lands a file at {landing}, which the source has"
                 )

@@ -3,7 +3,6 @@
 import sys
 from collections.abc import Callable
 from datetime import datetime
-from enum import StrEnum
 from typing import NamedTuple
 
 from relay_controller.candidate_scan import CandidateScan
@@ -34,17 +33,14 @@ class ControllerError(Exception):
     pass
 
 
-class Isolation(StrEnum):
-    """Where a run's workers and checks execute, which decides whether held-out files stay secret."""
-
-    NONE = "none"
-    CONTAINERS = "containers"
-    SCRIPTED = "scripted"
-
-
 class Merged(NamedTuple):
     head: str
     onto: str
+
+
+def sealed(runner: object, worker: object) -> bool:
+    """Whether both the checks and the worker run in containers, the only place held-out files stay secret."""
+    return getattr(runner, "isolated", False) is True and getattr(worker, "isolated", False) is True
 
 
 def run_branch(run_id: str) -> str:
@@ -68,9 +64,9 @@ class Session:
         runner: CheckRunner = LOCAL,
         identity: CommitIdentity = PLACEHOLDER,
         candidate_scan: CandidateScan | None = None,
-        isolation: Isolation = Isolation.NONE,
+        scripted: bool = False,
     ) -> None:
-        self.isolation = isolation
+        self.scripted = scripted
         self.runner = runner
         self.candidate_scan = candidate_scan
         self.records = records
@@ -96,10 +92,10 @@ class Session:
     def require_secrecy(self) -> None:
         """Held-out files are secret only when the worker and the checks run in containers."""
         held = sorted(self.held_out)
-        if not held or self.isolation is Isolation.CONTAINERS:
+        if not held or sealed(self.runner, self.worker):
             return
         names = ", ".join(held)
-        if self.isolation is Isolation.NONE:
+        if not self.scripted:
             raise ControllerError(
                 f"run {self.run_id} has held-out check {names}, which is secret only when the "
                 "worker and the checks both run in containers; use relay-worker"
@@ -110,6 +106,9 @@ class Session:
         )
 
     def source_problems(self) -> list[str]:
+        """Landing paths the source tree already has; the tree is not listed without held-out files."""
+        if not self.held_out:
+            return []
         return source_conflicts(self.held_out, self.workspace.paths(self.record.source_commit))
 
     def _move_run(

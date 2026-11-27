@@ -180,6 +180,8 @@ class CheckRunner(Protocol):
 class LocalRunner:
     """A process on this machine with the controller's own user and network."""
 
+    isolated = False
+
     def execute(
         self, definition: CheckDefinition, tree: Path, log: Path
     ) -> tuple[CheckOutcome, int | None, str]:
@@ -224,9 +226,9 @@ def run_check(
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail)
     problem = _target_problem(definition, tree)
     if problem:
-        outcome = CheckOutcome.FAILED
-        detail = limited_feedback(definition.id, definition.feedback_pattern, b"")
-        return record(outcome, problem if definition.held_out is None else detail)
+        if definition.held_out is None:
+            return record(CheckOutcome.FAILED, problem)
+        return record(CheckOutcome.FAILED, limited_feedback(definition.id, None, b""))
     relative = f"{evidence}/{definition.id}.log"
     log = run_directory / relative
     log.parent.mkdir(parents=True, exist_ok=True)

@@ -13,7 +13,6 @@ from relay_controller import held_out
 from relay_controller.checks import run_check
 from relay_controller.local import carry
 from relay_controller.scripted import Script, ScriptedWorker, Step
-from relay_controller.session import Isolation
 from relay_controller.verify import held_out_problems
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
@@ -41,7 +40,7 @@ def test_a_candidate_failing_only_the_held_out_check_is_retried_with_the_limited
         spy.append(watching(workspace))
         return spy[0]
 
-    run = carry(*seam(store), run_id, make, clock, isolation=Isolation.SCRIPTED)
+    run = carry(*seam(store), run_id, make, clock, scripted=True)
     assert run.state is RunState.PUBLISHING
     first, second = store.attempts(run_id, "api")
     assert (first.state, first.failure_category) == (
@@ -64,7 +63,7 @@ def test_the_owner_keeps_the_full_output_of_a_held_out_check(
     store: LocalStore, repo: Repo, clock: Callable[[], datetime]
 ) -> None:
     run_id = submit_held_out(repo, store)
-    carry(*seam(store), run_id, watching, clock, isolation=Isolation.SCRIPTED)
+    carry(*seam(store), run_id, watching, clock, scripted=True)
     first, _ = store.attempts(run_id, "api")
     output = first.checks[1].output
     assert output is not None
@@ -83,7 +82,7 @@ def test_the_worker_is_never_given_a_held_out_file(
         spy.append(watching(workspace))
         return spy[0]
 
-    carry(*seam(store), run_id, make, clock, isolation=Isolation.SCRIPTED)
+    carry(*seam(store), run_id, make, clock, scripted=True)
     assert len(spy[0].trees) == 2
     for tree, assignment in zip(spy[0].trees, spy[0].assignments, strict=True):
         assert "checks/hidden.sh" not in tree
@@ -105,23 +104,22 @@ def test_a_candidate_writing_where_a_held_out_file_lands_is_refused(
         run_id,
         lambda w: ScriptedWorker(plant, w.commit_all),
         clock,
-        isolation=Isolation.SCRIPTED,
+        scripted=True,
     )
     assert run.state is RunState.FAILED
     first, *_ = store.attempts(run_id, "api")
     assert first.state is AttemptState.REJECTED
     assert first.checks == ()
-    assert (
-        "checks/hidden.sh is held out by check api-held-out: no candidate may change it"
-        in first.detail
-    )
+    assert "a path held out by check api-held-out may not be changed" in first.detail
+    owner = store.scratch.run_directory(run_id) / "tasks/api/attempts/1/checks/held-out-paths.log"
+    assert owner.read_text() == "checks/hidden.sh is held out by check api-held-out\n"
 
 
 def test_the_combined_verification_runs_the_held_out_check(
     store: LocalStore, repo: Repo, clock: Callable[[], datetime]
 ) -> None:
     run_id = submit_held_out(repo, store)
-    carry(*seam(store), run_id, watching, clock, isolation=Isolation.SCRIPTED)
+    carry(*seam(store), run_id, watching, clock, scripted=True)
     candidate = store.candidate(run_id)
     assert candidate is not None
     by_id = {check.check_id: check for check in candidate.checks}
@@ -146,9 +144,7 @@ def test_paths_where_a_held_out_file_lands_are_scope_problems(
 ) -> None:
     files = {"api-held-out": {"checks/hidden.sh": Path("unused")}}
     found = held_out_problems(changed, files)
-    assert found == [
-        f"{path} is held out by check api-held-out: no candidate may change it" for path in named
-    ]
+    assert found == (["a path held out by check api-held-out may not be changed"] if named else [])
 
 
 @pytest.fixture

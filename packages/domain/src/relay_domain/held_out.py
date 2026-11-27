@@ -1,5 +1,6 @@
 """Files a check runs that the worker never sees: where they land and what is wrong with them."""
 
+import posixpath
 import re
 from collections.abc import Iterable, Sequence
 
@@ -81,7 +82,7 @@ def held_out_problems(
 
 
 def _argv_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list[str]:
-    program = fold(check.argv[0].removeprefix("./")) if check.argv else ""
+    program = fold(posixpath.normpath(check.argv[0])) if check.argv else ""
     if program and program in {fold(path) for path in found}:
         return [
             f"check {check.id} runs {check.argv[0]}, one of its own held-out files; "

@@ -15,7 +15,6 @@ from relay_controller.session import (
     HOLDER,
     VERIFIER,
     ControllerError,
-    Isolation,
     Session,
     run_branch,
 )
@@ -26,6 +25,7 @@ from relay_controller.verify import (
     describe,
     held_out_problems,
     protected_problems,
+    record_held_out_paths,
     reserved_problems,
     verify,
 )
@@ -58,12 +58,13 @@ def carry(
     runner: CheckRunner = LOCAL,
     identity: CommitIdentity = PLACEHOLDER,
     candidate_scan: CandidateScan | None = None,
-    isolation: Isolation = Isolation.NONE,
+    scripted: bool = False,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
     A run that was interrupted is picked up where its records say it stopped. A run with a
-    held-out check is refused unless `isolation` says its worker and checks run in containers.
+    held-out check is refused unless its worker and checks both run in containers, or
+    `scripted` accepts that they do not.
     """
     records.run(run_id)
     with _exclusive(scratch.controller_lock(run_id), run_id):
@@ -81,7 +82,7 @@ def carry(
             runner,
             identity,
             candidate_scan,
-            isolation,
+            scripted,
         ).carry()
 
 
@@ -109,7 +110,13 @@ class _Session(Session):
             self.workspace.import_bundle(bundle, self.record.source_commit)
         except (WorkspaceError, GitError) as error:
             return self._move_run(RunState.FAILED, f"the source could not be recovered: {error}")
-        if conflicts := self.source_problems():
+        try:
+            conflicts = self.source_problems()
+        except GitError as error:
+            return self._move_run(
+                RunState.FAILED, f"git could not list the source tree for held-out files: {error}"
+            )
+        if conflicts:
             return self._move_run(
                 RunState.FAILED, f"held-out files would reach the worker: {'; '.join(conflicts)}"
             )
@@ -450,6 +457,7 @@ class _Session(Session):
                 + protected_problems(changed, definitions)
                 + held_out_problems(changed, self.held_out)
             )
+            record_held_out_paths(changed, self.held_out, self.directory, "combined")
         except GitError as error:
             return self._move_run(
                 RunState.FAILED, f"git could not process the combined candidate: {error}"

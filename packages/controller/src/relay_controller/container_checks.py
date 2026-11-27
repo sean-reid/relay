@@ -16,6 +16,8 @@ class ContainerRunner:
     def __init__(self, sandbox: DockerSandbox) -> None:
         self._sandbox = sandbox
 
+    isolated = True
+
     def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Result:
         try:
             return self._execute(definition, tree, log)

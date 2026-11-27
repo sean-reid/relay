@@ -64,6 +64,26 @@ def test_two_files_in_one_directory_that_differ_only_by_case_are_a_problem(
     assert found == ["check hidden holds out Test.py and test.py, which differ only by case"]
 
 
+@pytest.mark.parametrize("spelling", ["./other.py", "././other.py", "x/../other.py", "Other.PY"])
+def test_a_check_that_runs_its_own_file_by_any_spelling_is_a_problem(
+    run_data: dict[str, Any], spelling: str
+) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    check = BASE | {"held_out": "heldout", "argv": [spelling]}
+    acceptance = AcceptanceManifest.model_validate({"schema_version": "1.0", "checks": [check]})
+    found = held_out_problems(manifest, acceptance, bundle("heldout/other.py"))
+    assert [item.split(",")[0] for item in found] == [f"check hidden runs {spelling}"]
+
+
+def test_a_check_that_runs_a_double_slash_path_to_its_own_file_is_a_problem(
+    run_data: dict[str, Any],
+) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    check = BASE | {"held_out": "heldout", "argv": ["tests//other.py"]}
+    acceptance = AcceptanceManifest.model_validate({"schema_version": "1.0", "checks": [check]})
+    assert len(held_out_problems(manifest, acceptance, bundle("heldout/tests/other.py"))) == 1
+
+
 def test_a_check_that_runs_its_own_held_out_file_is_a_problem(run_data: dict[str, Any]) -> None:
     manifest = RunManifest.model_validate(run_data)
     check = BASE | {"held_out": "heldout", "argv": ["heldout-run"]}

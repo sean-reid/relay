@@ -9,7 +9,6 @@ from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
-from relay_controller.session import Isolation
 from relay_domain.states import RunState
 from relay_store.backend import open_backend
 from relay_store.errors import StoreError
@@ -56,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
             lambda workspace: ScriptedWorker(script, workspace.commit_all),
             identity=args.commit_as,
             candidate_scan=parse_command(args.candidate_scan),
-            isolation=Isolation.SCRIPTED,
+            scripted=True,
         )
     except (ScriptError, StoreError, ControllerError, GitError, OSError, ValueError) as error:
         print(error, file=sys.stderr)

@@ -16,7 +16,6 @@ from relay_controller.container import DockerSandbox, available, bind_address, b
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
-from relay_controller.session import Isolation
 from relay_domain.runs import RunRecord
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
@@ -188,5 +187,4 @@ def work_run(
                 runner=ContainerRunner(sandbox),
                 identity=identity,
                 candidate_scan=candidate_scan,
-                isolation=Isolation.CONTAINERS,
             )

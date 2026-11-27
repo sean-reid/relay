@@ -18,6 +18,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from relay_controller.container import DockerSandbox
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
@@ -190,6 +191,10 @@ class SdkWorker:
         self._clock = clock
         for policy, route in self._routes.items():
             check_route(self._gateway.catalog, policy, route)
+
+    @property
+    def isolated(self) -> bool:
+        return isinstance(self._sandbox, DockerSandbox)
 
     def work(self, assignment: Assignment) -> TaskResult:
         task = assignment.task

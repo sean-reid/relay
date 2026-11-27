@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -179,8 +180,16 @@ def test_a_long_match_is_cut_before_distinct_matches_are_counted() -> None:
     assert text == "held-out check unit failed\n" + "a" * 200
 
 
-def test_a_scope_check_names_only_the_held_out_rule_for_a_path_the_task_may_write(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "writes",
+    [
+        {HIDDEN: "exit 0\n"},
+        {"checks": "a file where the directory goes\n"},
+        {"checks/hidden.sh/inner": "x\n"},
+    ],
+)
+def test_a_scope_check_gives_one_fixed_line_for_a_landing_or_its_parents(
+    tmp_path: Path, writes: dict[str, str]
 ) -> None:
     root = tmp_path / "source"
     root.mkdir()
@@ -194,12 +203,70 @@ def test_a_scope_check_names_only_the_held_out_rule_for_a_path_the_task_may_writ
     workspace = Workspace(tmp_path / "ws", datetime(2026, 1, 2, tzinfo=UTC))
     workspace.import_bundle(bundle, base)
     tree = workspace.checkout(base, "attempt")
-    (tree / "checks").mkdir()
-    (tree / HIDDEN).write_text("exit 0\n")
+    for name, text in writes.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text)
     candidate = workspace.commit_all(tree, "write where the hidden file lands")
     manifest = RunManifest.model_validate(load_yaml((HELD_OUT / "run.yaml").read_text()))
     task = manifest.tasks[0].model_copy(update={"writable_paths": ("**",)})
     problems = scope_problems(
         workspace, task, base, candidate, [], {"api-held-out": {HIDDEN: Path("unused")}}
     )
-    assert problems == [f"{HIDDEN} is held out by check api-held-out: no candidate may change it"]
+    assert problems == ["a path held out by check api-held-out may not be changed"]
+
+
+def test_an_interrupt_during_a_check_is_not_replaced_when_the_copy_cannot_be_removed(
+    tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = held(tmp_path, "exit 0\n")["unit"]
+    real = shutil.rmtree
+    monkeypatch.setattr(shutil, "rmtree", lambda *args, **kwargs: None)
+    with pytest.raises(KeyboardInterrupt), held_out.laid_over(tree, files):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(shutil, "rmtree", real)
+    assert "relay: could not remove" in capsys.readouterr().err
+    for leftover in Path(tempfile.gettempdir()).glob("relay-held-out-*"):
+        shutil.rmtree(leftover, ignore_errors=True)
+
+
+def test_a_failed_check_without_held_out_files_spawns_no_matcher(
+    tree: Path, run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a matcher process was started")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    record = run_check(sh("echo no; exit 1"), tree, COMMIT, run_dir, "evidence")
+    assert (record.outcome, record.detail) == (CheckOutcome.FAILED, "exited with status 1")
+
+
+def test_source_conflicts_fold_case_and_see_a_gitlink(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    repo = Repo(root)
+    repo.git("init", "--quiet")
+    repo.write("Docs/Readme.md", "x\n")
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor/lib")
+    repo.git("add", "Docs")
+    repo.git("commit", "--quiet", "--message", "with a gitlink")
+    head = repo.git("rev-parse", "HEAD")
+    repo.git("update-ref", f"refs/relay/checkpoints/{head}", head)
+    bundle = tmp_path / "source.bundle"
+    write_bundle(root, head, bundle)
+    workspace = Workspace(tmp_path / "ws", datetime(2026, 1, 2, tzinfo=UTC))
+    workspace.import_bundle(bundle, head)
+    paths = workspace.paths(head)
+    assert "vendor/lib" in paths
+    landed = {
+        "unit": {
+            "docs/README.md": Path("x"),
+            "vendor/lib": Path("x"),
+            "vendor/lib/t.py": Path("x"),
+            "other/t.py": Path("x"),
+        }
+    }
+    assert held_out.source_conflicts(landed, paths) == [
+        "held-out check unit lands a file at docs/README.md, which the source has",
+        "held-out check unit lands a file at vendor/lib, which the source has",
+        "held-out check unit lands vendor/lib/t.py under a file the source has",
+    ]
