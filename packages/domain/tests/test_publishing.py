@@ -8,6 +8,7 @@ from relay_domain.publishing import PublishRequest
 
 AT = datetime(2026, 11, 27, 9, 0, tzinfo=UTC)
 FIELDS = {
+    "schema_version": "1.0",
     "run_id": "0194f5a0-0000-7000-8000-000000000001",
     "requested_by": Actor(kind=ActorKind.OWNER, id="owner"),
     "requested_at": AT,

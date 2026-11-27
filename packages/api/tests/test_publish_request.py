@@ -136,3 +136,17 @@ def test_a_token_that_can_only_read_cannot_ask(
     response = ask(api, idp, run.run_id, run.version, token=access_token(idp, READ_ONLY))
     assert response.status_code == 403
     assert cloud.records.publish_request(run.run_id) is None
+
+
+def test_a_request_made_before_the_run_was_verified_again_is_replaced(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run = publishing(api, idp, bundle, cloud)
+    first = ask(api, idp, run.run_id, run.version).json()["publish_request"]
+    again = run
+    for target in (RunState.VERIFYING, RunState.PUBLISHING):
+        again = move(cloud.records, again, target)
+    second = ask(api, idp, run.run_id, again.version)
+    assert second.status_code == 202
+    assert second.json()["publish_request"]["run_version"] == again.version
+    assert second.json()["publish_request"]["requested_at"] > first["requested_at"]

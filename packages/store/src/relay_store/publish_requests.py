@@ -21,16 +21,21 @@ def decide(
 ) -> Requested:
     """The request a caller who read `run` gets, given the run as stored and the request held.
 
-    A pending request is returned as it is; a failed one, or none, makes a new one.
+    A request made at this run version and still pending is returned as it is. Any other, or
+    none, makes a new one.
     """
     if stored.version != run.version:
         raise StaleVersionError(run.version, stored.version)
     if stored.state is not RunState.PUBLISHING:
         raise NotPublishingError(f"run {run.run_id} is {stored.state.value}, not publishing")
-    if held is not None and held.pending:
+    if held is not None and held.pending and held.run_version == run.version:
         return Requested(held, False)
     request = PublishRequest(
-        run_id=run.run_id, requested_by=actor, requested_at=at, run_version=run.version
+        schema_version="1.0",
+        run_id=run.run_id,
+        requested_by=actor,
+        requested_at=at,
+        run_version=run.version,
     )
     return Requested(request, True)
 

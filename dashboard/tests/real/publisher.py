@@ -7,6 +7,7 @@ GitHub edge is a stand-in, and the remote is a bare repository on disk.
 
 import os
 import subprocess
+import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,11 +59,15 @@ class Publisher:
 
     def act(self) -> dict[str, Any]:
         """One publishing pass: what the machine holding the repository does when it looks."""
-        outcomes = publish_requested(self.backend, OWNER, datetime.now(UTC), str(self.remote))
-        return {
-            "lines": [outcome.line for outcome in outcomes],
-            "failed": any(outcome.failed for outcome in outcomes),
-        }
+        lines: list[str] = []
+        failed = publish_requested(
+            self.backend,
+            OWNER,
+            str(self.remote),
+            say=lines.append,
+            warn=lambda line: print(line, file=sys.stderr, flush=True),
+        )
+        return {"lines": lines, "failed": failed}
 
     def take(self, run_id: str) -> None:
         """Put the run's branch on the remote at another commit, so publishing it will fail."""

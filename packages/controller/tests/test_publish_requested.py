@@ -1,0 +1,254 @@
+"""The pass `agentctl publish --requested` makes, over a store, with the GitHub edge stood in."""
+
+import subprocess
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import pytest
+from fake_github import APP_ID, FakeGitHub, private_pem
+from slice_support import scripted, submit_local_slice
+from typer.testing import CliRunner
+
+import relay_cli.publish as publish_module
+import relay_cli.requested as requested
+from relay_cli.main import app
+from relay_cli.publish import WORKSPACE_REPOSITORY, branch_name
+from relay_controller.local import carry
+from relay_domain.events import Actor, ActorKind
+from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
+from relay_store.backend import file_backend
+from relay_store.gitio import GitError
+from relay_store.local import LocalStore
+from repo_fixture import Repo, isolated_git
+
+START = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+OWNER = Actor(kind=ActorKind.OWNER, id="owner")
+CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="controller")
+runner = CliRunner()
+
+
+class Machine(NamedTuple):
+    store: LocalStore
+    carried: str
+    remote: Path
+    repo: Repo
+    github: FakeGitHub
+
+
+@pytest.fixture
+def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Machine]:
+    with isolated_git(tmp_path / "home"):
+        project = tmp_path / "project"
+        project.mkdir()
+        repo = Repo(project)
+        repo.git("init", "--quiet")
+        repo.write("README.md", "# demo\n")
+        repo.write("src/api.txt", "nothing yet\n")
+        repo.commit("initial")
+        store = LocalStore(tmp_path / "store")
+        run_id = submit_local_slice(repo, store)
+        ticks = iter(range(100_000))
+        carry(
+            store,
+            store,
+            store.scratch,
+            run_id,
+            scripted(),
+            lambda: START + timedelta(seconds=next(ticks)),
+        )
+        remote = tmp_path / "remote.git"
+        subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
+        repo.git("push", "--quiet", str(remote), "HEAD:refs/heads/main")
+        fake = FakeGitHub()
+        fake.installed.add("OWNER/REPO")
+        fake.start()
+        key = tmp_path / "app.pem"
+        key.write_bytes(private_pem(fake.key))
+        key.chmod(0o600)
+        monkeypatch.setenv("RELAY_GITHUB_APP_ID", APP_ID)
+        monkeypatch.setenv("RELAY_GITHUB_APP_KEY_FILE", str(key))
+        monkeypatch.setenv("RELAY_GITHUB_API", fake.url)
+        yield Machine(store, run_id, remote, repo, fake)
+        fake.stop()
+
+
+def another(machine: Machine, key: str, workspace: bool) -> RunRecord:
+    """A second publishing run in the same store, with or without a repository on this disk."""
+    store = machine.store
+    first = store.run(machine.carried)
+    index, manifest = store.index(first.input_revision), store.manifest(first.input_revision)
+    run = store.submit(index, manifest, key, OWNER, START + timedelta(hours=2)).run
+    for number, target in enumerate((RunState.RUNNING, RunState.VERIFYING, RunState.PUBLISHING)):
+        run = store.advance(
+            run, target, actor=CONTROLLER, at=START + timedelta(minutes=number), rationale="x"
+        )
+    if workspace:
+        (store.scratch.workspace(run.run_id) / WORKSPACE_REPOSITORY).mkdir(parents=True)
+    return run
+
+
+def ask(machine: Machine, run: RunRecord) -> None:
+    machine.store.request_publish(run, OWNER, START + timedelta(hours=1))
+
+
+def tick() -> Callable[[], datetime]:
+    ticks = iter(range(1, 100_000))
+    return lambda: START + timedelta(days=1, minutes=next(ticks))
+
+
+def go(machine: Machine, remote: str | None = None) -> tuple[bool, list[str], list[str]]:
+    said: list[str] = []
+    warned: list[str] = []
+    failed = requested.publish_requested(
+        file_backend(machine.store.root),
+        OWNER,
+        remote or str(machine.remote),
+        say=said.append,
+        warn=warned.append,
+        clock=tick(),
+    )
+    return failed, said, warned
+
+
+def test_a_run_whose_repository_is_not_here_is_left_for_another_machine(
+    machine: Machine,
+) -> None:
+    elsewhere = another(machine, "elsewhere", workspace=False)
+    ask(machine, machine.store.run(machine.carried))
+    ask(machine, elsewhere)
+    failed, said, warned = go(machine)
+    assert (failed, warned) == (False, [])
+    assert [line.split()[0] for line in said] == [machine.carried]
+    request = machine.store.publish_request(elsewhere.run_id)
+    assert request is not None
+    assert (request.problem, request.attempted_at) == (None, None)
+    assert machine.store.run(elsewhere.run_id).state is RunState.PUBLISHING
+
+
+def test_missing_app_configuration_stops_the_pass_and_records_nothing(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    monkeypatch.delenv("RELAY_GITHUB_APP_ID")
+    result = runner.invoke(app, ["publish", "--requested", "--store", str(machine.store.root)])
+    assert result.exit_code == 2
+    assert "RELAY_GITHUB_APP_ID" in result.output
+    request = machine.store.publish_request(machine.carried)
+    assert request is not None
+    assert (request.problem, request.attempted_at) == (None, None)
+
+
+def test_the_app_is_not_read_when_nothing_is_waiting(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("RELAY_GITHUB_APP_ID")
+    result = runner.invoke(app, ["publish", "--requested", "--store", str(machine.store.root)])
+    assert (result.exit_code, result.output) == (0, "")
+
+
+def test_the_pass_goes_on_after_a_run_raises_something_unexpected(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = another(machine, "broken", workspace=True)
+    ask(machine, machine.store.run(machine.carried))
+    ask(machine, broken)
+    real = publish_module.publish
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        if args[3] == broken.run_id:
+            raise GitError("fatal: /private/tmp/secret/place is not a repository")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("relay_cli.requested.publish_run", flaky)
+    failed, said, warned = go(machine)
+    assert failed
+    assert [line.split()[0] for line in said] == [machine.carried, broken.run_id]
+    assert said[1] == f"{broken.run_id}  failed: {requested.UNEXPECTED}"
+    assert warned == [f"{broken.run_id}  GitError"]
+    request = machine.store.publish_request(broken.run_id)
+    assert request is not None
+    assert request.problem == requested.UNEXPECTED
+    assert "/private" not in (request.problem or "")
+    assert machine.store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
+
+
+def test_each_run_takes_the_time_of_its_own_attempt(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = another(machine, "second", workspace=True)
+    ask(machine, machine.store.run(machine.carried))
+    ask(machine, second)
+    go(machine)
+    first_move = machine.store.events(machine.carried)[-1]
+    failed = machine.store.publish_request(second.run_id)
+    assert failed is not None
+    assert failed.attempted_at is not None
+    assert failed.attempted_at > first_move.at > START + timedelta(days=1)
+
+
+def test_a_pass_over_a_mixed_set_publishes_only_the_pending_current_request(
+    machine: Machine,
+) -> None:
+    store = machine.store
+    done = another(machine, "failed-before", workspace=True)
+    ask(machine, done)
+    first = store.publish_request(done.run_id)
+    assert first is not None
+    store.fail_publish(first, "No.", START)
+    stale = another(machine, "stale", workspace=True)
+    ask(machine, stale)
+    for target in (RunState.VERIFYING, RunState.PUBLISHING):
+        store.advance(store.run(stale.run_id), target, actor=CONTROLLER, at=START, rationale="x")
+    left = another(machine, "left", workspace=True)
+    ask(machine, left)
+    store.advance(left, RunState.COMPLETED_WITH_PR, actor=CONTROLLER, at=START, rationale="x")
+    ask(machine, store.run(machine.carried))
+
+    failed, said, _ = go(machine)
+    assert (failed, [line.split()[0] for line in said]) == (False, [machine.carried])
+    still = store.publish_request(stale.run_id)
+    assert still is not None
+    assert (still.problem, still.attempted_at) == (None, None)
+    assert still.run_version == stale.version
+    after = store.publish_request(done.run_id)
+    assert after is not None
+    assert after.problem == "No."
+    assert store.run(left.run_id).state is RunState.COMPLETED_WITH_PR
+
+
+def test_a_problem_carries_no_local_path(machine: Machine) -> None:
+    machine.repo.git(
+        "push", "--quiet", str(machine.remote), f"HEAD:refs/heads/{branch_name(machine.carried)}"
+    )
+    ask(machine, machine.store.run(machine.carried))
+    failed, said, _ = go(machine)
+    assert failed
+    request = machine.store.publish_request(machine.carried)
+    assert request is not None
+    assert request.problem is not None
+    assert "already has relay/run-" in request.problem
+    for path in (str(machine.remote), str(machine.store.root.parent)):
+        assert path not in request.problem
+        assert path not in said[0]
+
+
+def test_a_missing_workspace_commit_says_what_is_wrong_without_the_path(
+    machine: Machine,
+) -> None:
+    broken = another(machine, "empty-repo", workspace=False)
+    repository = machine.store.scratch.workspace(broken.run_id) / WORKSPACE_REPOSITORY
+    subprocess.run(["git", "init", "--quiet", "--bare", str(repository)], check=True)
+    candidate = machine.store.candidate(machine.carried)
+    assert candidate is not None
+    machine.store.save_candidate(candidate.model_copy(update={"run_id": broken.run_id}))
+    ask(machine, broken)
+    failed, _, _ = go(machine)
+    assert failed
+    request = machine.store.publish_request(broken.run_id)
+    assert request is not None
+    assert request.problem is not None
+    assert request.problem.startswith("This machine does not hold the candidate")
+    assert "/" not in request.problem.replace("relay/", "")

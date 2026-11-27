@@ -233,9 +233,9 @@ def publish(
         raise PublishError(f"run {run.run_id} has no candidate")
     repo = scratch.workspace(run.run_id) / WORKSPACE_REPOSITORY
     if not _has_commit(repo, candidate.head):
-        raise PublishError(f"{repo} does not hold the candidate {candidate.head}")
+        raise PublishError(f"this machine does not hold the candidate {candidate.head}")
     if not _has_commit(repo, run.source_commit):
-        raise PublishError(f"{repo} does not hold the source commit {run.source_commit}")
+        raise PublishError(f"this machine does not hold the source commit {run.source_commit}")
     if _tree(repo, candidate.head) == _tree(repo, run.source_commit):
         raise PublishError(
             f"run {run.run_id} changed nothing against {run.source_commit}; "

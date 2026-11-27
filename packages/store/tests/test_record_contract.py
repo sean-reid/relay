@@ -238,3 +238,54 @@ def test_the_request_changing_during_the_write_is_read_again(
     made = dynamo.request_publish(run, OWNER, T0 + timedelta(minutes=2))
     assert not made.created
     assert made.request.requested_at == T0 + timedelta(minutes=1)
+
+
+def reverified(records: Records, run: RunRecord) -> RunRecord:
+    for target in (RunState.VERIFYING, RunState.PUBLISHING):
+        run = move(records, run, target, 20)
+    return run
+
+
+def test_a_request_made_at_an_older_version_is_replaced_pending_or_failed(
+    records: Records, run_id: str
+) -> None:
+    run = publishing(records, run_id)
+    pending = records.request_publish(run, OWNER, T0).request
+    again = reverified(records, run)
+    fresh = records.request_publish(again, OWNER, T0 + timedelta(hours=1))
+    assert fresh.created
+    assert (fresh.request.run_version, fresh.request.problem) == (again.version, None)
+    assert fresh.request != pending
+    assert records.publish_request(run_id) == fresh.request
+
+    records.fail_publish(fresh.request, "The branch is taken.", T0 + timedelta(hours=2))
+    last = reverified(records, again)
+    replaced = records.request_publish(last, OWNER, T0 + timedelta(hours=3))
+    assert (replaced.created, replaced.request.run_version) == (True, last.version)
+    assert replaced.request.problem is None
+
+
+def test_a_failure_racing_a_fresh_retry_does_not_overwrite_it(
+    dynamo: DynamoRecords, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = publishing(dynamo, submit_run(dynamo, bundle))
+    old = dynamo.request_publish(run, OWNER, T0).request
+    dynamo.fail_publish(old, "The branch is taken.", T0 + timedelta(minutes=1))
+    pending = dynamo.request_publish(run, OWNER, T0 + timedelta(minutes=2)).request
+    read: Any = dynamo._get
+    raced: list[bool] = []
+
+    def retried_after_the_read(pk: str, sk: str, deadline: float) -> Any:
+        item = read(pk, sk, deadline)
+        if sk == "PUBLISH" and not raced:
+            raced.append(True)
+            dynamo.fail_publish(pending, "First failure.", T0 + timedelta(minutes=3))
+            dynamo.request_publish(run, OWNER, T0 + timedelta(minutes=4))
+        return item
+
+    monkeypatch.setattr(dynamo, "_get", retried_after_the_read)
+    result = dynamo.fail_publish(pending, "Late failure.", T0 + timedelta(minutes=5))
+    monkeypatch.undo()
+    assert result.problem is None
+    assert result.requested_at == T0 + timedelta(minutes=4)
+    assert dynamo.publish_request(run.run_id) == result

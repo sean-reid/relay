@@ -1,7 +1,7 @@
 """A request made through the real API is acted on by `agentctl publish --requested`.
 
 Both halves run over the same DynamoDB Local table and the same S3 bucket. The remote is a bare
-repository on disk and the GitHub edge is the local stand-in the publish tests use.
+repository on disk, standing where github.com would and the GitHub edge is the local stand-in the publish tests use.
 """
 
 import subprocess
@@ -17,6 +17,7 @@ from slice_support import init_repo, scripted, submit_slice_to
 from typer.testing import CliRunner
 
 from api_server import call
+from relay_cli import publish as publication
 from relay_cli.main import app
 from relay_cli.publish import branch_name
 from relay_controller.local import carry
@@ -52,7 +53,7 @@ class Carried:
         )
 
     def pass_over(self) -> Any:
-        return runner.invoke(app, ["publish", "--requested", "--remote", str(self.remote)])
+        return runner.invoke(app, ["publish", "--requested"])
 
     def remote_head(self) -> str:
         done = subprocess.run(
@@ -122,6 +123,7 @@ def machine(
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
     repo.git("push", "--quiet", str(remote), "HEAD:refs/heads/main")
+    monkeypatch.setattr(publication, "default_remote", lambda repository, app=False: str(remote))
     return Carried(cloud, repo, remote, run)
 
 

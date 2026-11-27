@@ -1,6 +1,6 @@
 """The owner's request to publish a run that passed its checks."""
 
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -15,6 +15,7 @@ class PublishRequest(Contract):
     `problem` is null while the request waits and holds one sentence once an attempt failed.
     """
 
+    schema_version: Literal["1.0"]
     run_id: RunId
     requested_by: Actor
     requested_at: UtcDatetime

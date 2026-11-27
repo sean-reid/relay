@@ -19,17 +19,17 @@ from relay_cli.remote import report as remote_report
 from relay_cli.remote import runs as remote_runs
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
 from relay_cli.remote_submit import submit as remote_submit
-from relay_cli.requested import Outcome, publish_as_app, publish_requested
+from relay_cli.requested import AppConfigError, publish_as_app, publish_requested
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
 from relay_store import report as reports
-from relay_store.backend import Backend, open_backend
+from relay_store.backend import Backend, file_backend, open_backend, selects_cloud
 from relay_store.errors import IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
-from relay_store.local import LocalStore
+from relay_store.local import default_root
 from relay_store.records import LIST_LIMIT_MAX, resolve
 
 
@@ -225,47 +225,48 @@ def publish(
     if (run is not None) == requested:
         typer.echo("give a run, or --requested and no run", err=True)
         raise typer.Exit(2)
-    if requested and identity is not Identity.APP:
-        typer.echo("--requested publishes as the app", err=True)
+    if requested and (identity is not Identity.APP or remote is not None):
+        typer.echo("--requested publishes as the app, to the repository's own remote", err=True)
+        raise typer.Exit(2)
+    cloud = selects_cloud(store)
+    if store is None and not cloud and settings_for(context).api_url:
+        typer.echo(
+            "publish works on the file store only; an API URL is configured, so pass --store",
+            err=True,
+        )
         raise typer.Exit(2)
     try:
         refuse_option_like(remote)
-        backend = _open(store)
-        if (
-            store is None
-            and settings_for(context).api_url
-            and isinstance(backend.records, LocalStore)
-        ):
-            typer.echo(
-                "publish works on the file store only; an API URL is configured, so pass --store",
-                err=True,
-            )
-            raise typer.Exit(2)
         if requested:
-            outcomes = publish_requested(backend, actor, datetime.now(UTC), remote)
+            failed = publish_requested(
+                open_backend(store),
+                actor,
+                say=typer.echo,
+                warn=lambda line: typer.echo(line, err=True),
+            )
         else:
             assert run is not None
-            outcomes = [_publish_one(backend, run, actor, remote, identity)]
+            typer.echo(_publish_one(_open(store), run, actor, remote, identity))
+            failed = False
+    except AppConfigError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
     except (PublishError, StaleVersionError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
     except (StoreError, OSError, ValueError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
-    except typer.Exit:
-        raise
     except Exception as error:
         typer.echo(f"publish failed unexpectedly ({type(error).__name__})", err=True)
         raise typer.Exit(1) from None
-    for outcome in outcomes:
-        typer.echo(outcome.line)
-    if any(outcome.failed for outcome in outcomes):
+    if failed:
         raise typer.Exit(1)
 
 
 def _publish_one(
     backend: Backend, run: str, actor: Actor, remote: str | None, identity: Identity
-) -> Outcome:
+) -> str:
     run = resolve(backend.records, run)
     record = backend.records.run(run)
     now = datetime.now(UTC)
@@ -286,11 +287,11 @@ def _publish_one(
     line = f"{result.branch}  {result.url}"
     if record.state is not RunState.COMPLETED_WITH_PR:
         line = f"published as {identity.value}\n{line}"
-    return Outcome(line, False)
+    return line
 
 
 def _open(store: Path | None) -> Backend:
-    return open_backend(store)
+    return file_backend(store or default_root())
 
 
 def _report(
