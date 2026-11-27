@@ -1,0 +1,143 @@
+from typing import Any
+
+import httpx2
+import pytest
+from idp_fixture import SUB, FakeIdp
+
+from api_server import call, queue, upload
+from bundle_fixture import Bundle
+from relay_domain.runs import RunRecord
+from relay_store.backend import Backend
+from relay_store.records import resolve
+
+pytestmark = pytest.mark.docker
+
+
+def test_health_reports_the_version(api: str, idp: FakeIdp) -> None:
+    response = call(api, idp, "GET", "/health")
+    assert response.status_code == 200
+    assert response.json() == {"version": "test"}
+
+
+def test_a_bundle_is_uploaded_with_presigned_puts_and_queued(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    upload_id = upload(api, idp, bundle)
+    response = queue(api, idp, "first", upload_id=upload_id)
+    assert response.status_code == 201
+    created = response.json()
+    assert created["created"] is True
+    run = RunRecord.model_validate(created["run"])
+    assert cloud.records.run(run.run_id) == run
+    assert run.input_revision == bundle.index().content_sha256
+    first = cloud.records.events(run.run_id)[0]
+    assert (first.actor.kind.value, first.actor.id) == ("owner", SUB)
+    assert cloud.inputs.index(run.input_revision) == bundle.index()
+    assert call(api, idp, "DELETE", f"/uploads/{upload_id}").status_code == 204
+
+
+def test_the_same_key_and_content_answers_200_with_the_first_run(
+    api: str, idp: FakeIdp, bundle: Bundle
+) -> None:
+    first = queue(api, idp, "again", upload_id=upload(api, idp, bundle)).json()
+    again = queue(api, idp, "again", upload_id=upload(api, idp, bundle))
+    assert again.status_code == 200
+    assert again.json() == {"run": first["run"], "created": False}
+    kept = queue(api, idp, "another", content_sha256=bundle.index().content_sha256)
+    assert kept.status_code == 201
+    assert kept.json()["run"]["run_id"] != first["run"]["run_id"]
+
+
+def test_the_same_key_with_other_content_is_a_conflict(
+    api: str, idp: FakeIdp, bundle: Bundle
+) -> None:
+    assert queue(api, idp, "clash", upload_id=upload(api, idp, bundle)).status_code == 201
+    other = Bundle()
+    other.files["brief.md"] = b"# Goal\n\nSomething else.\n"
+    response = queue(api, idp, "clash", upload_id=upload(api, idp, other))
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "idempotency_conflict"
+
+
+def test_lookup_finds_a_queued_run_and_404s_otherwise(
+    api: str, idp: FakeIdp, bundle: Bundle
+) -> None:
+    sha = bundle.index().content_sha256
+    query = {"key": "looked-up", "content_sha256": sha}
+    missing = call(api, idp, "GET", "/runs/lookup", params=query)
+    assert (missing.status_code, missing.json()["error"]["code"]) == (404, "unknown_run")
+    run = queue(api, idp, "looked-up", upload_id=upload(api, idp, bundle)).json()["run"]
+    found = call(api, idp, "GET", "/runs/lookup", params=query)
+    assert (found.status_code, found.json()) == (200, {"run": run})
+
+
+def test_runs_page_newest_first_with_an_opaque_cursor(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    sha = bundle.index().content_sha256
+    queue(api, idp, "k0", upload_id=upload(api, idp, bundle))
+    ids = [queue(api, idp, f"k{n}", content_sha256=sha).json()["run"]["run_id"] for n in (1, 2)]
+    seen: list[str] = []
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {"limit": 2, **({"before": cursor} if cursor else {})}
+        page = call(api, idp, "GET", "/runs", params=params).json()
+        assert len(page["items"]) <= 2
+        seen += [item["run_id"] for item in page["items"]]
+        cursor = page["next"]
+        if cursor is None:
+            break
+    assert len(seen) == 3
+    assert seen[:2] == ids[::-1]
+    queued = call(api, idp, "GET", "/runs", params={"state": ["queued", "running"]}).json()
+    assert len(queued["items"]) == 3
+    none = call(api, idp, "GET", "/runs", params={"state": "cancelled"}).json()
+    assert none == {"items": [], "next": None}
+
+
+def test_a_run_reads_as_detail_events_and_both_report_forms(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run = queue(api, idp, "readable", upload_id=upload(api, idp, bundle)).json()["run"]
+    path = f"/runs/{run['run_id']}"
+    detail = call(api, idp, "GET", path).json()
+    assert set(detail) == {"run", "tasks", "candidate", "pull_request"}
+    assert detail["run"] == run
+    assert detail["tasks"]
+    assert detail["candidate"] is None
+
+    events = call(api, idp, "GET", path + "/events", params={"limit": 1}).json()
+    assert [item["new_state"] for item in events["items"]] == ["queued"]
+    assert events["next"] is None
+    beyond = call(api, idp, "GET", path + "/events", params={"after": 1}).json()
+    assert beyond == {"items": [], "next": None}
+
+    as_json = call(api, idp, "GET", path + "/report", headers={"Accept": "application/json"})
+    assert as_json.json()["run"] == run
+    as_text = call(api, idp, "GET", path + "/report", headers={"Accept": "text/markdown"})
+    assert as_text.headers["content-type"].startswith("text/markdown")
+    assert run["run_id"] in as_text.text
+    assert resolve(cloud.records, run["run_id"]) == run["run_id"]
+
+
+def test_fresh_urls_replace_expired_ones_for_declared_paths(
+    api: str, idp: FakeIdp, bundle: Bundle
+) -> None:
+    index = bundle.index().model_dump(mode="json")
+    upload_id = call(api, idp, "POST", "/uploads", json={"index": index}).json()["upload_id"]
+    fresh = call(api, idp, "POST", f"/uploads/{upload_id}/urls", json={"paths": ["brief.md"]})
+    assert fresh.status_code == 200
+    (item,) = fresh.json()["files"]
+    sent = httpx2.put(item["url"], content=bundle.files["brief.md"], headers=item["headers"])
+    assert sent.status_code == 200
+    undeclared = call(
+        api, idp, "POST", f"/uploads/{upload_id}/urls", json={"paths": ["elsewhere.txt"]}
+    )
+    assert undeclared.status_code == 422
+
+
+def test_deleting_an_upload_is_repeatable(api: str, idp: FakeIdp, bundle: Bundle) -> None:
+    upload_id = upload(api, idp, bundle)
+    assert call(api, idp, "DELETE", f"/uploads/{upload_id}").status_code == 204
+    assert call(api, idp, "DELETE", f"/uploads/{upload_id}").status_code == 204
+    assert call(api, idp, "DELETE", "/uploads/not-an-upload").status_code == 204

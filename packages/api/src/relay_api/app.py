@@ -1,0 +1,36 @@
+"""The control API: a FastAPI app built over the records and inputs it is given."""
+
+from fastapi import Depends, FastAPI
+
+from relay_api import errors
+from relay_api.auth import Authenticate
+from relay_api.deps import Services, caller
+from relay_api.routes import router
+from relay_store.inputs import Inputs
+from relay_store.records import Records
+from relay_store.s3 import S3Inputs
+from relay_store.scratch import Scratch
+
+
+def create_app(
+    records: Records,
+    inputs: Inputs,
+    scratch: Scratch,
+    authenticate: Authenticate,
+    version: str,
+) -> FastAPI:
+    """Build the app. Uploads are presigned, so the inputs half has to be S3."""
+    if not isinstance(inputs, S3Inputs):
+        raise TypeError("the API needs the S3 inputs store; the file store cannot presign uploads")
+    app = FastAPI(
+        title="relay",
+        version=version,
+        dependencies=[Depends(caller)],
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.services = Services(records, inputs, scratch, authenticate, version)
+    errors.install(app)
+    app.include_router(router)
+    return app

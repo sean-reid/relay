@@ -1,0 +1,96 @@
+"""Reading runs: lists, one run, its events, its report."""
+
+import re
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Header, Query, Response
+
+from relay_api.deps import Stores
+from relay_api.errors import ApiError
+from relay_api.reports import build_report, detail, render_report
+from relay_domain.events import Event
+from relay_domain.identifiers import RUN_ID_PATTERN, Sha256
+from relay_domain.runs import IdempotencyKey
+from relay_domain.states import RunState
+from relay_store.errors import UnknownRunError
+from relay_store.records import LIST_LIMIT_MAX
+
+DEFAULT_LIMIT = 50
+FILTER_PAGES = 10
+router = APIRouter()
+_RUN_ID = re.compile(RUN_ID_PATTERN)
+Limit = Annotated[int, Query(ge=1, le=LIST_LIMIT_MAX)]
+
+
+def _known(stores: Stores, run_id: str) -> str:
+    if not _RUN_ID.fullmatch(run_id):
+        raise UnknownRunError(run_id)
+    return stores.records.run(run_id).run_id
+
+
+@router.get("/health")
+def health(stores: Stores) -> dict[str, str]:
+    return {"version": stores.version}
+
+
+@router.get("/runs")
+def list_runs(
+    stores: Stores,
+    limit: Limit = DEFAULT_LIMIT,
+    before: str | None = None,
+    state: Annotated[list[RunState] | None, Query()] = None,
+) -> dict[str, Any]:
+    """Newest first. With `state`, a page may hold fewer than `limit` runs while `next` is set."""
+    wanted = set(state or ())
+    page = stores.records.runs(limit, before)
+    runs = [run for run in page.runs if not wanted or run.state in wanted]
+    scanned = 1
+    while wanted and not runs and page.next is not None and scanned < FILTER_PAGES:
+        page = stores.records.runs(limit, page.next)
+        runs = [run for run in page.runs if run.state in wanted]
+        scanned += 1
+    return {"items": [run.model_dump(mode="json") for run in runs], "next": page.next}
+
+
+@router.get("/runs/lookup")
+def lookup(stores: Stores, key: IdempotencyKey, content_sha256: Sha256) -> dict[str, Any]:
+    run = stores.records.existing(key, content_sha256)
+    if run is None:
+        raise ApiError(404, "unknown_run", "No run was queued under that key.")
+    return {"run": run.model_dump(mode="json")}
+
+
+@router.get("/runs/{run_id}")
+def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
+    return detail(build_report(stores, _known(stores, run_id)))
+
+
+@router.get("/runs/{run_id}/events")
+def events(
+    run_id: str,
+    stores: Stores,
+    after: Annotated[int, Query(ge=0)] = 0,
+    limit: Limit = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Oldest first. `after` counts the events already seen; `next` is the count after this page."""
+    held: tuple[Event, ...] = stores.records.events(_known(stores, run_id))
+    page = held[after : after + limit]
+    more = after + limit < len(held)
+    return {
+        "items": [event.model_dump(mode="json") for event in page],
+        "next": str(after + limit) if more else None,
+    }
+
+
+@router.get("/runs/{run_id}/report", response_model=None)
+def get_report(
+    run_id: str, stores: Stores, accept: Annotated[str, Header()] = "application/json"
+) -> Response | dict[str, Any]:
+    data = build_report(stores, _known(stores, run_id))
+    types = [part.split(";")[0].strip().lower() for part in accept.split(",")]
+    if "text/markdown" in types and (
+        "application/json" not in types
+        or types.index("text/markdown") < types.index("application/json")
+    ):
+        return Response(render_report(data), media_type="text/markdown; charset=utf-8")
+    return data

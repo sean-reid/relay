@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "Workspace root for relay"
 requires-python = ">=3.12"
 dependencies = [
+  "relay-api[serve]",
   "relay-auth",
   "relay-cli",
   "relay-controller",
@@ -40,6 +41,7 @@ package = false
 members = ["packages/*"]
 
 [tool.uv.sources]
+relay-api = { workspace = true }
 relay-auth = { workspace = true }
 relay-domain = { workspace = true }
 relay-gateway = { workspace = true }
@@ -59,8 +61,10 @@ ignore = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = [
+  "api_server",
   "bundle_fixture",
   "cloud_fixtures",
+  "relay_api",
   "relay_auth",
   "relay_cli",
   "relay_controller",
@@ -82,6 +86,8 @@ plugins = ["pydantic.mypy"]
 files = ["packages"]
 explicit_package_bases = true
 mypy_path = [
+  "packages/api/src",
+  "packages/api/tests/support",
   "packages/auth/src",
   "packages/domain/src",
   "packages/gateway/src",
@@ -106,6 +112,7 @@ testpaths = ["packages"]
 addopts = "--import-mode=importlib"
 markers = ["docker: runs real containers and needs a Docker daemon"]
 pythonpath = [
+  "packages/api/tests/support",
   "packages/cli/tests",
   "packages/store/tests/support",
   "packages/controller/tests/support",
