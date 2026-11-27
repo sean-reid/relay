@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -103,3 +104,32 @@ def test_an_outputs_file_with_nothing_in_it_exits_2(tmp_path: Path) -> None:
     path = tmp_path / "o.json"
     path.write_text(json.dumps({}))
     assert deploy.main(["--outputs", str(path), "--dry-run"]) == 2
+
+
+def test_the_default_client_ignores_a_configured_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config"
+    config.write_text("[default]\nendpoint_url = http://127.0.0.1:1\n")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    assert "127.0.0.1" not in deploy.make_s3_client(None).meta.endpoint_url
+    assert "amazonaws.com" in deploy.make_s3_client(None).meta.endpoint_url
+
+
+def test_the_override_client_uses_the_loopback_endpoint() -> None:
+    client = deploy.make_s3_client("http://127.0.0.1:9")
+    assert client.meta.endpoint_url == "http://127.0.0.1:9"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_file_exits_2_naming_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = dist_with(tmp_path / "dist")
+    locked = dist / "assets" / "index-AbC123.js"
+    locked.chmod(0)
+    try:
+        assert _run(tmp_path, dist) == 2
+    finally:
+        locked.chmod(0o600)
+    assert f"{locked} cannot be read" in capsys.readouterr().err

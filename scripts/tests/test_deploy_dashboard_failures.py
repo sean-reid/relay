@@ -6,6 +6,7 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 
 import deploy_dashboard as deploy
 
@@ -14,21 +15,41 @@ pytestmark = pytest.mark.docker
 ENTRY = ("index.html", "sw.js", "config.json", "manifest.webmanifest")
 
 
-class Wrapped:
-    """The real client, except that put_object can fail for one key or damage every body."""
+def denied() -> ClientError:
+    return ClientError({"Error": {"Code": "AccessDenied", "Message": "secret detail"}}, "Op")
 
-    def __init__(self, real: Any, fail_key: str | None = None, damage: bool = False) -> None:
-        self.real, self.fail_key, self.damage = real, fail_key, damage
+
+class Wrapped:
+    """The real client, except that a put or delete can fail for one key, or every body is damaged."""
+
+    def __init__(
+        self,
+        real: Any,
+        fail_put: str | None = None,
+        fail_delete: str | None = None,
+        damage: bool = False,
+    ) -> None:
+        self.real, self.fail_put, self.fail_delete, self.damage = (
+            real,
+            fail_put,
+            fail_delete,
+            damage,
+        )
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.real, name)
 
     def put_object(self, **options: Any) -> Any:
-        if options["Key"] == self.fail_key:
-            raise ConnectionError("connection reset")
+        if options["Key"] == self.fail_put:
+            raise denied()
         if self.damage:
             options["Body"] = options["Body"] + b"!"
         return self.real.put_object(**options)
+
+    def delete_object(self, **options: Any) -> Any:
+        if options["Key"] == self.fail_delete:
+            raise denied()
+        return self.real.delete_object(**options)
 
 
 @pytest.fixture
@@ -54,7 +75,7 @@ def _keys(client: Any, bucket: str) -> list[str]:
 
 def _through(monkeypatch: pytest.MonkeyPatch, client: Any, override: bool = True) -> None:
     """Send the script's S3 calls through client; without override, the endpoint variable is unset."""
-    monkeypatch.setattr(deploy, "s3_client", lambda endpoint: client)
+    monkeypatch.setattr(deploy, "make_s3_client", lambda endpoint: client)
     if not override:
         monkeypatch.delenv("RELAY_AWS_ENDPOINT_S3")
 
@@ -69,7 +90,7 @@ def test_a_failed_put_stops_before_the_entry_files(
 ) -> None:
     assets = sorted(k for k in deploy.read_dist(dist) if k not in ENTRY)
     client.put_object(Bucket=bucket, Key="assets/stale-0000.js", Body=b"old")
-    _through(monkeypatch, Wrapped(client, fail_key=assets[-1]), override=False)
+    _through(monkeypatch, Wrapped(client, fail_put=assets[-1]), override=False)
     assert _deploy(outputs, dist, "--prune") == 1
     stored = _keys(client, bucket)
     assert not set(ENTRY) & set(stored)
@@ -170,3 +191,63 @@ def test_a_listing_over_a_thousand_keys_is_read_in_full(
     assert capsys.readouterr().out.strip().endswith("1100 deleted")
     assert not set(stale) & set(_keys(client, bucket))
     assert json.loads(client.get_object(Bucket=bucket, Key="config.json")["Body"].read())
+
+
+def test_a_failed_put_names_the_error_code_and_nothing_else(
+    outputs: Path,
+    dist: Path,
+    client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = sorted(k for k in deploy.read_dist(dist) if k not in ENTRY)[0]
+    _through(monkeypatch, Wrapped(client, fail_put=first))
+    assert _deploy(outputs, dist) == 1
+    captured = capsys.readouterr()
+    assert f"failed {first}: ClientError AccessDenied" in captured.err
+    assert "secret detail" not in captured.err + captured.out
+    assert captured.out.strip().endswith("0 put, 0 skipped, 0 deleted")
+
+
+def test_a_failed_invalidation_skips_the_deletes(
+    outputs: Path,
+    dist: Path,
+    bucket: str,
+    client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def refuse(**_: Any) -> None:
+        raise denied()
+
+    monkeypatch.setattr(
+        boto3, "client", lambda *a, **kw: SimpleNamespace(create_invalidation=refuse)
+    )
+    client.put_object(Bucket=bucket, Key="assets/stale-0000.js", Body=b"old")
+    _through(monkeypatch, client, override=False)
+    assert _deploy(outputs, dist, "--prune") == 1
+    captured = capsys.readouterr()
+    assert "uploads landed, invalidation failed: ClientError AccessDenied" in captured.err
+    assert "secret detail" not in captured.err
+    assert captured.out.strip().endswith(", 0 skipped, 0 deleted")
+    assert "assets/stale-0000.js" in _keys(client, bucket)
+    assert "index.html" in _keys(client, bucket)
+
+
+def test_a_failed_delete_reports_how_many_ran(
+    outputs: Path,
+    dist: Path,
+    bucket: str,
+    client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("a", "b", "c"):
+        client.put_object(Bucket=bucket, Key=f"assets/stale-{name}.js", Body=b"old")
+    _through(monkeypatch, Wrapped(client, fail_delete="assets/stale-b.js"))
+    assert _deploy(outputs, dist, "--prune") == 1
+    captured = capsys.readouterr()
+    assert "failed assets/stale-b.js: ClientError AccessDenied" in captured.err
+    assert captured.out.strip().endswith(", 1 deleted")
+    assert _keys(client, bucket).count("assets/stale-a.js") == 0
+    assert "assets/stale-c.js" in _keys(client, bucket)
