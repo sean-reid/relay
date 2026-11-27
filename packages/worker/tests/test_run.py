@@ -5,6 +5,7 @@ import fcntl
 import os
 import signal
 import threading
+import types
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -16,8 +17,10 @@ from slice_support import scripted
 
 from bundle_fixture import file_evidence, seam
 from relay_controller.candidate_scan import CandidateScan
+from relay_controller.container_checks import ContainerRunner
 from relay_controller.identity import CommitIdentity
 from relay_controller.local import carry
+from relay_controller.session import Isolation
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -624,3 +627,30 @@ def test_the_worker_names_the_cloud_variable_that_is_missing(
     monkeypatch.setenv("RELAY_INPUTS_BUCKET", "bucket")
     assert main(["run", "abcdef01", "--month-limit-usd", "5"]) == 2
     assert "RELAY_TABLE_NAME is not set" in capsys.readouterr().err
+
+
+def test_work_run_tells_the_controller_that_workers_and_checks_run_in_containers(
+    ready: None,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def carried(*args: Any, **kwargs: Any) -> RunRecord:
+        seen.update(kwargs)
+        return store.run(args[3])
+
+    @contextlib.contextmanager
+    def gateway(**kwargs: Any) -> Iterator[object]:
+        yield object()
+
+    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
+    monkeypatch.setattr("relay_worker.run.carry", carried)
+    monkeypatch.setattr("relay_worker.run.serving", gateway)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a, **k: types.SimpleNamespace(seed=lambda g: None)
+    )
+    work_run(*seam(store), submit_one(), month_limit_usd=LIMIT)
+    assert seen["isolation"] is Isolation.CONTAINERS
+    assert isinstance(seen["runner"], ContainerRunner)

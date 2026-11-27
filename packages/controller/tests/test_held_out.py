@@ -13,6 +13,7 @@ from relay_controller import held_out
 from relay_controller.checks import run_check
 from relay_controller.local import carry
 from relay_controller.scripted import Script, ScriptedWorker, Step
+from relay_controller.session import Isolation
 from relay_controller.verify import held_out_problems
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
@@ -40,7 +41,7 @@ def test_a_candidate_failing_only_the_held_out_check_is_retried_with_the_limited
         spy.append(watching(workspace))
         return spy[0]
 
-    run = carry(*seam(store), run_id, make, clock)
+    run = carry(*seam(store), run_id, make, clock, isolation=Isolation.SCRIPTED)
     assert run.state is RunState.PUBLISHING
     first, second = store.attempts(run_id, "api")
     assert (first.state, first.failure_category) == (
@@ -63,7 +64,7 @@ def test_the_owner_keeps_the_full_output_of_a_held_out_check(
     store: LocalStore, repo: Repo, clock: Callable[[], datetime]
 ) -> None:
     run_id = submit_held_out(repo, store)
-    carry(*seam(store), run_id, watching, clock)
+    carry(*seam(store), run_id, watching, clock, isolation=Isolation.SCRIPTED)
     first, _ = store.attempts(run_id, "api")
     output = first.checks[1].output
     assert output is not None
@@ -82,7 +83,7 @@ def test_the_worker_is_never_given_a_held_out_file(
         spy.append(watching(workspace))
         return spy[0]
 
-    carry(*seam(store), run_id, make, clock)
+    carry(*seam(store), run_id, make, clock, isolation=Isolation.SCRIPTED)
     assert len(spy[0].trees) == 2
     for tree, assignment in zip(spy[0].trees, spy[0].assignments, strict=True):
         assert "checks/hidden.sh" not in tree
@@ -99,7 +100,13 @@ def test_a_candidate_writing_where_a_held_out_file_lands_is_refused(
     plant = Script(
         tasks={"api": (Step(write={"checks/hidden.sh": "exit 0\n", "src/api.txt": "reach\n"}),)}
     )
-    run = carry(*seam(store), run_id, lambda w: ScriptedWorker(plant, w.commit_all), clock)
+    run = carry(
+        *seam(store),
+        run_id,
+        lambda w: ScriptedWorker(plant, w.commit_all),
+        clock,
+        isolation=Isolation.SCRIPTED,
+    )
     assert run.state is RunState.FAILED
     first, *_ = store.attempts(run_id, "api")
     assert first.state is AttemptState.REJECTED
@@ -114,7 +121,7 @@ def test_the_combined_verification_runs_the_held_out_check(
     store: LocalStore, repo: Repo, clock: Callable[[], datetime]
 ) -> None:
     run_id = submit_held_out(repo, store)
-    carry(*seam(store), run_id, watching, clock)
+    carry(*seam(store), run_id, watching, clock, isolation=Isolation.SCRIPTED)
     candidate = store.candidate(run_id)
     assert candidate is not None
     by_id = {check.check_id: check for check in candidate.checks}
@@ -177,7 +184,7 @@ def test_the_overlay_is_laid_over_a_copy_and_the_export_stays_clean(
     )
     assert record.detail == "held-out check unit failed\nhidden answer"
     assert not (tree / "checks").exists()
-    assert (run / "evidence" / "unit.log").read_text() == SECRET + "\n"
+    assert (run / "evidence" / "unit.log").read_text() == SECRET + "\nrelay: exited with status 1\n"
 
 
 def test_a_symlinked_parent_in_the_tree_is_an_environment_error(
@@ -197,7 +204,7 @@ def test_a_symlinked_parent_in_the_tree_is_an_environment_error(
         held_out={"unit": {"checks/hidden.sh": stored}},
     )
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
-    assert record.detail == "the held-out files could not be laid over the tree"
+    assert record.detail == "held-out check unit could not be run"
     assert list(outside.iterdir()) == []
     assert "checks is not a plain directory" in (run / "evidence" / "unit.log").read_text()
 

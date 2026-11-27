@@ -1,12 +1,14 @@
 """The records, workspace, and moves a controller session shares across its steps."""
 
+import sys
 from collections.abc import Callable
 from datetime import datetime
+from enum import StrEnum
 from typing import NamedTuple
 
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
-from relay_controller.held_out import HeldOutFiles, collect
+from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
@@ -30,6 +32,14 @@ HELD = (TaskState.RUNNING, TaskState.VERIFYING)
 
 class ControllerError(Exception):
     pass
+
+
+class Isolation(StrEnum):
+    """Where a run's workers and checks execute, which decides whether held-out files stay secret."""
+
+    NONE = "none"
+    CONTAINERS = "containers"
+    SCRIPTED = "scripted"
 
 
 class Merged(NamedTuple):
@@ -58,7 +68,9 @@ class Session:
         runner: CheckRunner = LOCAL,
         identity: CommitIdentity = PLACEHOLDER,
         candidate_scan: CandidateScan | None = None,
+        isolation: Isolation = Isolation.NONE,
     ) -> None:
+        self.isolation = isolation
         self.runner = runner
         self.candidate_scan = candidate_scan
         self.records = records
@@ -80,6 +92,25 @@ class Session:
         self.directory = scratch.run_directory(self.run_id)
         self.workspace = Workspace(scratch.workspace(self.run_id), record.submitted_at, identity)
         self.worker = make_worker(self.workspace)
+
+    def require_secrecy(self) -> None:
+        """Held-out files are secret only when the worker and the checks run in containers."""
+        held = sorted(self.held_out)
+        if not held or self.isolation is Isolation.CONTAINERS:
+            return
+        names = ", ".join(held)
+        if self.isolation is Isolation.NONE:
+            raise ControllerError(
+                f"run {self.run_id} has held-out check {names}, which is secret only when the "
+                "worker and the checks both run in containers; use relay-worker"
+            )
+        print(
+            f"run {self.run_id}: held-out check {names} is not secret under the local runner",
+            file=sys.stderr,
+        )
+
+    def source_problems(self) -> list[str]:
+        return source_conflicts(self.held_out, self.workspace.paths(self.record.source_commit))
 
     def _move_run(
         self, target: RunState, rationale: str, evidence: tuple[str, ...] = ()

@@ -7,12 +7,14 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 
-from relay_domain.acceptance import AcceptanceManifest
+from relay_controller.sandbox_tree import open_up
+from relay_domain.acceptance import AcceptanceManifest, CheckOutcome
 from relay_domain.bundle import BundleIndex
 from relay_domain.held_out import landings, overlaps
+from relay_domain.identifiers import fold
 
 HeldOutFiles = Mapping[str, Mapping[str, Path]]
 
@@ -29,9 +31,9 @@ found = {}
 for line in lines:
     for match in re.finditer(pattern, line):
         if match.group(0):
-            found.setdefault(match.group(0), None)
+            found.setdefault(match.group(0)[:width], None)
 names = list(found)
-json.dump([[name[:width] for name in names[:shown]], max(len(names) - shown, 0)], sys.stdout)
+json.dump([names[:shown], max(len(names) - shown, 0)], sys.stdout)
 """
 
 
@@ -77,7 +79,7 @@ def _lay(tree: Path, files: Mapping[str, Path]) -> None:
         if target.exists() or target.is_symlink():
             raise OverlayError(f"{landing} already exists in the tree")
         shutil.copyfile(source, target)
-        target.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
+        target.chmod(0o644)
 
 
 @contextlib.contextmanager
@@ -93,7 +95,24 @@ def laid_over(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
             raise OverlayError(error.strerror or str(error)) from error
         yield copy
     finally:
+        _discard(scratch)
+
+
+def _discard(scratch: Path) -> None:
+    """Remove the copy, opening up modes the check left if it must; a copy that stays is an error."""
+    shutil.rmtree(scratch, ignore_errors=True)
+    if scratch.exists():
+        with contextlib.suppress(OSError):
+            open_up(scratch)
         shutil.rmtree(scratch, ignore_errors=True)
+    if scratch.exists():
+        raise OverlayError("the overlay copy could not be removed")
+
+
+def read_scanned(log: Path) -> bytes:
+    """The part of a check log that feedback matching reads, never more than the cap."""
+    with log.open("rb") as handle:
+        return handle.read(MAX_SCANNED_BYTES)
 
 
 def _matches(pattern: str, output: bytes) -> tuple[list[str], int]:
@@ -123,6 +142,15 @@ def _matches(pattern: str, output: bytes) -> tuple[list[str], int]:
     return [str(item) for item in shown], int(left)
 
 
+def unavailable(check_id: str, outcome: CheckOutcome, detail: str) -> str:
+    """What the worker may be told of a held-out check that gave no pass or fail: a fixed line."""
+    if detail.startswith("timed out"):
+        return f"held-out check {check_id} timed out"
+    if outcome is CheckOutcome.INCONCLUSIVE:
+        return f"held-out check {check_id} gave no verdict"
+    return f"held-out check {check_id} could not be run"
+
+
 def limited_feedback(check_id: str, pattern: str | None, output: bytes) -> str:
     """What the worker may be told about a failed held-out check: that it failed, and the
     matches of its feedback pattern, never the output."""
@@ -133,3 +161,26 @@ def limited_feedback(check_id: str, pattern: str | None, output: bytes) -> str:
         if left:
             lines.append(f"and {left} more not shown")
     return "\n".join(lines)
+
+
+def source_conflicts(files: HeldOutFiles, paths: Iterable[str]) -> list[str]:
+    """Landing paths that exist in a source tree, or sit under a file in it."""
+    taken = {fold(path) for path in paths}
+    directories = {
+        fold("/".join(parts[:count]))
+        for parts in (path.split("/") for path in paths)
+        for count in range(1, len(parts))
+    }
+    found: list[str] = []
+    for check_id, landed in files.items():
+        for landing in landed:
+            parts = landing.split("/")
+            if fold(landing) in taken | directories:
+                found.append(
+                    f"held-out check {check_id} lands a file at {landing}, which the source has"
+                )
+            elif any(fold("/".join(parts[:count])) in taken for count in range(1, len(parts))):
+                found.append(
+                    f"held-out check {check_id} lands {landing} under a file the source has"
+                )
+    return found

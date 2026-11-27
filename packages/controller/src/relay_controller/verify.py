@@ -51,7 +51,7 @@ def all_passed(checks: Sequence[CheckRecord]) -> bool:
 
 
 def _short(check: CheckRecord) -> str:
-    if check.held_out and check.outcome is CheckOutcome.FAILED:
+    if check.held_out:
         return check.detail
     return f"{check.check_id} {check.outcome.value}" + (
         f" ({check.detail})" if check.detail else ""

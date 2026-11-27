@@ -15,7 +15,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
-from relay_controller.held_out import HeldOutFiles, OverlayError, laid_over, limited_feedback
+from relay_controller.held_out import (
+    HeldOutFiles,
+    OverlayError,
+    laid_over,
+    limited_feedback,
+    read_scanned,
+    unavailable,
+)
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
@@ -217,26 +224,28 @@ def run_check(
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail)
     problem = _target_problem(definition, tree)
     if problem:
-        return record(CheckOutcome.FAILED, _shown(definition, problem, b""))
+        outcome = CheckOutcome.FAILED
+        detail = limited_feedback(definition.id, definition.feedback_pattern, b"")
+        return record(outcome, problem if definition.held_out is None else detail)
     relative = f"{evidence}/{definition.id}.log"
     log = run_directory / relative
     log.parent.mkdir(parents=True, exist_ok=True)
     try:
         outcome, status, detail = _execute_in(definition, tree, log, runner, held_out)
     except OverlayError as error:
-        log.write_text(f"the held-out files could not be laid over the tree: {error}\n")
-        detail = "the held-out files could not be laid over the tree"
+        with log.open("a", encoding="utf-8") as sink:
+            sink.write(f"relay: the held-out files could not be laid over the tree: {error}\n")
+        detail = unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, "")
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
-    if outcome is CheckOutcome.FAILED and definition.held_out is not None:
-        detail = _shown(definition, detail, log.read_bytes())
+    if definition.held_out is not None and outcome is not CheckOutcome.PASSED:
+        if outcome is CheckOutcome.FAILED:
+            shown = limited_feedback(definition.id, definition.feedback_pattern, read_scanned(log))
+        else:
+            shown = unavailable(definition.id, outcome, detail)
+        with log.open("a", encoding="utf-8") as sink:
+            sink.write(f"relay: {detail}\n")
+        detail = shown
     return record(outcome, detail, status, relative, _sha256(log))
-
-
-def _shown(definition: CheckDefinition, detail: str, output: bytes) -> str:
-    """The detail of a failed check; for a held-out check, only what it may tell the worker."""
-    if definition.held_out is None:
-        return detail
-    return limited_feedback(definition.id, definition.feedback_pattern, output)
 
 
 def _execute_in(

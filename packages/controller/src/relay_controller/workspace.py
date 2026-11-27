@@ -145,6 +145,10 @@ class Workspace:
             raise
         return tree
 
+    def paths(self, commit: str) -> tuple[str, ...]:
+        """Every file and gitlink path in the tree of `commit`."""
+        return tuple(path for _, _, _, path in self._entries(commit))
+
     def _entries(self, commit: str) -> list[tuple[str, str, str, str]]:
         listing = self._git(self.repo, "ls-tree", "-r", "-z", "--full-tree", commit)
         found = []

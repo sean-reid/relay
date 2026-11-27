@@ -214,3 +214,25 @@ def test_a_held_out_check_runs_its_files_in_the_container_and_leaves_the_export_
     assert record.detail == "held-out check unit failed\ncase-7: expected 1"
     assert "got 0" in (run_dir / "evidence" / "unit.log").read_text()
     assert not (tree / "checks").exists()
+
+
+def test_a_held_out_check_the_sandbox_cannot_start_gives_only_the_fixed_line(
+    runner: ContainerRunner, tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("relay_controller.container._host_ids", lambda: (0, 0))
+    stored = tmp_path / "stored.sh"
+    stored.write_text("exit 0\n")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    record = run_check(
+        sh("sh checks/hidden.sh", held_out="heldout"),
+        tree,
+        COMMIT,
+        run_dir,
+        "evidence",
+        runner,
+        {"unit": {"checks/hidden.sh": stored}},
+    )
+    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert record.detail == "held-out check unit could not be run"
+    assert "the sandbox failed" in (run_dir / "evidence" / "unit.log").read_text()

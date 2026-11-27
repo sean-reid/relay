@@ -15,6 +15,7 @@ from relay_controller.session import (
     HOLDER,
     VERIFIER,
     ControllerError,
+    Isolation,
     Session,
     run_branch,
 )
@@ -57,10 +58,12 @@ def carry(
     runner: CheckRunner = LOCAL,
     identity: CommitIdentity = PLACEHOLDER,
     candidate_scan: CandidateScan | None = None,
+    isolation: Isolation = Isolation.NONE,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
-    A run that was interrupted is picked up where its records say it stopped.
+    A run that was interrupted is picked up where its records say it stopped. A run with a
+    held-out check is refused unless `isolation` says its worker and checks run in containers.
     """
     records.run(run_id)
     with _exclusive(scratch.controller_lock(run_id), run_id):
@@ -69,7 +72,16 @@ def carry(
         if record.state not in CARRIED:
             return record
         return _Session(
-            records, inputs, scratch, record, make_worker, clock, runner, identity, candidate_scan
+            records,
+            inputs,
+            scratch,
+            record,
+            make_worker,
+            clock,
+            runner,
+            identity,
+            candidate_scan,
+            isolation,
         ).carry()
 
 
@@ -89,6 +101,7 @@ def _exclusive(path: Path, run_id: str) -> Iterator[None]:
 
 class _Session(Session):
     def carry(self) -> RunRecord:
+        self.require_secrecy()
         if self.record.state is RunState.QUEUED:
             self._move_run(RunState.RUNNING, "local capacity is free")
         try:
@@ -96,6 +109,10 @@ class _Session(Session):
             self.workspace.import_bundle(bundle, self.record.source_commit)
         except (WorkspaceError, GitError) as error:
             return self._move_run(RunState.FAILED, f"the source could not be recovered: {error}")
+        if conflicts := self.source_problems():
+            return self._move_run(
+                RunState.FAILED, f"held-out files would reach the worker: {'; '.join(conflicts)}"
+            )
         self._warn_if_identity_changed()
         self._prepare()
         self._reconcile()
