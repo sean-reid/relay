@@ -1,4 +1,3 @@
-import socket
 from pathlib import Path
 
 import boto3
@@ -12,21 +11,17 @@ from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.s3 import S3Inputs
 
 
-def closed_endpoint() -> str:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return f"http://127.0.0.1:{probe.getsockname()[1]}"
-
-
 def test_s3_that_cannot_be_reached_is_unavailable(tmp_path: Path) -> None:
-    inputs = S3Inputs("bucket", s3_server.client_for(closed_endpoint()), tmp_path / "cache")
+    inputs = S3Inputs(
+        "bucket", s3_server.client_for(s3_server.closed_endpoint()), tmp_path / "cache"
+    )
     with pytest.raises(StoreUnavailableError):
         inputs.open_upload(Bundle().index())
 
 
 def test_an_s3_deadline_that_has_passed_is_unavailable(tmp_path: Path) -> None:
     inputs = S3Inputs(
-        "bucket", s3_server.client_for(closed_endpoint()), tmp_path / "cache", deadline=-1
+        "bucket", s3_server.client_for(s3_server.closed_endpoint()), tmp_path / "cache", deadline=-1
     )
     with pytest.raises(StoreUnavailableError, match="deadline"):
         inputs.open_upload(Bundle().index())
@@ -40,7 +35,7 @@ def test_dynamodb_that_cannot_be_reached_is_unavailable() -> None:
     )
     client = session.client(
         "dynamodb",
-        endpoint_url=closed_endpoint(),
+        endpoint_url=s3_server.closed_endpoint(),
         config=Config(connect_timeout=1, read_timeout=1, retries={"total_max_attempts": 1}),
     )
     records = DynamoRecords("table", client)

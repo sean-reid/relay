@@ -6,17 +6,15 @@ Layout in the bucket:
     inputs/<content sha256>/  files/, manifest.json, and bundle.json, which is written last
 """
 
-import base64
-import contextlib
 import hashlib
 import io
 import logging
 import os
-import stat
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from functools import partial, wraps
 from pathlib import Path
@@ -35,6 +33,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.manifest import RunManifest
+from relay_store.budget import clip
 from relay_store.errors import (
     StoreError,
     StoreUnavailableError,
@@ -45,7 +44,6 @@ from relay_store.errors import (
 from relay_store.fsio import dump
 from relay_store.local import (
     CHUNK,
-    CONTENT_HASH,
     FILES_DIR,
     LEFTOVER_SECONDS,
     MANIFEST_FILE,
@@ -57,13 +55,22 @@ from relay_store.s3_errors import (
     ConflictError,
     ObjectMissingError,
     PreconditionError,
+    mapped,
     transient,
     translate,
 )
 from relay_store.s3_uploads import (
     DELETE_BATCH,
+    PART,
     SWEEP_INTERVAL,
+    b64,
+    cache_path,
+    checksum_args,
+    inputs_prefix,
     list_objects,
+    parse_index,
+    require_hash,
+    require_same,
     stale_keys,
     upload_prefix,
 )
@@ -73,9 +80,9 @@ if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
     from mypy_boto3_s3.type_defs import ObjectIdentifierTypeDef
 
-PART = 8 << 20
 _TRANSFER = TransferConfig(multipart_threshold=PART, multipart_chunksize=PART)
 _ATTEMPTS = 4
+_WORKERS = 8
 _CONFLICT_RETRIES = 5
 _CAPTURE = 1 << 20
 _CAPTURED = {RUN_FILE, DECISIONS_FILE, SOURCE_FILE}
@@ -96,7 +103,7 @@ def _bounded[**P, R](method: Callable[P, R]) -> Callable[P, R]:
         assert isinstance(owner, S3Inputs)
         if getattr(owner._clock, "deadline", None) is not None:
             return method(*args, **kwargs)
-        owner._clock.deadline = time.monotonic() + owner.deadline
+        owner._clock.deadline = clip(time.monotonic() + owner.deadline)
         try:
             return method(*args, **kwargs)
         finally:
@@ -160,12 +167,12 @@ class S3Inputs:
             if (size, digest.hexdigest()) != (entry.size, entry.sha256):
                 raise UploadError([f"{path} does not match the bundle index"])
             spool.seek(0)
-            with _mapped():
+            with mapped():
                 self.client.upload_fileobj(
                     spool,
                     self.bucket,
                     upload_prefix(upload_id) + f"{FILES_DIR}/{path}",
-                    ExtraArgs=_checksum(size, digest.digest()),
+                    ExtraArgs=checksum_args(size, digest.digest()),
                     Config=_TRANSFER,
                 )
 
@@ -188,7 +195,7 @@ class S3Inputs:
         missing = [f"{path} is not in the bundle index" for path in paths if path not in entries]
         if missing:
             raise UploadError(missing)
-        with _mapped():
+        with mapped():
             return [
                 presign_put(
                     self.client,
@@ -225,21 +232,25 @@ class S3Inputs:
             self._discard(upload_id)
             raise UploadError(problems)
 
-        kept = _inputs(index.content_sha256)
+        kept = inputs_prefix(index.content_sha256)
         existing = self._read(kept + INDEX_FILE)
         if existing is None:
             entries = {entry.path: entry for entry in index.files}
-            for path, version in versions.items():
-                self._keep(files + path, f"{kept}{FILES_DIR}/{path}", entries[path], version)
+            self._parallel(
+                lambda path: self._keep(
+                    files + path, f"{kept}{FILES_DIR}/{path}", entries[path], versions[path]
+                ),
+                list(versions),
+            )
             data = canonical_json(manifest) + b"\n"
             stored = self._create(kept + MANIFEST_FILE, data)
             if stored is not None and stored != data:
                 raise StoreError(f"a different manifest is already kept under {kept}")
             winner = self._create(kept + INDEX_FILE, dump(index))
             if winner is not None:
-                _require_same(winner, index)
+                require_same(winner, index)
         else:
-            _require_same(existing, index)
+            require_same(existing, index)
             self._repair(kept, index, files, versions, canonical_json(manifest) + b"\n")
         if not keep:
             self._discard(upload_id)
@@ -249,20 +260,23 @@ class S3Inputs:
         self, kept: str, index: BundleIndex, files: str, versions: dict[str, str], manifest: bytes
     ) -> None:
         """Copy again, from the verified upload, whatever a kept revision lost or had changed."""
-        for entry in index.files:
+
+        def repair(entry: BundleFile) -> None:
             target = f"{kept}{FILES_DIR}/{entry.path}"
             if not self._intact(target, entry):
                 self._keep(files + entry.path, target, entry, versions[entry.path])
+
+        self._parallel(repair, index.files)
         if self._read(kept + MANIFEST_FILE) != manifest:
             self._put(kept + MANIFEST_FILE, manifest)
 
     @_bounded
     def index(self, content_sha256: str) -> BundleIndex:
-        _require_hash(content_sha256)
-        data = self._read(_inputs(content_sha256) + INDEX_FILE)
+        require_hash(content_sha256)
+        data = self._read(inputs_prefix(content_sha256) + INDEX_FILE)
         if data is None:
             raise UnknownInputsError(f"no inputs {content_sha256}")
-        index = _parse_index(data)
+        index = parse_index(data)
         if index.content_sha256 != content_sha256:
             raise StoreError(f"the index under {content_sha256} describes other inputs")
         return index
@@ -272,7 +286,7 @@ class S3Inputs:
         index = self.index(content_sha256)
         try:
             manifest = RunManifest.model_validate_json(
-                self._get(_inputs(content_sha256) + MANIFEST_FILE)
+                self._get(inputs_prefix(content_sha256) + MANIFEST_FILE)
             )
         except ValueError as error:
             raise StoreError(f"the manifest under {content_sha256} is damaged") from error
@@ -286,11 +300,11 @@ class S3Inputs:
         entry = next((item for item in self.index(content_sha256).files if item.path == path), None)
         if entry is None:
             raise StoreError(f"{path} is not among the inputs {content_sha256}")
-        target = self._cache_path(content_sha256, path)
+        target = cache_path(self.cache, content_sha256, path)
         if target.exists() and measure(target) == (entry.size, entry.sha256):
             target.chmod(0o444)
             return target
-        key = f"{_inputs(content_sha256)}{FILES_DIR}/{path}"
+        key = f"{inputs_prefix(content_sha256)}{FILES_DIR}/{path}"
         descriptor, draft = tempfile.mkstemp(dir=target.parent, prefix=".")
         try:
             with os.fdopen(descriptor, "wb") as file:
@@ -304,28 +318,6 @@ class S3Inputs:
             raise
         return target
 
-    def _cache_path(self, content_sha256: str, path: str) -> Path:
-        """The cached location of a file, with every directory above it made and none a link."""
-        self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-        target = self.cache / content_sha256 / FILES_DIR / path
-        current = self.cache
-        for part in target.relative_to(self.cache).parts[:-1]:
-            current = current / part
-            try:
-                mode = current.lstat().st_mode
-            except FileNotFoundError:
-                current.mkdir(exist_ok=True)
-                mode = current.lstat().st_mode
-            if not stat.S_ISDIR(mode):
-                raise StoreError(f"the cache holds something other than a directory at {current}")
-        try:
-            mode = target.lstat().st_mode
-        except FileNotFoundError:
-            return target
-        if not stat.S_ISREG(mode):
-            raise StoreError(f"the cache holds something other than a file at {target}")
-        return target
-
     def _upload_index(self, upload_id: str) -> BundleIndex:
         data = (
             self._read(upload_prefix(upload_id) + INDEX_FILE)
@@ -334,28 +326,37 @@ class S3Inputs:
         )
         if data is None:
             raise UnknownUploadError(f"no upload {upload_id}")
-        return _parse_index(data)
+        return parse_index(data)
 
     def _file_problems(
         self, index: BundleIndex, files: str
     ) -> tuple[list[str], dict[str, str], dict[str, bytes]]:
         """What is wrong with the stored files, the version of each one read, and small contents."""
-        problems = []
-        versions = {}
-        captured = {}
-        for entry in index.files:
+        problems: list[str] = []
+        versions: dict[str, str] = {}
+        captured: dict[str, bytes] = {}
+
+        def check(entry: BundleFile) -> tuple[str | None, str | None, bytes | None]:
             wanted = entry.path in _CAPTURED and entry.size <= _CAPTURE
             sink = io.BytesIO() if wanted else None
             try:
                 size, sha256, version = self._measure(files + entry.path, sink)
             except ObjectMissingError:
-                problems.append(f"{entry.path} was not uploaded")
-                continue
+                return f"{entry.path} was not uploaded", None, None
             if (size, sha256) != (entry.size, entry.sha256):
-                problems.append(f"{entry.path} does not match the bundle index")
-            elif sink is not None:
-                captured[entry.path] = sink.getvalue()
+                return f"{entry.path} does not match the bundle index", None, None
+            return None, version, sink.getvalue() if sink is not None else None
+
+        for entry, (problem, version, held) in zip(
+            index.files, self._parallel(check, index.files), strict=True
+        ):
+            if problem is not None:
+                problems.append(problem)
+                continue
+            assert version is not None
             versions[entry.path] = version
+            if held is not None:
+                captured[entry.path] = held
         listed = {entry.path for entry in index.files}
         stored = {key.removeprefix(files) for key in self._keys(files)}
         problems += [f"{path} is not in the bundle index" for path in sorted(stored - listed)]
@@ -383,7 +384,7 @@ class S3Inputs:
         )
         digest = hashlib.sha256()
         size = 0
-        with _mapped():
+        with mapped():
             for chunk in body["Body"].iter_chunks(CHUNK):
                 digest.update(chunk)
                 size += len(chunk)
@@ -425,7 +426,7 @@ class S3Inputs:
             return False
         checksum = head.get("ChecksumSHA256")
         if checksum and head.get("ChecksumType") != "COMPOSITE" and "-" not in checksum:
-            return checksum == _b64(bytes.fromhex(entry.sha256))
+            return checksum == b64(bytes.fromhex(entry.sha256))
         try:
             return self._measure(key)[:2] == (entry.size, entry.sha256)
         except ObjectMissingError:
@@ -438,7 +439,7 @@ class S3Inputs:
                 Bucket=self.bucket,
                 Key=key,
                 Body=data,
-                ChecksumSHA256=_b64(hashlib.sha256(data).digest()),
+                ChecksumSHA256=b64(hashlib.sha256(data).digest()),
             )
         )
 
@@ -454,7 +455,7 @@ class S3Inputs:
                         Key=key,
                         Body=data,
                         IfNoneMatch="*",
-                        ChecksumSHA256=_b64(hashlib.sha256(data).digest()),
+                        ChecksumSHA256=b64(hashlib.sha256(data).digest()),
                     )
                 )
             except PreconditionError:
@@ -527,6 +528,22 @@ class S3Inputs:
                     f"{failures[0].get('Key')}: {failures[0].get('Code')}"
                 )
 
+    def _parallel[T, R](self, work: Callable[[T], R], items: Sequence[T]) -> list[R]:
+        """Run `work` on each item, a few at a time, each under the caller's deadline."""
+        deadline = getattr(self._clock, "deadline", None)
+
+        def run(item: T) -> R:
+            self._clock.deadline = deadline
+            try:
+                return work(item)
+            finally:
+                self._clock.deadline = None
+
+        if len(items) < 2:
+            return [work(item) for item in items]
+        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+            return list(pool.map(run, items))
+
     def _check_deadline(self) -> None:
         deadline = getattr(self._clock, "deadline", None)
         if deadline is not None and time.monotonic() > deadline:
@@ -549,47 +566,3 @@ class S3Inputs:
                     raise
                 raise translated from error
         raise AssertionError("unreachable")
-
-
-@contextlib.contextmanager
-def _mapped() -> Iterator[None]:
-    try:
-        yield
-    except StoreError:
-        raise
-    except Exception as error:
-        translated = translate(error)
-        if translated is None:
-            raise
-        raise translated from error
-
-
-def _checksum(size: int, digest: bytes) -> dict[str, str]:
-    if size < PART:
-        return {"ChecksumSHA256": _b64(digest)}
-    return {"ChecksumAlgorithm": "SHA256"}
-
-
-def _b64(digest: bytes) -> str:
-    return base64.b64encode(digest).decode()
-
-
-def _inputs(content_sha256: str) -> str:
-    return f"inputs/{content_sha256}/"
-
-
-def _require_hash(content_sha256: str) -> None:
-    if not CONTENT_HASH.fullmatch(content_sha256):
-        raise UnknownInputsError(f"no inputs {content_sha256}")
-
-
-def _require_same(kept: bytes, index: BundleIndex) -> None:
-    if _parse_index(kept) != index:
-        raise StoreError(f"different inputs are already kept under {index.content_sha256}")
-
-
-def _parse_index(data: bytes) -> BundleIndex:
-    try:
-        return BundleIndex.model_validate_json(data)
-    except ValueError as error:
-        raise StoreError("a stored bundle index is damaged") from error

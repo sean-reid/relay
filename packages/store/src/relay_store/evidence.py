@@ -27,15 +27,19 @@ ATTEMPT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}-[0-9]{1,9}")
 _LONGEST_TASK = "t" * 63
 _LONGEST_ATTEMPT = "t" * 63 + "-999999999"
 _UNREADABLE = "unreadable"
+DAMAGED = "damaged"
+UNAVAILABLE = "unavailable"
 
 
 class Found(NamedTuple):
     """One evidence object: the run it belongs to, where it lives, and its JSON object or None
-    when it cannot be used."""
+    when it cannot be used. `reason` says why: "damaged" for bytes that are not usable, and
+    "unavailable" when the store could not be read right now, so the object may be fine."""
 
     run_id: str
     where: str
     data: dict[str, Any] | None
+    reason: str | None = None
 
 
 class Stored(NamedTuple):
@@ -208,11 +212,12 @@ class FileEvidence:
     def read_all(self, run_id: str) -> Iterator[Found]:
         check_ids(run_id)
         for path, data in read_evidence(self._directory(run_id)):
-            yield Found(run_id, str(path), data)
+            yield Found(run_id, str(path), data, None if data is not None else DAMAGED)
 
     def read_every(self) -> Iterator[Found]:
         for run_id, path, raw in self.read_files():
-            yield Found(run_id, path, None if raw is None else parse(raw))
+            data = None if raw is None else parse(raw)
+            yield Found(run_id, path, data, None if data is not None else DAMAGED)
 
     def read_files(self) -> Iterator[tuple[str, str, bytes | None]]:
         """Every run's evidence files under the scratch root as bytes, with the id of the run

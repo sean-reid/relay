@@ -1,5 +1,8 @@
 """What an S3 failure means to the stores that call it."""
 
+import contextlib
+from collections.abc import Iterator
+
 from boto3.exceptions import S3UploadFailedError
 from botocore.exceptions import BotoCoreError, ClientError, HTTPClientError
 from botocore.exceptions import ConnectionError as BotoConnectionError
@@ -70,3 +73,17 @@ def translate(error: Exception) -> StoreError | None:
     if isinstance(error, BotoCoreError):
         return StoreError(f"S3 could not be read: {type(error).__name__}")
     return None
+
+
+@contextlib.contextmanager
+def mapped() -> Iterator[None]:
+    """Let a StoreError through and turn any other S3 failure into one."""
+    try:
+        yield
+    except StoreError:
+        raise
+    except Exception as error:
+        translated = translate(error)
+        if translated is None:
+            raise
+        raise translated from error

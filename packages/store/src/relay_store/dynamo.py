@@ -21,6 +21,7 @@ from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
+from relay_store.budget import clip
 from relay_store.claims import Claim, conflict_message
 from relay_store.dynamo_io import (
     NOT_THERE,
@@ -328,7 +329,7 @@ class DynamoRecords:
         self._refuse(failed, record.run_id, "CANDIDATE")
 
     def _deadline(self) -> float:
-        return time.monotonic() + self.deadline_seconds
+        return clip(time.monotonic() + self.deadline_seconds)
 
     def _refuse(self, failed: tuple[str, ...], run_id: str, sk: str) -> None:
         if failed and failed[0] == "ConditionalCheckFailed":
