@@ -2,8 +2,10 @@
 
 from fastapi import APIRouter
 
-from relay_api import runs, uploads
+from relay_api import budget, decisions, runs, uploads
 
 router = APIRouter()
 router.include_router(runs.router)
 router.include_router(uploads.router)
+router.include_router(budget.router)
+router.include_router(decisions.router)

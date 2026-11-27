@@ -20,6 +20,7 @@ def create_app(
     authenticate: Authenticate,
     version: str,
     request_seconds: float = REQUEST_SECONDS,
+    month_limit_usd: str | None = None,
 ) -> FastAPI:
     """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read."""
     if not isinstance(inputs, S3Inputs):
@@ -31,7 +32,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    app.state.services = Services(records, inputs, evidence, authenticate, version)
+    app.state.services = Services(records, inputs, evidence, authenticate, version, month_limit_usd)
     errors.install(app)
     app.add_middleware(Guard, authenticate=authenticate, request_seconds=request_seconds)
     app.include_router(router)

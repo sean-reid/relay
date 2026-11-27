@@ -1,8 +1,5 @@
 import json
-import socket
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +9,7 @@ import pytest
 from idp_fixture import FakeIdp
 
 import s3_server
-from api_server import call, make_app, queue_upload, serve
+from api_server import call, make_app, queue_upload, serve, silent_server
 from bundle_fixture import Bundle
 from records_fixture import make_attempt, make_task
 from relay_store.backend import Backend
@@ -25,15 +22,6 @@ pytestmark = pytest.mark.docker
 BUDGET_SECONDS = 2.0
 STALL_READ_SECONDS = 2
 BOUND_SECONDS = 8.0
-
-
-@contextmanager
-def silent_server() -> Iterator[str]:
-    """A loopback port that accepts connections and never answers."""
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
 
 
 def queued_run(api: str, idp: FakeIdp, bundle: Bundle) -> str:

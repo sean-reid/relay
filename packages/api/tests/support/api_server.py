@@ -1,5 +1,6 @@
 """The real API under uvicorn on a free loopback port, over real stores, for any package's tests."""
 
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -31,10 +32,17 @@ def make_app(
     idp: FakeIdp,
     client_ids: tuple[str, ...] = (CLIENT_ID,),
     request_seconds: float = REQUEST_SECONDS,
+    month_limit_usd: str | None = None,
 ) -> FastAPI:
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
     return create_app(
-        cloud.records, cloud.inputs, cloud.evidence, auth, "test", request_seconds=request_seconds
+        cloud.records,
+        cloud.inputs,
+        cloud.evidence,
+        auth,
+        "test",
+        request_seconds=request_seconds,
+        month_limit_usd=month_limit_usd,
     )
 
 
@@ -57,6 +65,15 @@ def serve(app: FastAPI) -> Iterator[str]:
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+@contextmanager
+def silent_server() -> Iterator[str]:
+    """A loopback port that accepts connections and never answers."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
 
 
 def access_token(idp: FakeIdp, scope: str = BOTH, client_id: str = CLIENT_ID, **claims: Any) -> str:

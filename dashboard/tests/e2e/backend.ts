@@ -52,6 +52,21 @@ export const seedLong = async (): Promise<string> => (await seeded<{ long: strin
 export const seedLongLarge = async (): Promise<string> =>
   (await seeded<{ long: string }>("long-large")).long;
 
+export interface Spent {
+  retried: string;
+}
+
+/** The default runs plus attempts with evidence on two models, a rejected one, a provisional
+ * record that still holds funds, and a record from the previous month. */
+export const seedSpend = (): Promise<Seeded & Spent> => seeded<Seeded & Spent>("spend");
+
+/** The spend scenario and 25 more runs with one accepted attempt each, so Decisions has pages. */
+export const seedDecisions = (): Promise<Seeded & Spent & { bulk: string[] }> =>
+  seeded<Seeded & Spent & { bulk: string[] }>("decisions");
+
+/** The spend scenario and one evidence object that is not JSON. */
+export const seedUnusable = (): Promise<Seeded & Spent> => seeded<Seeded & Spent>("unusable");
+
 export const seedEmpty = async (): Promise<void> => {
   await seeded<object>("empty");
 };
@@ -94,6 +109,13 @@ export async function idpState(): Promise<{
 
 export const stopApi = async (): Promise<void> => {
   await control("/api/stop");
+};
+
+export const DEFAULT_LIMIT = "5.00";
+
+/** Restarts the API with the month limit set to `limit`, or unset with null. */
+export const monthLimit = async (limit: string | null): Promise<void> => {
+  await control("/api/limit", { limit });
 };
 
 export const startApi = async (): Promise<void> => {

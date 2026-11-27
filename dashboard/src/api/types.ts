@@ -101,3 +101,47 @@ export interface RunEvent {
   new_state: string;
   rationale: string;
 }
+
+export interface Spend {
+  settled_usd: string;
+  held_usd: string;
+  attempts: number;
+}
+
+export interface ModelSpend extends Spend {
+  model: string;
+}
+
+export interface RunSpend extends Spend {
+  run_id: string;
+  project_id: string | null;
+}
+
+export interface Budget extends Spend {
+  month: string;
+  limit_usd: string | null;
+  accepted: number;
+  by_model: ModelSpend[];
+  by_run: RunSpend[];
+  unusable: number;
+}
+
+export interface Decision {
+  run_id: string;
+  project_id: string;
+  task_id: string;
+  attempt_id: string;
+  number: number;
+  state: string;
+  route_policy: string | null;
+  model: string | null;
+  effort: string | null;
+  chosen_by: string;
+  turns: number | null;
+  requests: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  ledger_usd: string | null;
+  detail: string;
+  at: string;
+}

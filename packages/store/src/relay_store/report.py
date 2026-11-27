@@ -26,7 +26,7 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
     manifest = inputs.manifest(run.input_revision)
     held = {record.task_id: record for record in records.tasks(run.run_id)}
     candidate = records.candidate(run.run_id)
-    metered = _evidence(evidence, run.run_id)
+    metered = attempt_evidence(evidence, run.run_id)
     return {
         "run": run.model_dump(mode="json"),
         "tasks": [
@@ -56,7 +56,7 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
     }
 
 
-def _evidence(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
+def attempt_evidence(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
     """What each attempt's evidence file says, keyed by the task and attempt ids inside it.
 
     A file that cannot be read, or a field of the wrong type, leaves that attempt's cells empty
