@@ -151,6 +151,7 @@ def work_run(
         warn(f"the provider key will be sent to {api_base}")
     month = datetime.now(UTC).strftime("%Y-%m")
     manifest = inputs.manifest(record.input_revision)
+    evidence.ready()
     local = scratch.run_directory(record.run_id) / EVIDENCE_DIRECTORY
     with _one_invocation(scratch):
         behind = upload_missing(FileEvidence(scratch), evidence)

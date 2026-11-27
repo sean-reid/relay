@@ -32,8 +32,8 @@ def s3_client(endpoint: str | None = None) -> "S3Client":
 
 
 def s3_evidence_client(endpoint: str | None = None) -> "S3Client":
-    """A client whose one request ends within 5 seconds and is never retried by botocore, so the
-    evidence store's own deadline is the only retry budget."""
+    """A client with 2 second connect and 3 second read timeouts that botocore never retries, so
+    the evidence store's own deadline is the only retry budget."""
     options: dict[str, Any] = {"endpoint_url": endpoint} if endpoint else {}
     config = _EVIDENCE_AT_ENDPOINT if endpoint else _EVIDENCE
     return boto3.session.Session().client("s3", config=config, **options)

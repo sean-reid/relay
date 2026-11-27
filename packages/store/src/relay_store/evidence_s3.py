@@ -8,19 +8,24 @@ Key parts come from ids that match their shapes, never from an object's contents
 that is over the size cap, fails its checksum, is not a JSON object, or names other ids than
 its key does is reported with no data on read.
 
-Each public operation has a deadline: 10 seconds for a write (or the caller's `within`), 120
-for a read of one object, a run, or every run. A request already in flight when the deadline
-passes ends within the client's own timeouts, so a write returns within the deadline plus
-5 seconds when the client is built by `relay_store.clients.s3_evidence_client`.
+Each public operation has a deadline: 10 seconds for a write or a read of one object (or the
+caller's `within`), 120 for a read of a run or of every run. The deadline is checked before each
+request and clips the pause between retries. A request already in flight is limited only by the
+client's connect (2 s) and per-read (3 s) timeouts, not by a total, so an operation can pass its
+deadline by the one request in flight.
+
+Conditional writes rely on the bucket enforcing If-None-Match and If-Match; `ready` proves it.
 """
 
 import base64
+import contextlib
 import hashlib
 import re
 import time
 from collections.abc import Callable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -46,6 +51,8 @@ _ATTEMPTS = 3
 _WRITE_SECONDS = 10.0
 _READ_SECONDS = 120.0
 _LOST = {409, 412}
+_PROBE = "probe/conditional-writes-"
+_PROVEN: set[tuple[str, str]] = set()
 _KEY = re.compile(
     f"runs/(?P<run>{RUN_ID.pattern[1:-1]})/evidence/"
     f"(?P<task>{TASK_ID.pattern})/(?P<attempt>{ATTEMPT_ID.pattern})\\.json"
@@ -85,19 +92,50 @@ class S3Evidence:
         key = _key(run_id, task_id, attempt_id)
         self._call(partial(self._put, key, data), _Budget(within or _WRITE_SECONDS))
 
+    def ready(self) -> None:
+        """Once per process and bucket: write a throwaway key under `probe/` only if absent,
+        twice, and require the second to be refused; then delete it. A bucket that accepts both
+        does not enforce conditional writes, and nothing here may rely on them."""
+        proven = (str(self.client.meta.endpoint_url), self.bucket)
+        if proven in _PROVEN:
+            return
+        key = f"{_PROBE}{uuid4().hex}"
+        budget = _Budget(_WRITE_SECONDS)
+        absent = {"IfNoneMatch": "*"}
+        try:
+            first = self._call(partial(self._put, key, b"{}", absent), budget)
+            second = self._call(partial(self._put, key, b"{}", absent), budget)
+        finally:
+            with contextlib.suppress(StoreError):
+                self._call(partial(self.client.delete_object, Bucket=self.bucket, Key=key), budget)
+        if not first or second:
+            raise StoreError("the evidence bucket does not enforce conditional writes")
+        _PROVEN.add(proven)
+
     def replace(
-        self, run_id: str, task_id: str, attempt_id: str, data: bytes, version: str | None
+        self,
+        run_id: str,
+        task_id: str,
+        attempt_id: str,
+        data: bytes,
+        version: str | None,
+        *,
+        within: float | None = None,
     ) -> bool:
         check_ids(run_id, task_id, attempt_id)
         check_size(data)
+        self.ready()
         key = _key(run_id, task_id, attempt_id)
         condition = {"IfNoneMatch": "*"} if version is None else {"IfMatch": version}
-        return self._call(partial(self._put, key, data, condition), _Budget(_WRITE_SECONDS))
+        budget = _Budget(within or _WRITE_SECONDS)
+        return self._call(partial(self._put, key, data, condition), budget)
 
-    def read_one(self, run_id: str, task_id: str, attempt_id: str) -> Stored | None:
+    def read_one(
+        self, run_id: str, task_id: str, attempt_id: str, *, within: float | None = None
+    ) -> Stored | None:
         check_ids(run_id, task_id, attempt_id)
         try:
-            return self._fetch(_key(run_id, task_id, attempt_id), _Budget(_WRITE_SECONDS))
+            return self._fetch(_key(run_id, task_id, attempt_id), _Budget(within or _WRITE_SECONDS))
         except ObjectMissingError:
             return None
 
@@ -120,7 +158,9 @@ class S3Evidence:
             )
         except ClientError as error:
             status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-            if condition and status in _LOST:
+            code = error.response.get("Error", {}).get("Code")
+            gone = status == 404 and code in {"NoSuchKey", "404", "NotFound"}
+            if condition and (status in _LOST or (gone and "IfMatch" in condition)):
                 return False
             raise
         return True
@@ -151,7 +191,7 @@ class S3Evidence:
         budget = _Budget(_READ_SECONDS)
         try:
             keys = sorted(self._keys(prefix, budget))
-        except StoreError:
+        except Exception:
             yield Found("", self._where(prefix), None)
             return
         for key in keys:
@@ -164,7 +204,7 @@ class S3Evidence:
     def _object(self, key: str, match: re.Match[str], budget: _Budget) -> dict[str, object] | None:
         try:
             raw = self._fetch(key, budget).body
-        except StoreError:
+        except Exception:
             return None
         data = None if raw is None else parse(raw)
         if data is None or not names(data, match["run"], match["task"], match["attempt"]):

@@ -432,14 +432,17 @@ class SdkWorker:
         facts: dict[str, Any],
         within: float | None = None,
     ) -> None:
-        """Give the store the evidence just written, for at most `within` seconds of retrying.
-        Never raises."""
+        """Give the store the evidence just written. With `within`, the record is provisional:
+        it is kept only if the attempt has no object yet, for at most `within` seconds of
+        retrying, so a late provisional never lands over the final. Never raises."""
         if self._store is None:
             return
+        ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:
-            self._store.write(
-                assignment.run_id, assignment.task.id, assignment.attempt_id, data, within=within
-            )
+            if within is None:
+                self._store.write(*ids, data)
+            else:
+                self._store.replace(*ids, data, None, within=within)
         except Exception as error:
             self._complain(facts, f"evidence was not uploaded: {type(error).__name__}: {error}")
 

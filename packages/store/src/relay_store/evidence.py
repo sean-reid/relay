@@ -4,8 +4,6 @@ The file store keeps it under each run's scratch directory. The cloud store keep
 bucket (evidence_s3), so every machine's attempts count toward a report and the month limit.
 """
 
-import contextlib
-import fcntl
 import hashlib
 import os
 import re
@@ -64,14 +62,27 @@ class EvidenceStore(Protocol):
         """Keep one attempt's evidence JSON, replacing an earlier write of the same attempt.
         `within` caps the seconds the call may spend retrying."""
 
-    def read_one(self, run_id: str, task_id: str, attempt_id: str) -> Stored | None:
+    def ready(self) -> None:
+        """Refuse with a StoreError if the store cannot do what `replace` relies on."""
+
+    def read_one(
+        self, run_id: str, task_id: str, attempt_id: str, *, within: float | None = None
+    ) -> Stored | None:
         """One attempt's object, or None when there is none."""
 
     def replace(
-        self, run_id: str, task_id: str, attempt_id: str, data: bytes, version: str | None
+        self,
+        run_id: str,
+        task_id: str,
+        attempt_id: str,
+        data: bytes,
+        version: str | None,
+        *,
+        within: float | None = None,
     ) -> bool:
         """Keep `data` only if the attempt's object is still the one `version` names, or, with
-        None, only if there is none. False when another writer got there first."""
+        None, only if there is none. False when another writer got there first or the object
+        is gone."""
 
     def read_all(self, run_id: str) -> Iterator[Found]:
         """Every evidence object of one run."""
@@ -131,7 +142,8 @@ def evidence_stem(directory: Path, run_id: str, task_id: str, attempt_id: str) -
 
 
 class FileEvidence:
-    """Evidence as `runs/<run id>/evidence/` under the scratch root."""
+    """Evidence as `runs/<run id>/evidence/` under the scratch root. It serves one machine:
+    `replace` compares and then writes with no lock across processes."""
 
     def __init__(self, scratch: Scratch) -> None:
         self.scratch = scratch
@@ -160,7 +172,12 @@ class FileEvidence:
             return
         fsio.replace(target, data)
 
-    def read_one(self, run_id: str, task_id: str, attempt_id: str) -> Stored | None:
+    def ready(self) -> None:
+        return None
+
+    def read_one(
+        self, run_id: str, task_id: str, attempt_id: str, *, within: float | None = None
+    ) -> Stored | None:
         check_ids(run_id, task_id, attempt_id)
         target = self._target(run_id, task_id, attempt_id)
         if not os.path.lexists(target):
@@ -169,20 +186,23 @@ class FileEvidence:
         return Stored(_UNREADABLE if raw is None else hashlib.sha256(raw).hexdigest(), raw)
 
     def replace(
-        self, run_id: str, task_id: str, attempt_id: str, data: bytes, version: str | None
+        self,
+        run_id: str,
+        task_id: str,
+        attempt_id: str,
+        data: bytes,
+        version: str | None,
+        *,
+        within: float | None = None,
     ) -> bool:
         check_ids(run_id, task_id, attempt_id)
         check_size(data)
         target = self._target(run_id, task_id, attempt_id)
         target.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.ExitStack() as stack:
-            lock = stack.enter_context((self._directory(run_id) / ".lock").open("ab"))
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            stack.callback(fcntl.flock, lock, fcntl.LOCK_UN)
-            current = self.read_one(run_id, task_id, attempt_id)
-            if (current.version if current else None) != version:
-                return False
-            fsio.replace(target, data)
+        current = self.read_one(run_id, task_id, attempt_id)
+        if (current.version if current else None) != version:
+            return False
+        fsio.replace(target, data)
         return True
 
     def read_all(self, run_id: str) -> Iterator[Found]:

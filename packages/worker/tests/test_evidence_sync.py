@@ -2,10 +2,12 @@
 
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
+import s3_server
 from relay_store.evidence import FileEvidence
 from relay_store.evidence_s3 import S3Evidence
 from relay_store.local import LocalStore
@@ -186,3 +188,18 @@ def test_unsent_evidence_refuses_the_run_unless_damage_is_ignored_and_is_then_co
     spend = prior_spend(evidence_s3, RUN, ["api"], MONTH, warnings.append, True, behind)
     assert spend.month_nanos == spend.run_nanos == 40
     assert any("readable but was not uploaded" in warning for warning in warnings)
+
+
+def test_a_sync_that_runs_out_of_time_reports_every_file_it_did_not_reach(
+    local: FileEvidence,
+) -> None:
+    for number in range(1, 6):
+        local.write(RUN, "api", f"api-{number}", record(RUN, final=True, number=number))
+    nowhere = S3Evidence("bucket", s3_server.client_for("http://127.0.0.1:1"))
+    started = time.monotonic()
+
+    behind = upload_missing(local, nowhere, seconds=0.3)
+
+    assert len(behind.unsent) == 5
+    assert behind.unusable == []
+    assert time.monotonic() - started < 5

@@ -23,6 +23,7 @@ OTHER = "66666666-7777-4888-8999-aaaaaaaaaaaa"
 class Held(NamedTuple):
     store: EvidenceStore
     replace: Callable[[str, str, str, bytes], None]
+    remove: Callable[[str, str, str], None]
 
 
 def attempt(run: str, task: str, number: int, **more: object) -> bytes:
@@ -45,14 +46,22 @@ def held(request: pytest.FixtureRequest, store: LocalStore) -> Held:
             directory = store.scratch.run_directory(run) / "evidence" / evidence_name(run)
             (directory / f"{evidence_name(f'{task}-{attempt_id}')}.json").write_bytes(data)
 
-        return Held(FileEvidence(store.scratch), beside)
+        def unlink(run: str, task: str, attempt_id: str) -> None:
+            directory = store.scratch.run_directory(run) / "evidence" / evidence_name(run)
+            (directory / f"{evidence_name(f'{task}-{attempt_id}')}.json").unlink()
+
+        return Held(FileEvidence(store.scratch), beside, unlink)
     remote: S3Evidence = request.getfixturevalue("evidence_s3")
 
     def put(run: str, task: str, attempt_id: str, data: bytes) -> None:
         key = f"runs/{run}/evidence/{task}/{attempt_id}.json"
         remote.client.put_object(Bucket=remote.bucket, Key=key, Body=data)
 
-    return Held(remote, put)
+    def delete(run: str, task: str, attempt_id: str) -> None:
+        key = f"runs/{run}/evidence/{task}/{attempt_id}.json"
+        remote.client.delete_object(Bucket=remote.bucket, Key=key)
+
+    return Held(remote, put, delete)
 
 
 def test_one_attempt_is_read_back_as_written(held: Held) -> None:
@@ -217,3 +226,38 @@ def test_a_run_id_too_long_for_an_object_key_is_refused_before_any_call(held: He
         held.store.write(long, "api", "api-1", b"{}")
     with pytest.raises(StoreError, match="too long"):
         list(held.store.read_all(long))
+
+
+def test_a_replacement_loses_when_the_object_was_deleted_in_between(held: Held) -> None:
+    held.store.write(RUN, "api", "api-1", attempt(RUN, "api", 1))
+    read = held.store.read_one(RUN, "api", "api-1")
+    assert read is not None
+    held.remove(RUN, "api", "api-1")
+
+    assert not held.store.replace(
+        RUN, "api", "api-1", attempt(RUN, "api", 1, month="b"), read.version
+    )
+    assert held.store.read_one(RUN, "api", "api-1") is None
+
+
+def test_a_provisional_written_late_does_not_land_over_the_final(held: Held) -> None:
+    final = attempt(RUN, "api", 1, detail="")
+    held.store.write(RUN, "api", "api-1", final)
+
+    assert not held.store.replace(
+        RUN, "api", "api-1", attempt(RUN, "api", 1, detail="provisional"), None, within=2.0
+    )
+
+    stored = held.store.read_one(RUN, "api", "api-1")
+    assert stored is not None
+    assert stored.body == final
+
+
+def test_a_provisional_is_kept_when_the_attempt_has_nothing_yet(held: Held) -> None:
+    provisional = attempt(RUN, "api", 1, detail="provisional")
+    assert held.store.replace(RUN, "api", "api-1", provisional, None, within=2.0)
+    final = attempt(RUN, "api", 1, detail="")
+    held.store.write(RUN, "api", "api-1", final)
+    stored = held.store.read_one(RUN, "api", "api-1")
+    assert stored is not None
+    assert stored.body == final

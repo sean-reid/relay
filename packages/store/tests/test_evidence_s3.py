@@ -195,4 +195,52 @@ def test_a_write_to_an_unreachable_server_ends_within_its_deadline() -> None:
     started = time.monotonic()
     with pytest.raises(StoreError):
         nowhere.write(RUN, "api", "api-1", b"{}", within=0.5)
-    assert time.monotonic() - started < 6
+    assert time.monotonic() - started < 2
+
+
+def test_a_store_that_ignores_conditional_writes_is_refused(evidence_s3: S3Evidence) -> None:
+    evidence_s3.client.meta.events.register(
+        "before-parameter-build.s3.PutObject",
+        lambda params, **_: params.pop("IfNoneMatch", None),
+    )
+    with pytest.raises(StoreError, match="does not enforce conditional writes"):
+        evidence_s3.ready()
+    with pytest.raises(StoreError, match="does not enforce conditional writes"):
+        evidence_s3.replace(RUN, "api", "api-1", body("api", 1), None)
+    assert list(evidence_s3.read_every()) == []
+
+
+def test_the_conditional_write_probe_leaves_nothing_behind(evidence_s3: S3Evidence) -> None:
+    evidence_s3.ready()
+    evidence_s3.ready()
+    listing = evidence_s3.client.list_objects_v2(Bucket=evidence_s3.bucket)
+    assert listing.get("Contents", []) == []
+
+
+def test_a_failure_nobody_expected_while_reading_one_object_reports_that_object(
+    evidence_s3: S3Evidence,
+) -> None:
+    for task in ("api", "cli"):
+        evidence_s3.write(RUN, task, f"{task}-1", body(task, 1))
+
+    def explode(request: Any) -> AWSResponse | None:
+        if request.url.endswith("cli/cli-1.json"):
+            raise ValueError("surprise")
+        return None
+
+    intercept(evidence_s3, explode)
+    found = {item.where.rsplit("/", 1)[1]: item.data for item in evidence_s3.read_all(RUN)}
+    assert found["cli-1.json"] is None
+    assert found["api-1.json"] is not None
+
+
+def test_a_failure_nobody_expected_while_listing_reports_the_prefix(
+    evidence_s3: S3Evidence,
+) -> None:
+    def explode(**_: Any) -> None:
+        raise ValueError("surprise")
+
+    evidence_s3.client.meta.events.register("before-send.s3.ListObjectsV2", explode)
+    (found,) = evidence_s3.read_every()
+    assert found.data is None
+    assert evidence_s3.bucket in found.where
