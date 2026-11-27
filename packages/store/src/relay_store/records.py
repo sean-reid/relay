@@ -13,10 +13,12 @@ from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.manifest import RunManifest
+from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord
 from relay_store.errors import InvalidCursorError, UnknownRunError
+from relay_store.publish_requests import Requested
 
 MIN_PREFIX = 8
 LIST_LIMIT_MAX = 200
@@ -81,6 +83,23 @@ class Records(Protocol):
     def candidate(self, run_id: str) -> CandidateRecord | None: ...
 
     def save_candidate(self, record: CandidateRecord) -> None: ...
+
+    def request_publish(self, run: RunRecord, actor: Actor, at: datetime) -> Requested:
+        """Record that the owner asked to publish `run`, the record the caller just read.
+
+        Raises StaleVersionError if the stored run moved since, and NotPublishingError if it is
+        not publishing. A pending request is returned unchanged; a failed one is replaced.
+        """
+        ...
+
+    def publish_request(self, run_id: str) -> PublishRequest | None: ...
+
+    def fail_publish(self, request: PublishRequest, problem: str, at: datetime) -> PublishRequest:
+        """Mark `request`, the one just read, as failed with one sentence.
+
+        A request replaced since is returned as it is now, untouched.
+        """
+        ...
 
 
 def resolve(records: Records, reference: str) -> str:

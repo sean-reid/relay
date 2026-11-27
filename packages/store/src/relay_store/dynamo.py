@@ -2,7 +2,8 @@
 
 Keys, all strings in `pk` and `sk`:
 
-    RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, EVENT#<sequence>
+    RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, PUBLISH,
+                      EVENT#<sequence>
     KEY#<sha256 key>  CLAIM
 
 The RUN item also holds `gsi1pk` and `gsi1sk`, which place it in the index `gsi1` that lists runs
@@ -18,9 +19,11 @@ from uuid import uuid4
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.manifest import RunManifest
+from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
+from relay_store import dynamo_requests
 from relay_store.budget import clip
 from relay_store.claims import Claim, conflict_message
 from relay_store.dynamo_io import (
@@ -54,6 +57,7 @@ from relay_store.errors import (
     StoreUnavailableError,
     UnknownRunError,
 )
+from relay_store.publish_requests import Requested
 from relay_store.records import (
     RunPage,
     Submission,
@@ -327,6 +331,17 @@ class DynamoRecords:
             pause(turn)
             turn += 1
         self._refuse(failed, record.run_id, "CANDIDATE")
+
+    def request_publish(self, run: RunRecord, actor: Actor, at: datetime) -> Requested:
+        return dynamo_requests.request(self, run, actor, at)
+
+    def publish_request(self, run_id: str) -> PublishRequest | None:
+        deadline = self._deadline()
+        self._run(run_id, deadline)
+        return dynamo_requests.get(self, run_id, deadline)
+
+    def fail_publish(self, request: PublishRequest, problem: str, at: datetime) -> PublishRequest:
+        return dynamo_requests.fail(self, request, problem, at)
 
     def _deadline(self) -> float:
         return clip(time.monotonic() + self.deadline_seconds)

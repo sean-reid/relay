@@ -37,3 +37,7 @@ class UnknownInputsError(StoreError):
 
 class TooLargeError(StoreError):
     pass
+
+
+class NotPublishingError(StoreError):
+    pass

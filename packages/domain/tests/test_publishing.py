@@ -30,7 +30,11 @@ def test_a_failed_attempt_carries_its_problem_and_its_time() -> None:
 
 @pytest.mark.parametrize(
     "extra",
-    [{"problem": "The branch is taken."}, {"attempted_at": AT}, {"problem": "", "attempted_at": AT}],
+    [
+        {"problem": "The branch is taken."},
+        {"attempted_at": AT},
+        {"problem": "", "attempted_at": AT},
+    ],
 )
 def test_a_problem_and_its_time_go_together(extra: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
