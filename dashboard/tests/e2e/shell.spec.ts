@@ -1,10 +1,8 @@
-import { expect, test } from "@playwright/test";
-import { scenario } from "../fixtures.ts";
-import { seed, shellDelay, standin, urls } from "./backend.ts";
-import { expectAccessible, shot, signIn } from "./helpers.ts";
+import { seedDefault, shellDelay, urls } from "./backend.ts";
+import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
 
 test.beforeEach(async () => {
-  await seed(scenario());
+  await seedDefault();
 });
 
 const UNAVAILABLE = [
@@ -167,7 +165,6 @@ test.describe("installability", () => {
   });
 
   test("a slow network falls back to the cached shell after a few seconds", async ({ page }) => {
-    test.skip(!standin, "needs the stand-in's delay switch");
     await signIn(page);
     await page.reload();
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null);

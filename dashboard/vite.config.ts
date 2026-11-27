@@ -31,5 +31,5 @@ function versionedWorker(): Plugin {
 export default defineConfig({
   plugins: [versionedWorker()],
   build: { target: "es2023", sourcemap: false },
-  test: { include: ["src/**/*.test.ts", "tests/**/*.test.ts"], environment: "node" },
+  test: { include: ["src/**/*.test.ts"], environment: "node" },
 });

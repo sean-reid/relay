@@ -1,52 +1,104 @@
-// The seam between the suite and whatever serves the API and the identity provider. Against the
-// stand-in these are its control endpoints. Against the real API, the URLs come from the
-// environment and `seed` is the only function that has to change: it must leave exactly these runs.
-import type { Seed } from "../fixtures.ts";
-
+// The real stack, started by tests/real/harness.py: the API under uvicorn over DynamoDB Local and
+// RustFS, the local identity provider, and a static server for the built dashboard. The control
+// server seeds runs through the real code paths and adjusts the identity provider.
 const ports = {
-  dashboard: process.env["STANDIN_DASHBOARD_PORT"] ?? "47173",
-  api: process.env["STANDIN_API_PORT"] ?? "47174",
-  auth: process.env["STANDIN_IDP_PORT"] ?? "47175",
+  dashboard: process.env["E2E_DASHBOARD_PORT"] ?? "47173",
+  api: process.env["E2E_API_PORT"] ?? "47174",
+  auth: process.env["E2E_IDP_PORT"] ?? "47175",
+  control: process.env["E2E_CONTROL_PORT"] ?? "47176",
 };
 
 export const urls = {
-  dashboard: process.env["E2E_DASHBOARD_URL"] ?? `http://localhost:${ports.dashboard}`,
-  api: process.env["E2E_API_URL"] ?? `http://localhost:${ports.api}`,
-  auth: process.env["E2E_AUTH_URL"] ?? `http://localhost:${ports.auth}`,
+  dashboard: `http://localhost:${ports.dashboard}`,
+  api: `http://localhost:${ports.api}`,
+  auth: `http://127.0.0.1:${ports.auth}`,
+  control: `http://localhost:${ports.control}`,
 };
 
-export const standin = process.env["E2E_DASHBOARD_URL"] === undefined;
-
-export async function seed(seeds: Seed[]): Promise<void> {
-  const response = await fetch(`${urls.api}/__seed`, {
-    method: "POST",
-    body: JSON.stringify({ seeds }),
-  });
-  if (!response.ok) throw new Error(`seeding answered ${response.status}`);
+export interface Seeded {
+  question: string;
+  publishing: string;
+  running: string;
+  pullRequest: string;
+  failed: string;
+  cancelled: string;
 }
 
-export async function idpMode(mode: Record<string, unknown>): Promise<void> {
-  await fetch(`${urls.auth}/__mode`, { method: "POST", body: JSON.stringify(mode) });
+async function control<T>(path: string, body: unknown = {}): Promise<T> {
+  const response = await fetch(`${urls.control}${path}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (!response.ok)
+    throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
+  return (await response.json()) as T;
+}
+
+async function seeded<T>(scenario: string): Promise<T> {
+  return (await control<{ ids: T }>("/seed", { scenario })).ids;
+}
+
+/** One run in each state the Runs screen groups. */
+export const seedDefault = (): Promise<Seeded> => seeded<Seeded>("default");
+
+/** The default runs and 60 more that merged, so the list needs a second page. */
+export const seedPaged = (): Promise<Seeded & { archive: string[] }> =>
+  seeded<Seeded & { archive: string[] }>("paged");
+
+/** A run whose history is the submission and 30 numbered moves. */
+export const seedLong = async (): Promise<string> => (await seeded<{ long: string }>("long")).long;
+
+/** A run whose history is the submission and 450 numbered moves. */
+export const seedLongLarge = async (): Promise<string> =>
+  (await seeded<{ long: string }>("long-large")).long;
+
+export const seedEmpty = async (): Promise<void> => {
+  await seeded<object>("empty");
+};
+
+export const addFinished = async (count: number): Promise<void> => {
+  await control("/add-finished", { count });
+};
+
+export const extendLong = async (events: number): Promise<void> => {
+  await control("/extend-long", { events });
+};
+
+export interface IdpSettings {
+  authorize_mode?: "ok" | "error";
+  expires_in?: number;
+  access_overrides?: Record<string, unknown>;
+  revoke_status?: number;
+}
+
+export async function idpMode(settings: IdpSettings): Promise<void> {
+  await control("/idp", settings);
+}
+
+export async function idpReset(): Promise<void> {
+  await control("/idp/reset");
 }
 
 export async function idpState(): Promise<{
-  tokenRequests: { grant: string }[];
+  tokenRequests: string[];
   revoked: string[];
   logouts: string[];
 }> {
-  return (await (await fetch(`${urls.auth}/__stats`)).json()) as {
-    tokenRequests: { grant: string }[];
+  const response = await fetch(`${urls.control}/idp`);
+  return (await response.json()) as {
+    tokenRequests: string[];
     revoked: string[];
     logouts: string[];
   };
 }
 
-export async function apiLog(): Promise<{ path: string; authorized: boolean }[]> {
-  return (await (await fetch(`${urls.api}/__log`)).json()) as {
-    path: string;
-    authorized: boolean;
-  }[];
-}
+export const stopApi = async (): Promise<void> => {
+  await control("/api/stop");
+};
+
+export const startApi = async (): Promise<void> => {
+  await control("/api/start");
+};
 
 export async function shellDelay(ms: number): Promise<void> {
   await fetch(`${urls.dashboard}/__delay?ms=${ms}`, { method: "POST" });

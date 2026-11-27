@@ -1,10 +1,9 @@
 import { defineConfig } from "@playwright/test";
 
-const external = process.env["E2E_DASHBOARD_URL"] !== undefined;
-const port = process.env["STANDIN_DASHBOARD_PORT"] ?? "47173";
-const dashboard = process.env["E2E_DASHBOARD_URL"] ?? `http://localhost:${port}`;
+const dashboardPort = process.env["E2E_DASHBOARD_PORT"] ?? "47173";
+const controlPort = process.env["E2E_CONTROL_PORT"] ?? "47176";
 
-// Widths the dashboard is held to. One worker: every test seeds the shared backend.
+// Widths the dashboard is held to. One worker: every test seeds the one stack.
 const WIDTHS = [
   { name: "w375", width: 375, height: 812, touch: true },
   { name: "w768", width: 768, height: 1024, touch: true },
@@ -17,20 +16,22 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   retries: 0,
+  timeout: 60_000,
   reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
-  use: { baseURL: dashboard, trace: "retain-on-failure" },
+  use: { baseURL: `http://localhost:${dashboardPort}`, trace: "retain-on-failure" },
   projects: WIDTHS.map(({ name, width, height, touch }) => ({
     name,
     use: { browserName: "chromium", viewport: { width, height }, hasTouch: touch, isMobile: false },
   })),
-  ...(external
-    ? {}
-    : {
-        webServer: {
-          command: "node tests/standin/server.ts",
-          url: `${dashboard}/config.json`,
-          reuseExistingServer: false,
-          timeout: 20_000,
-        },
-      }),
+  // The real stack: DynamoDB Local and RustFS, the identity provider, relay-api serve, and the
+  // built dashboard. Services named by RELAY_DYNAMODB_ENDPOINT and RELAY_S3_ENDPOINT are reused.
+  webServer: {
+    command: "uv run python dashboard/tests/real/harness.py",
+    cwd: "..",
+    url: `http://localhost:${controlPort}/ready`,
+    reuseExistingServer: false,
+    timeout: 240_000,
+    stdout: "pipe",
+    stderr: "pipe",
+  },
 });

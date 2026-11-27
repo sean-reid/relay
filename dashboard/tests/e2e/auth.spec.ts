@@ -1,11 +1,8 @@
-import { expect, test } from "@playwright/test";
-import { IDS, scenario } from "../fixtures.ts";
-import { apiLog, idpMode, idpState, seed, standin, urls } from "./backend.ts";
-import { expectAccessible, shot, signIn } from "./helpers.ts";
+import { idpMode, idpState, seedDefault, urls } from "./backend.ts";
+import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
 
 test.beforeEach(async () => {
-  await seed(scenario());
-  if (standin) await idpMode({ authorize: "approve", expiresIn: 3600 });
+  await seedDefault();
 });
 
 test("signed out, the owner sees a sign-in screen and nothing from the API", async ({
@@ -28,6 +25,8 @@ test("login goes to the authorize endpoint with PKCE and returns signed in", asy
   expect(query.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(query.get("redirect_uri")).toBe(`${urls.dashboard}/`);
   expect(query.get("scope")).toBe("openid email relay-api/runs:read relay-api/runs:write");
+  expect(query.get("state")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(query.get("nonce")).toMatch(/^[A-Za-z0-9_-]{43}$/);
 
   await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
   await expect(page.getByText("owner@example.com")).toBeVisible();
@@ -37,9 +36,16 @@ test("login goes to the authorize endpoint with PKCE and returns signed in", asy
 test("the API gets the access token as a bearer, and only the refresh token is stored", async ({
   page,
 }) => {
+  const sent: (string | undefined)[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith(urls.api) && request.method() === "GET") {
+      sent.push(request.headers()["authorization"]);
+    }
+  });
   await signIn(page);
   await expect(page.locator(".run-card").first()).toBeVisible();
-  if (standin) expect((await apiLog()).every((entry) => entry.authorized)).toBe(true);
+  expect(sent.length).toBeGreaterThan(0);
+  for (const header of sent) expect(header).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
   const stored = await page.evaluate(() => ({
     local: Object.entries(localStorage),
     session: Object.entries(sessionStorage),
@@ -50,8 +56,9 @@ test("the API gets the access token as a bearer, and only the refresh token is s
 });
 
 test("a deep link survives the sign-in round trip", async ({ page }) => {
-  await signIn(page, `/runs/${IDS.publishing}`);
-  await expect(page).toHaveURL(new RegExp(`/runs/${IDS.publishing}$`));
+  const ids = await seedDefault();
+  await signIn(page, `/runs/${ids.publishing}`);
+  await expect(page).toHaveURL(new RegExp(`/runs/${ids.publishing}$`));
   await expect(page.getByRole("heading", { name: "iso-durations", level: 1 })).toBeVisible();
 });
 
@@ -66,12 +73,11 @@ test("the session survives a restart through the refresh token", async ({ page }
 });
 
 test("a denied sign-in says so and offers to try again", async ({ page }, info) => {
-  test.skip(!standin, "needs the stand-in's deny switch");
-  await idpMode({ authorize: "deny" });
+  await idpMode({ authorize_mode: "error" });
   await page.goto("/");
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Sign-in failed" })).toBeVisible();
-  await expect(page.getByText("The owner denied access.")).toBeVisible();
+  await expect(page.getByText("the owner said no")).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
   await shot(page, info, "login-denied");
 });
@@ -103,11 +109,9 @@ test("sign out revokes the refresh token, clears storage, and ends the hosted se
   await expect(page.getByRole("heading", { name: "Sign in to relay" })).toBeVisible();
   await expect(page).toHaveURL(`${urls.dashboard}/`);
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
-  if (standin) {
-    const state = await idpState();
-    expect(state.revoked).toContain(token);
-    expect(state.logouts).toContain(`${urls.dashboard}/`);
-  }
+  const state = await idpState();
+  expect(state.revoked).toContain(token);
+  expect(state.logouts).toContain(`${urls.dashboard}/`);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Sign in to relay" })).toBeVisible();
 });
@@ -116,19 +120,13 @@ test("a failed revoke is said in one line and the hosted session is left alone",
   page,
 }, info) => {
   await signIn(page);
-  await page.route(`${urls.auth}/oauth2/revoke`, (route) =>
-    route.fulfill({
-      status: 500,
-      headers: { "Access-Control-Allow-Origin": "*" },
-      body: "",
-    }),
-  );
-  const logouts = standin ? (await idpState()).logouts.length : 0;
+  await idpMode({ revoke_status: 500 });
+  const logouts = (await idpState()).logouts.length;
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Signed out" })).toBeVisible();
   await expect(page.getByText(/did not confirm/)).toBeVisible();
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
-  if (standin) expect((await idpState()).logouts.length).toBe(logouts);
+  expect((await idpState()).logouts).toHaveLength(logouts);
   await shot(page, info, "login-revoke-failed");
 });
 
@@ -143,17 +141,13 @@ test("signing out in one tab signs the other tab out", async ({ page, context })
 });
 
 test("the access token is refreshed before it expires", async ({ page }) => {
-  test.skip(!standin, "needs the stand-in's short token lifetime");
-  await idpMode({ expiresIn: 70 });
+  await idpMode({ expires_in: 70 });
   await page.clock.install();
   await signIn(page);
-  const before = (await idpState()).tokenRequests.filter((r) => r.grant === "refresh_token").length;
+  const refreshes = async (): Promise<number> =>
+    (await idpState()).tokenRequests.filter((grant) => grant === "refresh_token").length;
+  const before = await refreshes();
   await page.clock.fastForward(60_000);
-  await expect
-    .poll(
-      async () =>
-        (await idpState()).tokenRequests.filter((r) => r.grant === "refresh_token").length,
-    )
-    .toBeGreaterThan(before);
+  await expect.poll(refreshes).toBeGreaterThan(before);
   await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
 });

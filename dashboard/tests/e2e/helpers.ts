@@ -1,5 +1,21 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, type TestInfo } from "@playwright/test";
+import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
+import { idpReset, startApi } from "./backend.ts";
+
+// Every test starts with the identity provider at its defaults and the API running.
+export const test = base.extend<{ stack: undefined }>({
+  stack: [
+    async ({ page: _page }, use) => {
+      await idpReset();
+      await startApi();
+      await use(undefined);
+      await startApi();
+    },
+    { auto: true },
+  ],
+});
+
+export { expect };
 
 export async function signIn(page: Page, path = "/"): Promise<void> {
   await page.goto(path);
@@ -29,7 +45,8 @@ const CORS = {
   "Access-Control-Expose-Headers": "retry-after",
 };
 
-export async function mockApi(
+/** Answers matching API requests with a body the real API cannot be made to send on demand. */
+export async function injectApi(
   page: Page,
   pattern: string,
   status: number,
@@ -59,4 +76,12 @@ export async function quiesce(page: Page): Promise<void> {
     await page.evaluate((n) => fetch(`/config.json?sentinel=${n}`).then(() => undefined), i);
     await sentinel;
   }
+}
+
+/** The bearer token the page sends to the API, read off its first request. */
+export async function bearerOf(page: Page, apiUrl: string): Promise<string> {
+  const request = await page.waitForRequest(
+    (r) => r.url().startsWith(apiUrl) && r.method() === "GET" && "authorization" in r.headers(),
+  );
+  return request.headers()["authorization"] ?? "";
 }
