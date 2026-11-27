@@ -302,3 +302,140 @@ describe("signOut", () => {
     expect(await h.session.token()).toBeNull();
   });
 });
+
+const signedInBody = (): Response =>
+  json({ access_token: "a", id_token: jwt({ email: "o@x" }), expires_in: 3600 });
+
+describe("token endpoint errors", () => {
+  const boot = async (status: number, body: unknown) => {
+    const h = harness(() => json(body, status));
+    h.persistent.setItem(REFRESH_KEY, "kept");
+    await h.session.start("", () => undefined);
+    return h;
+  };
+
+  it("treats 401 as a rejected token", async () => {
+    const h = await boot(401, {});
+    expect(h.session.state).toMatchObject({ kind: "signedOut", reason: "expired" });
+    expect(h.persistent.getItem(REFRESH_KEY)).toBeNull();
+  });
+
+  it("treats 429 as transient: the token stays and a retry is scheduled", async () => {
+    const h = await boot(429, { error: "too_many_requests" });
+    expect(h.session.state.kind).toBe("unreachable");
+    expect(h.persistent.getItem(REFRESH_KEY)).toBe("kept");
+    expect(h.timers.delays).toEqual([5_000]);
+  });
+
+  it("treats 408, 400 without invalid_grant, and 403 as transient", async () => {
+    for (const [status, body] of [
+      [408, {}],
+      [400, { error: "invalid_request" }],
+      [403, { error: "forbidden" }],
+    ] as const) {
+      const h = await boot(status, body);
+      expect(h.persistent.getItem(REFRESH_KEY), String(status)).toBe("kept");
+      expect(h.session.state.kind, String(status)).toBe("unreachable");
+    }
+  });
+
+  it("keeps a signed-in session through a 429 on a later refresh", async () => {
+    let status = 200;
+    const h = harness(() => (status === 200 ? signedInBody() : json({}, status)));
+    h.persistent.setItem(REFRESH_KEY, "kept");
+    await h.session.start("", () => undefined);
+    status = 429;
+    await h.session.refresh();
+    expect(h.session.state.kind).toBe("signedIn");
+    expect(h.persistent.getItem(REFRESH_KEY)).toBe("kept");
+  });
+});
+
+describe("sign out while a refresh is pending", () => {
+  async function pending() {
+    const waiting: ((response: Response) => void)[] = [];
+    let hold = false;
+    const h = harness((call) => {
+      if (call.url.endsWith("/oauth2/revoke")) return new Response("", { status: 200 });
+      if (hold) return new Promise<Response>((resolve) => waiting.push(resolve));
+      return signedInBody();
+    });
+    h.persistent.setItem(REFRESH_KEY, "r");
+    await h.session.start("", () => undefined);
+    hold = true;
+    const refreshing = h.session.refresh();
+    await flush();
+    await h.session.signOut();
+    return { h, waiting, refreshing };
+  }
+
+  it("ignores a refresh that succeeds after sign out", async () => {
+    const { h, waiting, refreshing } = await pending();
+    waiting[0]?.(
+      json({
+        access_token: "late",
+        id_token: jwt({ email: "o@x" }),
+        refresh_token: "late-r",
+        expires_in: 3600,
+      }),
+    );
+    await refreshing;
+    expect(h.session.state).toMatchObject({ kind: "signedOut", reason: "loggedOut" });
+    expect(h.persistent.getItem(REFRESH_KEY)).toBeNull();
+    expect(h.timers.delays).toEqual([]);
+    expect(await h.session.token()).toBeNull();
+  });
+
+  it("ignores a refresh that fails transiently after sign out", async () => {
+    const { h, waiting, refreshing } = await pending();
+    waiting[0]?.(json({}, 429));
+    await refreshing;
+    expect(h.session.state).toMatchObject({ kind: "signedOut", reason: "loggedOut" });
+    expect(h.timers.delays).toEqual([]);
+  });
+
+  it("ignores a refresh the service rejects after sign out", async () => {
+    const { h, waiting, refreshing } = await pending();
+    waiting[0]?.(json({ error: "invalid_grant" }, 400));
+    await refreshing;
+    expect(h.session.state).toMatchObject({ kind: "signedOut", reason: "loggedOut" });
+  });
+});
+
+describe("sign out and the hosted session", () => {
+  it("goes to the logout endpoint after a confirmed revoke", async () => {
+    const h = harness(signedInBody);
+    h.persistent.setItem(REFRESH_KEY, "r");
+    await h.session.start("", () => undefined);
+    await h.session.signOut();
+    const url = new URL(h.navigated.at(-1) ?? "");
+    expect(url.origin + url.pathname).toBe("https://auth.example/logout");
+    expect(url.searchParams.get("client_id")).toBe("client-1");
+    expect(url.searchParams.get("logout_uri")).toBe("https://dash.example/");
+  });
+
+  it("stays put and says so in one line when the revoke fails", async () => {
+    const h = harness((call) =>
+      call.url.endsWith("/oauth2/revoke") ? new Response("", { status: 500 }) : signedInBody(),
+    );
+    h.persistent.setItem(REFRESH_KEY, "r");
+    await h.session.start("", () => undefined);
+    await h.session.signOut();
+    expect(h.navigated).toEqual([]);
+    expect(h.persistent.getItem(REFRESH_KEY)).toBeNull();
+    const state = h.session.state;
+    expect(state).toMatchObject({ kind: "signedOut", reason: "loggedOut" });
+    expect(state.kind === "signedOut" ? state.message : "").toMatch(/did not confirm/);
+  });
+
+  it("signs out when another tab removes the refresh token", async () => {
+    const h = harness(signedInBody);
+    h.persistent.setItem(REFRESH_KEY, "r");
+    await h.session.start("", () => undefined);
+    h.session.handleStorage("something-else", null);
+    expect(h.session.state.kind).toBe("signedIn");
+    h.session.handleStorage(REFRESH_KEY, null);
+    expect(h.session.state).toMatchObject({ kind: "signedOut", reason: "loggedOut" });
+    expect(h.timers.delays).toEqual([]);
+  });
+});

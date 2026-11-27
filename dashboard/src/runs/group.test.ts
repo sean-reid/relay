@@ -65,6 +65,14 @@ describe("groupOf", () => {
   });
 });
 
+describe("an unknown state", () => {
+  it("goes to needs you, where the owner will look at it", () => {
+    expect(groupOf("something_new")).toBe("needs_you");
+    const grouped = groupRuns([{ ...run("r-9", "running"), state: "something_new" as RunState }]);
+    expect(grouped.needs_you).toHaveLength(1);
+  });
+});
+
 describe("groupRuns", () => {
   it("keeps the order it was given inside each group", () => {
     const grouped = groupRuns([

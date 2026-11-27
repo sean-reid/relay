@@ -50,8 +50,8 @@ const PILLS: Record<RunState, Pill> = {
   cancelled: { label: "cancelled", tone: "idle" },
 };
 
-export function groupOf(state: RunState): GroupId {
-  return GROUPS[state];
+export function groupOf(state: string): GroupId {
+  return (GROUPS as Partial<Record<string, GroupId>>)[state] ?? "needs_you";
 }
 
 export function pillFor(state: string): Pill {

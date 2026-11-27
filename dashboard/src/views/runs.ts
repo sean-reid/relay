@@ -1,7 +1,7 @@
 import { ApiError } from "../api/client.ts";
 import type { RunRecord } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
-import { h, replace, type Screen } from "../dom.ts";
+import { h, swap, type Screen } from "../dom.ts";
 import { formatMoney, relativeTime, shortId } from "../format.ts";
 import { Poller } from "../poll.ts";
 import {
@@ -31,7 +31,12 @@ export function runCard(run: RunRecord, now: number): HTMLElement {
   const { label, tone } = pillFor(run.state);
   return h(
     "a",
-    { class: "card run-card", href: runPath(run.run_id), "data-link": true },
+    {
+      class: "card run-card",
+      href: runPath(run.run_id),
+      "data-link": true,
+      "data-key": `run:${run.run_id}`,
+    },
     h("span", { class: "row" }, h("span", { class: "t" }, run.project_id), pill(label, tone)),
     h("span", { class: "m" }, `${run.repository} · ${run.target_branch} · ${shortId(run.run_id)}`),
     h(
@@ -58,25 +63,24 @@ export function runsScreen(ctx: Ctx): Screen {
   let filter: Filter = "all";
   let updatedAt: number | null = null;
   let lastGood: number | null = null;
+  let disposed = false;
+  const abort = new AbortController();
 
   const header = pageHeader(ctx, "Runs", ctx.email);
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Show runs" });
   const body = h("div", { class: "list" });
   const el = h("div", { class: "screen" }, header.el, chips, body);
 
-  const sub = (): string => {
+  const refreshSub = (): void => {
     const age =
       updatedAt === null
         ? "loading"
         : `updated ${relativeTime(new Date(updatedAt).toISOString(), ctx.now())}`;
-    return `${ctx.email} · ${age}`;
-  };
-  const refreshSub = (): void => {
-    header.sub.textContent = sub();
+    header.sub.textContent = `${ctx.email} · ${age}`;
   };
 
   const renderChips = (): void => {
-    replace(
+    swap(
       chips,
       ...FILTERS.map(([id, label]) =>
         h(
@@ -85,10 +89,10 @@ export function runsScreen(ctx: Ctx): Screen {
             class: "chip",
             type: "button",
             "aria-pressed": String(filter === id),
+            "data-key": `chip:${id}`,
             onclick: () => {
               filter = id;
-              renderChips();
-              renderBody();
+              render();
             },
           },
           label,
@@ -99,7 +103,7 @@ export function runsScreen(ctx: Ctx): Screen {
 
   const retry = (): void => {
     error = null;
-    renderBody();
+    render();
     poller.refreshNow();
   };
 
@@ -107,10 +111,29 @@ export function runsScreen(ctx: Ctx): Screen {
     void ctx.session.signIn(location.pathname);
   };
 
-  const renderBody = (focusFirstOf?: ReadonlySet<string>): void => {
+  const bannerText = (failure: unknown): string => {
+    const when =
+      lastGood === null
+        ? ""
+        : ` Showing the list from ${relativeTime(new Date(lastGood).toISOString(), ctx.now())}.`;
+    if (failure instanceof ApiError && failure.kind === "throttled") {
+      return `The API asked for a pause.${when}`;
+    }
+    if (failure instanceof ApiError && failure.kind === "network") {
+      return `Cannot reach the API.${when} Retrying.`;
+    }
+    const text = failure instanceof Error ? failure.message : "The API failed";
+    return `${text}${when} Retrying.`;
+  };
+
+  const renderBody = (): void => {
     if (runs === null) {
-      if (error !== null) replace(body, errorNotice(error, { retry, signIn }));
-      else replace(body, h("p", { class: "muted pad", role: "status" }, "Loading runs"));
+      swap(
+        body,
+        error !== null
+          ? errorNotice(error, { retry, signIn })
+          : h("p", { class: "muted pad", role: "status" }, "Loading runs"),
+      );
       return;
     }
     const grouped = groupRuns(runs);
@@ -139,7 +162,7 @@ export function runsScreen(ctx: Ctx): Screen {
             "Nothing here",
             `No runs are ${GROUP_TITLES[filter as GroupId].toLowerCase()} right now.`,
           ));
-    replace(
+    swap(
       body,
       error !== null && banner(bannerText(error)),
       ...sections,
@@ -150,70 +173,68 @@ export function runsScreen(ctx: Ctx): Screen {
           {
             class: "btn more",
             type: "button",
+            "data-key": "more",
             disabled: loadingMore,
             onclick: () => void loadMore(),
           },
           loadingMore ? "Loading" : "Load older runs",
         ),
     );
-    if (focusFirstOf) {
-      const target = [...body.querySelectorAll<HTMLElement>(".run-card")].find((card) =>
-        focusFirstOf.has(card.getAttribute("href") ?? ""),
-      );
-      target?.focus();
-    }
   };
 
-  const bannerText = (failure: unknown): string => {
-    const when =
-      lastGood === null
-        ? ""
-        : ` Showing the list from ${relativeTime(new Date(lastGood).toISOString(), ctx.now())}.`;
-    if (failure instanceof ApiError && failure.kind === "throttled") {
-      return `The API asked for a pause.${when}`;
+  const render = (): void => {
+    if (disposed) return;
+    try {
+      renderChips();
+      renderBody();
+    } catch (failure) {
+      console.error("runs render failed", failure);
+      swap(body, errorNotice(failure, { retry, signIn }));
     }
-    if (failure instanceof ApiError && failure.kind === "network") {
-      return `Cannot reach the API.${when} Retrying.`;
-    }
-    const text = failure instanceof Error ? failure.message : "The API failed";
-    return `${text}${when} Retrying.`;
   };
 
   const tick = async (): Promise<void> => {
     try {
-      const page = await ctx.api.runs(null);
+      const page = await ctx.api.runs(null, abort.signal);
+      if (disposed) return;
       runs = mergeRuns(page.items, runs ?? []);
       if (!loadedMore) next = page.next;
       error = null;
       updatedAt = ctx.now();
       lastGood = updatedAt;
     } catch (failure) {
+      if (disposed) return;
       error = failure;
-      renderBody();
+      render();
       throw failure;
     }
     refreshSub();
-    renderBody();
+    render();
   };
 
   const loadMore = async (): Promise<void> => {
     if (next === null || loadingMore) return;
     loadingMore = true;
-    renderBody();
+    render();
+    let firstNew: string | undefined;
     try {
-      const page = await ctx.api.runs(next);
-      const before = new Set((runs ?? []).map((run) => runPath(run.run_id)));
-      const fresh = page.items.filter((run) => !before.has(runPath(run.run_id)));
+      const page = await ctx.api.runs(next, abort.signal);
+      if (disposed) return;
+      const before = new Set((runs ?? []).map((run) => run.run_id));
+      const fresh = page.items.filter((run) => !before.has(run.run_id));
       runs = [...(runs ?? []), ...fresh];
       next = page.next;
       loadedMore = true;
       error = null;
-      loadingMore = false;
-      renderBody(new Set(fresh.slice(0, 1).map((run) => runPath(run.run_id))));
+      firstNew = fresh[0]?.run_id;
     } catch (failure) {
+      if (disposed) return;
       error = failure;
-      loadingMore = false;
-      renderBody();
+    }
+    loadingMore = false;
+    render();
+    if (firstNew !== undefined) {
+      body.querySelector<HTMLElement>(`[data-key="${CSS.escape(`run:${firstNew}`)}"]`)?.focus();
     }
   };
 
@@ -224,8 +245,7 @@ export function runsScreen(ctx: Ctx): Screen {
     now: ctx.now,
   });
 
-  renderChips();
-  renderBody();
+  render();
   poller.start();
   let handle: unknown = null;
   const clock = (): void => {
@@ -237,6 +257,8 @@ export function runsScreen(ctx: Ctx): Screen {
   return {
     el,
     dispose() {
+      disposed = true;
+      abort.abort();
       poller.stop();
       ctx.timers.clearTimeout(handle);
     },

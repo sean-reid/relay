@@ -32,37 +32,32 @@ export function relativeTime(iso: string, now: number): string {
       return delta < 0 ? `${text} ago` : `in ${text}`;
     }
   }
-  return formatDate(iso, undefined);
+  return formatDate(iso);
 }
 
-export function formatDate(iso: string, timeZone: string | undefined): string {
+export function formatDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return new Intl.DateTimeFormat("en-GB", {
     day: "numeric",
     month: "short",
     year: "numeric",
-    ...(timeZone ? { timeZone } : {}),
   }).format(date);
 }
 
-export function formatClock(iso: string, now: number, timeZone: string | undefined): string {
+export function formatClock(iso: string, now: number): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  const zone = timeZone ? { timeZone } : {};
   const time = new Intl.DateTimeFormat("en-GB", {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-    ...zone,
   }).format(date);
-  const day = (value: Date | number): string =>
-    new Intl.DateTimeFormat("en-CA", zone).format(value);
+  const day = (value: Date | number): string => new Intl.DateTimeFormat("en-CA").format(value);
   if (day(date) === day(now)) return time;
   const label = new Intl.DateTimeFormat("en-GB", {
     day: "numeric",
     month: "short",
-    ...zone,
   }).format(date);
   return `${label} ${time}`;
 }

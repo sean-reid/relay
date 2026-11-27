@@ -35,6 +35,24 @@ export function replace(parent: Element, ...children: Child[]): void {
   append(parent, children);
 }
 
+/** Replaces the children only when their markup differs, keeping focus on the element with the same data-key. */
+export function swap(container: HTMLElement, ...children: Child[]): boolean {
+  const next = h("div", {}, ...children);
+  if (next.innerHTML === container.innerHTML) return false;
+  const active = document.activeElement;
+  const key =
+    active instanceof HTMLElement && container.contains(active)
+      ? active.closest<HTMLElement>("[data-key]")?.dataset["key"]
+      : undefined;
+  container.replaceChildren(...next.childNodes);
+  if (key !== undefined) {
+    container.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus({
+      preventScroll: true,
+    });
+  }
+  return true;
+}
+
 const SVG = "http://www.w3.org/2000/svg";
 
 export function icon(paths: string[]): SVGSVGElement {

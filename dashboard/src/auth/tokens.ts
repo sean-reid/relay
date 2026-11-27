@@ -1,5 +1,7 @@
 import type { Config } from "../config.ts";
 
+export const REQUEST_TIMEOUT_MS = 20_000;
+
 export interface Tokens {
   accessToken: string;
   idToken: string | null;
@@ -28,17 +30,32 @@ async function post(
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(body).toString(),
       cache: "no-store",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {
     throw new TokenError("The sign-in service could not be reached.", false);
   }
 }
 
-async function readTokens(response: Response): Promise<Tokens> {
-  if (response.status >= 400 && response.status < 500) {
-    throw new TokenError("The sign-in service refused the request.", true);
+/** Only a 401, or a 400 naming invalid_grant, means the token itself was refused. */
+async function isRejection(response: Response): Promise<boolean> {
+  if (response.status === 401) return true;
+  if (response.status !== 400) return false;
+  try {
+    const body = (await response.json()) as { error?: unknown };
+    return body.error === "invalid_grant";
+  } catch {
+    return false;
   }
-  if (!response.ok) throw new TokenError("The sign-in service had an error.", false);
+}
+
+async function readTokens(response: Response): Promise<Tokens> {
+  if (!response.ok) {
+    if (await isRejection(response)) {
+      throw new TokenError("The sign-in service refused the request.", true);
+    }
+    throw new TokenError("The sign-in service could not answer just now.", false);
+  }
   const data = (await response.json()) as Record<string, unknown>;
   const access = data["access_token"];
   const expires = data["expires_in"];
@@ -97,16 +114,18 @@ export async function revokeToken(
   config: Config,
   refreshToken: string,
   fetcher: typeof fetch = fetch,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await post(
+    const response = await post(
       config,
       "/oauth2/revoke",
       { client_id: config.clientId, token: refreshToken },
       fetcher,
     );
+    return response.ok;
   } catch (error) {
     console.warn("revoking the refresh token failed", error);
+    return false;
   }
 }
 

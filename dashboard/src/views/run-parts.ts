@@ -143,11 +143,7 @@ export function history(events: readonly RunEvent[], now: number): HTMLElement {
         {},
         h("b", {}, `${scope}${words(event.new_state)}`),
         ` · ${event.rationale}`,
-        h(
-          "span",
-          { class: "m block" },
-          `${formatClock(event.at, now, undefined)} ${event.actor.kind}`,
-        ),
+        h("span", { class: "m block" }, `${formatClock(event.at, now)} ${event.actor.kind}`),
       );
     }),
   );

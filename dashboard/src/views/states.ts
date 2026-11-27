@@ -26,10 +26,24 @@ export function notice(
           action.href === undefined
             ? h(
                 "button",
-                { class: "btn", type: "button", onclick: () => action.onClick?.() },
+                {
+                  class: "btn",
+                  type: "button",
+                  "data-key": `action:${action.label}`,
+                  onclick: () => action.onClick?.(),
+                },
                 action.label,
               )
-            : h("a", { class: "btn", href: action.href, "data-link": true }, action.label),
+            : h(
+                "a",
+                {
+                  class: "btn",
+                  href: action.href,
+                  "data-link": true,
+                  "data-key": `action:${action.label}`,
+                },
+                action.label,
+              ),
         ),
       ),
   );
@@ -73,6 +87,8 @@ export function errorNotice(error: unknown, handlers: ErrorHandlers): HTMLElemen
         );
       case "not_found":
         return notice("Not found", error.message, [{ label: "Back to runs", href: "/" }]);
+      case "malformed":
+        return notice("The API sent something unexpected", error.message, [retry], true);
       case "server":
         return notice("The API had an error", error.message, [retry], true);
     }

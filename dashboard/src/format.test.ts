@@ -67,22 +67,20 @@ describe("relativeTime", () => {
   });
 });
 
+process.env["TZ"] = "UTC";
+
 describe("formatClock and formatDate", () => {
   const now = Date.parse("2026-11-26T12:00:00Z");
   it("shows only the time for today in the given zone", () => {
-    expect(formatClock("2026-11-26T05:49:00Z", now, "UTC")).toBe("05:49");
+    expect(formatClock("2026-11-26T05:49:00Z", now)).toBe("05:49");
   });
 
   it("adds the day for another date", () => {
-    expect(formatClock("2026-11-25T05:49:00Z", now, "UTC")).toBe("25 Nov 05:49");
-  });
-
-  it("changes the day with the zone", () => {
-    expect(formatClock("2026-11-26T01:30:00Z", now, "America/Los_Angeles")).toBe("25 Nov 17:30");
+    expect(formatClock("2026-11-25T05:49:00Z", now)).toBe("25 Nov 05:49");
   });
 
   it("formats a date", () => {
-    expect(formatDate("2026-11-26T05:49:00Z", "UTC")).toBe("26 Nov 2026");
+    expect(formatDate("2026-11-26T05:49:00Z")).toBe("26 Nov 2026");
   });
 });
 

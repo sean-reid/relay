@@ -66,6 +66,9 @@ async function boot(): Promise<void> {
     now: () => Date.now(),
     fetcher: (i, init) => fetch(i, init),
   });
+  window.addEventListener("storage", (event) => {
+    if (event.storageArea === localStorage) session.handleStorage(event.key, event.newValue);
+  });
   app.start();
   await session.start(location.search, (path) => {
     history.replaceState(null, "", path);

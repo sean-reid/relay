@@ -59,6 +59,7 @@ export class Session {
   private timer: unknown = null;
   private inflight: Promise<boolean> | null = null;
   private retries = 0;
+  private generation = 0;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -140,12 +141,45 @@ export class Session {
     this.deps.navigate(url);
   }
 
+  get logoutUrl(): string {
+    const query = new URLSearchParams({
+      client_id: this.deps.config.clientId,
+      logout_uri: this.redirectUri,
+    });
+    return `${this.deps.config.authUrl}/logout?${query.toString()}`;
+  }
+
   async signOut(): Promise<void> {
     const refresh = this.deps.persistent.getItem(REFRESH_KEY);
     this.clear();
     this.set({ kind: "signedOut", reason: "loggedOut", message: "" });
-    if (refresh !== null) {
-      await revokeToken(this.deps.config, refresh, this.deps.fetcher);
+    const revoked =
+      refresh === null || (await revokeToken(this.deps.config, refresh, this.deps.fetcher));
+    if (revoked) {
+      this.deps.navigate(this.logoutUrl);
+      return;
+    }
+    this.set({
+      kind: "signedOut",
+      reason: "loggedOut",
+      message:
+        "Signed out here, but the sign-in service did not confirm it. The old token works until it expires.",
+    });
+  }
+
+  /** Another tab removed the refresh token, so this tab signs out too. */
+  handleStorage(key: string | null, newValue: string | null): void {
+    if (
+      (key === null || key === REFRESH_KEY) &&
+      newValue === null &&
+      this.state.kind === "signedIn"
+    ) {
+      this.clear();
+      this.set({
+        kind: "signedOut",
+        reason: "loggedOut",
+        message: "You signed out in another tab.",
+      });
     }
   }
 
@@ -179,14 +213,17 @@ export class Session {
       this.expire();
       return false;
     }
+    const generation = this.generation;
     try {
       const tokens = await refreshTokens(this.deps.config, refresh, this.deps.fetcher);
+      if (generation !== this.generation) return false;
       if (!this.accept(tokens, null)) {
         this.expire();
         return false;
       }
       return true;
     } catch (error) {
+      if (generation !== this.generation) return false;
       if (error instanceof TokenError && error.rejected) {
         this.expire();
         return false;
@@ -234,6 +271,7 @@ export class Session {
   }
 
   private clear(): void {
+    this.generation += 1;
     this.access = null;
     if (this.timer !== null) this.deps.timers.clearTimeout(this.timer);
     this.timer = null;

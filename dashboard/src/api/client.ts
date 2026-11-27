@@ -1,8 +1,9 @@
 import type { Session } from "../auth/session.ts";
 import type { Page, RunDetail, RunEvent, RunRecord } from "./types.ts";
+import { eventPage, MalformedError, runDetail, runPage } from "./validate.ts";
 
 export type ApiErrorKind =
-  "network" | "unauthorized" | "forbidden" | "not_found" | "throttled" | "server";
+  "network" | "unauthorized" | "forbidden" | "not_found" | "throttled" | "malformed" | "server";
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
@@ -56,12 +57,17 @@ async function errorFrom(response: Response, now: number): Promise<ApiError> {
   return new ApiError(kindFor(response.status), response.status, message, code, retry);
 }
 
+export const EVENT_PAGE = 200;
+export const REQUEST_TIMEOUT_MS = 20_000;
+
+type SessionLike = Pick<Session, "token" | "refresh" | "state">;
+
 export class Api {
   private readonly base: string;
-  private readonly session: Session;
+  private readonly session: SessionLike;
   private readonly fetcher: typeof fetch;
 
-  constructor(base: string, session: Session, fetcher: typeof fetch = fetch) {
+  constructor(base: string, session: SessionLike, fetcher: typeof fetch = fetch) {
     this.base = base;
     this.session = session;
     this.fetcher = fetcher;
@@ -73,13 +79,19 @@ export class Api {
     retried: boolean,
   ): Promise<Response> {
     const token = await this.session.token();
-    if (token === null) throw new ApiError("unauthorized", 401, "You are not signed in.");
+    if (token === null) {
+      if (this.session.state.kind === "signedIn") {
+        throw new ApiError("network", 0, "The sign-in could not be renewed just now.");
+      }
+      throw new ApiError("unauthorized", 401, "You are not signed in.");
+    }
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
       response = await this.fetcher(`${this.base}${path}`, {
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
         cache: "no-store",
-        ...(signal ? { signal } : {}),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
     } catch (error) {
       if (signal?.aborted === true) throw error;
@@ -91,25 +103,51 @@ export class Api {
     return response;
   }
 
-  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  private async get<T>(
+    path: string,
+    check: (body: unknown) => T,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const response = await this.send(path, signal, false);
     if (!response.ok) throw await errorFrom(response, Date.now());
-    return (await response.json()) as T;
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      if (signal?.aborted === true) throw new DOMException("aborted", "AbortError");
+      throw new ApiError(
+        "malformed",
+        response.status,
+        "The API answered with something that is not JSON.",
+      );
+    }
+    try {
+      return check(body);
+    } catch (error) {
+      if (error instanceof MalformedError) {
+        throw new ApiError("malformed", response.status, error.message);
+      }
+      throw error;
+    }
   }
 
   runs(before: string | null, signal?: AbortSignal): Promise<Page<RunRecord>> {
     const query = new URLSearchParams({ limit: "50" });
     if (before !== null) query.set("before", before);
-    return this.get(`/runs?${query.toString()}`, signal);
+    return this.get(`/runs?${query.toString()}`, runPage, signal);
   }
 
   run(id: string, signal?: AbortSignal): Promise<RunDetail> {
-    return this.get(`/runs/${encodeURIComponent(id)}`, signal);
+    return this.get(`/runs/${encodeURIComponent(id)}`, runDetail, signal);
   }
 
   events(id: string, after: string | null, signal?: AbortSignal): Promise<Page<RunEvent>> {
-    const query = new URLSearchParams({ limit: "200" });
+    const query = new URLSearchParams({ limit: String(EVENT_PAGE) });
     if (after !== null) query.set("after", after);
-    return this.get(`/runs/${encodeURIComponent(id)}/events?${query.toString()}`, signal);
+    return this.get(
+      `/runs/${encodeURIComponent(id)}/events?${query.toString()}`,
+      eventPage,
+      signal,
+    );
   }
 }

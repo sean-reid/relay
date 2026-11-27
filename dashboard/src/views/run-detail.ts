@@ -1,7 +1,7 @@
-import { ApiError, type Api } from "../api/client.ts";
+import { ApiError, EVENT_PAGE } from "../api/client.ts";
 import type { RunDetail, RunEvent } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
-import { h, replace, type Screen } from "../dom.ts";
+import { h, swap, type Screen } from "../dom.ts";
 import { formatMoney, relativeTime, shortId } from "../format.ts";
 import { Poller } from "../poll.ts";
 import { pillFor } from "../runs/group.ts";
@@ -9,25 +9,16 @@ import { pageHeader, pill } from "./chrome.ts";
 import { candidateCard, history, safeHttpsUrl, taskCard } from "./run-parts.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
-const MAX_EVENT_PAGES = 10;
-
-export async function allEvents(api: Api, id: string): Promise<RunEvent[]> {
-  const events: RunEvent[] = [];
-  let after: string | null = null;
-  for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
-    const batch = await api.events(id, after);
-    events.push(...batch.items);
-    if (batch.next === null) break;
-    after = batch.next;
-  }
-  return events;
-}
+const MAX_EVENT_PAGES = 50;
 
 export function runDetailScreen(ctx: Ctx, id: string): Screen {
   let detail: RunDetail | null = null;
   let events: RunEvent[] = [];
   let error: unknown = null;
   let missing = false;
+  let cursor: string | null = null;
+  let disposed = false;
+  const abort = new AbortController();
 
   const header = pageHeader(ctx, `Run ${shortId(id)}`, "", true);
   const body = h("div", { class: "detail" });
@@ -38,13 +29,13 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   };
   const retry = (): void => {
     error = null;
-    render();
+    safeRender();
     poller.refreshNow();
   };
 
   const render = (): void => {
     if (missing) {
-      replace(
+      swap(
         body,
         notice("Run not found", `The API has no run ${id}. It may have been mistyped.`, [
           { label: "Back to runs", href: "/" },
@@ -53,7 +44,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       return;
     }
     if (detail === null) {
-      replace(
+      swap(
         body,
         error !== null
           ? errorNotice(error, { retry, signIn })
@@ -68,7 +59,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     header.title.textContent = run.project_id;
     header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
     header.sub.className = "sub mono";
-    replace(
+    swap(
       body,
       error !== null &&
         banner(
@@ -89,7 +80,13 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
         pr !== null &&
           h(
             "a",
-            { class: "btn primary", href: pr, target: "_blank", rel: "noopener noreferrer" },
+            {
+              class: "btn primary",
+              href: pr,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              "data-key": "pull-request",
+            },
             "View pull request",
           ),
       ),
@@ -105,32 +102,56 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     );
   };
 
+  const safeRender = (): void => {
+    if (disposed) return;
+    try {
+      render();
+    } catch (failure) {
+      console.error("run render failed", failure);
+      swap(body, errorNotice(failure, { retry, signIn }));
+    }
+  };
+
+  const fetchEvents = async (): Promise<void> => {
+    for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
+      const batch = await ctx.api.events(id, cursor, abort.signal);
+      if (disposed) return;
+      const known = new Set(events.map((event) => event.event_id));
+      events = [...events, ...batch.items.filter((event) => !known.has(event.event_id))];
+      cursor = batch.next ?? cursor;
+      if (batch.items.length < EVENT_PAGE) return;
+    }
+  };
+
   const tick = async (): Promise<void> => {
     try {
-      const [fresh, log] = await Promise.all([ctx.api.run(id), allEvents(ctx.api, id)]);
+      const [fresh] = await Promise.all([ctx.api.run(id, abort.signal), fetchEvents()]);
+      if (disposed) return;
       detail = fresh;
-      events = log;
       error = null;
     } catch (failure) {
+      if (disposed) return;
       if (failure instanceof ApiError && failure.kind === "not_found") {
         missing = true;
-        render();
+        safeRender();
         poller.stop();
         return;
       }
       error = failure;
-      render();
+      safeRender();
       throw failure;
     }
-    render();
+    safeRender();
   };
 
   const poller = new Poller({ tick, visibility: ctx.visibility, timers: ctx.timers, now: ctx.now });
-  render();
+  safeRender();
   poller.start();
   return {
     el,
     dispose() {
+      disposed = true;
+      abort.abort();
       poller.stop();
     },
   };
