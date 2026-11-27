@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import threading
 import time
 from typing import Any
 
@@ -419,3 +420,22 @@ def test_keys_are_fetched_again_once_the_retry_interval_has_passed(
     idp.jwks_status = 200
     assert verifier.access(sign(claims(idp)), time.time())["sub"] == SUB
     assert idp.jwks_requests == 2
+
+
+def test_concurrent_first_requests_wait_for_the_one_key_fetch(idp: FakeIdp) -> None:
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
+    token = sign(claims(idp))
+    barrier = threading.Barrier(8)
+    results: list[str] = []
+
+    def verify_once() -> None:
+        barrier.wait()
+        results.append(verifier.access(token, time.time())["sub"])
+
+    threads = [threading.Thread(target=verify_once) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == [SUB] * 8
+    assert idp.jwks_requests == 1

@@ -4,6 +4,7 @@ import base64
 import binascii
 import hmac
 import re
+import threading
 import time
 from collections.abc import Collection
 from typing import Any, TypeGuard
@@ -63,6 +64,7 @@ class Verifier:
         self._keys: dict[str, rsa.RSAPublicKey] = {}
         self._fetched: float | None = None
         self._attempted: float | None = None
+        self._lock = threading.Lock()
 
     def access(self, token: str, now: float) -> dict[str, Any]:
         claims = self._verify(token, now, "access")
@@ -135,20 +137,28 @@ class Verifier:
         if not isinstance(claims.get("sub"), str):
             raise TokenError("the token names no subject")
 
-    def _key(self, kid: str) -> rsa.RSAPublicKey:
-        now = time.monotonic()
-        age = None if self._fetched is None else now - self._fetched
-        due = (
+    def _due(self, kid: str) -> bool:
+        age = None if self._fetched is None else time.monotonic() - self._fetched
+        return (
             age is None
             or age > JWKS_TTL_SECONDS
             or (kid not in self._keys and age > JWKS_RETRY_SECONDS)
         )
-        if due:
-            if self._attempted is not None and now - self._attempted < JWKS_RETRY_SECONDS:
-                if kid not in self._keys:
-                    raise TokenError("the issuer's signing keys could not be fetched; try again")
-            else:
-                self._fetch()
+
+    def _key(self, kid: str) -> rsa.RSAPublicKey:
+        if self._due(kid):
+            with self._lock:
+                if self._due(kid):
+                    recent = (
+                        self._attempted is not None
+                        and time.monotonic() - self._attempted < JWKS_RETRY_SECONDS
+                    )
+                    if not recent:
+                        self._fetch()
+                    elif kid not in self._keys:
+                        raise TokenError(
+                            "the issuer's signing keys could not be fetched; try again"
+                        )
         key = self._keys.get(kid)
         if key is None:
             raise TokenError("the token was signed with a key the issuer does not publish")
