@@ -1,23 +1,28 @@
 """The summary of a run, built from its task records, attempt records, and settled evidence."""
 
 from collections import Counter
+from collections.abc import Callable, Iterable
+from datetime import datetime
 from decimal import Decimal
 
 from relay_domain.events import EntityKind
 from relay_domain.money import ceil_nanos, from_nanos
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
-from relay_domain.tasks import TaskRecord
+from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.evidence import EvidenceStore
 from relay_store.records import Records
-from relay_store.report import attempt_evidence
+from relay_store.report import USD, attempt_evidence
 
-REASON_LIMIT = 240
+SENTENCE_LIMIT = 239
+LISTED = 3
 WAITING: dict[RunState, str] = {
     RunState.PUBLISHING: "Ready to publish; it waits for you to open the pull request.",
     RunState.PAUSED: "Paused; it waits for you to resume it.",
     RunState.NEEDS_INPUT: "It waits for an answer from you.",
 }
+NOTHING_TO_SAY = (RunState.COMPLETED_WITH_PR, RunState.MERGED, RunState.CANCELLED)
+RATIONALE = (RunState.FAILED, RunState.INCOMPLETE)
 _STUCK = (TaskState.BLOCKED, TaskState.FAILED)
 
 
@@ -30,61 +35,111 @@ def summarise(records: Records, evidence: EvidenceStore, run_id: str) -> RunSumm
     run = records.run(run_id)
     tasks = records.tasks(run_id)
     attempts = [attempt for task in tasks for attempt in records.attempts(run_id, task.task_id)]
-    held = attempt_evidence(evidence, run_id)
-    nanos = sum(
-        ceil_nanos(Decimal(cost))
-        for attempt in attempts
-        if (cost := held.get((attempt.task_id, attempt.attempt_id), {}).get("ledger_usd"))
-    )
-    counts = Counter(task.state for task in tasks)
+    settled = settled_nanos(evidence, run_id, attempts)
     stamps = [run.updated_at, *(task.updated_at for task in tasks)]
     stamps.extend(attempt.updated_at for attempt in attempts)
+    return build(
+        run_id,
+        run.state,
+        tasks,
+        sum(settled.values()),
+        max(stamps),
+        lambda: last_rationale(records, run_id, run.state),
+    )
+
+
+def settled_nanos(
+    evidence: EvidenceStore, run_id: str, attempts: Iterable[AttemptRecord]
+) -> dict[str, int]:
+    """Each attempt's settled cost in nanodollars, read from the run's evidence in one listing."""
+    held = attempt_evidence(evidence, run_id)
+    found: dict[str, int] = {}
+    for attempt in attempts:
+        cost = held.get((attempt.task_id, attempt.attempt_id), {}).get("ledger_usd")
+        found[attempt.attempt_id] = ceil_nanos(Decimal(cost)) if cost else 0
+    return found
+
+
+def nanos_of(data: dict[str, object] | None) -> int:
+    """The settled cost one evidence object records; none when it is damaged or has no cost."""
+    cost = None if data is None else data.get("ledger_usd")
+    return ceil_nanos(Decimal(cost)) if isinstance(cost, str) and USD.fullmatch(cost) else 0
+
+
+def build(
+    run_id: str,
+    state: RunState,
+    tasks: Iterable[TaskRecord],
+    nanos: int,
+    stamp: datetime,
+    rationale: Callable[[], str | None],
+) -> RunSummary:
+    held = tuple(tasks)
+    counts = Counter(task.state for task in held)
     return RunSummary(
         schema_version="1.0",
         run_id=run_id,
         tasks={state: counts[state] for state in TaskState},
-        attempts=sum(task.attempts for task in tasks),
+        attempts=sum(task.attempts for task in held),
         settled_usd=from_nanos(nanos),
-        blocker=_blocker(records, run.state, run_id, tasks),
-        updated_at=max(stamps),
+        blocker=blocker(state, held, rationale),
+        updated_at=stamp,
     )
 
 
 def refresh(records: Records, evidence: EvidenceStore, run_id: str) -> str | None:
-    """Save a fresh summary of the run. None when it was saved, else why it was not; never raises.
+    """Save a fresh summary of the run. None when it was saved, else the type of what failed.
 
+    Never raises, and never returns a store's own message, which can name a table or bucket.
     A summary that was not saved leaves the last one in place, and the next save repairs it.
     """
     try:
         records.save_summary(summarise(records, evidence, run_id))
     except Exception as error:
-        return str(error) or type(error).__name__
+        return type(error).__name__
     return None
 
 
-def _blocker(
-    records: Records, state: RunState, run_id: str, tasks: tuple[TaskRecord, ...]
+def blocker(
+    state: RunState, tasks: Iterable[TaskRecord], rationale: Callable[[], str | None]
 ) -> str | None:
+    """One sentence under 240 characters on what holds the run up, or None."""
+    if state in NOTHING_TO_SAY:
+        return None
     stuck = [task for task in tasks if task.state in _STUCK]
     if stuck:
-        names = ", ".join(task.task_id for task in stuck)
-        latest = max(stuck, key=lambda task: task.updated_at)
-        verbs = " and ".join(sorted({task.state.value for task in stuck}))
-        reason = _plain(latest.blocker)
-        return f"{names} {verbs}" + (f", latest reason: {reason}" if reason else "")
-    if state in WAITING:
-        return WAITING[state]
-    if state in (RunState.FAILED, RunState.INCOMPLETE):
-        moves = [
-            event
-            for event in records.events(run_id)
-            if event.entity is EntityKind.RUN and event.new_state == state.value
-        ]
-        reason = _plain(moves[-1].rationale) if moves else ""
-        return reason or None
-    return None
+        return _stuck(stuck)
+    if state in RATIONALE:
+        return _plain(rationale() or "", SENTENCE_LIMIT) or None
+    return WAITING.get(state)
 
 
-def _plain(text: str) -> str:
+def last_rationale(records: Records, run_id: str, state: RunState) -> str | None:
+    moves = [
+        event
+        for event in records.events(run_id)
+        if event.entity is EntityKind.RUN and event.new_state == state.value
+    ]
+    return moves[-1].rationale if moves else None
+
+
+def _stuck(stuck: list[TaskRecord]) -> str:
+    groups = []
+    for state in _STUCK:
+        names = [task.task_id for task in stuck if task.state is state]
+        if names:
+            more = len(names) - LISTED
+            tail = f" and {more} more" if more > 0 else ""
+            groups.append(f"{state.value}: {', '.join(names[:LISTED])}{tail}")
+    head = "; ".join(groups)
+    reason = _plain(max(stuck, key=lambda task: task.updated_at).blocker, 10_000)
+    lead = f"{head}, latest reason: "
+    room = SENTENCE_LIMIT - len(lead)
+    if not reason or room < 20:
+        return _plain(head, SENTENCE_LIMIT)
+    return lead + _plain(reason, room)
+
+
+def _plain(text: str, limit: int) -> str:
     one = " ".join(text.split())
-    return one if len(one) <= REASON_LIMIT else one[: REASON_LIMIT - 3].rstrip() + "..."
+    return one if len(one) <= limit else one[: limit - 3].rstrip() + "..."

@@ -60,17 +60,15 @@ def load(
         ]
         turn = 0
         while pending:
-            request = {table: {"Keys": pending}}
+            request = {table: {"Keys": pending, "ConsistentRead": True}}
             response: Any = read(
                 deadline,
                 lambda request=request: client.batch_get_item(RequestItems=request),  # type: ignore[misc]
             )
             for item in response.get("Responses", {}).get(table, []):
-                try:
-                    summary = RunSummary.model_validate_json(item["record"]["S"])
-                except ValidationError:
-                    continue
-                found[summary.run_id] = summary
+                summary = _stored(item)
+                if summary is not None:
+                    found[summary.run_id] = summary
             pending = response.get("UnprocessedKeys", {}).get(table, {}).get("Keys", [])
             if pending:
                 if time.monotonic() >= deadline:
@@ -78,3 +76,11 @@ def load(
                 pause(turn)
                 turn += 1
     return found
+
+
+def _stored(item: Item) -> RunSummary | None:
+    try:
+        summary = RunSummary.model_validate_json(item["record"]["S"])
+    except (KeyError, ValidationError):
+        return None
+    return summary if run_pk(summary.run_id) == item["pk"]["S"] else None

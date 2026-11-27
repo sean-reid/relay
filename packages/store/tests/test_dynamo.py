@@ -966,3 +966,35 @@ def test_keys_that_stay_unprocessed_end_at_the_deadline(
     _ration(dynamodb, table, 0)
     with pytest.raises(StoreError, match="unread"):
         DynamoRecords(table, dynamodb, deadline_seconds=0.2).summaries([run_id])
+
+
+def test_a_batch_read_is_consistent_like_every_other_base_table_read(
+    dynamodb: "DynamoDBClient", table: str, dynamo: DynamoRecords, run_id: str
+) -> None:
+    seen: list[Any] = []
+    real: Any = dynamodb.batch_get_item
+
+    def watching(**request: Any) -> Any:
+        seen.append(request["RequestItems"][table]["ConsistentRead"])
+        return real(**request)
+
+    dynamodb.batch_get_item = watching  # type: ignore[method-assign]
+    dynamo.save_summary(_summary(run_id))
+    assert dynamo.summaries([run_id]) == {run_id: _summary(run_id)}
+    assert seen == [True]
+
+
+def test_a_summary_item_that_is_not_the_runs_own_counts_as_missing(
+    dynamodb: "DynamoDBClient", table: str, dynamo: DynamoRecords, run_id: str, bundle: Bundle
+) -> None:
+    other = dynamo.submit(*_inputs(bundle), "second", OWNER, T0).run.run_id
+    key = {"pk": {"S": f"RUN#{run_id}"}, "sk": {"S": "SUMMARY"}}
+    dynamodb.put_item(TableName=table, Item={**key, "version": {"N": "1"}})
+    assert dynamo.summaries([run_id]) == {}
+    stranger = _summary(other).model_dump_json()
+    dynamodb.put_item(TableName=table, Item={**key, "record": {"S": stranger}})
+    assert dynamo.summaries([run_id]) == {}
+    dynamodb.put_item(TableName=table, Item={**key, "record": {"S": "{not json"}})
+    assert dynamo.summaries([run_id]) == {}
+    dynamo.save_summary(_summary(run_id))
+    assert dynamo.summaries([run_id, other]) == {run_id: _summary(run_id)}

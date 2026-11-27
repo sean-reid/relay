@@ -292,7 +292,7 @@ class LocalStore:
             try:
                 text = (self._run_directory(run_id) / SUMMARY_FILE).read_text("utf-8")
                 found[run_id] = RunSummary.model_validate_json(text)
-            except (UnknownRunError, FileNotFoundError, ValueError):
+            except (UnknownRunError, OSError, ValueError):
                 continue
         return found
 
@@ -330,7 +330,10 @@ class LocalStore:
         runs = self.root / "runs"
         for directory in runs.glob("*") if runs.is_dir() else ():
             if RUN_PATTERN.fullmatch(directory.name) and directory.is_dir():
-                yield self.run(directory.name)
+                try:
+                    yield self.run(directory.name)
+                except ValueError as error:
+                    raise StoreError(f"the record of run {directory.name} is damaged") from error
 
     def _make(self, directory: Path) -> None:
         """Create a directory under the root so that its own entry survives a crash."""
