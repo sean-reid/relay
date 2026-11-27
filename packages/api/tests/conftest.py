@@ -2,6 +2,7 @@ from collections.abc import Iterator
 
 import pytest
 from idp_fixture import FakeIdp
+from spend_fixture import NOW_MONTH
 
 from api_server import make_app, serve
 from bundle_fixture import Bundle
@@ -12,7 +13,14 @@ from cloud_fixtures import evidence_bucket as evidence_bucket
 from cloud_fixtures import s3 as s3
 from cloud_fixtures import s3_endpoint as s3_endpoint
 from cloud_fixtures import table as table
+from relay_api import budget
 from relay_store.backend import Backend
+
+
+@pytest.fixture(autouse=True)
+def fixed_month(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route reads the month from one function; every test sees the same current month."""
+    monkeypatch.setattr(budget, "current_month", lambda: NOW_MONTH)
 
 
 @pytest.fixture

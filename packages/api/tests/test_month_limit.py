@@ -1,7 +1,6 @@
 import pytest
 
 from relay_api.config import ConfigError, month_limit
-from relay_api.handler import handler
 from relay_api.main import main
 
 LIMIT = "RELAY_MONTH_LIMIT_USD"
@@ -34,11 +33,3 @@ def test_serving_refuses_to_start_with_an_invalid_limit(
     monkeypatch.setenv(LIMIT, "-5")
     assert main(["serve"]) == 2
     assert f"{LIMIT} must be a non-negative decimal" in capsys.readouterr().err
-
-
-def test_the_function_refuses_an_invalid_limit_on_its_first_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(LIMIT, "lots")
-    with pytest.raises(ConfigError):
-        handler({}, None)

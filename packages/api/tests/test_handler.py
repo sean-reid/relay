@@ -136,3 +136,25 @@ def test_an_unknown_path_without_claims_is_a_500_not_a_404(lambda_environment: N
 def test_an_unknown_path_with_claims_is_a_404(lambda_environment: None) -> None:
     response = lambda_entry.handler(event("GET", "/nowhere"), None)
     assert response["statusCode"] == 404
+
+
+def test_an_invalid_month_limit_is_logged_once_and_reported_as_null(
+    lambda_environment: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("RELAY_MONTH_LIMIT_USD", "lots")
+    for _ in range(2):
+        response = lambda_entry.handler(event("GET", "/budget"), None)
+        assert response["statusCode"] == 200
+        assert json.loads(response["body"])["limit_usd"] is None
+    assert lambda_entry.handler(event("GET", "/health"), None)["statusCode"] == 200
+    logged = [line for line in caplog.records if "RELAY_MONTH_LIMIT_USD" in line.getMessage()]
+    assert len(logged) == 1
+    assert logged[0].exc_info is None
+
+
+def test_a_valid_month_limit_is_reported(
+    lambda_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELAY_MONTH_LIMIT_USD", "250")
+    body = json.loads(lambda_entry.handler(event("GET", "/budget"), None)["body"])
+    assert body["limit_usd"] == "250.00"

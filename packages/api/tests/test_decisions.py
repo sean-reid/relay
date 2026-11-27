@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -6,6 +7,7 @@ from spend_fixture import attempted, evidence, keep, queued
 
 from api_server import call, make_app, serve
 from bundle_fixture import Bundle
+from records_fixture import make_attempt, make_task
 from relay_domain.states import AttemptState
 from relay_store.backend import Backend
 
@@ -157,3 +159,26 @@ def test_decisions_of_an_unknown_run_are_a_404(api: str, idp: FakeIdp, run_id: s
 def test_a_malformed_cursor_is_a_400(api: str, idp: FakeIdp) -> None:
     response = decisions(api, idp, before="garbage")
     assert response.status_code == 400
+
+
+def test_attempts_a_microsecond_apart_sort_on_the_time_not_its_text(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run = queued(api, idp, bundle, "close")
+    task = make_task(cloud.records, run)
+    earlier = make_attempt(cloud.records, task, 1)
+    assert earlier.updated_at.microsecond == 0
+    later = earlier.model_copy(
+        update={
+            "attempt_id": "rust-implementation-2",
+            "number": 2,
+            "updated_at": earlier.updated_at + timedelta(microseconds=1),
+        }
+    )
+    cloud.records.create(later)
+    for path in (f"/runs/{run}/decisions", "/decisions"):
+        items = decisions(api, idp, path).json()["items"]
+        assert [item["attempt_id"] for item in items] == [
+            "rust-implementation-2",
+            "rust-implementation-1",
+        ]

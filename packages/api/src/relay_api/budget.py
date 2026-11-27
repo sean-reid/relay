@@ -8,6 +8,7 @@ from fastapi import APIRouter, Query
 from pydantic import ValidationError
 
 from relay_api.deps import Services, Stores
+from relay_api.pool import fan_out
 from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.states import AttemptState
@@ -76,11 +77,12 @@ def counted(stores: Services, month: str, now: str) -> tuple[list[Evidence], int
 
 
 def _accepted(stores: Services, items: list[Evidence]) -> int:
-    pairs = {(item.run_id, item.task_id) for item in items}
+    pairs = sorted({(item.run_id, item.task_id) for item in items})
+    found = fan_out(lambda pair: stores.records.attempts(*pair), pairs)
     taken = {
         (attempt.run_id, attempt.task_id, attempt.attempt_id)
-        for run_id, task_id in pairs
-        for attempt in stores.records.attempts(run_id, task_id)
+        for attempts in found
+        for attempt in attempts
         if attempt.state is AttemptState.ACCEPTED
     }
     return sum((item.run_id, item.task_id, item.attempt_id) in taken for item in items)
@@ -104,6 +106,8 @@ def get_budget(stores: Stores, month: Month = None) -> dict[str, Any]:
     for item in items:
         for part in (total, models[item.model], runs[item.run_id]):
             part.add(item)
+    ranked = sorted(runs.items(), key=lambda pair: (*pair[1].order(), pair[0]))
+    projects = fan_out(lambda pair: _project(stores, pair[0]), ranked)
     return {
         "month": wanted,
         "limit_usd": stores.month_limit_usd,
@@ -114,8 +118,8 @@ def get_budget(stores: Stores, month: Month = None) -> dict[str, Any]:
             for name, part in sorted(models.items(), key=lambda pair: (*pair[1].order(), pair[0]))
         ],
         "by_run": [
-            {"run_id": run_id, "project_id": _project(stores, run_id), **part.dump()}
-            for run_id, part in sorted(runs.items(), key=lambda pair: (*pair[1].order(), pair[0]))
+            {"run_id": run_id, "project_id": project, **part.dump()}
+            for (run_id, part), project in zip(ranked, projects, strict=True)
         ],
         "unusable": unusable,
     }

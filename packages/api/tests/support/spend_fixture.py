@@ -1,7 +1,5 @@
 """Runs with attempts and the evidence an attempt leaves, written through the evidence store."""
 
-from datetime import UTC, datetime
-
 from idp_fixture import FakeIdp
 
 from api_server import queue_upload
@@ -12,7 +10,7 @@ from relay_domain.money import format_usd, from_nanos
 from relay_domain.states import AttemptState
 from relay_store.backend import Backend
 
-NOW_MONTH = datetime.now(UTC).strftime("%Y-%m")
+NOW_MONTH = "2026-11"
 
 
 def nanos(text: str) -> int:

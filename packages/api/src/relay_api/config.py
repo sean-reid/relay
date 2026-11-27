@@ -1,5 +1,6 @@
 """Choosing the stores from the environment, the way the controller and worker do."""
 
+import logging
 import os
 import tempfile
 from collections.abc import Mapping
@@ -19,6 +20,7 @@ from relay_store.clients import Limits
 # request budget of 18 s and one call in flight past it end inside the function's 29.
 API_LIMITS = Limits(connect=1, read=3, attempts=2)
 MONTH_LIMIT = "RELAY_MONTH_LIMIT_USD"
+LOG = logging.getLogger("relay_api")
 
 
 class ConfigError(Exception):
@@ -43,8 +45,15 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
     The input cache goes under
     RELAY_WORK, by default a directory in the temp directory, the one place a Lambda function
     can write.
+
+    An invalid RELAY_MONTH_LIMIT_USD is logged once and the limit is reported as null: it is a
+    display figure, and every route should not fail for it. `relay-api serve` refuses it first.
     """
-    limit = month_limit(environ)
+    try:
+        limit = month_limit(environ)
+    except ConfigError as error:
+        LOG.error("%s; reporting no limit", error)
+        limit = None
     work = environ.get(WORK) or str(Path(tempfile.gettempdir()) / "relay-api")
     backend = open_backend(None, {**environ, WORK: work}, API_LIMITS)
     return create_app(
