@@ -20,9 +20,17 @@ def built() -> Path:
     dist = DASHBOARD / "dist"
     stamped = (dist / "sw.js").is_file() and deploy.STAMP.search((dist / "sw.js").read_text())
     if not stamped:
-        if shutil.which("npm") is None and os.environ.get("RELAY_REQUIRE_DOCKER") != "1":
-            pytest.skip("npm is not installed")
-        subprocess.run(["npm", "run", "build"], cwd=DASHBOARD, check=True, capture_output=True)
+        if shutil.which("npm") is None:
+            message = "npm is not installed, so the dashboard cannot be built"
+            if os.environ.get("RELAY_REQUIRE_DOCKER") == "1":
+                pytest.fail(message)
+            pytest.skip(message)
+        build = subprocess.run(
+            ["npm", "run", "build"], cwd=DASHBOARD, capture_output=True, text=True, check=False
+        )
+        if build.returncode:
+            tail = "\n".join((build.stderr or build.stdout).splitlines()[-20:])
+            pytest.fail(f"npm run build failed with {build.returncode}:\n{tail}")
     return dist
 
 
