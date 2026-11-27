@@ -87,6 +87,7 @@ def test_tokens_carry_the_scope_the_authorize_request_asked_for() -> None:
         }
         again = httpx2.post(idp.url + "/oauth2/token", data=refresh).json()
         assert scope_of(again["access_token"]) == query["scope"]
+        assert "id_token" not in again
 
 
 def test_logout_redirects_to_the_logout_uri_and_is_recorded() -> None:

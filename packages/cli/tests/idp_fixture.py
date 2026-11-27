@@ -112,6 +112,7 @@ class FakeIdp:
         self.revoke_raw: bytes | None = None
         self.expires_in_raw: str | None = None
         self.allowed_origins: tuple[str, ...] = ()
+        self.refresh_id_token = False
         self.logouts: list[dict[str, str]] = []
         self.authorize_queries: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
@@ -229,7 +230,9 @@ class FakeIdp:
             if fresh:
                 del self.refresh_tokens[form["refresh_token"]]
                 self.grant_refresh(fresh, scope)
-            return 200, self._issue(None, refresh=fresh, scope=scope, identity=True)
+            return 200, self._issue(
+                None, refresh=fresh, scope=scope, identity=self.refresh_id_token
+            )
         original = self.codes.pop(form.get("code", ""), None)
         if original is None:
             return 400, {"error": "invalid_grant"}
