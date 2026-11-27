@@ -37,7 +37,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.manifest import RunManifest
-from relay_store.errors import StoreError, UnknownUploadError, UploadError
+from relay_store.errors import StoreError, UnknownInputsError, UnknownUploadError, UploadError
 from relay_store.fsio import dump
 from relay_store.local import (
     CHUNK,
@@ -243,7 +243,7 @@ class S3Inputs:
         _require_hash(content_sha256)
         data = self._read(_inputs(content_sha256) + INDEX_FILE)
         if data is None:
-            raise StoreError(f"no inputs {content_sha256}")
+            raise UnknownInputsError(f"no inputs {content_sha256}")
         index = _parse_index(data)
         if index.content_sha256 != content_sha256:
             raise StoreError(f"the index under {content_sha256} describes other inputs")
@@ -612,7 +612,7 @@ def _inputs(content_sha256: str) -> str:
 
 def _require_hash(content_sha256: str) -> None:
     if not CONTENT_HASH.fullmatch(content_sha256):
-        raise StoreError(f"no inputs {content_sha256}")
+        raise UnknownInputsError(f"no inputs {content_sha256}")
 
 
 def _require_same(kept: bytes, index: BundleIndex) -> None:

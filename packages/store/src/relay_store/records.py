@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -92,11 +92,16 @@ def resolve(records: Records, reference: str) -> str:
         return records.run(reference).run_id
     except UnknownRunError:
         pass
+    return choose(reference, (run.run_id for run in every_run(records)))
+
+
+def choose(reference: str, run_ids: Iterable[str]) -> str:
+    """The one of `run_ids` that `reference` names as an id prefix, or UnknownRunError."""
     if not _RUN_REFERENCE.fullmatch(reference):
         raise UnknownRunError(
             f"no run {reference}; give a full run id or the first {MIN_PREFIX} or more characters"
         )
-    found = sorted(run.run_id for run in every_run(records) if run.run_id.startswith(reference))
+    found = sorted(run_id for run_id in run_ids if run_id.startswith(reference))
     if not found:
         raise UnknownRunError(f"no run {reference}")
     if len(found) > 1:

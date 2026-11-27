@@ -37,6 +37,7 @@ from relay_store.claims import RUN_ID, Claim, conflict_message
 from relay_store.errors import (
     IdempotencyConflictError,
     StoreError,
+    UnknownInputsError,
     UnknownRunError,
     UnknownUploadError,
     UploadError,
@@ -300,7 +301,7 @@ class LocalStore:
     def _inputs(self, content_sha256: str) -> Path:
         directory = self.root / "inputs" / content_sha256
         if not CONTENT_HASH.fullmatch(content_sha256) or not directory.is_dir():
-            raise StoreError(f"no inputs {content_sha256}")
+            raise UnknownInputsError(f"no inputs {content_sha256}")
         return directory
 
     def _run_directory(self, run_id: str) -> Path:

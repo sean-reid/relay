@@ -27,5 +27,9 @@ class UnknownUploadError(StoreError):
     pass
 
 
+class UnknownInputsError(StoreError):
+    pass
+
+
 class TooLargeError(StoreError):
     pass
