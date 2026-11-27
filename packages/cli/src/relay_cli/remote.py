@@ -134,7 +134,14 @@ def runs(
     if states:
         params["state"] = list(states)
     page = client.json("GET", "/runs", params=params)
-    return list(page["items"]), page["next"]
+    items = list(page["items"])
+    if any(not isinstance(item, dict) or "run" not in item for item in items):
+        raise RemoteError(
+            200,
+            "bad_reply",
+            "the API lists runs in an older shape than this CLI reads; update the API",
+        )
+    return items, page["next"]
 
 
 def every_run_id(client: ApiClient) -> Iterator[str]:

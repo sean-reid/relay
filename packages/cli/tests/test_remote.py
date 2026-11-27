@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from idp_fixture import CLIENT_ID, FakeIdp
 from typer.testing import CliRunner, Result
 
@@ -217,6 +218,25 @@ def test_runs_pages_with_a_cursor_and_filters_by_state(
     assert [line.split()[0] for line in everything.output.splitlines()] == ids[::-1]
     assert cli("runs", "--state", "queued").output.count("queued") == 3
     assert cli("runs", "--state", "running").output == ""
+
+
+def test_an_api_that_lists_runs_in_the_older_shape_is_named_in_one_sentence(
+    configured: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = FastAPI()
+
+    @old.get("/runs")
+    def listing() -> dict[str, Any]:
+        return {"items": [{"run_id": "abcdef12-0000-4000-8000-000000000000"}], "next": None}
+
+    with serve(old) as url:
+        monkeypatch.setenv("RELAY_API_URL", url)
+        for arguments in (["runs"], ["status", "abcdef12"]):
+            result = cli(*arguments)
+            assert result.exit_code != 0, result.output
+            assert "older shape than this CLI reads" in result.output
+            assert "Traceback" not in result.output
+            assert not isinstance(result.exception, KeyError)
 
 
 def test_runs_shows_the_summary_the_api_lists_beside_each_run(
