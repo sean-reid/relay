@@ -4,8 +4,9 @@ The file store keeps it under each run's scratch directory. The cloud store keep
 bucket (evidence_s3), so every machine's attempts count toward a report and the month limit.
 """
 
+import contextlib
+import fcntl
 import hashlib
-import json
 import os
 import re
 import stat
@@ -21,9 +22,13 @@ from relay_store.scratch import Scratch
 
 EVIDENCE_DIRECTORY = "evidence"
 MAX_EVIDENCE_BYTES = 1 << 20
+MAX_KEY_BYTES = 1024
 RUN_ID = re.compile(RUN_ID_PATTERN)
 TASK_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 ATTEMPT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}-[0-9]{1,9}")
+_LONGEST_TASK = "t" * 63
+_LONGEST_ATTEMPT = "t" * 63 + "-999999999"
+_UNREADABLE = "unreadable"
 
 
 class Found(NamedTuple):
@@ -35,12 +40,38 @@ class Found(NamedTuple):
     data: dict[str, Any] | None
 
 
+class Stored(NamedTuple):
+    """One attempt's object as it stands: its version, and its bytes or None when they cannot
+    be used (over the cap, unreadable, or failing their checksum)."""
+
+    version: str
+    body: bytes | None
+
+
 class EvidenceStore(Protocol):
     """Where attempt evidence is kept. Reads report an object that cannot be used with
     `data` None, never leave it out, so a spend limit can refuse."""
 
-    def write(self, run_id: str, task_id: str, attempt_id: str, data: bytes) -> None:
-        """Keep one attempt's evidence JSON, replacing an earlier write of the same attempt."""
+    def write(
+        self,
+        run_id: str,
+        task_id: str,
+        attempt_id: str,
+        data: bytes,
+        *,
+        within: float | None = None,
+    ) -> None:
+        """Keep one attempt's evidence JSON, replacing an earlier write of the same attempt.
+        `within` caps the seconds the call may spend retrying."""
+
+    def read_one(self, run_id: str, task_id: str, attempt_id: str) -> Stored | None:
+        """One attempt's object, or None when there is none."""
+
+    def replace(
+        self, run_id: str, task_id: str, attempt_id: str, data: bytes, version: str | None
+    ) -> bool:
+        """Keep `data` only if the attempt's object is still the one `version` names, or, with
+        None, only if there is none. False when another writer got there first."""
 
     def read_all(self, run_id: str) -> Iterator[Found]:
         """Every evidence object of one run."""
@@ -48,24 +79,43 @@ class EvidenceStore(Protocol):
     def read_every(self) -> Iterator[Found]:
         """Every evidence object of every run."""
 
-    def held(self, run_id: str) -> frozenset[tuple[str, str]]:
-        """The (task id, attempt id) pairs this run has evidence for."""
 
-
-def check_ids(run_id: str, task_id: str, attempt_id: str) -> None:
-    """Refuse an id that is not a run id, task slug, or attempt id."""
+def check_ids(run_id: str, task_id: str | None = None, attempt_id: str | None = None) -> None:
+    """Refuse an id that is not a run id, task slug, or attempt id, and a set of ids whose key
+    would pass the 1024 bytes an object key may have."""
     for name, value, shape in (
         ("run id", run_id, RUN_ID),
         ("task id", task_id, TASK_ID),
         ("attempt id", attempt_id, ATTEMPT_ID),
     ):
-        if not shape.fullmatch(value):
+        if value is not None and not shape.fullmatch(value):
             raise StoreError(f"{value[:80]!r} is not a {name}")
+    key = f"runs/{run_id}/evidence/{task_id or _LONGEST_TASK}/{attempt_id or _LONGEST_ATTEMPT}.json"
+    if len(key.encode()) > MAX_KEY_BYTES:
+        raise StoreError(f"the run id {run_id[:20]!r}... is too long for an object key")
 
 
 def check_size(data: bytes) -> None:
     if len(data) > MAX_EVIDENCE_BYTES:
         raise StoreError(f"evidence is {len(data)} bytes; the limit is {MAX_EVIDENCE_BYTES}")
+
+
+def parse(raw: bytes) -> dict[str, Any] | None:
+    """The JSON object in `raw`, or None when it is not UTF-8 JSON holding an object."""
+    try:
+        data = load_json(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def names(data: dict[str, Any], run_id: str, task_id: str, attempt_id: str) -> bool:
+    """Whether the object says it belongs to these ids."""
+    return (data.get("run_id"), data.get("task_id"), data.get("attempt_id")) == (
+        run_id,
+        task_id,
+        attempt_id,
+    )
 
 
 def evidence_name(raw: str) -> str:
@@ -86,25 +136,67 @@ class FileEvidence:
     def __init__(self, scratch: Scratch) -> None:
         self.scratch = scratch
 
-    def write(self, run_id: str, task_id: str, attempt_id: str, data: bytes) -> None:
+    def _directory(self, run_id: str) -> Path:
+        return self.scratch.run_directory(run_id) / EVIDENCE_DIRECTORY
+
+    def _target(self, run_id: str, task_id: str, attempt_id: str) -> Path:
+        stem = evidence_stem(self._directory(run_id), run_id, task_id, attempt_id)
+        return stem.with_name(stem.name + ".json")
+
+    def write(
+        self,
+        run_id: str,
+        task_id: str,
+        attempt_id: str,
+        data: bytes,
+        *,
+        within: float | None = None,
+    ) -> None:
         check_ids(run_id, task_id, attempt_id)
         check_size(data)
-        directory = self.scratch.run_directory(run_id) / EVIDENCE_DIRECTORY
-        stem = evidence_stem(directory, run_id, task_id, attempt_id)
-        target = stem.with_name(stem.name + ".json")
+        target = self._target(run_id, task_id, attempt_id)
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_file() and target.read_bytes() == data:
             return
         fsio.replace(target, data)
 
+    def read_one(self, run_id: str, task_id: str, attempt_id: str) -> Stored | None:
+        check_ids(run_id, task_id, attempt_id)
+        target = self._target(run_id, task_id, attempt_id)
+        if not os.path.lexists(target):
+            return None
+        raw = _read_bytes(target)
+        return Stored(_UNREADABLE if raw is None else hashlib.sha256(raw).hexdigest(), raw)
+
+    def replace(
+        self, run_id: str, task_id: str, attempt_id: str, data: bytes, version: str | None
+    ) -> bool:
+        check_ids(run_id, task_id, attempt_id)
+        check_size(data)
+        target = self._target(run_id, task_id, attempt_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.ExitStack() as stack:
+            lock = stack.enter_context((self._directory(run_id) / ".lock").open("ab"))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            stack.callback(fcntl.flock, lock, fcntl.LOCK_UN)
+            current = self.read_one(run_id, task_id, attempt_id)
+            if (current.version if current else None) != version:
+                return False
+            fsio.replace(target, data)
+        return True
+
     def read_all(self, run_id: str) -> Iterator[Found]:
-        directory = self.scratch.run_directory(run_id) / EVIDENCE_DIRECTORY
-        for path, data in read_evidence(directory):
+        check_ids(run_id)
+        for path, data in read_evidence(self._directory(run_id)):
             yield Found(run_id, str(path), data)
 
     def read_every(self) -> Iterator[Found]:
-        """Every run's evidence under the scratch root, with the id of the run whose directory
-        holds it."""
+        for run_id, path, raw in self.read_files():
+            yield Found(run_id, path, None if raw is None else parse(raw))
+
+    def read_files(self) -> Iterator[tuple[str, str, bytes | None]]:
+        """Every run's evidence files under the scratch root as bytes, with the id of the run
+        whose directory holds each, or None for one that cannot be used."""
         runs = self.scratch.runs
         try:
             with os.scandir(runs) as scan:
@@ -115,50 +207,21 @@ class FileEvidence:
         except FileNotFoundError:
             return
         except OSError:
-            yield Found("", str(runs), None)
+            yield "", str(runs), None
             return
         for run in directories:
-            yield from self.read_all(run.name)
-
-    def held(self, run_id: str) -> frozenset[tuple[str, str]]:
-        return frozenset(
-            (data["task_id"], data["attempt_id"])
-            for _, _, data in self.read_all(run_id)
-            if data is not None
-            and isinstance(data.get("task_id"), str)
-            and isinstance(data.get("attempt_id"), str)
-        )
-
-
-def upload_missing(local: FileEvidence, remote: EvidenceStore) -> list[str]:
-    """Copy each local evidence object the remote store lacks, and name every one that stays
-    behind: a local file that cannot be used, or an upload that failed.
-
-    An object is present when the remote holds its run, task, and attempt ids, so running this
-    again copies nothing it already copied. With a file store the local files are the store.
-    """
-    if isinstance(remote, FileEvidence) and remote.scratch.root == local.scratch.root:
-        return []
-    behind: list[str] = []
-    held: dict[str, frozenset[tuple[str, str]]] = {}
-    for run_id, where, data in local.read_every():
-        task, attempt = (data or {}).get("task_id"), (data or {}).get("attempt_id")
-        if data is None or not isinstance(task, str) or not isinstance(attempt, str):
-            behind.append(where)
-            continue
-        try:
-            check_ids(run_id, task, attempt)
-            if run_id not in held:
-                held[run_id] = remote.held(run_id)
-            if (task, attempt) not in held[run_id]:
-                remote.write(run_id, task, attempt, (json.dumps(data, indent=2) + "\n").encode())
-        except (StoreError, OSError):
-            behind.append(where)
-    return behind
+            for path, raw in walk(self._directory(run.name)):
+                yield run.name, str(path), raw
 
 
 def read_evidence(directory: Path) -> Iterator[tuple[Path, dict[str, Any] | None]]:
-    """Each `*.json` under `directory` with its JSON object, or None when it cannot be used.
+    """Each `*.json` under `directory` with its JSON object, or None when it cannot be used."""
+    for path, raw in walk(directory):
+        yield path, None if raw is None else parse(raw)
+
+
+def walk(directory: Path) -> Iterator[tuple[Path, bytes | None]]:
+    """Each `*.json` under `directory` with its bytes, or None when they cannot be used.
 
     A directory that does not exist holds nothing. Anything that cannot be listed or read is
     reported with None, so a caller can tell that spend may be missing: a directory that cannot
@@ -183,14 +246,14 @@ def read_evidence(directory: Path) -> Iterator[tuple[Path, dict[str, Any] | None
             yield path, None
             continue
         if path.suffix == ".json":
-            yield path, _read(path) if regular else None
+            yield path, _read_bytes(path) if regular else None
         elif plain_directory:
-            yield from read_evidence(path)
+            yield from walk(path)
         elif not regular:
             yield path, None
 
 
-def _read(path: Path) -> dict[str, Any] | None:
+def _read_bytes(path: Path) -> bytes | None:
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -200,9 +263,9 @@ def _read(path: Path) -> dict[str, Any] | None:
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVIDENCE_BYTES:
             return None
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            data = load_json(handle.read(MAX_EVIDENCE_BYTES + 1).decode("utf-8"))
-    except (OSError, ValueError, RecursionError):
+            raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    except OSError:
         return None
     finally:
         os.close(descriptor)
-    return data if isinstance(data, dict) else None
+    return raw if len(raw) <= MAX_EVIDENCE_BYTES else None

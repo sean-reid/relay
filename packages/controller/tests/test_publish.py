@@ -17,7 +17,7 @@ from slice_support import OWNER, scripted, submit_local_slice
 from typer.testing import CliRunner
 
 import relay_cli.main as cli
-from bundle_fixture import built, seam
+from bundle_fixture import built, file_evidence, seam
 from relay_cli.main import app
 from relay_cli.publish import (
     PublishError,
@@ -70,7 +70,7 @@ def carried(tmp_path_factory: pytest.TempPathFactory) -> Template:
         run_id = submit_local_slice(repo, store)
         ticks = iter(range(100_000))
         run = carry(
-            *seam(store)[:3], run_id, scripted(), lambda: START + timedelta(seconds=next(ticks))
+            *seam(store), run_id, scripted(), lambda: START + timedelta(seconds=next(ticks))
         )
         assert run.state is RunState.PUBLISHING
         remote = root / "remote.git"
@@ -103,7 +103,14 @@ class Published:
 
     def go(self, store: LocalStore | None = None, token: str | None = None) -> str:
         done = publish(
-            *seam(store or self.store), self.run_id, self.pulls, OWNER, NOW, str(self.remote), token
+            *seam(store or self.store),
+            self.run_id,
+            self.pulls,
+            OWNER,
+            NOW,
+            str(self.remote),
+            token,
+            evidence=file_evidence(store or self.store),
         )
         return done.url
 
@@ -269,7 +276,15 @@ def test_a_run_that_is_not_publishing_is_refused(
     run_id = submit_local_slice(repo, store)
     pulls = MemoryPulls(tmp_path / "nowhere.git")
     with pytest.raises(PublishError, match="queued"):
-        publish(*seam(store), run_id, pulls, OWNER, NOW, str(tmp_path / "nowhere.git"))
+        publish(
+            *seam(store),
+            run_id,
+            pulls,
+            OWNER,
+            NOW,
+            str(tmp_path / "nowhere.git"),
+            evidence=file_evidence(store),
+        )
     assert not pulls.opened
     result = runner.invoke(app, ["publish", run_id, "--as", "owner", "--store", str(store.root)])
     assert result.exit_code == 1

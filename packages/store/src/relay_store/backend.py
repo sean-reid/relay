@@ -4,11 +4,11 @@ import ipaddress
 import os
 import stat
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from relay_store.clients import dynamodb_client, s3_client
+from relay_store.clients import dynamodb_client, s3_client, s3_evidence_client
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import StoreError
 from relay_store.evidence import EvidenceStore, FileEvidence
@@ -28,7 +28,8 @@ DYNAMODB_ENDPOINT = "RELAY_AWS_ENDPOINT_DYNAMODB"
 S3_ENDPOINT = "RELAY_AWS_ENDPOINT_S3"
 
 
-class Backend(NamedTuple):
+@dataclass(frozen=True)
+class Backend:
     records: Records
     inputs: Inputs
     scratch: Scratch
@@ -52,9 +53,9 @@ def cloud_backend(
     """Records in DynamoDB, inputs and evidence in S3, scratch and the input cache under `work`."""
     _private(work)
     records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint))
-    client = s3_client(s3_endpoint)
-    inputs = S3Inputs(bucket, client, work / "inputs")
-    return Backend(records, inputs, Scratch(work), S3Evidence(evidence_bucket, client))
+    inputs = S3Inputs(bucket, s3_client(s3_endpoint), work / "inputs")
+    evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint))
+    return Backend(records, inputs, Scratch(work), evidence)
 
 
 def _private(directory: Path) -> None:

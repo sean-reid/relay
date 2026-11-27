@@ -3,18 +3,18 @@ import io
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Protocol
+from typing import Any, BinaryIO, NamedTuple, Protocol
 
 from relay_domain.bundle import BundleFile, BundleIndex, content_hash
 from relay_domain.events import Actor
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest
-from relay_store.backend import Backend
 from relay_store.evidence import FileEvidence
 from relay_store.local import LocalStore
 from relay_store.records import Submission
 from relay_store.report import build
+from relay_store.scratch import Scratch
 
 REFERENCE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "finite-model-demo"
 COMMIT = "1111111111111111111111111111111111111111"
@@ -106,12 +106,21 @@ def submit_stored(
     )
 
 
-def seam(store: LocalStore) -> Backend:
-    """The file store as the records, inputs, scratch, and evidence a controller takes."""
-    return Backend(store, store, store.scratch, FileEvidence(store.scratch))
+class Seam(NamedTuple):
+    records: LocalStore
+    inputs: LocalStore
+    scratch: Scratch
+
+
+def seam(store: LocalStore) -> Seam:
+    """The file store as the records, inputs, and scratch a controller takes."""
+    return Seam(store, store, store.scratch)
+
+
+def file_evidence(store: LocalStore) -> FileEvidence:
+    return FileEvidence(store.scratch)
 
 
 def built(store: LocalStore, run_id: str) -> dict[str, Any]:
     """The run's report, read from the file store."""
-    backend = seam(store)
-    return build(backend.records, backend.inputs, backend.evidence, run_id)
+    return build(store, store, file_evidence(store), run_id)

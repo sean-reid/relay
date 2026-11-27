@@ -197,9 +197,30 @@ def publish(
         now = datetime.now(UTC)
         if identity is Identity.APP and record.state is not RunState.COMPLETED_WITH_PR:
             session = AppSession(record.repository, configuration())
-            result = publish_run(*backend, run, session, actor, now, remote, session.token)
+            result = publish_run(
+                backend.records,
+                backend.inputs,
+                backend.scratch,
+                run,
+                session,
+                actor,
+                now,
+                remote,
+                session.token,
+                evidence=backend.evidence,
+            )
         else:
-            result = publish_run(*backend, run, GitHubCli(), actor, now, remote)
+            result = publish_run(
+                backend.records,
+                backend.inputs,
+                backend.scratch,
+                run,
+                GitHubCli(),
+                actor,
+                now,
+                remote,
+                evidence=backend.evidence,
+            )
     except (PublishError, StaleVersionError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None

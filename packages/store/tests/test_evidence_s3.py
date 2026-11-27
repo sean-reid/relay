@@ -1,0 +1,198 @@
+"""What S3Evidence does when the bucket misbehaves, against RustFS with failures injected on the wire."""
+
+import base64
+import hashlib
+import io
+import json
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import pytest
+from botocore.awsrequest import AWSResponse
+
+import s3_server
+from relay_store.errors import StoreError
+from relay_store.evidence import MAX_EVIDENCE_BYTES
+from relay_store.evidence_s3 import S3Evidence
+
+RUN = "11111111-2222-4333-8444-555555555555"
+
+
+def body(task: str, number: int, **more: object) -> bytes:
+    return json.dumps(
+        {"run_id": RUN, "task_id": task, "attempt_id": f"{task}-{number}", **more}
+    ).encode()
+
+
+class _Raw(io.BytesIO):
+    def stream(self, *args: Any, **kwargs: Any) -> Iterator[bytes]:
+        yield self.read()
+
+
+def answer(status: int, content: bytes = b"", **headers: str) -> AWSResponse:
+    headers.setdefault("Content-Length", str(len(content)))
+    return AWSResponse("http://bucket", status, headers, _Raw(content))  # type: ignore[arg-type]
+
+
+def intercept(store: S3Evidence, handler: Callable[[Any], AWSResponse | None]) -> None:
+    store.client.meta.events.register(
+        "before-send.s3.GetObject",
+        lambda request, **_: handler(request),  # type: ignore[arg-type]
+    )
+
+
+def test_an_object_whose_checksum_does_not_match_its_bytes_is_reported_unusable(
+    evidence_s3: S3Evidence,
+) -> None:
+    evidence_s3.write(RUN, "api", "api-1", body("api", 1))
+    evidence_s3.write(RUN, "cli", "cli-1", body("cli", 1))
+    wrong = base64.b64encode(hashlib.sha256(b"other").digest()).decode()
+
+    def handler(request: Any) -> AWSResponse | None:
+        if request.url.endswith("api/api-1.json"):
+            return answer(200, body("api", 1), **{"x-amz-checksum-sha256": wrong, "ETag": '"e"'})
+        return None
+
+    intercept(evidence_s3, handler)
+
+    found = {item.where.rsplit("/", 1)[1]: item.data for item in evidence_s3.read_all(RUN)}
+    assert found["api-1.json"] is None
+    assert found["cli-1.json"] is not None
+    with pytest.raises(StoreError, match=r"api/api-1\.json: S3 could not be read"):
+        evidence_s3.read_one(RUN, "api", "api-1")
+
+
+class _Spy:
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.reads = 0
+        self.closed = False
+
+    def read(self, *args: Any) -> bytes:
+        self.reads += 1
+        data: bytes = self.inner.read(*args)
+        return data
+
+    def close(self) -> None:
+        self.closed = True
+        self.inner.close()
+
+
+def watch(store: S3Evidence) -> list[_Spy]:
+    spies: list[_Spy] = []
+
+    def wrap(parsed: dict[str, Any], **_: Any) -> None:
+        if "Body" in parsed:
+            spies.append(_Spy(parsed["Body"]))
+            parsed["Body"] = spies[-1]
+
+    store.client.meta.events.register("after-call.s3.GetObject", wrap)
+    return spies
+
+
+def test_a_length_over_the_cap_is_answered_without_reading_the_body(
+    evidence_s3: S3Evidence,
+) -> None:
+    key = f"runs/{RUN}/evidence/api/api-1.json"
+    evidence_s3.client.put_object(
+        Bucket=evidence_s3.bucket, Key=key, Body=b"x" * (MAX_EVIDENCE_BYTES + 1)
+    )
+    spies = watch(evidence_s3)
+
+    stored = evidence_s3.read_one(RUN, "api", "api-1")
+
+    assert stored is not None
+    assert stored.body is None
+    (spy,) = spies
+    assert spy.reads == 0
+    assert spy.closed
+
+
+def test_the_body_is_closed_after_a_normal_read(evidence_s3: S3Evidence) -> None:
+    evidence_s3.write(RUN, "api", "api-1", body("api", 1))
+    spies = watch(evidence_s3)
+    assert evidence_s3.read_one(RUN, "api", "api-1") is not None
+    assert [spy.closed for spy in spies] == [True]
+
+
+def test_more_than_a_thousand_attempts_under_one_run_are_all_read(
+    evidence_s3: S3Evidence,
+) -> None:
+    with ThreadPoolExecutor(8) as pool:
+        list(
+            pool.map(
+                lambda number: evidence_s3.write(RUN, "api", f"api-{number}", body("api", number)),
+                range(1, 1002),
+            )
+        )
+    found = list(evidence_s3.read_all(RUN))
+    assert len(found) == 1001
+    assert all(item.data is not None for item in found)
+
+
+def failing(times: int | None, key_end: str) -> Callable[[Any], AWSResponse | None]:
+    left = {"count": times}
+
+    def handler(request: Any) -> AWSResponse | None:
+        if not request.url.endswith(key_end):
+            return None
+        if left["count"] is None or left["count"] > 0:
+            if left["count"] is not None:
+                left["count"] -= 1
+            return answer(503)
+        return None
+
+    return handler
+
+
+def test_a_server_error_in_the_middle_of_a_sum_is_retried_and_the_sum_is_whole(
+    evidence_s3: S3Evidence,
+) -> None:
+    for task in ("api", "cli", "doc"):
+        evidence_s3.write(RUN, task, f"{task}-1", body(task, 1))
+    intercept(evidence_s3, failing(1, "cli/cli-1.json"))
+    found = list(evidence_s3.read_every())
+    assert [item.data is not None for item in found] == [True, True, True]
+
+
+def test_a_server_error_that_persists_reports_that_object_and_the_rest_still_count(
+    evidence_s3: S3Evidence,
+) -> None:
+    for task in ("api", "cli", "doc"):
+        evidence_s3.write(RUN, task, f"{task}-1", body(task, 1))
+    intercept(evidence_s3, failing(None, "cli/cli-1.json"))
+    found = {item.where.rsplit("/", 1)[1]: item.data for item in evidence_s3.read_every()}
+    assert found["cli-1.json"] is None
+    assert found["api-1.json"] is not None
+    assert found["doc-1.json"] is not None
+
+
+def test_a_bucket_that_cannot_be_listed_is_reported_unusable(evidence_s3: S3Evidence) -> None:
+    gone = S3Evidence("relay-no-such-bucket", evidence_s3.client)
+    (found,) = gone.read_every()
+    assert found.data is None
+    assert "relay-no-such-bucket" in found.where
+
+
+def test_an_object_that_names_other_ids_than_its_key_is_reported_unusable(
+    evidence_s3: S3Evidence,
+) -> None:
+    evidence_s3.write(RUN, "api", "api-1", body("api", 1))
+    evidence_s3.client.put_object(
+        Bucket=evidence_s3.bucket,
+        Key=f"runs/{RUN}/evidence/api/api-2.json",
+        Body=body("api", 3),
+    )
+    found = {item.where.rsplit("/", 1)[1]: item.data for item in evidence_s3.read_all(RUN)}
+    assert found["api-2.json"] is None
+    assert found["api-1.json"] is not None
+
+
+def test_a_write_to_an_unreachable_server_ends_within_its_deadline() -> None:
+    nowhere = S3Evidence("bucket", s3_server.client_for("http://127.0.0.1:1"))
+    started = time.monotonic()
+    with pytest.raises(StoreError):
+        nowhere.write(RUN, "api", "api-1", b"{}", within=0.5)
+    assert time.monotonic() - started < 6

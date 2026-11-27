@@ -34,7 +34,7 @@ def test_a_run_is_carried_to_a_checked_candidate(
 ) -> None:
     before = repo.snapshot()
     run_id = submit_slice()
-    run = carry(*seam(store)[:3], run_id, scripted(), clock)
+    run = carry(*seam(store), run_id, scripted(), clock)
     assert run.state is RunState.PUBLISHING
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
     assert repo.snapshot() == before
@@ -79,14 +79,14 @@ def test_a_run_is_carried_to_a_checked_candidate(
     assert [event.evidence for event in accepted] == [
         (f"candidate:{step.head}",) for step in candidate.integrated
     ]
-    assert carry(*seam(store)[:3], run_id, scripted(), clock) == run
+    assert carry(*seam(store), run_id, scripted(), clock) == run
 
 
 def test_the_same_run_gives_the_same_commits_and_report(
     repo: Repo, tmp_path: Path, submit_slice: Submit, store: LocalStore, clock: Clock
 ) -> None:
     run_id = submit_slice()
-    carry(*seam(store)[:3], run_id, scripted(), clock)
+    carry(*seam(store), run_id, scripted(), clock)
     first = store.candidate(run_id)
     report = built(store, run_id)
     assert render(built(store, run_id)) == render(report)
@@ -103,7 +103,7 @@ def test_the_same_run_gives_the_same_commits_and_report(
     again = submit_stored(
         other, index.content_sha256, "again", store.events(run_id)[0].actor, origin.submitted_at
     )
-    carry(*seam(other)[:3], again.run.run_id, scripted(), clock)
+    carry(*seam(other), again.run.run_id, scripted(), clock)
     second = other.candidate(again.run.run_id)
     assert first is not None
     assert second is not None
@@ -131,7 +131,7 @@ def test_a_failed_check_is_retried_with_the_reason(
 
     script = altered(api=(write("src/api.txt", "no such word\n"), *GOOD.tasks["api"]))
     run_id = submit_slice()
-    run = carry(*seam(store)[:3], run_id, lambda w: Recording(script, w.commit_all), clock)
+    run = carry(*seam(store), run_id, lambda w: Recording(script, w.commit_all), clock)
     assert run.state is RunState.PUBLISHING
     first, second = store.attempts(run_id, "api")
     assert (first.state, first.failure_category) == (
@@ -152,7 +152,7 @@ def test_work_outside_the_writable_paths_is_never_accepted(
 ) -> None:
     stray = Step(write={"src/api.txt": "reach\n", "README.md": "# rewritten\n"})
     run_id = submit_slice()
-    run = carry(*seam(store)[:3], run_id, scripted(altered(api=(stray, stray, stray))), clock)
+    run = carry(*seam(store), run_id, scripted(altered(api=(stray, stray, stray))), clock)
     assert run.state is RunState.INCOMPLETE
     assert states(store, run_id) == {
         "api": TaskState.FAILED,
@@ -176,7 +176,7 @@ def test_a_crash_is_retried_within_its_own_allowance(
     crash = Step(crash=True)
     once = submit_slice()
     assert carry(
-        *seam(store)[:3], once, scripted(altered(cli=(crash, *GOOD.tasks["cli"]))), clock
+        *seam(store), once, scripted(altered(cli=(crash, *GOOD.tasks["cli"]))), clock
     ).state is (RunState.PUBLISHING)
     first, second = store.attempts(once, "cli")
     assert (first.state, first.failure_category) == (
@@ -192,10 +192,7 @@ def test_crashes_past_the_allowance_fail_the_task(
     crash = Step(crash=True)
     run_id = submit_slice()
     run = carry(
-        *seam(store)[:3],
-        run_id,
-        scripted(altered(api=(crash, crash, crash), cli=(crash,) * 3)),
-        clock,
+        *seam(store), run_id, scripted(altered(api=(crash, crash, crash), cli=(crash,) * 3)), clock
     )
     assert run.state is RunState.FAILED
     assert states(store, run_id) == {
@@ -211,7 +208,7 @@ def test_a_blocked_worker_leaves_the_run_waiting_for_its_owner(
 ) -> None:
     blocked = Step(status=ResultStatus.BLOCKED, summary="which spelling of reach?")
     run_id = submit_slice()
-    run = carry(*seam(store)[:3], run_id, scripted(altered(api=(blocked,))), clock)
+    run = carry(*seam(store), run_id, scripted(altered(api=(blocked,))), clock)
     assert run.state is RunState.NEEDS_INPUT
     assert states(store, run_id) == {
         "api": TaskState.BLOCKED,
@@ -234,7 +231,7 @@ def test_conflicting_candidates_are_both_kept_and_neither_is_dropped(
 
     clash = Step(write={"src/api.txt": "the cli says reach differently\n", "cli/main.txt": "x\n"})
     run_id = submit_slice(manifest=shared)
-    run = carry(*seam(store)[:3], run_id, scripted(altered(cli=(clash,))), clock)
+    run = carry(*seam(store), run_id, scripted(altered(cli=(clash,))), clock)
     assert run.state is RunState.NEEDS_INPUT
     assert states(store, run_id)["cli"] is TaskState.BLOCKED
     (attempt,) = store.attempts(run_id, "cli")
@@ -261,7 +258,7 @@ def test_a_check_with_no_local_verifier_never_passes(
         }
 
     run_id = submit_slice(acceptance=lean)
-    run = carry(*seam(store)[:3], run_id, scripted(), clock)
+    run = carry(*seam(store), run_id, scripted(), clock)
     assert run.state is RunState.NEEDS_INPUT
     (attempt,) = store.attempts(run_id, "cli")
     assert (attempt.state, attempt.failure_category) == (
@@ -279,7 +276,7 @@ def test_checks_that_pass_alone_can_fail_on_the_combined_candidate(
         checks["checks"][0]["argv"] = ["sh", "-c", "grep -q reach src/api.txt && test ! -e docs"]
 
     run_id = submit_slice(acceptance=alone)
-    run = carry(*seam(store)[:3], run_id, scripted(), clock)
+    run = carry(*seam(store), run_id, scripted(), clock)
     assert run.state is RunState.FAILED
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
     candidate = store.candidate(run_id)
@@ -299,7 +296,7 @@ def test_a_source_bundle_without_the_commit_fails_the_run(
     bundle = store.input_file(store.run(run_id).input_revision, "source.bundle")
     bundle.chmod(0o644)
     bundle.write_bytes(b"not a bundle\n")
-    run = carry(*seam(store)[:3], run_id, scripted(), clock)
+    run = carry(*seam(store), run_id, scripted(), clock)
     assert run.state is RunState.FAILED
     assert "the source could not be recovered" in store.events(run_id)[-1].rationale
     assert store.tasks(run_id) == ()
@@ -326,7 +323,7 @@ def test_worker_text_in_a_rationale_cannot_break_the_history_table(
 ) -> None:
     blocked = Step(status=ResultStatus.BLOCKED, summary="spell it a | b\nor c")
     run_id = submit_slice()
-    carry(*seam(store)[:3], run_id, scripted(altered(api=(blocked,))), clock)
+    carry(*seam(store), run_id, scripted(altered(api=(blocked,))), clock)
     text = render(built(store, run_id))
     assert "| the worker needs the owner: spell it a \\| b or c |" in text
     history = text.split("## History\n\n")[1].splitlines()

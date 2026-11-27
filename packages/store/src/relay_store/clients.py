@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 _DYNAMODB = Config(connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 2})
 _S3 = Config(connect_timeout=2, read_timeout=10, retries={"max_attempts": 2, "mode": "standard"})
 _S3_AT_ENDPOINT = _S3.merge(Config(s3={"addressing_style": "path"}))
+_EVIDENCE = Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1})
+_EVIDENCE_AT_ENDPOINT = _EVIDENCE.merge(Config(s3={"addressing_style": "path"}))
 
 
 def dynamodb_client(endpoint: str | None = None) -> "DynamoDBClient":
@@ -26,4 +28,12 @@ def dynamodb_client(endpoint: str | None = None) -> "DynamoDBClient":
 def s3_client(endpoint: str | None = None) -> "S3Client":
     options: dict[str, Any] = {"endpoint_url": endpoint} if endpoint else {}
     config = _S3_AT_ENDPOINT if endpoint else _S3
+    return boto3.session.Session().client("s3", config=config, **options)
+
+
+def s3_evidence_client(endpoint: str | None = None) -> "S3Client":
+    """A client whose one request ends within 5 seconds and is never retried by botocore, so the
+    evidence store's own deadline is the only retry budget."""
+    options: dict[str, Any] = {"endpoint_url": endpoint} if endpoint else {}
+    config = _EVIDENCE_AT_ENDPOINT if endpoint else _EVIDENCE
     return boto3.session.Session().client("s3", config=config, **options)

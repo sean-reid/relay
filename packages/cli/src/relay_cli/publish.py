@@ -199,13 +199,14 @@ def publish(
     records: Records,
     inputs: Inputs,
     scratch: Scratch,
-    evidence: EvidenceStore,
     run_id: str,
     pulls: PullRequests,
     actor: Actor,
     now: datetime,
     remote: str | None = None,
     token: str | Callable[[], str] | None = None,
+    *,
+    evidence: EvidenceStore,
 ) -> Published:
     """Push the run's candidate, open or reuse its pull request, and record it on the run.
 

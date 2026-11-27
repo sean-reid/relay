@@ -54,6 +54,7 @@ USAGE_KEYS = (
 )
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
+PROVISIONAL_SECONDS = 2.0
 PROVISIONAL_DETAIL = "the attempt did not finish; the most it could spend is counted as held"
 LOG = logging.getLogger("relay_worker")
 
@@ -223,7 +224,9 @@ class SdkWorker:
             "held_nanos": limits.attempt,
             "held_usd": format_usd(from_nanos(limits.attempt)),
         }
-        self._write(assignment, route, stem, facts)
+        self._hand_off(
+            assignment, self._write(assignment, route, stem, facts), facts, PROVISIONAL_SECONDS
+        )
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
         report: Report | None = None
         failure: Exception | None = None
@@ -392,7 +395,7 @@ class SdkWorker:
             effort=route.effort,
             max_output_tokens=route.max_output_tokens,
             max_turns=route.max_turns,
-            **facts,
+            **{**facts, "log": self._logged(facts)},
         )
         text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
         data = text.encode()
@@ -420,12 +423,29 @@ class SdkWorker:
         except Exception as error:
             self._complain(facts, f"evidence was not written: {type(error).__name__}: {error}")
             return
+        self._hand_off(assignment, data, facts)
+
+    def _hand_off(
+        self,
+        assignment: Assignment,
+        data: bytes,
+        facts: dict[str, Any],
+        within: float | None = None,
+    ) -> None:
+        """Give the store the evidence just written, for at most `within` seconds of retrying.
+        Never raises."""
         if self._store is None:
             return
         try:
-            self._store.write(assignment.run_id, assignment.task.id, assignment.attempt_id, data)
+            self._store.write(
+                assignment.run_id, assignment.task.id, assignment.attempt_id, data, within=within
+            )
         except Exception as error:
             self._complain(facts, f"evidence was not uploaded: {type(error).__name__}: {error}")
+
+    def _logged(self, facts: dict[str, Any]) -> str:
+        """The attempt's log path as the evidence records it: relative to the run directory."""
+        return Path(facts["log"]).relative_to(self._evidence.parent).as_posix()
 
     @staticmethod
     def _complain(facts: dict[str, Any], message: str) -> None:

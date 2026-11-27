@@ -14,7 +14,7 @@ import pytest
 from scripted import ScriptedSandbox, writes
 from slice_support import scripted
 
-from bundle_fixture import seam
+from bundle_fixture import file_evidence, seam
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.identity import CommitIdentity
 from relay_controller.local import carry
@@ -23,7 +23,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_gateway.serve import Serving
-from relay_store.evidence import EvidenceStore, FileEvidence
+from relay_store.evidence import FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore
 from relay_store.records import Records
@@ -66,7 +66,7 @@ def test_no_docker_refuses_before_the_run_is_touched(
     run_id = submit_one()
     before = untouched(store, run_id)
     with pytest.raises(RefusedError, match="Docker is not available"):
-        work_run(*seam(store), run_id, month_limit_usd=LIMIT)
+        work_run(*seam(store), run_id, evidence=file_evidence(store), month_limit_usd=LIMIT)
     status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
     assert status == 2
     assert "Docker is not available" in capsys.readouterr().err
@@ -101,7 +101,7 @@ def test_a_run_that_carry_would_not_work_is_refused(
 ) -> None:
     run_id = submit_one()
     ticks = iter(range(100_000))
-    carry(*seam(store)[:3], run_id, scripted(), lambda: T0 + timedelta(seconds=next(ticks)))
+    carry(*seam(store), run_id, scripted(), lambda: T0 + timedelta(seconds=next(ticks)))
     assert store.run(run_id).state is RunState.PUBLISHING
     before = untouched(store, run_id)
     status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
@@ -154,12 +154,7 @@ def test_the_command_line_reaches_the_composition(
     seen: dict[str, Any] = {}
 
     def record_options(
-        records: Records,
-        inputs: Inputs,
-        scratch: Scratch,
-        evidence: EvidenceStore,
-        run_id: str,
-        **options: Any,
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
     ) -> RunRecord:
         seen.update(options, reference=run_id)
         return records.run(run_id)
@@ -292,6 +287,7 @@ def test_a_provider_base_is_announced_on_stderr_before_the_image_is_built(
         work_run(
             *seam(store),
             submit_one(),
+            evidence=file_evidence(store),
             month_limit_usd=LIMIT,
             api_base="http://127.0.0.1:8123",
             warn=seen.append,
@@ -459,12 +455,7 @@ def test_the_terminate_handler_is_not_installed_off_the_main_thread(
     seen: list[Any] = []
 
     def look(
-        records: Records,
-        inputs: Inputs,
-        scratch: Scratch,
-        evidence: EvidenceStore,
-        run_id: str,
-        **options: Any,
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
     ) -> RunRecord:
         seen.append(signal.getsignal(signal.SIGTERM))
         return records.run(run_id)
@@ -510,12 +501,7 @@ def test_the_store_lock_is_free_again_after_the_run_returns_and_after_it_raises(
     outcomes: list[Any] = [None, RuntimeError("the controller failed")]
 
     def carried(
-        records: Records,
-        inputs: Inputs,
-        scratch: Scratch,
-        run_id: str,
-        *args: Any,
-        **kwargs: Any,
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, *args: Any, **kwargs: Any
     ) -> RunRecord:
         outcome = outcomes.pop(0)
         if outcome is not None:
@@ -524,10 +510,13 @@ def test_the_store_lock_is_free_again_after_the_run_returns_and_after_it_raises(
 
     monkeypatch.setattr("relay_worker.run.carry", carried)
     run_id = submit_one()
-    assert work_run(*seam(store), run_id, month_limit_usd=LIMIT).run_id == run_id
+    assert (
+        work_run(*seam(store), run_id, evidence=file_evidence(store), month_limit_usd=LIMIT).run_id
+        == run_id
+    )
     assert free(store)
     with pytest.raises(RuntimeError, match="controller failed"):
-        work_run(*seam(store), run_id, month_limit_usd=LIMIT)
+        work_run(*seam(store), run_id, evidence=file_evidence(store), month_limit_usd=LIMIT)
     assert free(store)
 
 
@@ -557,7 +546,13 @@ def test_work_run_hands_the_identity_to_carry(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
     )
     with pytest.raises(KeyboardInterrupt):
-        work_run(*seam(store), submit_one(), month_limit_usd=LIMIT, identity=bot)
+        work_run(
+            *seam(store),
+            submit_one(),
+            evidence=file_evidence(store),
+            month_limit_usd=LIMIT,
+            identity=bot,
+        )
     assert seen["identity"] == bot
 
 
@@ -569,12 +564,7 @@ def test_the_candidate_scan_flag_and_variable_reach_work_run(
     seen: list[Any] = []
 
     def record_options(
-        records: Records,
-        inputs: Inputs,
-        scratch: Scratch,
-        evidence: EvidenceStore,
-        run_id: str,
-        **options: Any,
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
     ) -> RunRecord:
         seen.append(options["candidate_scan"])
         return records.run(run_id)
@@ -616,7 +606,13 @@ def test_work_run_hands_the_candidate_scan_to_carry(
     )
     scan = CandidateScan(("scanner",))
     with pytest.raises(KeyboardInterrupt):
-        work_run(*seam(store), submit_one(), month_limit_usd=LIMIT, candidate_scan=scan)
+        work_run(
+            *seam(store),
+            submit_one(),
+            evidence=file_evidence(store),
+            month_limit_usd=LIMIT,
+            candidate_scan=scan,
+        )
     assert seen["candidate_scan"] == scan
 
 

@@ -12,7 +12,6 @@ from relay_store.evidence import (
     EvidenceStore,
     FileEvidence,
     evidence_name,
-    upload_missing,
 )
 from relay_store.evidence_s3 import S3Evidence
 from relay_store.local import LocalStore
@@ -96,13 +95,6 @@ def test_every_run_is_read_with_the_run_it_belongs_to(held: Held) -> None:
 def test_a_store_with_nothing_in_it_reads_nothing(held: Held) -> None:
     assert list(held.store.read_all(RUN)) == []
     assert list(held.store.read_every()) == []
-    assert held.store.held(RUN) == frozenset()
-
-
-def test_held_names_the_attempts_a_run_has(held: Held) -> None:
-    held.store.write(RUN, "api", "api-1", attempt(RUN, "api", 1))
-    held.store.write(RUN, "cli", "cli-2", attempt(RUN, "cli", 2))
-    assert held.store.held(RUN) == {("api", "api-1"), ("cli", "cli-2")}
 
 
 def test_evidence_over_the_size_cap_is_refused_on_write(held: Held) -> None:
@@ -163,55 +155,65 @@ def test_an_object_that_names_other_ids_than_its_key_is_reported_unusable(
     assert found["api-1.json"] is not None
 
 
-def test_a_bucket_that_cannot_be_listed_is_reported_unusable(evidence_s3: S3Evidence) -> None:
-    gone = S3Evidence("relay-no-such-bucket", evidence_s3.client)
-    (found,) = gone.read_every()
-    assert found.data is None
-    with pytest.raises(StoreError):
-        gone.held(RUN)
+def test_a_missing_attempt_reads_as_none(held: Held) -> None:
+    assert held.store.read_one(RUN, "api", "api-1") is None
 
 
-def test_a_run_id_that_is_not_a_valid_shape_is_refused_on_read(evidence_s3: S3Evidence) -> None:
-    with pytest.raises(StoreError, match="is not a run id"):
-        list(evidence_s3.read_all("../x"))
-    with pytest.raises(StoreError, match="is not a run id"):
-        evidence_s3.held("../x")
+def test_one_attempt_is_read_with_a_version_that_changes_when_it_does(held: Held) -> None:
+    held.store.write(RUN, "api", "api-1", attempt(RUN, "api", 1, ledger_usd="0.01"))
+    first = held.store.read_one(RUN, "api", "api-1")
+    held.store.write(RUN, "api", "api-1", attempt(RUN, "api", 1, ledger_usd="0.02"))
+    second = held.store.read_one(RUN, "api", "api-1")
+    assert first is not None
+    assert second is not None
+    assert first.body == attempt(RUN, "api", 1, ledger_usd="0.01")
+    assert second.body == attempt(RUN, "api", 1, ledger_usd="0.02")
+    assert first.version != second.version
 
 
-def test_local_evidence_the_store_lacks_is_uploaded_once(
-    evidence_s3: S3Evidence, store: LocalStore
-) -> None:
-    local = FileEvidence(store.scratch)
-    local.write(RUN, "api", "api-1", attempt(RUN, "api", 1))
-    local.write(OTHER, "cli", "cli-1", attempt(OTHER, "cli", 1))
-    evidence_s3.write(RUN, "api", "api-1", attempt(RUN, "api", 1, ledger_usd="0.5"))
-
-    assert upload_missing(local, evidence_s3) == []
-
-    found = {item.data["attempt_id"]: item.data for item in evidence_s3.read_every() if item.data}
-    assert set(found) == {"api-1", "cli-1"}
-    assert found["api-1"]["ledger_usd"] == "0.5"
-    assert upload_missing(local, evidence_s3) == []
-    assert len(list(evidence_s3.read_every())) == 2
+def test_a_first_write_that_finds_the_attempt_already_kept_loses(held: Held) -> None:
+    assert held.store.replace(RUN, "api", "api-1", attempt(RUN, "api", 1, month="a"), None)
+    assert not held.store.replace(RUN, "api", "api-1", attempt(RUN, "api", 1, month="b"), None)
+    stored = held.store.read_one(RUN, "api", "api-1")
+    assert stored is not None
+    assert stored.body == attempt(RUN, "api", 1, month="a")
 
 
-def test_local_evidence_that_cannot_be_uploaded_is_named(
-    evidence_s3: S3Evidence, store: LocalStore
-) -> None:
-    local = FileEvidence(store.scratch)
-    local.write(RUN, "api", "api-1", attempt(RUN, "api", 1))
-    torn = store.scratch.run_directory(OTHER) / "evidence" / "ab"
-    torn.mkdir(parents=True)
-    (torn / "torn.json").write_text("{")
-    gone = S3Evidence("relay-no-such-bucket", evidence_s3.client)
+def test_a_replacement_wins_only_against_the_object_it_read(held: Held) -> None:
+    held.store.write(RUN, "api", "api-1", attempt(RUN, "api", 1, month="a"))
+    read = held.store.read_one(RUN, "api", "api-1")
+    assert read is not None
+    held.store.write(RUN, "api", "api-1", attempt(RUN, "api", 1, month="b"))
 
-    behind = upload_missing(local, gone)
+    assert not held.store.replace(
+        RUN, "api", "api-1", attempt(RUN, "api", 1, month="c"), read.version
+    )
 
-    assert len(behind) == 2
-    assert any(name.endswith("torn.json") for name in behind)
+    current = held.store.read_one(RUN, "api", "api-1")
+    assert current is not None
+    assert held.store.replace(
+        RUN, "api", "api-1", attempt(RUN, "api", 1, month="c"), current.version
+    )
+    final = held.store.read_one(RUN, "api", "api-1")
+    assert final is not None
+    assert final.body == attempt(RUN, "api", 1, month="c")
 
 
-def test_a_file_store_has_nothing_to_upload(store: LocalStore) -> None:
-    local = FileEvidence(store.scratch)
-    local.write(RUN, "api", "api-1", attempt(RUN, "api", 1))
-    assert upload_missing(local, FileEvidence(store.scratch)) == []
+def test_a_damaged_object_is_read_with_no_body_and_can_be_replaced(held: Held) -> None:
+    held.store.write(RUN, "api", "api-1", attempt(RUN, "api", 1))
+    held.replace(RUN, "api", "api-1", b"x" * (MAX_EVIDENCE_BYTES + 1))
+    stored = held.store.read_one(RUN, "api", "api-1")
+    assert stored is not None
+    assert stored.body is None
+    assert held.store.replace(RUN, "api", "api-1", attempt(RUN, "api", 1), stored.version)
+    healed = held.store.read_one(RUN, "api", "api-1")
+    assert healed is not None
+    assert healed.body == attempt(RUN, "api", 1)
+
+
+def test_a_run_id_too_long_for_an_object_key_is_refused_before_any_call(held: Held) -> None:
+    long = "a" * 1000
+    with pytest.raises(StoreError, match="too long"):
+        held.store.write(long, "api", "api-1", b"{}")
+    with pytest.raises(StoreError, match="too long"):
+        list(held.store.read_all(long))

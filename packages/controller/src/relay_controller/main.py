@@ -48,7 +48,9 @@ def main(argv: list[str] | None = None) -> int:
         script = load_script(args.script)
         backend = open_backend(args.store)
         record = carry(
-            *backend[:3],
+            backend.records,
+            backend.inputs,
+            backend.scratch,
             resolve(backend.records, args.run),
             lambda workspace: ScriptedWorker(script, workspace.commit_all),
             identity=args.commit_as,

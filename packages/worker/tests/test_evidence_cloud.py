@@ -21,12 +21,14 @@ from relay_domain.states import RunState
 from relay_gateway.admission import month_scope
 from relay_gateway.serve import Serving
 from relay_store.backend import Backend
-from relay_store.evidence import FileEvidence, upload_missing
+from relay_store.evidence import FileEvidence
 from relay_store.evidence_s3 import S3Evidence
 from relay_store.report import build
 from relay_worker import SdkWorker
+from relay_worker.evidence_sync import upload_missing
 from relay_worker.models import Evidence
 from relay_worker.run import work_run
+from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 from relay_worker.spend import prior_spend
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -49,7 +51,9 @@ def run_id(cloud: Backend, tmp_path: Path) -> str:
     return submit_slice_to(repo, cloud.records, cloud.inputs, _first_task, _only_its_check)
 
 
-def _spend_and_write(sandbox: list[ScriptedSandbox]) -> Callable[[Path, Path], int | None]:
+def _spend_and_write(
+    sandbox: list[ScriptedSandbox], during: Callable[[], None] | None
+) -> Callable[[Path, Path], int | None]:
     """An agent that makes one real model call through the gateway, then reports a candidate."""
 
     def behave(tree: Path, out: Path) -> int | None:
@@ -68,6 +72,8 @@ def _spend_and_write(sandbox: list[ScriptedSandbox]) -> Callable[[Path, Path], i
             timeout=30,
         )
         assert response.status_code == 200, response.text
+        if during is not None:
+            during()
         (tree / "src/api.txt").write_text("reach(start) lists every state reachable from start\n")
         (out / "session.json").write_text(json.dumps({"turns": 1, "subtype": "success"}))
         (out / "result.json").write_text(json.dumps(REPORT))
@@ -77,10 +83,15 @@ def _spend_and_write(sandbox: list[ScriptedSandbox]) -> Callable[[Path, Path], i
 
 
 def _carry(
-    backend: Backend, run_id: str, gateway: Serving, manifest: RunManifest, evidence: S3Evidence
+    backend: Backend,
+    run_id: str,
+    gateway: Serving,
+    manifest: RunManifest,
+    evidence: S3Evidence,
+    during: Callable[[], None] | None = None,
 ) -> None:
     sandbox: list[ScriptedSandbox] = []
-    sandbox.append(ScriptedSandbox(_spend_and_write(sandbox)))
+    sandbox.append(ScriptedSandbox(_spend_and_write(sandbox, during)))
     ticks = iter(range(100_000))
     carry(
         backend.records,
@@ -145,11 +156,11 @@ def test_an_attempt_whose_upload_failed_still_ends_and_the_next_invocation_uploa
     (log,) = (cloud.scratch.run_directory(run_id) / "evidence").rglob("*.log")
     assert "evidence was not uploaded" in log.read_text()
 
-    assert upload_missing(FileEvidence(cloud.scratch), cloud.evidence) == []
+    assert upload_missing(FileEvidence(cloud.scratch), cloud.evidence) == ([], [])
     cost = _attempt_cost(cloud, run_id)
     assert cost is not None
     assert Decimal(cost) > 0
-    assert upload_missing(FileEvidence(cloud.scratch), cloud.evidence) == []
+    assert upload_missing(FileEvidence(cloud.scratch), cloud.evidence) == ([], [])
     assert len(list(cloud.evidence.read_every())) == 1
 
 
@@ -194,7 +205,42 @@ def test_the_worker_uploads_local_evidence_the_bucket_lacks_before_it_counts_spe
     seeded: dict[str, int] = {}
     with _no_docker(monkeypatch, seeded):
         monkeypatch.setattr("relay_worker.run.carry", lambda *a, **k: cloud.records.run(run_id))
-        work_run(*cloud, run_id, month_limit_usd=LIMIT)
+        work_run(
+            cloud.records,
+            cloud.inputs,
+            cloud.scratch,
+            run_id,
+            evidence=cloud.evidence,
+            month_limit_usd=LIMIT,
+        )
 
     assert [found.run_id for found in cloud.evidence.read_every()] == [other]
     assert seeded[month_scope(month)] == 700
+
+
+def test_an_attempt_that_is_still_running_has_its_held_funds_in_the_bucket(
+    cloud: Backend,
+    run_id: str,
+    gateway: Serving,
+    manifest: RunManifest,
+    s3_endpoint: str,
+) -> None:
+    assert isinstance(cloud.evidence, S3Evidence)
+    elsewhere = S3Evidence(cloud.evidence.bucket, s3_server.client_for(s3_endpoint))
+    seen: list[tuple[str, int, int]] = []
+
+    def look() -> None:
+        (found,) = [item.data for item in elsewhere.read_all(run_id) if item.data]
+        spend = prior_spend(elsewhere, run_id, ["api"], MONTH, lambda message: None)
+        seen.append((found["detail"], found["held_nanos"], spend.month_nanos))
+
+    _carry(cloud, run_id, gateway, manifest, cloud.evidence, look)
+
+    ((detail, held, month),) = seen
+    assert detail == PROVISIONAL_DETAIL
+    assert held > 0
+    assert month == held
+    (final,) = [item.data for item in elsewhere.read_all(run_id) if item.data]
+    assert final["detail"] != PROVISIONAL_DETAIL
+    assert final["held_nanos"] == 0
+    assert not final["log"].startswith("/")

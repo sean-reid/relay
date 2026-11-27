@@ -20,15 +20,11 @@ from relay_domain.runs import RunRecord
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
-from relay_store.evidence import (
-    EVIDENCE_DIRECTORY,
-    EvidenceStore,
-    FileEvidence,
-    upload_missing,
-)
+from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.scratch import Scratch
+from relay_worker.evidence_sync import upload_missing
 from relay_worker.models import Route
 from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
 from relay_worker.spend import prior_spend
@@ -130,9 +126,9 @@ def work_run(
     records: Records,
     inputs: Inputs,
     scratch: Scratch,
-    evidence: EvidenceStore,
     run_id: str,
     *,
+    evidence: EvidenceStore,
     month_limit_usd: Decimal,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
     api_base: str | None = None,
@@ -157,7 +153,7 @@ def work_run(
     manifest = inputs.manifest(record.input_revision)
     local = scratch.run_directory(record.run_id) / EVIDENCE_DIRECTORY
     with _one_invocation(scratch):
-        unsent = upload_missing(FileEvidence(scratch), evidence)
+        behind = upload_missing(FileEvidence(scratch), evidence)
         spend = prior_spend(
             evidence,
             record.run_id,
@@ -165,7 +161,7 @@ def work_run(
             month,
             warn,
             ignore_damaged_evidence,
-            unsent,
+            behind,
         )
         sandbox = DockerSandbox(build_image())
         with serving(host=bind_address(), api_base=api_base) as gateway:
