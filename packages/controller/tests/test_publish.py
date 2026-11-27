@@ -17,6 +17,7 @@ from slice_support import OWNER, scripted, submit_local_slice
 from typer.testing import CliRunner
 
 import relay_cli.main as cli
+import relay_cli.requested as requested
 from bundle_fixture import built, file_evidence, seam
 from relay_cli.main import app
 from relay_cli.publish import (
@@ -586,7 +587,7 @@ def test_an_unexpected_failure_prints_the_class_and_nothing_else(
     def explode(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError(f"boom {TOKEN} {args!r}")
 
-    monkeypatch.setattr(cli, "publish_run", explode)
+    monkeypatch.setattr(requested, "publish_run", explode)
     result = _as_app(ready)
     assert result.exit_code == 1
     assert result.output == "publish failed unexpectedly (RuntimeError)\n"

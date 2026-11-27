@@ -207,6 +207,7 @@ def publish(
     token: str | Callable[[], str] | None = None,
     *,
     evidence: EvidenceStore,
+    note: str = "",
 ) -> Published:
     """Push the run's candidate, open or reuse its pull request, and record it on the run.
 
@@ -214,7 +215,7 @@ def publish(
     in `push_environment` and the remote defaults to HTTPS; without one it runs as the caller.
 
     Each step looks for its own result first, so a call after an interruption finishes only
-    what is left.
+    what is left. A `note` is added to the rationale of the move.
     """
     refuse_option_like(remote)
     run = records.run(run_id)
@@ -274,6 +275,8 @@ def publish(
             )
             _push(repo, where, candidate.head, branch, env)
         url = mine.url if mine else pulls.open(run.repository, branch, run.target_branch, *page)
+    if note:
+        rationale = f"{rationale}; {note}"
     records.advance(
         run,
         RunState.COMPLETED_WITH_PR,
