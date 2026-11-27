@@ -313,10 +313,12 @@ def test_a_request_without_a_credential_gets_the_envelope_a_forged_token_gets(
     )
     assert response.status_code == 401, response.text
     assert response.json() == forged.json()
+    for name in ("www-authenticate", "content-type"):
+        assert response.headers.get(name) == forged.headers.get(name)
     assert proxy.upstream.requests == []
     assert proxy.ledger.in_flight(binding.attempt_scope) == ()
     assert proxy.ledger.allowance(binding.attempt_scope).reserved == 0
-    assert proxy.events("admitted") == []
+    assert [entry for entry in proxy.gateway.audit if entry["event"] == "admitted"] == []
 
 
 def test_an_expired_or_revoked_credential_stops_working(proxy: Harness) -> None:
