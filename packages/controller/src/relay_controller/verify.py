@@ -6,6 +6,7 @@ from pathlib import Path
 
 from relay_controller.candidate_scan import CandidateScan, printable, scan_candidate
 from relay_controller.checks import LOCAL, CheckRunner, run_checks
+from relay_controller.held_out import HeldOutFiles, held_paths
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, is_reserved, may_write
@@ -49,12 +50,16 @@ def all_passed(checks: Sequence[CheckRecord]) -> bool:
     return bool(checks) and all(check.outcome is CheckOutcome.PASSED for check in checks)
 
 
+def _short(check: CheckRecord) -> str:
+    if check.held_out and check.outcome is CheckOutcome.FAILED:
+        return check.detail
+    return f"{check.check_id} {check.outcome.value}" + (
+        f" ({check.detail})" if check.detail else ""
+    )
+
+
 def describe(checks: Sequence[CheckRecord]) -> str:
-    short = [
-        f"{check.check_id} {check.outcome.value}" + (f" ({check.detail})" if check.detail else "")
-        for check in checks
-        if check.outcome is not CheckOutcome.PASSED
-    ]
+    short = [_short(check) for check in checks if check.outcome is not CheckOutcome.PASSED]
     return "; ".join(short) or "every check passed"
 
 
@@ -68,6 +73,14 @@ def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefiniti
         for path in paths
         for definition in definitions
         if any(glob_covers(pattern, path) for pattern in definition.protected_paths)
+    ]
+
+
+def held_out_problems(paths: Sequence[str], held_out: HeldOutFiles) -> list[str]:
+    return [
+        f"{printable(path)} is held out by check {check_id}: no candidate may change it"
+        for path in paths
+        for check_id in held_paths(held_out, path)
     ]
 
 
@@ -85,6 +98,7 @@ def scope_problems(
     base: str,
     candidate: str,
     protecting: Sequence[CheckDefinition],
+    held_out: HeldOutFiles | None = None,
 ) -> list[str]:
     if not workspace.has_commit(candidate):
         return [f"the candidate commit {candidate} does not exist"]
@@ -101,7 +115,12 @@ def scope_problems(
             kind = KINDS.get(change.mode, f"mode {change.mode}")
             problems.append(f"{printable(change.path)} is {kind}, not a regular file")
     paths = [change.path for change in changes]
-    return problems + reserved_problems(paths) + protected_problems(paths, protecting)
+    return (
+        problems
+        + reserved_problems(paths)
+        + protected_problems(paths, protecting)
+        + held_out_problems(paths, held_out or {})
+    )
 
 
 def checked(
@@ -112,11 +131,12 @@ def checked(
     run_directory: Path,
     evidence: str,
     runner: CheckRunner = LOCAL,
+    held_out: HeldOutFiles | None = None,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after."""
     tree = workspace.export(commit, name)
     try:
-        return run_checks(definitions, tree, commit, run_directory, evidence, runner)
+        return run_checks(definitions, tree, commit, run_directory, evidence, runner, held_out)
     finally:
         workspace.remove(tree)
 
@@ -133,8 +153,9 @@ def verify(
     protecting: Sequence[CheckDefinition],
     runner: CheckRunner = LOCAL,
     scan: CandidateScan | None = None,
+    held_out: HeldOutFiles | None = None,
 ) -> Verdict:
-    problems = scope_problems(workspace, task, base, candidate, protecting)
+    problems = scope_problems(workspace, task, base, candidate, protecting, held_out)
     if problems:
         return Verdict(problems=tuple(problems))
     scanned: tuple[CheckRecord, ...] = ()
@@ -145,5 +166,7 @@ def verify(
         scanned = (record,)
     return Verdict(
         checks=scanned
-        + checked(workspace, definitions, candidate, name, run_directory, evidence, runner)
+        + checked(
+            workspace, definitions, candidate, name, run_directory, evidence, runner, held_out
+        )
     )

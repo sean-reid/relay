@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "api-has-reach",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["grep", "-q", "reach", "src/api.txt"],
+      "timeout_seconds": 30
+    },
+    {
+      "id": "api-held-out",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["sh", "checks/hidden.sh"],
+      "timeout_seconds": 30,
+      "held_out": "heldout/iso-tests",
+      "feedback_pattern": "case-[0-9]+: expected [0-9]+"
+    },
+    {
+      "id": "api-no-overlay",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["sh", "-c", "test ! -e checks/hidden.sh"],
+      "timeout_seconds": 30
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+schema_version: "1.0"
+project_id: held-out
+source:
+  repository: "OWNER/REPO"
+  commit: "1111111111111111111111111111111111111111"
+  target_branch: main
+brief: brief.md
+context: context.json
+policy:
+  project_profile: personal-standard@1
+  autonomy: routine_choices
+  publication: pull_request_only
+  scope_changes: ask_owner
+  theorem_meaning_changes: ask_owner
+budget:
+  total_usd: "6.00"
+  model_usd: "5.00"
+  compute_usd: "0.50"
+  other_usd: "0.50"
+  verification_model_reserve_usd: "1.00"
+execution:
+  max_parallel_tasks: 1
+  deadline_hours: 24
+  max_attempt_hours: 1
+  max_infrastructure_retries: 1
+  max_semantic_attempts_per_task: 2
+tasks:
+  - id: api
+    kind: code
+    environment: shell@project
+    goal: "Describe the reach function in the API notes."
+    writable_paths: ["src/**"]
+    model_budget_usd: "1.00"
+    route_policy: standard-code@1
+    acceptance_checks: [api-has-reach, api-held-out, api-no-overlay]
+acceptance:
+  checks_manifest: acceptance.json
+  require_all_tasks: true
+  require_integrated_candidate_checks: true
+  require_complete_audit: true

@@ -23,6 +23,7 @@ from relay_controller.verify import (
     all_passed,
     checked,
     describe,
+    held_out_problems,
     protected_problems,
     reserved_problems,
     verify,
@@ -337,6 +338,7 @@ class _Session(Session):
                 self._run_definitions(),
                 self.runner,
                 self.candidate_scan,
+                self.held_out,
             )
         except GitError as error:
             self._turn_down(record, attempt, error)
@@ -426,7 +428,11 @@ class _Session(Session):
         definitions = self._run_definitions()
         try:
             changed = self.workspace.changed_paths(self.record.source_commit, candidate.head)
-            violations = reserved_problems(changed) + protected_problems(changed, definitions)
+            violations = (
+                reserved_problems(changed)
+                + protected_problems(changed, definitions)
+                + held_out_problems(changed, self.held_out)
+            )
         except GitError as error:
             return self._move_run(
                 RunState.FAILED, f"git could not process the combined candidate: {error}"
@@ -450,6 +456,7 @@ class _Session(Session):
             self.directory,
             "combined",
             self.runner,
+            self.held_out,
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):

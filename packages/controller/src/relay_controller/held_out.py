@@ -1,0 +1,135 @@
+"""Held-out check files: laid over a copy of an export for one check, and the feedback it may give."""
+
+import contextlib
+import json
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
+
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.bundle import BundleIndex
+from relay_domain.held_out import landings, overlaps
+
+HeldOutFiles = Mapping[str, Mapping[str, Path]]
+
+MAX_SCANNED_BYTES = 1 << 20
+MAX_LINE_CHARS = 4096
+MAX_MATCHES = 20
+MAX_MATCH_CHARS = 200
+MATCH_TIMEOUT_SECONDS = 5
+
+_MATCHER = """
+import json, re, sys
+pattern, lines, shown, width = json.loads(sys.stdin.read())
+found = {}
+for line in lines:
+    for match in re.finditer(pattern, line):
+        if match.group(0):
+            found.setdefault(match.group(0), None)
+names = list(found)
+json.dump([[name[:width] for name in names[:shown]], max(len(names) - shown, 0)], sys.stdout)
+"""
+
+
+class OverlayError(Exception):
+    pass
+
+
+def collect(
+    acceptance: AcceptanceManifest, index: BundleIndex, resolve: Callable[[str], Path]
+) -> dict[str, dict[str, Path]]:
+    """For each held-out check, the stored file behind every path it lands in a tree."""
+    return {
+        check.id: {
+            landing: resolve(entry.path) for landing, entry in landings(check, index.files).items()
+        }
+        for check in acceptance.checks
+        if check.held_out
+    }
+
+
+def held_paths(files: HeldOutFiles, path: str) -> list[str]:
+    """The checks that hold out `path`, or something under it or above it."""
+    return [
+        check_id
+        for check_id, landed in files.items()
+        if any(overlaps(path, landing) for landing in landed)
+    ]
+
+
+def _lay(tree: Path, files: Mapping[str, Path]) -> None:
+    for landing, source in sorted(files.items()):
+        parent = tree
+        for part in Path(landing).parent.parts:
+            parent = parent / part
+            try:
+                mode = parent.lstat().st_mode
+            except FileNotFoundError:
+                parent.mkdir()
+                continue
+            if not stat.S_ISDIR(mode):
+                raise OverlayError(f"{parent.relative_to(tree)} is not a plain directory")
+        target = parent / Path(landing).name
+        if target.exists() or target.is_symlink():
+            raise OverlayError(f"{landing} already exists in the tree")
+        shutil.copyfile(source, target)
+        target.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
+
+
+@contextlib.contextmanager
+def laid_over(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
+    """A copy of `tree` with `files` laid over it, removed on exit; `tree` is not changed."""
+    scratch = Path(tempfile.mkdtemp(prefix="relay-held-out-"))
+    try:
+        copy = scratch / tree.name
+        try:
+            shutil.copytree(tree, copy, symlinks=True)
+            _lay(copy, files)
+        except OSError as error:
+            raise OverlayError(error.strerror or str(error)) from error
+        yield copy
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _matches(pattern: str, output: bytes) -> tuple[list[str], int]:
+    """Each distinct match of `pattern`, whole, within the first MiB of output, line by line.
+
+    The matcher runs in a child process with a deadline, so a pattern that backtracks
+    without end gives no matches instead of stopping verification.
+    """
+    lines = [
+        line[:MAX_LINE_CHARS]
+        for line in output[:MAX_SCANNED_BYTES].decode(errors="replace").splitlines()
+    ]
+    request = json.dumps([pattern, lines, MAX_MATCHES, MAX_MATCH_CHARS]).encode()
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", _MATCHER],
+            input=request,
+            capture_output=True,
+            timeout=MATCH_TIMEOUT_SECONDS,
+            check=False,
+        )
+        if done.returncode != 0:
+            return [], 0
+        shown, left = json.loads(done.stdout)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return [], 0
+    return [str(item) for item in shown], int(left)
+
+
+def limited_feedback(check_id: str, pattern: str | None, output: bytes) -> str:
+    """What the worker may be told about a failed held-out check: that it failed, and the
+    matches of its feedback pattern, never the output."""
+    lines = [f"held-out check {check_id} failed"]
+    if pattern is not None:
+        shown, left = _matches(pattern, output)
+        lines += shown
+        if left:
+            lines.append(f"and {left} more not shown")
+    return "\n".join(lines)

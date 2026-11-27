@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.held_out import HeldOutFiles, collect
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
@@ -70,6 +71,11 @@ class Session:
         self.manifest = inputs.manifest(self.revision)
         checks = inputs.input_file(self.revision, self.manifest.acceptance.checks_manifest)
         self.acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+        self.held_out: HeldOutFiles = collect(
+            self.acceptance,
+            inputs.index(self.revision),
+            lambda path: inputs.input_file(self.revision, path),
+        )
         self.brief = inputs.input_file(self.revision, self.manifest.brief).read_text("utf-8")
         self.directory = scratch.run_directory(self.run_id)
         self.workspace = Workspace(scratch.workspace(self.run_id), record.submitted_at, identity)
