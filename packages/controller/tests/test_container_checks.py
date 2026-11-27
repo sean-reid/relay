@@ -109,7 +109,7 @@ def test_a_run_is_carried_with_every_check_in_a_container(
     repo: Repo, store: LocalStore, submit_slice: Submit, clock: Clock, runner: ContainerRunner
 ) -> None:
     run_id = submit_slice()
-    run = carry(*seam(store), run_id, scripted(), clock, runner)
+    run = carry(*seam(store)[:3], run_id, scripted(), clock, runner)
     assert run.state is RunState.PUBLISHING
     states = {task.task_id: task.state for task in store.tasks(run_id)}
     assert set(states.values()) == {TaskState.ACCEPTED}

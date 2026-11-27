@@ -3,17 +3,15 @@
 import re
 from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from relay_domain.base import Contract
 from relay_domain.events import EntityKind, Event
 from relay_domain.states import RunState
-from relay_store.evidence import EVIDENCE_DIRECTORY, read_evidence
+from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
 from relay_store.records import Records
-from relay_store.scratch import Scratch
 
 OWNER_ZONE = ZoneInfo("America/Los_Angeles")
 EVIDENCE_COUNTS = ("turns", "requests", "input_tokens", "output_tokens")
@@ -21,13 +19,13 @@ EVIDENCE_TEXT = ("model", "effort")
 USD = re.compile(r"\d{1,15}\.\d{2,12}")
 
 
-def build(records: Records, inputs: Inputs, scratch: Scratch, run_id: str) -> dict[str, Any]:
+def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str) -> dict[str, Any]:
     """The run record, its tasks and attempts, its candidate, inputs, and history, as data."""
     run = records.run(run_id)
     manifest = inputs.manifest(run.input_revision)
     held = {record.task_id: record for record in records.tasks(run.run_id)}
     candidate = records.candidate(run.run_id)
-    evidence = _evidence(scratch.run_directory(run.run_id) / EVIDENCE_DIRECTORY)
+    metered = _evidence(evidence, run.run_id)
     return {
         "run": run.model_dump(mode="json"),
         "tasks": [
@@ -43,7 +41,7 @@ def build(records: Records, inputs: Inputs, scratch: Scratch, run_id: str) -> di
                 "attempts": [
                     {
                         **attempt.model_dump(mode="json"),
-                        "evidence": evidence.get((attempt.task_id, attempt.attempt_id)),
+                        "evidence": metered.get((attempt.task_id, attempt.attempt_id)),
                     }
                     for attempt in records.attempts(run.run_id, task.id)
                 ],
@@ -57,14 +55,14 @@ def build(records: Records, inputs: Inputs, scratch: Scratch, run_id: str) -> di
     }
 
 
-def _evidence(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
+def _evidence(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
     """What each attempt's evidence file says, keyed by the task and attempt ids inside it.
 
     A file that cannot be read, or a field of the wrong type, leaves that attempt's cells empty
     and nothing else.
     """
     found: dict[tuple[str, str], dict[str, Any]] = {}
-    for _, data in read_evidence(directory):
+    for _, _, data in evidence.read_all(run_id):
         if data is None:
             continue
         task, attempt = data.get("task_id"), data.get("attempt_id")

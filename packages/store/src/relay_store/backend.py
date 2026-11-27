@@ -1,4 +1,4 @@
-"""The three halves a run is carried with, and how a process chooses them."""
+"""The halves a run is carried with, and how a process chooses them."""
 
 import ipaddress
 import os
@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from relay_store.clients import dynamodb_client, s3_client
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import StoreError
+from relay_store.evidence import EvidenceStore, FileEvidence
+from relay_store.evidence_s3 import S3Evidence
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore, default_root
 from relay_store.records import Records
@@ -20,6 +22,7 @@ from relay_store.scratch import Scratch
 STORE = "RELAY_STORE"
 TABLE = "RELAY_TABLE_NAME"
 BUCKET = "RELAY_INPUTS_BUCKET"
+EVIDENCE_BUCKET = "RELAY_EVIDENCE_BUCKET"
 WORK = "RELAY_WORK"
 DYNAMODB_ENDPOINT = "RELAY_AWS_ENDPOINT_DYNAMODB"
 S3_ENDPOINT = "RELAY_AWS_ENDPOINT_S3"
@@ -29,26 +32,29 @@ class Backend(NamedTuple):
     records: Records
     inputs: Inputs
     scratch: Scratch
+    evidence: EvidenceStore
 
 
 def file_backend(root: Path) -> Backend:
-    """The file store: records, inputs, and scratch all under `root`."""
+    """The file store: records, inputs, scratch, and evidence all under `root`."""
     store = LocalStore(root)
-    return Backend(store, store, store.scratch)
+    return Backend(store, store, store.scratch, FileEvidence(store.scratch))
 
 
 def cloud_backend(
     table: str,
     bucket: str,
+    evidence_bucket: str,
     work: Path,
     dynamodb_endpoint: str | None = None,
     s3_endpoint: str | None = None,
 ) -> Backend:
-    """Records in DynamoDB and inputs in S3, with scratch and the input cache under `work`."""
+    """Records in DynamoDB, inputs and evidence in S3, scratch and the input cache under `work`."""
     _private(work)
     records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint))
-    inputs = S3Inputs(bucket, s3_client(s3_endpoint), work / "inputs")
-    return Backend(records, inputs, Scratch(work))
+    client = s3_client(s3_endpoint)
+    inputs = S3Inputs(bucket, client, work / "inputs")
+    return Backend(records, inputs, Scratch(work), S3Evidence(evidence_bucket, client))
 
 
 def _private(directory: Path) -> None:
@@ -82,26 +88,34 @@ def _endpoint(environ: Mapping[str, str], name: str) -> str | None:
 def open_backend(store: Path | None, environ: Mapping[str, str] = os.environ) -> Backend:
     """The backend `--store` and the environment select.
 
-    `--store` and RELAY_STORE name the file store. Without either, RELAY_TABLE_NAME and
-    RELAY_INPUTS_BUCKET together name DynamoDB and S3, and neither is the default file store.
+    `--store` and RELAY_STORE name the file store. Without either, RELAY_TABLE_NAME,
+    RELAY_INPUTS_BUCKET, and RELAY_EVIDENCE_BUCKET together name DynamoDB and S3, and neither
+    is the default file store.
     """
     table, bucket = environ.get(TABLE), environ.get(BUCKET)
+    evidence = environ.get(EVIDENCE_BUCKET)
     if store is not None:
         return file_backend(store)
     if environ.get(STORE):
-        if table or bucket:
-            raise StoreError(f"{STORE} and {TABLE} or {BUCKET} are both set; unset one")
+        if table or bucket or evidence:
+            raise StoreError(
+                f"{STORE} and {TABLE}, {BUCKET}, or {EVIDENCE_BUCKET} are both set; unset one"
+            )
         return file_backend(Path(environ[STORE]))
-    if table and bucket:
+    if table and bucket and evidence:
         work = Path(environ.get(WORK) or Path.home() / ".relay" / "work")
         return cloud_backend(
             table,
             bucket,
+            evidence,
             work,
             _endpoint(environ, DYNAMODB_ENDPOINT),
             _endpoint(environ, S3_ENDPOINT),
         )
-    if table or bucket:
-        missing = BUCKET if table else TABLE
-        raise StoreError(f"{TABLE} and {BUCKET} go together; {missing} is not set")
+    if table or bucket or evidence:
+        names = {TABLE: table, BUCKET: bucket, EVIDENCE_BUCKET: evidence}
+        missing = next(name for name, value in names.items() if not value)
+        raise StoreError(
+            f"{TABLE}, {BUCKET}, and {EVIDENCE_BUCKET} go together; {missing} is not set"
+        )
     return file_backend(default_root())

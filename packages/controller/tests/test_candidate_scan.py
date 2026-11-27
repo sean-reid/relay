@@ -17,7 +17,7 @@ from slice_support import (
     submit_local_slice,
 )
 
-from bundle_fixture import seam
+from bundle_fixture import built, seam
 from relay_controller.candidate_scan import CandidateScan, parse_command
 from relay_controller.local import carry
 from relay_controller.main import main
@@ -27,7 +27,7 @@ from relay_domain.acceptance import CheckOutcome
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.gitio import git
 from relay_store.local import LocalStore
-from relay_store.report import build, render
+from relay_store.report import render
 from repo_fixture import Repo
 
 SCANNER = """#!/bin/sh
@@ -97,7 +97,7 @@ def test_a_clean_candidate_passes_and_the_scanner_sees_only_added_lines(
         (tree / "src" / "api.txt").write_text("reach\n")
 
     run = carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=append),
         clock,
@@ -155,7 +155,9 @@ def test_a_candidate_adding_the_marker_is_refused_and_the_feedback_carries_the_m
         workers.append(Retrying(workspace))
         return workers[0]
 
-    run = carry(*seam(store), run_id, make, clock, candidate_scan=CandidateScan((str(program),)))
+    run = carry(
+        *seam(store)[:3], run_id, make, clock, candidate_scan=CandidateScan((str(program),))
+    )
     assert run.state is RunState.PUBLISHING
     first, second = api_attempts(store, run_id)
     assert (first.state, first.failure_category) == (
@@ -170,7 +172,7 @@ def test_a_candidate_adding_the_marker_is_refused_and_the_feedback_carries_the_m
     assert workers[0].feedback[0] == ()
     assert "found forbidden in src/notes.txt" in workers[0].feedback[1][0]
     assert second.state is AttemptState.ACCEPTED
-    assert "candidate-scan failed" in render(build(*seam(store), run_id))
+    assert "candidate-scan failed" in render(built(store, run_id))
 
 
 def test_a_forbidden_commit_subject_is_refused(
@@ -185,7 +187,7 @@ def test_a_forbidden_commit_subject_is_refused(
 
         return Planting(commit, {"api": plant_files()})
 
-    carry(*seam(store), run_id, make, clock, candidate_scan=CandidateScan((str(program),)))
+    carry(*seam(store)[:3], run_id, make, clock, candidate_scan=CandidateScan((str(program),)))
     first, *_ = api_attempts(store, run_id)
     assert first.state is AttemptState.REJECTED
     assert "found forbidden in COMMIT_SUBJECT" in first.detail
@@ -196,7 +198,7 @@ def test_a_missing_scanner_is_an_environment_error_not_a_failed_candidate(
 ) -> None:
     run_id = submit_slice()
     run = carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         scripted(),
         clock,
@@ -223,7 +225,7 @@ def test_paths_that_start_with_a_dash_are_not_read_as_options(
     run_id = submit_slice(manifest=everywhere)
     plant = plant_files(**{"-rf": "plain\n", "-dir/-x.txt": "nested\n", "ok.txt": "fine\n"})
     run = carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=plant),
         clock,
@@ -271,7 +273,7 @@ def test_a_scanner_that_times_out_fails_the_candidate_and_uses_an_attempt(
 
     started = time.monotonic()
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         make,
         clock,
@@ -299,7 +301,7 @@ def test_a_scan_does_not_run_when_the_scope_checks_fail(
     program, record = scanner
     run_id = submit_slice()
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=plant_files(**{"elsewhere.txt": "x\n"})),
         clock,
@@ -369,7 +371,7 @@ def test_paths_that_would_share_a_place_in_the_scan_are_refused_unscanned(
     program, record = scanner
     run_id = submit_slice(manifest=everywhere)
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         blobs(dict.fromkeys(paths, "forbidden\n")),
         clock,
@@ -404,7 +406,7 @@ def test_a_change_past_the_caps_is_refused_with_the_reason(
     program, record = scanner
     run_id = submit_slice()
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=plant_files(**files)),
         clock,
@@ -433,7 +435,7 @@ def test_a_candidate_that_only_deletes_still_gives_the_scanner_the_subject(
         (tree / "src" / "old.txt").unlink()
 
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=delete),
         clock,
@@ -458,7 +460,7 @@ def test_control_characters_in_the_scanner_output_do_not_reach_the_feedback(
     program.chmod(0o755)
     run_id = submit_slice()
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         scripted(),
         clock,
@@ -474,7 +476,7 @@ def test_without_a_scan_the_record_holds_only_the_manifest_checks(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
     run_id = submit_slice()
-    carry(*seam(store), run_id, scripted(), clock)
+    carry(*seam(store)[:3], run_id, scripted(), clock)
     [attempt] = api_attempts(store, run_id)
     assert [c.check_id for c in attempt.checks] == ["api-has-reach"]
 
@@ -533,7 +535,7 @@ def test_a_text_file_with_a_nul_byte_is_still_scanned(
         (tree / "src" / "api.txt").write_bytes(b"\0\0 forbidden\n")
 
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=plant),
         clock,
@@ -559,7 +561,7 @@ def test_added_lines_that_look_like_diff_syntax_reach_the_scanner_under_their_ow
         }
     )
     run = carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=plant),
         clock,
@@ -592,7 +594,7 @@ def test_a_symlink_replaced_by_a_file_is_scanned_as_the_file(
         (tree / "src" / "api.txt").write_text("reach\n")
 
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=plant),
         clock,
@@ -616,7 +618,7 @@ def test_a_file_replaced_by_a_symlink_is_refused_before_the_scan(
         (tree / "src" / "api.txt").symlink_to("../README.md")
 
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=plant),
         clock,
@@ -634,7 +636,7 @@ def test_paths_in_a_refusal_are_printable_ascii_and_the_record_serialises(
     run_id = submit_slice(manifest=everywhere)
     odd = "src/A\x1b[31m\nb\u202e"
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         blobs({odd: "x\n", odd.lower(): "y\n"}),
         clock,
@@ -657,7 +659,7 @@ def test_a_name_the_filesystem_cannot_hold_is_a_printable_refusal(
     program.chmod(0o755)
     run_id = submit_slice(manifest=everywhere)
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         blobs({"src/" + "x" * 300 + "\x1b": "x\n"}),
         clock,
@@ -675,7 +677,7 @@ def test_too_many_bytes_of_path_names_is_too_large_to_scan(
     program, record = scanner
     run_id = submit_slice()
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         planting(api=plant_files(**{"src/a-long-enough-name.txt": "x\n"})),
         clock,
@@ -702,7 +704,9 @@ def test_a_git_failure_in_the_diff_stream_refuses_the_candidate_and_spends_an_at
 
     monkeypatch.setattr(Workspace, "_stream", failing)
     run_id = submit_slice()
-    carry(*seam(store), run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),)))
+    carry(
+        *seam(store)[:3], run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),))
+    )
     first, *_ = api_attempts(store, run_id)
     assert first.failure_category is FailureCategory.SEMANTIC
     assert first.detail.startswith("git could not process the candidate: git rev-parse failed")
@@ -719,7 +723,9 @@ def test_invisible_formatting_characters_are_dropped_from_the_feedback(
     )
     program.chmod(0o755)
     run_id = submit_slice()
-    carry(*seam(store), run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),)))
+    carry(
+        *seam(store)[:3], run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),))
+    )
     first, *_ = api_attempts(store, run_id)
     assert first.detail.endswith("abcd)")
 
@@ -730,7 +736,7 @@ def test_a_name_that_is_not_utf8_collides_and_is_reported_in_ascii(
     program, _ = scanner
     run_id = submit_slice(manifest=everywhere)
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         blobs({"src/\udcffA": "x\n", "src/\udcffa": "y\n"}),
         clock,
@@ -749,7 +755,7 @@ def test_a_scope_refusal_names_a_non_utf8_path_in_ascii(
     program, _ = scanner
     run_id = submit_slice()
     carry(
-        *seam(store),
+        *seam(store)[:3],
         run_id,
         blobs({"other/\udcff\x1b": "x\n"}),
         clock,

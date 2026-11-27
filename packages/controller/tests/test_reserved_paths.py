@@ -89,7 +89,7 @@ def test_a_candidate_touching_a_reserved_path_is_refused(
     path: str,
 ) -> None:
     run_id = submit_slice(manifest=writable_everywhere)
-    run = carry(*seam(store), run_id, planting(api=plant), clock)
+    run = carry(*seam(store)[:3], run_id, planting(api=plant), clock)
     assert run.state is RunState.INCOMPLETE
     assert refusal(store, run_id) == f"{path} is reserved: no candidate may change it"
 
@@ -98,7 +98,7 @@ def test_a_case_variant_of_a_reserved_path_is_refused(
     store: LocalStore, submit_slice: Submit, clock: Clock, reserved_repo: Repo
 ) -> None:
     run_id = submit_slice(manifest=writable_everywhere)
-    carry(*seam(store), run_id, planting(api=add("Notes/agents.MD")), clock)
+    carry(*seam(store)[:3], run_id, planting(api=add("Notes/agents.MD")), clock)
     assert refusal(store, run_id) == "Notes/agents.MD is reserved: no candidate may change it"
 
 
@@ -106,7 +106,7 @@ def test_a_candidate_that_leaves_the_reserved_paths_alone_passes(
     store: LocalStore, submit_slice: Submit, clock: Clock, reserved_repo: Repo
 ) -> None:
     run_id = submit_slice(manifest=writable_everywhere)
-    run = carry(*seam(store), run_id, scripted(), clock)
+    run = carry(*seam(store)[:3], run_id, scripted(), clock)
     assert run.state is RunState.PUBLISHING
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
 
@@ -127,7 +127,7 @@ def test_the_combined_check_refuses_a_branch_that_changed_a_reserved_path(
         (tree / "CHANGELOG.md").write_text("edited\n")
         (tree / "src" / "api.txt").write_text("reach\n")
 
-    run = carry(*seam(store), run_id, planting(api=plant), clock)
+    run = carry(*seam(store)[:3], run_id, planting(api=plant), clock)
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
     assert run.state is RunState.FAILED
     assert store.events(run_id)[-1].rationale == (
@@ -141,5 +141,5 @@ def test_a_new_plain_file_with_a_reserved_directory_name_is_refused(
     store: LocalStore, submit_slice: Submit, clock: Clock, name: str
 ) -> None:
     run_id = submit_slice(manifest=writable_everywhere)
-    carry(*seam(store), run_id, planting(api=add(name)), clock)
+    carry(*seam(store)[:3], run_id, planting(api=add(name)), clock)
     assert refusal(store, run_id) == f"{name} is reserved: no candidate may change it"

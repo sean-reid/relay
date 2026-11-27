@@ -38,7 +38,7 @@ def test_a_run_is_carried_from_submit_to_publishing(
     run_id = submit_slice_to(repo, backend.records, backend.inputs)
     assert backend.records.run(run_id).state is RunState.QUEUED
 
-    run = carry(*backend, run_id, scripted(), clock)
+    run = carry(*backend[:3], run_id, scripted(), clock)
     assert run.state is RunState.PUBLISHING
     assert backend.records.run(run_id) == run
     tasks = backend.records.tasks(run_id)
@@ -67,9 +67,9 @@ def test_carrying_a_publishing_run_again_changes_nothing(
     backend: Backend, repo: Repo, clock: Clock
 ) -> None:
     run_id = submit_slice_to(repo, backend.records, backend.inputs)
-    first = carry(*backend, run_id, scripted(), clock)
+    first = carry(*backend[:3], run_id, scripted(), clock)
     events = backend.records.events(run_id)
-    assert carry(*backend, run_id, scripted(), clock) == first
+    assert carry(*backend[:3], run_id, scripted(), clock) == first
     assert backend.records.events(run_id) == events
 
 
@@ -78,7 +78,7 @@ def test_a_run_that_does_not_exist_is_refused_without_leaving_a_directory(
 ) -> None:
     run_id = "11111111-2222-4333-8444-555555555555"
     with pytest.raises(UnknownRunError):
-        carry(*backend, run_id, scripted(), clock)
+        carry(*backend[:3], run_id, scripted(), clock)
     assert not backend.scratch.run_directory(run_id).exists()
 
 

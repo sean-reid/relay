@@ -23,6 +23,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_gateway.serve import Serving
+from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore
 from relay_store.records import Records
@@ -100,7 +101,7 @@ def test_a_run_that_carry_would_not_work_is_refused(
 ) -> None:
     run_id = submit_one()
     ticks = iter(range(100_000))
-    carry(*seam(store), run_id, scripted(), lambda: T0 + timedelta(seconds=next(ticks)))
+    carry(*seam(store)[:3], run_id, scripted(), lambda: T0 + timedelta(seconds=next(ticks)))
     assert store.run(run_id).state is RunState.PUBLISHING
     before = untouched(store, run_id)
     status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
@@ -153,7 +154,12 @@ def test_the_command_line_reaches_the_composition(
     seen: dict[str, Any] = {}
 
     def record_options(
-        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
+        records: Records,
+        inputs: Inputs,
+        scratch: Scratch,
+        evidence: EvidenceStore,
+        run_id: str,
+        **options: Any,
     ) -> RunRecord:
         seen.update(options, reference=run_id)
         return records.run(run_id)
@@ -368,7 +374,7 @@ def test_a_summary_line_carries_no_control_characters_and_a_fifo_cannot_stall_it
     (directory / "a.json").write_text(evidence.model_dump_json())
     os.mkfifo(directory / "pipe.json")
     (directory / "folder.json").mkdir()
-    (line,) = attempt_lines(store, store.scratch, run_id)
+    (line,) = attempt_lines(store, FileEvidence(store.scratch), run_id)
     assert line.isprintable()
     assert "\x1b" not in line
     assert "m[0m  medium" in line
@@ -453,7 +459,12 @@ def test_the_terminate_handler_is_not_installed_off_the_main_thread(
     seen: list[Any] = []
 
     def look(
-        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
+        records: Records,
+        inputs: Inputs,
+        scratch: Scratch,
+        evidence: EvidenceStore,
+        run_id: str,
+        **options: Any,
     ) -> RunRecord:
         seen.append(signal.getsignal(signal.SIGTERM))
         return records.run(run_id)
@@ -499,7 +510,12 @@ def test_the_store_lock_is_free_again_after_the_run_returns_and_after_it_raises(
     outcomes: list[Any] = [None, RuntimeError("the controller failed")]
 
     def carried(
-        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, *args: Any, **kwargs: Any
+        records: Records,
+        inputs: Inputs,
+        scratch: Scratch,
+        run_id: str,
+        *args: Any,
+        **kwargs: Any,
     ) -> RunRecord:
         outcome = outcomes.pop(0)
         if outcome is not None:
@@ -553,7 +569,12 @@ def test_the_candidate_scan_flag_and_variable_reach_work_run(
     seen: list[Any] = []
 
     def record_options(
-        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
+        records: Records,
+        inputs: Inputs,
+        scratch: Scratch,
+        evidence: EvidenceStore,
+        run_id: str,
+        **options: Any,
     ) -> RunRecord:
         seen.append(options["candidate_scan"])
         return records.run(run_id)

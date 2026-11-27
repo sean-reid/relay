@@ -1,11 +1,9 @@
 """A worker that runs each attempt as an agent session in a sandbox behind the metering gateway."""
 
-import hashlib
 import json
 import logging
 import math
 import os
-import re
 import signal
 import stat
 import tempfile
@@ -30,6 +28,7 @@ from relay_domain.results import ResultStatus, TaskResult
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
+from relay_store.evidence import EvidenceStore, evidence_stem
 from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route, SessionFile
 from relay_worker.sandbox import IN_DIR, Sandbox
 
@@ -148,13 +147,6 @@ def _report(out: Path) -> Report:
         raise WorkerCrashError(f"the agent's result.json is invalid: {detail}") from error
 
 
-def evidence_name(raw: str) -> str:
-    """A file name for an id: a readable lower-case prefix plus a hash of the raw id, so names
-    are never dot-only, never collide across case, and differ whenever the ids do."""
-    prefix = re.sub(r"[^a-z0-9_-]", "_", raw.lower())[:40]
-    return f"{prefix}-{hashlib.sha256(raw.encode()).hexdigest()[:12]}"
-
-
 def _subject(task: Task, report: Report) -> tuple[str, bool]:
     """The commit subject, and whether the worker's own words were refused and replaced."""
     chosen = choose(
@@ -179,6 +171,7 @@ class SdkWorker:
         execution: Execution,
         month_limit_usd: Decimal,
         evidence_dir: Path,
+        evidence: EvidenceStore | None = None,
         routes: Mapping[str, Route] = DEFAULT_ROUTES,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         month: str | None = None,
@@ -191,6 +184,7 @@ class SdkWorker:
         self._timeout = execution.max_attempt_hours * 3600
         self._month_nanos = to_nanos(month_limit_usd)
         self._evidence = evidence_dir
+        self._store = evidence
         self._routes = dict(routes)
         self._clock = clock
         for policy, route in self._routes.items():
@@ -216,11 +210,7 @@ class SdkWorker:
             run=to_nanos(self._budget.model_usd),
             month=self._month_nanos,
         )
-        stem = (
-            self._evidence
-            / evidence_name(assignment.run_id)
-            / evidence_name(f"{task.id}-{assignment.attempt_id}")
-        )
+        stem = evidence_stem(self._evidence, assignment.run_id, task.id, assignment.attempt_id)
         stem.parent.mkdir(parents=True, exist_ok=True)
         for directory in (stem.parent, stem.parent.parent, stem.parent.parent.parent):
             _sync_directory(directory)
@@ -391,7 +381,7 @@ class SdkWorker:
 
     def _write(
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
-    ) -> None:
+    ) -> bytes:
         """Replace the attempt's evidence file whole, or leave the earlier one standing."""
         evidence = Evidence(
             run_id=assignment.run_id,
@@ -405,6 +395,7 @@ class SdkWorker:
             **facts,
         )
         text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
+        data = text.encode()
         target = _beside(stem, ".json")
         scratch = _beside(stem, ".json.tmp")
         try:
@@ -418,15 +409,23 @@ class SdkWorker:
             with suppress(OSError):
                 scratch.unlink()
             raise
+        return data
 
     def _record(
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
     ) -> None:
-        """Write the attempt's evidence file. Never raises."""
+        """Write the attempt's evidence file and hand it to the store. Never raises."""
         try:
-            self._write(assignment, route, stem, facts)
+            data = self._write(assignment, route, stem, facts)
         except Exception as error:
             self._complain(facts, f"evidence was not written: {type(error).__name__}: {error}")
+            return
+        if self._store is None:
+            return
+        try:
+            self._store.write(assignment.run_id, assignment.task.id, assignment.attempt_id, data)
+        except Exception as error:
+            self._complain(facts, f"evidence was not uploaded: {type(error).__name__}: {error}")
 
     @staticmethod
     def _complain(facts: dict[str, Any], message: str) -> None:

@@ -17,7 +17,7 @@ from slice_support import OWNER, scripted, submit_local_slice
 from typer.testing import CliRunner
 
 import relay_cli.main as cli
-from bundle_fixture import seam
+from bundle_fixture import built, seam
 from relay_cli.main import app
 from relay_cli.publish import (
     PublishError,
@@ -34,7 +34,7 @@ from relay_domain.conventional import ChangeType
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store.local import CANDIDATE_FILE, RUN_RECORD_FILE, LocalStore
-from relay_store.report import build, render, status
+from relay_store.report import render, status
 from repo_fixture import Repo, isolated_git
 
 NOW = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
@@ -70,7 +70,7 @@ def carried(tmp_path_factory: pytest.TempPathFactory) -> Template:
         run_id = submit_local_slice(repo, store)
         ticks = iter(range(100_000))
         run = carry(
-            *seam(store), run_id, scripted(), lambda: START + timedelta(seconds=next(ticks))
+            *seam(store)[:3], run_id, scripted(), lambda: START + timedelta(seconds=next(ticks))
         )
         assert run.state is RunState.PUBLISHING
         remote = root / "remote.git"
@@ -157,7 +157,7 @@ def test_a_publishing_run_is_pushed_opened_and_moved(ready: Published) -> None:
 
 def test_the_report_and_status_show_the_pull_request(ready: Published) -> None:
     url = ready.go()
-    data = build(*seam(ready.store), ready.run_id)
+    data = built(ready.store, ready.run_id)
     assert data["pull_request"] == url
     assert f"pull request  {url}" in status(data)
     assert f"- Pull request {url}" in render(data)
@@ -739,12 +739,12 @@ def test_the_published_body_shows_the_state_the_run_reaches(ready: Published) ->
     (pull,) = ready.pulls.opened
     assert "- State: completed_with_pr\n" in pull.body
     assert "- State: publishing" not in pull.body
-    stored = render(build(*seam(ready.store), ready.run_id))
+    stored = render(built(ready.store, ready.run_id))
     assert "- State: completed_with_pr (version" in stored
 
 
 def test_a_report_on_a_publishing_run_still_says_publishing(ready: Published) -> None:
-    data = build(*seam(ready.store), ready.run_id)
+    data = built(ready.store, ready.run_id)
     assert "- State: publishing (version" in render(data)
     assert "state      publishing (version" in status(data)
     assert "- State: completed_with_pr\n" in render(data, RunState.COMPLETED_WITH_PR)
@@ -761,7 +761,7 @@ def test_the_note_about_a_moved_target_comes_first(ready: Published) -> None:
 
 
 def _single(ready: Published, summary: str, **result: Any) -> tuple[Any, Any]:
-    data = copy.deepcopy(build(*seam(ready.store), ready.run_id))
+    data = copy.deepcopy(built(ready.store, ready.run_id))
     tasks = ready.store.manifest(ready.run().input_revision).tasks[:1]
     data["tasks"][0]["attempts"][0]["result"] |= {"summary": summary, **result}
     data["tasks"] = data["tasks"][:1]
@@ -877,7 +877,7 @@ def test_a_task_never_attempted_still_has_a_page(ready: Published) -> None:
 
 
 def test_a_run_of_one_type_titles_with_it(ready: Published) -> None:
-    data = copy.deepcopy(build(*seam(ready.store), ready.run_id))
+    data = copy.deepcopy(built(ready.store, ready.run_id))
     tasks = [
         task.model_copy(update={"change_type": ChangeType.DOCS})
         for task in ready.store.manifest(ready.run().input_revision).tasks

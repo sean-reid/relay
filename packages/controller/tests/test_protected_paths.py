@@ -7,14 +7,14 @@ import pytest
 from slice_support import Clock, Submit, planting, scripted, states
 
 import relay_controller.verify
-from bundle_fixture import seam
+from bundle_fixture import built, seam
 from relay_controller.local import carry
 from relay_controller.workspace import Workspace
 from relay_domain.identifiers import may_write
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.gitio import GitError
 from relay_store.local import LocalStore
-from relay_store.report import build, render
+from relay_store.report import render
 from repo_fixture import Repo
 
 
@@ -55,7 +55,7 @@ def test_a_candidate_touching_a_protected_path_is_refused(
     path: str,
 ) -> None:
     run_id = submit_slice(acceptance=protecting(0, *globs))
-    run = carry(*seam(store), run_id, planting(api=plant), clock)
+    run = carry(*seam(store)[:3], run_id, planting(api=plant), clock)
     assert run.state is RunState.INCOMPLETE
     assert states(store, run_id)["api"] is TaskState.FAILED
     first, *_ = store.attempts(run_id, "api")
@@ -71,7 +71,7 @@ def test_a_candidate_that_leaves_the_protected_paths_alone_passes(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
     run_id = submit_slice(acceptance=protecting(0, "README.md", "tests/**"))
-    run = carry(*seam(store), run_id, scripted(), clock)
+    run = carry(*seam(store)[:3], run_id, scripted(), clock)
     assert run.state is RunState.PUBLISHING
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
 
@@ -108,7 +108,7 @@ def test_a_rename_is_refused_on_both_sides(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
     run_id = submit_slice(acceptance=protecting(0, "src/api.txt", "src/in/**"))
-    carry(*seam(store), run_id, planting(api=rename_out_and_in), clock)
+    carry(*seam(store)[:3], run_id, planting(api=rename_out_and_in), clock)
     assert refused(store, run_id) == (
         "src/api.txt is protected by check api-has-reach; "
         "src/in/api.txt is protected by check api-has-reach"
@@ -132,7 +132,7 @@ def test_a_mode_change_or_a_case_variant_does_not_slip_past(
     path: str,
 ) -> None:
     run_id = submit_slice(acceptance=protecting(0, *globs))
-    carry(*seam(store), run_id, planting(api=plant), clock)
+    carry(*seam(store)[:3], run_id, planting(api=plant), clock)
     assert refused(store, run_id) == f"{path} is protected by check api-has-reach"
 
 
@@ -142,7 +142,7 @@ def test_a_protected_directory_replaced_by_a_file_is_refused(
     repo.write("src/pinned/x.txt", "pinned\n")
     repo.commit("add a pinned directory")
     run_id = submit_slice(acceptance=protecting(0, "src/pinned/**"))
-    carry(*seam(store), run_id, planting(api=replace_the_directory_with_a_file), clock)
+    carry(*seam(store)[:3], run_id, planting(api=replace_the_directory_with_a_file), clock)
     assert refused(store, run_id) == "src/pinned/x.txt is protected by check api-has-reach"
 
 
@@ -151,7 +151,7 @@ def test_a_path_that_is_writable_and_protected_is_refused_for_the_task(
 ) -> None:
     assert may_write(("src/**",), "src/api.txt")
     run_id = submit_slice(acceptance=protecting(0, "src/api.txt"))
-    carry(*seam(store), run_id, planting(api=edit_api), clock)
+    carry(*seam(store)[:3], run_id, planting(api=edit_api), clock)
     assert refused(store, run_id) == "src/api.txt is protected by check api-has-reach"
 
 
@@ -159,7 +159,7 @@ def test_a_path_only_another_tasks_check_protects_is_refused_at_the_edit(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
     run_id = submit_slice(acceptance=protecting(1, "src/api.txt"))
-    run = carry(*seam(store), run_id, planting(api=edit_api), clock)
+    run = carry(*seam(store)[:3], run_id, planting(api=edit_api), clock)
     assert run.state is RunState.INCOMPLETE
     assert refused(store, run_id) == "src/api.txt is protected by check cli-present"
     assert len(store.attempts(run_id, "api")) == 2
@@ -175,7 +175,7 @@ def test_the_combined_check_refuses_a_branch_that_changed_a_protected_path(
 ) -> None:
     skip_the_task_rule(monkeypatch)
     run_id = submit_slice(acceptance=protecting(1, "src/**"))
-    run = carry(*seam(store), run_id, scripted(), clock)
+    run = carry(*seam(store)[:3], run_id, scripted(), clock)
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
     assert run.state is RunState.FAILED
     message = (
@@ -183,7 +183,7 @@ def test_the_combined_check_refuses_a_branch_that_changed_a_protected_path(
         "src/api.txt is protected by check cli-present"
     )
     assert store.events(run_id)[-1].rationale == message
-    assert message in render(build(*seam(store), run_id))
+    assert message in render(built(store, run_id))
     candidate = store.candidate(run_id)
     assert candidate is not None
     assert candidate.checks == ()
@@ -197,7 +197,7 @@ def test_a_git_failure_in_the_combined_check_fails_the_run(
 
     monkeypatch.setattr(Workspace, "changed_paths", broken)
     run_id = submit_slice(acceptance=protecting(1, "README.md"))
-    run = carry(*seam(store), run_id, scripted(), clock)
+    run = carry(*seam(store)[:3], run_id, scripted(), clock)
     assert run.state is RunState.FAILED
     assert store.events(run_id)[-1].rationale == (
         "git could not process the combined candidate: no such object"
