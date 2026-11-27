@@ -7,15 +7,33 @@ from importlib.metadata import version
 from pathlib import Path
 
 from fastapi import FastAPI
+from pydantic import TypeAdapter, ValidationError
 
 from relay_api.app import create_app
 from relay_api.auth import Authenticate
+from relay_domain.money import Usd
 from relay_store.backend import WORK, open_backend
 from relay_store.clients import Limits
 
 # One store call ends within attempts x (connect + read) = 2 x (1 + 3) = 8 s, plus backoff, so a
 # request budget of 18 s and one call in flight past it end inside the function's 29.
 API_LIMITS = Limits(connect=1, read=3, attempts=2)
+MONTH_LIMIT = "RELAY_MONTH_LIMIT_USD"
+
+
+class ConfigError(Exception):
+    pass
+
+
+def month_limit(environ: Mapping[str, str]) -> str | None:
+    """RELAY_MONTH_LIMIT_USD as a canonical decimal string, or None when unset or empty."""
+    raw = environ.get(MONTH_LIMIT, "").strip()
+    if not raw:
+        return None
+    try:
+        return TypeAdapter(Usd).dump_python(TypeAdapter(Usd).validate_python(raw))  # type: ignore[no-any-return]
+    except ValidationError as error:
+        raise ConfigError(f"{MONTH_LIMIT} must be a non-negative decimal such as 250.00") from error
 
 
 def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.environ) -> FastAPI:
@@ -26,6 +44,7 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
     RELAY_WORK, by default a directory in the temp directory, the one place a Lambda function
     can write.
     """
+    limit = month_limit(environ)
     work = environ.get(WORK) or str(Path(tempfile.gettempdir()) / "relay-api")
     backend = open_backend(None, {**environ, WORK: work}, API_LIMITS)
     return create_app(
@@ -34,4 +53,5 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         backend.evidence,
         authenticate,
         version("relay-api"),
+        month_limit_usd=limit,
     )

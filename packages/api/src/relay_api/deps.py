@@ -19,6 +19,7 @@ class Services:
     evidence: EvidenceStore
     authenticate: Authenticate
     version: str
+    month_limit_usd: str | None = None
 
 
 def services(request: Request) -> Services:

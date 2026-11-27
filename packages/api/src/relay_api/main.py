@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 
 from relay_api.bearer import BearerAuth
-from relay_api.config import build_app
+from relay_api.config import ConfigError, build_app
 from relay_api.cors import OriginError, allow_origins, loopback, parse_origin
 from relay_store.errors import StoreError
 
@@ -68,7 +68,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         app = serving_app(allowed_origins=args.allow_origin)
-    except (ServeError, StoreError, TypeError) as error:
+    except (ServeError, ConfigError, StoreError, TypeError) as error:
         print(f"relay-api: {error}", file=sys.stderr)
         return 2
     import uvicorn

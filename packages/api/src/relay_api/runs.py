@@ -22,7 +22,7 @@ _RUN_ID = re.compile(RUN_ID_PATTERN)
 Limit = Annotated[int, Query(ge=1, le=LIST_LIMIT_MAX)]
 
 
-def _known(stores: Stores, run_id: str) -> str:
+def known_run(stores: Stores, run_id: str) -> str:
     if not _RUN_ID.fullmatch(run_id):
         raise UnknownRunError(run_id)
     return stores.records.run(run_id).run_id
@@ -62,7 +62,7 @@ def lookup(stores: Stores, key: IdempotencyKey, content_sha256: Sha256) -> dict[
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
-    return detail(build_report(stores, _known(stores, run_id)))
+    return detail(build_report(stores, known_run(stores, run_id)))
 
 
 @router.get("/runs/{run_id}/events")
@@ -73,7 +73,7 @@ def events(
     limit: Limit = DEFAULT_LIMIT,
 ) -> dict[str, Any]:
     """Oldest first. `next` is the cursor to poll with: pass it as `after` to get only later events."""
-    held: tuple[Event, ...] = stores.records.events(_known(stores, run_id))
+    held: tuple[Event, ...] = stores.records.events(known_run(stores, run_id))
     page = held[after : after + limit]
     return {
         "items": [event.model_dump(mode="json") for event in page],
@@ -85,7 +85,7 @@ def events(
 def get_report(
     run_id: str, stores: Stores, accept: Annotated[str, Header()] = "application/json"
 ) -> Response | dict[str, Any]:
-    data = build_report(stores, _known(stores, run_id))
+    data = build_report(stores, known_run(stores, run_id))
     types = [part.split(";")[0].strip().lower() for part in accept.split(",")]
     if "text/markdown" in types and (
         "application/json" not in types
