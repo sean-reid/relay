@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from idp_fixture import FakeIdp
 
-from api_server import access_token, make_app, serve
+from api_server import access_token, make_app, serve, unreachable_inputs
 from bundle_fixture import Bundle
 from relay_auth.netio import Reply
 from relay_cli.remote import ApiClient, RemoteError, wait_seconds
@@ -32,8 +32,7 @@ def test_retry_after_is_honoured_within_bounds() -> None:
 def test_a_503_is_retried_after_the_wait_it_asks_for_and_then_surfaces(
     cloud: Backend, idp: FakeIdp, tmp_path: Path
 ) -> None:
-    assert isinstance(cloud.inputs, S3Inputs)
-    away = S3Inputs("relay-no-such-bucket-0", cloud.inputs.client, tmp_path / "cache")
+    away = unreachable_inputs(tmp_path / "cache")
     waits: list[float] = []
     with serve(make_app(Backend(cloud.records, away, cloud.scratch), idp)) as url:
         client = ApiClient(url, lambda: access_token(idp), sleep=waits.append)

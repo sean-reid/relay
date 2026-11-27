@@ -1,6 +1,7 @@
 """Submit a prepared bundle through the API: presigned PUTs straight to S3, then queue."""
 
 import contextlib
+import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -94,18 +95,31 @@ def _put_all(
     urls: dict[str, dict[str, Any]],
     sleep: Callable[[float], None],
 ) -> list[str]:
-    def one(entry: BundleFile) -> str | None:
-        return put_file(client, directory, upload_id, entry, urls[entry.path], sleep)
+    """Send every file, four at a time. An interrupt drops the files not yet started and stops
+    the retries of the rest."""
+    stop = threading.Event()
 
-    with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
-        results = list(pool.map(one, files))
+    def one(entry: BundleFile) -> str | None:
+        return put_file(client, directory, upload_id, entry, urls[entry.path], sleep, stop)
+
+    pool = ThreadPoolExecutor(max_workers=CONCURRENCY)
+    try:
+        futures = [pool.submit(one, entry) for entry in files]
+        results = [future.result() for future in futures]
+    except BaseException:
+        stop.set()
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     return [problem for problem in results if problem is not None]
 
 
-def _chunks(path: Path, size: int) -> Iterator[bytes]:
+def _chunks(path: Path, size: int, stop: threading.Event | None) -> Iterator[bytes]:
     left = size
     with path.open("rb") as file:
         while left > 0 and (chunk := file.read(min(CHUNK, left))):
+            if stop is not None and stop.is_set():
+                raise ConnectionError("interrupted")
             left -= len(chunk)
             yield chunk
 
@@ -117,6 +131,7 @@ def put_file(
     entry: BundleFile,
     signed: dict[str, Any],
     sleep: Callable[[float], None],
+    stop: threading.Event | None = None,
 ) -> str | None:
     """Send one file. Returns what is wrong with it, or None once S3 has stored it."""
     path = directory / entry.path
@@ -124,10 +139,12 @@ def put_file(
     refreshed = False
     status = 0
     for attempt in range(1, PUT_TRIES + 1):
+        if stop is not None and stop.is_set():
+            return f"{entry.path} was not uploaded"
         try:
             if path.stat().st_size != entry.size:
                 return changed
-            status, wait = _send(path, entry, signed)
+            status, wait = _send(path, entry, signed, stop)
         except FileNotFoundError:
             return f"{entry.path} was removed after the bundle was prepared"
         except OSError:
@@ -153,13 +170,15 @@ def put_file(
     return f"{entry.path} could not be uploaded" + (f" (HTTP {status})" if status else "")
 
 
-def _send(path: Path, entry: BundleFile, signed: dict[str, Any]) -> tuple[int, float]:
+def _send(
+    path: Path, entry: BundleFile, signed: dict[str, Any], stop: threading.Event | None
+) -> tuple[int, float]:
     """One PUT. The status is 0 when nothing came back, and the wait is how long to hold off."""
     try:
         reply = send(
             "PUT",
             signed["url"],
-            content=_chunks(path, entry.size),
+            content=_chunks(path, entry.size, stop),
             headers={**signed["headers"], "Content-Length": str(entry.size)},
             deadline=PUT_DEADLINE_SECONDS,
             timeout=PUT_TIMEOUT_SECONDS,

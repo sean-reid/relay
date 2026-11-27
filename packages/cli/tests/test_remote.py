@@ -132,11 +132,11 @@ def test_a_file_replaced_in_the_bucket_before_the_run_is_queued_is_a_422_with_pr
     inputs = cloud.inputs
 
     class Replacing(S3Inputs):
-        def finalize(self, upload_id: str) -> Any:
+        def finalize(self, upload_id: str, keep: bool = False) -> Any:
             self.client.put_object(
                 Bucket=self.bucket, Key=f"uploads/{upload_id}/files/brief.md", Body=b"swapped\n"
             )
-            return super().finalize(upload_id)
+            return super().finalize(upload_id, keep)
 
     swapped = Replacing(inputs.bucket, inputs.client, inputs.cache)
     with serve(make_app(Backend(cloud.records, swapped, cloud.scratch), idp)) as url:
