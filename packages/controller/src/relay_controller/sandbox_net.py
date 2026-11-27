@@ -1,16 +1,31 @@
-"""A network that reaches one host port and nothing else.
+"""A way for a sandbox to reach one host port and nothing else.
 
-Sandboxes join an internal network, which has no route out. A forwarder container sits on
-that network and on the default bridge and relays a single port to the host.
+Two modes. `socket`, the default on Linux, gives the sandbox no network: a host relay
+listens on a unix socket in a private directory, and a holder container mounts that
+directory and listens on loopback in a network namespace the sandbox joins. `internal`, the
+default elsewhere, puts the sandbox on an internal network with a forwarder container that
+sits on that network and on the default bridge and relays a single port to the host.
 """
 
 import contextlib
+import os
+import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import NamedTuple
 
+from relay_controller import relay_pipe
 from relay_controller.dockerio import SandboxError, docker
+
+MODE_ENV = "RELAY_SANDBOX_NET"
+MODES = ("socket", "internal")
+SOCKET_DIR = "/relay/sock"
+SOCKET_NAME = "gateway.sock"
+LOOPBACK = "127.0.0.1"
+UNMOUNTABLE = frozenset(',"\n\r')
 
 ALIAS = "relay-gateway"
 HOST = "host.docker.internal"
@@ -50,14 +65,34 @@ class Gateway(NamedTuple):
     url: str
 
 
-def bind_address() -> str:
-    """The host address a gateway service listens on so the forwarder reaches it, no wider.
+def _docker_desktop() -> bool:
+    return "Docker Desktop" in docker("info", "--format", "{{.OperatingSystem}}")
 
-    Docker Desktop proxies the host's loopback; on Linux the bridge's own address is the
-    one the forwarder's host-gateway name resolves to.
+
+def mode() -> str:
+    """The network mode: `RELAY_SANDBOX_NET` when set, else socket on a Linux engine."""
+    can_socket = sys.platform == "linux" and not _docker_desktop()
+    wanted = os.environ.get(MODE_ENV, "")
+    if not wanted:
+        return "socket" if can_socket else "internal"
+    if wanted not in MODES:
+        raise SandboxError(f"{MODE_ENV}={wanted!r} is not one of {', '.join(MODES)}")
+    if wanted == "socket" and not can_socket:
+        raise SandboxError(
+            f"{MODE_ENV}=socket needs Linux with a native Docker engine; "
+            "unix sockets on bind mounts do not work on Docker Desktop"
+        )
+    return wanted
+
+
+def bind_address() -> str:
+    """The host address a gateway service listens on so the sandbox's path reaches it, no wider.
+
+    The socket relay and Docker Desktop reach the host's loopback; with the internal network
+    on Linux the bridge's own address is the one the forwarder's host-gateway name resolves to.
     """
-    if "Docker Desktop" in docker("info", "--format", "{{.OperatingSystem}}"):
-        return "127.0.0.1"
+    if mode() == "socket" or _docker_desktop():
+        return LOOPBACK
     found = docker("network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
     return found.strip()
 
@@ -76,6 +111,45 @@ def _ready(forwarder: str) -> None:
 
 @contextlib.contextmanager
 def gateway(image: str, port: int) -> Iterator[Gateway]:
+    """The sandbox's path to `port` on the host in the chosen mode, removed on exit."""
+    chosen = _socket_gateway if mode() == "socket" else _internal_gateway
+    with chosen(image, port) as found:
+        yield found
+
+
+@contextlib.contextmanager
+def _socket_gateway(image: str, port: int) -> Iterator[Gateway]:
+    """A relay on a unix socket in a 0700 directory, and the holder container that serves it
+    on loopback at `port`; the sandbox joins the holder's network and mounts nothing."""
+    holder = f"relay-hold-{uuid.uuid4().hex[:12]}"
+    with tempfile.TemporaryDirectory(prefix="relay-sock-") as directory:
+        os.chmod(directory, 0o700)
+        source = str(Path(directory).resolve())
+        if UNMOUNTABLE & set(source):
+            raise SandboxError(f"cannot mount {source!r}: the path holds a comma, quote or newline")
+        try:
+            with relay_pipe.unix_to_tcp(Path(source, SOCKET_NAME), LOOPBACK, port):
+                docker(
+                    "create",
+                    *("--name", holder, "--label", "relay.sandbox=1", "--network", "none"),
+                    *("--user", f"{os.getuid()}:{os.getgid()}"),
+                    *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
+                    *("--read-only", "--init", "--pids-limit", "64", "--memory", "128m"),
+                    *("--mount", f"type=bind,source={source},target={SOCKET_DIR}"),
+                    *("--entrypoint", "python", image),
+                    *("-c", Path(relay_pipe.__file__).read_text(encoding="utf-8")),
+                    str(port),
+                    f"{SOCKET_DIR}/{SOCKET_NAME}",
+                )
+                docker("start", holder)
+                _ready(holder)
+                yield Gateway(f"container:{holder}", f"http://{LOOPBACK}:{port}")
+        finally:
+            docker("rm", "--force", "--volumes", holder, check=False)
+
+
+@contextlib.contextmanager
+def _internal_gateway(image: str, port: int) -> Iterator[Gateway]:
     """An internal network plus the forwarder to `port` on the host, removed on exit."""
     tag = uuid.uuid4().hex[:12]
     network, forwarder = f"relay-net-{tag}", f"relay-fwd-{tag}"
