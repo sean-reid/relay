@@ -1,6 +1,8 @@
 """HTTP calls to the sign-in service: no redirects, no compression, a size cap, a deadline."""
 
 import time
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 
 import httpx2
 
@@ -17,6 +19,13 @@ class TooLargeError(ValueError):
         self.read = read
 
 
+@dataclass(frozen=True)
+class Reply:
+    status: int
+    headers: Mapping[str, str]
+    body: bytes
+
+
 def request(
     method: str,
     url: str,
@@ -29,14 +38,38 @@ def request(
     Raises ConnectionError when the service cannot be reached, answers in a compressed
     encoding, or takes longer than deadline seconds in all, and TooLargeError past limit bytes.
     """
+    reply = send(method, url, form=form, limit=limit, deadline=deadline)
+    return reply.status, reply.body
+
+
+def send(
+    method: str,
+    url: str,
+    *,
+    form: dict[str, str] | None = None,
+    content: bytes | Iterable[bytes] | None = None,
+    headers: Mapping[str, str] | None = None,
+    limit: int = MAX_BODY_BYTES,
+    deadline: float = DEADLINE_SECONDS,
+    timeout: float = TIMEOUT_SECONDS,
+) -> Reply:
+    """Send one request with the headers and body given and return the whole reply.
+
+    The failures are those of `request`; `timeout` bounds each connect, write, and read.
+    """
     cutoff = time.monotonic() + deadline
     try:
         with httpx2.stream(
             method,
             url,
             data=form,
-            headers={"Accept": "application/json", "Accept-Encoding": "identity"},
-            timeout=min(TIMEOUT_SECONDS, deadline),
+            content=content,
+            headers={
+                "Accept": "application/json",
+                "Accept-Encoding": "identity",
+                **(headers or {}),
+            },
+            timeout=min(timeout, deadline),
             follow_redirects=False,
         ) as response:
             encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
@@ -51,6 +84,6 @@ def request(
                     )
                 if time.monotonic() > cutoff:
                     raise ConnectionError(f"the response from {url} took longer than {deadline:g}s")
-            return response.status_code, bytes(body)
+            return Reply(response.status_code, dict(response.headers), bytes(body))
     except (httpx2.HTTPError, httpx2.InvalidURL) as error:
         raise ConnectionError(str(error)) from None
