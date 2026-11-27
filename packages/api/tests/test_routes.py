@@ -6,7 +6,7 @@ import httpx2
 import pytest
 from idp_fixture import SUB, FakeIdp
 
-from api_server import call, queue, upload
+from api_server import call, queue, queue_upload, upload
 from bundle_fixture import Bundle
 from records_fixture import make_attempt, make_task
 from relay_domain.events import Actor, ActorKind
@@ -28,7 +28,9 @@ def test_a_bundle_is_uploaded_with_presigned_puts_and_queued(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
     upload_id = upload(api, idp, bundle)
-    response = queue(api, idp, "first", upload_id=upload_id)
+    response = queue(
+        api, idp, "first", upload_id=upload_id, content_sha256=bundle.index().content_sha256
+    )
     assert response.status_code == 201
     created = response.json()
     assert created["created"] is True
@@ -44,8 +46,8 @@ def test_a_bundle_is_uploaded_with_presigned_puts_and_queued(
 def test_the_same_key_and_content_answers_200_with_the_first_run(
     api: str, idp: FakeIdp, bundle: Bundle
 ) -> None:
-    first = queue(api, idp, "again", upload_id=upload(api, idp, bundle)).json()
-    again = queue(api, idp, "again", upload_id=upload(api, idp, bundle))
+    first = queue_upload(api, idp, "again", bundle).json()
+    again = queue_upload(api, idp, "again", bundle)
     assert again.status_code == 200
     assert again.json() == {"run": first["run"], "created": False}
     kept = queue(api, idp, "another", content_sha256=bundle.index().content_sha256)
@@ -56,10 +58,10 @@ def test_the_same_key_and_content_answers_200_with_the_first_run(
 def test_the_same_key_with_other_content_is_a_conflict(
     api: str, idp: FakeIdp, bundle: Bundle
 ) -> None:
-    assert queue(api, idp, "clash", upload_id=upload(api, idp, bundle)).status_code == 201
+    assert queue_upload(api, idp, "clash", bundle).status_code == 201
     other = Bundle()
     other.files["brief.md"] = b"# Goal\n\nSomething else.\n"
-    response = queue(api, idp, "clash", upload_id=upload(api, idp, other))
+    response = queue_upload(api, idp, "clash", other)
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "idempotency_conflict"
 
@@ -71,7 +73,7 @@ def test_lookup_finds_a_queued_run_and_404s_otherwise(
     query = {"key": "looked-up", "content_sha256": sha}
     missing = call(api, idp, "GET", "/runs/lookup", params=query)
     assert (missing.status_code, missing.json()["error"]["code"]) == (404, "unknown_run")
-    run = queue(api, idp, "looked-up", upload_id=upload(api, idp, bundle)).json()["run"]
+    run = queue_upload(api, idp, "looked-up", bundle).json()["run"]
     found = call(api, idp, "GET", "/runs/lookup", params=query)
     assert (found.status_code, found.json()) == (200, {"run": run})
 
@@ -80,7 +82,7 @@ def test_runs_page_newest_first_with_an_opaque_cursor(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
     sha = bundle.index().content_sha256
-    queue(api, idp, "k0", upload_id=upload(api, idp, bundle))
+    queue_upload(api, idp, "k0", bundle)
     ids = [queue(api, idp, f"k{n}", content_sha256=sha).json()["run"]["run_id"] for n in (1, 2)]
     seen: list[str] = []
     cursor: str | None = None
@@ -103,7 +105,7 @@ def test_runs_page_newest_first_with_an_opaque_cursor(
 def test_a_run_reads_as_detail_events_and_both_report_forms(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
-    run = queue(api, idp, "readable", upload_id=upload(api, idp, bundle)).json()["run"]
+    run = queue_upload(api, idp, "readable", bundle).json()["run"]
     path = f"/runs/{run['run_id']}"
     detail = call(api, idp, "GET", path).json()
     assert set(detail) == {"run", "tasks", "candidate", "pull_request"}
@@ -150,7 +152,7 @@ def test_deleting_an_upload_is_repeatable(api: str, idp: FakeIdp, bundle: Bundle
 def test_a_poller_passing_next_as_after_gets_only_later_events(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
-    run = queue(api, idp, "polled", upload_id=upload(api, idp, bundle)).json()["run"]
+    run = queue_upload(api, idp, "polled", bundle).json()["run"]
     path = f"/runs/{run['run_id']}/events"
     first = call(api, idp, "GET", path).json()
     assert len(first["items"]) == 1
@@ -170,7 +172,7 @@ def test_a_poller_passing_next_as_after_gets_only_later_events(
 def test_events_after_the_end_echo_the_cursor_and_a_malformed_after_is_400(
     api: str, idp: FakeIdp, bundle: Bundle
 ) -> None:
-    run = queue(api, idp, "beyond", upload_id=upload(api, idp, bundle)).json()["run"]
+    run = queue_upload(api, idp, "beyond", bundle).json()["run"]
     path = f"/runs/{run['run_id']}/events"
     beyond = call(api, idp, "GET", path, params={"after": 40}).json()
     assert beyond == {"items": [], "next": "40"}
@@ -193,7 +195,7 @@ def _advance_oldest(cloud: Backend, run_id: str) -> None:
 def test_a_state_filter_looks_across_pages_for_a_match(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
-    oldest = queue(api, idp, "k0", upload_id=upload(api, idp, bundle)).json()["run"]["run_id"]
+    oldest = queue_upload(api, idp, "k0", bundle).json()["run"]["run_id"]
     sha = bundle.index().content_sha256
     for number in range(1, 5):
         queue(api, idp, f"k{number}", content_sha256=sha)
@@ -206,7 +208,7 @@ def test_a_state_filter_looks_across_pages_for_a_match(
 def test_a_state_filter_stops_after_ten_pages_and_resumes_from_its_cursor(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
-    oldest = queue(api, idp, "k0", upload_id=upload(api, idp, bundle)).json()["run"]["run_id"]
+    oldest = queue_upload(api, idp, "k0", bundle).json()["run"]["run_id"]
     sha = bundle.index().content_sha256
     for number in range(1, 12):
         queue(api, idp, f"k{number}", content_sha256=sha)
@@ -223,7 +225,7 @@ def test_a_state_filter_stops_after_ten_pages_and_resumes_from_its_cursor(
 def test_an_attempts_evidence_in_the_bucket_shows_its_cost_in_detail_and_report(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
-    run = queue(api, idp, "metered", upload_id=upload(api, idp, bundle)).json()["run"]
+    run = queue_upload(api, idp, "metered", bundle).json()["run"]
     task = make_task(cloud.records, run["run_id"])
     attempt = make_attempt(cloud.records, task, 1)
     evidence = {

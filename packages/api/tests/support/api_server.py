@@ -103,3 +103,14 @@ def unreachable_inputs(cache: Path) -> S3Inputs:
         probe.bind(("127.0.0.1", 0))
         endpoint = f"http://127.0.0.1:{probe.getsockname()[1]}"
     return S3Inputs("bucket", s3_server.client_for(endpoint), cache)
+
+
+def queue_upload(api: str, idp: FakeIdp, key: str, bundle: Bundle) -> httpx2.Response:
+    """Upload the bundle and queue it, sending the upload id with the content hash it holds."""
+    return queue(
+        api,
+        idp,
+        key,
+        upload_id=upload(api, idp, bundle),
+        content_sha256=bundle.index().content_sha256,
+    )

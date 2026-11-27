@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 from idp_fixture import FakeIdp
 
-from api_server import call, make_app, queue, serve, unreachable_inputs, upload
+from api_server import call, make_app, queue, queue_upload, serve, unreachable_inputs
 from bundle_fixture import Bundle
 from relay_domain.bundle import BundleFile, BundleIndex, content_hash
 from relay_domain.events import StaleVersionError
@@ -37,12 +37,17 @@ def test_malformed_request_is_400(api: str, idp: FakeIdp) -> None:
         idp,
         "POST",
         "/runs",
-        json={"upload_id": "0" * 32, "content_sha256": "0" * 64},
+        json={"upload_id": "0" * 32},
         headers={"Idempotency-Key": "k"},
     )
     assert "problems" not in failure(both, 400, "malformed_request")
     bad_key = call(
-        api, idp, "POST", "/runs", json={"upload_id": "x"}, headers={"Idempotency-Key": "a b"}
+        api,
+        idp,
+        "POST",
+        "/runs",
+        json={"content_sha256": "0" * 64},
+        headers={"Idempotency-Key": "a b"},
     )
     failure(bad_key, 400, "malformed_request")
     failure(call(api, idp, "GET", "/runs", params={"limit": 500}), 400, "malformed_request")
@@ -55,7 +60,7 @@ def test_unknown_run_is_404(api: str, idp: FakeIdp) -> None:
 
 
 def test_unknown_upload_is_404(api: str, idp: FakeIdp) -> None:
-    response = queue(api, idp, "k", upload_id="0" * 32)
+    response = queue(api, idp, "k", upload_id="0" * 32, content_sha256="1" * 64)
     failure(response, 404, "unknown_upload")
     kept = queue(api, idp, "k", content_sha256="0" * 64)
     failure(kept, 404, "unknown_upload")
@@ -64,10 +69,10 @@ def test_unknown_upload_is_404(api: str, idp: FakeIdp) -> None:
 
 
 def test_idempotency_conflict_is_409(api: str, idp: FakeIdp, bundle: Bundle) -> None:
-    assert queue(api, idp, "same", upload_id=upload(api, idp, bundle)).status_code == 201
+    assert queue_upload(api, idp, "same", bundle).status_code == 201
     other = Bundle()
     other.files["brief.md"] = b"changed\n"
-    response = queue(api, idp, "same", upload_id=upload(api, idp, other))
+    response = queue_upload(api, idp, "same", other)
     failure(response, 409, "idempotency_conflict")
 
 
@@ -107,7 +112,10 @@ def test_upload_rejected_is_422_with_problems(api: str, idp: FakeIdp, bundle: Bu
     sent = next(item for item in opened["files"] if item["path"] == "brief.md")
     put = httpx2.put(sent["url"], content=bundle.files["brief.md"], headers=sent["headers"])
     assert put.status_code == 200
-    error = failure(queue(api, idp, "k", upload_id=opened["upload_id"]), 422, "upload_rejected")
+    rejected = queue(
+        api, idp, "k", upload_id=opened["upload_id"], content_sha256=bundle.index().content_sha256
+    )
+    error = failure(rejected, 422, "upload_rejected")
     problems = error["problems"]
     assert isinstance(problems, list)
     assert "run.yaml was not uploaded" in problems

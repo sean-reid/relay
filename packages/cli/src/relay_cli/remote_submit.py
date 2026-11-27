@@ -59,7 +59,7 @@ def submit(
         problems = _put_all(client, directory, upload_id, index.files, urls, sleep)
         if problems:
             raise SubmitError(problems)
-        created = _queue(client, key, {"upload_id": upload_id}, index.content_sha256)
+        created = _queue(client, key, upload_id, index.content_sha256)
     except BaseException:
         with contextlib.suppress(RemoteError, OSError):
             client.call("DELETE", f"/uploads/{upload_id}")
@@ -67,22 +67,22 @@ def submit(
     return created["run"], bool(created["created"])
 
 
-def _queue(
-    client: ApiClient, key: str, body: dict[str, str], content_sha256: str
-) -> dict[str, Any]:
-    """Queue the run. An upload already finalized by an earlier call is queued by its content."""
+def _queue(client: ApiClient, key: str, upload_id: str, content_sha256: str) -> dict[str, Any]:
+    """Queue the run. An upload that is gone, because an earlier call finalized it, is queued
+    by its content, which the API holds if that call got that far."""
+    headers = {"Idempotency-Key": key}
     try:
         queued: dict[str, Any] = client.json(
-            "POST", "/runs", body=body, headers={"Idempotency-Key": key}
-        )
-    except RemoteError as error:
-        if error.code != "unknown_upload" or "upload_id" not in body:
-            raise
-        queued = client.json(
             "POST",
             "/runs",
-            body={"content_sha256": content_sha256},
-            headers={"Idempotency-Key": key},
+            body={"upload_id": upload_id, "content_sha256": content_sha256},
+            headers=headers,
+        )
+    except RemoteError as error:
+        if error.code != "unknown_upload":
+            raise
+        queued = client.json(
+            "POST", "/runs", body={"content_sha256": content_sha256}, headers=headers
         )
     return queued
 

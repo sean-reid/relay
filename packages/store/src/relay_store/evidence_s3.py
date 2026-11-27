@@ -42,7 +42,7 @@ from relay_store.evidence import (
     names,
     parse,
 )
-from relay_store.s3 import ObjectMissingError, transient, translate
+from relay_store.s3_errors import ObjectMissingError, transient, translate
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client

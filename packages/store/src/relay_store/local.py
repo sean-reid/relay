@@ -169,11 +169,6 @@ class LocalStore:
         self._require_same_content(claim, content_sha256)
         return self.run(claim.run_id) if self._written(claim) else None
 
-    def by_key(self, key: str) -> RunRecord | None:
-        """The run this key queued, whatever its content was, or None."""
-        claim = self._claim(key)
-        return self.run(claim.run_id) if claim is not None and self._written(claim) else None
-
     def submit(
         self, index: BundleIndex, manifest: RunManifest, key: str, actor: Actor, now: datetime
     ) -> Submission:

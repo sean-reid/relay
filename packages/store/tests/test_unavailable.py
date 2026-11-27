@@ -47,7 +47,7 @@ def test_dynamodb_that_cannot_be_reached_is_unavailable() -> None:
     with pytest.raises(StoreUnavailableError):
         records.run("00000000-0000-0000-0000-000000000000")
     with pytest.raises(StoreUnavailableError):
-        records.by_key("key")
+        records.existing("key", "0" * 64)
 
 
 def test_unavailable_is_a_store_error() -> None:

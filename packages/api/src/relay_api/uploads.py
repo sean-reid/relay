@@ -2,11 +2,11 @@
 
 import logging
 from datetime import UTC, datetime
-from typing import Annotated, Any, Self
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Response
 from fastapi.responses import JSONResponse
-from pydantic import TypeAdapter, ValidationError, model_validator
+from pydantic import TypeAdapter, ValidationError
 
 from relay_api.deps import Owner, Stores
 from relay_api.errors import ApiError
@@ -14,14 +14,16 @@ from relay_domain.base import Contract
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, ActorKind
 from relay_domain.identifiers import RelativePath, Sha256
-from relay_domain.runs import IdempotencyKey
+from relay_domain.runs import IdempotencyKey, RunRecord
 from relay_store.errors import (
     IdempotencyConflictError,
     StoreError,
     TooLargeError,
     UnknownUploadError,
+    UploadError,
 )
 from relay_store.presign import MAX_PUT_BYTES
+from relay_store.records import Submission
 
 LOG = logging.getLogger("relay_api")
 URL_SECONDS = 900
@@ -39,14 +41,10 @@ class UrlsRequest(Contract):
 
 
 class RunRequest(Contract):
-    upload_id: str | None = None
-    content_sha256: Sha256 | None = None
+    """An upload to queue with the content hash it holds, or kept inputs by content hash."""
 
-    @model_validator(mode="after")
-    def _one_source(self) -> Self:
-        if (self.upload_id is None) == (self.content_sha256 is None):
-            raise ValueError("give an upload id or a content hash, not both or neither")
-        return self
+    upload_id: str | None = None
+    content_sha256: Sha256
 
 
 def _urls(stores: Stores, upload_id: str, paths: list[str]) -> list[dict[str, Any]]:
@@ -108,30 +106,46 @@ def queue_run(
             400, "malformed_request", "The Idempotency-Key is 1 to 255 printable characters."
         ) from None
     actor = Actor(kind=ActorKind.OWNER, id=owner.subject)
-    if body.upload_id is not None:
-        try:
-            index = stores.inputs.finalize(body.upload_id, keep=True)
-        except UnknownUploadError:
-            done = stores.records.by_key(key)
-            if done is None:
-                raise
-            return JSONResponse({"run": done.model_dump(mode="json"), "created": False}, 200)
-        try:
-            queued = stores.records.submit(
-                index, stores.inputs.manifest(index.content_sha256), key, actor, _now()
+    sha = body.content_sha256
+    if body.upload_id is None:
+        index = stores.inputs.index(sha)
+        queued = stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
+        return _answer(queued)
+    try:
+        declared = stores.inputs.declared(body.upload_id)
+        if declared.content_sha256 != sha:
+            raise ApiError(
+                400, "malformed_request", "The upload holds other contents than content_sha256."
             )
-        except IdempotencyConflictError:
-            _drop(stores, body.upload_id)
-            raise
+        index = stores.inputs.finalize(body.upload_id, keep=True)
+    except (UnknownUploadError, UploadError) as error:
+        done = _already_queued(stores, key, sha, rejected=isinstance(error, UploadError))
+        if done is None:
+            raise error from None
+        return _answer(Submission(done, False))
+    try:
+        queued = stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
+    except IdempotencyConflictError:
         _drop(stores, body.upload_id)
-    else:
-        assert body.content_sha256 is not None
-        index = stores.inputs.index(body.content_sha256)
-        queued = stores.records.submit(
-            index, stores.inputs.manifest(index.content_sha256), key, actor, _now()
-        )
+        raise
+    _drop(stores, body.upload_id)
+    return _answer(queued)
+
+
+def _answer(queued: Submission) -> JSONResponse:
     payload = {"run": queued.run.model_dump(mode="json"), "created": queued.created}
     return JSONResponse(payload, 201 if queued.created else 200)
+
+
+def _already_queued(stores: Stores, key: str, sha: str, rejected: bool) -> RunRecord | None:
+    """The run this key queued for these contents, or None. Other contents under the key are a
+    409, except for an upload that was refused, whose refusal stands instead."""
+    try:
+        return stores.records.existing(key, sha)
+    except IdempotencyConflictError:
+        if rejected:
+            return None
+        raise
 
 
 def _now() -> datetime:

@@ -22,7 +22,8 @@ from bundle_fixture import COMMIT, Bundle
 from relay_domain.hashing import manifest_hash
 from relay_store.errors import StoreError, UploadError
 from relay_store.local import LEFTOVER_SECONDS
-from relay_store.s3 import ObjectMissingError, S3Inputs, _PreconditionError
+from relay_store.s3 import S3Inputs
+from relay_store.s3_errors import ObjectMissingError, PreconditionError
 
 pytestmark = pytest.mark.docker
 
@@ -773,7 +774,7 @@ def test_the_codes_the_real_server_returns_map_to_store_errors(s3: S3Inputs) -> 
     with pytest.raises(ObjectMissingError):
         s3._call(partial(s3.client.get_object, Bucket=s3.bucket, Key="inputs/none"))
     s3.client.put_object(Bucket=s3.bucket, Key="inputs/once", Body=b"a")
-    with pytest.raises(_PreconditionError):
+    with pytest.raises(PreconditionError):
         s3._call(
             partial(
                 s3.client.put_object,

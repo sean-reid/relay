@@ -23,9 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 from uuid import uuid4
 
-from boto3.exceptions import S3UploadFailedError
 from boto3.s3.transfer import TransferConfig
-from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_domain.bundle import (
     DECISIONS_FILE,
@@ -55,6 +53,20 @@ from relay_store.local import (
     measure,
 )
 from relay_store.presign import Presigned, presign_put
+from relay_store.s3_errors import (
+    ConflictError,
+    ObjectMissingError,
+    PreconditionError,
+    transient,
+    translate,
+)
+from relay_store.s3_uploads import (
+    DELETE_BATCH,
+    SWEEP_INTERVAL,
+    list_objects,
+    stale_keys,
+    upload_prefix,
+)
 from relay_store.verify import input_problems
 
 if TYPE_CHECKING:
@@ -63,40 +75,16 @@ if TYPE_CHECKING:
 
 PART = 8 << 20
 _TRANSFER = TransferConfig(multipart_threshold=PART, multipart_chunksize=PART)
-_ABSENT = {"NoSuchKey", "404", "NotFound"}
-_TRANSIENT = {
-    "SlowDown",
-    "Throttling",
-    "ThrottlingException",
-    "RequestLimitExceeded",
-    "RequestThrottled",
-    "ServiceUnavailable",
-    "InternalError",
-}
 _ATTEMPTS = 4
 _CONFLICT_RETRIES = 5
-_DELETE_BATCH = 1000
 _CAPTURE = 1 << 20
 _CAPTURED = {RUN_FILE, DECISIONS_FILE, SOURCE_FILE}
 _DEADLINE_SECONDS = 120.0
-_SWEEP_INTERVAL = 60 * 60
 _LOG = logging.getLogger(__name__)
 
 
 def _now() -> float:
     return time.time()
-
-
-class ObjectMissingError(StoreError):
-    pass
-
-
-class _PreconditionError(StoreError):
-    pass
-
-
-class _ConflictError(StoreError):
-    pass
 
 
 def _bounded[**P, R](method: Callable[P, R]) -> Callable[P, R]:
@@ -152,7 +140,7 @@ class S3Inputs:
         """Declare the files about to be uploaded. Returns the upload's id."""
         upload_id = uuid4().hex
         self._sweep()
-        self._put(_upload(upload_id) + INDEX_FILE, dump(index))
+        self._put(upload_prefix(upload_id) + INDEX_FILE, dump(index))
         return upload_id
 
     @_bounded
@@ -176,10 +164,15 @@ class S3Inputs:
                 self.client.upload_fileobj(
                     spool,
                     self.bucket,
-                    _upload(upload_id) + f"{FILES_DIR}/{path}",
+                    upload_prefix(upload_id) + f"{FILES_DIR}/{path}",
                     ExtraArgs=_checksum(size, digest.digest()),
                     Config=_TRANSFER,
                 )
+
+    @_bounded
+    def declared(self, upload_id: str) -> BundleIndex:
+        """The index an open upload was declared with."""
+        return self._upload_index(upload_id)
 
     @_bounded
     def presign_put(self, upload_id: str, path: str, expires_seconds: int) -> Presigned:
@@ -200,7 +193,7 @@ class S3Inputs:
                 presign_put(
                     self.client,
                     self.bucket,
-                    _upload(upload_id) + f"{FILES_DIR}/{path}",
+                    upload_prefix(upload_id) + f"{FILES_DIR}/{path}",
                     entries[path],
                     expires_seconds,
                 )
@@ -211,7 +204,7 @@ class S3Inputs:
     def abandon(self, upload_id: str) -> None:
         """Drop an upload. One that was already kept or dropped is left alone."""
         if UPLOAD_ID.fullmatch(upload_id):
-            self._delete(self._keys(_upload(upload_id)))
+            self._delete(self._keys(upload_prefix(upload_id)))
 
     @_bounded
     def finalize(self, upload_id: str, keep: bool = False) -> BundleIndex:
@@ -221,7 +214,7 @@ class S3Inputs:
         which case it stays until `abandon`, so a caller that fails after this can finalize again.
         """
         index = self._upload_index(upload_id)
-        files = _upload(upload_id) + f"{FILES_DIR}/"
+        files = upload_prefix(upload_id) + f"{FILES_DIR}/"
         problems, versions, captured = self._file_problems(index, files)
         manifest = None
         if not problems:
@@ -335,7 +328,9 @@ class S3Inputs:
 
     def _upload_index(self, upload_id: str) -> BundleIndex:
         data = (
-            self._read(_upload(upload_id) + INDEX_FILE) if UPLOAD_ID.fullmatch(upload_id) else None
+            self._read(upload_prefix(upload_id) + INDEX_FILE)
+            if UPLOAD_ID.fullmatch(upload_id)
+            else None
         )
         if data is None:
             raise UnknownUploadError(f"no upload {upload_id}")
@@ -410,13 +405,13 @@ class S3Inputs:
                 )
             )
             self._verify_kept(target, entry)
-        except _PreconditionError as error:
+        except PreconditionError as error:
             self._discard(source.split("/", 2)[1])
             raise UploadError([f"{entry.path} changed while it was kept"]) from error
 
     def _verify_kept(self, key: str, entry: BundleFile) -> None:
         if not self._intact(key, entry):
-            raise _PreconditionError(key)
+            raise PreconditionError(key)
 
     def _intact(self, key: str, entry: BundleFile) -> bool:
         """Whether the object matches the index, by its stored SHA-256 or by reading it back."""
@@ -462,15 +457,15 @@ class S3Inputs:
                         ChecksumSHA256=_b64(hashlib.sha256(data).digest()),
                     )
                 )
-            except _PreconditionError:
+            except PreconditionError:
                 existing = self._read(key)
                 if existing is not None:
                     return existing
-            except _ConflictError:
+            except ConflictError:
                 time.sleep(0.05 * (attempt + 1))
             else:
                 return None
-        raise StoreError(f"{key} is contended; retry")
+        raise StoreUnavailableError(f"{key} is contended; retry")
 
     def _get(self, key: str) -> bytes:
         def read() -> bytes:
@@ -489,11 +484,7 @@ class S3Inputs:
         return {item["Key"] for item in self._listing(prefix)}
 
     def _listing(self, prefix: str) -> list[Any]:
-        with _mapped():
-            pages = self.client.get_paginator("list_objects_v2").paginate(
-                Bucket=self.bucket, Prefix=prefix
-            )
-            return [item for page in pages for item in page.get("Contents", [])]
+        return list_objects(self.client, self.bucket, prefix)
 
     def _sweep(self) -> None:
         """Remove uploads whose index is a day old, at most once an hour in this process.
@@ -501,24 +492,12 @@ class S3Inputs:
         An upload with no index goes when its oldest object is a day old. Only uploads/ is read.
         """
         now = time.monotonic()
-        if self._swept is not None and now - self._swept < _SWEEP_INTERVAL:
+        if self._swept is not None and now - self._swept < SWEEP_INTERVAL:
             return
         self._swept = now
         cutoff = datetime.fromtimestamp(_now() - LEFTOVER_SECONDS, UTC)
         try:
-            uploads: dict[str, list[Any]] = {}
-            for item in self._listing("uploads/"):
-                upload_id = item["Key"].split("/", 2)[1]
-                if UPLOAD_ID.fullmatch(upload_id):
-                    uploads.setdefault(upload_id, []).append(item)
-            stale: list[str] = []
-            for upload_id, items in uploads.items():
-                marker = _upload(upload_id) + INDEX_FILE
-                held = next((item for item in items if item["Key"] == marker), None)
-                stamp = (held or min(items, key=lambda item: item["LastModified"]))["LastModified"]
-                if stamp < cutoff:
-                    stale += [item["Key"] for item in items]
-            self._delete(stale)
+            self._delete(stale_keys(self._listing("uploads/"), cutoff))
         except StoreError as error:
             _LOG.warning("could not sweep old uploads: %s", error)
 
@@ -530,9 +509,9 @@ class S3Inputs:
 
     def _delete(self, keys: set[str] | list[str]) -> None:
         ordered = sorted(keys)
-        for start in range(0, len(ordered), _DELETE_BATCH):
+        for start in range(0, len(ordered), DELETE_BATCH):
             batch: list[ObjectIdentifierTypeDef] = [
-                {"Key": key} for key in ordered[start : start + _DELETE_BATCH]
+                {"Key": key} for key in ordered[start : start + DELETE_BATCH]
             ]
             response = self._call(
                 partial(
@@ -585,42 +564,6 @@ def _mapped() -> Iterator[None]:
         raise translated from error
 
 
-def _code(error: ClientError) -> str:
-    return str(error.response.get("Error", {}).get("Code", ""))
-
-
-def _status(error: ClientError) -> int:
-    return int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
-
-
-def transient(error: Exception) -> bool:
-    return isinstance(error, ClientError) and (_code(error) in _TRANSIENT or _status(error) >= 500)
-
-
-def translate(error: Exception) -> StoreError | None:
-    """The StoreError an S3 failure becomes, or None for an exception that is not S3's."""
-    if isinstance(error, ClientError):
-        code = _code(error)
-        if code in _ABSENT:
-            return ObjectMissingError(f"S3 has no such object ({code})")
-        if _status(error) == 412 or code == "PreconditionFailed":
-            return _PreconditionError(f"S3 refused a conditional request ({code})")
-        if _status(error) == 409 or code == "ConditionalRequestConflict":
-            return _ConflictError(f"S3 reported a conflicting request ({code})")
-        if transient(error):
-            return StoreUnavailableError(f"S3 is not answering: {code or _status(error)}")
-        return StoreError(f"S3 refused the request: {code or _status(error)}")
-    if isinstance(error, S3UploadFailedError):
-        cause = error.__context__
-        code = _code(cause) if isinstance(cause, ClientError) else "unknown"
-        if isinstance(cause, ClientError) and transient(cause):
-            return StoreUnavailableError(f"S3 is not answering: {code}")
-        return StoreError(f"S3 refused the upload: {code}")
-    if isinstance(error, BotoCoreError):
-        return StoreUnavailableError(f"S3 could not be read: {type(error).__name__}")
-    return None
-
-
 def _checksum(size: int, digest: bytes) -> dict[str, str]:
     if size < PART:
         return {"ChecksumSHA256": _b64(digest)}
@@ -629,10 +572,6 @@ def _checksum(size: int, digest: bytes) -> dict[str, str]:
 
 def _b64(digest: bytes) -> str:
     return base64.b64encode(digest).decode()
-
-
-def _upload(upload_id: str) -> str:
-    return f"uploads/{upload_id}/"
 
 
 def _inputs(content_sha256: str) -> str:

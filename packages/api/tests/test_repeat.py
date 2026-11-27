@@ -23,15 +23,16 @@ def test_a_repeat_with_the_same_upload_after_completion_answers_200_with_the_fir
     api: str, idp: FakeIdp, bundle: Bundle
 ) -> None:
     upload_id = upload(api, idp, bundle)
-    first = queue(api, idp, "once", upload_id=upload_id)
+    sha = bundle.index().content_sha256
+    first = queue(api, idp, "once", upload_id=upload_id, content_sha256=sha)
     assert first.status_code == 201
-    again = queue(api, idp, "once", upload_id=upload_id)
+    again = queue(api, idp, "once", upload_id=upload_id, content_sha256=sha)
     assert again.status_code == 200
     assert again.json() == {"run": first.json()["run"], "created": False}
 
 
 def test_an_unknown_upload_under_an_unused_key_is_still_a_404(api: str, idp: FakeIdp) -> None:
-    response = queue(api, idp, "unused", upload_id="0" * 32)
+    response = queue(api, idp, "unused", upload_id="0" * 32, content_sha256="1" * 64)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "unknown_upload"
 
@@ -53,11 +54,12 @@ def test_a_submit_retried_after_a_failure_between_finalize_and_submit_queues_one
     flaky = Failing(inputs.bucket, inputs.client, inputs.cache)
     with serve(make_app(replace(cloud, inputs=flaky), idp)) as url:
         upload_id = upload(url, idp, bundle)
-        first = queue(url, idp, "retried", upload_id=upload_id)
+        both = {"upload_id": upload_id, "content_sha256": bundle.index().content_sha256}
+        first = queue(url, idp, "retried", **both)
         assert first.status_code == 503
-        second = queue(url, idp, "retried", upload_id=upload_id)
+        second = queue(url, idp, "retried", **both)
         assert second.status_code == 201
-        third = queue(url, idp, "retried", upload_id=upload_id)
+        third = queue(url, idp, "retried", **both)
         assert third.status_code == 200
     assert third.json()["run"] == second.json()["run"]
     assert len(cloud.records.runs().runs) == 1
