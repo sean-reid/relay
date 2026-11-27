@@ -1,5 +1,6 @@
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,7 +9,7 @@ from relay_controller.dockerio import SandboxError
 
 
 def host(monkeypatch: pytest.MonkeyPatch, platform: str, desktop: bool, wanted: str = "") -> None:
-    monkeypatch.setattr(sandbox_net.sys, "platform", platform)
+    monkeypatch.setattr(sandbox_net, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(sandbox_net, "_docker_desktop", lambda: desktop)
     monkeypatch.setenv(sandbox_net.MODE_ENV, wanted)
 
@@ -67,8 +68,10 @@ def test_the_socket_directory_is_private_and_removed_when_docker_fails(
     with tempfile.TemporaryDirectory(prefix="rp-") as short:
         monkeypatch.setattr(tempfile, "tempdir", short)
         monkeypatch.setattr(sandbox_net, "docker", refuse)
-        with pytest.raises(SandboxError, match="docker create failed"):
-            with sandbox_net._socket_gateway("image", 1):
-                pass
+        with (
+            pytest.raises(SandboxError, match="docker create failed"),
+            sandbox_net._socket_gateway("image", 1),
+        ):
+            pass
         assert set(seen) == {0o700}
         assert list(Path(short).iterdir()) == []

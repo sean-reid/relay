@@ -23,6 +23,7 @@ from sandbox_fixtures import (
 
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.dockerio import docker
+from relay_controller.sandbox_net import ALIAS
 
 pytestmark = pytest.mark.docker
 
@@ -281,6 +282,15 @@ def test_a_log_within_the_limit_is_whole(run: Run, docker_image: str) -> None:
     assert run("echo short", sandbox=limited) == (0, "short\n")
 
 
+LOOKUP = (
+    "import socket\n"
+    "try:\n"
+    "    print('resolved', socket.gethostbyname('example.com'))\n"
+    "except OSError:\n"
+    "    print('closed')\n"
+)
+
+
 def reach(code: str, container: str) -> str:
     return docker("exec", container, "python", "-c", code).strip()
 
@@ -297,8 +307,10 @@ def forwarder_bridge_address() -> str:
 
 
 def test_the_forwarder_is_not_reachable_from_the_default_bridge(
-    run: Run, docker_image: str, listeners: tuple[int, int]
+    run: Run, docker_image: str, listeners: tuple[int, int], net_mode: str
 ) -> None:
+    if net_mode != "internal":
+        pytest.skip("only the internal network has a forwarder container")
     thread = running(run, listeners[0])
     box = wait_for(lambda: first("--filter", "name=relay-run-"))
     try:
@@ -310,40 +322,39 @@ def test_the_forwarder_is_not_reachable_from_the_default_bridge(
         thread.join(60)
 
 
-def test_what_the_internal_network_leaves_reachable(
-    run: Run, capsys: pytest.CaptureFixture[str], listeners: tuple[int, int]
+def test_a_host_listener_on_every_interface_is_unreachable_from_the_sandbox(
+    run: Run, listeners: tuple[int, int], net_mode: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     wildcard = serving("0.0.0.0", b"wildcard")
     thread = running(run, listeners[0])
     box = wait_for(lambda: first("--filter", "name=relay-run-"))
     try:
-        network = first("--filter", "name=relay-net-", kind="network")
         shape = "{{(index .IPAM.Config 0).Gateway}}"
-        internal = docker("network", "inspect", network, "--format", shape).strip()
-        bridge = docker("network", "inspect", "bridge", "--format", shape).strip()
+        docker0 = docker("network", "inspect", "bridge", "--format", shape).strip()
         port, gateway = wildcard.server_port, listeners[0]
-        probes = {
-            f"wildcard listener via the internal gateway {internal}:{port}": (internal, port),
-            f"wildcard listener via the bridge gateway {bridge}:{port}": (bridge, port),
-            f"gateway listener via the internal gateway {internal}:{gateway}": (internal, gateway),
-            f"gateway listener via the bridge gateway {bridge}:{gateway}": (bridge, gateway),
+        addresses = {"docker0": docker0, "host.docker.internal": "host.docker.internal"}
+        if net_mode == "internal":
+            network = first("--filter", "name=relay-net-", kind="network")
+            addresses["the internal gateway"] = docker(
+                "network", "inspect", network, "--format", shape
+            ).strip()
+        wildcard_probes = {
+            f"wildcard listener via {name} {address}:{port}": (address, port)
+            for name, address in addresses.items()
         }
-        seen = {label: reach(connect(*target), box) for label, target in probes.items()}
-        lookup = (
-            "import socket\n"
-            "try:\n"
-            "    print('resolved', socket.gethostbyname('example.com'))\n"
-            "except OSError:\n"
-            "    print('closed')\n"
-        )
-        seen["dns lookup of example.com"] = reach(lookup, box)
+        seen = {label: reach(connect(*target), box) for label, target in wildcard_probes.items()}
+        seen["gateway listener via docker0"] = reach(connect(docker0, gateway), box)
+        through = "127.0.0.1" if net_mode == "socket" else ALIAS
+        through_gateway = reach(connect(through, gateway), box)
+        seen["dns lookup of example.com"] = reach(LOOKUP, box)
     finally:
         docker("kill", box, check=False)
         thread.join(60)
         stop(wildcard)
     with capsys.disabled():
-        print(f"\nsandbox reach on {sys.platform}:")
-        for label, state in seen.items():
+        print(f"\nsandbox reach on {sys.platform} in {net_mode} mode:")
+        for label, state in {**seen, "gateway through the relay": through_gateway}.items():
             print(f"  {label}: {state}")
-    if sys.platform == "darwin":
+    assert through_gateway == "open"
+    if net_mode == "socket" or sys.platform == "darwin":
         assert set(seen.values()) == {"closed"}

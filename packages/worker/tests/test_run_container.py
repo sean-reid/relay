@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from sandbox_fixtures import leftovers
+from sandbox_fixtures import net_mode as net_mode
 from scripted import agent_answers
 from slice_support import show
 from typer.testing import CliRunner
@@ -59,7 +60,7 @@ SECRET = "sk-ant-provider-secret-for-tests"
 
 @pytest.fixture
 def provider(
-    docker_image: str, monkeypatch: pytest.MonkeyPatch
+    docker_image: str, net_mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[tuple[FakeUpstream, str]]:
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", SECRET)
     fake = FakeUpstream()

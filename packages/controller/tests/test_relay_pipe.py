@@ -109,16 +109,18 @@ def test_a_streamed_chunk_arrives_before_the_stream_ends(
 
     upstream = serve(stream)
     path = short_dir / "gateway.sock"
-    with relay_pipe.unix_to_tcp(path, "127.0.0.1", upstream.port):
-        with closing(unix_client(path)) as client:
-            client.sendall(b"GET / HTTP/1.1\r\n\r\n")
-            seen = b""
-            while b"data: one" not in seen:
-                seen += client.recv(4096)
-            assert not release.is_set()
-            release.set()
-            while b"data: two" not in seen:
-                seen += client.recv(4096)
+    with (
+        relay_pipe.unix_to_tcp(path, "127.0.0.1", upstream.port),
+        closing(unix_client(path)) as client,
+    ):
+        client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+        seen = b""
+        while b"data: one" not in seen:
+            seen += client.recv(4096)
+        assert not release.is_set()
+        release.set()
+        while b"data: two" not in seen:
+            seen += client.recv(4096)
 
 
 def test_a_client_that_disconnects_mid_stream_ends_the_upstream_connection(
@@ -161,13 +163,15 @@ def test_an_upstream_that_closes_ends_the_client_connection(
 
     upstream = serve(hang_up)
     path = short_dir / "gateway.sock"
-    with relay_pipe.unix_to_tcp(path, "127.0.0.1", upstream.port):
-        with closing(unix_client(path)) as client:
-            client.sendall(b"GET / HTTP/1.1\r\n\r\n")
-            seen = b""
-            while chunk := client.recv(4096):
-                seen += chunk
-            assert seen == b"partial"
+    with (
+        relay_pipe.unix_to_tcp(path, "127.0.0.1", upstream.port),
+        closing(unix_client(path)) as client,
+    ):
+        client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+        seen = b""
+        while chunk := client.recv(4096):
+            seen += chunk
+        assert seen == b"partial"
 
 
 def test_a_connection_with_nothing_listening_upstream_is_closed(short_dir: Path) -> None:
@@ -175,10 +179,12 @@ def test_a_connection_with_nothing_listening_upstream_is_closed(short_dir: Path)
         probe.bind(("127.0.0.1", 0))
         unused = probe.getsockname()[1]
     path = short_dir / "gateway.sock"
-    with relay_pipe.unix_to_tcp(path, "127.0.0.1", unused):
-        with closing(unix_client(path)) as client:
-            client.sendall(b"GET / HTTP/1.1\r\n\r\n")
-            assert client.recv(4096) == b""
+    with (
+        relay_pipe.unix_to_tcp(path, "127.0.0.1", unused),
+        closing(unix_client(path)) as client,
+    ):
+        client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+        assert client.recv(4096) == b""
 
 
 def test_the_socket_is_gone_when_the_relay_stops(short_dir: Path) -> None:
@@ -190,7 +196,7 @@ def test_the_socket_is_gone_when_the_relay_stops(short_dir: Path) -> None:
 
 def test_a_socket_path_that_cannot_be_bound_raises(short_dir: Path) -> None:
     with (
-        pytest.raises(OSError),
+        pytest.raises(FileNotFoundError),
         relay_pipe.unix_to_tcp(short_dir / "missing" / "gateway.sock", "127.0.0.1", 1),
     ):
         pass

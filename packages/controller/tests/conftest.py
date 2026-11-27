@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_fixtures import Run, leftovers, sandbox_image, serving, stop
+from sandbox_fixtures import net_mode as net_mode
 from slice_support import Submit, init_repo, submit_local_slice
 
 from cloud_fixtures import cloud as cloud
@@ -104,7 +105,7 @@ def run(sandbox: DockerSandbox, tree: Path, out: Path, tmp_path: Path) -> Run:
 
 
 @pytest.fixture
-def listeners() -> Iterator[tuple[int, int]]:
+def listeners(net_mode: str) -> Iterator[tuple[int, int]]:
     servers = [serving(bind_address(), body) for body in (b"gateway-ok", b"other-port")]
     yield servers[0].server_port, servers[1].server_port
     for server in servers:

@@ -216,17 +216,16 @@ def test_a_timeout_kills_what_called_setsid(run: Run) -> None:
 
 PROBE = """
 import json, os, socket, urllib.request
-own = socket.gethostbyname(socket.gethostname())
-bridge = own.rsplit('.', 1)[0] + '.1'
 gateway, other = int(os.environ['GATEWAY']), int(os.environ['OTHER'])
+docker0 = os.environ['DOCKER0']
 url = os.environ['RELAY_GATEWAY_URL']
 result = {'url': url, 'body': urllib.request.urlopen(url, timeout=5).read().decode()}
 targets = {
     'host-name-other': ('host.docker.internal', other),
     'host-name-gateway': ('host.docker.internal', gateway),
     'forwarder-other': (url.split('//')[1].split(':')[0], other),
-    'bridge-other': (bridge, other),
-    'bridge-gateway': (bridge, gateway),
+    'docker0-other': (docker0, other),
+    'docker0-gateway': (docker0, gateway),
     'internet-ip': ('1.1.1.1', 443),
     'internet-name': ('example.com', 80),
 }
@@ -241,29 +240,28 @@ print(json.dumps(result))
 
 
 def test_the_gateway_port_answers_and_nothing_else_does(
-    run: Run, listeners: tuple[int, int]
+    run: Run, listeners: tuple[int, int], net_mode: str
 ) -> None:
     gateway, other = listeners
+    shape = "{{(index .IPAM.Config 0).Gateway}}"
     status, log = run(
         "",
         argv=["python", "-c", PROBE],
         gateway_port=gateway,
-        env={"GATEWAY": str(gateway), "OTHER": str(other)},
+        env={
+            "GATEWAY": str(gateway),
+            "OTHER": str(other),
+            "DOCKER0": docker("network", "inspect", "bridge", "--format", shape).strip(),
+        },
     )
     assert status == 0, log
     seen = json.loads(log.splitlines()[-1])
     assert seen["body"] == "gateway-ok"
     assert seen["url"].startswith("http://")
+    assert ("127.0.0.1" in seen["url"]) == (net_mode == "socket")
     closed = {label: state for label, state in seen.items() if label not in ("url", "body")}
-    assert closed == {
-        "host-name-other": "closed",
-        "host-name-gateway": "closed",
-        "forwarder-other": "closed",
-        "bridge-other": "closed",
-        "bridge-gateway": "closed",
-        "internet-ip": "closed",
-        "internet-name": "closed",
-    }
+    assert set(closed.values()) == {"closed"}
+    assert len(closed) == 7
 
 
 def test_interrupting_the_controller_removes_everything(

@@ -2,6 +2,8 @@
 
 import os
 import stat
+import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -10,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from relay_controller import sandbox_net
 from relay_controller.dockerio import available, build_image, docker
 
 Run = Callable[..., tuple[int | None, str]]
@@ -27,10 +30,28 @@ def sandbox_image() -> str:
     return build_image()
 
 
+@pytest.fixture(params=["internal", "socket"])
+def net_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run the test once per sandbox network mode the host can do.
+
+    The socket mode skips where bind-mounted sockets do not work; on a native Linux engine
+    under RELAY_REQUIRE_DOCKER=1 it always runs.
+    """
+    mode: str = request.param
+    if mode == "socket" and not (sys.platform == "linux" and not sandbox_net._docker_desktop()):
+        message = "the socket network needs Linux with a native Docker engine"
+        if os.environ.get("RELAY_REQUIRE_DOCKER") == "1" and sys.platform == "linux":
+            pytest.fail(message)
+        pytest.skip(message)
+    monkeypatch.setenv(sandbox_net.MODE_ENV, mode)
+    return mode
+
+
 def leftovers() -> list[str]:
     containers = docker("ps", "--all", "--quiet", "--filter", "label=relay.sandbox=1")
     networks = docker("network", "ls", "--quiet", "--filter", "label=relay.sandbox=1")
-    return [*containers.split(), *networks.split()]
+    sockets = Path(tempfile.gettempdir()).glob("relay-sock-*")
+    return [*containers.split(), *networks.split(), *map(str, sockets)]
 
 
 def snapshot(root: Path) -> dict[str, str]:

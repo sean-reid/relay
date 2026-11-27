@@ -104,7 +104,5 @@ def unix_to_tcp(path: Path, host: str, port: int) -> Iterator[None]:
 
 
 if __name__ == "__main__":
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(tcp_to_unix(int(sys.argv[1]), sys.argv[2]))
-    except KeyboardInterrupt:
-        pass
