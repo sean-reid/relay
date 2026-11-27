@@ -47,15 +47,22 @@ const TYPES: Record<string, string> = {
 const FILE =
   /\.(js|mjs|css|map|json|txt|html|ico|png|jpg|jpeg|gif|svg|webp|avif|woff|woff2|ttf|webmanifest|xml)$/i;
 
+let shellDelayMs = 0;
+
 async function serveDashboard(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", dashboardUrl);
+  if (url.pathname === "/__delay" && req.method === "POST") {
+    shellDelayMs = Number(new URL(req.url ?? "", dashboardUrl).searchParams.get("ms") ?? 0);
+    res.writeHead(200);
+    res.end("{}");
+    return;
+  }
   if (url.pathname === "/config.json") {
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(
       JSON.stringify({
         apiUrl,
         authUrl,
-        issuer: authUrl,
         clientId: CLIENT_ID,
         scopes: "openid email relay-api/runs:read relay-api/runs:write",
       }),
@@ -63,6 +70,9 @@ async function serveDashboard(req: IncomingMessage, res: ServerResponse): Promis
     return;
   }
   const requested = FILE.test(url.pathname) ? url.pathname : "/index.html";
+  if (!FILE.test(url.pathname) && shellDelayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, shellDelayMs));
+  }
   const file = join(DIST, normalize(requested).replace(/^(\.\.[/\\])+/, ""));
   try {
     if (!(await stat(file)).isFile()) throw new Error("not a file");

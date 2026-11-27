@@ -57,7 +57,6 @@ test("a deep link survives the sign-in round trip", async ({ page }) => {
 
 test("the session survives a restart through the refresh token", async ({ page }) => {
   await signIn(page);
-  await page.context().clearCookies();
   await page.evaluate(() => {
     sessionStorage.clear();
   });
@@ -95,15 +94,52 @@ test("an ended session shows the expired state", async ({ page }, info) => {
   await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
 });
 
-test("sign out revokes the refresh token and clears storage", async ({ page }) => {
+test("sign out revokes the refresh token, clears storage, and ends the hosted session", async ({
+  page,
+}) => {
   await signIn(page);
   const token = await page.evaluate(() => localStorage.getItem("relay.refresh"));
   await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page.getByRole("heading", { name: "Signed out" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to relay" })).toBeVisible();
+  await expect(page).toHaveURL(`${urls.dashboard}/`);
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
-  if (standin) expect((await idpState()).revoked).toContain(token);
+  if (standin) {
+    const state = await idpState();
+    expect(state.revoked).toContain(token);
+    expect(state.logouts).toContain(`${urls.dashboard}/`);
+  }
   await page.reload();
   await expect(page.getByRole("heading", { name: "Sign in to relay" })).toBeVisible();
+});
+
+test("a failed revoke is said in one line and the hosted session is left alone", async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await page.route(`${urls.auth}/oauth2/revoke`, (route) =>
+    route.fulfill({
+      status: 500,
+      headers: { "Access-Control-Allow-Origin": "*" },
+      body: "",
+    }),
+  );
+  const logouts = standin ? (await idpState()).logouts.length : 0;
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Signed out" })).toBeVisible();
+  await expect(page.getByText(/did not confirm/)).toBeVisible();
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+  if (standin) expect((await idpState()).logouts.length).toBe(logouts);
+  await shot(page, info, "login-revoke-failed");
+});
+
+test("signing out in one tab signs the other tab out", async ({ page, context }) => {
+  await signIn(page);
+  const other = await context.newPage();
+  await other.goto("/");
+  await expect(other.getByRole("navigation", { name: "Primary" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(other.getByRole("heading", { name: "Signed out" })).toBeVisible();
+  await expect(other.getByText("You signed out in another tab.")).toBeVisible();
 });
 
 test("the access token is refreshed before it expires", async ({ page }) => {

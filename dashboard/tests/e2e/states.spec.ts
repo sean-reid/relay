@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { IDS, scenario } from "../fixtures.ts";
 import { seed, urls } from "./backend.ts";
-import { expectAccessible, mockApi, shot, signIn } from "./helpers.ts";
+import { expectAccessible, mockApi, quiesce, shot, signIn } from "./helpers.ts";
 
 const RUNS = `${urls.api}/runs?*`;
 
@@ -82,7 +82,7 @@ test("polling honours Retry-After after a 429", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "The API asked for a pause" })).toBeVisible();
   expect(hits).toBe(1);
   await page.clock.fastForward(100_000);
-  await page.waitForTimeout(300);
+  await quiesce(page);
   expect(hits).toBe(1);
   await page.clock.fastForward(30_000);
   await expect.poll(() => hits).toBe(2);
@@ -104,4 +104,26 @@ test("an address that is not a screen shows a not-found page", async ({ page }, 
   await signIn(page, "/nowhere");
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
   await shot(page, info, "not-found");
+});
+
+test("a run in a state the page does not know lands under needs you", async ({ page }) => {
+  const base = scenario()[2]?.run ?? {};
+  await mockApi(page, RUNS, 200, {
+    items: [{ ...base, run_id: "88888888-aaaa-4aaa-8aaa-000000000008", state: "weird_state" }],
+    next: null,
+  });
+  await signIn(page);
+  const needs = page.locator("section", { has: page.getByRole("heading", { name: "Needs you" }) });
+  await expect(needs.locator(".run-card")).toHaveCount(1);
+  await expect(needs).toContainText("weird state");
+});
+
+test("a malformed body shows an error notice instead of a blank screen", async ({ page }, info) => {
+  await mockApi(page, RUNS, 200, { items: "nope", next: null });
+  await signIn(page);
+  await expect(
+    page.getByRole("heading", { name: "The API sent something unexpected" }),
+  ).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+  await shot(page, info, "runs-malformed");
 });

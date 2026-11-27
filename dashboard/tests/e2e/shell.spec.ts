@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { scenario } from "../fixtures.ts";
-import { seed, urls } from "./backend.ts";
+import { seed, shellDelay, standin, urls } from "./backend.ts";
 import { expectAccessible, shot, signIn } from "./helpers.ts";
 
 test.beforeEach(async () => {
@@ -80,7 +80,7 @@ test("the app runs under the proposed Content-Security-Policy with no violations
   );
   await page.getByRole("link", { name: "Budget" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page.getByRole("heading", { name: "Signed out" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to relay" })).toBeVisible();
   expect(violations).toEqual([]);
 });
 
@@ -143,19 +143,42 @@ test.describe("installability", () => {
     });
     expect(cached.some((url) => url.endsWith("/index.html"))).toBe(true);
     expect(cached.every((url) => new URL(url).origin === urls.dashboard)).toBe(true);
-    expect(cached.some((url) => /\/runs|config\.json|oauth2/.test(url))).toBe(false);
+    expect(cached.some((url) => url.endsWith("/config.json"))).toBe(true);
+    expect(cached.some((url) => /\/runs|oauth2|\/events/.test(url))).toBe(false);
+    const names = await page.evaluate(() => caches.keys());
+    expect(names).toHaveLength(1);
+    expect(names[0]).toMatch(/^relay-shell-[0-9a-f]{12}$/);
   });
 
-  test("with the service worker in control, the shell starts with the network gone", async ({
+  test("offline, the cached shell starts and says sign-in is unreachable, then recovers", async ({
     page,
     context,
   }) => {
     await signIn(page);
     await page.reload();
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+    await expect(page.locator(".run-card").first()).toBeVisible();
     await context.setOffline(true);
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Cannot start" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Cannot reach sign-in" })).toBeVisible();
     await context.setOffline(false);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.locator(".run-card").first()).toBeVisible();
+  });
+
+  test("a slow network falls back to the cached shell after a few seconds", async ({ page }) => {
+    test.skip(!standin, "needs the stand-in's delay switch");
+    await signIn(page);
+    await page.reload();
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+    await shellDelay(9000);
+    try {
+      const started = Date.now();
+      await page.reload({ timeout: 8000 });
+      expect(Date.now() - started).toBeLessThan(7000);
+      await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
+    } finally {
+      await shellDelay(0);
+    }
   });
 });

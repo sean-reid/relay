@@ -1,7 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
 const external = process.env["E2E_DASHBOARD_URL"] !== undefined;
-const dashboard = process.env["E2E_DASHBOARD_URL"] ?? "http://localhost:47173";
+const port = process.env["STANDIN_DASHBOARD_PORT"] ?? "47173";
+const dashboard = process.env["E2E_DASHBOARD_URL"] ?? `http://localhost:${port}`;
 
 // Widths the dashboard is held to. One worker: every test seeds the shared backend.
 const WIDTHS = [
@@ -27,7 +28,7 @@ export default defineConfig({
     : {
         webServer: {
           command: "node tests/standin/server.ts",
-          url: "http://localhost:47173/config.json",
+          url: `${dashboard}/config.json`,
           reuseExistingServer: false,
           timeout: 20_000,
         },

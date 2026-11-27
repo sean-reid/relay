@@ -58,6 +58,7 @@ export interface IdpState {
   authorize: "approve" | "deny";
   tokenRequests: { grant: string; at: number }[];
   revoked: string[];
+  logouts: string[];
 }
 
 export class Idp {
@@ -66,6 +67,7 @@ export class Idp {
     authorize: "approve",
     tokenRequests: [],
     revoked: [],
+    logouts: [],
   };
   private readonly codes = new Map<string, Code>();
   private readonly refresh = new Map<string, { scope: string }>();
@@ -145,6 +147,18 @@ export class Idp {
     }
     if (url.pathname === "/oauth2/token" && req.method === "POST") {
       this.tokenRoute(new URLSearchParams(body), res);
+      return true;
+    }
+    if (url.pathname === "/logout") {
+      const back = url.searchParams.get("logout_uri") ?? "";
+      if (url.searchParams.get("client_id") !== CLIENT_ID || back !== `${this.dashboard}/`) {
+        res.writeHead(400);
+        res.end("logout_mismatch");
+        return true;
+      }
+      this.state.logouts.push(back);
+      res.writeHead(302, { Location: back });
+      res.end();
       return true;
     }
     if (url.pathname === "/oauth2/revoke" && req.method === "POST") {

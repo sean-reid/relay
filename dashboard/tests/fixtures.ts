@@ -198,6 +198,7 @@ export const IDS = {
   pullRequest: "44444444-aaaa-4aaa-8aaa-000000000004",
   failed: "55555555-aaaa-4aaa-8aaa-000000000005",
   cancelled: "66666666-aaaa-4aaa-8aaa-000000000006",
+  long: "77777777-aaaa-4aaa-8aaa-000000000007",
   unknown: "99999999-aaaa-4aaa-8aaa-000000000009",
 } as const;
 
@@ -298,4 +299,15 @@ export function finishedRuns(count: number, now = Date.now()): Seed[] {
       updated_at: iso(-(47 + i) * HOUR, now),
     }),
   );
+}
+
+export function longRun(count: number, now = Date.now()): Seed {
+  const seed = bare(IDS.long, "running", { project_id: "long-history" });
+  seed.events = Array.from({ length: count }, (_, i) =>
+    event(IDS.long, "running", "running", `event ${i + 1}`, iso(-(count - i) * 1000, now), {
+      prior_version: i,
+      new_version: i + 1,
+    }),
+  );
+  return seed;
 }

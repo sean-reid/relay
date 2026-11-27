@@ -11,10 +11,11 @@ export interface Logged {
 const encode = (value: string): string => Buffer.from(value).toString("base64url");
 const decode = (value: string): string => Buffer.from(value, "base64url").toString("utf8");
 
-function page<T>(items: T[], limit: number, start: number): { items: T[]; next: string | null } {
+// The events route always names the last event returned, or echoes `after` when nothing is newer.
+function page<T>(items: T[], limit: number, start: number): { items: T[]; next: string } {
   const slice = items.slice(start, start + limit);
   const end = start + slice.length;
-  return { items: slice, next: end < items.length ? encode(String(end)) : null };
+  return { items: slice, next: encode(String(end)) };
 }
 
 export class Api {

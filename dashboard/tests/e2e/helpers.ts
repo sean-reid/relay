@@ -51,3 +51,12 @@ export async function mockApi(
     });
   });
 }
+
+/** Resolves once a request issued now has finished, so any request issued before it has been seen. */
+export async function quiesce(page: Page): Promise<void> {
+  for (let i = 0; i < 2; i += 1) {
+    const sentinel = page.waitForRequest((r) => r.url().includes(`/config.json?sentinel=${i}`));
+    await page.evaluate((n) => fetch(`/config.json?sentinel=${n}`).then(() => undefined), i);
+    await sentinel;
+  }
+}

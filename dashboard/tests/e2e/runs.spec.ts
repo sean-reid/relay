@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { finishedRuns, IDS, scenario } from "../fixtures.ts";
 import { seed } from "./backend.ts";
-import { expectAccessible, shot, signIn } from "./helpers.ts";
+import { expectAccessible, quiesce, shot, signIn } from "./helpers.ts";
 
 test("runs are grouped as needs you, active, finished, each with a text label", async ({
   page,
@@ -79,23 +79,45 @@ test("polling pauses while the page is hidden and resumes when it is shown", asy
   await seed(scenario());
   await page.clock.install();
   await signIn(page);
-  const hits = (): number => counted;
-  let counted = 0;
+  let runsRequests = 0;
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/runs") counted += 1;
+    if (new URL(request.url()).pathname === "/runs") runsRequests += 1;
   });
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await page.clock.fastForward(120_000);
-  await page.waitForTimeout(300);
-  expect(hits()).toBe(0);
+  await quiesce(page);
+  expect(runsRequests).toBe(0);
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await expect.poll(hits).toBeGreaterThan(0);
+  await expect.poll(() => runsRequests).toBe(1);
+});
+
+test("a poll leaves keyboard focus where it was, with or without new data", async ({ page }) => {
+  await seed(scenario());
+  await page.clock.install();
+  await signIn(page);
+  const second = page.locator(".run-card").nth(1);
+  await second.focus();
+  const key = await second.getAttribute("data-key");
+  const focused = (): Promise<string | null> =>
+    page.evaluate(() => document.activeElement?.getAttribute("data-key") ?? null);
+  expect(await focused()).toBe(key);
+
+  const answered = page.waitForResponse((r) => new URL(r.url()).pathname === "/runs");
+  await page.clock.fastForward(16_000);
+  await answered;
+  await quiesce(page);
+  expect(await focused()).toBe(key);
+
+  await seed([...scenario(), ...finishedRuns(1)]);
+  await page.clock.fastForward(16_000);
+  await expect(page.locator(".run-card")).toHaveCount(7);
+  expect(await focused()).toBe(key);
 });
 
 test("touch targets are at least 44 px", async ({ page }) => {
