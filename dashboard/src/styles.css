@@ -337,6 +337,10 @@ a.card:hover {
   flex: 1 1 140px;
 }
 
+.actions .btn.primary {
+  margin-top: 0;
+}
+
 .banner {
   background: var(--chip);
   border-radius: 10px;
