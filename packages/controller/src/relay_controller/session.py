@@ -19,9 +19,11 @@ from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
+from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.scratch import Scratch
+from relay_store.summary import refresh
 
 HOLDER = "local-worker"
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
@@ -65,8 +67,10 @@ class Session:
         identity: CommitIdentity = PLACEHOLDER,
         candidate_scan: CandidateScan | None = None,
         scripted: bool = False,
+        evidence: EvidenceStore | None = None,
     ) -> None:
         self.scripted = scripted
+        self.evidence = evidence or FileEvidence(scratch)
         self.runner = runner
         self.candidate_scan = candidate_scan
         self.records = records
@@ -122,6 +126,7 @@ class Session:
             rationale=rationale,
             evidence=evidence,
         )
+        self._summarise()
         return self.record
 
     def _move[R: (TaskRecord, AttemptRecord)](
@@ -137,9 +142,16 @@ class Session:
         if isinstance(record, TaskRecord) and target not in HELD and record.lease is not None:
             changes["lease"] = _let_go(record.lease, now)
         changed = record.model_copy(update=changes) if changes else record
-        return self.records.advance(
+        moved = self.records.advance(
             changed, target, actor=actor, at=now, rationale=rationale, evidence=evidence
         )
+        if isinstance(moved, TaskRecord):
+            self._summarise()
+        return moved
+
+    def _summarise(self) -> None:
+        if problem := refresh(self.records, self.evidence, self.run_id):
+            print(f"run {self.run_id}: the summary was not saved: {problem}", file=sys.stderr)
 
     def _tasks(self) -> dict[str, TaskRecord]:
         stored = {record.task_id: record for record in self.records.tasks(self.run_id)}
@@ -174,6 +186,7 @@ class Session:
                 )
             )
         self._point_branch(self._candidate().head)
+        self._summarise()
 
     def _point_branch(self, head: str) -> None:
         """The candidate record is the authority; the branch follows it."""
