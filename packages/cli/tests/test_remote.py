@@ -1,3 +1,4 @@
+import _thread
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -7,7 +8,10 @@ import pytest
 from idp_fixture import CLIENT_ID, FakeIdp
 from typer.testing import CliRunner, Result
 
+import relay_cli.remote_submit as remote_submit
 from api_server import READ_ONLY, access_token, make_app, serve
+from relay_auth.netio import Reply
+from relay_auth.netio import send as real_send
 from relay_cli.auth import Tokens
 from relay_cli.main import app
 from relay_cli.prepare import prepare
@@ -238,3 +242,24 @@ def test_publish_says_it_needs_the_file_store_when_only_an_api_is_configured(
     result = cli("publish", "abcdef12")
     assert result.exit_code == 2
     assert "file store only" in result.output
+
+
+def test_an_interrupt_during_submit_exits_130_without_a_traceback_and_queues_nothing(
+    configured: str, prepared: Path, cloud: Backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[str] = []
+
+    def interrupting(method: str, url: str, **options: Any) -> Reply:
+        reply = real_send(method, url, **options)
+        if method == "PUT" and not sent:
+            sent.append(url)
+            _thread.interrupt_main()
+        return reply
+
+    monkeypatch.setattr(remote_submit, "send", interrupting)
+    result = cli("submit", str(prepared))
+    assert result.exit_code == 130
+    assert "interrupted" in result.output
+    assert isinstance(result.exception, SystemExit)
+    assert cloud.records.runs().runs == ()
+    assert uploads_left(cloud) == []

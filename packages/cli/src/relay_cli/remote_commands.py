@@ -48,6 +48,9 @@ def refused() -> Iterator[None]:
     """Turn what a call to the API can raise into a message and an exit code."""
     try:
         yield
+    except KeyboardInterrupt:
+        typer.echo("interrupted", err=True)
+        raise typer.Exit(130) from None
     except LoginRequiredError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None

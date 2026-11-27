@@ -61,7 +61,7 @@ def submit(
             raise SubmitError(problems)
         created = _queue(client, key, upload_id, index.content_sha256)
     except BaseException:
-        with contextlib.suppress(RemoteError, OSError):
+        with contextlib.suppress(Exception):
             client.call("DELETE", f"/uploads/{upload_id}")
         raise
     return created["run"], bool(created["created"])
@@ -164,7 +164,7 @@ def put_file(
             signed = again["files"][0]
             continue
         if attempt < PUT_TRIES and status in (0, 403, 429, 500, 502, 503, 504):
-            sleep(wait)
+            stop.wait(wait) if stop is not None else sleep(wait)
             continue
         break
     return f"{entry.path} could not be uploaded" + (f" (HTTP {status})" if status else "")
