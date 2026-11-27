@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "Actor": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ActorKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "Actor",
+      "type": "object"
+    },
+    "ActorKind": {
+      "enum": [
+        "owner",
+        "api",
+        "controller",
+        "router",
+        "worker",
+        "verifier",
+        "broker",
+        "lifecycle"
+      ],
+      "title": "ActorKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Asks the machine holding the run's repository to open its pull request.\n\n`problem` is null while the request waits and holds one sentence once an attempt failed.",
+  "properties": {
+    "attempted_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Attempted At"
+    },
+    "problem": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Problem"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "title": "Requested At",
+      "type": "string"
+    },
+    "requested_by": {
+      "$ref": "#/$defs/Actor"
+    },
+    "run_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "run_version": {
+      "minimum": 0,
+      "title": "Run Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "run_id",
+    "requested_by",
+    "requested_at",
+    "run_version"
+  ],
+  "title": "PublishRequest",
+  "type": "object"
+}
