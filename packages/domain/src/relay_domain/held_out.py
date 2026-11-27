@@ -119,7 +119,7 @@ def _landing_problems(held: Sequence[CheckDefinition], files: Sequence[BundleFil
     for check in held:
         for path, entry in landings(check, files).items():
             earlier = seen.setdefault(fold(path), (check.id, entry.sha256))
-            if earlier[1] != entry.sha256:
+            if earlier[0] != check.id and earlier[1] != entry.sha256:
                 problems.append(
                     f"checks {earlier[0]} and {check.id} land different content at {path}"
                 )

@@ -74,6 +74,16 @@ def test_a_failed_check_gives_one_fixed_line_and_logs_the_exit(
     assert log(run_dir).endswith("relay: exited with status 3\n")
 
 
+@pytest.mark.parametrize("status", [137, 143])
+def test_exit_137_and_143_are_failures_with_the_limited_form(
+    tree: Path, run_dir: Path, tmp_path: Path, status: int
+) -> None:
+    record = check(tree, run_dir, held(tmp_path, f"exit {status}\n"))
+    assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, status)
+    assert describe((record,)) == "held-out check unit failed"
+    assert log(run_dir) == f"relay: exited with status {status}\n"
+
+
 def test_missing_required_outputs_give_the_fixed_failed_line(
     tree: Path, run_dir: Path, tmp_path: Path
 ) -> None:
@@ -97,7 +107,8 @@ def test_a_timeout_gives_the_fixed_timed_out_line(
 def test_a_signal_gives_the_fixed_no_verdict_line(
     tree: Path, run_dir: Path, tmp_path: Path
 ) -> None:
-    record = check(tree, run_dir, held(tmp_path, "kill -9 $$\n"))
+    direct = definition("sh", HIDDEN, held_out="heldout")
+    record = check(tree, run_dir, held(tmp_path, "kill -9 $$\n"), direct)
     assert record.outcome is CheckOutcome.INCONCLUSIVE
     assert describe((record,)) == "held-out check unit gave no verdict"
     assert log(run_dir) == "relay: killed by signal 9\n"

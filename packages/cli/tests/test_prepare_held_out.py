@@ -254,8 +254,7 @@ def test_two_held_out_files_that_differ_only_by_case_are_refused(repo: Repo, han
     if len(list((handoff / HELD / "tests").iterdir())) == 1:
         pytest.skip("this filesystem ignores case")
     assert problems(repo, handoff) == [
-        "check rust-tests holds out heldout/rust/tests/Hidden.rs and "
-        "heldout/rust/tests/hidden.rs, which differ only by case"
+        "check rust-tests holds out tests/Hidden.rs and tests/hidden.rs, which differ only by case"
     ]
 
 
