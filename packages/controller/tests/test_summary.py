@@ -1,59 +1,18 @@
 """The summary a scripted run leaves behind, read back from the store and checked against its report."""
 
-from collections.abc import Callable
 from decimal import Decimal
 
 import pytest
-from slice_support import GOOD, Clock, Submit, altered, scripted, write
+from slice_support import GOOD, Clock, Submit, altered, metered, scripted, write
 
 from bundle_fixture import built, file_evidence, seam
 from relay_controller.local import carry
-from relay_controller.scripted import Script, ScriptedWorker, Step
-from relay_controller.worker import Assignment, Worker
-from relay_controller.workspace import Workspace
-from relay_domain.evidence import Evidence
-from relay_domain.results import ResultStatus, TaskResult
+from relay_controller.scripted import Step
+from relay_domain.results import ResultStatus
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_store.local import LocalStore
 from relay_store.summary import summarise
-
-COST = "0.0125"
-
-
-class Metered(ScriptedWorker):
-    """Plays the script and leaves an evidence file for each attempt, as a real worker does."""
-
-    def __init__(self, store: LocalStore, script: Script, workspace: Workspace) -> None:
-        super().__init__(script, workspace.commit_all)
-        self.store = store
-
-    def work(self, assignment: Assignment) -> TaskResult:
-        result = super().work(assignment)
-        item = Evidence(
-            run_id=assignment.run_id,
-            task_id=assignment.task.id,
-            attempt_id=assignment.attempt_id,
-            number=assignment.number,
-            model="sonnet",
-            effort="medium",
-            max_output_tokens=1000,
-            max_turns=5,
-            outcome="completed",
-            ledger_nanos=12_500_000,
-            ledger_usd=COST,
-        )
-        file_evidence(self.store).write(
-            assignment.run_id,
-            assignment.task.id,
-            assignment.attempt_id,
-            item.model_dump_json().encode(),
-        )
-        return result
-
-
-def metered(store: LocalStore, script: Script = GOOD) -> Callable[[Workspace], Worker]:
-    return lambda workspace: Metered(store, script, workspace)
 
 
 def saved(store: LocalStore, run_id: str) -> RunSummary:
@@ -77,7 +36,7 @@ def test_an_accepted_run_is_summarised_with_the_spend_its_report_gives(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
     run_id = submit_slice()
-    run = carry(*seam(store), run_id, metered(store), clock)
+    run = carry(*seam(store), run_id, metered(file_evidence(store)), clock)
     assert run.state is RunState.PUBLISHING
     summary = saved(store, run_id)
     assert summary.tasks == {**dict.fromkeys(TaskState, 0), TaskState.ACCEPTED: 3}
@@ -93,7 +52,7 @@ def test_a_rejected_attempt_and_its_retry_are_both_counted(
 ) -> None:
     script = altered(api=(write("src/api.txt", "no such word\n"), *GOOD.tasks["api"]))
     run_id = submit_slice()
-    carry(*seam(store), run_id, metered(store, script), clock)
+    carry(*seam(store), run_id, metered(file_evidence(store), script), clock)
     summary = saved(store, run_id)
     assert summary.tasks[TaskState.ACCEPTED] == 3
     assert summary.attempts == 4
@@ -105,7 +64,7 @@ def test_a_blocked_task_is_named_with_its_reason(
 ) -> None:
     blocked = Step(status=ResultStatus.BLOCKED, summary="which spelling of reach?")
     run_id = submit_slice()
-    run = carry(*seam(store), run_id, metered(store, altered(api=(blocked,))), clock)
+    run = carry(*seam(store), run_id, metered(file_evidence(store), altered(api=(blocked,))), clock)
     assert run.state is RunState.NEEDS_INPUT
     summary = saved(store, run_id)
     assert summary.tasks == {

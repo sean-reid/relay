@@ -69,5 +69,11 @@ def refused() -> Iterator[None]:
         raise typer.Exit(1 if error.status in (403, 409, 422) else 2) from None
 
 
-def run_line(run: dict[str, Any]) -> str:
-    return f"{run['run_id']}  {run['state']:<18}  {run['submitted_at']}  {run['project_id']}"
+def run_line(item: dict[str, Any]) -> str:
+    """One listed run: its record, then its task counts and settled spend if it has a summary."""
+    run, summary = item["run"], item["summary"]
+    line = f"{run['run_id']}  {run['state']:<18}  {run['submitted_at']}  {run['project_id']}"
+    if summary is None:
+        return line
+    tasks = summary["tasks"]
+    return f"{line}  {tasks['accepted']}/{sum(tasks.values())} tasks  ${summary['settled_usd']}"

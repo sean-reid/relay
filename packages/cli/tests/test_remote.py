@@ -1,6 +1,8 @@
 import _thread
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,8 @@ from relay_cli.auth import Tokens
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_cli.tokenstore import FileStore
+from relay_domain.states import TaskState
+from relay_domain.summary import RunSummary
 from relay_store import report as reports
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
@@ -213,6 +217,26 @@ def test_runs_pages_with_a_cursor_and_filters_by_state(
     assert [line.split()[0] for line in everything.output.splitlines()] == ids[::-1]
     assert cli("runs", "--state", "queued").output.count("queued") == 3
     assert cli("runs", "--state", "running").output == ""
+
+
+def test_runs_shows_the_summary_the_api_lists_beside_each_run(
+    configured: str, prepared: Path, cloud: Backend
+) -> None:
+    with_summary = run_id(cli("submit", str(prepared), "--idempotency-key", "k1"))
+    without = run_id(cli("submit", str(prepared), "--idempotency-key", "k2"))
+    cloud.records.save_summary(
+        RunSummary(
+            schema_version="1.0",
+            run_id=with_summary,
+            tasks={**dict.fromkeys(TaskState, 0), TaskState.ACCEPTED: 2, TaskState.PENDING: 1},
+            attempts=3,
+            settled_usd=Decimal("0.0792"),
+            updated_at=datetime(2026, 11, 25, 12, 0, tzinfo=UTC),
+        )
+    )
+    lines = {line.split()[0]: line for line in cli("runs").output.splitlines()}
+    assert lines[with_summary].endswith("  2/3 tasks  $0.0792")
+    assert "tasks" not in lines[without]
 
 
 def test_status_and_report_match_the_store_for_a_full_id_and_a_prefix(

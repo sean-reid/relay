@@ -328,8 +328,17 @@ def runs(
             else:
                 assert backend is not None
                 local = backend.records.runs(limit, cursor)
-                page = [item.model_dump(mode="json") for item in local.runs]
-                page = [item for item in page if not states or item["state"] in states]
+                shown = [item for item in local.runs if not states or item.state.value in states]
+                held = backend.records.summaries([item.run_id for item in shown])
+                page = [
+                    {
+                        "run": item.model_dump(mode="json"),
+                        "summary": held[item.run_id].model_dump(mode="json")
+                        if item.run_id in held
+                        else None,
+                    }
+                    for item in shown
+                ]
                 cursor = local.next
             for item in page:
                 typer.echo(run_line(item))

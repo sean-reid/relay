@@ -90,7 +90,7 @@ def test_runs_page_newest_first_with_an_opaque_cursor(
         params: dict[str, Any] = {"limit": 2, **({"before": cursor} if cursor else {})}
         page = call(api, idp, "GET", "/runs", params=params).json()
         assert len(page["items"]) <= 2
-        seen += [item["run_id"] for item in page["items"]]
+        seen += [item["run"]["run_id"] for item in page["items"]]
         cursor = page["next"]
         if cursor is None:
             break
@@ -201,7 +201,7 @@ def test_a_state_filter_looks_across_pages_for_a_match(
         queue(api, idp, f"k{number}", content_sha256=sha)
     _advance_oldest(cloud, oldest)
     page = call(api, idp, "GET", "/runs", params={"state": "running", "limit": 2}).json()
-    assert [item["run_id"] for item in page["items"]] == [oldest]
+    assert [item["run"]["run_id"] for item in page["items"]] == [oldest]
     assert page["next"] is None
 
 
@@ -218,7 +218,7 @@ def test_a_state_filter_stops_after_ten_pages_and_resumes_from_its_cursor(
     assert first["items"] == []
     assert first["next"] is not None
     second = call(api, idp, "GET", "/runs", params={**params, "before": first["next"]}).json()
-    assert [item["run_id"] for item in second["items"]] == [oldest]
+    assert [item["run"]["run_id"] for item in second["items"]] == [oldest]
     assert second["next"] is None
 
 

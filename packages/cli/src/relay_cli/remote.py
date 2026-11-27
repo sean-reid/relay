@@ -141,7 +141,7 @@ def every_run_id(client: ApiClient) -> Iterator[str]:
     before = None
     while True:
         items, before = runs(client, LIST_LIMIT_MAX, before, ())
-        yield from (item["run_id"] for item in items)
+        yield from (item["run"]["run_id"] for item in items)
         if before is None:
             return
 
