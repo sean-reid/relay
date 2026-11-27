@@ -27,5 +27,10 @@ def test_a_long_message_is_cut_at_a_word() -> None:
     assert problem.endswith("word.")
 
 
+def test_commit_ids_are_shortened() -> None:
+    error = PublishError(f"origin has relay/run-1 at {'a1b2c3d4' * 5}, not the run's {'0' * 40}")
+    assert sentence(error) == "Origin has relay/run-1 at a1b2c3d4, not the run's 00000000."
+
+
 def test_a_finished_sentence_is_left_alone() -> None:
     assert sentence(PublishError("The branch is taken.")) == "The branch is taken."

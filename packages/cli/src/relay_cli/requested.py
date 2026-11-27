@@ -16,6 +16,7 @@ from relay_store.records import every_run
 NOTE = "the owner requested it from the dashboard"
 MOVED = "The run changed while it was being published."
 MAX_PROBLEM = 300
+_COMMIT = re.compile(r"\b([0-9a-f]{8})[0-9a-f]{32}\b")
 _USERINFO = re.compile(r"(?<=://)[^/\s@]+@")
 _TOKEN = re.compile(r"\b(?:gh[pousr]_|github_pat_)\w+")
 
@@ -55,9 +56,9 @@ def publish_as_app(
 
 
 def sentence(error: Exception) -> str:
-    """One line a person can read: no credentials in a URL, no token, a bounded length."""
+    """One line a person can read: no credentials in a URL, no token, short commit ids."""
     text = " ".join(str(error).split())
-    text = _TOKEN.sub("[redacted]", _USERINFO.sub("", text))
+    text = _COMMIT.sub(r"\1", _TOKEN.sub("[redacted]", _USERINFO.sub("", text)))
     if len(text) > MAX_PROBLEM:
         text = text[:MAX_PROBLEM].rsplit(" ", 1)[0].rstrip(".,;:")
     text = text[:1].upper() + text[1:]
