@@ -10,6 +10,13 @@ import pytest
 from sandbox_fixtures import sandbox_image
 from slice_support import init_repo, submit_local_slice
 
+from cloud_fixtures import cloud as cloud
+from cloud_fixtures import dynamodb as dynamodb
+from cloud_fixtures import dynamodb_endpoint as dynamodb_endpoint
+from cloud_fixtures import evidence_bucket as evidence_bucket
+from cloud_fixtures import s3 as s3
+from cloud_fixtures import s3_endpoint as s3_endpoint
+from cloud_fixtures import table as table
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.loading import load_yaml
