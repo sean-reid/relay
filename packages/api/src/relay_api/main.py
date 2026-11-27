@@ -1,7 +1,6 @@
 """relay-api: serve the control API locally, verifying bearer tokens itself."""
 
 import argparse
-import ipaddress
 import os
 import sys
 from collections.abc import Mapping, Sequence
@@ -11,7 +10,7 @@ from fastapi import FastAPI
 
 from relay_api.bearer import BearerAuth
 from relay_api.config import build_app
-from relay_api.cors import OriginError, allow_origins, parse_origin
+from relay_api.cors import OriginError, allow_origins, loopback, parse_origin
 from relay_store.errors import StoreError
 
 ISSUER = "RELAY_AUTH_ISSUER"
@@ -23,15 +22,6 @@ DEFAULT_RESOURCE = "relay-api"
 
 class ServeError(Exception):
     pass
-
-
-def _loopback(host: str | None) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return host is not None and ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def serving_app(
@@ -49,7 +39,7 @@ def serving_app(
     if not issuer or not clients:
         raise ServeError(f"{ISSUER} and {CLIENTS} must be set")
     parts = urlsplit(issuer)
-    if parts.scheme != "https" and not (parts.scheme == "http" and _loopback(parts.hostname)):
+    if parts.scheme != "https" and not (parts.scheme == "http" and loopback(parts.hostname)):
         raise ServeError(f"{ISSUER} must be an https URL, or http on a loopback host")
     listed = [item.strip() for item in environ.get(ORIGINS, "").split(",") if item.strip()]
     try:

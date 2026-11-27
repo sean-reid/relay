@@ -23,7 +23,7 @@ class OriginError(ValueError):
     pass
 
 
-def _loopback(host: str | None) -> bool:
+def loopback(host: str | None) -> bool:
     if host == "localhost":
         return True
     try:
@@ -43,10 +43,11 @@ def parse_origin(value: str) -> str:
         raise OriginError(f"{value!r} is not an exact http or https origin")
     if parts.path or parts.query or parts.fragment or parts.username or parts.password:
         raise OriginError(f"{value!r} is not an origin: it has more than a scheme, host, and port")
-    if parts.scheme == "http" and not _loopback(parts.hostname):
+    if parts.scheme == "http" and not loopback(parts.hostname):
         raise OriginError(f"{value!r} is http; only https or a loopback host is allowed")
     host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    return f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
+    default = {"http": 80, "https": 443}[parts.scheme]
+    return f"{parts.scheme}://{host}" + (f":{port}" if port not in (None, default) else "")
 
 
 class Cors:
@@ -60,18 +61,17 @@ class Cors:
             return
         headers = Headers(scope=scope)
         origin = headers.get("origin")
-        if origin is None or origin not in self._origins:
-            await self._app(scope, receive, send)
-            return
-        if scope["method"] == "OPTIONS" and "access-control-request-method" in headers:
-            await self._preflight(headers, origin, send)
+        listed = origin is not None and origin in self._origins
+        if listed and scope["method"] == "OPTIONS" and "access-control-request-method" in headers:
+            await self._preflight(headers, str(origin), send)
             return
 
         async def with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 out = MutableHeaders(scope=message)
-                out["Access-Control-Allow-Origin"] = origin
-                out["Access-Control-Expose-Headers"] = ", ".join(EXPOSED)
+                if listed:
+                    out["Access-Control-Allow-Origin"] = str(origin)
+                    out["Access-Control-Expose-Headers"] = ", ".join(EXPOSED)
                 out.append("Vary", "Origin")
             await send(message)
 

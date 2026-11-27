@@ -96,6 +96,7 @@ def test_an_origin_that_is_not_listed_gets_no_cors_and_still_meets_the_guard() -
         status, headers = run(app, "GET", {"Origin": origin})
         assert status == 401
         assert "access-control-allow-origin" not in headers
+        assert headers["vary"] == "Origin"
     assert inner.reached == 0
 
 
@@ -105,6 +106,7 @@ def test_a_listed_origin_without_a_token_is_refused_and_can_read_the_refusal() -
     assert status == 401
     assert headers["access-control-allow-origin"] == ORIGIN
     assert headers["access-control-expose-headers"] == "retry-after"
+    assert headers["vary"] == "Origin"
     assert inner.reached == 0
 
 
@@ -114,12 +116,25 @@ def test_a_listed_origin_with_a_token_reaches_the_app() -> None:
     assert status == 200
     assert inner.reached == 1
     assert headers["access-control-allow-origin"] == ORIGIN
+    assert headers["vary"] == "Origin"
 
 
 def test_a_request_without_an_origin_header_is_untouched() -> None:
     status, headers = run(Cors(Guard(Stub(), allow), [ORIGIN]), "GET", {})
     assert status == 200
     assert "access-control-allow-origin" not in headers
+    assert headers["vary"] == "Origin"
+
+
+def test_a_default_port_is_dropped_so_the_origin_matches_what_browsers_send() -> None:
+    assert parse_origin("https://dashboard.example.com:443") == ORIGIN
+    assert parse_origin("http://localhost:80") == "http://localhost"
+    assert parse_origin("https://dashboard.example.com:8443") != ORIGIN
+    inner = Stub()
+    app = Cors(Guard(inner, allow), [parse_origin("https://dashboard.example.com:443")])
+    status, headers = run(app, "GET", {"Origin": ORIGIN})
+    assert status == 200
+    assert headers["access-control-allow-origin"] == ORIGIN
 
 
 def test_origins_are_exact() -> None:
