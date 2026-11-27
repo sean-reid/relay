@@ -9,14 +9,11 @@ The RUN item also holds `gsi1pk` and `gsi1sk`, which place it in the index `gsi1
 newest first. Both are set when the run is created and written again unchanged by every move.
 """
 
-import random
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
-
-from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
@@ -24,7 +21,17 @@ from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
+from relay_store.budget import clip
 from relay_store.claims import Claim, conflict_message
+from relay_store.dynamo_io import (
+    NOT_THERE,
+    UNKNOWN,
+    exists_write,
+    pause,
+    put_write,
+    read,
+    transact,
+)
 from relay_store.dynamo_items import (
     CURSOR_FIELDS,
     INDEX_NAME,
@@ -35,10 +42,8 @@ from relay_store.dynamo_items import claim_pk as _claim_pk
 from relay_store.dynamo_items import dump as _dump
 from relay_store.dynamo_items import event_item as _event_item
 from relay_store.dynamo_items import n as _n
-from relay_store.dynamo_items import names as _names
 from relay_store.dynamo_items import record_item as _record_item
 from relay_store.dynamo_items import record_sk as _record_sk
-from relay_store.dynamo_items import require_fits as _require_fits
 from relay_store.dynamo_items import run_pk as _run_pk
 from relay_store.dynamo_items import s as _s
 from relay_store.dynamo_items import token_of as _token_of
@@ -46,6 +51,7 @@ from relay_store.errors import (
     IdempotencyConflictError,
     InvalidCursorError,
     StoreError,
+    StoreUnavailableError,
     UnknownRunError,
 )
 from relay_store.records import (
@@ -65,17 +71,6 @@ else:
     TransactWriteItemTypeDef = dict[str, Any]
 
 _DEADLINE_SECONDS = 10.0
-_UNKNOWN = "Unknown"
-_PAUSE_CAP_SECONDS = 0.5
-_NOT_THERE = "attribute_not_exists(#pk)"
-_RETRY_CANCELLATIONS = {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"}
-_RETRY_ERRORS = {
-    "ThrottlingException",
-    "ThrottlingError",
-    "ProvisionedThroughputExceededException",
-    "RequestLimitExceeded",
-    "TransactionInProgressException",
-}
 
 
 def create_table(client: DynamoDBClient, table_name: str) -> None:
@@ -190,7 +185,7 @@ class DynamoRecords:
             }
             if start:
                 request["ExclusiveStartKey"] = start
-            response = self._read(deadline, lambda request=request: self.client.query(**request))  # type: ignore[misc]
+            response = read(deadline, lambda request=request: self.client.query(**request))  # type: ignore[misc]
             found.extend(response["Items"])
             start = response.get("LastEvaluatedKey")
             if not start:
@@ -219,7 +214,7 @@ class DynamoRecords:
         sk = _record_sk(record)
         token = uuid4().hex
         item = _record_item(record, sk, token)
-        writes = [self._run_exists(record.run_id), self._put(item, _NOT_THERE)]
+        writes = [self._run_exists(record.run_id), self._put(item, NOT_THERE)]
         failed = self._transact(writes, deadline)
         if failed and self._token(_run_pk(record.run_id), sk, deadline) == token:
             return
@@ -253,7 +248,7 @@ class DynamoRecords:
             if moved is not None and _token_of(stored_item) == token:
                 return moved
             if moved is not None and time.monotonic() >= deadline:
-                raise StoreError(
+                raise StoreUnavailableError(
                     f"{sk} of {record.run_id} could not be moved in time; it may have been written"
                 )
             stored = type(record).model_validate_json(stored_item["record"]["S"])
@@ -273,7 +268,7 @@ class DynamoRecords:
             if run_item is None:
                 raise UnknownRunError(f"no run {record.run_id}")
             seq = int(run_item["seq"]["N"])
-            event_put = self._put(_event_item(event, seq), _NOT_THERE)
+            event_put = self._put(_event_item(event, seq), NOT_THERE)
             moved_item = _record_item(moved, sk, token)
             if isinstance(moved, RunRecord):
                 moved_item["seq"] = _n(seq + 1)
@@ -297,7 +292,7 @@ class DynamoRecords:
                 writes = [moved_put, bump, event_put]
             if not self._transact(writes, deadline):
                 return moved
-            _pause(turn)
+            pause(turn)
             turn += 1
 
     def tasks(self, run_id: str) -> tuple[TaskRecord, ...]:
@@ -323,103 +318,42 @@ class DynamoRecords:
         turn = 0
         while True:
             failed = self._transact(writes, deadline)
-            if _UNKNOWN not in failed:
+            if UNKNOWN not in failed:
                 break
             if time.monotonic() >= deadline:
-                raise StoreError(f"the candidate of {record.run_id} may have been written")
-            _pause(turn)
+                raise StoreUnavailableError(
+                    f"the candidate of {record.run_id} may have been written"
+                )
+            pause(turn)
             turn += 1
         self._refuse(failed, record.run_id, "CANDIDATE")
 
     def _deadline(self) -> float:
-        return time.monotonic() + self.deadline_seconds
+        return clip(time.monotonic() + self.deadline_seconds)
 
     def _refuse(self, failed: tuple[str, ...], run_id: str, sk: str) -> None:
         if failed and failed[0] == "ConditionalCheckFailed":
             raise UnknownRunError(f"no run {run_id}")
-        if _UNKNOWN in failed:
-            raise StoreError(f"{sk} of {run_id} was not confirmed; it may have been written")
+        if UNKNOWN in failed:
+            raise StoreUnavailableError(
+                f"{sk} of {run_id} was not confirmed; it may have been written"
+            )
         if failed:
             raise StoreError(f"{run_id} already has a record {sk}")
 
     def _put(
         self, item: Item, condition: str | None = None, values: Item | None = None
     ) -> TransactWriteItemTypeDef:
-        _require_fits(item)
-        put: dict[str, Any] = {"TableName": self.table_name, "Item": item}
-        if condition:
-            put["ConditionExpression"] = condition
-            put["ExpressionAttributeNames"] = _names(condition)
-        if values:
-            put["ExpressionAttributeValues"] = values
-        return {"Put": put}  # type: ignore[typeddict-item]
+        return put_write(self.table_name, item, condition, values)
 
     def _run_exists(self, run_id: str) -> TransactWriteItemTypeDef:
-        return self._exists(_run_pk(run_id), "RUN")
+        return exists_write(self.table_name, _run_pk(run_id), "RUN")
 
     def _exists(self, pk: str, sk: str) -> TransactWriteItemTypeDef:
-        return {
-            "ConditionCheck": {
-                "TableName": self.table_name,
-                "Key": {"pk": _s(pk), "sk": _s(sk)},
-                "ConditionExpression": "attribute_exists(#pk)",
-                "ExpressionAttributeNames": {"#pk": "pk"},
-            }
-        }
+        return exists_write(self.table_name, pk, sk)
 
     def _transact(self, writes: list[TransactWriteItemTypeDef], deadline: float) -> tuple[str, ...]:
-        """Write all or nothing. Returns each item's cancellation code, empty on success.
-
-        Contention and throttling are retried with backoff until the deadline. A refused
-        condition is returned. A reply that never came, or a deadline that ran out, returns
-        the code `Unknown`, because the write may have landed. Anything else is a `StoreError`.
-        """
-        turn = 0
-        while True:
-            try:
-                self.client.transact_write_items(TransactItems=writes)
-            except BotoCoreError:
-                return (_UNKNOWN,)
-            except ClientError as error:
-                code = error.response["Error"]["Code"]
-                if code == "TransactionCanceledException":
-                    codes = tuple(
-                        reason.get("Code", "None")
-                        for reason in error.response.get("CancellationReasons", [])
-                    )
-                    if "ConditionalCheckFailed" in codes:
-                        return codes
-                    if not set(codes) <= _RETRY_CANCELLATIONS | {"None"}:
-                        raise StoreError(f"the table cancelled a transaction: {codes}") from error
-                elif code not in _RETRY_ERRORS:
-                    message = error.response["Error"].get("Message", "")
-                    raise StoreError(
-                        f"the table refused a transaction: {code} {message}"
-                    ) from error
-            else:
-                return ()
-            if time.monotonic() >= deadline:
-                return (_UNKNOWN,)
-            _pause(turn)
-            turn += 1
-
-    def _read[T](self, deadline: float, call: Callable[[], T]) -> T:
-        """Run one read, retrying throttling until the deadline. Failures are `StoreError`."""
-        turn = 0
-        while True:
-            try:
-                return call()
-            except BotoCoreError as error:
-                raise StoreError(f"the table could not be read: {error}") from error
-            except ClientError as error:
-                code = error.response["Error"]["Code"]
-                if code not in _RETRY_ERRORS:
-                    message = error.response["Error"].get("Message", "")
-                    raise StoreError(f"the table could not be read: {code} {message}") from error
-            if time.monotonic() >= deadline:
-                raise StoreError("the table kept throttling a read")
-            _pause(turn)
-            turn += 1
+        return transact(self.client, writes, deadline)
 
     def _get(self, pk: str, sk: str, deadline: float) -> Item | None:
         def call() -> Item | None:
@@ -428,7 +362,7 @@ class DynamoRecords:
             )
             return response.get("Item")
 
-        return self._read(deadline, call)
+        return read(deadline, call)
 
     def _run(self, run_id: str, deadline: float) -> RunRecord:
         item = self._get(_run_pk(run_id), "RUN", deadline)
@@ -452,7 +386,7 @@ class DynamoRecords:
                 page["Limit"] = self.page_size
             if start:
                 page["ExclusiveStartKey"] = start
-            response = self._read(deadline, lambda page=page: self.client.query(**page))  # type: ignore[misc]
+            response = read(deadline, lambda page=page: self.client.query(**page))  # type: ignore[misc]
             yield from response["Items"]
             start = response.get("LastEvaluatedKey")
             if not start:
@@ -497,12 +431,14 @@ class DynamoRecords:
             "claim": _s(_dump(claim)),
             "token": _s(token),
         }
-        writes = [self._put(claim_item, _NOT_THERE), *self._run_writes(*queued, token)]
+        writes = [self._put(claim_item, NOT_THERE), *self._run_writes(*queued, token)]
         failed = self._transact(writes, deadline)
-        if _UNKNOWN in failed:
+        if UNKNOWN in failed:
             if self._token(_claim_pk(claim.key), "CLAIM", deadline) == token:
                 return True
-            raise StoreError(f"run {claim.run_id} was not confirmed; it may have been written")
+            raise StoreUnavailableError(
+                f"run {claim.run_id} was not confirmed; it may have been written"
+            )
         if failed and failed[0] != "ConditionalCheckFailed":
             raise StoreError(f"{claim.run_id} could not be written: {failed}")
         return not failed
@@ -515,8 +451,10 @@ class DynamoRecords:
         failed = self._transact([holds, *self._run_writes(*queued, token)], deadline)
         if not failed or self._token(_run_pk(claim.run_id), "RUN", deadline) == token:
             return True
-        if _UNKNOWN in failed:
-            raise StoreError(f"run {claim.run_id} was not confirmed; it may have been written")
+        if UNKNOWN in failed:
+            raise StoreUnavailableError(
+                f"run {claim.run_id} was not confirmed; it may have been written"
+            )
         return False
 
     def _run_writes(
@@ -524,7 +462,7 @@ class DynamoRecords:
     ) -> list[TransactWriteItemTypeDef]:
         item = _record_item(record, "RUN", token)
         item["seq"] = _n(1)
-        return [self._put(item, _NOT_THERE), self._put(_event_item(event, 0), _NOT_THERE)]
+        return [self._put(item, NOT_THERE), self._put(_event_item(event, 0), NOT_THERE)]
 
 
 def _require_run_position(position: dict[str, str]) -> None:
@@ -537,7 +475,3 @@ def _require_run_position(position: dict[str, str]) -> None:
     )
     if not valid:
         raise InvalidCursorError("the cursor is not one this store gave out")
-
-
-def _pause(turn: int) -> None:
-    time.sleep(random.uniform(0, min(_PAUSE_CAP_SECONDS, 0.02 * 2**turn)))

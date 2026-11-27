@@ -94,7 +94,7 @@ def prior_spend(
             run_total += spent
             tasks[item.task_id] = tasks.get(item.task_id, 0) + spent
 
-    for owner, path, data in evidence.read_every():
+    for owner, path, data, _ in evidence.read_every():
         keyed = (owner, (data or {}).get("task_id"), (data or {}).get("attempt_id"))
         if keyed not in unsent:
             count(owner, path, data)

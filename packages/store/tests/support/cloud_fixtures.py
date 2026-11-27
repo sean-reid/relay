@@ -68,7 +68,7 @@ def evidence_s3(s3_endpoint: str, evidence_bucket: str) -> S3Evidence:
     return S3Evidence(evidence_bucket, s3_server.client_for(s3_endpoint))
 
 
-def _client(endpoint: str) -> "DynamoDBClient":
+def _client(endpoint: str, limits: object = None) -> "DynamoDBClient":
     session = boto3.session.Session(
         aws_access_key_id="fakeaccesskey",
         aws_secret_access_key="fakesecretkey",

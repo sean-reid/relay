@@ -1,0 +1,162 @@
+"""The control API as the CLI uses it: bounded, polite, and unable to leak a signed URL."""
+
+import json
+import re
+import time
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any
+from urllib.parse import urlencode
+
+from relay_auth import strictjson
+from relay_auth.netio import Reply, TooLargeError, send
+from relay_domain.identifiers import RUN_ID_PATTERN
+from relay_store.records import LIST_LIMIT_MAX, choose
+
+MAX_BODY_BYTES = 16 << 20
+TIMEOUT_SECONDS = 35
+DEADLINE_SECONDS = 120
+TRIES = 4
+MAX_WAIT_SECONDS = 30.0
+DEFAULT_WAIT_SECONDS = 2.0
+_RUN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_REFERENCE = re.compile(RUN_ID_PATTERN)
+
+
+class RemoteError(Exception):
+    """The API refused a request, or could not be reached (status 0)."""
+
+    def __init__(
+        self, status: int, code: str, message: str, problems: list[str] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.problems = problems or []
+
+
+def wait_seconds(reply: Reply) -> float:
+    """How long a 429 or 503 asks for, within bounds."""
+    try:
+        asked = float(reply.headers.get("retry-after", DEFAULT_WAIT_SECONDS))
+    except ValueError:
+        asked = DEFAULT_WAIT_SECONDS
+    return min(max(asked, 0.0), MAX_WAIT_SECONDS)
+
+
+class ApiClient:
+    """JSON calls to the API with a fresh access token each time."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: Callable[[], str],
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._base = base_url.rstrip("/")
+        self._token = token
+        self._sleep = sleep
+
+    def call(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        accept: str = "application/json",
+    ) -> Reply:
+        """Send a request, repeating after Retry-After on 429 and 503, and return a 2xx reply."""
+        url = self._base + path + (f"?{urlencode(params, doseq=True)}" if params else "")
+        payload = None if body is None else json.dumps(body, separators=(",", ":")).encode()
+        for attempt in range(1, TRIES + 1):
+            sent = {
+                "Authorization": f"Bearer {self._token()}",
+                "Accept": accept,
+                **({"Content-Type": "application/json"} if payload is not None else {}),
+                **(headers or {}),
+            }
+            try:
+                reply = send(
+                    method,
+                    url,
+                    content=payload,
+                    headers=sent,
+                    limit=MAX_BODY_BYTES,
+                    deadline=DEADLINE_SECONDS,
+                    timeout=TIMEOUT_SECONDS,
+                )
+            except TooLargeError as error:
+                raise RemoteError(0, "too_large", str(error)) from None
+            except ConnectionError as error:
+                raise RemoteError(0, "unreachable", f"could not reach the API: {error}") from None
+            if reply.status in (429, 503) and attempt < TRIES:
+                self._sleep(wait_seconds(reply))
+                continue
+            if 200 <= reply.status < 300:
+                return reply
+            raise refusal(reply)
+        raise AssertionError("unreachable")
+
+    def json(self, method: str, path: str, **options: Any) -> Any:
+        return load(self.call(method, path, **options))
+
+
+def load(reply: Reply) -> Any:
+    try:
+        return strictjson.loads(reply.body)
+    except (ValueError, RecursionError):
+        raise RemoteError(
+            reply.status, "bad_reply", "the API answered with something other than JSON"
+        ) from None
+
+
+def refusal(reply: Reply) -> RemoteError:
+    """The error the API's envelope carries, or a plain one when the reply is not an envelope."""
+    try:
+        error = load(reply)["error"]
+        return RemoteError(
+            reply.status,
+            str(error["code"]),
+            str(error["message"]),
+            [str(item) for item in error.get("problems") or []],
+        )
+    except (RemoteError, KeyError, TypeError, AttributeError):
+        return RemoteError(reply.status, "error", f"the API answered HTTP {reply.status}")
+
+
+def runs(
+    client: ApiClient, limit: int, before: str | None, states: tuple[str, ...]
+) -> tuple[list[dict[str, Any]], str | None]:
+    params: dict[str, Any] = {"limit": limit}
+    if before:
+        params["before"] = before
+    if states:
+        params["state"] = list(states)
+    page = client.json("GET", "/runs", params=params)
+    return list(page["items"]), page["next"]
+
+
+def every_run_id(client: ApiClient) -> Iterator[str]:
+    before = None
+    while True:
+        items, before = runs(client, LIST_LIMIT_MAX, before, ())
+        yield from (item["run_id"] for item in items)
+        if before is None:
+            return
+
+
+def resolve(client: ApiClient, reference: str) -> str:
+    """The run id `reference` names. A full id is taken as it is; a prefix is looked up in the list."""
+    if _RUN_ID.fullmatch(reference):
+        return reference
+    if not _REFERENCE.fullmatch(reference):
+        return choose(reference, ())
+    return choose(reference, every_run_id(client))
+
+
+def report(client: ApiClient, reference: str) -> dict[str, Any]:
+    data = client.json("GET", f"/runs/{resolve(client, reference)}/report")
+    if not isinstance(data, dict):
+        raise RemoteError(200, "bad_reply", "the API answered with something other than a report")
+    return data

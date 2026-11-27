@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
 dependencies = [
+  "relay-auth",
   "relay-domain",
   "relay-store",
   "cryptography>=50.0.2",
@@ -22,6 +23,7 @@ dependencies = [
 agentctl = "relay_cli.main:app"
 
 [tool.uv.sources]
+relay-auth = { workspace = true }
 relay-domain = { workspace = true }
 relay-store = { workspace = true }
 

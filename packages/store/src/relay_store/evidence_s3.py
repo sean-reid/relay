@@ -29,12 +29,16 @@ from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_store.errors import StoreError
+from relay_store.budget import clip
+from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import (
     ATTEMPT_ID,
+    DAMAGED,
+    FAILED,
     MAX_EVIDENCE_BYTES,
     RUN_ID,
     TASK_ID,
+    UNAVAILABLE,
     Found,
     Stored,
     check_ids,
@@ -42,7 +46,7 @@ from relay_store.evidence import (
     names,
     parse,
 )
-from relay_store.s3 import ObjectMissingError, _transient, _translate
+from relay_store.s3_errors import ObjectMissingError, transient, translate
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
@@ -61,20 +65,22 @@ _KEY = re.compile(
 
 class _Budget:
     def __init__(self, seconds: float) -> None:
-        self.end = time.monotonic() + seconds
+        self.end = clip(time.monotonic() + seconds)
 
     def left(self) -> float:
         return self.end - time.monotonic()
 
     def check(self) -> None:
         if self.left() <= 0:
-            raise StoreError("the deadline passed")
+            raise StoreUnavailableError("the deadline passed")
 
 
 class S3Evidence:
     """Evidence in `bucket`."""
 
-    def __init__(self, bucket: str, client: "S3Client") -> None:
+    def __init__(
+        self, bucket: str, client: "S3Client", read_seconds: float = _READ_SECONDS
+    ) -> None:
         self.bucket = bucket
         self.client = client
 
@@ -191,25 +197,27 @@ class S3Evidence:
         budget = _Budget(_READ_SECONDS)
         try:
             keys = sorted(self._keys(prefix, budget))
-        except Exception:
-            yield Found("", self._where(prefix), None)
+        except Exception as error:
+            yield Found("", self._where(prefix), None, _reason(error))
             return
         for key in keys:
             if not key.endswith(".json"):
                 continue
             match = _KEY.fullmatch(key)
-            data = None if match is None else self._object(key, match, budget)
-            yield Found(match["run"] if match else "", self._where(key), data)
+            data, reason = (None, DAMAGED) if match is None else self._object(key, match, budget)
+            yield Found(match["run"] if match else "", self._where(key), data, reason)
 
-    def _object(self, key: str, match: re.Match[str], budget: _Budget) -> dict[str, object] | None:
+    def _object(
+        self, key: str, match: re.Match[str], budget: _Budget
+    ) -> tuple[dict[str, object] | None, str | None]:
         try:
             raw = self._fetch(key, budget).body
-        except Exception:
-            return None
+        except Exception as error:
+            return None, _reason(error)
         data = None if raw is None else parse(raw)
         if data is None or not names(data, match["run"], match["task"], match["attempt"]):
-            return None
-        return data
+            return None, DAMAGED
+        return data, None
 
     def _keys(self, prefix: str, budget: _Budget) -> list[str]:
         def listing() -> list[str]:
@@ -234,13 +242,17 @@ class S3Evidence:
                 raise
             except (ClientError, BotoCoreError, OSError) as error:
                 last = attempt + 1 == _ATTEMPTS
-                if not last and (_transient(error) or not isinstance(error, ClientError)):
+                if not last and (transient(error) or isinstance(error, OSError)):
                     time.sleep(max(0.0, min(0.1 * 2**attempt, budget.left())))
                     continue
                 raise (
-                    _translate(error) or StoreError(f"S3 failed: {type(error).__name__}")
+                    translate(error) or StoreUnavailableError(f"S3 failed: {type(error).__name__}")
                 ) from error
         raise AssertionError("unreachable")
+
+
+def _reason(error: Exception) -> str:
+    return UNAVAILABLE if isinstance(error, StoreUnavailableError) else FAILED
 
 
 def _key(run_id: str, task_id: str, attempt_id: str) -> str:

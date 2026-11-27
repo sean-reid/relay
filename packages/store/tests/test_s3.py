@@ -20,9 +20,10 @@ import relay_store.s3
 import s3_server
 from bundle_fixture import COMMIT, Bundle
 from relay_domain.hashing import manifest_hash
-from relay_store.errors import StoreError, UploadError
+from relay_store.errors import StoreError, StoreUnavailableError, UploadError
 from relay_store.local import LEFTOVER_SECONDS
-from relay_store.s3 import ObjectMissingError, S3Inputs, _PreconditionError
+from relay_store.s3 import S3Inputs
+from relay_store.s3_errors import ObjectMissingError, PreconditionError
 
 pytestmark = pytest.mark.docker
 
@@ -351,7 +352,7 @@ def test_listings_past_one_page_are_read_whole(s3: S3Inputs, bundle: Bundle) -> 
 def _sweep_clock_between(monkeypatch: pytest.MonkeyPatch, boundary: float) -> None:
     """Puts the sweep cutoff 1.5s before boundary: 0.5s clear of whole-second LastModified stamps."""
     monkeypatch.setattr(relay_store.s3, "_now", lambda: boundary + LEFTOVER_SECONDS - 1.5)
-    monkeypatch.setattr(relay_store.s3, "_SWEEP_INTERVAL", 0)
+    monkeypatch.setattr(relay_store.s3, "SWEEP_INTERVAL", 0)
 
 
 def test_old_leftovers_are_swept_and_fresh_ones_are_not(
@@ -378,7 +379,7 @@ def test_the_sweep_runs_once_an_interval(
     bundle.upload(s3)
     bundle.upload(s3)
     assert listed == []
-    monkeypatch.setattr(relay_store.s3, "_SWEEP_INTERVAL", 0)
+    monkeypatch.setattr(relay_store.s3, "SWEEP_INTERVAL", 0)
     bundle.upload(s3)
     assert len(listed) == 1
 
@@ -773,7 +774,7 @@ def test_the_codes_the_real_server_returns_map_to_store_errors(s3: S3Inputs) -> 
     with pytest.raises(ObjectMissingError):
         s3._call(partial(s3.client.get_object, Bucket=s3.bucket, Key="inputs/none"))
     s3.client.put_object(Bucket=s3.bucket, Key="inputs/once", Body=b"a")
-    with pytest.raises(_PreconditionError):
+    with pytest.raises(PreconditionError):
         s3._call(
             partial(
                 s3.client.put_object,
@@ -786,3 +787,73 @@ def test_the_codes_the_real_server_returns_map_to_store_errors(s3: S3Inputs) -> 
     s3._delete(["inputs/none", "inputs/once"])
     with pytest.raises(StoreError, match="NoSuchBucket"):
         S3Inputs("relay-no-such-bucket", s3.client, s3.cache)._delete(["a"])
+
+
+def test_a_throttled_read_that_never_clears_is_unavailable(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    content = bundle.store_in(s3)
+    hooks.append(_hook(s3, "GetObject", _Respond("SlowDown", 503, times=99)))
+    with pytest.raises(StoreUnavailableError):
+        s3.index(content)
+
+
+def test_a_refusal_that_retrying_cannot_fix_is_not_unavailable(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    content = bundle.store_in(s3)
+    hooks.append(_hook(s3, "GetObject", _Respond("AccessDenied", 403, times=99)))
+    with pytest.raises(StoreError) as caught:
+        s3.index(content)
+    assert not isinstance(caught.value, StoreUnavailableError)
+
+
+def test_a_write_that_keeps_conflicting_is_unavailable(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = bundle.upload(s3)
+    hooks.append(
+        _hook(
+            s3, "PutObject", _Respond("ConditionalRequestConflict", 409, times=99, only="manifest")
+        )
+    )
+    with pytest.raises(StoreUnavailableError, match="contended"):
+        s3.finalize(upload_id)
+
+
+@pytest.mark.parametrize("round_", range(5))
+def test_one_worker_failing_during_the_keep_gives_the_same_422_every_time(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]], round_: int
+) -> None:
+    upload_id = bundle.upload(s3)
+    hooks.append(
+        _hook(
+            s3, "CopyObject", _Respond("PreconditionFailed", 412, times=1, only="/files/run.yaml")
+        )
+    )
+    with pytest.raises(UploadError) as caught:
+        s3.finalize(upload_id)
+    assert caught.value.problems == ["run.yaml changed while it was kept"]
+    assert _keys(s3, "uploads/") == []
+
+
+def test_an_object_that_vanishes_between_the_check_and_the_read_is_an_upload_problem(
+    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+) -> None:
+    upload_id = bundle.upload(s3)
+    calls: list[str] = []
+
+    def vanish(params: dict[str, Any], **_: object) -> Any:
+        if "/files/acceptance.json" not in params["url"]:
+            return None
+        calls.append(params["url"])
+        if len(calls) < 2:
+            return None
+        error = {"Error": {"Code": "NoSuchKey", "Message": "gone"}}
+        meta = {"ResponseMetadata": {"HTTPStatusCode": 404}}
+        return SimpleNamespace(status_code=404, headers={}), error | meta
+
+    hooks.append(_hook(s3, "GetObject", vanish))
+    with pytest.raises(UploadError) as caught:
+        s3.finalize(upload_id)
+    assert caught.value.problems == ["acceptance.json was not uploaded"]

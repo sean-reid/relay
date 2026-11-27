@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from idp_fixture import CLIENT_ID, OTHER_KEY, FakeIdp
 
+from relay_auth.verify import CLOCK_SKEW_SECONDS
 from relay_cli.auth import (
     AuthConfig,
     AuthError,
@@ -21,7 +22,6 @@ from relay_cli.auth import (
     revoke,
     s256,
 )
-from relay_cli.verify import CLOCK_SKEW_SECONDS
 
 
 def seed(

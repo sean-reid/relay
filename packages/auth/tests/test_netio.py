@@ -3,7 +3,7 @@ import time
 import pytest
 from idp_fixture import FakeIdp
 
-from relay_cli.netio import MAX_BODY_BYTES, TooLargeError, request
+from relay_auth.netio import MAX_BODY_BYTES, TooLargeError, request, send
 
 CHUNK = 65536
 
@@ -43,3 +43,10 @@ def test_the_request_asks_for_no_compression(idp: FakeIdp) -> None:
     status, body = request("GET", jwks_url(idp))
     assert status == 200
     assert b'"keys"' in body
+
+
+def test_send_returns_the_status_headers_and_body(idp: FakeIdp) -> None:
+    reply = send("GET", jwks_url(idp), headers={"X-Test": "1"})
+    assert reply.status == 200
+    assert reply.headers["content-type"] == "application/json"
+    assert b'"keys"' in reply.body

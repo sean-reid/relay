@@ -9,6 +9,8 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "relay-api",
+    "relay-auth",
     "relay-cli",
     "relay-controller",
     "relay-domain",
@@ -1807,6 +1809,18 @@ wheels = [
 ]
 
 [[package]]
+name = "mangum"
+version = "0.22.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/82/c8/1579c705908d02a4526a748e8d0f0419151d4498c59033840f5df3a14822/mangum-0.22.0.tar.gz", hash = "sha256:701936891aaed8ed66479b871c2bda87ba288fd01c7d5dd6ba6c8e9ba1c239d1", size = 118290, upload-time = "2026-08-22T12:54:48.396Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ca/a2/21ee5d457ae79a2587ff0d4652990670b7cac84ba0eaab6e6865a3bd2515/mangum-0.22.0-py3-none-any.whl", hash = "sha256:a0595e3cc7a8091b22d8b3997bab5b2ad6aae7a5e40865e19c2015f5c959a93b", size = 17143, upload-time = "2026-08-22T12:54:46.924Z" },
+]
+
+[[package]]
 name = "markdown-it-py"
 version = "4.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3115,12 +3129,54 @@ wheels = [
 ]
 
 [[package]]
+name = "relay-api"
+source = { editable = "packages/api" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "mangum" },
+    { name = "relay-domain" },
+    { name = "relay-store" },
+]
+
+[package.optional-dependencies]
+serve = [
+    { name = "relay-auth" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = "==0.165.0" },
+    { name = "mangum", specifier = "==0.22.0" },
+    { name = "relay-auth", marker = "extra == 'serve'", editable = "packages/auth" },
+    { name = "relay-domain", editable = "packages/domain" },
+    { name = "relay-store", editable = "packages/store" },
+    { name = "uvicorn", marker = "extra == 'serve'", specifier = "==0.54.0" },
+]
+provides-extras = ["serve"]
+
+[[package]]
+name = "relay-auth"
+source = { editable = "packages/auth" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "httpx2" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cryptography", specifier = ">=50.0.2" },
+    { name = "httpx2", specifier = "==2.16.2" },
+]
+
+[[package]]
 name = "relay-cli"
 source = { editable = "packages/cli" }
 dependencies = [
     { name = "cryptography" },
     { name = "httpx2" },
     { name = "pyyaml" },
+    { name = "relay-auth" },
     { name = "relay-domain" },
     { name = "relay-store" },
     { name = "typer" },
@@ -3131,6 +3187,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "httpx2", specifier = "==2.16.2" },
     { name = "pyyaml", specifier = ">=6.0.2" },
+    { name = "relay-auth", editable = "packages/auth" },
     { name = "relay-domain", editable = "packages/domain" },
     { name = "relay-store", editable = "packages/store" },
     { name = "typer", specifier = ">=0.29.2" },
@@ -3244,6 +3301,8 @@ requires-dist = [
 name = "relay-workspace"
 source = { virtual = "." }
 dependencies = [
+    { name = "relay-api", extra = ["serve"] },
+    { name = "relay-auth" },
     { name = "relay-cli" },
     { name = "relay-controller" },
     { name = "relay-domain" },
@@ -3267,6 +3326,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "relay-api", extras = ["serve"], editable = "packages/api" },
+    { name = "relay-auth", editable = "packages/auth" },
     { name = "relay-cli", editable = "packages/cli" },
     { name = "relay-controller", editable = "packages/controller" },
     { name = "relay-domain", editable = "packages/domain" },

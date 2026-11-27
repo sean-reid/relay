@@ -7,6 +7,7 @@ from typing import Annotated
 
 import typer
 
+from relay_auth.verify import MAX_TIMESTAMP
 from relay_cli.auth import (
     DEFAULT_SCOPES,
     AuthConfig,
@@ -26,7 +27,6 @@ from relay_cli.auth import (
 from relay_cli.callback import CALLBACK_PATH, CallbackListener, PortInUseError
 from relay_cli.config import CliConfig, EnvFileError, resolve
 from relay_cli.tokenstore import FileStore, default_directory
-from relay_cli.verify import MAX_TIMESTAMP
 
 AuthUrlOption = Annotated[
     str | None,
@@ -72,9 +72,10 @@ def _fail(message: str, code: int) -> typer.Exit:
     return typer.Exit(code)
 
 
-def _settings(
+def settings_for(
     context: typer.Context,
     *,
+    api_url: str | None = None,
     auth_url: str | None = None,
     issuer: str | None = None,
     client_id: str | None = None,
@@ -82,13 +83,18 @@ def _settings(
 ) -> CliConfig:
     try:
         return resolve(
-            context, auth_url=auth_url, issuer=issuer, client_id=client_id, scopes=scopes
+            context,
+            api_url=api_url,
+            auth_url=auth_url,
+            issuer=issuer,
+            client_id=client_id,
+            scopes=scopes,
         )
     except (EnvFileError, OSError, RuntimeError) as error:
         raise _fail(str(error), 2) from None
 
 
-def _store(context: typer.Context, auth_dir: Path | None) -> TokenStore:
+def token_store(context: typer.Context, auth_dir: Path | None) -> TokenStore:
     if isinstance(context.obj, TokenStore):
         return context.obj
     return FileStore(auth_dir or default_directory())
@@ -106,7 +112,7 @@ def login(
     no_browser: Annotated[bool, typer.Option(help="Print the URL without opening it.")] = False,
 ) -> None:
     """Sign in as the owner through the browser and keep the tokens in a private file."""
-    settings = _settings(
+    settings = settings_for(
         context, auth_url=auth_url, issuer=issuer, client_id=client_id, scopes=scopes
     )
     try:
@@ -138,7 +144,7 @@ def login(
     except OSError as error:
         raise _fail(f"could not reach the sign-in service: {error}", 2) from None
     try:
-        _store(context, auth_dir).set(config.client_id, tokens.dump())
+        token_store(context, auth_dir).set(config.client_id, tokens.dump())
     except OSError as error:
         raise _fail(f"could not store the login: {error}", 2) from None
     typer.echo(f"logged in as {_shown(tokens.email)}")
@@ -161,7 +167,7 @@ def _expiry(value: object) -> datetime | None:
 
 def _stored(context: typer.Context, client_id: str, auth_dir: Path | None) -> Tokens | None:
     try:
-        return Tokens.load(_store(context, auth_dir).get(client_id))
+        return Tokens.load(token_store(context, auth_dir).get(client_id))
     except OSError as error:
         raise _fail(f"could not read the stored login: {error}", 2) from None
 
@@ -173,7 +179,7 @@ def logout(
     auth_dir: AuthDirOption = None,
 ) -> None:
     """Remove the stored login and ask the provider to revoke its refresh token."""
-    settings = _settings(context, auth_url=auth_url, client_id=client_id)
+    settings = settings_for(context, auth_url=auth_url, client_id=client_id)
     try:
         account = require_client_id(settings.client_id)
     except ConfigError as error:
@@ -185,7 +191,7 @@ def logout(
         except ConfigError as error:
             typer.echo(f"warning: {error}; the token was not revoked", err=True)
     try:
-        stored = Tokens.load(_store(context, auth_dir).get(account))
+        stored = Tokens.load(token_store(context, auth_dir).get(account))
     except OSError as error:
         typer.echo(f"warning: {error}; the token was not revoked", err=True)
         stored = None
@@ -198,7 +204,7 @@ def logout(
             except Exception as error:
                 typer.echo(f"warning: {plain(str(error)) or type(error).__name__}", err=True)
     try:
-        _store(context, auth_dir).delete(account)
+        token_store(context, auth_dir).delete(account)
     except OSError as error:
         raise _fail(f"could not remove the stored login: {error}", 2) from None
     typer.echo("logged out")
@@ -209,7 +215,7 @@ def whoami(
 ) -> None:
     """Show who is logged in and when the access token expires."""
     try:
-        account = require_client_id(_settings(context, client_id=client_id).client_id)
+        account = require_client_id(settings_for(context, client_id=client_id).client_id)
     except ConfigError as error:
         raise _fail(str(error), 2) from None
     stored = _stored(context, account, auth_dir)

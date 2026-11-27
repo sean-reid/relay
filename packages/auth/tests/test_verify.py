@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import threading
 import time
 from typing import Any
 
@@ -20,8 +21,8 @@ from idp_fixture import (
     sign,
 )
 
-from relay_cli import verify
-from relay_cli.verify import CLOCK_SKEW_SECONDS, TokenError, Verifier
+from relay_auth import verify
+from relay_auth.verify import CLOCK_SKEW_SECONDS, TokenError, Verifier
 
 
 def claims(idp: FakeIdp, use: str = "access", **changes: Any) -> dict[str, Any]:
@@ -38,7 +39,7 @@ def claims(idp: FakeIdp, use: str = "access", **changes: Any) -> dict[str, Any]:
 
 
 def check(idp: FakeIdp, token: str, use: str = "access") -> dict[str, Any]:
-    verifier = Verifier(idp.issuer, CLIENT_ID)
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
     if use == "access":
         return verifier.access(token, time.time())
     return verifier.identity(token, time.time(), None)
@@ -146,7 +147,7 @@ def test_a_multi_audience_id_token_needs_a_matching_azp(idp: FakeIdp) -> None:
 
 def test_the_nonce_must_equal_the_one_sent(idp: FakeIdp) -> None:
     token = sign(claims(idp, "id", nonce="sent"))
-    verifier = Verifier(idp.issuer, CLIENT_ID)
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
     assert verifier.identity(token, time.time(), "sent")
     for wrong in ("other", ""):
         with pytest.raises(TokenError, match="nonce"):
@@ -159,7 +160,7 @@ def test_expiry_is_checked_with_a_stated_skew(idp: FakeIdp) -> None:
     assert CLOCK_SKEW_SECONDS == 60
     now = int(time.time())
     assert check(idp, sign(claims(idp, exp=now - 30)))
-    verifier = Verifier(idp.issuer, CLIENT_ID)
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
     token = sign(claims(idp, exp=now + 100))
     assert verifier.access(token, now + 100 + CLOCK_SKEW_SECONDS - 1)
     with pytest.raises(TokenError, match="expired"):
@@ -173,7 +174,7 @@ def test_malformed_tokens_are_refused(idp: FakeIdp, token: str) -> None:
 
 
 def test_the_jwks_is_fetched_once_and_cached(idp: FakeIdp) -> None:
-    verifier = Verifier(idp.issuer, CLIENT_ID)
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
     for _ in range(3):
         verifier.access(sign(claims(idp)), time.time())
     verifier.identity(sign(claims(idp, "id")), time.time(), None)
@@ -183,7 +184,7 @@ def test_the_jwks_is_fetched_once_and_cached(idp: FakeIdp) -> None:
 def test_an_unknown_kid_refetches_once_when_the_cache_is_old_enough(
     idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    verifier = Verifier(idp.issuer, CLIENT_ID)
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
     verifier.access(sign(claims(idp)), time.time())
     idp.published_keys = {KID: SIGNING_KEY, "key-2": OTHER_KEY}
     rotated = sign(claims(idp), key=OTHER_KEY, header={"kid": "key-2"})
@@ -396,3 +397,45 @@ def test_a_compressed_jwks_is_refused(idp: FakeIdp) -> None:
     idp.gzip_jwks = True
     with pytest.raises(TokenError, match="gzip encoded"):
         check(idp, sign(claims(idp)))
+
+
+def test_a_failed_key_fetch_is_not_repeated_within_the_retry_interval(idp: FakeIdp) -> None:
+    idp.jwks_status = 500
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
+    for kid in ("key-1", "random-1", "random-2"):
+        with pytest.raises(TokenError):
+            verifier.access(sign(claims(idp), header={"kid": kid}), time.time())
+    assert idp.jwks_requests == 1
+
+
+def test_keys_are_fetched_again_once_the_retry_interval_has_passed(
+    idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    idp.jwks_status = 500
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
+    with pytest.raises(TokenError):
+        verifier.access(sign(claims(idp)), time.time())
+    started = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: started + verify.JWKS_RETRY_SECONDS + 1)
+    idp.jwks_status = 200
+    assert verifier.access(sign(claims(idp)), time.time())["sub"] == SUB
+    assert idp.jwks_requests == 2
+
+
+def test_concurrent_first_requests_wait_for_the_one_key_fetch(idp: FakeIdp) -> None:
+    verifier = Verifier(idp.issuer, (CLIENT_ID,))
+    token = sign(claims(idp))
+    barrier = threading.Barrier(8)
+    results: list[str] = []
+
+    def verify_once() -> None:
+        barrier.wait()
+        results.append(verifier.access(token, time.time())["sub"])
+
+    threads = [threading.Thread(target=verify_once) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == [SUB] * 8
+    assert idp.jwks_requests == 1

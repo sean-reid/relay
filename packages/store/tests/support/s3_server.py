@@ -1,6 +1,7 @@
 """An S3-compatible test server on this machine, named by RELAY_S3_ENDPOINT."""
 
 import os
+import socket
 import time
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -39,6 +40,7 @@ def client_for(endpoint: str, secret_key: str = SECRET_KEY, read_timeout: float 
         aws_access_key_id=ACCESS_KEY,
         aws_secret_access_key=secret_key,
         config=Config(
+            signature_version="s3v4",
             s3={"addressing_style": "path"},
             connect_timeout=2,
             read_timeout=read_timeout,
@@ -89,3 +91,10 @@ def drop_bucket(client: S3Client, bucket: str) -> None:
         if keys:
             client.delete_objects(Bucket=bucket, Delete={"Objects": keys, "Quiet": True})
     client.delete_bucket(Bucket=bucket)
+
+
+def closed_endpoint() -> str:
+    """A loopback URL nothing listens on."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{probe.getsockname()[1]}"
