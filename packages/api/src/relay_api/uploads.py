@@ -15,12 +15,11 @@ from relay_domain.base import Contract
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, ActorKind
 from relay_domain.identifiers import RelativePath, Sha256
-from relay_domain.runs import IdempotencyKey, RunRecord
+from relay_domain.runs import IdempotencyKey
 from relay_store.errors import (
     IdempotencyConflictError,
     StoreError,
     TooLargeError,
-    UnknownInputsError,
     UnknownUploadError,
     UploadError,
 )
@@ -135,17 +134,10 @@ def queue_run(
             )
         index = stores.inputs.finalize(body.upload_id, keep=True)
     except (UnknownUploadError, UploadError) as error:
-        done = _already_queued(stores, key, sha, rejected=isinstance(error, UploadError))
-        if done is not None:
-            return _answer(Submission(done, False))
-        if not isinstance(error, UploadError):
+        done = stores.records.existing(key, sha)
+        if done is None:
             raise error from None
-        try:
-            kept = stores.inputs.index(sha)
-        except UnknownInputsError:
-            raise error from None
-        queued = stores.records.submit(kept, stores.inputs.manifest(sha), key, actor, _now())
-        return _answer(queued)
+        return _answer(Submission(done, False))
     try:
         queued = stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
     except IdempotencyConflictError:
@@ -158,17 +150,6 @@ def queue_run(
 def _answer(queued: Submission) -> JSONResponse:
     payload = {"run": queued.run.model_dump(mode="json"), "created": queued.created}
     return JSONResponse(payload, 201 if queued.created else 200)
-
-
-def _already_queued(stores: Stores, key: str, sha: str, rejected: bool) -> RunRecord | None:
-    """The run this key queued for these contents, or None. Other contents under the key are a
-    409, except for an upload that was refused, whose refusal stands instead."""
-    try:
-        return stores.records.existing(key, sha)
-    except IdempotencyConflictError:
-        if rejected:
-            return None
-        raise
 
 
 def _now() -> datetime:

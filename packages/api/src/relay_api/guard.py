@@ -47,9 +47,12 @@ class Guard:
             scope[PRINCIPAL] = await anyio.to_thread.run_sync(
                 self._authenticate, request, scope_for(request.method)
             )
-            declared = request.headers.get("content-length", "")
-            if declared.isascii() and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
-                raise _too_large()
+            declared = request.headers.get("content-length")
+            if declared is not None:
+                if not (declared.isascii() and declared.isdigit()):
+                    raise ApiError(400, "malformed_request", "Content-Length is not a number.")
+                if int(declared) > MAX_BODY_BYTES:
+                    raise _too_large()
             receive = await _buffered(receive)
         except ApiError as error:
             await respond(error)(scope, receive, send)

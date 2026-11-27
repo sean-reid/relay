@@ -111,11 +111,12 @@ def test_a_declared_length_over_the_cap_is_refused_without_reading() -> None:
     assert status(run(Guard(app, allow), [b"x"], headers=header)) == 413
 
 
-def test_a_content_length_that_is_not_ascii_digits_does_not_crash_the_guard() -> None:
-    app = Stub()
-    sent = run(Guard(app, allow), [b"ok"], headers=[(b"content-length", "²".encode())])
-    assert status(sent) == 200
-    assert app.bodies == [b"ok"]
+def test_a_content_length_that_is_not_ascii_digits_is_a_400() -> None:
+    for value in ("²".encode(), b"abc", b"-1", b"1.5", b""):
+        app = Stub()
+        sent = run(Guard(app, allow), [b"ok"], headers=[(b"content-length", value)])
+        assert status(sent) == 400
+        assert app.bodies == []
 
 
 def test_a_websocket_is_closed_and_never_reaches_the_app() -> None:
