@@ -19,6 +19,7 @@ from relay_store.errors import (
     IdempotencyConflictError,
     InvalidCursorError,
     StoreError,
+    StoreUnavailableError,
     TooLargeError,
     UnknownInputsError,
     UnknownRunError,
@@ -59,7 +60,7 @@ def respond(error: ApiError) -> JSONResponse:
 
 
 def from_store(error: Exception) -> ApiError:
-    """The response a store failure becomes. Anything unrecognised is the store being away."""
+    """The response a store failure becomes. Only an unavailable store is worth retrying."""
     if isinstance(error, UnknownRunError):
         return ApiError(404, "unknown_run", "No run has that id.")
     if isinstance(error, UnknownUploadError):
@@ -80,12 +81,14 @@ def from_store(error: Exception) -> ApiError:
         )
     if isinstance(error, InvalidCursorError):
         return ApiError(400, "malformed_request", "The cursor is not one the API gave out.")
-    return ApiError(
-        503,
-        "store_unavailable",
-        "The store did not answer in time; try again.",
-        headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
-    )
+    if isinstance(error, StoreUnavailableError):
+        return ApiError(
+            503,
+            "store_unavailable",
+            "The store did not answer in time; try again.",
+            headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+        )
+    return ApiError(500, "internal_error", "The API failed unexpectedly.")
 
 
 def install(app: FastAPI) -> None:

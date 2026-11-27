@@ -1,9 +1,11 @@
 """The real API under uvicorn on a free loopback port, over real stores, for any package's tests."""
 
+import socket
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -11,10 +13,12 @@ import uvicorn
 from fastapi import FastAPI
 from idp_fixture import CLIENT_ID, SUB, FakeIdp, sign
 
+import s3_server
 from bundle_fixture import Bundle
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
 from relay_store.backend import Backend
+from relay_store.s3 import S3Inputs
 
 RESOURCE = "relay-api"
 BOTH = f"openid email {RESOURCE}/runs:read {RESOURCE}/runs:write"
@@ -91,3 +95,11 @@ def upload(api: str, idp: FakeIdp, bundle: Bundle) -> str:
 
 def queue(api: str, idp: FakeIdp, key: str, **body: str) -> httpx2.Response:
     return call(api, idp, "POST", "/runs", json=body, headers={"Idempotency-Key": key})
+
+
+def unreachable_inputs(cache: Path) -> S3Inputs:
+    """An inputs store whose endpoint refuses connections, as an S3 outage looks to the API."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        endpoint = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    return S3Inputs("bucket", s3_server.client_for(endpoint), cache)

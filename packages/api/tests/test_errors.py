@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from idp_fixture import FakeIdp
 
-from api_server import call, make_app, queue, serve, upload
+from api_server import call, make_app, queue, serve, unreachable_inputs, upload
 from bundle_fixture import Bundle
 from relay_domain.bundle import BundleFile, BundleIndex, content_hash
 from relay_domain.events import StaleVersionError
@@ -119,6 +119,24 @@ def test_store_unavailable_is_503_and_names_nothing(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    away = unreachable_inputs(tmp_path / "cache")
+    app = make_app(Backend(cloud.records, away, cloud.scratch), idp)
+    caplog.set_level(logging.DEBUG, logger="relay_api")
+    with serve(app) as url:
+        index = Bundle().index().model_dump(mode="json")
+        response = call(url, idp, "POST", "/uploads", json={"index": index})
+    error = failure(response, 503, "store_unavailable")
+    assert response.headers["retry-after"] == "5"
+    assert "problems" not in error
+    assert "127.0.0.1" not in response.text + ours(caplog)
+
+
+def test_a_store_refusal_that_is_not_an_outage_is_a_500_that_names_only_its_class(
+    cloud: Backend,
+    idp: FakeIdp,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     inputs = cloud.inputs
     assert isinstance(inputs, S3Inputs)
     missing = S3Inputs("relay-no-such-bucket-0", inputs.client, tmp_path / "cache")
@@ -127,11 +145,10 @@ def test_store_unavailable_is_503_and_names_nothing(
     with serve(app) as url:
         index = Bundle().index().model_dump(mode="json")
         response = call(url, idp, "POST", "/uploads", json={"index": index})
-    error = failure(response, 503, "store_unavailable")
-    assert response.headers["retry-after"] == "5"
-    assert "problems" not in error
-    assert "relay-no-such-bucket-0" not in response.text
-    assert "relay-no-such-bucket-0" not in ours(caplog)
+    failure(response, 500, "internal_error")
+    assert "retry-after" not in response.headers
+    assert "relay-no-such-bucket-0" not in response.text + ours(caplog)
+    assert "store failure: StoreError" in ours(caplog)
 
 
 def test_an_unexpected_failure_is_a_500_that_leaks_nothing(

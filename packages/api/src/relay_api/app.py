@@ -1,10 +1,11 @@
 """The control API: a FastAPI app built over the records and inputs it is given."""
 
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 
 from relay_api import errors
 from relay_api.auth import Authenticate
-from relay_api.deps import Services, caller
+from relay_api.deps import Services
+from relay_api.guard import Guard
 from relay_api.routes import router
 from relay_store.inputs import Inputs
 from relay_store.records import Records
@@ -25,12 +26,12 @@ def create_app(
     app = FastAPI(
         title="relay",
         version=version,
-        dependencies=[Depends(caller)],
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
     )
     app.state.services = Services(records, inputs, scratch, authenticate, version)
     errors.install(app)
+    app.add_middleware(Guard, authenticate=authenticate)
     app.include_router(router)
     return app

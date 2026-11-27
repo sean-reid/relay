@@ -1,5 +1,6 @@
 """Presigned uploads and the run they become."""
 
+import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any, Self
 
@@ -14,10 +15,17 @@ from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, ActorKind
 from relay_domain.identifiers import RelativePath, Sha256
 from relay_domain.runs import IdempotencyKey
-from relay_store.errors import TooLargeError
+from relay_store.errors import (
+    IdempotencyConflictError,
+    StoreError,
+    TooLargeError,
+    UnknownUploadError,
+)
 from relay_store.presign import MAX_PUT_BYTES
 
+LOG = logging.getLogger("relay_api")
 URL_SECONDS = 900
+MAX_FILES = 5000
 router = APIRouter()
 _KEY = TypeAdapter(IdempotencyKey)
 
@@ -42,22 +50,28 @@ class RunRequest(Contract):
 
 
 def _urls(stores: Stores, upload_id: str, paths: list[str]) -> list[dict[str, Any]]:
-    files = []
-    for path in paths:
-        signed = stores.inputs.presign_put(upload_id, path, URL_SECONDS)
-        files.append(
-            {
-                "path": path,
-                "url": signed.url,
-                "headers": signed.headers,
-                "expires_at": signed.expires_at.isoformat().replace("+00:00", "Z"),
-            }
-        )
-    return files
+    signed = stores.inputs.presign_many(upload_id, paths, URL_SECONDS)
+    return [
+        {
+            "path": path,
+            "url": item.url,
+            "headers": item.headers,
+            "expires_at": item.expires_at.isoformat().replace("+00:00", "Z"),
+        }
+        for path, item in zip(paths, signed, strict=True)
+    ]
+
+
+def _too_many() -> ApiError:
+    return ApiError(
+        413, "too_large", f"A bundle may declare at most {MAX_FILES} files in one upload."
+    )
 
 
 @router.post("/uploads", status_code=201)
 def open_upload(body: UploadRequest, stores: Stores) -> dict[str, Any]:
+    if len(body.index.files) > MAX_FILES:
+        raise _too_many()
     if any(entry.size > MAX_PUT_BYTES for entry in body.index.files):
         raise TooLargeError("a file is larger than a single upload can carry")
     upload_id = stores.inputs.open_upload(body.index)
@@ -69,6 +83,8 @@ def open_upload(body: UploadRequest, stores: Stores) -> dict[str, Any]:
 
 @router.post("/uploads/{upload_id}/urls")
 def fresh_urls(upload_id: str, body: UrlsRequest, stores: Stores) -> dict[str, Any]:
+    if len(body.paths) > MAX_FILES:
+        raise _too_many()
     return {"files": _urls(stores, upload_id, body.paths)}
 
 
@@ -93,22 +109,38 @@ def queue_run(
         ) from None
     actor = Actor(kind=ActorKind.OWNER, id=owner.subject)
     if body.upload_id is not None:
-        index = stores.inputs.finalize(body.upload_id)
+        try:
+            index = stores.inputs.finalize(body.upload_id, keep=True)
+        except UnknownUploadError:
+            done = stores.records.by_key(key)
+            if done is None:
+                raise
+            return JSONResponse({"run": done.model_dump(mode="json"), "created": False}, 200)
         try:
             queued = stores.records.submit(
-                index,
-                stores.inputs.manifest(index.content_sha256),
-                key,
-                actor,
-                datetime.now(UTC),
+                index, stores.inputs.manifest(index.content_sha256), key, actor, _now()
             )
-        finally:
-            stores.inputs.abandon(body.upload_id)
+        except IdempotencyConflictError:
+            _drop(stores, body.upload_id)
+            raise
+        _drop(stores, body.upload_id)
     else:
         assert body.content_sha256 is not None
         index = stores.inputs.index(body.content_sha256)
         queued = stores.records.submit(
-            index, stores.inputs.manifest(index.content_sha256), key, actor, datetime.now(UTC)
+            index, stores.inputs.manifest(index.content_sha256), key, actor, _now()
         )
     payload = {"run": queued.run.model_dump(mode="json"), "created": queued.created}
     return JSONResponse(payload, 201 if queued.created else 200)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _drop(stores: Stores, upload_id: str) -> None:
+    """The run is queued, so a failure to clean up is the sweeper's to finish."""
+    try:
+        stores.inputs.abandon(upload_id)
+    except StoreError as error:
+        LOG.warning("could not remove an upload: %s", type(error).__name__)

@@ -116,3 +116,21 @@ def test_an_event_without_claims_is_a_500(
 
 def test_the_module_imports_without_any_environment() -> None:
     assert callable(lambda_entry.handler)
+
+
+def test_a_runs_request_without_claims_is_a_500(lambda_environment: None) -> None:
+    response = lambda_entry.handler(event("GET", "/runs", claims=None), None)
+    assert response["statusCode"] == 500
+    assert json.loads(response["body"])["error"]["code"] == "internal_error"
+
+
+def test_an_unknown_path_without_claims_is_a_500_not_a_404(lambda_environment: None) -> None:
+    response = lambda_entry.handler(event("GET", "/nowhere", claims=None), None)
+    assert response["statusCode"] == 500
+    wrong = lambda_entry.handler(event("PUT", "/health", claims=None), None)
+    assert wrong["statusCode"] == 500
+
+
+def test_an_unknown_path_with_claims_is_a_404(lambda_environment: None) -> None:
+    response = lambda_entry.handler(event("GET", "/nowhere"), None)
+    assert response["statusCode"] == 404

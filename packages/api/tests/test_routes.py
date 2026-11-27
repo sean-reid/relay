@@ -163,3 +163,56 @@ def test_a_poller_passing_next_as_after_gets_only_later_events(
     assert [item["new_state"] for item in later["items"]] == ["running"]
     again = call(api, idp, "GET", path, params={"after": later["next"]}).json()
     assert again == {"items": [], "next": later["next"]}
+
+
+def test_events_after_the_end_echo_the_cursor_and_a_malformed_after_is_400(
+    api: str, idp: FakeIdp, bundle: Bundle
+) -> None:
+    run = queue(api, idp, "beyond", upload_id=upload(api, idp, bundle)).json()["run"]
+    path = f"/runs/{run['run_id']}/events"
+    beyond = call(api, idp, "GET", path, params={"after": 40}).json()
+    assert beyond == {"items": [], "next": "40"}
+    for bad in ("abc", "-1", "1.5", ""):
+        response = call(api, idp, "GET", path, params={"after": bad})
+        assert response.status_code == 400, bad
+        assert response.json()["error"]["code"] == "malformed_request"
+
+
+def _advance_oldest(cloud: Backend, run_id: str) -> None:
+    cloud.records.advance(
+        cloud.records.run(run_id),
+        RunState.RUNNING,
+        actor=Actor(kind=ActorKind.CONTROLLER, id="test"),
+        at=datetime.now(UTC),
+        rationale="a worker started",
+    )
+
+
+def test_a_state_filter_looks_across_pages_for_a_match(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    oldest = queue(api, idp, "k0", upload_id=upload(api, idp, bundle)).json()["run"]["run_id"]
+    sha = bundle.index().content_sha256
+    for number in range(1, 5):
+        queue(api, idp, f"k{number}", content_sha256=sha)
+    _advance_oldest(cloud, oldest)
+    page = call(api, idp, "GET", "/runs", params={"state": "running", "limit": 2}).json()
+    assert [item["run_id"] for item in page["items"]] == [oldest]
+    assert page["next"] is None
+
+
+def test_a_state_filter_stops_after_ten_pages_and_resumes_from_its_cursor(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    oldest = queue(api, idp, "k0", upload_id=upload(api, idp, bundle)).json()["run"]["run_id"]
+    sha = bundle.index().content_sha256
+    for number in range(1, 12):
+        queue(api, idp, f"k{number}", content_sha256=sha)
+    _advance_oldest(cloud, oldest)
+    params = {"state": "running", "limit": 1}
+    first = call(api, idp, "GET", "/runs", params=params).json()
+    assert first["items"] == []
+    assert first["next"] is not None
+    second = call(api, idp, "GET", "/runs", params={**params, "before": first["next"]}).json()
+    assert [item["run_id"] for item in second["items"]] == [oldest]
+    assert second["next"] is None
