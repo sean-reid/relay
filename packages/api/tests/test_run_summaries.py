@@ -7,13 +7,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from idp_fixture import FakeIdp
 from slice_support import Clock, init_repo, metered, submit_slice_to
 
-from api_server import call
+from api_server import call, queue_upload
+from bundle_fixture import Bundle
 from relay_controller.local import carry
 from relay_domain.states import RunState
 from relay_store.backend import Backend
+from relay_store.dynamo import DynamoRecords
 from repo_fixture import isolated_git
 
 pytestmark = pytest.mark.docker
@@ -81,3 +84,20 @@ def test_the_list_shows_the_summary_the_controller_wrote(
     assert set(only) == {waiting}
     detail = call(api, idp, "GET", f"/runs/{carried}").json()
     assert set(detail) == {"run", "tasks", "candidate", "pull_request"}
+
+
+def test_a_summary_read_that_cannot_reach_the_table_answers_503_and_names_nothing(
+    api: str, idp: FakeIdp, cloud: Backend, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert isinstance(cloud.records, DynamoRecords)
+    assert queue_upload(api, idp, "k0", bundle).status_code == 201
+
+    def unreachable(**request: Any) -> Any:
+        raise EndpointConnectionError(endpoint_url="http://relay-secret-host:1")
+
+    monkeypatch.setattr(cloud.records.client, "batch_get_item", unreachable)
+    page = call(api, idp, "GET", "/runs")
+    assert page.status_code == 503, page.text
+    assert page.json()["error"]["code"] == "store_unavailable"
+    assert "Retry-After" in page.headers
+    assert "secret" not in page.text
