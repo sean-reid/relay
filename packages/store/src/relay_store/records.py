@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -15,6 +15,7 @@ from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord
 from relay_store.errors import InvalidCursorError, UnknownRunError
 
@@ -43,10 +44,11 @@ class RunPage:
 
 
 class Records(Protocol):
-    """Runs, tasks, attempts, the candidate, and events.
+    """Runs, tasks, attempts, the candidate, summaries, and events.
 
     `run` takes a full run id; `resolve` turns what a person typed into one.
     The DynamoDB store refuses attempt numbers over 999999; the file store does not.
+    `summaries` returns the summaries the given runs have, and leaves out the rest.
     """
 
     def existing(self, key: str, content_sha256: str) -> RunRecord | None: ...
@@ -81,6 +83,10 @@ class Records(Protocol):
     def candidate(self, run_id: str) -> CandidateRecord | None: ...
 
     def save_candidate(self, record: CandidateRecord) -> None: ...
+
+    def save_summary(self, summary: RunSummary) -> None: ...
+
+    def summaries(self, run_ids: Sequence[str]) -> dict[str, RunSummary]: ...
 
 
 def resolve(records: Records, reference: str) -> str:

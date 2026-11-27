@@ -5,7 +5,7 @@ Layout under the root:
     uploads/<upload id>/     an upload in progress, shaped like the inputs it becomes
     inputs/<content sha256>/ bundle.json, manifest.json, and files/, never changed once here
     keys/<sha256 of key>.json  which content and run an idempotency key belongs to
-    runs/<run id>/           run.json, events.jsonl, candidate.json, and
+    runs/<run id>/           run.json, events.jsonl, candidate.json, summary.json, and
                              tasks/<task id>/task.json with attempts/<number>/attempt.json
     work/<run id>/           the controller's git repository and working trees for the run
 
@@ -19,7 +19,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -31,6 +31,7 @@ from relay_domain.hashing import canonical_json
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
 from relay_store import journal
 from relay_store.claims import RUN_ID, Claim, conflict_message
@@ -62,6 +63,7 @@ MANIFEST_FILE = "manifest.json"
 RUN_RECORD_FILE = "run.json"
 EVENTS_FILE = "events.jsonl"
 CANDIDATE_FILE = "candidate.json"
+SUMMARY_FILE = "summary.json"
 FILES_DIR = "files"
 CHUNK = 1 << 20
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
@@ -279,6 +281,20 @@ class LocalStore:
     def save_candidate(self, record: CandidateRecord) -> None:
         with self._locked(record.run_id):
             _replace(self._run_directory(record.run_id) / CANDIDATE_FILE, _dump(record))
+
+    def save_summary(self, summary: RunSummary) -> None:
+        with self._locked(summary.run_id):
+            _replace(self._run_directory(summary.run_id) / SUMMARY_FILE, _dump(summary))
+
+    def summaries(self, run_ids: Sequence[str]) -> dict[str, RunSummary]:
+        found: dict[str, RunSummary] = {}
+        for run_id in run_ids:
+            try:
+                text = (self._run_directory(run_id) / SUMMARY_FILE).read_text("utf-8")
+                found[run_id] = RunSummary.model_validate_json(text)
+            except (UnknownRunError, FileNotFoundError, ValueError):
+                continue
+        return found
 
     def _record_path(self, record: RunRecord | TaskRecord | AttemptRecord) -> Path:
         directory = self._run_directory(record.run_id)
