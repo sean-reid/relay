@@ -6,7 +6,16 @@ import {
   seedLongLarge,
   type Seeded,
 } from "./backend.ts";
-import { expect, expectAccessible, quiesce, shot, signIn, test } from "./helpers.ts";
+import {
+  advanceUntil,
+  advanceUntilRequest,
+  expect,
+  expectAccessible,
+  quiesce,
+  shot,
+  signIn,
+  test,
+} from "./helpers.ts";
 
 const PULL_REQUEST = "https://github.com/sean-reid/relay-demo/pull/12";
 let ids: Seeded;
@@ -130,26 +139,38 @@ test("a caught-up poll makes one events request and appends only what is new", a
   const history = page.locator(".timeline li");
   await expect(history).toHaveCount(31);
 
-  const afters: (string | null)[] = [];
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.pathname.endsWith("/events")) afters.push(url.searchParams.get("after"));
+  const seen: { after: string | null; items: number; next: string }[] = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (!url.pathname.endsWith("/events")) return;
+    response
+      .json()
+      .then((body: { items: unknown[]; next: string }) => {
+        seen.push({
+          after: url.searchParams.get("after"),
+          items: body.items.length,
+          next: body.next,
+        });
+      })
+      .catch(() => undefined);
   });
-  const caughtUp = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/events"));
-  await page.clock.fastForward(16_000);
-  const answer = (await (await caughtUp).json()) as { items: unknown[]; next: string };
+
+  await advanceUntilRequest(page, (url) => url.pathname.endsWith("/events"));
+  await expect.poll(() => seen.length).toBe(1);
   await quiesce(page);
-  expect(afters).toHaveLength(1);
-  expect(afters[0]).not.toBeNull();
-  expect(answer.items).toEqual([]);
-  expect(answer.next).toBe(afters[0]);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.after).not.toBeNull();
+  expect(seen[0]?.items).toBe(0);
+  expect(seen[0]?.next).toBe(seen[0]?.after);
   await expect(history).toHaveCount(31);
 
   await extendLong(2);
-  afters.length = 0;
-  await page.clock.fastForward(16_000);
-  await expect(history).toHaveCount(33);
-  expect(afters).toHaveLength(1);
+  seen.length = 0;
+  await advanceUntil(page, async () => (await history.count()) === 33);
+  const fetched = seen.filter((read) => read.items > 0);
+  expect(fetched).toHaveLength(1);
+  expect(fetched[0]?.items).toBe(2);
+  expect(seen.every((read) => read.after !== null)).toBe(true);
   await expect(history.first()).toContainText("event 32");
 });
 

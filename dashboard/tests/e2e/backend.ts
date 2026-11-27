@@ -100,6 +100,12 @@ export const startApi = async (): Promise<void> => {
   await control("/api/start");
 };
 
+/** How many delayed shell responses the server has finished sending since the delay was set. */
+export async function shellServed(): Promise<number> {
+  const response = await fetch(`${urls.dashboard}/__delay`);
+  return ((await response.json()) as { served: number }).served;
+}
+
 export async function shellDelay(ms: number): Promise<void> {
   await fetch(`${urls.dashboard}/__delay?ms=${ms}`, { method: "POST" });
 }

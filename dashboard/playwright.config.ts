@@ -31,6 +31,7 @@ export default defineConfig({
     url: `http://localhost:${controlPort}/ready`,
     reuseExistingServer: false,
     timeout: 240_000,
+    gracefulShutdown: { signal: "SIGTERM", timeout: 30_000 },
     stdout: "pipe",
     stderr: "pipe",
   },

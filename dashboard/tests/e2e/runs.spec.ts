@@ -1,5 +1,5 @@
 import { addFinished, seedDefault, seedPaged } from "./backend.ts";
-import { expect, expectAccessible, quiesce, shot, signIn, test } from "./helpers.ts";
+import { advanceUntil, expect, expectAccessible, quiesce, shot, signIn, test } from "./helpers.ts";
 
 test("runs are grouped as needs you, active, finished, each with a text label", async ({
   page,
@@ -71,8 +71,7 @@ test("a new run shows up on the next poll without a reload", async ({ page }) =>
   await signIn(page);
   await expect(page.locator(".run-card")).toHaveCount(6);
   await addFinished(1);
-  await page.clock.fastForward(16_000);
-  await expect(page.locator(".run-card")).toHaveCount(7);
+  await advanceUntil(page, async () => (await page.locator(".run-card").count()) === 7);
 });
 
 test("polling pauses while the page is hidden and resumes when it is shown", async ({ page }) => {
@@ -115,8 +114,7 @@ test("a poll leaves keyboard focus where it was, with or without new data", asyn
   expect(await focused()).toBe(key);
 
   await addFinished(1);
-  await page.clock.fastForward(16_000);
-  await expect(page.locator(".run-card")).toHaveCount(7);
+  await advanceUntil(page, async () => (await page.locator(".run-card").count()) === 7);
   expect(await focused()).toBe(key);
 });
 

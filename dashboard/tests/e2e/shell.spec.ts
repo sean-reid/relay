@@ -1,4 +1,4 @@
-import { seedDefault, shellDelay, urls } from "./backend.ts";
+import { seedDefault, shellDelay, shellServed, urls } from "./backend.ts";
 import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
 
 test.beforeEach(async () => {
@@ -168,12 +168,11 @@ test.describe("installability", () => {
     await signIn(page);
     await page.reload();
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-    await shellDelay(9000);
+    await shellDelay(20_000);
     try {
-      const started = Date.now();
-      await page.reload({ timeout: 8000 });
-      expect(Date.now() - started).toBeLessThan(7000);
+      await page.reload({ timeout: 15_000 });
       await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
+      expect(await shellServed()).toBe(0);
     } finally {
       await shellDelay(0);
     }

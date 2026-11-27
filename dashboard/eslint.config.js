@@ -20,7 +20,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["tests/standin/**", "playwright.config.ts", "vite.config.ts"],
+    files: ["playwright.config.ts", "vite.config.ts"],
     languageOptions: { globals: { ...globals.node } },
     rules: {
       "no-console": "off",

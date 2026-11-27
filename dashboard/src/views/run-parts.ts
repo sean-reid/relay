@@ -29,7 +29,19 @@ function words(text: string): string {
   return text.replaceAll("_", " ");
 }
 
-function attemptLines(attempt: AttemptRecord): Child[] {
+function withoutCategory(text: string, category: string | null): string {
+  const prefix = category === null ? "" : `${category}: `;
+  return (prefix !== "" && text.startsWith(prefix) ? text.slice(prefix.length) : text).trim();
+}
+
+/** Whether an attempt's detail only says again what its task's blocker says. */
+export function repeatsBlocker(attempt: AttemptRecord, blocker: string): boolean {
+  if (blocker.trim() === "" || attempt.detail === "") return false;
+  const category = attempt.failure_category;
+  return withoutCategory(attempt.detail, category) === withoutCategory(blocker, category);
+}
+
+function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
   const lines: Child[] = [];
   const evidence = attempt.evidence;
   const who = [`Attempt ${attempt.number}`, evidence?.model, evidence?.effort].filter(
@@ -59,9 +71,8 @@ function attemptLines(attempt: AttemptRecord): Child[] {
     );
   }
   if (attempt.failure_category !== null || attempt.detail !== "") {
-    const why = [attempt.failure_category, attempt.detail].filter(
-      (part) => part !== null && part !== "",
-    );
+    const detail = repeatsBlocker(attempt, blocker) ? "" : attempt.detail;
+    const why = [attempt.failure_category, detail].filter((part) => part !== null && part !== "");
     lines.push(h("li", { class: "m" }, why.join(": ")));
   }
   return lines;
@@ -94,7 +105,12 @@ export function taskCard(task: RunTask): HTMLElement {
     task.record !== null &&
       task.record.blocker !== "" &&
       h("p", { class: "blocker" }, `Blocked: ${task.record.blocker}`),
-    task.attempts.length > 0 && h("ul", { class: "kv" }, ...task.attempts.flatMap(attemptLines)),
+    task.attempts.length > 0 &&
+      h(
+        "ul",
+        { class: "kv" },
+        ...task.attempts.flatMap((attempt) => attemptLines(attempt, task.record?.blocker ?? "")),
+      ),
     latest !== undefined &&
       latest.checks.length > 0 &&
       h(

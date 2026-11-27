@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
-import { idpReset, startApi } from "./backend.ts";
+import { idpReset, shellDelay, startApi } from "./backend.ts";
 
 // Every test starts with the identity provider at its defaults and the API running.
 export const test = base.extend<{ stack: undefined }>({
@@ -8,7 +8,9 @@ export const test = base.extend<{ stack: undefined }>({
     async ({ page: _page }, use) => {
       await idpReset();
       await startApi();
+      await shellDelay(0);
       await use(undefined);
+      await shellDelay(0);
       await startApi();
     },
     { auto: true },
@@ -84,4 +86,46 @@ export async function bearerOf(page: Page, apiUrl: string): Promise<string> {
     (r) => r.url().startsWith(apiUrl) && r.method() === "GET" && "authorization" in r.headers(),
   );
   return request.headers()["authorization"] ?? "";
+}
+
+/**
+ * Advances the page's clock by one poll interval at a time until `done` holds. A poll that is
+ * still in flight when the clock moves has no timer to fire, so a single advance can miss it.
+ */
+export async function advanceUntil(
+  page: Page,
+  done: () => Promise<boolean>,
+  step = 16_000,
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        await page.clock.fastForward(step);
+        return done();
+      },
+      { timeout: 30_000, intervals: [250, 500, 1000] },
+    )
+    .toBe(true);
+}
+
+/**
+ * Advances the clock one poll interval at a time until a request matching `matches` is sent,
+ * and stops there, so the poll it started is the only one.
+ */
+export async function advanceUntilRequest(
+  page: Page,
+  matches: (url: URL) => boolean,
+  step = 16_000,
+): Promise<void> {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const sent = page
+      .waitForRequest((request) => matches(new URL(request.url())), { timeout: 1500 })
+      .then(
+        () => true,
+        () => false,
+      );
+    await page.clock.fastForward(step);
+    if (await sent) return;
+  }
+  throw new Error("no request was sent after advancing the clock 30 times");
 }
