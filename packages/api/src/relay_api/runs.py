@@ -72,13 +72,12 @@ def events(
     after: Annotated[int, Query(ge=0)] = 0,
     limit: Limit = DEFAULT_LIMIT,
 ) -> dict[str, Any]:
-    """Oldest first. `after` counts the events already seen; `next` is the count after this page."""
+    """Oldest first. `next` is the cursor to poll with: pass it as `after` to get only later events."""
     held: tuple[Event, ...] = stores.records.events(_known(stores, run_id))
     page = held[after : after + limit]
-    more = after + limit < len(held)
     return {
         "items": [event.model_dump(mode="json") for event in page],
-        "next": str(after + limit) if more else None,
+        "next": str(after + len(page)),
     }
 
 

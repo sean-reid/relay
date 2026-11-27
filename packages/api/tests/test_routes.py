@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -6,7 +7,9 @@ from idp_fixture import SUB, FakeIdp
 
 from api_server import call, queue, upload
 from bundle_fixture import Bundle
+from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
 from relay_store.backend import Backend
 from relay_store.records import resolve
 
@@ -106,11 +109,10 @@ def test_a_run_reads_as_detail_events_and_both_report_forms(
     assert detail["tasks"]
     assert detail["candidate"] is None
 
+    assert all("evidence" in attempt for task in detail["tasks"] for attempt in task["attempts"])
     events = call(api, idp, "GET", path + "/events", params={"limit": 1}).json()
     assert [item["new_state"] for item in events["items"]] == ["queued"]
-    assert events["next"] is None
-    beyond = call(api, idp, "GET", path + "/events", params={"after": 1}).json()
-    assert beyond == {"items": [], "next": None}
+    assert events["next"] == "1"
 
     as_json = call(api, idp, "GET", path + "/report", headers={"Accept": "application/json"})
     assert as_json.json()["run"] == run
@@ -141,3 +143,23 @@ def test_deleting_an_upload_is_repeatable(api: str, idp: FakeIdp, bundle: Bundle
     assert call(api, idp, "DELETE", f"/uploads/{upload_id}").status_code == 204
     assert call(api, idp, "DELETE", f"/uploads/{upload_id}").status_code == 204
     assert call(api, idp, "DELETE", "/uploads/not-an-upload").status_code == 204
+
+
+def test_a_poller_passing_next_as_after_gets_only_later_events(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run = queue(api, idp, "polled", upload_id=upload(api, idp, bundle)).json()["run"]
+    path = f"/runs/{run['run_id']}/events"
+    first = call(api, idp, "GET", path).json()
+    assert len(first["items"]) == 1
+    caught_up = call(api, idp, "GET", path, params={"after": first["next"]}).json()
+    assert caught_up == {"items": [], "next": first["next"]}
+    record = cloud.records.run(run["run_id"])
+    actor = Actor(kind=ActorKind.CONTROLLER, id="test")
+    cloud.records.advance(
+        record, RunState.RUNNING, actor=actor, at=datetime.now(UTC), rationale="a worker started"
+    )
+    later = call(api, idp, "GET", path, params={"after": first["next"]}).json()
+    assert [item["new_state"] for item in later["items"]] == ["running"]
+    again = call(api, idp, "GET", path, params={"after": later["next"]}).json()
+    assert again == {"items": [], "next": later["next"]}
