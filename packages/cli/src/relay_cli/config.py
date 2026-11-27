@@ -48,6 +48,7 @@ class CliConfig:
 def resolve(
     context: typer.Context,
     *,
+    api_url: str | None = None,
     auth_url: str | None = None,
     issuer: str | None = None,
     client_id: str | None = None,
@@ -60,7 +61,7 @@ def resolve(
     stored = context.meta.get(ENV_FILE_META_KEY)
     found = load(stored or default_path())
     return CliConfig(
-        api_url=found.api_url,
+        api_url=api_url or found.api_url,
         auth_url=auth_url or found.auth_url,
         issuer=issuer or found.issuer,
         client_id=client_id or found.client_id,

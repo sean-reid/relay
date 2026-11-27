@@ -7,6 +7,14 @@ from pathlib import Path
 import pytest
 from idp_fixture import FakeIdp
 
+from api_server import make_app, serve
+from cloud_fixtures import cloud as cloud
+from cloud_fixtures import dynamodb as dynamodb
+from cloud_fixtures import dynamodb_endpoint as dynamodb_endpoint
+from cloud_fixtures import s3 as s3
+from cloud_fixtures import s3_endpoint as s3_endpoint
+from cloud_fixtures import table as table
+from relay_store.backend import Backend
 from repo_fixture import Repo, isolated_git
 
 REFERENCE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "finite-model-demo"
@@ -67,3 +75,10 @@ def handoff(repo: Repo) -> Path:
 def idp() -> Iterator[FakeIdp]:
     with FakeIdp() as server:
         yield server
+
+
+@pytest.fixture
+def api(cloud: Backend, idp: FakeIdp) -> Iterator[str]:
+    """The real API over DynamoDB Local and the S3 server, trusting the local identity provider."""
+    with serve(make_app(cloud, idp)) as url:
+        yield url

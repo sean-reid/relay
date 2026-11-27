@@ -37,7 +37,7 @@ def submit(
     key: str | None = None,
 ) -> Submission:
     """Upload exactly the files `bundle.json` lists, have the store verify them, and queue."""
-    index = _read_index(directory)
+    index = read_index(directory)
     key = key or default_key(index)
     try:
         _KEY.validate_python(key)
@@ -49,7 +49,7 @@ def submit(
     if queued is not None:
         return Submission(run=queued, created=False)
 
-    problems = _added(directory, index)
+    problems = added_files(directory, index)
     if problems:
         raise SubmitError(problems)
     upload_id = inputs.open_upload(index)
@@ -72,7 +72,7 @@ def submit(
     return records.submit(index, inputs.manifest(index.content_sha256), key, actor, now)
 
 
-def _read_index(directory: Path) -> BundleIndex:
+def read_index(directory: Path) -> BundleIndex:
     try:
         return BundleIndex.model_validate_json((directory / INDEX_FILE).read_text("utf-8"))
     except FileNotFoundError:
@@ -81,7 +81,7 @@ def _read_index(directory: Path) -> BundleIndex:
         raise SubmitError([f"{INDEX_FILE}: {explain(error)}"]) from None
 
 
-def _added(directory: Path, index: BundleIndex) -> list[str]:
+def added_files(directory: Path, index: BundleIndex) -> list[str]:
     listed = {entry.path for entry in index.files}
     problems = []
     for path in sorted(directory.rglob("*")):

@@ -12,10 +12,14 @@ import typer
 
 from relay_cli.config import ENV_FILE_META_KEY
 from relay_cli.github_app import AppSession, configuration
-from relay_cli.login_commands import login, logout, whoami
+from relay_cli.login_commands import AuthDirOption, login, logout, settings_for, whoami
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.publish import GitHubCli, PublishError, refuse_option_like
 from relay_cli.publish import publish as publish_run
+from relay_cli.remote import report as remote_report
+from relay_cli.remote import runs as remote_runs
+from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
+from relay_cli.remote_submit import submit as remote_submit
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind, StaleVersionError
@@ -26,7 +30,7 @@ from relay_store.backend import Backend, file_backend
 from relay_store.errors import IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.local import default_root
-from relay_store.records import resolve
+from relay_store.records import LIST_LIMIT_MAX, resolve
 
 
 class Identity(StrEnum):
@@ -114,8 +118,11 @@ def prepare(
 
 @app.command()
 def submit(
+    context: typer.Context,
     path: Annotated[Path, typer.Argument(help="Prepared handoff directory.")],
     store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
     idempotency_key: Annotated[
         str | None,
         typer.Option(
@@ -128,10 +135,17 @@ def submit(
     """Store a prepared bundle unchanged and queue it as a run."""
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     try:
-        backend = _open(store)
-        result = submit_bundle(
-            path, backend.records, backend.inputs, actor, datetime.now(UTC), idempotency_key
-        )
+        client = client_for(context, store, api_url, auth_dir)
+        if client is not None:
+            with refused():
+                found, created = remote_submit(client, path, idempotency_key)
+            run_id, state = found["run_id"], found["state"]
+        else:
+            backend = _open(store)
+            result = submit_bundle(
+                path, backend.records, backend.inputs, actor, datetime.now(UTC), idempotency_key
+            )
+            run_id, state, created = result.run.run_id, result.run.state.value, result.created
     except SubmitError as error:
         for problem in error.problems:
             typer.echo(f"problem: {problem}", err=True)
@@ -143,24 +157,33 @@ def submit(
     except (StoreError, OSError, ValueError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
-    note = "" if result.created else "  (already submitted)"
-    typer.echo(f"run {result.run.run_id}  {result.run.state.value}{note}")
+    note = "" if created else "  (already submitted)"
+    typer.echo(f"run {run_id}  {state}{note}")
 
 
 @app.command()
-def status(run: RunArgument, store: StoreOption = None) -> None:
+def status(
+    context: typer.Context,
+    run: RunArgument,
+    store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
+) -> None:
     """Show where a run stands."""
-    typer.echo(reports.status(_report(run, store)), nl=False)
+    typer.echo(reports.status(_report(context, run, store, api_url, auth_dir)), nl=False)
 
 
 @app.command()
 def report(
+    context: typer.Context,
     run: RunArgument,
     store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON, not Markdown.")] = False,
 ) -> None:
     """Print a run's report: its inputs, tasks, and history."""
-    data = _report(run, store)
+    data = _report(context, run, store, api_url, auth_dir)
     if as_json:
         typer.echo(json.dumps(data, indent=2, sort_keys=True))
     else:
@@ -169,6 +192,7 @@ def report(
 
 @app.command()
 def publish(
+    context: typer.Context,
     run: RunArgument,
     store: StoreOption = None,
     remote: Annotated[
@@ -189,6 +213,12 @@ def publish(
     """Push a finished run's branch and open its pull request. Nothing is merged."""
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     session: AppSession | None = None
+    if store is None and settings_for(context).api_url:
+        typer.echo(
+            "publish works on the file store only; an API URL is configured, so pass --store",
+            err=True,
+        )
+        raise typer.Exit(2)
     try:
         refuse_option_like(remote)
         backend = _open(store)
@@ -242,8 +272,18 @@ def _open(store: Path | None) -> Backend:
     return file_backend(store or default_root())
 
 
-def _report(run: str, store: Path | None) -> dict[str, Any]:
+def _report(
+    context: typer.Context,
+    run: str,
+    store: Path | None,
+    api_url: str | None,
+    auth_dir: Path | None,
+) -> dict[str, Any]:
     try:
+        client = client_for(context, store, api_url, auth_dir)
+        if client is not None:
+            with refused():
+                return remote_report(client, run)
         backend = _open(store)
         return reports.build(
             backend.records, backend.inputs, backend.evidence, resolve(backend.records, run)
@@ -254,3 +294,49 @@ def _report(run: str, store: Path | None) -> dict[str, Any]:
     except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
+
+
+@app.command()
+def runs(
+    context: typer.Context,
+    store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
+    limit: Annotated[
+        int, typer.Option(min=1, max=LIST_LIMIT_MAX, help="Runs to show per page.")
+    ] = 50,
+    before: Annotated[
+        str | None, typer.Option(help="Cursor a previous page printed, to show the next one.")
+    ] = None,
+    state: Annotated[
+        list[RunState] | None, typer.Option(help="Only runs in this state. Repeatable.")
+    ] = None,
+    every_page: Annotated[
+        bool, typer.Option("--all", help="Follow the cursor to the last page.")
+    ] = False,
+) -> None:
+    """List runs, newest first."""
+    states = tuple(item.value for item in state or ())
+    try:
+        client = client_for(context, store, api_url, auth_dir)
+        backend = None if client is not None else _open(store)
+        cursor = before
+        while True:
+            if client is not None:
+                with refused():
+                    page, cursor = remote_runs(client, limit, cursor, states)
+            else:
+                assert backend is not None
+                local = backend.records.runs(limit, cursor)
+                page = [item.model_dump(mode="json") for item in local.runs]
+                page = [item for item in page if not states or item["state"] in states]
+                cursor = local.next
+            for item in page:
+                typer.echo(run_line(item))
+            if cursor is None or not every_page:
+                break
+    except (StoreError, OSError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
+    if cursor is not None:
+        typer.echo(f"more: agentctl runs --before {cursor}")
