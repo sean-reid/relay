@@ -118,6 +118,6 @@ def read[T](deadline: float, call: Callable[[], T]) -> T:
                 message = error.response["Error"].get("Message", "")
                 raise StoreError(f"the table could not be read: {code} {message}") from error
         if time.monotonic() >= deadline:
-            raise StoreUnavailableError("the table kept failing a read")
+            raise StoreUnavailableError("the table kept throttling a read")
         pause(turn)
         turn += 1
