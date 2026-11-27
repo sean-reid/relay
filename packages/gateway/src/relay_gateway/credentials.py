@@ -29,6 +29,8 @@ class CredentialStore:
         return token
 
     def resolve(self, token: str, now: datetime) -> AttemptBinding | None:
+        if not token.strip():
+            return None
         with self._lock:
             found = self._bindings.get(credential_hash(token))
         if found is None or require_utc(now) >= found[1]:

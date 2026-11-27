@@ -288,6 +288,37 @@ def test_only_an_issued_attempt_credential_is_accepted(proxy: Harness, credentia
     assert proxy.upstream.requests == []
 
 
+MISSING_CREDENTIALS: list[tuple[str, dict[str, str]]] = [
+    ("no credential header", {}),
+    ("empty authorization", {"Authorization": ""}),
+    ("bearer with nothing after it", {"Authorization": "Bearer "}),
+    ("bearer with only spaces", {"Authorization": "Bearer    "}),
+    ("empty x-api-key", {"x-api-key": ""}),
+    ("blank x-api-key", {"x-api-key": "   "}),
+]
+
+
+@pytest.mark.parametrize(
+    "headers", [h for _, h in MISSING_CREDENTIALS], ids=[n for n, _ in MISSING_CREDENTIALS]
+)
+def test_a_request_without_a_credential_gets_the_envelope_a_forged_token_gets(
+    proxy: Harness, headers: dict[str, str]
+) -> None:
+    binding, _ = proxy.attempt()
+    forged = proxy.post("relay-not-issued")
+    response = proxy.client.post(
+        "/v1/messages?beta=true",
+        json={"model": MODEL, "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]},
+        headers=HEADERS | headers,
+    )
+    assert response.status_code == 401, response.text
+    assert response.json() == forged.json()
+    assert proxy.upstream.requests == []
+    assert proxy.ledger.in_flight(binding.attempt_scope) == ()
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == 0
+    assert proxy.events("admitted") == []
+
+
 def test_an_expired_or_revoked_credential_stops_working(proxy: Harness) -> None:
     _, expired = proxy.attempt(ttl=-1)
     assert proxy.post(expired).status_code == 401

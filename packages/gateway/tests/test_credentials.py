@@ -4,7 +4,7 @@ import litellm
 import pytest
 
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.credentials import CredentialStore
+from relay_gateway.credentials import CredentialStore, credential_hash
 from relay_gateway.proxy_hooks import _provider_error_type
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -19,6 +19,14 @@ def _binding(attempt: str) -> AttemptBinding:
         model="claude-sonnet-5-5",
         max_output_tokens=1_000,
     )
+
+
+@pytest.mark.parametrize("token", ["", " ", "\t\n"])
+def test_a_blank_token_never_resolves_even_when_registered(token: str) -> None:
+    store = CredentialStore()
+    store.issue(_binding("a1"), T0 + timedelta(hours=1), now=T0)
+    store._bindings[credential_hash(token)] = (_binding("a1"), T0 + timedelta(hours=1))
+    assert store.resolve(token, T0) is None
 
 
 def test_issuing_a_longer_lived_credential_leaves_earlier_ones_valid() -> None:
