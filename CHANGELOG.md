@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.0](https://github.com/sean-reid/relay/compare/v0.2.0...v0.3.0) (2026-11-27)
+
+
+### Features
+
+* **api:** control API with presigned uploads and a CLI client ([#51](https://github.com/sean-reid/relay/issues/51)) ([cc51fec](https://github.com/sean-reid/relay/commit/cc51fec5d9b807df6ce6cdb7fa9eaa32c804f18e))
+* **dashboard:** installable dashboard shell with login, Runs, and Run detail ([#52](https://github.com/sean-reid/relay/issues/52)) ([b9355ee](https://github.com/sean-reid/relay/commit/b9355eee329d357b24bee54f736d25d1ab43ac1b))
+* held-out checks the worker never sees ([#50](https://github.com/sean-reid/relay/issues/50)) ([934480f](https://github.com/sean-reid/relay/commit/934480fe8992c4d4946e84949472d420e5b02180))
+* read CLI settings from ~/.relay/env and add a controller role ([#40](https://github.com/sean-reid/relay/issues/40)) ([af3dc0d](https://github.com/sean-reid/relay/commit/af3dc0daae51b87080db61aceeebe81afda971d8))
+* **store:** keep attempt evidence in the store ([#47](https://github.com/sean-reid/relay/issues/47)) ([f9ccb34](https://github.com/sean-reid/relay/commit/f9ccb3478c2bea80a4a9de17a9c150a23e8a793c))
+* **store:** one store seam for the file store and DynamoDB with S3 ([#45](https://github.com/sean-reid/relay/issues/45)) ([c68b75d](https://github.com/sean-reid/relay/commit/c68b75d99fdb1cf56320946b25078f3be4319aca))
+
+
+### Bug Fixes
+
+* **controller:** give Linux sandboxes no network and a unix socket to the gateway ([#48](https://github.com/sean-reid/relay/issues/48)) ([bb347ed](https://github.com/sean-reid/relay/commit/bb347ed14bc0eb6575c48c7a01dbbaad4b8fd8a1))
+* **controller:** refuse a candidate that changes nothing ([#42](https://github.com/sean-reid/relay/issues/42)) ([a48a044](https://github.com/sean-reid/relay/commit/a48a044e7099e6c3345ec4eb0a48b2713209b911))
+* **controller:** say when a check program is not on the controller's PATH ([#39](https://github.com/sean-reid/relay/issues/39)) ([5fcbc19](https://github.com/sean-reid/relay/commit/5fcbc195214e1a17411d4e4ca71f6ef9992d6c07))
+* **gateway:** answer a request with no credential 401, not 500 ([#49](https://github.com/sean-reid/relay/issues/49)) ([46475d6](https://github.com/sean-reid/relay/commit/46475d6fa13049493be36011df5545486b8f2d3b))
+
 ## [0.2.0](https://github.com/sean-reid/relay/compare/v0.1.0...v0.2.0) (2026-11-26)
 
 
