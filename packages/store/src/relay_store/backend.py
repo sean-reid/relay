@@ -72,7 +72,7 @@ def _private(directory: Path) -> None:
     directory.chmod(0o700)
 
 
-def _endpoint(environ: Mapping[str, str], name: str) -> str | None:
+def endpoint_override(environ: Mapping[str, str], name: str) -> str | None:
     """An endpoint override, which must be http or https on this machine: credentials go to it."""
     url = environ.get(name)
     if not url:
@@ -115,8 +115,8 @@ def open_backend(
             bucket,
             evidence,
             work,
-            _endpoint(environ, DYNAMODB_ENDPOINT),
-            _endpoint(environ, S3_ENDPOINT),
+            endpoint_override(environ, DYNAMODB_ENDPOINT),
+            endpoint_override(environ, S3_ENDPOINT),
             limits,
         )
     if table or bucket or evidence:
