@@ -14,6 +14,7 @@ import pytest
 from scripted import ScriptedSandbox, writes
 from slice_support import scripted
 
+from bundle_fixture import seam
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.identity import CommitIdentity
 from relay_controller.local import carry
@@ -22,7 +23,10 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_gateway.serve import Serving
+from relay_store.inputs import Inputs
 from relay_store.local import LocalStore
+from relay_store.records import Records
+from relay_store.scratch import Scratch
 from relay_worker import DEFAULT_ROUTES, RouteError, SdkWorker
 from relay_worker.main import main
 from relay_worker.models import Evidence
@@ -61,7 +65,7 @@ def test_no_docker_refuses_before_the_run_is_touched(
     run_id = submit_one()
     before = untouched(store, run_id)
     with pytest.raises(RefusedError, match="Docker is not available"):
-        work_run(store, run_id, month_limit_usd=LIMIT)
+        work_run(*seam(store), run_id, month_limit_usd=LIMIT)
     status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
     assert status == 2
     assert "Docker is not available" in capsys.readouterr().err
@@ -96,7 +100,7 @@ def test_a_run_that_carry_would_not_work_is_refused(
 ) -> None:
     run_id = submit_one()
     ticks = iter(range(100_000))
-    carry(store, run_id, scripted(), lambda: T0 + timedelta(seconds=next(ticks)))
+    carry(*seam(store), run_id, scripted(), lambda: T0 + timedelta(seconds=next(ticks)))
     assert store.run(run_id).state is RunState.PUBLISHING
     before = untouched(store, run_id)
     status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
@@ -148,9 +152,11 @@ def test_the_command_line_reaches_the_composition(
 ) -> None:
     seen: dict[str, Any] = {}
 
-    def record_options(given: LocalStore, reference: str, **options: Any) -> RunRecord:
-        seen.update(options, reference=reference)
-        return given.run(reference)
+    def record_options(
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
+    ) -> RunRecord:
+        seen.update(options, reference=run_id)
+        return records.run(run_id)
 
     monkeypatch.setattr("relay_worker.main.work_run", record_options)
     run_id = submit_one()
@@ -278,7 +284,7 @@ def test_a_provider_base_is_announced_on_stderr_before_the_image_is_built(
     monkeypatch.setattr("relay_worker.run.build_image", stop)
     with pytest.raises(RefusedError, match="stopped at the build"):
         work_run(
-            store,
+            *seam(store),
             submit_one(),
             month_limit_usd=LIMIT,
             api_base="http://127.0.0.1:8123",
@@ -288,9 +294,12 @@ def test_a_provider_base_is_announced_on_stderr_before_the_image_is_built(
 
 
 def test_interrupts_and_other_errors_end_the_command_cleanly(
-    store: LocalStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    argv = ["run", "r", "--store", str(store.root), "--month-limit-usd", "5"]
+    argv = ["run", submit_one(), "--store", str(store.root), "--month-limit-usd", "5"]
 
     def interrupt(*args: Any, **kwargs: Any) -> RunRecord:
         raise KeyboardInterrupt
@@ -354,12 +363,12 @@ def test_a_summary_line_carries_no_control_characters_and_a_fifo_cannot_stall_it
         max_turns=1,
         outcome="candidate",
     )
-    directory = store.run_directory(run_id) / "evidence" / "ab"
+    directory = store.scratch.run_directory(run_id) / "evidence" / "ab"
     directory.mkdir(parents=True)
     (directory / "a.json").write_text(evidence.model_dump_json())
     os.mkfifo(directory / "pipe.json")
     (directory / "folder.json").mkdir()
-    (line,) = attempt_lines(store, run_id)
+    (line,) = attempt_lines(store, store.scratch, run_id)
     assert line.isprintable()
     assert "\x1b" not in line
     assert "m[0m  medium" in line
@@ -381,7 +390,7 @@ def test_evidence_that_cannot_be_read_refuses_the_run_unless_told_to_ignore_it(
 
     monkeypatch.setattr("relay_worker.run.build_image", stop)
     run_id = submit_one()
-    directory = store.run_directory(run_id) / "evidence" / "ab"
+    directory = store.scratch.run_directory(run_id) / "evidence" / "ab"
     directory.mkdir(parents=True)
     (directory / "torn.json").write_text("{")
     os.mkfifo(directory / "pipe.json")
@@ -423,7 +432,7 @@ def test_a_directory_that_cannot_be_listed_refuses_the_run(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     run_id = submit_one()
-    hidden = store.run_directory(run_id) / "evidence" / "ab"
+    hidden = store.scratch.run_directory(run_id) / "evidence" / "ab"
     hidden.mkdir(parents=True)
     hidden.chmod(0)
     try:
@@ -443,9 +452,11 @@ def test_the_terminate_handler_is_not_installed_off_the_main_thread(
     run_id = submit_one()
     seen: list[Any] = []
 
-    def look(given: LocalStore, reference: str, **options: Any) -> RunRecord:
+    def look(
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
+    ) -> RunRecord:
         seen.append(signal.getsignal(signal.SIGTERM))
-        return given.run(reference)
+        return records.run(run_id)
 
     monkeypatch.setattr("relay_worker.main.work_run", look)
     before = signal.getsignal(signal.SIGTERM)
@@ -487,18 +498,20 @@ def test_the_store_lock_is_free_again_after_the_run_returns_and_after_it_raises(
     monkeypatch.setattr("relay_worker.run.serving", serving)
     outcomes: list[Any] = [None, RuntimeError("the controller failed")]
 
-    def carried(given: LocalStore, run_id: str, *args: Any, **kwargs: Any) -> RunRecord:
+    def carried(
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, *args: Any, **kwargs: Any
+    ) -> RunRecord:
         outcome = outcomes.pop(0)
         if outcome is not None:
             raise outcome
-        return given.run(run_id)
+        return records.run(run_id)
 
     monkeypatch.setattr("relay_worker.run.carry", carried)
     run_id = submit_one()
-    assert work_run(store, run_id, month_limit_usd=LIMIT).run_id == run_id
+    assert work_run(*seam(store), run_id, month_limit_usd=LIMIT).run_id == run_id
     assert free(store)
     with pytest.raises(RuntimeError, match="controller failed"):
-        work_run(store, run_id, month_limit_usd=LIMIT)
+        work_run(*seam(store), run_id, month_limit_usd=LIMIT)
     assert free(store)
 
 
@@ -528,7 +541,7 @@ def test_work_run_hands_the_identity_to_carry(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
     )
     with pytest.raises(KeyboardInterrupt):
-        work_run(store, submit_one(), month_limit_usd=LIMIT, identity=bot)
+        work_run(*seam(store), submit_one(), month_limit_usd=LIMIT, identity=bot)
     assert seen["identity"] == bot
 
 
@@ -539,9 +552,11 @@ def test_the_candidate_scan_flag_and_variable_reach_work_run(
 ) -> None:
     seen: list[Any] = []
 
-    def record_options(given: LocalStore, reference: str, **options: Any) -> RunRecord:
+    def record_options(
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
+    ) -> RunRecord:
         seen.append(options["candidate_scan"])
-        return given.run(reference)
+        return records.run(run_id)
 
     monkeypatch.setattr("relay_worker.main.work_run", record_options)
     monkeypatch.delenv("RELAY_CANDIDATE_SCAN", raising=False)
@@ -580,5 +595,15 @@ def test_work_run_hands_the_candidate_scan_to_carry(
     )
     scan = CandidateScan(("scanner",))
     with pytest.raises(KeyboardInterrupt):
-        work_run(store, submit_one(), month_limit_usd=LIMIT, candidate_scan=scan)
+        work_run(*seam(store), submit_one(), month_limit_usd=LIMIT, candidate_scan=scan)
     assert seen["candidate_scan"] == scan
+
+
+def test_the_worker_names_the_cloud_variable_that_is_missing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("RELAY_STORE", raising=False)
+    monkeypatch.delenv("RELAY_TABLE_NAME", raising=False)
+    monkeypatch.setenv("RELAY_INPUTS_BUCKET", "bucket")
+    assert main(["run", "abcdef01", "--month-limit-usd", "5"]) == 2
+    assert "RELAY_TABLE_NAME is not set" in capsys.readouterr().err

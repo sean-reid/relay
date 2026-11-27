@@ -53,7 +53,7 @@ data "aws_iam_policy_document" "api" {
       "dynamodb:BatchWriteItem",
       "dynamodb:ConditionCheckItem",
     ]
-    resources = [aws_dynamodb_table.main.arn]
+    resources = [aws_dynamodb_table.main.arn, "${aws_dynamodb_table.main.arn}/index/*"]
   }
 
   statement {

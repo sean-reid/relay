@@ -37,6 +37,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.manifest import RunManifest
+from relay_store.errors import StoreError, UploadError
 from relay_store.fsio import dump
 from relay_store.local import (
     CHUNK,
@@ -45,8 +46,6 @@ from relay_store.local import (
     LEFTOVER_SECONDS,
     MANIFEST_FILE,
     UPLOAD_ID,
-    StoreError,
-    UploadError,
     measure,
 )
 from relay_store.verify import input_problems
@@ -276,7 +275,7 @@ class S3Inputs:
 
     def _cache_path(self, content_sha256: str, path: str) -> Path:
         """The cached location of a file, with every directory above it made and none a link."""
-        self.cache.mkdir(parents=True, exist_ok=True)
+        self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = self.cache / content_sha256 / FILES_DIR / path
         current = self.cache
         for part in target.relative_to(self.cache).parts[:-1]:

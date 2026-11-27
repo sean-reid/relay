@@ -20,7 +20,9 @@ from relay_domain.runs import RunRecord
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
-from relay_store.local import LocalStore
+from relay_store.inputs import Inputs
+from relay_store.records import Records
+from relay_store.scratch import Scratch
 from relay_worker.models import Route
 from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
 from relay_worker.spend import prior_spend
@@ -76,8 +78,8 @@ def _loopback(host: str) -> bool:
 
 
 def refuse_unless_ready(
-    store: LocalStore,
-    reference: str,
+    records: Records,
+    run_id: str,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
     api_base: str | None = None,
 ) -> RunRecord:
@@ -92,7 +94,7 @@ def refuse_unless_ready(
     catalog = load_catalog()
     for policy, route in routes.items():
         check_route(catalog, policy, route)
-    record = store.run(reference)
+    record = records.run(run_id)
     if record.state not in CARRIED:
         wanted = ", ".join(state.value for state in CARRIED)
         raise RefusedError(
@@ -102,14 +104,16 @@ def refuse_unless_ready(
 
 
 @contextlib.contextmanager
-def _one_invocation(store: LocalStore) -> Iterator[None]:
+def _one_invocation(scratch: Scratch) -> Iterator[None]:
     """One relay-worker per store: a second one fails at once, because each seeds its limits
     from the evidence the other is still writing."""
-    with (store.root / "worker.lock").open("ab") as file:
+    with scratch.worker_lock().open("ab") as file:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RefusedError(f"another relay-worker is already working in {store.root}") from None
+            raise RefusedError(
+                f"another relay-worker is already working in {scratch.root}"
+            ) from None
         try:
             yield
         finally:
@@ -117,8 +121,10 @@ def _one_invocation(store: LocalStore) -> Iterator[None]:
 
 
 def work_run(
-    store: LocalStore,
-    reference: str,
+    records: Records,
+    inputs: Inputs,
+    scratch: Scratch,
+    run_id: str,
     *,
     month_limit_usd: Decimal,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
@@ -136,15 +142,15 @@ def work_run(
     the gateway at another provider endpoint; None means the real one. The containers, the
     network, and the gateway are gone when this returns or raises.
     """
-    record = refuse_unless_ready(store, reference, routes, api_base)
+    record = refuse_unless_ready(records, run_id, routes, api_base)
     if api_base is not None:
         warn(f"the provider key will be sent to {api_base}")
     month = datetime.now(UTC).strftime("%Y-%m")
-    manifest = store.manifest(record.input_revision)
-    evidence = store.run_directory(record.run_id) / "evidence"
-    with _one_invocation(store):
+    manifest = inputs.manifest(record.input_revision)
+    evidence = scratch.run_directory(record.run_id) / "evidence"
+    with _one_invocation(scratch):
         spend = prior_spend(
-            store,
+            scratch,
             record.run_id,
             [task.id for task in manifest.tasks],
             month,
@@ -155,7 +161,9 @@ def work_run(
         with serving(host=bind_address(), api_base=api_base) as gateway:
             spend.seed(gateway)
             return carry(
-                store,
+                records,
+                inputs,
+                scratch,
                 record.run_id,
                 lambda workspace: SdkWorker(
                     sandbox,

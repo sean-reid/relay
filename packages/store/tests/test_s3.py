@@ -20,7 +20,8 @@ import relay_store.s3
 import s3_server
 from bundle_fixture import COMMIT, Bundle
 from relay_domain.hashing import manifest_hash
-from relay_store.local import LEFTOVER_SECONDS, StoreError, UploadError
+from relay_store.errors import StoreError, UploadError
+from relay_store.local import LEFTOVER_SECONDS
 from relay_store.s3 import ObjectMissingError, S3Inputs, _PreconditionError
 
 pytestmark = pytest.mark.docker

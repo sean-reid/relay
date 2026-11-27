@@ -17,7 +17,9 @@ from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
-from relay_store.local import LocalStore
+from relay_store.inputs import Inputs
+from relay_store.records import Records
+from relay_store.scratch import Scratch
 
 HOLDER = "local-worker"
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
@@ -46,7 +48,9 @@ def _let_go(lease: Lease, now: datetime) -> Lease:
 class Session:
     def __init__(
         self,
-        store: LocalStore,
+        records: Records,
+        inputs: Inputs,
+        scratch: Scratch,
         record: RunRecord,
         make_worker: Callable[[Workspace], Worker],
         clock: Callable[[], datetime],
@@ -56,23 +60,25 @@ class Session:
     ) -> None:
         self.runner = runner
         self.candidate_scan = candidate_scan
-        self.store = store
+        self.records = records
+        self.inputs = inputs
+        self.scratch = scratch
         self.record = record
         self.run_id = record.run_id
         self.revision = record.input_revision
         self.clock = clock
-        self.manifest = store.manifest(self.revision)
-        checks = store.input_file(self.revision, self.manifest.acceptance.checks_manifest)
+        self.manifest = inputs.manifest(self.revision)
+        checks = inputs.input_file(self.revision, self.manifest.acceptance.checks_manifest)
         self.acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
-        self.brief = store.input_file(self.revision, self.manifest.brief).read_text("utf-8")
-        self.directory = store.run_directory(self.run_id)
-        self.workspace = Workspace(store.workspace(self.run_id), record.submitted_at, identity)
+        self.brief = inputs.input_file(self.revision, self.manifest.brief).read_text("utf-8")
+        self.directory = scratch.run_directory(self.run_id)
+        self.workspace = Workspace(scratch.workspace(self.run_id), record.submitted_at, identity)
         self.worker = make_worker(self.workspace)
 
     def _move_run(
         self, target: RunState, rationale: str, evidence: tuple[str, ...] = ()
     ) -> RunRecord:
-        self.record = self.store.advance(
+        self.record = self.records.advance(
             self.record,
             target,
             actor=CONTROLLER,
@@ -95,25 +101,25 @@ class Session:
         if isinstance(record, TaskRecord) and target not in HELD and record.lease is not None:
             changes["lease"] = _let_go(record.lease, now)
         changed = record.model_copy(update=changes) if changes else record
-        return self.store.advance(
+        return self.records.advance(
             changed, target, actor=actor, at=now, rationale=rationale, evidence=evidence
         )
 
     def _tasks(self) -> dict[str, TaskRecord]:
-        stored = {record.task_id: record for record in self.store.tasks(self.run_id)}
+        stored = {record.task_id: record for record in self.records.tasks(self.run_id)}
         return {task.id: stored[task.id] for task in self.manifest.tasks}
 
     def _candidate(self) -> CandidateRecord:
-        candidate = self.store.candidate(self.run_id)
+        candidate = self.records.candidate(self.run_id)
         if candidate is None:
             raise ControllerError(f"run {self.run_id} has no candidate record")
         return candidate
 
     def _prepare(self) -> None:
-        stored = {record.task_id for record in self.store.tasks(self.run_id)}
+        stored = {record.task_id for record in self.records.tasks(self.run_id)}
         for task in self.manifest.tasks:
             if task.id not in stored:
-                self.store.create(
+                self.records.create(
                     TaskRecord(
                         schema_version="1.0",
                         run_id=self.run_id,
@@ -125,8 +131,8 @@ class Session:
                     )
                 )
         source = self.record.source_commit
-        if self.store.candidate(self.run_id) is None:
-            self.store.save_candidate(
+        if self.records.candidate(self.run_id) is None:
+            self.records.save_candidate(
                 CandidateRecord(
                     schema_version="1.0", run_id=self.run_id, base_commit=source, head=source
                 )
@@ -158,7 +164,7 @@ class Session:
             head=merged.head,
         )
         update = {"head": merged.head, "integrated": (*current.integrated, step)}
-        self.store.save_candidate(current.model_copy(update=update))
+        self.records.save_candidate(current.model_copy(update=update))
         self._point_branch(merged.head)
 
     def _block(self, record: TaskRecord, detail: str) -> None:

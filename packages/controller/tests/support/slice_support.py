@@ -18,7 +18,9 @@ from relay_controller.workspace import Workspace
 from relay_domain.events import Actor, ActorKind
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import TaskState
+from relay_store.inputs import Inputs
 from relay_store.local import LocalStore
+from relay_store.records import Records
 from repo_fixture import Repo
 
 Clock = Callable[[], datetime]
@@ -40,9 +42,10 @@ def init_repo(root: Path) -> Repo:
     return made
 
 
-def submit_local_slice(
+def submit_slice_to(
     repo: Repo,
-    store: LocalStore,
+    records: Records,
+    inputs: Inputs,
     manifest: Callable[[dict[str, Any]], None] | None = None,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
 ) -> str:
@@ -63,9 +66,18 @@ def submit_local_slice(
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     prepared = prepare(directory, repo.root)
     assert prepared.ready, prepared.problems
-    run_id = submit(directory, store, OWNER, T0).run.run_id
+    run_id = submit(directory, records, inputs, OWNER, T0).run.run_id
     shutil.rmtree(directory)
     return run_id
+
+
+def submit_local_slice(
+    repo: Repo,
+    store: LocalStore,
+    manifest: Callable[[dict[str, Any]], None] | None = None,
+    acceptance: Callable[[dict[str, Any]], None] | None = None,
+) -> str:
+    return submit_slice_to(repo, store, store, manifest, acceptance)
 
 
 def scripted(script: Script = GOOD) -> Callable[[Workspace], Worker]:
@@ -85,7 +97,7 @@ def states(store: LocalStore, run_id: str) -> dict[str, TaskState]:
 
 
 def show(store: LocalStore, run_id: str, spec: str) -> str:
-    repo = store.workspace(run_id) / "repo.git"
+    repo = store.scratch.workspace(run_id) / "repo.git"
     done = subprocess.run(
         ["git", "-C", str(repo), "show", spec], capture_output=True, text=True, check=True
     )

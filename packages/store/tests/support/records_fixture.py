@@ -7,8 +7,6 @@ from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
-from relay_store.dynamo import DynamoRecords
-from relay_store.local import LocalStore
 from relay_store.records import Records
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -18,9 +16,6 @@ CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
 
 def submit_run(records: Records, bundle: Bundle, key: str = "key-1", at: datetime = T0) -> str:
     """Queue the bundle's run on either store and return its id."""
-    if isinstance(records, LocalStore):
-        return records.submit(bundle.store_in(records), key, OWNER, at).run.run_id
-    assert isinstance(records, DynamoRecords)
     manifest = RunManifest.model_validate(load_yaml(bundle.files["run.yaml"].decode()))
     return records.submit(bundle.index(), manifest, key, OWNER, at).run.run_id
 

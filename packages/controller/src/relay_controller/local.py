@@ -37,7 +37,9 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState, is_terminal
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.gitio import GitError
-from relay_store.local import LocalStore
+from relay_store.inputs import Inputs
+from relay_store.records import Records
+from relay_store.scratch import Scratch
 
 __all__ = ["CARRIED", "ControllerError", "carry", "run_branch"]
 
@@ -45,8 +47,10 @@ CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
 
 
 def carry(
-    store: LocalStore,
-    reference: str,
+    records: Records,
+    inputs: Inputs,
+    scratch: Scratch,
+    run_id: str,
     make_worker: Callable[[Workspace], Worker],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     runner: CheckRunner = LOCAL,
@@ -57,13 +61,15 @@ def carry(
 
     A run that was interrupted is picked up where its records say it stopped.
     """
-    run_id = store.run(reference).run_id
-    with _exclusive(store.run_directory(run_id) / "controller.lock", run_id):
-        store.recover(run_id)
-        record = store.run(run_id)
+    records.run(run_id)
+    with _exclusive(scratch.controller_lock(run_id), run_id):
+        scratch.recover(run_id)
+        record = records.run(run_id)
         if record.state not in CARRIED:
             return record
-        return _Session(store, record, make_worker, clock, runner, identity, candidate_scan).carry()
+        return _Session(
+            records, inputs, scratch, record, make_worker, clock, runner, identity, candidate_scan
+        ).carry()
 
 
 @contextlib.contextmanager
@@ -85,7 +91,7 @@ class _Session(Session):
         if self.record.state is RunState.QUEUED:
             self._move_run(RunState.RUNNING, "local capacity is free")
         try:
-            bundle = self.store.input_file(self.revision, "source.bundle")
+            bundle = self.inputs.input_file(self.revision, "source.bundle")
             self.workspace.import_bundle(bundle, self.record.source_commit)
         except (WorkspaceError, GitError) as error:
             return self._move_run(RunState.FAILED, f"the source could not be recovered: {error}")
@@ -114,7 +120,7 @@ class _Session(Session):
         for record in self._tasks().values():
             if record.state not in HELD:
                 continue
-            attempts = self.store.attempts(self.run_id, record.task_id)
+            attempts = self.records.attempts(self.run_id, record.task_id)
             last = attempts[-1] if attempts and attempts[-1].number == record.attempts else None
             if last is None:
                 self._retry_infrastructure(record, "the controller stopped mid-attempt")
@@ -236,7 +242,7 @@ class _Session(Session):
             base_commit=base,
             updated_at=now,
         )
-        self.store.create(attempt)
+        self.records.create(attempt)
         attempt = self._move(attempt, AttemptState.RUNNING, "the worker started")
 
         tree = self.workspace.checkout(base, attempt.attempt_id)
@@ -268,7 +274,7 @@ class _Session(Session):
         self._receive(task, record, attempt, result)
 
     def _feedback(self, task_id: str) -> tuple[str, ...]:
-        attempts = self.store.attempts(self.run_id, task_id)
+        attempts = self.records.attempts(self.run_id, task_id)
         return tuple(attempt.detail for attempt in attempts if attempt.detail)
 
     def _receive(
@@ -445,7 +451,7 @@ class _Session(Session):
             "combined",
             self.runner,
         )
-        self.store.save_candidate(candidate.model_copy(update={"checks": checks}))
+        self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):
             return self._move_run(
                 RunState.PUBLISHING,

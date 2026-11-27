@@ -10,7 +10,7 @@ from relay_domain.money import format_usd, from_nanos
 from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
 from relay_store.evidence import store_evidence
-from relay_store.local import LocalStore
+from relay_store.scratch import Scratch
 from relay_worker.models import Evidence
 from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 
@@ -46,7 +46,7 @@ class Spend:
 
 
 def prior_spend(
-    store: LocalStore,
+    scratch: Scratch,
     run_id: str,
     task_ids: Iterable[str],
     month: str,
@@ -62,7 +62,7 @@ def prior_spend(
     month_total = run_total = 0
     tasks = dict.fromkeys(task_ids, 0)
     damaged: list[Path] = []
-    for owner, path, data in store_evidence(store):
+    for owner, path, data in store_evidence(scratch):
         try:
             item = Evidence.model_validate(data)
         except ValidationError:

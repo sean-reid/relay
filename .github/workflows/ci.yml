@@ -86,3 +86,28 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: uv run pytest -q packages/store/tests/test_dynamo.py packages/store/tests/test_record_contract.py
+
+  stores:
+    runs-on: ubuntu-latest
+    env:
+      RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
+      RELAY_REQUIRE_DYNAMODB: "1"
+      RELAY_S3_ENDPOINT: http://127.0.0.1:9000
+      RELAY_REQUIRE_DOCKER: "1"
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.2
+        ports:
+          - 8000:8000
+      s3:
+        image: rustfs/rustfs:1.0.6
+        ports:
+          - 9000:9000
+        env:
+          RUSTFS_ACCESS_KEY: relay-test
+          RUSTFS_SECRET_KEY: relay-test-secret
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q -rs packages/store/tests/test_store_contract.py packages/store/tests/test_backend.py packages/controller/tests/test_backends.py

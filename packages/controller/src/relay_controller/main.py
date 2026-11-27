@@ -10,8 +10,10 @@ from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
 from relay_domain.states import RunState
+from relay_store.backend import open_backend
+from relay_store.errors import StoreError
 from relay_store.gitio import GitError
-from relay_store.local import LocalStore, StoreError, default_root
+from relay_store.records import resolve
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,8 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument(
         "--store",
         type=Path,
-        default=Path(os.environ.get("RELAY_STORE") or default_root()),
-        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store)",
+        default=None,
+        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store); "
+        "without it and RELAY_STORE, RELAY_TABLE_NAME and RELAY_INPUTS_BUCKET select DynamoDB and S3",
     )
     add_commit_as(run)
     run.add_argument(
@@ -42,9 +45,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         script = load_script(args.script)
+        backend = open_backend(args.store)
         record = carry(
-            LocalStore(args.store),
-            args.run,
+            *backend,
+            resolve(backend.records, args.run),
             lambda workspace: ScriptedWorker(script, workspace.commit_all),
             identity=args.commit_as,
             candidate_scan=parse_command(args.candidate_scan),

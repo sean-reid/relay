@@ -8,39 +8,47 @@ Layout under the root:
     runs/<run id>/           run.json, events.jsonl, candidate.json, and
                              tasks/<task id>/task.json with attempts/<number>/attempt.json
     work/<run id>/           the controller's git repository and working trees for the run
+
+`scratch` names the run directories, workspaces, and locks among these.
 """
 
 import contextlib
 import errno
-import fcntl
 import hashlib
 import os
 import re
 import shutil
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, BinaryIO
+from typing import BinaryIO
 from uuid import uuid4
 
-from pydantic import StringConstraints
-
-from relay_domain.base import Contract
 from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
-from relay_domain.identifiers import Sha256
 from relay_domain.manifest import RunManifest
-from relay_domain.runs import IdempotencyKey, RunRecord, queue
+from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
 from relay_store import journal
+from relay_store.claims import RUN_ID, Claim, conflict_message
+from relay_store.errors import IdempotencyConflictError, StoreError, UnknownRunError, UploadError
 from relay_store.fsio import dump as _dump
 from relay_store.fsio import replace as _replace
 from relay_store.fsio import sync as _sync
 from relay_store.fsio import write as _write
+from relay_store.records import (
+    RunPage,
+    Submission,
+    check_limit,
+    decode_cursor,
+    encode_cursor,
+    sort_key,
+    sort_key_run_id,
+)
+from relay_store.scratch import Scratch, run_lock
 from relay_store.verify import input_problems
 
 MANIFEST_FILE = "manifest.json"
@@ -50,8 +58,9 @@ CANDIDATE_FILE = "candidate.json"
 FILES_DIR = "files"
 CHUNK = 1 << 20
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
-_RUN_REFERENCE = re.compile(r"[0-9a-f-]{4,36}")
 CONTENT_HASH = re.compile(r"[0-9a-f]{64}")
+RUN_PATTERN = re.compile(RUN_ID)
+_CURSOR_FIELDS = frozenset({"k"})
 _TAKEN = (errno.EEXIST, errno.ENOTEMPTY)
 LEFTOVER_SECONDS = 24 * 60 * 60
 
@@ -60,50 +69,10 @@ def default_root() -> Path:
     return Path.home() / ".relay" / "store"
 
 
-class StoreError(Exception):
-    pass
-
-
-class UploadError(StoreError):
-    def __init__(self, problems: list[str]) -> None:
-        super().__init__("; ".join(problems))
-        self.problems = problems
-
-
-class IdempotencyConflictError(StoreError):
-    pass
-
-
-class UnknownRunError(StoreError):
-    pass
-
-
-class Claim(Contract):
-    key: IdempotencyKey
-    content_sha256: Sha256
-    run_id: Annotated[
-        str, StringConstraints(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
-    ]
-
-
-def conflict_message(claim: Claim, written: bool) -> str:
-    holder = (
-        f"belongs to run {claim.run_id}, which was submitted"
-        if written
-        else "was taken by a submission that did not finish,"
-    )
-    return f"idempotency key {claim.key} {holder} with different content ({claim.content_sha256})"
-
-
-@dataclass(frozen=True)
-class Submission:
-    run: RunRecord
-    created: bool
-
-
 class LocalStore:
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.scratch = Scratch(root, journaled=True)
 
     def open_upload(self, index: BundleIndex) -> str:
         """Declare the files about to be uploaded. Returns the upload's id."""
@@ -193,12 +162,13 @@ class LocalStore:
         self._require_same_content(claim, content_sha256)
         return self.run(claim.run_id) if self._written(claim) else None
 
-    def submit(self, content_sha256: str, key: str, actor: Actor, now: datetime) -> Submission:
-        """Queue a run from stored inputs. A key names one run for as long as the store lives."""
-        index = self.index(content_sha256)
-        manifest = self.manifest(content_sha256)
-        claim = self._take(Claim(key=key, content_sha256=content_sha256, run_id=str(uuid4())))
-        self._require_same_content(claim, content_sha256)
+    def submit(
+        self, index: BundleIndex, manifest: RunManifest, key: str, actor: Actor, now: datetime
+    ) -> Submission:
+        """Queue a run from verified inputs. A key names one run for as long as the store lives."""
+        content = index.content_sha256
+        claim = self._take(Claim(key=key, content_sha256=content, run_id=str(uuid4())))
+        self._require_same_content(claim, content)
         record, event = queue(
             manifest,
             index,
@@ -211,19 +181,29 @@ class LocalStore:
         created = self._create_run(record, event)
         return Submission(run=self.run(claim.run_id), created=created)
 
-    def run(self, reference: str) -> RunRecord:
-        """Read a run by its id or by a prefix of it that names one run."""
-        directory = self._run_directory(reference)
+    def run(self, run_id: str) -> RunRecord:
+        directory = self._run_directory(run_id)
         return RunRecord.model_validate_json((directory / RUN_RECORD_FILE).read_text("utf-8"))
+
+    def runs(self, limit: int = 50, before: str | None = None) -> RunPage:
+        """Runs newest first by submission time, `limit` at a time."""
+        check_limit(limit)
+        found = sorted(
+            ((sort_key(record), record) for record in self._all_runs()),
+            key=lambda item: item[0],
+            reverse=True,
+        )
+        if before is not None:
+            after = decode_cursor(before, _CURSOR_FIELDS)["k"]
+            sort_key_run_id(after)
+            found = [item for item in found if item[0] < after]
+        page = found[:limit]
+        more = len(found) > limit
+        cursor = encode_cursor({"k": page[-1][0]}) if more else None
+        return RunPage(runs=tuple(record for _, record in page), next=cursor)
 
     def events(self, run_id: str) -> tuple[Event, ...]:
         return tuple(journal.read_events(self._run_directory(run_id)))
-
-    def run_directory(self, reference: str) -> Path:
-        return self._run_directory(reference)
-
-    def workspace(self, run_id: str) -> Path:
-        return self.root / "work" / self.run(run_id).run_id
 
     def create(self, record: TaskRecord | AttemptRecord) -> None:
         """Write a new task or attempt record. One that exists already is an error."""
@@ -270,11 +250,6 @@ class LocalStore:
             journal.clear(path.parent)
         return moved
 
-    def recover(self, run_id: str) -> None:
-        """Finish any move an interrupted controller left half written."""
-        with self._locked(run_id):
-            journal.recover(self._run_directory(run_id))
-
     def tasks(self, run_id: str) -> tuple[TaskRecord, ...]:
         paths = sorted((self._run_directory(run_id) / "tasks").glob("*/task.json"))
         return tuple(TaskRecord.model_validate_json(path.read_text("utf-8")) for path in paths)
@@ -307,14 +282,8 @@ class LocalStore:
             return task / "task.json"
         return task / "attempts" / str(record.number) / "attempt.json"
 
-    @contextlib.contextmanager
-    def _locked(self, run_id: str) -> Iterator[None]:
-        with (self._run_directory(run_id) / "lock").open("ab") as file:
-            fcntl.flock(file, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(file, fcntl.LOCK_UN)
+    def _locked(self, run_id: str) -> contextlib.AbstractContextManager[None]:
+        return run_lock(self._run_directory(run_id))
 
     def _staging(self, upload_id: str) -> Path:
         staging = self.root / "uploads" / upload_id
@@ -328,18 +297,17 @@ class LocalStore:
             raise StoreError(f"no inputs {content_sha256}")
         return directory
 
-    def _run_directory(self, reference: str) -> Path:
+    def _run_directory(self, run_id: str) -> Path:
+        directory = self.root / "runs" / run_id
+        if not RUN_PATTERN.fullmatch(run_id) or not directory.is_dir():
+            raise UnknownRunError(f"no run {run_id}")
+        return directory
+
+    def _all_runs(self) -> Iterator[RunRecord]:
         runs = self.root / "runs"
-        found = (
-            sorted(path for path in runs.glob(f"{reference}*") if path.is_dir())
-            if _RUN_REFERENCE.fullmatch(reference) and runs.is_dir()
-            else []
-        )
-        if not found:
-            raise UnknownRunError(f"no run {reference}")
-        if len(found) > 1:
-            raise UnknownRunError(f"{reference} matches {len(found)} runs; give more of the id")
-        return found[0]
+        for directory in runs.glob("*") if runs.is_dir() else ():
+            if RUN_PATTERN.fullmatch(directory.name) and directory.is_dir():
+                yield self.run(directory.name)
 
     def _make(self, directory: Path) -> None:
         """Create a directory under the root so that its own entry survives a crash."""

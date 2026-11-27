@@ -22,8 +22,11 @@ from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
 from relay_store import report as reports
+from relay_store.backend import Backend, file_backend
+from relay_store.errors import IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
-from relay_store.local import IdempotencyConflictError, LocalStore, StoreError, default_root
+from relay_store.local import default_root
+from relay_store.records import resolve
 
 
 class Identity(StrEnum):
@@ -125,7 +128,10 @@ def submit(
     """Store a prepared bundle unchanged and queue it as a run."""
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     try:
-        result = submit_bundle(path, _open(store), actor, datetime.now(UTC), idempotency_key)
+        backend = _open(store)
+        result = submit_bundle(
+            path, backend.records, backend.inputs, actor, datetime.now(UTC), idempotency_key
+        )
     except SubmitError as error:
         for problem in error.problems:
             typer.echo(f"problem: {problem}", err=True)
@@ -185,14 +191,15 @@ def publish(
     session: AppSession | None = None
     try:
         refuse_option_like(remote)
-        local = _open(store)
-        record = local.run(run)
+        backend = _open(store)
+        run = resolve(backend.records, run)
+        record = backend.records.run(run)
         now = datetime.now(UTC)
         if identity is Identity.APP and record.state is not RunState.COMPLETED_WITH_PR:
             session = AppSession(record.repository, configuration())
-            result = publish_run(local, run, session, actor, now, remote, session.token)
+            result = publish_run(*backend, run, session, actor, now, remote, session.token)
         else:
-            result = publish_run(local, run, GitHubCli(), actor, now, remote)
+            result = publish_run(*backend, run, GitHubCli(), actor, now, remote)
     except (PublishError, StaleVersionError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
@@ -210,13 +217,14 @@ def publish(
     typer.echo(f"{result.branch}  {result.url}")
 
 
-def _open(store: Path | None) -> LocalStore:
-    return LocalStore(store or default_root())
+def _open(store: Path | None) -> Backend:
+    return file_backend(store or default_root())
 
 
 def _report(run: str, store: Path | None) -> dict[str, Any]:
     try:
-        return reports.build(_open(store), run)
+        backend = _open(store)
+        return reports.build(*backend, resolve(backend.records, run))
     except ValueError as error:
         typer.echo(f"the store's record of {run} is damaged: {explain(error)}", err=True)
         raise typer.Exit(2) from None

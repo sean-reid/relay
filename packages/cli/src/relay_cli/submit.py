@@ -10,7 +10,9 @@ from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor
 from relay_domain.loading import explain
 from relay_domain.runs import IdempotencyKey
-from relay_store.local import LocalStore, Submission, UploadError
+from relay_store.errors import UploadError
+from relay_store.inputs import Inputs
+from relay_store.records import Records, Submission
 
 _KEY = TypeAdapter(IdempotencyKey)
 
@@ -27,7 +29,12 @@ def default_key(index: BundleIndex) -> str:
 
 
 def submit(
-    directory: Path, store: LocalStore, actor: Actor, now: datetime, key: str | None = None
+    directory: Path,
+    records: Records,
+    inputs: Inputs,
+    actor: Actor,
+    now: datetime,
+    key: str | None = None,
 ) -> Submission:
     """Upload exactly the files `bundle.json` lists, have the store verify them, and queue."""
     index = _read_index(directory)
@@ -38,31 +45,31 @@ def submit(
         raise SubmitError(
             ["the idempotency key is 1 to 255 printable characters with no spaces"]
         ) from None
-    queued = store.existing(key, index.content_sha256)
+    queued = records.existing(key, index.content_sha256)
     if queued is not None:
         return Submission(run=queued, created=False)
 
     problems = _added(directory, index)
     if problems:
         raise SubmitError(problems)
-    upload_id = store.open_upload(index)
+    upload_id = inputs.open_upload(index)
     try:
         for entry in index.files:
             try:
                 with (directory / entry.path).open("rb") as file:
-                    store.put(upload_id, entry.path, file)
+                    inputs.put(upload_id, entry.path, file)
             except FileNotFoundError:
                 problems.append(f"{entry.path} was removed after the bundle was prepared")
             except UploadError:
                 problems.append(f"{entry.path} changed after the bundle was prepared")
         if problems:
             raise SubmitError(problems)
-        store.finalize(upload_id)
+        inputs.finalize(upload_id)
     except UploadError as error:
         raise SubmitError(error.problems) from None
     finally:
-        store.abandon(upload_id)
-    return store.submit(index.content_sha256, key, actor, now)
+        inputs.abandon(upload_id)
+    return records.submit(index, inputs.manifest(index.content_sha256), key, actor, now)
 
 
 def _read_index(directory: Path) -> BundleIndex:

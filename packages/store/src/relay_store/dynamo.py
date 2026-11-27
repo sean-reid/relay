@@ -4,11 +4,12 @@ Keys, all strings in `pk` and `sk`:
 
     RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, EVENT#<sequence>
     KEY#<sha256 key>  CLAIM
+
+The RUN item also holds `gsi1pk` and `gsi1sk`, which place it in the index `gsi1` that lists runs
+newest first. Both are set when the run is created and written again unchanged by every move.
 """
 
-import hashlib
 import random
-import re
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -23,31 +24,49 @@ from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store.local import (
-    Claim,
+from relay_store.claims import Claim, conflict_message
+from relay_store.dynamo_items import (
+    CURSOR_FIELDS,
+    INDEX_NAME,
+    INDEX_PARTITION,
+    Item,
+)
+from relay_store.dynamo_items import claim_pk as _claim_pk
+from relay_store.dynamo_items import dump as _dump
+from relay_store.dynamo_items import event_item as _event_item
+from relay_store.dynamo_items import n as _n
+from relay_store.dynamo_items import names as _names
+from relay_store.dynamo_items import record_item as _record_item
+from relay_store.dynamo_items import record_sk as _record_sk
+from relay_store.dynamo_items import require_fits as _require_fits
+from relay_store.dynamo_items import run_pk as _run_pk
+from relay_store.dynamo_items import s as _s
+from relay_store.dynamo_items import token_of as _token_of
+from relay_store.errors import (
     IdempotencyConflictError,
+    InvalidCursorError,
     StoreError,
-    Submission,
     UnknownRunError,
-    conflict_message,
+)
+from relay_store.records import (
+    RunPage,
+    Submission,
+    check_limit,
+    decode_cursor,
+    encode_cursor,
+    sort_key_run_id,
 )
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
-    from mypy_boto3_dynamodb.type_defs import AttributeValueTypeDef, TransactWriteItemTypeDef
-
-    Item = dict[str, AttributeValueTypeDef]
+    from mypy_boto3_dynamodb.type_defs import TransactWriteItemTypeDef
 else:
     DynamoDBClient = Any
-    Item = dict[str, Any]
     TransactWriteItemTypeDef = dict[str, Any]
 
 _DEADLINE_SECONDS = 10.0
 _UNKNOWN = "Unknown"
 _PAUSE_CAP_SECONDS = 0.5
-_EVENT_WIDTH = 10
-_ATTEMPT_LIMIT = 999_999
-_ITEM_LIMIT = 400 * 1024 - 4096
 _NOT_THERE = "attribute_not_exists(#pk)"
 _RETRY_CANCELLATIONS = {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"}
 _RETRY_ERRORS = {
@@ -60,16 +79,28 @@ _RETRY_ERRORS = {
 
 
 def create_table(client: DynamoDBClient, table_name: str) -> None:
-    """Create the on-demand table keyed by `pk` and `sk` and wait until it is active."""
+    """Create the on-demand table keyed by `pk` and `sk`, with the run index, and wait for it."""
     client.create_table(
         TableName=table_name,
         AttributeDefinitions=[
             {"AttributeName": "pk", "AttributeType": "S"},
             {"AttributeName": "sk", "AttributeType": "S"},
+            {"AttributeName": "gsi1pk", "AttributeType": "S"},
+            {"AttributeName": "gsi1sk", "AttributeType": "S"},
         ],
         KeySchema=[
             {"AttributeName": "pk", "KeyType": "HASH"},
             {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        GlobalSecondaryIndexes=[
+            {
+                "IndexName": INDEX_NAME,
+                "KeySchema": [
+                    {"AttributeName": "gsi1pk", "KeyType": "HASH"},
+                    {"AttributeName": "gsi1sk", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "INCLUDE", "NonKeyAttributes": ["record"]},
+            }
         ],
         BillingMode="PAY_PER_REQUEST",
     )
@@ -132,6 +163,46 @@ class DynamoRecords:
 
     def run(self, run_id: str) -> RunRecord:
         return self._run(run_id, self._deadline())
+
+    def runs(self, limit: int = 50, before: str | None = None) -> RunPage:
+        """Runs newest first by submission time, `limit` at a time, from the index.
+
+        The index is eventually consistent, so a run submitted a moment ago may not be listed
+        yet; `run` finds it by id.
+        """
+        check_limit(limit)
+        deadline = self._deadline()
+        start: Item | None = None
+        if before is not None:
+            position = decode_cursor(before, CURSOR_FIELDS)
+            _require_run_position(position)
+            start = {name: _s(value) for name, value in position.items()}
+        found: list[Item] = []
+        while len(found) <= limit:
+            request: dict[str, Any] = {
+                "TableName": self.table_name,
+                "IndexName": INDEX_NAME,
+                "KeyConditionExpression": "#p = :p",
+                "ExpressionAttributeNames": {"#p": "gsi1pk"},
+                "ExpressionAttributeValues": {":p": _s(INDEX_PARTITION)},
+                "ScanIndexForward": False,
+                "Limit": limit + 1 - len(found),
+            }
+            if start:
+                request["ExclusiveStartKey"] = start
+            response = self._read(deadline, lambda request=request: self.client.query(**request))  # type: ignore[misc]
+            found.extend(response["Items"])
+            start = response.get("LastEvaluatedKey")
+            if not start:
+                break
+        page = found[:limit]
+        cursor = None
+        if len(found) > limit:
+            cursor = encode_cursor({name: page[-1][name]["S"] for name in CURSOR_FIELDS})
+        return RunPage(
+            runs=tuple(RunRecord.model_validate_json(item["record"]["S"]) for item in page),
+            next=cursor,
+        )
 
     def events(self, run_id: str) -> tuple[Event, ...]:
         found = self._query(run_id, "EVENT#", self._deadline())
@@ -456,77 +527,17 @@ class DynamoRecords:
         return [self._put(item, _NOT_THERE), self._put(_event_item(event, 0), _NOT_THERE)]
 
 
+def _require_run_position(position: dict[str, str]) -> None:
+    run_id = position["pk"].removeprefix("RUN#")
+    valid = (
+        position["gsi1pk"] == INDEX_PARTITION
+        and position["pk"].startswith("RUN#")
+        and position["sk"] == "RUN"
+        and sort_key_run_id(position["gsi1sk"]) == run_id
+    )
+    if not valid:
+        raise InvalidCursorError("the cursor is not one this store gave out")
+
+
 def _pause(turn: int) -> None:
     time.sleep(random.uniform(0, min(_PAUSE_CAP_SECONDS, 0.02 * 2**turn)))
-
-
-def _names(*expressions: str) -> dict[str, str]:
-    return {
-        token: token[1:] for expression in expressions for token in re.findall(r"#\w+", expression)
-    }
-
-
-def _require_fits(item: Item) -> None:
-    size = sum(
-        len(name.encode()) + len((value.get("S") or value.get("N") or "").encode())
-        for name, value in item.items()
-    )
-    if size > _ITEM_LIMIT:
-        raise StoreError(
-            f"{item['pk']['S']} {item['sk']['S']} is {size} bytes, over the {_ITEM_LIMIT} "
-            "a DynamoDB item can hold"
-        )
-
-
-def _s(value: str) -> "AttributeValueTypeDef":
-    return {"S": value}
-
-
-def _n(value: int) -> "AttributeValueTypeDef":
-    return {"N": str(value)}
-
-
-def _dump(model: Claim | RunRecord | TaskRecord | AttemptRecord | CandidateRecord | Event) -> str:
-    return model.model_dump_json()
-
-
-def _run_pk(run_id: str) -> str:
-    return f"RUN#{run_id}"
-
-
-def _claim_pk(key: str) -> str:
-    return f"KEY#{hashlib.sha256(key.encode()).hexdigest()}"
-
-
-def _record_sk(record: RunRecord | TaskRecord | AttemptRecord) -> str:
-    if isinstance(record, RunRecord):
-        return "RUN"
-    if isinstance(record, TaskRecord):
-        return f"TASK#{record.task_id}"
-    if record.number > _ATTEMPT_LIMIT:
-        raise StoreError(f"attempt {record.number} of {record.task_id} is past {_ATTEMPT_LIMIT}")
-    return f"ATTEMPT#{record.task_id}#{record.number:06d}"
-
-
-def _token_of(item: Item) -> str | None:
-    token = item.get("token")
-    return None if token is None else token["S"]
-
-
-def _record_item(record: RunRecord | TaskRecord | AttemptRecord, sk: str, token: str) -> Item:
-    return {
-        "pk": _s(_run_pk(record.run_id)),
-        "sk": _s(sk),
-        "record": _s(_dump(record)),
-        "version": _n(record.version),
-        "state": _s(record.state.value),
-        "token": _s(token),
-    }
-
-
-def _event_item(event: Event, seq: int) -> Item:
-    return {
-        "pk": _s(_run_pk(event.run_id)),
-        "sk": _s(f"EVENT#{seq:0{_EVENT_WIDTH}d}"),
-        "event": _s(_dump(event)),
-    }

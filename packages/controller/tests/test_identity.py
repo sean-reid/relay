@@ -218,7 +218,7 @@ def test_the_environment_value_reaches_the_candidate_commit(
 def head_identity(store: LocalStore, run_id: str) -> str:
     candidate = store.candidate(run_id)
     assert candidate is not None
-    return shown(store.workspace(run_id) / "repo.git", candidate.head)
+    return shown(store.scratch.workspace(run_id) / "repo.git", candidate.head)
 
 
 @pytest.mark.parametrize(
