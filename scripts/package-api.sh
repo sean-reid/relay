@@ -1,24 +1,37 @@
 #!/usr/bin/env bash
-# The zip is byte-identical for the same sources: files are sorted and share one timestamp.
+# Dependencies come from uv.lock, so the zip is byte-identical for the same sources and lock.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stage="$root/dist/relay-api"
 wheels="$root/dist/wheels"
 zip_path="$root/dist/relay-api.zip"
+requirements="$root/dist/requirements.txt"
 
-rm -rf "$stage" "$wheels" "$zip_path"
+rm -rf "$stage" "$wheels" "$zip_path" "$requirements"
 mkdir -p "$stage" "$wheels"
 
 for package in domain store api; do
   uv build --wheel --out-dir "$wheels" "$root/packages/$package" >/dev/null
 done
 
+uv export --frozen --package relay-api --no-dev --no-emit-workspace --no-header \
+  --project "$root" --output-file "$requirements" >/dev/null
+
 uv pip install -q \
   --python-platform aarch64-manylinux2014 \
   --python-version 3.13 \
   --target "$stage" \
   --no-compile \
+  --require-hashes \
+  --requirements "$requirements"
+
+uv pip install -q \
+  --python-platform aarch64-manylinux2014 \
+  --python-version 3.13 \
+  --target "$stage" \
+  --no-compile \
+  --no-deps \
   "$wheels"/*.whl
 
 rm -rf "$stage/bin"
