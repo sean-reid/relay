@@ -6,6 +6,8 @@ import pytest
 
 import relay_api.handler as lambda_entry
 from bundle_fixture import Bundle
+from records_fixture import move, submit_run
+from relay_domain.states import RunState
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
 
@@ -105,6 +107,29 @@ def test_a_post_event_with_claims_opens_an_upload(lambda_environment: None) -> N
     opened = json.loads(response["body"])
     assert len(opened["files"]) == len(index["files"])
     assert opened["files"][0]["url"].startswith("http")
+
+
+def test_a_publish_request_event_is_recorded_for_the_caller(
+    lambda_environment: None, cloud: Backend
+) -> None:
+    run = cloud.records.run(submit_run(cloud.records, Bundle()))
+    for target in (RunState.RUNNING, RunState.VERIFYING, RunState.PUBLISHING):
+        run = move(cloud.records, run, target)
+    path = f"/runs/{run.run_id}/publish"
+    response = lambda_entry.handler(
+        event("POST", path, body={"expected_version": run.version}), None
+    )
+    assert response["statusCode"] == 202
+    request = json.loads(response["body"])["publish_request"]
+    assert request["requested_by"] == {"kind": "owner", "id": CLAIMS["sub"]}
+    stored = cloud.records.publish_request(run.run_id)
+    assert stored is not None
+    assert stored.model_dump(mode="json") == request
+    stale = lambda_entry.handler(
+        event("POST", path, body={"expected_version": run.version - 1}), None
+    )
+    assert stale["statusCode"] == 409
+    assert json.loads(stale["body"])["error"]["code"] == "stale_version"
 
 
 def test_an_event_without_claims_is_a_500(

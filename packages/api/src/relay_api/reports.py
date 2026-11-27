@@ -3,6 +3,7 @@
 from typing import Any
 
 from relay_api.deps import Services
+from relay_domain.publishing import PublishRequest
 from relay_store import report
 
 
@@ -15,5 +16,9 @@ def render_report(data: dict[str, Any]) -> str:
     return report.render(data)
 
 
-def detail(data: dict[str, Any]) -> dict[str, Any]:
-    return {key: data[key] for key in ("run", "tasks", "candidate", "pull_request")}
+def detail(data: dict[str, Any], request: PublishRequest | None) -> dict[str, Any]:
+    found = {key: data[key] for key in ("run", "tasks", "candidate", "pull_request")}
+    return {
+        **found,
+        "publish_request": None if request is None else request.model_dump(mode="json"),
+    }
