@@ -189,7 +189,9 @@ def bundle_warnings(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
     warnings = [
         f"check {check.id} runs a command and protects no paths, so nothing pins the files it runs"
         for check in acceptance.checks
-        if check.adapter is CheckAdapter.COMMAND and not check.protected_paths
+        if check.adapter is CheckAdapter.COMMAND
+        and not check.protected_paths
+        and check.held_out is None
     ]
     used = {check_id for task in manifest.tasks for check_id in task.acceptance_checks}
     for check in acceptance.checks:

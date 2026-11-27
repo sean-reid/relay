@@ -4,6 +4,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from relay_cli.prepare import prepare
 from relay_domain.bundle import BundleIndex
 from repo_fixture import OWNERS, Repo
@@ -229,3 +231,93 @@ def test_a_held_out_directory_that_holds_a_bundle_file_is_refused(
     assert problems(repo, handoff) == [
         "check rust-tests holds out attachments/tests/hidden.rs, which the bundle needs"
     ]
+
+
+def test_a_check_that_runs_one_of_its_own_held_out_files_is_refused(
+    repo: Repo, handoff: Path
+) -> None:
+    def change(checks: list[dict[str, Any]]) -> None:
+        checks[0].update(held_out=HELD, argv=["./tests/hidden.rs"])
+
+    alter(handoff, change)
+    hide(handoff)
+    assert problems(repo, handoff) == [
+        "check rust-tests runs ./tests/hidden.rs, one of its own held-out files; "
+        "a held-out script must be run through an interpreter"
+    ]
+
+
+def test_two_held_out_files_that_differ_only_by_case_are_refused(repo: Repo, handoff: Path) -> None:
+    hold(handoff)
+    hide(handoff, f"{HELD}/tests/Hidden.rs", "a\n")
+    hide(handoff, f"{HELD}/tests/hidden.rs", "b\n")
+    if len(list((handoff / HELD / "tests").iterdir())) == 1:
+        pytest.skip("this filesystem ignores case")
+    assert problems(repo, handoff) == [
+        "check rust-tests holds out heldout/rust/tests/Hidden.rs and "
+        "heldout/rust/tests/hidden.rs, which differ only by case"
+    ]
+
+
+def test_a_held_out_check_without_protected_paths_gets_a_strong_warning(
+    repo: Repo, handoff: Path
+) -> None:
+    alter(handoff, lambda checks: checks[0].update(held_out=HELD, protected_paths=[]))
+    hide(handoff)
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    assert (
+        "held-out check rust-tests protects no paths, so a file a task may write, such as "
+        "conftest.py or pyproject.toml, can change how the hidden files run"
+    ) in result.warnings
+    assert not any(
+        "runs a command and protects no paths" in w and "rust-tests" in w for w in result.warnings
+    )
+
+
+@pytest.mark.parametrize("pattern", ["a*", r"\d+", ".*", "[0-9]{2}"])
+def test_a_loose_feedback_pattern_gets_a_warning(repo: Repo, handoff: Path, pattern: str) -> None:
+    hold(handoff, feedback_pattern=pattern)
+    hide(handoff)
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    assert any(
+        "feedback pattern that matches the empty string or has no literal" in w
+        for w in result.warnings
+    )
+
+
+def test_an_anchored_feedback_pattern_gets_no_warning(repo: Repo, handoff: Path) -> None:
+    hold(handoff, feedback_pattern=r"case-\d+: expected \d+")
+    hide(handoff)
+    result = prepare(handoff, repo.root)
+    assert not any("feedback pattern" in w for w in result.warnings)
+
+
+def test_untracked_held_out_files_in_a_handoff_inside_the_repository_are_accepted(
+    repo: Repo, handoff: Path
+) -> None:
+    hold(handoff)
+    hide(handoff)
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    assert result.source is not None
+    tracked = repo.git("ls-tree", "-r", "--name-only", result.source.commit)
+    assert "hidden.rs" not in tracked
+    assert not result.source.captured
+
+
+def test_git_ignored_held_out_files_in_a_handoff_inside_the_repository_are_accepted(
+    repo: Repo, handoff: Path
+) -> None:
+    repo.git("config", "core.excludesFile", "/dev/null")
+    (repo.root / ".git" / "info").mkdir(exist_ok=True)
+    (repo.root / ".git" / "info" / "exclude").write_text(".relay/handoffs/demo/heldout/\n")
+    hold(handoff)
+    hide(handoff)
+    assert repo.git("check-ignore", "--", f".relay/handoffs/demo/{FILE}")
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    assert result.source is not None
+    assert "hidden.rs" not in repo.git("ls-tree", "-r", "--name-only", result.source.commit)
+    assert FILE in [entry.path for entry in (result.index.files if result.index else ())]

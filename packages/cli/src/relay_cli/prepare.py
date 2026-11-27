@@ -36,7 +36,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.hashing import manifest_hash
-from relay_domain.held_out import held_out_prefixes, within
+from relay_domain.held_out import held_out_prefixes, held_out_warnings, within
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
 from relay_store.gitio import GitError, git
@@ -102,6 +102,7 @@ def prepare(
     if acceptance is not None:
         result.problems += bundle_problems(manifest, acceptance)
         result.warnings += bundle_warnings(manifest, acceptance)
+        result.warnings += held_out_warnings(acceptance)
         result.warnings += _path_warnings(acceptance)
     context = _load(directory / manifest.context, ContextManifest, result)
     if context is not None:

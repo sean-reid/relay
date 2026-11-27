@@ -1,5 +1,6 @@
 """Files a check runs that the worker never sees: where they land and what is wrong with them."""
 
+import re
 from collections.abc import Iterable, Sequence
 
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
@@ -20,8 +21,12 @@ def landings(check: CheckDefinition, files: Iterable[BundleFile]) -> dict[str, B
     """Each file under the check's held-out directory, keyed by the path it lands at in a tree."""
     if check.held_out is None:
         return {}
-    prefix = f"{check.held_out}/"
-    return {entry.path[len(prefix) :]: entry for entry in files if entry.path.startswith(prefix)}
+    depth = len(check.held_out.split("/"))
+    return {
+        "/".join(entry.path.split("/")[depth:]): entry
+        for entry in files
+        if within(entry.path, check.held_out)
+    }
 
 
 def held_out_prefixes(acceptance: AcceptanceManifest) -> tuple[str, ...]:
@@ -57,6 +62,8 @@ def held_out_problems(
         found = landings(check, files)
         if not found:
             problems.append(f"check {check.id} holds out {check.held_out}, which has no files")
+        problems += _argv_problems(check, found)
+        problems += _case_problems(check, found)
         for entry in found.values():
             if entry.path in reserved or within(entry.path, ATTACHMENTS_DIR):
                 problems.append(f"check {check.id} holds out {entry.path}, which the bundle needs")
@@ -70,6 +77,28 @@ def held_out_problems(
             ]
     problems += _directory_problems(held)
     problems += _landing_problems(held, files)
+    return problems
+
+
+def _argv_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list[str]:
+    program = fold(check.argv[0].removeprefix("./")) if check.argv else ""
+    if program and program in {fold(path) for path in found}:
+        return [
+            f"check {check.id} runs {check.argv[0]}, one of its own held-out files; "
+            "a held-out script must be run through an interpreter"
+        ]
+    return []
+
+
+def _case_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list[str]:
+    folded: dict[str, str] = {}
+    problems = []
+    for path in sorted(found):
+        earlier = folded.setdefault(fold(path), path)
+        if earlier != path:
+            problems.append(
+                f"check {check.id} holds out {earlier} and {path}, which differ only by case"
+            )
     return problems
 
 
@@ -94,3 +123,31 @@ def _landing_problems(held: Sequence[CheckDefinition], files: Sequence[BundleFil
                     f"checks {earlier[0]} and {check.id} land different content at {path}"
                 )
     return problems
+
+
+def held_out_warnings(acceptance: AcceptanceManifest) -> list[str]:
+    warnings: list[str] = []
+    for check in acceptance.checks:
+        if check.held_out is None:
+            continue
+        if not check.protected_paths:
+            warnings.append(
+                f"held-out check {check.id} protects no paths, so a file a task may write, such "
+                "as conftest.py or pyproject.toml, can change how the hidden files run"
+            )
+        if check.feedback_pattern is not None and _loose(check.feedback_pattern):
+            warnings.append(
+                f"check {check.id} has a feedback pattern that matches the empty string or has "
+                "no literal character, so candidate output can be made to match it"
+            )
+    return warnings
+
+
+_NOT_LITERAL = re.compile(r"\\.|\[[^\]]*\]|\{[^}]*\}")
+
+
+def _loose(pattern: str) -> bool:
+    """Whether a pattern matches nothing at all, or has no literal character to anchor it."""
+    if re.compile(pattern).search("") is not None:
+        return True
+    return all(char in ".^$*+?|()" for char in _NOT_LITERAL.sub("", pattern))
