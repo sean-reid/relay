@@ -65,6 +65,29 @@ def test_a_run_that_cannot_be_summarised_is_reported_and_the_rest_go_on(
     assert main(["summarise", "--store", str(store.root)]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert sorted(lines) == sorted(
-        [f"run {broken}  not summarised: the disk is full", f"run {fine}  summarised"]
+        [f"run {broken}  not summarised (OSError)", f"run {fine}  summarised"]
     )
     assert set(store.summaries([broken, fine])) == {fine}
+
+
+def test_a_run_record_that_does_not_validate_is_one_line_and_exit_one(
+    store: LocalStore, submit_slice: Submit, capsys: pytest.CaptureFixture[str]
+) -> None:
+    damaged = submit_slice()
+    (store.root / "runs" / damaged / "run.json").write_text('{"run_id": 4}')
+    assert main(["summarise", "--store", str(store.root)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        f"the runs could not be listed: the record of run {damaged} is damaged"
+    ]
+    assert "Traceback" not in captured.err
+
+
+def test_the_help_says_a_run_that_has_a_summary_is_left_alone_without_all(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["summarise", "--help"])
+    assert "without it a run that already has one is left as it is" in " ".join(
+        capsys.readouterr().out.split()
+    )

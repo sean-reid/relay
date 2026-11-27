@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     summarise.add_argument(
         "--all",
         action="store_true",
-        help="write a fresh summary for every run, not only the missing",
+        help="write a fresh summary for every run; without it a run that already has one is "
+        "left as it is",
     )
     args = parser.parse_args(argv)
     if args.command == "summarise":
