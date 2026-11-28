@@ -75,5 +75,7 @@ def run_line(item: dict[str, Any]) -> str:
     line = f"{run['run_id']}  {run['state']:<18}  {run['submitted_at']}  {run['project_id']}"
     if summary is None:
         return line
-    tasks = summary["tasks"]
-    return f"{line}  {tasks['accepted']}/{sum(tasks.values())} tasks  ${summary['settled_usd']}"
+    tasks = summary.get("tasks") if isinstance(summary, dict) else None
+    if not isinstance(tasks, dict) or not all(isinstance(n, int) for n in tasks.values()):
+        return line
+    return f"{line}  {tasks.get('accepted', 0)}/{sum(tasks.values())} tasks  ${summary.get('settled_usd')}"

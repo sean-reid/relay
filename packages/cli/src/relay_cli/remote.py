@@ -135,12 +135,13 @@ def runs(
         params["state"] = list(states)
     page = client.json("GET", "/runs", params=params)
     items = list(page["items"])
-    if any(not isinstance(item, dict) or "run" not in item for item in items):
+    if any(not isinstance(item, dict) or not isinstance(item.get("run"), dict) for item in items):
         raise RemoteError(
             200,
             "bad_reply",
             "the API lists runs in an older shape than this CLI reads; update the API",
         )
+    items = [{"run": item["run"], "summary": item.get("summary")} for item in items]
     return items, page["next"]
 
 

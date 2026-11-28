@@ -220,14 +220,26 @@ def test_runs_pages_with_a_cursor_and_filters_by_state(
     assert cli("runs", "--state", "running").output == ""
 
 
+ONE_RUN = {
+    "run_id": "abcdef12-0000-4000-8000-000000000000",
+    "state": "queued",
+    "submitted_at": "2026-11-26T10:00:00Z",
+    "project_id": "demo",
+}
+
+
+@pytest.mark.parametrize(
+    "item",
+    [{"run_id": ONE_RUN["run_id"]}, {"run": "abcdef12"}, {"run": [1]}, {"run": None}, "text", 4],
+)
 def test_an_api_that_lists_runs_in_the_older_shape_is_named_in_one_sentence(
-    configured: str, monkeypatch: pytest.MonkeyPatch
+    configured: str, monkeypatch: pytest.MonkeyPatch, item: Any
 ) -> None:
     old = FastAPI()
 
     @old.get("/runs")
     def listing() -> dict[str, Any]:
-        return {"items": [{"run_id": "abcdef12-0000-4000-8000-000000000000"}], "next": None}
+        return {"items": [item], "next": None}
 
     with serve(old) as url:
         monkeypatch.setenv("RELAY_API_URL", url)
@@ -236,7 +248,29 @@ def test_an_api_that_lists_runs_in_the_older_shape_is_named_in_one_sentence(
             assert result.exit_code != 0, result.output
             assert "older shape than this CLI reads" in result.output
             assert "Traceback" not in result.output
-            assert not isinstance(result.exception, KeyError)
+            assert not isinstance(result.exception, (KeyError, TypeError, AttributeError))
+
+
+def test_an_item_with_no_summary_key_reads_as_a_run_with_no_summary(
+    configured: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = FastAPI()
+
+    @old.get("/runs")
+    def listing() -> dict[str, Any]:
+        return {
+            "items": [{"run": ONE_RUN}, {"run": ONE_RUN, "summary": {"tasks": "x"}}],
+            "next": None,
+        }
+
+    with serve(old) as url:
+        monkeypatch.setenv("RELAY_API_URL", url)
+        result = cli("runs")
+        assert result.exit_code == 0, result.output
+        assert (
+            result.output.splitlines()
+            == [f"{ONE_RUN['run_id']}  queued              2026-11-26T10:00:00Z  demo"] * 2
+        )
 
 
 def test_runs_shows_the_summary_the_api_lists_beside_each_run(
