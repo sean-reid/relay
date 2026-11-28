@@ -182,7 +182,8 @@
     "Publication": {
       "enum": [
         "auto_merge_after_checks",
-        "pull_request_only"
+        "pull_request_only",
+        "on_request"
       ],
       "title": "Publication",
       "type": "string"

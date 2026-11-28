@@ -44,6 +44,13 @@ from relay_store.gitio import GitError, git
 REPORT_FILES = ("preflight.md", "preflight.json")
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
 RUN_APPROVAL_USD = Decimal("25")
+PUBLICATION_LINES = {
+    Publication.AUTO_MERGE_AFTER_CHECKS.value: (
+        "relay opens the pull request after checks and does not merge it"
+    ),
+    Publication.PULL_REQUEST_ONLY.value: "opens a pull request only",
+    Publication.ON_REQUEST.value: "waits until you ask for the pull request",
+}
 RESERVE_FLOOR = Decimal("0.15")
 _COMMIT_LINE = re.compile(r"(?m)^(\s+commit:\s*)[\"']?[0-9a-f]{40,64}[\"']?[ \t]*$")
 
@@ -345,7 +352,7 @@ def summarize(result: Prepared) -> dict[str, Any]:
             ],
             "gross_ceiling_usd": str(total),
             "needs_run_approval": total > RUN_APPROVAL_USD,
-            "auto_merge": manifest.policy.publication is Publication.AUTO_MERGE_AFTER_CHECKS,
+            "publication": manifest.policy.publication.value,
             "sandbox_deployment": manifest.policy.sandbox_deployment_profile,
         }
         report["unresolved_decisions"] = [
@@ -390,11 +397,7 @@ def render(report: dict[str, Any]) -> str:
         lines.append("")
     run = report.get("run")
     if run:
-        merge = (
-            "merges automatically after checks"
-            if run["auto_merge"]
-            else "opens a pull request only"
-        )
+        merge = PUBLICATION_LINES[run["publication"]]
         approval = " (above $25, needs approval)" if run["needs_run_approval"] else ""
         lines += [
             "## Run",

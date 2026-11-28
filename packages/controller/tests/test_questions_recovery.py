@@ -1,7 +1,7 @@
 """Interrupted resumes, results that ask by any status, the asking cap, and the stuck rule's edges."""
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -9,6 +9,7 @@ from question_support import (
     ASK,
     ASKED,
     WRONG,
+    Recording,
     Slice,
     Ticking,
     asking,
@@ -23,12 +24,16 @@ from slice_support import GOOD, OWNER, altered, stop_at, write
 
 from records_fixture import damage
 from relay_controller import feedback
+from relay_controller.local import carry
 from relay_controller.questioning import MAX_ASKS
 from relay_controller.questions import waiting_lines, workability, workable
 from relay_controller.scripted import Step
 from relay_controller.session import Session
+from relay_controller.worker import Assignment, Worker
+from relay_controller.workspace import Workspace
 from relay_domain.questions import DROP, AskedQuestion, Asker, QuestionKind
-from relay_domain.results import ResultStatus
+from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_store.backend import Backend
 from repo_fixture import Repo
@@ -250,20 +255,78 @@ def test_a_second_wait_shifts_the_deadline_by_that_wait_only(backend: Backend, r
     run = Slice(backend, repo, clock)
     script = altered(api=(ASK, ASK, *GOOD.tasks["api"]))
     first = run.carry(script)
-    run.answer("a")
     clock.wait(timedelta(hours=2))
+    run.answer("a")
     second = run.carry(script)
     assert second.state is RunState.NEEDS_INPUT
     assert (
         timedelta(hours=2) <= second.deadline_at - first.deadline_at < timedelta(hours=2, minutes=1)
     )
-    run.answer("b", 1)
     clock.wait(timedelta(hours=3))
+    run.answer("b", 1)
     third = run.carry(script)
     assert third.state is RunState.PUBLISHING
     assert (
         timedelta(hours=3) <= third.deadline_at - second.deadline_at < timedelta(hours=3, minutes=1)
     )
+
+
+def test_time_after_the_answer_before_the_run_resumes_is_not_credited(
+    backend: Backend, repo: Repo
+) -> None:
+    clock = Ticking()
+    run = Slice(backend, repo, clock)
+    first = run.carry(asking())
+    clock.wait(timedelta(hours=2))
+    answered = run.answer("a").answered_at
+    assert answered is not None
+    asked = run.questions[0].asked_at
+    clock.wait(timedelta(hours=6))
+    resumed = run.carry(asking())
+    assert resumed.state is RunState.PUBLISHING
+    assert resumed.deadline_at == first.deadline_at + (answered - asked)
+    assert resumed.deadline_at - first.deadline_at < timedelta(hours=3)
+
+
+def test_a_wait_while_another_task_kept_the_run_running_is_credited(
+    backend: Backend, repo: Repo
+) -> None:
+    clock = Ticking()
+    run = Slice(backend, repo, clock)
+    script = altered(api=(ASK, *GOOD.tasks["api"]))
+    slow_from: list[datetime] = []
+
+    def worker(workspace: Workspace) -> Worker:
+        class Slow(Recording):
+            def work(self, assignment: Assignment) -> TaskResult:
+                if assignment.task.id == "cli":
+                    slow_from.append(clock())
+                    clock.wait(timedelta(hours=5))
+                return super().work(assignment)
+
+        return Slow(script, workspace, run.seen)
+
+    def carry_again() -> RunRecord:
+        return carry(
+            backend.records,
+            backend.inputs,
+            backend.scratch,
+            run.run_id,
+            worker,
+            clock,
+            evidence=backend.evidence,
+        )
+
+    first = carry_again()
+    assert first.state is RunState.NEEDS_INPUT
+    asked = run.questions[0].asked_at
+    assert slow_from
+    assert asked < slow_from[0]
+    answered = run.answer("a").answered_at
+    assert answered is not None
+    assert answered - asked >= timedelta(hours=5)
+    resumed = carry_again()
+    assert resumed.deadline_at == first.deadline_at + (answered - asked)
 
 
 def test_running_again_with_questions_pending_leaves_the_deadline_alone(

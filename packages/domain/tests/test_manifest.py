@@ -1,12 +1,15 @@
 from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from relay_domain.manifest import RunManifest, TaskKind
+from relay_domain.loading import load_yaml
+from relay_domain.manifest import RunManifest, TaskKind, publishes_automatically
 
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "handoffs"
 Edit = Callable[[dict[str, Any]], None]
 
 
@@ -212,3 +215,22 @@ def test_an_unlisted_change_type_is_refused(run_data: dict[str, Any], value: obj
     _task(run_data, "documentation")["change_type"] = value
     with pytest.raises(ValidationError, match="change_type"):
         RunManifest.model_validate(run_data)
+
+
+@pytest.mark.parametrize(
+    ("value", "automatic"),
+    [("auto_merge_after_checks", True), ("pull_request_only", True), ("on_request", False)],
+)
+def test_publication_values_say_whether_runs_publish_automatically(
+    run_data: dict[str, Any], value: str, automatic: bool
+) -> None:
+    run_data["policy"]["publication"] = value
+    manifest = RunManifest.model_validate(run_data)
+    assert publishes_automatically(manifest.policy.publication) is automatic
+
+
+def test_every_fixture_handoff_still_loads() -> None:
+    found = sorted(FIXTURES.glob("*/run.yaml"))
+    assert len(found) >= 3
+    for path in found:
+        assert RunManifest.model_validate(load_yaml(path.read_text("utf-8")))
