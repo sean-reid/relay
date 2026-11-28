@@ -14,6 +14,7 @@ from relay_domain.events import Actor, Event
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.manifest import RunManifest
 from relay_domain.publishing import PublishRequest
+from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
@@ -45,12 +46,26 @@ class RunPage:
     next: str | None
 
 
+@dataclass(frozen=True)
+class QuestionPage:
+    """Pending questions oldest first. `next` goes back as `before`; None means the last page.
+
+    `damaged` names the (run id, question id) of stored questions that did not load and are
+    left out.
+    """
+
+    questions: tuple[Question, ...]
+    next: str | None
+    damaged: tuple[tuple[str, str], ...] = ()
+
+
 class Records(Protocol):
     """Runs, tasks, attempts, the candidate, summaries, and events.
 
     `run` takes a full run id; `resolve` turns what a person typed into one.
     The DynamoDB store refuses attempt numbers over 999999; the file store does not.
     `summaries` returns the summaries the given runs have, and leaves out the rest.
+    A question is stored once and answered once; nothing else changes it.
     """
 
     def existing(self, key: str, content_sha256: str) -> RunRecord | None: ...
@@ -101,6 +116,40 @@ class Records(Protocol):
         """Mark `request`, the one just read, as failed with one sentence.
 
         A request replaced since is returned as it is now, untouched.
+        """
+        ...
+
+    def ask(self, questions: Sequence[Question]) -> None:
+        """Store the questions of one run that are not stored yet, in one write.
+
+        One whose id is stored already is left as it is, so a repeated call changes nothing.
+        Raises UnknownRunError if the run does not exist.
+        """
+        ...
+
+    def questions(self, run_id: str) -> tuple[Question, ...]:
+        """Every question of the run, answered or not, oldest first."""
+        ...
+
+    def damaged_questions(self, run_id: str) -> tuple[str, ...]:
+        """The ids of the run's stored questions that do not load, which `questions` skips."""
+        ...
+
+    def pending_questions(self, limit: int = 50, before: str | None = None) -> QuestionPage:
+        """Questions still waiting for an answer, across runs, oldest first.
+
+        The DynamoDB store reads an index that is eventually consistent, so a question asked or
+        answered a moment ago may not show yet.
+        """
+        ...
+
+    def answer_question(
+        self, question: Question, answer: str, actor: Actor, at: datetime
+    ) -> Question:
+        """Answer `question`, the record the caller just read.
+
+        Raises AlreadyAnsweredError if the stored one is answered, StaleVersionError if its
+        version differs from the one read, and UnknownQuestionError if there is none.
         """
         ...
 

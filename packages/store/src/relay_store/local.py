@@ -6,8 +6,8 @@ Layout under the root:
     inputs/<content sha256>/ bundle.json, manifest.json, and files/, never changed once here
     keys/<sha256 of key>.json  which content and run an idempotency key belongs to
     runs/<run id>/           run.json, events.jsonl, candidate.json, publish-request.json,
-                             summary.json, and tasks/<task id>/task.json with
-                             attempts/<number>/attempt.json
+                             summary.json, questions/<question id>.json, and
+                             tasks/<task id>/task.json with attempts/<number>/attempt.json
     work/<run id>/           the controller's git repository and working trees for the run
 
 `scratch` names the run directories, workspaces, and locks among these.
@@ -31,11 +31,12 @@ from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
 from relay_domain.manifest import RunManifest
 from relay_domain.publishing import PublishRequest
+from relay_domain.questions import Question
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import journal
+from relay_store import journal, local_questions
 from relay_store.claims import RUN_ID, Claim, conflict_message
 from relay_store.errors import (
     IdempotencyConflictError,
@@ -50,7 +51,9 @@ from relay_store.fsio import replace as _replace
 from relay_store.fsio import sync as _sync
 from relay_store.fsio import write as _write
 from relay_store.publish_requests import Requested, decide, failure
+from relay_store.question_rules import answered, one_run
 from relay_store.records import (
+    QuestionPage,
     RunPage,
     Submission,
     check_limit,
@@ -60,6 +63,7 @@ from relay_store.records import (
     sort_key_run_id,
 )
 from relay_store.scratch import Scratch, run_lock
+from relay_store.upload_files import CHUNK, file_problems, sync_tree
 from relay_store.verify import input_problems
 
 MANIFEST_FILE = "manifest.json"
@@ -69,7 +73,6 @@ CANDIDATE_FILE = "candidate.json"
 PUBLISH_REQUEST_FILE = "publish-request.json"
 SUMMARY_FILE = "summary.json"
 FILES_DIR = "files"
-CHUNK = 1 << 20
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 CONTENT_HASH = re.compile(r"[0-9a-f]{64}")
 RUN_PATTERN = re.compile(RUN_ID)
@@ -130,7 +133,7 @@ class LocalStore:
         staging = self._staging(upload_id)
         index = _read_index(staging)
         files = staging / FILES_DIR
-        problems = _file_problems(index, files)
+        problems = file_problems(index, files)
         manifest = None
         if not problems:
             manifest, problems = input_problems(index, lambda path: (files / path).read_bytes())
@@ -142,7 +145,7 @@ class LocalStore:
         for path in staging.rglob("*"):
             if path.is_file():
                 path.chmod(0o444)
-        _sync_tree(staging)
+        sync_tree(staging)
         kept = self.root / "inputs" / index.content_sha256
         self._make(kept.parent)
         try:
@@ -312,6 +315,37 @@ class LocalStore:
             return None
         return PublishRequest.model_validate_json(text)
 
+    def ask(self, questions: Sequence[Question]) -> None:
+        if questions:
+            run_id = one_run(questions)
+            with self._locked(run_id):
+                local_questions.write_absent(self._run_directory(run_id), questions)
+
+    def questions(self, run_id: str) -> tuple[Question, ...]:
+        return local_questions.scan(self._run_directory(run_id))[0]
+
+    def damaged_questions(self, run_id: str) -> tuple[str, ...]:
+        return local_questions.scan(self._run_directory(run_id))[1]
+
+    def pending_questions(self, limit: int = 50, before: str | None = None) -> QuestionPage:
+        pending: list[Question] = []
+        damaged: list[tuple[str, str]] = []
+        for run in self._all_runs():
+            found, bad = local_questions.scan(self._run_directory(run.run_id))
+            pending += [question for question in found if question.pending]
+            damaged += [(run.run_id, question_id) for question_id in bad]
+        return local_questions.page(pending, damaged, limit, before)
+
+    def answer_question(
+        self, question: Question, answer: str, actor: Actor, at: datetime
+    ) -> Question:
+        with self._locked(question.run_id):
+            directory = self._run_directory(question.run_id)
+            held = local_questions.read_one(directory, question.question_id)
+            moved = answered(held, question, answer, actor, at)
+            local_questions.write(directory, moved)
+        return moved
+
     def save_summary(self, summary: RunSummary) -> None:
         with self._locked(summary.run_id):
             _replace(self._run_directory(summary.run_id) / SUMMARY_FILE, _dump(summary))
@@ -450,36 +484,3 @@ class LocalStore:
 
 def _read_index(directory: Path) -> BundleIndex:
     return BundleIndex.model_validate_json((directory / INDEX_FILE).read_text("utf-8"))
-
-
-def _file_problems(index: BundleIndex, files: Path) -> list[str]:
-    problems = []
-    listed = {entry.path for entry in index.files}
-    for entry in index.files:
-        path = files / entry.path
-        if not path.is_file() or path.is_symlink():
-            problems.append(f"{entry.path} was not uploaded")
-        elif measure(path) != (entry.size, entry.sha256):
-            problems.append(f"{entry.path} does not match the bundle index")
-    stored = (path for path in sorted(files.rglob("*")) if not path.is_dir() or path.is_symlink())
-    problems += [
-        f"{relative} is not in the bundle index"
-        for relative in (path.relative_to(files).as_posix() for path in stored)
-        if relative not in listed
-    ]
-    return problems
-
-
-def measure(path: Path) -> tuple[int, str]:
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as file:
-        while chunk := file.read(CHUNK):
-            digest.update(chunk)
-            size += len(chunk)
-    return size, digest.hexdigest()
-
-
-def _sync_tree(root: Path) -> None:
-    for path in (root, *root.rglob("*")):
-        _sync(path)

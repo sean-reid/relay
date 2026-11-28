@@ -19,6 +19,7 @@ from claude_agent_sdk import (
     query,
 )
 
+EARLIER_ATTEMPTS = "earlier-attempts"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 BLANKED = (
     "ANTHROPIC_API_KEY",
@@ -52,6 +53,40 @@ PROOF_NOTE = (
 )
 
 
+ASKING = (
+    "Decide anything the task leaves open yourself, and record each choice in next_context. "
+    "Ask the owner only when a check's feedback contradicts the brief or the specification you "
+    "were given, when going on would change the task's scope or a statement the owner trusts, "
+    "when you need a dependency or tool the sandbox lacks, or when you need more budget. Never "
+    "pick a side in a conflict between a check and the brief: ask. To ask, stop with status "
+    "blocked and one or more questions. Give each a kind (conflict, scope, dependency, budget, "
+    "stuck, or other) and text the owner can answer without opening the code: what the "
+    "conflict is, both sides, and what you would do under each answer. Add choices, short "
+    "labels and at most 6, when the answer is one of a few."
+)
+
+
+def _list(items: list[str], indent: str = "") -> str:
+    return "\n".join(f"{indent}- {item}" for item in items)
+
+
+def _said(entry: dict[str, str]) -> str:
+    if not entry["answer"]:
+        return f"- {entry['question']}"
+    return f"- Question: {entry['question']}\n  Answer: {entry['answer']}"
+
+
+def _failed(feedback: list[dict[str, Any]]) -> str:
+    lines = ["Earlier attempts at this task failed these checks:"]
+    for entry in feedback:
+        if entry["check_id"] == EARLIER_ATTEMPTS:
+            lines.append(_list(entry["lines"]))
+            continue
+        lines.append(f"- attempt {entry['attempt']}, check {entry['check_id']}:")
+        lines.append(_list(entry["lines"], "  "))
+    return "\n".join(lines)
+
+
 def prompt(assignment: dict[str, Any]) -> str:
     proof_note = [PROOF_NOTE] if assignment.get("kind") == "lean_proof" else []
     parts = [
@@ -65,14 +100,19 @@ def prompt(assignment: dict[str, Any]) -> str:
         *proof_note,
         STANDING_RULES,
     ]
-    if assignment["feedback"]:
-        notes = "\n".join(f"- {note}" for note in assignment["feedback"])
-        parts.append(f"Earlier attempts at this task failed, with this feedback:\n{notes}")
+    if assignment.get("feedback"):
+        parts.append(_failed(assignment["feedback"]))
+    if assignment.get("notes"):
+        parts.append("Notes the earlier attempts left for this one:\n" + _list(assignment["notes"]))
+    if assignment.get("answers"):
+        said = [_said(a) for a in assignment["answers"]]
+        parts.append("The owner answered your earlier questions:\n" + "\n".join(said))
+    parts.append(ASKING)
     parts.append(
         "When you stop, answer with the structured result. Use status candidate when the work "
-        "is ready to be checked, blocked when you cannot go on without a decision from the "
-        "owner, and failed when you could not do it. Put open doubts in uncertainties and "
-        "what the next attempt should know in next_context."
+        "is ready to be checked, blocked when you ask the owner, and failed when you could not "
+        "do it. Put open doubts in uncertainties and what the next attempt should know in "
+        "next_context."
     )
     return "\n\n".join(parts)
 

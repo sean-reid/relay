@@ -4,8 +4,10 @@ from typing import Any
 
 from pydantic import Field
 
+from relay_controller.worker import Answered, Feedback
 from relay_domain.base import Contract
 from relay_domain.evidence import Evidence as Evidence
+from relay_domain.questions import MAX_QUESTIONS, AskedQuestion
 from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -22,6 +24,7 @@ class Report(Contract):
     uncertainties: tuple[str, ...]
     proposed_decisions: tuple[ProposedDecision, ...]
     next_context: str
+    questions: tuple[AskedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
 
 
 class Route(Contract):
@@ -42,7 +45,9 @@ class AssignmentFile(Contract):
     goal: str
     brief: str
     writable_paths: tuple[str, ...]
-    feedback: tuple[str, ...]
+    feedback: tuple[Feedback, ...] = ()
+    notes: tuple[str, ...] = ()
+    answers: tuple[Answered, ...] = ()
     model: str
     effort: str
     max_output_tokens: int

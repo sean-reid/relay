@@ -15,11 +15,11 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
-from relay_cli import pulltext
 from relay_domain.events import Actor
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
+from relay_publish import pulltext
 from relay_store import report as reports
 from relay_store.evidence import EvidenceStore
 from relay_store.gitio import git

@@ -19,7 +19,7 @@ from bundle_fixture import built, seam, submit_stored
 from relay_controller.local import carry, run_branch
 from relay_controller.main import main
 from relay_controller.scripted import ScriptedWorker, Step
-from relay_controller.worker import Assignment
+from relay_controller.worker import Assignment, Feedback
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.results import ResultStatus, TaskResult
@@ -121,7 +121,7 @@ def test_the_same_run_gives_the_same_commits_and_report(
 def test_a_failed_check_is_retried_with_the_reason(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
-    seen: list[tuple[str, ...]] = []
+    seen: list[tuple[Feedback, ...]] = []
 
     class Recording(ScriptedWorker):
         def work(self, assignment: Assignment) -> TaskResult:
@@ -142,7 +142,10 @@ def test_a_failed_check_is_retried_with_the_reason(
     assert first.checks[0].outcome is CheckOutcome.FAILED
     assert second.state is AttemptState.ACCEPTED
     assert second.fencing_token == first.fencing_token + 1
-    assert seen == [(), ("api-has-reach failed (exited with status 1)",)]
+    assert seen == [
+        (),
+        (Feedback(attempt=1, check_id="api-has-reach", lines=("exited with status 1",)),),
+    ]
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
     assert (task.attempts, task.semantic_attempts) == (2, 1)
 

@@ -1,0 +1,30 @@
+"""Arguments and options several agentctl commands take."""
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+StoreOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--store",
+        envvar="RELAY_STORE",
+        help="Directory holding submitted inputs and runs. Defaults to ~/.relay/store.",
+    ),
+]
+RunArgument = Annotated[str, typer.Argument(help="Run id, or the start of one.")]
+
+
+def require_direct_store(context: typer.Context, store: Path | None, command: str) -> None:
+    """Refuse, before any store is built, a command that reads the store directly when an API
+    URL is configured and no store was chosen, which would silently read the default one."""
+    from relay_cli.login_commands import settings_for
+    from relay_store.backend import selects_cloud
+
+    if store is None and not selects_cloud(store) and settings_for(context).api_url:
+        typer.echo(
+            f"{command} works on the file store only; an API URL is configured, so pass --store",
+            err=True,
+        )
+        raise typer.Exit(2)

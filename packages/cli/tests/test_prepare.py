@@ -43,9 +43,13 @@ def test_a_clean_checkout_prepares_a_complete_bundle(repo: Repo, handoff: Path) 
     assert report["ready"] is True
     assert report["run"]["gross_ceiling_usd"] == "20.00"
     assert report["run"]["needs_run_approval"] is False
-    assert report["run"]["auto_merge"] is True
+    assert report["run"]["publication"] == "auto_merge_after_checks"
     assert report["bundle"]["content_sha256"] == index.content_sha256
-    assert "Ready to submit." in (handoff / "preflight.md").read_text()
+    markdown = (handoff / "preflight.md").read_text()
+    assert "Ready to submit." in markdown
+    assert (
+        "- Publication: relay opens the pull request after checks and does not merge it" in markdown
+    )
 
 
 def test_preparing_again_gives_the_same_bundle(repo: Repo, handoff: Path) -> None:

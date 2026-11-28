@@ -1,0 +1,107 @@
+"""The steps of a session that put questions to the owner and carry their answers back."""
+
+from relay_controller import feedback
+from relay_controller.questions import (
+    blocked_question,
+    owner_questions,
+    resumable_tasks,
+    stuck_question,
+)
+from relay_controller.session import Session
+from relay_controller.worker import Answered
+from relay_domain.deadlines import effective_deadline
+from relay_domain.questions import Question, drops
+from relay_domain.states import RunState, TaskState
+from relay_domain.tasks import AttemptRecord, TaskRecord
+
+MAX_ASKS = 5
+DROPPED = "the owner dropped the task"
+
+
+class Questioning(Session):
+    def _held(self, task_id: str | None = None) -> list[Question]:
+        found = self.records.questions(self.run_id)
+        return [q for q in found if task_id is None or q.task_id == task_id]
+
+    def _answers(self, task_id: str) -> tuple[Answered, ...]:
+        return feedback.answers(self._held(task_id))
+
+    def _ask(self, found: list[Question]) -> None:
+        self.records.ask(found)
+        self.tally.asked()
+
+    def _put_to_owner(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
+        """Store what an attempt that stopped for the owner asks, and block the task.
+
+        The task fails instead when it has stopped to ask more than `MAX_ASKS` times.
+        """
+        attempts = self.records.attempts(self.run_id, record.task_id)
+        if sum(feedback.asked(item) for item in attempts) > MAX_ASKS:
+            reason = f"the worker asked {MAX_ASKS} times and could not go on: {detail}"
+            self._move(record, TaskState.FAILED, reason, blocker=reason)
+            return
+        self._ask(owner_questions(attempt, self.clock()))
+        self._block(record, detail)
+
+    def _block(self, record: TaskRecord, detail: str) -> None:
+        """Block the task, with a question of the controller's if nothing asks the owner yet."""
+        held = self._held(record.task_id)
+        if not any(question.pending for question in held):
+            self._ask([blocked_question(record, detail, held, self.clock())])
+        super()._block(record, detail)
+
+    def _retry_semantic(self, record: TaskRecord, detail: str) -> None:
+        """Ask the owner when an attempt failed what the one before it did, else retry.
+
+        The one before is the last earlier attempt that reached a verdict. Attempts that
+        crashed or could not be checked are passed over, and an attempt that asked the owner
+        ends the search.
+        """
+        attempts = self.records.attempts(self.run_id, record.task_id)
+        limit = self.manifest.execution.max_semantic_attempts_per_task
+        used = record.semantic_attempts + 1
+        earlier = feedback.earlier_failure(attempts) if attempts else None
+        if earlier is None or used >= limit or not feedback.repeats(earlier, attempts[-1]):
+            super()._retry_semantic(record, detail)
+            return
+        latest = attempts[-1]
+        held = self._held(record.task_id)
+        if not any(question.pending for question in held):
+            self._ask([stuck_question(record, earlier, latest, held, self.clock())])
+        reason = f"attempt {latest.number} failed what attempt {earlier.number} did"
+        self._move(record, TaskState.BLOCKED, reason, semantic_attempts=used, blocker=reason)
+
+    def _resume(self) -> None:
+        """Queue a waiting run and take its answered tasks back to work.
+
+        The run moves first, with its deadline derived again from every wait on the owner, so a
+        crash leaves a run the next call can finish. The task step repeats from any state the
+        run is in.
+        """
+        if self.record.state is RunState.NEEDS_INPUT:
+            deadline = effective_deadline(
+                self.record.submitted_at,
+                self.manifest.execution.deadline_hours,
+                self._held(),
+                self.clock(),
+            )
+            self._move_run(
+                RunState.QUEUED,
+                "the owner answered; the time waited does not count against the deadline",
+                deadline_at=deadline,
+            )
+        if self.record.state in (RunState.QUEUED, RunState.RUNNING):
+            self._resume_tasks()
+
+    def _resume_tasks(self) -> None:
+        """Move each blocked task whose questions are all answered to ready, or fail it."""
+        _, resumable, _ = resumable_tasks(self.records, self.run_id)
+        if not resumable:
+            return
+        self.tally.asked()
+        tasks = self._tasks()
+        for task_id in resumable:
+            if any(drops(question) for question in self._held(task_id)):
+                self._move(tasks[task_id], TaskState.FAILED, DROPPED, blocker=DROPPED)
+            else:
+                self._move(tasks[task_id], TaskState.READY, "every question on it was answered")

@@ -83,9 +83,7 @@ def test_a_blocked_task_is_named_with_its_reason(
         TaskState.ACCEPTED: 1,
         TaskState.PENDING: 1,
     }
-    assert summary.blocker == (
-        "blocked: api, latest reason: the worker needs the owner: which spelling of reach?"
-    )
+    assert summary.blocker == "1 question waits for your answer, on api."
     assert summary.settled_usd == reported_spend(store, run_id)
 
 

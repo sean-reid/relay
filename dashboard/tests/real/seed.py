@@ -266,15 +266,15 @@ class Seeder:
         return ids
 
     def wide(self) -> str:
-        """A run whose project name and blocker are long and unbroken, blocked by a real carry."""
+        """A run whose project name and blocker are long and unbroken, whose only failing task a real carry gave up on."""
         script = Script(
             tasks={
                 **GOOD.tasks,
-                "api": (Step(status=ResultStatus.BLOCKED, summary="x" * 300),),
+                "api": (Step(status=ResultStatus.FAILED, summary="x" * 300),) * 2,
             }
         )
         run = self.carried("a" * 60, datetime.now(UTC) - MINUTE, script)
-        assert run.state is RunState.NEEDS_INPUT, run.state
+        assert run.state is RunState.INCOMPLETE, run.state
         return run.run_id
 
     def finished(self, count: int) -> list[str]:

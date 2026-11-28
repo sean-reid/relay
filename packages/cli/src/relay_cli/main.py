@@ -11,22 +11,24 @@ from typing import Annotated, Any
 import typer
 
 from relay_cli.config import ENV_FILE_META_KEY
-from relay_cli.login_commands import AuthDirOption, login, logout, settings_for, whoami
+from relay_cli.login_commands import AuthDirOption, login, logout, whoami
+from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_cli.prepare import prepare as prepare_bundle
-from relay_cli.publish import GitHubCli, PublishError, refuse_option_like
-from relay_cli.publish import publish as publish_run
+from relay_cli.questions import answer, questions
 from relay_cli.remote import report as remote_report
 from relay_cli.remote import runs as remote_runs
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
 from relay_cli.remote_submit import submit as remote_submit
-from relay_cli.requested import AppConfigError, publish_as_app, publish_requested
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
+from relay_publish.publish import GitHubCli, PublishError, refuse_option_like
+from relay_publish.publish import publish as publish_run
+from relay_publish.requested import AppConfigError, publish_as_app, publish_requested
 from relay_store import report as reports
-from relay_store.backend import Backend, file_backend, open_backend, selects_cloud
+from relay_store.backend import Backend, file_backend, open_backend
 from relay_store.errors import IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.local import default_root
@@ -37,16 +39,6 @@ class Identity(StrEnum):
     APP = "app"
     OWNER = "owner"
 
-
-StoreOption = Annotated[
-    Path | None,
-    typer.Option(
-        "--store",
-        envvar="RELAY_STORE",
-        help="Directory holding submitted inputs and runs. Defaults to ~/.relay/store.",
-    ),
-]
-RunArgument = Annotated[str, typer.Argument(help="Run id, or the start of one.")]
 
 app = typer.Typer(
     no_args_is_help=True, add_completion=False, help=__doc__, pretty_exceptions_show_locals=False
@@ -72,6 +64,8 @@ def _root(
 app.command()(login)
 app.command()(logout)
 app.command()(whoami)
+app.command()(questions)
+app.command()(answer)
 
 
 @app.command()
@@ -228,13 +222,7 @@ def publish(
     if requested and (identity is not Identity.APP or remote is not None):
         typer.echo("--requested publishes as the app, to the repository's own remote", err=True)
         raise typer.Exit(2)
-    cloud = selects_cloud(store)
-    if store is None and not cloud and settings_for(context).api_url:
-        typer.echo(
-            "publish works on the file store only; an API URL is configured, so pass --store",
-            err=True,
-        )
-        raise typer.Exit(2)
+    require_direct_store(context, store, "publish")
     try:
         refuse_option_like(remote)
         if requested:

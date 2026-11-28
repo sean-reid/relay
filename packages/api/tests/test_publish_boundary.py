@@ -17,12 +17,12 @@ from slice_support import init_repo, scripted, submit_slice_to
 from typer.testing import CliRunner
 
 from api_server import call
-from relay_cli import publish as publication
 from relay_cli.main import app
-from relay_cli.publish import branch_name
 from relay_controller.local import carry
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
+from relay_publish import publish as publication
+from relay_publish.publish import branch_name
 from relay_store import backend as selection
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs

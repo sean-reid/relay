@@ -1,0 +1,122 @@
+"""What a worker or the controller asks the owner, and what the owner answers."""
+
+from enum import StrEnum
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, StringConstraints, model_validator
+
+from relay_domain.base import Contract
+from relay_domain.events import Actor, UtcDatetime
+from relay_domain.identifiers import RunId, Slug
+
+MAX_CHOICES = 6
+MAX_QUESTIONS = 10
+MAX_ANSWER = 2000
+Choice = Annotated[str, StringConstraints(min_length=1, max_length=80)]
+TRY_AGAIN = "Try again"
+DROP = "Drop the task"
+QuestionId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,79}$")]
+
+
+class QuestionKind(StrEnum):
+    CONFLICT = "conflict"
+    SCOPE = "scope"
+    DEPENDENCY = "dependency"
+    BUDGET = "budget"
+    STUCK = "stuck"
+    OTHER = "other"
+
+
+class QuestionState(StrEnum):
+    PENDING = "pending"
+    ANSWERED = "answered"
+
+
+class Asker(StrEnum):
+    WORKER = "worker"
+    CONTROLLER = "controller"
+
+
+class AskedQuestion(Contract):
+    """A question as the worker writes it: text the owner can answer without opening the code."""
+
+    kind: QuestionKind
+    text: str = Field(min_length=1, max_length=4000)
+    choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_CHOICES)
+
+
+class Question(Contract):
+    """A question of one run, from the attempt that asked it, until the owner answers.
+
+    `question_id` is the task, the attempt number, and the position in that attempt, so it is
+    unique in the run and the same attempt always derives the same ones.
+    """
+
+    schema_version: Literal["1.0"]
+    question_id: QuestionId
+    run_id: RunId
+    task_id: Slug
+    attempt_id: str = Field(min_length=1)
+    kind: QuestionKind
+    text: str = Field(min_length=1, max_length=4000)
+    choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_CHOICES)
+    asked_by: Asker
+    asked_at: UtcDatetime
+    state: QuestionState = QuestionState.PENDING
+    answer: str | None = Field(default=None, min_length=1, max_length=MAX_ANSWER)
+    answered_by: Actor | None = None
+    answered_at: UtcDatetime | None = None
+    version: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _answered_together(self) -> Self:
+        given = (self.answer, self.answered_by, self.answered_at)
+        if (self.state is QuestionState.ANSWERED) != all(item is not None for item in given):
+            raise ValueError("an answered question carries its answer, who gave it, and when")
+        if self.state is QuestionState.PENDING and any(item is not None for item in given):
+            raise ValueError("a pending question has no answer")
+        return self
+
+    @property
+    def pending(self) -> bool:
+        return self.state is QuestionState.PENDING
+
+
+def drops(question: Question) -> bool:
+    """Whether the owner answered a question of the controller's with exactly the choice that
+    drops the task."""
+    return (
+        question.asked_by is Asker.CONTROLLER
+        and question.state is QuestionState.ANSWERED
+        and question.answer == DROP
+    )
+
+
+def question_id(task_id: str, number: int, position: int) -> str:
+    return f"{task_id}-{number}-{position}"
+
+
+def raised(
+    asked: AskedQuestion,
+    *,
+    run_id: str,
+    task_id: str,
+    attempt_id: str,
+    number: int,
+    position: int,
+    asked_by: Asker,
+    at: UtcDatetime,
+) -> Question:
+    """The stored question for the `position`th (from 1) question an attempt asked."""
+    return Question(
+        schema_version="1.0",
+        question_id=question_id(task_id, number, position),
+        run_id=run_id,
+        task_id=task_id,
+        attempt_id=attempt_id,
+        kind=asked.kind,
+        text=asked.text,
+        choices=asked.choices,
+        asked_by=asked_by,
+        asked_at=at,
+    )

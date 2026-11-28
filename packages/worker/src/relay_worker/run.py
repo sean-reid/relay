@@ -17,9 +17,11 @@ from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes, UnknownEnvironmentError, names_in
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
+from relay_controller.questions import heal, workability
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
@@ -100,10 +102,24 @@ def refuse_unless_ready(
     for policy, route in routes.items():
         check_route(catalog, policy, route)
     record = records.run(run_id)
-    if record.state not in CARRIED:
+    if record.state is RunState.NEEDS_INPUT:
+        heal(records, record, datetime.now(UTC))
+    found = workability(records, record)
+    if (found.waiting or found.damaged) and not found.workable:
+        waiting = [question.question_id for question in found.waiting]
+        broken = [question_id for _, question_id in found.damaged]
+        parts = []
+        if waiting:
+            parts.append(f"waits for answers to: {', '.join(waiting)}")
+        if broken:
+            parts.append(f"cannot read: {', '.join(broken)}")
+        said = "; ".join(parts)
+        raise RefusedError(f"run {record.run_id} {said}")
+    if not found.workable:
         wanted = ", ".join(state.value for state in CARRIED)
         raise RefusedError(
-            f"run {record.run_id} is {record.state.value}; only {wanted} can be worked"
+            f"run {record.run_id} is {record.state.value}; only {wanted} can be worked, "
+            "or needs_input once its questions are answered"
         )
     return record
 

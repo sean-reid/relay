@@ -9,6 +9,7 @@ from relay_controller.backfill import backfill
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
+from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
 from relay_domain.states import RunState
 from relay_store.backend import open_backend
@@ -84,4 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 2
     print(f"run {record.run_id}  {record.state.value}")
+    if record.state is RunState.NEEDS_INPUT:
+        for line in waiting_lines(workability(backend.records, record), record.run_id):
+            print(line)
     return 0 if record.state is RunState.PUBLISHING else 1

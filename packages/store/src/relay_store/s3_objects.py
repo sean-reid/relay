@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 from relay_domain.bundle import BundleFile
 from relay_store.budget import clip
 from relay_store.errors import StoreError, StoreUnavailableError, UploadError
-from relay_store.local import CHUNK
 from relay_store.s3_errors import (
     ConflictError,
     ObjectMissingError,
@@ -22,6 +21,7 @@ from relay_store.s3_errors import (
     translate,
 )
 from relay_store.s3_uploads import DELETE_BATCH, b64, list_objects
+from relay_store.upload_files import CHUNK
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
