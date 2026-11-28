@@ -250,7 +250,7 @@ def test_nothing_but_a_rate_limit_with_a_short_retry_after_is_retried(
 
 
 def test_an_unreachable_api_is_an_error_without_the_token() -> None:
-    pulls = GitHubApp(TOKEN, "http://127.0.0.1:1")
+    pulls = GitHubApp(TOKEN, "http://127.0.0.1:1", sleep=lambda _: None)
     with pytest.raises(PublishError, match="could not be reached") as refused:
         pulls.find(REPOSITORY, BRANCH, "main")
     assert TOKEN not in str(refused.value)

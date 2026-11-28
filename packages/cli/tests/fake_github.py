@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -24,6 +25,8 @@ TOKEN_LIFETIME = 3600
 
 @dataclass
 class Reply:
+    """A scripted answer; status 0 drops the connection without one."""
+
     status: int
     message: str = "refused"
     headers: dict[str, str] = field(default_factory=dict)
@@ -192,6 +195,10 @@ class FakeGitHub:
         split: SplitResult,
         body: Any,
     ) -> None:
+        if scripted is not None and scripted.status == 0:
+            handler.close_connection = True
+            handler.connection.shutdown(socket.SHUT_RDWR)
+            return
         if scripted is not None:
             message = f"{scripted.message} {seen.authorization}"
             self._send(handler, scripted.status, {"message": message}, scripted.headers)

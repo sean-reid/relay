@@ -11,7 +11,10 @@ from relay_publish.conditional import ConditionalCache
 from relay_publish.pacing import Pacer
 from relay_publish.publish import PublishError
 
+CONNECT_TIMEOUT_SECONDS = 5.0
 TIMEOUT_SECONDS = 20.0
+TRANSPORT_RETRIES = 2
+TRANSPORT_BACKOFF_SECONDS = 0.5
 MAX_RETRY_AFTER_SECONDS = 60.0
 _HEADERS = {
     "Accept": "application/vnd.github+json",
@@ -21,7 +24,10 @@ _HEADERS = {
 
 
 class ApiError(PublishError):
-    """GitHub refused a request. `retry_after` is the wait in seconds a rate limit asked for."""
+    """GitHub refused a request, or could not be reached (`unreachable`, with status 0).
+
+    `retry_after` is the wait in seconds a rate limit asked for.
+    """
 
     def __init__(
         self,
@@ -29,11 +35,18 @@ class ApiError(PublishError):
         status: int,
         rate_limited: bool = False,
         retry_after: float | None = None,
+        unreachable: bool = False,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.rate_limited = rate_limited
         self.retry_after = retry_after
+        self.unreachable = unreachable
+
+
+def _unreachable(error: Exception) -> ApiError:
+    text = f"GitHub could not be reached ({type(error).__name__})"
+    return ApiError(text, 0, unreachable=True)
 
 
 class TokenSource(Protocol):
@@ -105,7 +118,12 @@ class Api:
         self._pacer = pacer or Pacer(sleep)
         self._cache = ConditionalCache() if cache is None else cache
         self._used: set[str] = set()
-        self._client = httpx2.Client(timeout=TIMEOUT_SECONDS, headers=_HEADERS)
+        self._client = httpx2.Client(
+            timeout=httpx2.Timeout(
+                TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS, pool=CONNECT_TIMEOUT_SECONDS
+            ),
+            headers=_HEADERS,
+        )
 
     def __repr__(self) -> str:
         return f"Api({self._base!r})"
@@ -168,6 +186,27 @@ class Api:
         params: Mapping[str, str] | None,
         token: str,
     ) -> httpx2.Response:
+        if method != "GET" and (scope := self._repository_pulls(url)):
+            self._cache.forget(scope)
+        for attempt in range(TRANSPORT_RETRIES + 1):
+            try:
+                return self._attempt(method, url, body, params, token)
+            except httpx2.TransportError as error:
+                if attempt == TRANSPORT_RETRIES:
+                    raise _unreachable(error) from None
+                self._sleep(TRANSPORT_BACKOFF_SECONDS * 2**attempt)
+            except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
+                raise _unreachable(error) from None
+        raise AssertionError("unreachable")
+
+    def _attempt(
+        self,
+        method: str,
+        url: str,
+        body: Mapping[str, Any] | None,
+        params: Mapping[str, str] | None,
+        token: str,
+    ) -> httpx2.Response:
         self._pacer.before(method)
         try:
             request = self._client.build_request(
@@ -181,17 +220,13 @@ class Api:
             if method == "GET" and (etag := self._cache.etag(key)):
                 request.headers["If-None-Match"] = etag
             response = self._client.send(request)
-        except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
-            raise PublishError(f"GitHub could not be reached ({type(error).__name__})") from None
         finally:
             self._pacer.after(method)
         if method != "GET":
-            if scope := self._repository_pulls(url):
-                self._cache.forget(scope)
-        elif response.status_code == 304:
+            return response
+        if response.status_code == 304:
             return self._cache.replay(key, request) or response
-        else:
-            self._cache.remember(key, response)
+        self._cache.remember(key, response)
         return response
 
     def _repository_pulls(self, url: str) -> str | None:
