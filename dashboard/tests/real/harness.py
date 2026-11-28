@@ -308,6 +308,10 @@ class Stack:
                 ids["bulk"] = seeder.bulk(25)
             if name == "unusable":
                 seeder.damaged()
+            if name == "questions":
+                ids = seeder.questions()
+            if name == "questions-many":
+                ids = seeder.many_questions()
             if name == "wide":
                 ids = {"wide": seeder.wide()}
             if name == "long":
@@ -471,6 +475,17 @@ def control_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
                 return stack.add_finished(int(body["count"]))
             if path == "/extend-long":
                 return stack.extend_long(int(body["events"]))
+            if path == "/answer":
+                assert stack.seeder is not None
+                stack.seeder.answer(str(body["run"]), str(body["question"]), str(body["text"]))
+                return {}
+            if path == "/damage":
+                assert stack.seeder is not None
+                stack.seeder.damage(str(body["run"]), str(body["question"]))
+                return {}
+            if path == "/work":
+                assert stack.seeder is not None
+                return {"state": stack.seeder.work(str(body["run"]))}
             if path == "/publisher/act":
                 assert stack.publisher is not None
                 return stack.publisher.act()

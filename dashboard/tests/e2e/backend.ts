@@ -98,6 +98,41 @@ export async function runMoved(run: string, state: string): Promise<void> {
 export async function runReverified(run: string): Promise<void> {
   await control("/publisher/reverify", { run });
 }
+export interface Asked {
+  choices: string;
+  plain: string;
+  stuck: string;
+  long: string;
+}
+
+/** Four runs waiting on the owner, each asked by a real carry, oldest question first: a worker's
+ * question with choices, one without, the controller's own "Try again" or "Drop the task", and one
+ * of 3000 characters. Rebuilt for every test because the tests answer them. */
+export const seedQuestions = (): Promise<Asked> => seeded<Asked>("questions");
+
+/** One run whose worker asked ten questions at once. */
+export const seedManyQuestions = (): Promise<{ many: string }> =>
+  seeded<{ many: string }>("questions-many");
+
+/** Answers a question as another client would, so the page's copy of it is stale. */
+export async function answeredElsewhere(
+  run: string,
+  question: string,
+  text: string,
+): Promise<void> {
+  await control("/answer", { run, question, text });
+}
+
+/** Overwrites the run's stored question with text that does not load. */
+export async function questionDamaged(run: string, question: string): Promise<void> {
+  await control("/damage", { run, question });
+}
+
+/** The controller works the run again, and says the state it ended in. */
+export async function runWorked(run: string): Promise<string> {
+  return (await control<{ state: string }>("/work", { run })).state;
+}
+
 /** One run whose project name and blocker are long and unbroken. */
 export const seedWide = async (): Promise<{ wide: string }> => seeded<{ wide: string }>("wide");
 
