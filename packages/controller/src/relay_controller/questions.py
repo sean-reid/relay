@@ -6,16 +6,27 @@ from datetime import datetime
 
 from relay_controller import feedback
 from relay_controller.session import CARRIED
-from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
+from relay_domain.questions import (
+    DROP,
+    TRY_AGAIN,
+    AskedQuestion,
+    Asker,
+    Question,
+    QuestionKind,
+    raised,
+)
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.records import Records
 
-TRY_AGAIN = "Try again"
-DROP = "Drop the task"
 LISTED_IDS = 20
+UNCERTAINTIES = 5
+UNCERTAINTY_CHARS = 300
 TEXT_LIMIT = 4000
+DROP_NOTE = (
+    f'Choose "{DROP}" exactly to fail the task; any other answer is passed to the next attempt.'
+)
 
 
 @dataclass(frozen=True)
@@ -31,19 +42,23 @@ class Workability:
     resumable: tuple[str, ...] = ()
 
 
+def resumable_tasks(records: Records, run_id: str) -> tuple[tuple[Question, ...], tuple[str, ...]]:
+    """The pending questions of the blocked tasks, and the blocked tasks with all answered."""
+    blocked = {task.task_id for task in records.tasks(run_id) if task.state is TaskState.BLOCKED}
+    asked = [q for q in records.questions(run_id) if q.task_id in blocked]
+    waiting = tuple(question for question in asked if question.pending)
+    stalled = {question.task_id for question in waiting}
+    return waiting, tuple(sorted({q.task_id for q in asked} - stalled))
+
+
 def workability(records: Records, run: RunRecord) -> Workability:
     if run.state in CARRIED:
         return Workability(True)
     if run.state is not RunState.NEEDS_INPUT:
         return Workability(False)
-    blocked = {
-        task.task_id for task in records.tasks(run.run_id) if task.state is TaskState.BLOCKED
-    }
-    asked = [q for q in records.questions(run.run_id) if q.task_id in blocked]
-    waiting = tuple(question for question in asked if question.pending)
-    stalled = {question.task_id for question in waiting}
-    resumable = tuple(sorted({q.task_id for q in asked} - stalled))
-    return Workability(bool(resumable), waiting, resumable)
+    waiting, resumable = resumable_tasks(records, run.run_id)
+    held = any(task.state is TaskState.READY for task in records.tasks(run.run_id))
+    return Workability(bool(resumable) or held, waiting, resumable)
 
 
 def workable(records: Records, run_id: str) -> bool:
@@ -92,7 +107,7 @@ def blocked_question(
     record: TaskRecord, detail: str, held: Sequence[Question], at: datetime
 ) -> Question:
     """The question for a task blocked by something no worker asked about."""
-    text = f"Task {record.task_id} is blocked: {detail or 'no reason was recorded'}"
+    text = f"Task {record.task_id} is blocked: {detail or 'no reason was recorded'}\n{DROP_NOTE}"
     return controller_question(
         record.task_id,
         record.attempts,
@@ -149,6 +164,13 @@ def owner_questions(attempt: AttemptRecord, at: datetime) -> list[Question]:
     ]
 
 
+def _listed(items: list[str], limit: int) -> list[str]:
+    shown = [f"- {item}" for item in items[:limit]]
+    if len(items) > limit:
+        shown.append(f"and {len(items) - limit} more")
+    return shown
+
+
 def stuck_question(
     record: TaskRecord,
     earlier: AttemptRecord,
@@ -157,23 +179,27 @@ def stuck_question(
     at: datetime,
 ) -> Question:
     """Attempt `latest` failed what `earlier` did, line for line: ask instead of trying again."""
-    lines = [
-        f"{entry.check_id}: {line}" for entry in feedback.failures(latest) for line in entry.lines
-    ]
-    shown = [f"- {line}" for line in lines[:LISTED_IDS]]
-    if len(lines) > LISTED_IDS:
-        shown.append(f"and {len(lines) - LISTED_IDS} more")
+    entries = feedback.failures(latest)
+    checks = list(dict.fromkeys(entry.check_id for entry in entries))
+    lines = list(
+        dict.fromkeys(
+            feedback.clip(line, feedback.FEEDBACK_LINE_CHARS) for e in entries for line in e.lines
+        )
+    )
     parts = [
         f"Attempt {latest.number} of task {record.task_id} failed the same checks as attempt "
-        f"{earlier.number}, with the same feedback. It is failing:",
-        "\n".join(shown),
+        f"{earlier.number}, with the same feedback.",
+        "Failing checks:\n" + "\n".join(_listed(checks, LISTED_IDS)),
+        "Failing ids:\n" + "\n".join(_listed(lines, LISTED_IDS)),
     ]
-    reported = latest.result.uncertainties if latest.result else ()
+    reported = [
+        feedback.clip(item, UNCERTAINTY_CHARS)
+        for item in (latest.result.uncertainties if latest.result else ())
+    ]
     if reported:
-        parts.append(
-            "The worker reported these uncertainties:\n" + "\n".join(f"- {u}" for u in reported)
-        )
-    parts.append("Try again, or drop the task?")
+        shown = "\n".join(_listed(reported, UNCERTAINTIES))
+        parts.append("The worker reported these uncertainties:\n" + shown)
+    parts += ["Try again, or drop the task?", DROP_NOTE]
     return controller_question(
         record.task_id,
         latest.number,
@@ -184,15 +210,6 @@ def stuck_question(
         (TRY_AGAIN, DROP),
         at,
         latest.attempt_id,
-    )
-
-
-def dropped(question: Question) -> bool:
-    """Whether the owner answered a question of the controller's by dropping the task."""
-    return (
-        question.asked_by is Asker.CONTROLLER
-        and question.answer is not None
-        and question.answer.strip().casefold() == DROP.casefold()
     )
 
 

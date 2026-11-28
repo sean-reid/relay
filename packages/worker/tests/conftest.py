@@ -11,6 +11,7 @@ from sandbox_fixtures import sandbox_image
 from slice_support import init_repo, submit_local_slice
 
 from cloud_fixtures import cloud as cloud
+from cloud_fixtures import cloud_environment as cloud_environment
 from cloud_fixtures import dynamodb as dynamodb
 from cloud_fixtures import dynamodb_endpoint as dynamodb_endpoint
 from cloud_fixtures import evidence_bucket as evidence_bucket

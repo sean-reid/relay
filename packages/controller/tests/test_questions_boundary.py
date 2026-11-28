@@ -1,6 +1,8 @@
 """A scripted run asks, the owner answers with agentctl, the controller goes on to publishing.
 
-Both commands read the store the way a person's shell would; nothing stands in for it.
+Both commands pick their store from RELAY_STORE or the cloud variables, as a shell would set
+them. Nothing in the commands or the store is patched; the fixture only gives the DynamoDB
+client a key DynamoDB Local accepts.
 """
 
 from pathlib import Path
@@ -15,7 +17,7 @@ from relay_controller.scripted import Step
 from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.states import RunState
-from relay_store.backend import Backend, file_backend
+from relay_store.backend import Backend, open_backend
 from repo_fixture import Repo
 
 QUESTION = AskedQuestion(
@@ -32,16 +34,15 @@ ASK = Step(
 def backend(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Backend:
+    """The store both commands read from the environment, as a shell would set it."""
     if request.param == "file":
-        chosen = file_backend(tmp_path / "store")
-    else:
-        chosen = request.getfixturevalue("cloud")
-    for module in ("relay_cli.questions", "relay_controller.main"):
-        monkeypatch.setattr(f"{module}.open_backend", lambda store, backend=chosen: backend)
-    return chosen
+        monkeypatch.setenv("RELAY_STORE", str(tmp_path / "store"))
+        return open_backend(None)
+    environment: dict[str, str] = request.getfixturevalue("cloud_environment")
+    return open_backend(None, environment)
 
 
-def test_a_run_asks_is_answered_with_agentctl_and_reaches_publishing(
+def test_a_run_asks_is_answered_with_agentctl_and_the_rerun_ends_at_publishing(
     backend: Backend, repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run_id = submit_slice_to(repo, backend.records, backend.inputs)

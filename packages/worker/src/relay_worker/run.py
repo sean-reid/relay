@@ -16,8 +16,9 @@ from relay_controller.container import DockerSandbox, available, bind_address, b
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
-from relay_controller.questions import workability
+from relay_controller.questions import heal, workability
 from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
@@ -98,6 +99,8 @@ def refuse_unless_ready(
     for policy, route in routes.items():
         check_route(catalog, policy, route)
     record = records.run(run_id)
+    if record.state is RunState.NEEDS_INPUT:
+        heal(records, record, datetime.now(UTC))
     found = workability(records, record)
     if found.waiting and not found.workable:
         waiting = ", ".join(question.question_id for question in found.waiting)

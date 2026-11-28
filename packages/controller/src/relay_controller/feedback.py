@@ -1,22 +1,35 @@
 """What the next attempt of a task is told: the checks earlier attempts failed, their notes,
-and the owner's answers."""
+and the owner's answers, each bounded."""
 
 from collections.abc import Sequence
 
 from relay_controller.worker import Answered, Feedback
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.questions import Question
-from relay_domain.results import ResultStatus
+from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
 
+FEEDBACK_ATTEMPTS = 3
+FEEDBACK_ENTRY_LINES = 20
+FEEDBACK_LINE_CHARS = 200
 NOTES = 2
+NOTE_CHARS = 2000
+ANSWERS = 10
+QUESTION_CHARS = 1000
+ANSWER_CHARS = 2000
 ATTEMPT_ENTRY = "attempt"
+
+
+def clip(text: str, limit: int) -> str:
+    """`text`, or its first `limit` characters followed by a marker saying how many were cut."""
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]} [{len(text) - limit} more characters cut]"
 
 
 def asked(attempt: AttemptRecord) -> bool:
     """Whether the attempt ended by asking the owner, which is not a failure to learn from."""
-    result = attempt.result
-    return result is not None and (result.status is ResultStatus.BLOCKED or result.needs_owner)
+    return attempt.result is not None and attempt.result.asks
 
 
 def failures(attempt: AttemptRecord) -> tuple[Feedback, ...]:
@@ -46,8 +59,18 @@ def failures(attempt: AttemptRecord) -> tuple[Feedback, ...]:
     )
 
 
+def _bounded(entry: Feedback) -> Feedback:
+    lines = [clip(line, FEEDBACK_LINE_CHARS) for line in entry.lines[:FEEDBACK_ENTRY_LINES]]
+    cut = len(entry.lines) - FEEDBACK_ENTRY_LINES
+    if cut > 0:
+        lines.append(f"[{cut} more lines cut]")
+    return entry.model_copy(update={"lines": tuple(lines)})
+
+
 def history(attempts: Sequence[AttemptRecord]) -> tuple[Feedback, ...]:
-    return tuple(entry for attempt in attempts for entry in failures(attempt))
+    """The failures of the last few rejected attempts, oldest first."""
+    failed = [found for attempt in attempts if (found := failures(attempt))]
+    return tuple(_bounded(entry) for found in failed[-FEEDBACK_ATTEMPTS:] for entry in found)
 
 
 def notes(attempts: Sequence[AttemptRecord]) -> tuple[str, ...]:
@@ -57,15 +80,35 @@ def notes(attempts: Sequence[AttemptRecord]) -> tuple[str, ...]:
         for attempt in attempts
         if attempt.result is not None and attempt.result.next_context.strip()
     ]
-    return tuple(left[-NOTES:])
+    return tuple(clip(note, NOTE_CHARS) for note in left[-NOTES:])
 
 
 def answers(questions: Sequence[Question]) -> tuple[Answered, ...]:
+    """The last answered questions of a task, oldest first."""
+    given = [question for question in questions if question.answer is not None]
     return tuple(
-        Answered(question=question.text, answer=question.answer)
-        for question in questions
-        if question.answer is not None
+        Answered(
+            question=clip(question.text, QUESTION_CHARS),
+            answer=clip(question.answer or "", ANSWER_CHARS),
+        )
+        for question in given[-ANSWERS:]
     )
+
+
+def earlier_failure(attempts: Sequence[AttemptRecord]) -> AttemptRecord | None:
+    """The attempt before the last that the last is compared with for the stuck rule.
+
+    Attempts that never reached a verdict (a crash, a timeout, a fence, any infrastructure
+    failure) are passed over. An attempt that asked the owner ends the search: what the owner
+    said changed the task, so nothing before it counts.
+    """
+    for attempt in reversed(attempts[:-1]):
+        if asked(attempt):
+            return None
+        reached = attempt.state is AttemptState.REJECTED
+        if reached and attempt.failure_category is not FailureCategory.INFRASTRUCTURE:
+            return attempt
+    return None
 
 
 def repeats(earlier: AttemptRecord, latest: AttemptRecord) -> bool:

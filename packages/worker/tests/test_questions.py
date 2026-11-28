@@ -6,17 +6,24 @@ import sys
 import types
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
 from scripted import REPORT, ScriptedSandbox, writes
 
+from bundle_fixture import Bundle
+from records_fixture import make_task, move, submit_run
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Answered, Assignment, Feedback
-from relay_domain.questions import AskedQuestion, QuestionKind
+from relay_domain.questions import AskedQuestion, Asker, QuestionKind
 from relay_domain.results import ResultStatus
+from relay_domain.states import RunState, TaskState
+from relay_gateway.proxy_config import PROVIDER_KEY_ENV
+from relay_store.local import LocalStore
 from relay_worker import Report, SdkWorker
 from relay_worker.models import AssignmentFile
+from relay_worker.run import RefusedError, refuse_unless_ready
 from relay_worker.sdk_worker import AGENT_MAIN
 
 ASKED = {
@@ -183,3 +190,23 @@ def test_a_malformed_question_makes_the_report_invalid(
     sandbox = ScriptedSandbox(writes(BLOCKED | {"questions": questions}))
     with pytest.raises(WorkerCrashError, match=r"result\.json is invalid"):
         make_worker(sandbox).work(assignment)
+
+
+def test_a_waiting_run_whose_blocked_task_has_no_question_is_given_one_and_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStore(tmp_path / "store")
+    run_id = submit_run(store, Bundle())
+    run = store.run(run_id)
+    for later in (RunState.RUNNING, RunState.NEEDS_INPUT):
+        run = move(store, run, later)
+    task = make_task(store, run_id)
+    for step in (TaskState.READY, TaskState.BLOCKED):
+        task = move(store, task, step)
+    assert store.questions(run_id) == ()
+    monkeypatch.setattr("relay_worker.run.available", lambda: True)
+    monkeypatch.setenv(PROVIDER_KEY_ENV, "not-a-real-key")
+    with pytest.raises(RefusedError, match=r"waits for answers to: rust-implementation-0-1"):
+        refuse_unless_ready(store, run_id)
+    (question,) = store.questions(run_id)
+    assert (question.task_id, question.asked_by) == ("rust-implementation", Asker.CONTROLLER)

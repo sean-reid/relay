@@ -8,6 +8,7 @@ from sandbox_fixtures import net_mode as net_mode
 from slice_support import Submit, init_repo, submit_local_slice
 
 from cloud_fixtures import cloud as cloud
+from cloud_fixtures import cloud_environment as cloud_environment
 from cloud_fixtures import dynamo as dynamo
 from cloud_fixtures import dynamodb as dynamodb
 from cloud_fixtures import dynamodb_endpoint as dynamodb_endpoint

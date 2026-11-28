@@ -188,13 +188,10 @@ class _Session(Combining, Questioning):
     def _after_rejection(self, record: TaskRecord, attempt: AttemptRecord) -> None:
         """Take the step a rejection calls for, as the interrupted controller would have."""
         result = attempt.result
-        asks_owner = result is not None and (
-            result.status is ResultStatus.BLOCKED or result.needs_owner
-        )
         verdict = Verdict(checks=attempt.checks)
-        if asks_owner or verdict.passed:
-            if asks_owner:
-                self._ask_owner(attempt)
+        if result is not None and result.asks:
+            self._put_to_owner(record, attempt, attempt.detail)
+        elif verdict.passed:
             self._block(record, attempt.detail)
         elif verdict.transient:
             self._retry_infrastructure(record, attempt.detail)
@@ -334,11 +331,10 @@ class _Session(Combining, Questioning):
             return
         attempt = self._move(attempt, AttemptState.SUBMITTED, "the result arrived", result=result)
 
-        if result.status is ResultStatus.BLOCKED or result.needs_owner:
+        if result.asks:
             detail = f"the worker needs the owner: {result.summary}"
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
-            self._ask_owner(attempt)
-            self._block(record, detail)
+            self._put_to_owner(record, attempt, detail)
             return
         if result.status is ResultStatus.FAILED or result.candidate_commit is None:
             detail = f"the worker gave up: {result.summary}"
