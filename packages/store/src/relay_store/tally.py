@@ -1,4 +1,4 @@
-"""What a controller session knows of its run, kept so each save costs a fixed number of requests."""
+"""What a controller session knows of its run, kept so a task move costs a fixed number of requests."""
 
 from datetime import datetime
 
@@ -7,7 +7,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
-from relay_store.evidence import EvidenceStore, parse
+from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, names, parse
 from relay_store.records import Records
 from relay_store.summary import build, last_rationale, nanos_of, settled_nanos
 
@@ -17,8 +17,11 @@ OPEN = (AttemptState.CLAIMED, AttemptState.RUNNING)
 class Tally:
     """The task records, the settled cost per attempt, and the run, as one session has seen them.
 
-    `rebuild` reads everything once. After it, a task or run the session moved is taken as it
-    comes back from the store, and an attempt's evidence is read once when the attempt ends.
+    Open attempts are left out of the spend until they end.
+
+    `rebuild` reads everything, and the session calls it at every run move, so a run at rest
+    equals a fresh `summarise`. Between run moves a task the session moved is taken as it comes
+    back from the store, and an attempt's final evidence is read when the attempt ends.
     """
 
     def __init__(self, records: Records, evidence: EvidenceStore, run: RunRecord) -> None:
@@ -32,44 +35,44 @@ class Tally:
         self.stamp: datetime = run.updated_at
         self.started = False
 
-    def rebuild(self) -> str | None:
-        """Read the run, its tasks, its attempts, and its evidence. None, or the type of what
-        stopped the evidence being read, in which case the spend is the last saved one."""
+    def rebuild(self, rationale: str | None = None) -> str | None:
+        """Read the run, its tasks, its attempts, and its evidence, and seed the tally from them.
+
+        None, or the type of what stopped the evidence being read, in which case the spend is
+        the last saved one and the attempts it already holds are not counted again. Nothing is
+        taken until every read has succeeded; a read that fails and cannot be covered by the last
+        saved summary raises and leaves the tally as it was, still to be rebuilt.
+        """
         run_id = self.run.run_id
-        self.run = self.records.run(run_id)
-        self.tasks = {task.task_id: task for task in self.records.tasks(run_id)}
+        run = self.records.run(run_id)
+        tasks = {task.task_id: task for task in self.records.tasks(run_id)}
         attempts = [
-            attempt for task_id in self.tasks for attempt in self.records.attempts(run_id, task_id)
+            attempt for task_id in tasks for attempt in self.records.attempts(run_id, task_id)
         ]
-        self.stamp = max(
-            [self.run.updated_at, *(t.updated_at for t in self.tasks.values())]
+        stamp = max(
+            [run.updated_at, *(t.updated_at for t in tasks.values())]
             + [attempt.updated_at for attempt in attempts]
         )
-        self.rationale = None
-        self.started = True
+        settled: dict[str, int]
+        problem = None
         try:
             found = settled_nanos(self.evidence, run_id, attempts)
-            self.settled = {
-                attempt.attempt_id: found[attempt.attempt_id]
-                for attempt in attempts
-                if attempt.state not in OPEN
-            }
-            self.carried = 0
+            settled = {a.attempt_id: found[a.attempt_id] for a in attempts if a.state not in OPEN}
+            carried = 0
         except Exception as error:
             last = self.records.summaries([run_id]).get(run_id)
-            self.settled = {}
-            self.carried = 0 if last is None else to_nanos(last.settled_usd)
-            return type(error).__name__
-        return None
+            settled = {a.attempt_id: 0 for a in attempts if a.state not in OPEN}
+            carried = 0 if last is None else to_nanos(last.settled_usd)
+            problem = type(error).__name__
+        self.run, self.tasks, self.stamp = run, tasks, stamp
+        self.settled, self.carried = settled, carried
+        self.rationale = rationale
+        self.started = True
+        return problem
 
     def moved_task(self, task: TaskRecord) -> None:
         self.tasks[task.task_id] = task
         self.stamp = max(self.stamp, task.updated_at)
-
-    def moved_run(self, run: RunRecord, rationale: str) -> None:
-        self.run = run
-        self.rationale = rationale
-        self.stamp = max(self.stamp, run.updated_at)
 
     def moved_attempt(self, attempt: AttemptRecord) -> None:
         self.stamp = max(self.stamp, attempt.updated_at)
@@ -78,14 +81,18 @@ class Tally:
         return attempt.attempt_id in self.settled
 
     def ended(self, attempt: AttemptRecord) -> None:
-        """Read the attempt's evidence, once. A read that fails raises and is tried again at the
-        attempt's next move."""
-        if attempt.attempt_id in self.settled:
-            return
+        """Read the attempt's evidence. Only a final record of this attempt is taken; one that is
+        absent, damaged, another attempt's, or still provisional leaves the attempt unknown, to be
+        read again at its next move. A read that fails raises."""
         found = self.evidence.read_one(attempt.run_id, attempt.task_id, attempt.attempt_id)
-        self.settled[attempt.attempt_id] = (
-            0 if found is None or found.body is None else nanos_of(parse(found.body))
-        )
+        data = None if found is None or found.body is None else parse(found.body)
+        if (
+            data is None
+            or not names(data, attempt.run_id, attempt.task_id, attempt.attempt_id)
+            or data.get("detail") == PROVISIONAL_DETAIL
+        ):
+            return
+        self.settled[attempt.attempt_id] = nanos_of(data)
 
     def summary(self) -> RunSummary:
         return build(

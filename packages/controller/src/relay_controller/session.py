@@ -127,8 +127,7 @@ class Session:
             rationale=rationale,
             evidence=evidence,
         )
-        self.tally.moved_run(self.record, rationale)
-        self._summarise()
+        self._summarise(rebuild=True, rationale=rationale)
         return self.record
 
     def _move[R: (TaskRecord, AttemptRecord)](
@@ -166,10 +165,10 @@ class Session:
         except Exception as error:
             self._say(f"the evidence of {attempt.attempt_id} was not read ({type(error).__name__})")
 
-    def _summarise(self, rebuild: bool = False) -> None:
+    def _summarise(self, rebuild: bool = False, rationale: str | None = None) -> None:
         """Save the run's summary. A failure is printed with its type only; the next save repairs it."""
         try:
-            problem = self.tally.rebuild() if rebuild or not self.tally.started else None
+            problem = self.tally.rebuild(rationale) if rebuild or not self.tally.started else None
             if problem:
                 self._say(f"the evidence was not read ({problem}); the summary keeps its spend")
             self.records.save_summary(self.tally.summary())

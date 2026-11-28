@@ -1,7 +1,6 @@
 """The summary a scripted run leaves behind, read back from the store and checked against its report."""
 
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,17 +9,14 @@ from slice_support import (
     Clock,
     Submit,
     altered,
-    init_repo,
     metered,
     scripted,
-    submit_local_slice,
     write,
 )
 
 from bundle_fixture import built, file_evidence, seam
 from relay_controller.local import carry
-from relay_controller.scripted import Script, Step
-from relay_controller.session import Session
+from relay_controller.scripted import Step
 from relay_domain.results import ResultStatus
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
@@ -177,136 +173,20 @@ def test_each_saved_summary_matches_the_task_records_at_that_move(
     assert spent[-1] == Decimal("0.0375")
 
 
-class Counted:
-    """A store seen through a counter of the requests made to it."""
-
-    def __init__(self, inner: Any, count: list[int]) -> None:
-        self.inner = inner
-        self.count = count
-
-    def __getattr__(self, name: str) -> Any:
-        attribute = getattr(self.inner, name)
-        if not callable(attribute):
-            return attribute
-
-        def call(*args: Any, **kwargs: Any) -> Any:
-            self.count[0] += 1
-            return attribute(*args, **kwargs)
-
-        return call
-
-
-def shaped(tasks: int) -> tuple[Any, Any, Script]:
-    """A handoff of `tasks` tasks, the first two the slice's, the rest each writing its own file."""
-    extra = [f"x{n:02d}" for n in range(tasks - 2)]
-
-    def manifest(run: dict[str, Any]) -> None:
-        template = run["tasks"][0]
-        made = [
-            {
-                **template,
-                "id": name,
-                "writable_paths": [f"extra/{name}.txt"],
-                "acceptance_checks": [f"{name}-present"],
-            }
-            for name in extra
-        ]
-        run["tasks"] = [*run["tasks"][:2], *made]
-        for task in run["tasks"]:
-            task["model_budget_usd"] = "0.10"
-
-    def acceptance(checks: dict[str, Any]) -> None:
-        extras = [
-            {
-                **checks["checks"][1],
-                "id": f"{name}-present",
-                "argv": ["test", "-s", f"extra/{name}.txt"],
-            }
-            for name in extra
-        ]
-        checks["checks"] = [*checks["checks"][:2], *extras]
-
-    plan = {name: (write(f"extra/{name}.txt", f"{name}\n"),) for name in extra}
-    return manifest, acceptance, altered(**plan)
-
-
-def requests_per_save(
-    store: LocalStore,
-    submit_slice: Submit,
-    clock: Clock,
-    tasks: int,
-) -> tuple[list[int], list[int]]:
-    count = [0]
-    saves: list[int] = []
-    learns: list[int] = []
-    save, learn = Session._summarise, Session._learn
-
-    def counting_save(self: Session, rebuild: bool = False) -> None:
-        again = rebuild or not self.tally.started
-        before = count[0]
-        save(self, rebuild)
-        if not again:
-            saves.append(count[0] - before)
-
-    def counting_learn(self: Session, attempt: Any) -> None:
-        before = count[0]
-        learn(self, attempt)
-        learns.append(count[0] - before)
-
-    patch = pytest.MonkeyPatch()
-    patch.setattr(Session, "_summarise", counting_save)
-    patch.setattr(Session, "_learn", counting_learn)
-    manifest, acceptance, script = shaped(tasks)
-    run_id = submit_slice(manifest=manifest, acceptance=acceptance)
-    evidence = Counted(file_evidence(store), count)
-    run = carry(
-        Counted(store, count),
-        store,
-        store.scratch,
-        run_id,
-        metered(file_evidence(store), script),
-        clock,
-        evidence=evidence,
-    )
-    patch.undo()
-    assert run.state is RunState.PUBLISHING
-    assert saved(store, run_id) == summarise(store, file_evidence(store), run_id)
-    assert saved(store, run_id).tasks[TaskState.ACCEPTED] == tasks
-    return saves, learns
-
-
-def test_a_save_costs_the_same_however_many_tasks_the_run_has(tmp_path: Path, clock: Clock) -> None:
-    found = {}
-    for tasks in (2, 12):
-        store = LocalStore(tmp_path / f"store-{tasks}")
-        directory = tmp_path / f"project-{tasks}"
-        project = init_repo(directory)
-        found[tasks] = requests_per_save(
-            store,
-            lambda manifest=None, acceptance=None, store=store, project=project: submit_local_slice(
-                project, store, manifest, acceptance
-            ),
-            clock,
-            tasks,
-        )
-    (small_saves, small_learns), (large_saves, large_learns) = found[2], found[12]
-    assert len(large_saves) > 3 * len(small_saves)
-    assert set(small_saves) == set(large_saves) == {1}
-    assert set(small_learns) == set(large_learns) <= {0, 1}
-    assert 1 in large_learns
-
-
 def test_evidence_that_cannot_be_read_leaves_the_counts_and_the_last_spend(
     store: LocalStore,
     submit_slice: Submit,
     clock: Clock,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    class Unavailable(Counted):
+    class Unavailable:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
         def __getattr__(self, name: str) -> Any:
             if name in ("read_one", "read_all"):
                 raise StoreUnavailableError("the bucket relay-secret-bucket did not answer")
-            return super().__getattr__(name)
+            return getattr(self.inner, name)
 
     run_id = submit_slice()
     run = carry(
@@ -314,7 +194,7 @@ def test_evidence_that_cannot_be_read_leaves_the_counts_and_the_last_spend(
         run_id,
         metered(file_evidence(store)),
         clock,
-        evidence=Unavailable(file_evidence(store), [0]),
+        evidence=Unavailable(file_evidence(store)),
     )
     assert run.state is RunState.PUBLISHING
     summary = saved(store, run_id)

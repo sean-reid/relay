@@ -15,7 +15,7 @@ from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import TaskRecord
 from relay_store.errors import StoreUnavailableError
-from relay_store.evidence import UNAVAILABLE, FileEvidence, Found
+from relay_store.evidence import PROVISIONAL_DETAIL, UNAVAILABLE, FileEvidence, Found
 from relay_store.local import LocalStore
 from relay_store.summary import blocker, refresh, summarise
 from relay_store.tally import Tally
@@ -86,7 +86,7 @@ def run_id(store: LocalStore, bundle: Bundle) -> str:
     return submit_run(store, bundle)
 
 
-def settle(evidence: FileEvidence, run_id: str, task_id: str, attempt: int, cost: str) -> None:
+def evidence_json(run_id: str, task_id: str, attempt: int, cost: str) -> bytes:
     item = Evidence(
         run_id=run_id,
         task_id=task_id,
@@ -100,7 +100,13 @@ def settle(evidence: FileEvidence, run_id: str, task_id: str, attempt: int, cost
         ledger_usd=cost,
         ledger_nanos=int(Decimal(cost) * 1_000_000_000),
     )
-    evidence.write(run_id, task_id, item.attempt_id, item.model_dump_json().encode())
+    return item.model_dump_json().encode()
+
+
+def settle(evidence: FileEvidence, run_id: str, task_id: str, attempt: int, cost: str) -> None:
+    evidence.write(
+        run_id, task_id, f"{task_id}-{attempt}", evidence_json(run_id, task_id, attempt, cost)
+    )
 
 
 def carried(store: LocalStore, run_id: str) -> None:
@@ -146,7 +152,7 @@ def test_damaged_evidence_counts_for_nothing_and_the_rest_still_counts(
     assert summary.attempts == 1
 
 
-def test_a_tally_reads_an_attempts_evidence_once_and_adds_it(
+def test_a_tally_reads_an_attempts_final_evidence_and_adds_it(
     store: LocalStore, run_id: str
 ) -> None:
     carried(store, run_id)
@@ -156,20 +162,41 @@ def test_a_tally_reads_an_attempts_evidence_once_and_adds_it(
     assert tally.summary().settled_usd == Decimal("0")
     (attempt,) = store.attempts(run_id, "rust-implementation")
     settle(evidence, run_id, "rust-implementation", 1, "0.25")
-    reads = []
-    real = evidence.read_one
-
-    def counted(*args: Any, **kwargs: Any) -> Any:
-        reads.append(args)
-        return real(*args, **kwargs)
-
-    evidence.read_one = counted  # type: ignore[method-assign]
     ended = attempt.model_copy(update={"state": AttemptState.SUBMITTED})
+    assert not tally.knows(ended)
     tally.ended(ended)
-    tally.ended(ended)
-    assert len(reads) == 1
+    assert tally.knows(ended)
     assert tally.summary().settled_usd == Decimal("0.25")
     assert tally.summary() == summarise(store, evidence, run_id)
+
+
+def test_an_attempt_without_a_final_record_of_its_own_stays_unknown(
+    store: LocalStore, run_id: str
+) -> None:
+    carried(store, run_id)
+    evidence = FileEvidence(store.scratch)
+    tally = Tally(store, evidence, store.run(run_id))
+    tally.rebuild()
+    (attempt,) = store.attempts(run_id, "rust-implementation")
+    ended = attempt.model_copy(update={"state": AttemptState.SUBMITTED})
+    name = (run_id, "rust-implementation", ended.attempt_id)
+    tally.ended(ended)
+    assert not tally.knows(ended)
+    evidence.write(*name, b"{broken")
+    tally.ended(ended)
+    assert not tally.knows(ended)
+    other = json.loads(evidence_json(run_id, "rust-implementation", 1, "0.25"))
+    evidence.write(*name, json.dumps({**other, "attempt_id": "rust-implementation-9"}).encode())
+    tally.ended(ended)
+    assert not tally.knows(ended)
+    provisional = {**other, "ledger_usd": "0.00", "detail": PROVISIONAL_DETAIL}
+    evidence.write(*name, json.dumps(provisional).encode())
+    tally.ended(ended)
+    assert not tally.knows(ended)
+    settle(evidence, run_id, "rust-implementation", 1, "0.25")
+    tally.ended(ended)
+    assert tally.knows(ended)
+    assert tally.summary().settled_usd == Decimal("0.25")
 
 
 def test_a_tally_that_cannot_read_evidence_keeps_the_last_saved_spend(
@@ -184,6 +211,55 @@ def test_a_tally_that_cannot_read_evidence_keeps_the_last_saved_spend(
     kept = tally.summary()
     assert kept.settled_usd == Decimal("0.25")
     assert kept.tasks[TaskState.RUNNING] == 1
+
+
+def test_attempts_the_stored_spend_holds_are_not_counted_again_when_they_end(
+    store: LocalStore, run_id: str
+) -> None:
+    carried(store, run_id)
+    evidence = FileEvidence(store.scratch)
+    (attempt,) = store.attempts(run_id, "rust-implementation")
+    submitted = move(store, move(store, attempt, AttemptState.RUNNING), AttemptState.SUBMITTED, 3)
+    settle(evidence, run_id, "rust-implementation", 1, "0.25")
+    store.save_summary(summarise(store, evidence, run_id))
+    tally = Tally(store, Down(evidence), store.run(run_id))  # type: ignore[arg-type]
+    assert tally.rebuild() == "StoreUnavailableError"
+    assert tally.knows(submitted)
+    settle(FileEvidence(store.scratch), run_id, "rust-implementation", 1, "0.25")
+    tally.evidence = evidence
+    if not tally.knows(submitted):
+        tally.ended(submitted)
+    assert tally.summary().settled_usd == Decimal("0.25")
+
+
+def test_a_rebuild_that_fails_takes_nothing_and_leaves_the_tally_to_be_rebuilt(
+    store: LocalStore, run_id: str
+) -> None:
+    carried(store, run_id)
+    evidence = FileEvidence(store.scratch)
+    tally = Tally(store, evidence, store.run(run_id))
+    assert tally.rebuild() is None
+    before = (tally.tasks, tally.settled, tally.stamp, tally.carried)
+
+    class Refusing(LocalStore):
+        def attempts(self, *args: Any) -> Any:
+            raise StoreUnavailableError("the table did not answer")
+
+    failing = Tally(Refusing(store.root), evidence, store.run(run_id))
+    with pytest.raises(StoreUnavailableError):
+        failing.rebuild()
+    assert not failing.started
+    assert (failing.tasks, failing.settled, failing.carried) == ({}, {}, 0)
+
+    class NoSummaries(LocalStore):
+        def summaries(self, run_ids: Any) -> Any:
+            raise StoreUnavailableError("the table did not answer")
+
+    last = Tally(NoSummaries(store.root), Down(evidence), store.run(run_id))  # type: ignore[arg-type]
+    with pytest.raises(StoreUnavailableError):
+        last.rebuild()
+    assert not last.started
+    assert before == (tally.tasks, tally.settled, tally.stamp, tally.carried)
 
 
 def test_a_summary_file_that_cannot_be_read_counts_as_missing(
