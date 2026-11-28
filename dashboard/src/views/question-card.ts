@@ -203,7 +203,10 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
         notice.dataset["key"] = `error:${key}`;
         slot.append(notice);
         notice.focus({ preventScroll: true });
-      } else if (next.kind === "open" && before.kind === "sending") {
+      } else if (
+        (next.kind === "open" && before.kind === "sending") ||
+        (next.kind === "sending" && before.kind === "failed")
+      ) {
         send.focus({ preventScroll: true });
       }
     },

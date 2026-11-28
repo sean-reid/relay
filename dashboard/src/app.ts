@@ -75,6 +75,7 @@ export class App {
   private nav: HTMLElement | null = null;
   private signedIn = false;
   private waiting: number | null = null;
+  private current: Route["name"] | null = null;
   private badge: HTMLElement | null = null;
   private badgeText: HTMLElement | null = null;
   private badgePoller: Poller | null = null;
@@ -229,7 +230,8 @@ export class App {
       if (link.dataset["tab"] === tab) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    if (route.name !== "questions") this.badgePoller?.refreshNow();
+    if (this.current === "questions" && route.name !== "questions") this.badgePoller?.refreshNow();
+    this.current = route.name;
     const heading = this.main.querySelector("h1");
     document.title = `${heading?.textContent ?? "relay"} - relay`;
     this.main.focus({ preventScroll: true });

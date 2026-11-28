@@ -147,7 +147,7 @@ export function questionsScreen(ctx: Ctx): Screen {
       header.sub.textContent = items === null ? "loading" : waitingLine(waiting());
       renderStatus();
       if (items !== null) reconcile();
-      ctx.reportWaiting(items === null ? null : waiting());
+      if (items !== null) ctx.reportWaiting(waiting());
     } catch (failure) {
       console.error("questions render failed", failure);
       swap(status, errorNotice(failure, { retry, signIn }));
