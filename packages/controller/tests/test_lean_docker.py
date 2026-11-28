@@ -57,7 +57,7 @@ NOT_THEOREM = [(P, ""), (F, "kind: not a theorem"), (P, ""), (P, "")]
         ("sorry_direct", SORRY),
         ("sorry_helper", SORRY),
         ("axiom_added", [(P, ""), (P, ""), (F, "axioms: other"), (P, "")]),
-        ("native_decide", [(P, ""), (P, ""), (F, "axioms: Lean.ofReduceBool"), (P, "")]),
+        ("native_decide", [(P, ""), (P, ""), (F, "axioms: other"), (P, "")]),
         ("statement_weakened", CHANGED),
         ("statement_other_type", CHANGED),
         ("statement_extra_hypothesis", CHANGED),
@@ -101,7 +101,7 @@ def test_a_compile_error_shows_the_compilers_messages_and_nothing_else(
     )
     build, *rest = records
     assert build.outcome is F
-    assert "unknown identifier 'nope'" in build.detail
+    assert "Unknown identifier `nope`" in build.detail
     assert [r.outcome for r in rest] == [N, N, N]
     assert all(r.detail == "the build did not pass" for r in rest)
 
