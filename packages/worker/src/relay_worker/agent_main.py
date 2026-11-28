@@ -19,6 +19,7 @@ from claude_agent_sdk import (
     query,
 )
 
+EARLIER_ATTEMPTS = "earlier-attempts"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 BLANKED = (
     "ANTHROPIC_API_KEY",
@@ -68,6 +69,9 @@ def _said(entry: dict[str, str]) -> str:
 def _failed(feedback: list[dict[str, Any]]) -> str:
     lines = ["Earlier attempts at this task failed these checks:"]
     for entry in feedback:
+        if entry["check_id"] == EARLIER_ATTEMPTS:
+            lines.append(_list(entry["lines"]))
+            continue
         lines.append(f"- attempt {entry['attempt']}, check {entry['check_id']}:")
         lines.append(_list(entry["lines"], "  "))
     return "\n".join(lines)

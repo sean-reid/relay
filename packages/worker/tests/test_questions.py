@@ -13,10 +13,12 @@ import pytest
 from scripted import REPORT, ScriptedSandbox, writes
 
 from bundle_fixture import Bundle
-from records_fixture import make_task, move, submit_run
+from records_fixture import T0, damage, make_task, move, submit_run
+from relay_controller.feedback import EARLIER_ENTRY
+from relay_controller.questions import blocked_question
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Answered, Assignment, Feedback
-from relay_domain.questions import AskedQuestion, Asker, QuestionKind
+from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.states import RunState, TaskState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
@@ -112,6 +114,42 @@ def test_the_prompt_carries_the_notes_and_the_answers(
         in text
     )
     assert "failed these checks" not in text
+
+
+def test_the_prompt_renders_an_omitted_answers_marker_as_a_plain_line(
+    agent_main: types.ModuleType, assignment: Assignment
+) -> None:
+    held = replace(
+        assignment,
+        answers=(
+            Answered(question="2 earlier answers not shown", answer=""),
+            Answered(question="Which wins?", answer="The brief"),
+        ),
+    )
+    text = agent_main.prompt(described(held))
+    assert (
+        "The owner answered your earlier questions:\n"
+        "- 2 earlier answers not shown\n"
+        "- Question: Which wins?\n"
+        "  Answer: The brief"
+    ) in text
+
+
+def test_the_prompt_renders_the_omitted_attempts_marker_as_a_plain_line(
+    agent_main: types.ModuleType, assignment: Assignment
+) -> None:
+    feedback = (
+        Feedback(attempt=2, check_id=EARLIER_ENTRY, lines=("2 earlier attempts not shown",)),
+        Feedback(attempt=3, check_id="held-proof", lines=("case-1: expected 1",)),
+    )
+    text = agent_main.prompt(described(replace(assignment, feedback=feedback)))
+    assert (
+        "Earlier attempts at this task failed these checks:\n"
+        "- 2 earlier attempts not shown\n"
+        "- attempt 3, check held-proof:\n"
+        "  - case-1: expected 1"
+    ) in text
+    assert "check earlier-attempts" not in text
 
 
 def test_the_prompt_leaves_out_what_a_first_attempt_does_not_have(
@@ -210,3 +248,47 @@ def test_a_waiting_run_whose_blocked_task_has_no_question_is_given_one_and_refus
         refuse_unless_ready(store, run_id)
     (question,) = store.questions(run_id)
     assert (question.task_id, question.asked_by) == ("rust-implementation", Asker.CONTROLLER)
+
+
+def blocked_run(store: LocalStore, tasks: tuple[str, ...]) -> tuple[str, list[Question]]:
+    run_id = submit_run(store, Bundle())
+    run = store.run(run_id)
+    for later in (RunState.RUNNING, RunState.NEEDS_INPUT):
+        run = move(store, run, later)
+    asked = []
+    for task_id in tasks:
+        task = make_task(store, run_id, task_id)
+        for step in (TaskState.READY, TaskState.BLOCKED):
+            task = move(store, task, step)
+        asked.append(blocked_question(task, "stuck", [], T0))
+    store.ask(asked)
+    return run_id, asked
+
+
+def refused(store: LocalStore, run_id: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr("relay_worker.run.available", lambda: True)
+    monkeypatch.setenv(PROVIDER_KEY_ENV, "not-a-real-key")
+    with pytest.raises(RefusedError) as caught:
+        refuse_unless_ready(store, run_id)
+    return str(caught.value)
+
+
+def test_a_run_with_waiting_and_damaged_questions_names_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStore(tmp_path / "store")
+    run_id, (waiting, broken) = blocked_run(store, ("alpha", "beta"))
+    damage(store, broken)
+    assert refused(store, run_id, monkeypatch) == (
+        f"run {run_id} waits for answers to: {waiting.question_id}; "
+        f"cannot read: {broken.question_id}"
+    )
+
+
+def test_a_run_with_only_a_damaged_question_says_it_cannot_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStore(tmp_path / "store")
+    run_id, (broken,) = blocked_run(store, ("alpha",))
+    damage(store, broken)
+    assert refused(store, run_id, monkeypatch) == f"run {run_id} cannot read: {broken.question_id}"
