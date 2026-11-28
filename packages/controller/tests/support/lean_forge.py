@@ -67,10 +67,22 @@ class Forge:
             known[prefix] = current = fresh
         return current
 
+    @staticmethod
+    def _shape(body: dict[str, Any]) -> dict[str, Any]:
+        """`body` without what the checkers ignore: binder names, binder info and nondep."""
+        return {
+            tag: {k: v for k, v in value.items() if k not in ("name", "binderInfo", "nondep")}
+            if tag in ("lam", "forallE", "letE")
+            else value
+            for tag, value in body.items()
+        }
+
     def expr(self, **body: Any) -> int:
-        """The id of an expression, reusing an identical record or appending a new one."""
+        """The id of an expression, reusing an equal record or appending a new one."""
         for item in self.records:
-            if "ie" in item and {k: v for k, v in item.items() if k != "ie"} == body:
+            if "ie" in item and self._shape(
+                {k: v for k, v in item.items() if k != "ie"}
+            ) == self._shape(body):
                 return int(item["ie"])
         fresh = self._count("ie")
         self.records.append({"ie": fresh, **body})

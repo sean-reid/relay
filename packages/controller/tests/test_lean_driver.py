@@ -1,0 +1,263 @@
+"""The container driver's own decisions, run in this process with the Lean programs replaced."""
+
+import importlib.util
+import json
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from relay_controller import lean_steps
+
+IMAGE = Path(__file__).parents[3] / "images" / "lean" / "relay-lean"
+REAL = Path(__file__).parent / "lean_exports" / "add_comm.ndjson"
+
+
+@pytest.fixture
+def driver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    inputs, outputs = tmp_path / "in", tmp_path / "out"
+    inputs.mkdir()
+    outputs.mkdir()
+    monkeypatch.setenv("RELAY_IN", str(inputs))
+    monkeypatch.setenv("RELAY_OUT", str(outputs))
+    monkeypatch.syspath_prepend(str(IMAGE))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    spec = importlib.util.spec_from_file_location("relay_driver_under_test", IMAGE / "driver.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    yield module
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
+
+def checker(tmp_path: Path, body: str) -> str:
+    path = tmp_path / "checker.sh"
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_the_drivers_exit_codes_are_the_ones_the_controller_reads(driver: Any) -> None:
+    assert driver.EXIT_TRUSTED_UNUSABLE == lean_steps.EXIT_TRUSTED_UNUSABLE
+    assert driver.EXIT_BUDGET_SPENT == lean_steps.EXIT_BUDGET_SPENT
+    assert driver.EXIT_EXPORT_FAILED == lean_steps.EXIT_EXPORT_FAILED
+    assert driver.EXIT_COMPILE_FAILED == lean_steps.EXIT_COMPILE_FAILED
+
+
+@pytest.mark.parametrize(
+    ("body", "accepted"),
+    [("exit 0", True), ("exit 1", False), ("exit 101", False), ("kill -SEGV $$", False)],
+)
+def test_the_checker_is_believed_only_when_it_exits_cleanly(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, accepted: bool
+) -> None:
+    monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, body))
+    budget = driver.Budget(30)
+    assert driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", budget) is accepted
+
+
+def test_a_checker_that_runs_past_the_budget_is_killed_and_rejected(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / "survived"
+    monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, f"sleep 60; touch {marker}"))
+    started = time.monotonic()
+    budget = driver.Budget(5)
+    assert driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", budget) is False
+    assert time.monotonic() - started < 5
+    time.sleep(0.5)
+    assert not marker.exists()
+
+
+def test_the_checker_is_given_the_allowed_axioms_and_the_canonical_file(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, "exit 0"))
+    driver._nanoda(tmp_path / "x.export", ["propext"], tmp_path / "n.json", driver.Budget(30))
+    config = json.loads((tmp_path / "n.json").read_text())
+    assert config["export_file_path"] == str(tmp_path / "x.export")
+    assert config["permitted_axioms"] == ["propext"]
+    assert config["unpermitted_axiom_hard_error"] is True
+
+
+def fake_trusted(driver: Any, monkeypatch: pytest.MonkeyPatch, names: list[Any]) -> None:
+    """The trusted side finds `names` and exports the real `Nat.add_comm` closure."""
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: names)
+
+    def export(root: Path, module: str, wanted: Any, destination: Path, budget: Any = None) -> bool:
+        shutil.copyfile(REAL, destination)
+        return True
+
+    monkeypatch.setattr(driver, "_export", export)
+
+
+def verdict_of(driver: Any) -> str | None:
+    path = driver.OUT / "verdict.txt"
+    return path.read_text() if path.exists() else None
+
+
+def test_a_reference_without_the_target_is_a_trusted_side_fault_not_a_malformed_export(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_trusted(driver, monkeypatch, [["No", "Such", "Theorem"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+    assert verdict_of(driver) is None
+
+
+def test_a_reference_that_cannot_be_read_is_a_trusted_side_fault(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["Nat", "add_comm"]])
+
+    def junk(root: Path, module: str, wanted: Any, destination: Path, budget: Any = None) -> bool:
+        destination.write_text("not an export\n")
+        return True
+
+    monkeypatch.setattr(driver, "_export", junk)
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+
+
+def test_a_candidate_that_cannot_be_read_is_written_as_a_malformed_export(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    (driver.IN / "proof.export").write_text("not an export\n")
+    assert driver.verify(60, []) == 0
+    assert verdict_of(driver) == "export=malformed\n"
+
+
+def test_a_candidate_that_is_too_large_is_written_as_too_large(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    original = driver.exportcheck.read
+
+    def read(path: str, interner: Any, max_bytes: int = 1 << 30, canonical: Any = None) -> Any:
+        small = 1000 if path.endswith("proof.export") else max_bytes
+        return original(path, interner, small, canonical)
+
+    monkeypatch.setattr(driver.exportcheck, "read", read)
+    assert driver.verify(60, []) == 0
+    assert verdict_of(driver) == "export=too_large\n"
+
+
+def test_an_honest_candidate_is_judged_on_every_property_and_the_checker_reads_the_canonical_copy(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    seen: list[str] = []
+
+    def accept(export: Path, allowed: list[str], config: Path, budget: Any) -> bool:
+        seen.append(export.name)
+        return True
+
+    monkeypatch.setattr(driver, "_nanoda", accept)
+    assert driver.verify(60, []) == 0
+    assert verdict_of(driver) == (
+        "export=ok\nkind=ok\nstatement=ok\ndeclarations=ok\naxioms=ok\nkernel=ok\n"
+    )
+    assert seen == ["canonical.export"]
+
+
+def test_a_verify_step_that_runs_past_its_budget_exits_with_the_budget_code(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def slow(root: Path, budget: Any = None) -> list[Any]:
+        time.sleep(30)
+        return []
+
+    monkeypatch.setattr(driver, "_trusted", slow)
+    started = time.monotonic()
+    assert driver.verify(6, []) == driver.EXIT_BUDGET_SPENT
+    assert time.monotonic() - started < 6
+
+
+def test_a_program_that_runs_past_the_budget_is_killed_with_its_children(
+    driver: Any, tmp_path: Path
+) -> None:
+    marker = tmp_path / "survived"
+    budget = driver.Budget(2)
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    with pytest.raises(driver.BudgetSpentError):
+        driver._run(["sh", "-c", f"(sleep 5; touch {marker}) & wait"], budget=budget)
+    time.sleep(0.5)
+    process = subprocess.run(["pgrep", "-f", f"touch {marker}"], capture_output=True, check=False)
+    assert process.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [["a.b"], ["«a»"], ["a»"], [""], [], "a", ["a", 1.5], ["a", None], ["a", True], ["a"] * 300],
+)
+def test_a_target_name_that_could_be_misread_is_refused(driver: Any, parts: Any) -> None:
+    assert driver._plain(parts) is None
+
+
+@pytest.mark.parametrize(
+    "parts", [["Nat", "add_comm"], ["_private", "Init", 0, "x"], ["Ωmega", "name"]]
+)
+def test_an_ordinary_target_name_is_kept(driver: Any, parts: Any) -> None:
+    assert driver._plain(parts) == parts
+
+
+def test_a_trusted_file_whose_theorem_has_a_dotted_part_is_unusable(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def listed(argv: list[str], extra: str = "", budget: Any = None, **options: Any) -> Any:
+        return subprocess.CompletedProcess(argv, 0, '["Foo","bar"]\n["a.b"]\n', "")
+
+    monkeypatch.setattr(driver, "_run", listed)
+    assert driver._targets(tmp_path) is None
+
+
+def test_a_trusted_file_with_no_targets_or_too_many_is_unusable(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for lines in ("", "\n".join(f'["t{i}"]' for i in range(driver.MAX_TARGETS + 1))):
+
+        def listed(
+            argv: list[str], extra: str = "", budget: Any = None, _l: str = lines, **o: Any
+        ) -> Any:
+            return subprocess.CompletedProcess(argv, 0, _l, "")
+
+        monkeypatch.setattr(driver, "_run", listed)
+        assert driver._targets(tmp_path) is None
+
+
+def test_the_build_step_reports_each_way_it_can_stop(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: None)
+    assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    monkeypatch.setattr(driver, "_compile", lambda *a, **k: False)
+    assert driver.build() == driver.EXIT_COMPILE_FAILED
+    monkeypatch.setattr(driver, "_compile", lambda *a, **k: True)
+    monkeypatch.setattr(
+        driver, "_export", lambda *a, **k: (driver.OUT / "proof.export").touch() or False
+    )
+    assert driver.build() == driver.EXIT_EXPORT_FAILED
+    monkeypatch.setattr(
+        driver, "_export", lambda *a, **k: (driver.OUT / "proof.export").touch() or True
+    )
+    assert driver.build() == 0
+
+
+def test_the_driver_refuses_arguments_it_does_not_know(driver: Any) -> None:
+    assert driver.main([]) == 2
+    assert driver.main(["verify"]) == 2
+    assert driver.main(["verify", "soon"]) == 2
+    assert driver.main(["build", "extra"]) == 2

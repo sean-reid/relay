@@ -114,10 +114,14 @@ def test_a_build_that_compiled_but_left_no_export_fails_the_challenge_alone() ->
     assert found["lean-axioms"][0] is CheckOutcome.NOT_RUN
 
 
-def test_a_build_that_ran_out_of_time_is_inconclusive_and_its_text_is_fixed() -> None:
-    build = Step(Ended.TIMED_OUT, None, "timed out after 100 seconds")
+def test_a_build_that_ran_out_of_time_fails_and_its_text_is_fixed() -> None:
+    build = Step(Ended.TIMED_OUT, None, "the build timed out after 100 seconds")
     found = results(ALL, build, b"partial output", False, None, None)
-    assert found["lean-build"] == (CheckOutcome.INCONCLUSIVE, None, "timed out after 100 seconds")
+    assert found["lean-build"] == (
+        CheckOutcome.FAILED,
+        None,
+        "the build timed out after 100 seconds",
+    )
 
 
 def test_a_build_killed_by_the_memory_limit_shows_no_compiler_text() -> None:
@@ -132,13 +136,16 @@ def test_a_proof_file_that_is_too_large_says_so_and_is_not_called_missing() -> N
     assert found["lean-build"] == (CheckOutcome.FAILED, None, "the proof file is too large")
 
 
-def test_a_verify_step_that_timed_out_is_inconclusive_for_the_three_it_serves() -> None:
-    verify = Step(Ended.TIMED_OUT, None, "timed out after 400 seconds")
+def test_a_verify_step_that_timed_out_fails_the_three_it_serves() -> None:
+    verify = Step(Ended.TIMED_OUT, None, "the verification timed out after 400 seconds")
     found = results(ALL, PASSED, b"", True, verify, None)
     assert found["lean-build"][0] is CheckOutcome.PASSED
-    assert {found[i][0] for i in ("lean-challenge", "lean-axioms", "lean-recheck")} == {
-        CheckOutcome.INCONCLUSIVE
-    }
+    for check in ("lean-challenge", "lean-axioms", "lean-recheck"):
+        assert found[check] == (
+            CheckOutcome.FAILED,
+            None,
+            "the verification timed out after 400 seconds",
+        )
 
 
 def test_a_verify_step_that_ran_out_of_memory_fails_like_the_python_path_does() -> None:
@@ -147,9 +154,43 @@ def test_a_verify_step_that_ran_out_of_memory_fails_like_the_python_path_does() 
     assert found["lean-recheck"] == (CheckOutcome.FAILED, 137, "killed by the memory limit")
 
 
-def test_a_verify_step_that_leaves_no_verdict_fails_with_a_fixed_line() -> None:
-    found = results(ALL, PASSED, b"", True, Step(Ended.FAILED, 4), None)
-    assert found["lean-challenge"] == (CheckOutcome.FAILED, 4, "export: malformed")
+def test_a_verify_step_that_exits_cleanly_with_no_readable_verdict_is_an_image_fault() -> None:
+    found = results(ALL, PASSED, b"", True, Step(Ended.PASSED, 0), None)
+    for check in ("lean-challenge", "lean-axioms", "lean-recheck"):
+        assert found[check] == (
+            CheckOutcome.ENVIRONMENT_ERROR,
+            0,
+            "the verifier left no readable result",
+        )
+
+
+def test_the_drivers_timing_lines_are_not_shown_to_the_worker() -> None:
+    log = (
+        b"relay-time compile-trusted 2.8s peak 560MiB python 9MiB size 0\nA.lean:1:0: error: bad\n"
+    )
+    shown = clip_messages(log)
+    assert shown == "A.lean:1:0: error: bad"
+    build = Step(Ended.FAILED, 20)
+    assert "relay-time" not in results(ALL, build, log, False, None, None)["lean-build"][2]
+
+
+def test_a_build_that_passed_with_a_status_other_than_zero_records_that_status() -> None:
+    found = results(ALL, Step(Ended.PASSED, 5), b"", False, None, None)
+    assert found["lean-build"] == (CheckOutcome.PASSED, 5, "")
+
+
+def test_proofs_are_grouped_by_their_proof_file_in_the_order_they_appear() -> None:
+    from lean_support import lean
+
+    from relay_controller.lean_steps import groups
+
+    first = [lean("lean_build", 1, id="a1"), lean("lean_challenge", 1, id="a2")]
+    second = [lean("lean_build", 1, id="b1", proof_file="Proofs/B.lean")]
+    third = [lean("lean_axioms", 1, id="a3")]
+    assert [[c.id for c in g] for g in groups([*first, *second, *third])] == [
+        ["a1", "a2", "a3"],
+        ["b1"],
+    ]
 
 
 def test_a_trusted_file_that_does_not_compile_is_an_environment_error() -> None:
