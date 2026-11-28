@@ -46,7 +46,7 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
     "run",
     "tasks",
   ]);
-  expect(body["questions"]).toEqual([]);
+  expect(Array.isArray(body["questions"])).toBe(true);
   expect(body["damaged"]).toEqual([]);
   for (const task of body.tasks) {
     for (const attempt of task.attempts) expect("evidence" in attempt).toBe(true);
@@ -56,7 +56,33 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
   expect(waiting.status()).toBe(200);
   const asked = (await waiting.json()) as Record<string, unknown>;
   expect(Object.keys(asked).sort()).toEqual(["damaged", "items", "next"]);
-  expect(asked["items"]).toEqual([]);
+  const items = asked["items"] as {
+    question: Record<string, unknown>;
+    run: Record<string, unknown>;
+  }[];
+  expect(items.length).toBeGreaterThan(0);
+  for (const item of items) {
+    expect(Object.keys(item).sort()).toEqual(["question", "run"]);
+    expect(Object.keys(item.run).sort()).toEqual(["project_id", "run_id", "state"]);
+    expect(Object.keys(item.question).sort()).toEqual([
+      "answer",
+      "answered_at",
+      "answered_by",
+      "asked_at",
+      "asked_by",
+      "attempt_id",
+      "choices",
+      "kind",
+      "question_id",
+      "run_id",
+      "schema_version",
+      "state",
+      "task_id",
+      "text",
+      "version",
+    ]);
+    expect(item.question["state"]).toBe("pending");
+  }
   expect(asked["damaged"]).toEqual([]);
   expect(asked["next"]).toBeNull();
   const ofRun = await request.get(`${urls.api}/runs/${ids.publishing}/questions`, { headers });
