@@ -106,6 +106,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
 
   field.addEventListener("input", refresh);
   const choose = (text: string): void => {
+    if (state.kind === "sending") return;
     field.value = text;
     refresh();
     send.focus({ preventScroll: true });
