@@ -64,9 +64,9 @@ class LeanContainers:
             verify_log.touch()
             verify: Step | None = None
             verdict: dict[str, str] | None = None
-            export, build = self._build(plan, tree, trusted, root, build_log)
+            export, build = self.build(plan, tree, trusted, root, build_log)
             if export is not None:
-                verify, verdict = self._verify(plan, export, trusted, root, verify_log)
+                verify, verdict = self.verify(plan, export, trusted, root, verify_log)
             found = results(
                 definitions,
                 build,
@@ -106,7 +106,7 @@ class LeanContainers:
         shutil.rmtree(work, ignore_errors=True)
         return finished, out
 
-    def _build(
+    def build(
         self, plan: Plan, tree: Path, trusted: Path, root: Path, log: Path
     ) -> tuple[Path | None, Step]:
         proof = _regular(tree, plan.proof_file)
@@ -141,7 +141,7 @@ class LeanContainers:
         shutil.copyfile(built, kept)
         return kept, step
 
-    def _verify(
+    def verify(
         self, plan: Plan, export: Path, trusted: Path, root: Path, log: Path
     ) -> tuple[Step, dict[str, str] | None]:
         try:
