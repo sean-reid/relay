@@ -15,6 +15,7 @@ from scripted import ScriptedSandbox, writes
 from bundle_fixture import file_evidence, seam
 from relay_controller.environments import Sandboxes, sandbox_of
 from relay_controller.worker import Assignment
+from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import TaskKind
 from relay_domain.runs import RunRecord
 from relay_store.local import LocalStore
@@ -179,6 +180,16 @@ def test_the_environments_of_the_checks_are_built_with_those_of_the_tasks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stub_run(monkeypatch, object())
+    real = AcceptanceManifest.model_validate
+
+    def check_in_lean(data: Any) -> AcceptanceManifest:
+        found = real(data)
+        first = found.checks[0].model_copy(update={"environment": "lean@4.36.0"})
+        return found.model_copy(update={"checks": (first, *found.checks[1:])})
+
+    monkeypatch.setattr(
+        "relay_worker.run.AcceptanceManifest", types.SimpleNamespace(model_validate=check_in_lean)
+    )
     asked: list[Any] = []
     monkeypatch.setattr(
         Sandboxes, "ready", lambda self, names: asked.append(sorted(names)), raising=True
@@ -190,4 +201,4 @@ def test_the_environments_of_the_checks_are_built_with_those_of_the_tasks(
             evidence=file_evidence(store),
             month_limit_usd=Decimal("5"),
         )
-    assert asked == [["shell@project"]]
+    assert asked == [["lean@4.36.0", "shell@project"]]

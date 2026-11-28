@@ -53,6 +53,7 @@ PROOF_NOTE = (
 
 
 def prompt(assignment: dict[str, Any]) -> str:
+    proof_note = [PROOF_NOTE] if assignment.get("kind") == "lean_proof" else []
     parts = [
         "You are working in a copy of a repository, in the current directory. "
         "It has no git history and you must not run git.",
@@ -61,10 +62,9 @@ def prompt(assignment: dict[str, Any]) -> str:
         "You may change only files matching: " + ", ".join(assignment["writable_paths"]) + ".",
         "Someone else runs the checks after you stop, so you will not see them pass. "
         "Run the project's own tests and builds yourself when you can.",
+        *proof_note,
         STANDING_RULES,
     ]
-    if assignment.get("kind") == "lean_proof":
-        parts.insert(-1, PROOF_NOTE)
     if assignment["feedback"]:
         notes = "\n".join(f"- {note}" for note in assignment["feedback"])
         parts.append(f"Earlier attempts at this task failed, with this feedback:\n{notes}")

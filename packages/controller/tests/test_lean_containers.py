@@ -269,7 +269,7 @@ def test_the_verify_step_is_given_its_time_and_the_allowed_axioms(
 
 def runner_for(sandbox: FakeSandbox) -> ContainerRunner:
     boxes = Sandboxes()
-    boxes._built["lean@4.36.0"] = sandbox  # type: ignore[assignment]
+    boxes._built["lean@4.36.0"] = sandbox
     return ContainerRunner(boxes)
 
 
@@ -351,7 +351,7 @@ def test_the_workers_feedback_leaves_out_the_drivers_timing_lines_but_the_log_ke
     records = check(tmp_path, tree, FakeSandbox(Script(status=20)))
     assert "relay-time" not in records[0].detail
     assert "some build output" in records[0].detail
-    assert "relay-time build" in (tmp_path / "run" / records[0].output).read_text()  # type: ignore[operator]
+    assert "relay-time build" in (tmp_path / "run" / records[0].output).read_text()
 
 
 @pytest.mark.parametrize("error", [ValueError("bad"), OSError("disk")])

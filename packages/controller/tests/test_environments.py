@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -69,12 +70,21 @@ def test_a_file_copied_from_another_stage_is_not_read_from_the_directory(tmp_pat
     assert image_tag(tmp_path / "Dockerfile", "relay-x").startswith("relay-x:")
 
 
-def test_the_lean_image_tag_follows_the_files_it_copies_in() -> None:
-    changed = IMAGES / "lean" / "relay-lean" / "driver.py"
-    assert changed.is_file()
-    assert image_tag(IMAGES / "lean" / "Dockerfile", "relay-lean-sandbox").startswith(
-        "relay-lean-sandbox:"
-    )
+def test_the_lean_image_tag_follows_the_files_it_copies_in(tmp_path: Path) -> None:
+    source = IMAGES / "lean"
+    copy = tmp_path / "lean"
+    shutil.copytree(source, copy, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    tag = image_tag(copy / "Dockerfile", "relay-lean-sandbox")
+    assert tag == image_tag(source / "Dockerfile", "relay-lean-sandbox")
+    (copy / "relay-lean" / "stray.pyc").write_bytes(b"\0")
+    (copy / "relay-lean" / "__pycache__").mkdir()
+    (copy / "relay-lean" / "__pycache__" / "driver.cpython-312.pyc").write_bytes(b"\1")
+    assert image_tag(copy / "Dockerfile", "relay-lean-sandbox") == tag
+    for changed in ("relay-lean/driver.py", "relay-lean/Export.lean", "project/digest.py"):
+        before = (copy / changed).read_bytes()
+        (copy / changed).write_bytes(before + b"\n")
+        assert image_tag(copy / "Dockerfile", "relay-lean-sandbox") != tag, changed
+        (copy / changed).write_bytes(before)
 
 
 def test_the_table_names_exactly_the_environments_a_handoff_may_name() -> None:
@@ -96,7 +106,13 @@ def test_the_lean_environment_gives_the_agent_the_same_home_as_the_shell_one() -
 
 def test_the_environments_of_a_run_include_those_of_its_checks() -> None:
     run, checks = load_run()
-    assert names_in(run, checks) == {"lean@4.36.0"}
+    shelled = run.model_copy(
+        update={
+            "tasks": tuple(t.model_copy(update={"environment": "shell@project"}) for t in run.tasks)
+        }
+    )
+    assert {check.environment for check in checks.checks} == {"lean@4.36.0"}
+    assert names_in(shelled, checks) == {"shell@project", "lean@4.36.0"}
 
 
 def test_the_lean_image_installs_what_the_python_image_installs() -> None:
