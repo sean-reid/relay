@@ -60,6 +60,7 @@ from relay_store.records import (
     sort_key_run_id,
 )
 from relay_store.scratch import Scratch, run_lock
+from relay_store.upload_files import CHUNK, file_problems, sync_tree
 from relay_store.verify import input_problems
 
 MANIFEST_FILE = "manifest.json"
@@ -69,7 +70,6 @@ CANDIDATE_FILE = "candidate.json"
 PUBLISH_REQUEST_FILE = "publish-request.json"
 SUMMARY_FILE = "summary.json"
 FILES_DIR = "files"
-CHUNK = 1 << 20
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 CONTENT_HASH = re.compile(r"[0-9a-f]{64}")
 RUN_PATTERN = re.compile(RUN_ID)
@@ -130,7 +130,7 @@ class LocalStore:
         staging = self._staging(upload_id)
         index = _read_index(staging)
         files = staging / FILES_DIR
-        problems = _file_problems(index, files)
+        problems = file_problems(index, files)
         manifest = None
         if not problems:
             manifest, problems = input_problems(index, lambda path: (files / path).read_bytes())
@@ -142,7 +142,7 @@ class LocalStore:
         for path in staging.rglob("*"):
             if path.is_file():
                 path.chmod(0o444)
-        _sync_tree(staging)
+        sync_tree(staging)
         kept = self.root / "inputs" / index.content_sha256
         self._make(kept.parent)
         try:
@@ -450,36 +450,3 @@ class LocalStore:
 
 def _read_index(directory: Path) -> BundleIndex:
     return BundleIndex.model_validate_json((directory / INDEX_FILE).read_text("utf-8"))
-
-
-def _file_problems(index: BundleIndex, files: Path) -> list[str]:
-    problems = []
-    listed = {entry.path for entry in index.files}
-    for entry in index.files:
-        path = files / entry.path
-        if not path.is_file() or path.is_symlink():
-            problems.append(f"{entry.path} was not uploaded")
-        elif measure(path) != (entry.size, entry.sha256):
-            problems.append(f"{entry.path} does not match the bundle index")
-    stored = (path for path in sorted(files.rglob("*")) if not path.is_dir() or path.is_symlink())
-    problems += [
-        f"{relative} is not in the bundle index"
-        for relative in (path.relative_to(files).as_posix() for path in stored)
-        if relative not in listed
-    ]
-    return problems
-
-
-def measure(path: Path) -> tuple[int, str]:
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as file:
-        while chunk := file.read(CHUNK):
-            digest.update(chunk)
-            size += len(chunk)
-    return size, digest.hexdigest()
-
-
-def _sync_tree(root: Path) -> None:
-    for path in (root, *root.rglob("*")):
-        _sync(path)
