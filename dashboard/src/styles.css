@@ -808,7 +808,7 @@ a.card:hover {
   font-size: 13px;
   color: var(--ink);
   background: var(--chip);
-  border-left: 3px solid var(--warn);
+  border: 1px solid var(--warn);
   border-radius: 8px;
   padding: 8px 10px;
   overflow-wrap: anywhere;

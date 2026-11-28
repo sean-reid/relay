@@ -172,8 +172,8 @@ export class App {
           "a",
           { class: "tab", href: tab.href, "data-link": true, "data-tab": tab.id },
           icon([...tab.paths]),
-          h("span", {}, tab.label),
-          ...(tab.id === "questions" ? this.questionsMarks() : []),
+          h("span", {}, tab.label, ...(tab.id === "questions" ? this.speech() : [])),
+          ...(tab.id === "questions" ? this.questionsBadge() : []),
         ),
       ),
     );
@@ -188,11 +188,15 @@ export class App {
     this.route();
   }
 
-  private questionsMarks(): HTMLElement[] {
+  private speech(): HTMLElement[] {
+    this.badgeText = h("span", { class: "sr-only" });
+    return [this.badgeText];
+  }
+
+  private questionsBadge(): HTMLElement[] {
     this.badge = h("span", { class: "badge", "aria-hidden": "true" });
     this.badge.hidden = true;
-    this.badgeText = h("span", { class: "sr-only" });
-    return [this.badge, this.badgeText];
+    return [this.badge];
   }
 
   private ctx(): Ctx {
