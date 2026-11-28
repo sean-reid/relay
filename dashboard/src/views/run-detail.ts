@@ -14,6 +14,8 @@ import {
 import { pillFor } from "../runs/group.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
+import { damagedLine } from "../questions/state.ts";
+import { taskQuestions } from "./question-history.ts";
 import { candidateCard, history, safeHttpsUrl, taskCard } from "./run-parts.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
@@ -23,6 +25,15 @@ function keyed(notice: HTMLElement): HTMLElement {
   notice.tabIndex = -1;
   notice.dataset["key"] = "publish-error";
   return notice;
+}
+
+function otherQuestions(detail: RunDetail, now: number): HTMLElement[] {
+  const known = new Set(detail.tasks.map((task) => task.id));
+  const strays = detail.questions.filter((asked) => !known.has(asked.task_id));
+  const found = taskQuestions(strays, now);
+  return found === null
+    ? []
+    : [h("h2", { class: "sec" }, "Other questions"), h("div", { class: "card" }, found)];
 }
 
 export function runDetailScreen(ctx: Ctx, id: string): Screen {
@@ -155,6 +166,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const { label, tone } = pillFor(run.state);
     const pr = safeHttpsUrl(detail.pull_request);
     const view = publishView(detail);
+    const asked = detail.questions;
     if (view.kind !== "ready") confirming = false;
     if (lastView !== null && lastView.kind !== view.kind) publishError = null;
     header.title.textContent = run.project_id;
@@ -209,10 +221,21 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
           ),
       ),
       publishError !== null && keyed(errorNotice(publishError, { retry: retryPublish, signIn })),
+      damagedLine(detail.damaged) !== null &&
+        h("p", { class: "banner", "data-key": "damaged" }, damagedLine(detail.damaged)),
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
-        ? detail.tasks.map(taskCard)
+        ? detail.tasks.map((task) =>
+            taskCard(
+              task,
+              taskQuestions(
+                asked.filter((item) => item.task_id === task.id),
+                now,
+              ),
+            ),
+          )
         : [h("p", { class: "muted pad" }, "No tasks are recorded for this run.")]),
+      ...otherQuestions(detail, now),
       ...(detail.candidate === null
         ? []
         : [h("h2", { class: "sec" }, "Candidate"), candidateCard(detail.candidate)]),

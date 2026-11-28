@@ -13,6 +13,8 @@
   --info: #257de0;
   --chip: #eeeeee;
   --focus: #1a64c0;
+  --badge-bg: #b42318;
+  --badge-ink: #fff;
   --nav-height: 60px;
 }
 
@@ -31,6 +33,8 @@
     --info: #5aa2f2;
     --chip: #262626;
     --focus: #8bbcf6;
+    --badge-bg: #ef6b6c;
+    --badge-ink: #0b0b0b;
   }
 }
 
@@ -656,6 +660,7 @@ a.card:hover {
 }
 
 .tab {
+  position: relative;
   flex: 1 1 0;
   max-width: 190px;
   display: flex;
@@ -709,4 +714,139 @@ a.card:hover {
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.badge {
+  position: absolute;
+  top: 6px;
+  left: calc(50% + 6px);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--badge-bg);
+  color: var(--badge-ink);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+
+.q-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+
+.question {
+  scroll-margin-top: 12px;
+}
+
+.question .row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.question .t {
+  min-width: 0;
+}
+
+.answer {
+  margin-top: 12px;
+}
+
+.answer > * + * {
+  margin-top: 8px;
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.btn.choice {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 48px;
+  font-weight: 500;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.label {
+  display: block;
+  font-size: 13px;
+  color: var(--ink2);
+}
+
+.field {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--ink2);
+  border-radius: 10px;
+  background: var(--plane);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  resize: vertical;
+}
+
+.field[aria-invalid="true"] {
+  border-color: var(--badge-bg);
+  border-width: 2px;
+}
+
+.warning {
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--chip);
+  border-left: 3px solid var(--warn);
+  border-radius: 8px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+
+.answer .btn.primary {
+  margin-top: 8px;
+}
+
+.sent {
+  outline-offset: 4px;
+}
+
+.sent > * + * {
+  margin-top: 4px;
+}
+
+.asks {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.asked + .asked {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.asked > * + * {
+  margin-top: 4px;
+}
+
+.given {
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.given > * + * {
+  margin-top: 4px;
 }

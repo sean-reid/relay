@@ -1,0 +1,204 @@
+import { describe, expect, it } from "vitest";
+import { ApiError } from "../api/client.ts";
+import {
+  DROP,
+  MAX_ANSWER,
+  NEAR_LIMIT,
+  announcement,
+  answerLength,
+  answerMoved,
+  badgeLabel,
+  badgeSpeech,
+  canSend,
+  countLine,
+  damagedLine,
+  dropsTask,
+  kindLabel,
+  questionAnchor,
+  questionKey,
+  sentLine,
+  step,
+  verdict,
+  waitingLine,
+  type CardState,
+} from "./state.ts";
+
+// U+10400 takes two UTF-16 units and one code point.
+const ASTRAL = String.fromCodePoint(0x10400);
+const OPEN: CardState = { kind: "open" };
+const SENDING: CardState = { kind: "sending" };
+const conflict = (code: string): ApiError => new ApiError("conflict", 409, "moved", code);
+
+describe("the answer text", () => {
+  it("counts characters the way the API does", () => {
+    expect(answerLength("")).toBe(0);
+    expect(answerLength("abc")).toBe(3);
+    expect(answerLength(ASTRAL.repeat(3))).toBe(3);
+    expect(ASTRAL.repeat(3).length).toBe(6);
+  });
+
+  it("allows 1 to 2000 characters and refuses a blank answer", () => {
+    expect(verdict("")).toBe("empty");
+    expect(verdict("  \n\t ")).toBe("empty");
+    expect(verdict("a")).toBe("ok");
+    expect(verdict("x".repeat(MAX_ANSWER))).toBe("ok");
+    expect(verdict("x".repeat(MAX_ANSWER + 1))).toBe("long");
+    expect(verdict(ASTRAL.repeat(MAX_ANSWER))).toBe("ok");
+    expect(canSend("x")).toBe(true);
+    expect(canSend("")).toBe(false);
+    expect(canSend("x".repeat(MAX_ANSWER + 1))).toBe(false);
+  });
+
+  it("shows a count only near the limit, and says how far over", () => {
+    expect(countLine("x".repeat(NEAR_LIMIT - 1))).toBeNull();
+    expect(countLine("x".repeat(NEAR_LIMIT))).toBe("1,800 of 2,000");
+    expect(countLine("x".repeat(MAX_ANSWER))).toBe("2,000 of 2,000");
+    expect(countLine("x".repeat(MAX_ANSWER + 13))).toBe("2,013 of 2,000, 13 too many");
+  });
+});
+
+describe("the drop warning", () => {
+  it("applies to the controller's question answered with exactly the drop choice", () => {
+    expect(dropsTask({ asked_by: "controller" }, DROP)).toBe(true);
+    expect(dropsTask({ asked_by: "worker" }, DROP)).toBe(false);
+    for (const near of ["drop the task", `${DROP} `, ` ${DROP}`, DROP.toUpperCase(), "Drop"]) {
+      expect(dropsTask({ asked_by: "controller" }, near), near).toBe(false);
+    }
+  });
+});
+
+describe("the tab badge", () => {
+  it("shows nothing for none or unknown, the count to nine, and 9+ beyond", () => {
+    expect(badgeLabel(null)).toBeNull();
+    expect(badgeLabel(0)).toBeNull();
+    expect(badgeLabel(1)).toBe("1");
+    expect(badgeLabel(9)).toBe("9");
+    expect(badgeLabel(10)).toBe("9+");
+    expect(badgeLabel(250)).toBe("9+");
+    expect(badgeSpeech(null)).toBe("");
+    expect(badgeSpeech(3)).toBe(", 3 waiting");
+    expect(badgeSpeech(12)).toBe(", more than nine waiting");
+  });
+
+  it("says how many are waiting in words", () => {
+    expect(waitingLine(1)).toBe("1 question waiting");
+    expect(waitingLine(4)).toBe("4 questions waiting");
+  });
+});
+
+describe("labels and keys", () => {
+  it("puts every kind in words, and an unknown kind as a plain question", () => {
+    expect(kindLabel("stuck")).toBe("Task is stuck");
+    expect(kindLabel("conflict")).toBe("Conflicting instructions");
+    expect(kindLabel("from-the-future")).toBe("Question");
+  });
+
+  it("keys a question by run and id, since ids repeat across runs", () => {
+    const one = { run_id: "r1", question_id: "api-1-1" };
+    const two = { run_id: "r2", question_id: "api-1-1" };
+    expect(questionKey(one)).not.toBe(questionKey(two));
+    expect(questionAnchor(one)).toBe("question-r1-api-1-1");
+  });
+
+  it("names the runs of questions that could not be read", () => {
+    expect(damagedLine([])).toBeNull();
+    const id = (n: number): string => `0194f5a${n}-0000-7000-8000-000000000001`;
+    expect(damagedLine([{ run_id: id(1), question_id: "a-1-1" }])).toBe(
+      "1 question could not be read, on run 0194f5a1.",
+    );
+    expect(
+      damagedLine([
+        { run_id: id(1), question_id: "a-1-1" },
+        { run_id: id(1), question_id: "a-1-2" },
+        { run_id: id(2), question_id: "b-1-1" },
+      ]),
+    ).toBe("3 questions could not be read, on runs 0194f5a1, 0194f5a2.");
+    expect(damagedLine([1, 2, 3, 4, 5].map((n) => ({ run_id: id(n), question_id: "q-1-1" })))).toBe(
+      "5 questions could not be read, on runs 0194f5a1, 0194f5a2, 0194f5a3 and 2 more.",
+    );
+  });
+});
+
+describe("the card state table", () => {
+  it("goes from open to sending to sent", () => {
+    const sending = step(OPEN, { type: "send" });
+    expect(sending).toEqual(SENDING);
+    expect(step(sending, { type: "sent", drops: true })).toEqual({ kind: "sent", drops: true });
+  });
+
+  it("ignores a second send while sending, so a double click sends once", () => {
+    expect(step(SENDING, { type: "send" })).toBe(SENDING);
+  });
+
+  it("fails back to something the owner can retry, and retrying sends again", () => {
+    const error = new Error("down");
+    const failed = step(SENDING, { type: "failed", error });
+    expect(failed).toEqual({ kind: "failed", error });
+    expect(step(failed, { type: "send" })).toEqual(SENDING);
+  });
+
+  it("goes back to open when the question moved, so the list can reload", () => {
+    expect(step(SENDING, { type: "moved" })).toEqual(OPEN);
+  });
+
+  it("keeps a sent card sent whatever comes after", () => {
+    const sent: CardState = { kind: "sent", drops: false };
+    for (const event of [
+      { type: "send" },
+      { type: "moved" },
+      { type: "failed", error: new Error("late") },
+      { type: "sent", drops: true },
+    ] as const) {
+      expect(step(sent, event)).toBe(sent);
+    }
+  });
+
+  it("does nothing for events that do not apply to a state", () => {
+    expect(step(OPEN, { type: "sent", drops: false })).toBe(OPEN);
+    expect(step(OPEN, { type: "moved" })).toBe(OPEN);
+  });
+});
+
+describe("moved conflicts", () => {
+  it("are the two that mean the question changed or was answered", () => {
+    expect(answerMoved(conflict("already_answered"))).toBe(true);
+    expect(answerMoved(conflict("stale_version"))).toBe(true);
+    expect(answerMoved(conflict("something_else"))).toBe(false);
+    expect(answerMoved(new ApiError("server", 503, "down", "store_unavailable"))).toBe(false);
+    expect(answerMoved(new Error("x"))).toBe(false);
+  });
+});
+
+describe("the announcements", () => {
+  it("says nothing when the state did not change", () => {
+    expect(announcement(OPEN, OPEN)).toBeNull();
+    expect(announcement(SENDING, SENDING)).toBeNull();
+  });
+
+  it("announces sending, the recorded answer, and a failure", () => {
+    expect(announcement(OPEN, SENDING)).toBe("Sending your answer.");
+    expect(announcement(SENDING, { kind: "sent", drops: false })).toBe(
+      "Answer recorded. The run continues when the controller next works it.",
+    );
+    expect(announcement(SENDING, { kind: "sent", drops: true })).toBe(
+      "Answer recorded. The task will be failed when the run is next worked.",
+    );
+    expect(announcement(SENDING, { kind: "failed", error: new Error("It is down.") })).toBe(
+      "The answer was not sent. It is down.",
+    );
+  });
+
+  it("announces a reload only after a send that found the question moved", () => {
+    expect(announcement(SENDING, OPEN)).toBe(
+      "That question was already answered. The list was reloaded.",
+    );
+    expect(announcement({ kind: "failed", error: null }, OPEN)).toBeNull();
+  });
+
+  it("uses the same sentence for the card as for the announcement", () => {
+    expect(sentLine(false)).toBe(
+      "Answer recorded. The run continues when the controller next works it.",
+    );
+    expect(sentLine(true)).toContain("will be failed");
+  });
+});

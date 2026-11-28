@@ -1,0 +1,165 @@
+import { ApiError } from "../api/client.ts";
+import type { DamagedQuestion, Question } from "../api/types.ts";
+import { shortId } from "../format.ts";
+
+export const MAX_ANSWER = 2000;
+export const NEAR_LIMIT = 1800;
+export const DROP = "Drop the task";
+const BADGE_CAP = 9;
+
+const KIND_LABELS: Record<string, string> = {
+  conflict: "Conflicting instructions",
+  scope: "Scope question",
+  dependency: "Dependency question",
+  budget: "Budget question",
+  stuck: "Task is stuck",
+  other: "Question",
+};
+
+export function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? "Question";
+}
+
+/** The key a question has in the list: ids repeat across runs. */
+export function questionKey(question: Pick<Question, "run_id" | "question_id">): string {
+  return `${question.run_id}/${question.question_id}`;
+}
+
+/** The fragment that points at a question's card on the Questions screen. */
+export function questionAnchor(question: Pick<Question, "run_id" | "question_id">): string {
+  return `question-${question.run_id}-${question.question_id}`;
+}
+
+/** Characters as the API counts them: code points, not UTF-16 units. */
+export function answerLength(text: string): number {
+  return Array.from(text).length;
+}
+
+export type Verdict = "empty" | "ok" | "long";
+
+export function verdict(text: string): Verdict {
+  if (text.trim() === "") return "empty";
+  return answerLength(text) > MAX_ANSWER ? "long" : "ok";
+}
+
+export function canSend(text: string): boolean {
+  return verdict(text) === "ok";
+}
+
+/** The character count, shown only near the limit. */
+export function countLine(text: string): string | null {
+  const length = answerLength(text);
+  if (length < NEAR_LIMIT) return null;
+  const used = `${length.toLocaleString("en-US")} of ${MAX_ANSWER.toLocaleString("en-US")}`;
+  return length > MAX_ANSWER ? `${used}, ${length - MAX_ANSWER} too many` : used;
+}
+
+/** Whether sending `text` fails the task: the controller's own question, answered with exactly the drop choice. */
+export function dropsTask(question: Pick<Question, "asked_by">, text: string): boolean {
+  return question.asked_by === "controller" && text === DROP;
+}
+
+export function dropWarning(taskId: string): string {
+  return `Sending this fails the task ${taskId} when the run is next worked.`;
+}
+
+/** The number on the tab: nothing for none, "9+" past nine. */
+export function badgeLabel(count: number | null): string | null {
+  if (count === null || count <= 0) return null;
+  return count > BADGE_CAP ? `${BADGE_CAP}+` : String(count);
+}
+
+export function badgeSpeech(count: number | null): string {
+  if (count === null || count <= 0) return "";
+  return count > BADGE_CAP ? ", more than nine waiting" : `, ${count} waiting`;
+}
+
+export function waitingLine(count: number): string {
+  return count === 1 ? "1 question waiting" : `${count} questions waiting`;
+}
+
+/** The one line for questions the API could not read, with the runs they belong to. */
+export function damagedLine(damaged: readonly DamagedQuestion[]): string | null {
+  if (damaged.length === 0) return null;
+  const runs = [...new Set(damaged.map((item) => shortId(item.run_id)))];
+  const shown = runs.slice(0, 3).join(", ");
+  const more = runs.length > 3 ? ` and ${runs.length - 3} more` : "";
+  const noun = damaged.length === 1 ? "question" : "questions";
+  const where = runs.length === 1 ? "run" : "runs";
+  return `${damaged.length} ${noun} could not be read, on ${where} ${shown}${more}.`;
+}
+
+export type CardState =
+  | { kind: "open" }
+  | { kind: "sending" }
+  | { kind: "sent"; drops: boolean }
+  | { kind: "failed"; error: unknown };
+
+export type CardEvent =
+  | { type: "send" }
+  | { type: "sent"; drops: boolean }
+  | { type: "failed"; error: unknown }
+  | { type: "moved" };
+
+/** What a card does next. A card that is sending ignores a second send, and a sent card stays sent. */
+export function step(state: CardState, event: CardEvent): CardState {
+  switch (state.kind) {
+    case "open":
+    case "failed":
+      return event.type === "send" ? { kind: "sending" } : state;
+    case "sending":
+      switch (event.type) {
+        case "sent":
+          return { kind: "sent", drops: event.drops };
+        case "failed":
+          return { kind: "failed", error: event.error };
+        case "moved":
+          return { kind: "open" };
+        case "send":
+          return state;
+      }
+      return state;
+    case "sent":
+      return state;
+  }
+}
+
+const MOVED_CODES = new Set(["already_answered", "stale_version"]);
+
+/** These two conflicts mean the question was answered or changed since this page read it. */
+export function answerMoved(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.kind === "conflict" &&
+    error.code !== null &&
+    MOVED_CODES.has(error.code)
+  );
+}
+
+/** The words for assistive technology when a card moves, or null when nothing changed. */
+export function announcement(before: CardState, after: CardState): string | null {
+  if (before.kind === after.kind) return null;
+  switch (after.kind) {
+    case "sending":
+      return "Sending your answer.";
+    case "sent":
+      return after.drops
+        ? "Answer recorded. The task will be failed when the run is next worked."
+        : "Answer recorded. The run continues when the controller next works it.";
+    case "failed": {
+      const reason = after.error instanceof Error ? after.error.message : "";
+      return `The answer was not sent. ${reason}`.trim();
+    }
+    case "open":
+      return before.kind === "sending"
+        ? "That question was already answered. The list was reloaded."
+        : null;
+  }
+}
+
+/** The sentence a sent card shows. */
+export function sentLine(drops: boolean): string {
+  return drops
+    ? "Answer recorded. The task will be failed when the run is next worked."
+    : "Answer recorded. The run continues when the controller next works it.";
+}

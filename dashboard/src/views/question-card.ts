@@ -1,0 +1,214 @@
+import type { WaitingQuestion } from "../api/types.ts";
+import { h } from "../dom.ts";
+import { relativeTime, shortId } from "../format.ts";
+import { runPath } from "../router.ts";
+import { swallowRepeat } from "../publish/state.ts";
+import {
+  canSend,
+  countLine,
+  dropsTask,
+  dropWarning,
+  kindLabel,
+  questionAnchor,
+  questionKey,
+  sentLine,
+  verdict,
+  type CardState,
+} from "../questions/state.ts";
+import { pill } from "./chrome.ts";
+import { errorNotice } from "./states.ts";
+
+export interface CardHooks {
+  send: () => void;
+  signIn: () => void;
+}
+
+export interface QuestionCard {
+  el: HTMLElement;
+  key: string;
+  version: number;
+  runId: string;
+  questionId: string;
+  text(): string;
+  update(item: WaitingQuestion, now: number): void;
+  setState(state: CardState): void;
+}
+
+/** One waiting question and the form that answers it. The form is built once and kept across polls. */
+export function questionCard(item: WaitingQuestion, now: number, hooks: CardHooks): QuestionCard {
+  const { question, run } = item;
+  const key = questionKey(question);
+  const id = questionAnchor(question);
+  const asked = h("span", {}, "");
+  const meta = h(
+    "p",
+    { class: "m" },
+    `${run.project_id} · run `,
+    h("a", { href: runPath(run.run_id), "data-link": true }, shortId(run.run_id)),
+    " · asked ",
+    asked,
+  );
+
+  const area = h("div", { class: "answer", "data-key": `area:${key}` });
+  const field = h("textarea", {
+    id: `${id}-text`,
+    class: "field",
+    rows: 4,
+    autocomplete: "off",
+    "data-key": `text:${key}`,
+  });
+  const count = h("p", { class: "m", id: `${id}-count` });
+  const warning = h("p", { class: "warning", id: `${id}-warning` });
+  const slot = h("div", { class: "slot" });
+  const send = h(
+    "button",
+    {
+      class: "btn primary wide",
+      type: "button",
+      "data-key": `send:${key}`,
+      onclick: () => {
+        if (send.getAttribute("aria-disabled") !== "true") hooks.send();
+      },
+      onkeydown: (event) => {
+        swallowRepeat(event as KeyboardEvent);
+      },
+    },
+    "Send",
+  );
+  let state: CardState = { kind: "open" };
+
+  const refresh = (): void => {
+    const text = field.value;
+    const line = countLine(text);
+    count.textContent = line ?? "";
+    count.hidden = line === null;
+    const drops = dropsTask(question, text);
+    warning.textContent = drops ? dropWarning(question.task_id) : "";
+    warning.hidden = !drops;
+    field.setAttribute("aria-invalid", String(verdict(text) === "long"));
+    const busy = state.kind === "sending";
+    send.disabled = !busy && !canSend(text);
+    send.textContent = busy ? "Sending" : "Send";
+    if (busy) {
+      send.setAttribute("aria-disabled", "true");
+      send.setAttribute("aria-busy", "true");
+    } else {
+      send.removeAttribute("aria-disabled");
+      send.removeAttribute("aria-busy");
+    }
+    field.readOnly = busy;
+    const described = [line === null ? null : count.id, drops ? warning.id : null].filter(
+      (value): value is string => value !== null,
+    );
+    if (described.length > 0) send.setAttribute("aria-describedby", described.join(" "));
+    else send.removeAttribute("aria-describedby");
+  };
+
+  field.addEventListener("input", refresh);
+  const choose = (text: string): void => {
+    field.value = text;
+    refresh();
+    send.focus({ preventScroll: true });
+  };
+  const choices =
+    question.choices.length > 0 &&
+    h(
+      "div",
+      { class: "choices", role: "group", "aria-label": "Choices" },
+      ...question.choices.map((text, index) =>
+        h(
+          "button",
+          {
+            class: "btn choice",
+            type: "button",
+            "data-key": `choice:${key}:${index}`,
+            onclick: () => {
+              choose(text);
+            },
+            onkeydown: (event) => {
+              swallowRepeat(event as KeyboardEvent);
+            },
+          },
+          text,
+        ),
+      ),
+    );
+  const form: (HTMLElement | false)[] = [
+    choices,
+    h("label", { class: "label", for: field.id }, "Your answer"),
+    field,
+    count,
+    warning,
+    slot,
+    send,
+  ];
+  const mount = (): void => {
+    area.replaceChildren(...form.filter((part): part is HTMLElement => part !== false));
+  };
+  mount();
+
+  const el = h(
+    "article",
+    {
+      class: "card question",
+      id,
+      tabindex: "-1",
+      "aria-labelledby": `${id}-title`,
+      "data-key": `card:${key}`,
+    },
+    h(
+      "div",
+      { class: "row" },
+      h("h3", { class: "t", id: `${id}-title` }, question.task_id),
+      pill(kindLabel(question.kind), "warn"),
+    ),
+    meta,
+    h("p", { class: "q-text" }, question.text),
+    area,
+  );
+
+  const card: QuestionCard = {
+    el,
+    key,
+    version: question.version,
+    runId: question.run_id,
+    questionId: question.question_id,
+    text: () => field.value,
+    update(next, at) {
+      card.version = next.question.version;
+      const when = relativeTime(next.question.asked_at, at);
+      if (asked.textContent !== when) asked.textContent = when;
+    },
+    setState(next) {
+      const before = state;
+      state = next;
+      slot.replaceChildren();
+      if (next.kind === "sent") {
+        const done = h(
+          "div",
+          { class: "sent", tabindex: "-1", "data-key": `sent:${key}` },
+          h("p", { class: "t" }, sentLine(next.drops)),
+          h("p", { class: "m" }, "Your answer"),
+          h("p", { class: "q-text" }, field.value),
+        );
+        area.replaceChildren(done);
+        done.focus({ preventScroll: true });
+        return;
+      }
+      if (before.kind === "sent") mount();
+      refresh();
+      if (next.kind === "failed") {
+        const notice = errorNotice(next.error, { retry: hooks.send, signIn: hooks.signIn });
+        notice.tabIndex = -1;
+        notice.dataset["key"] = `error:${key}`;
+        slot.append(notice);
+        notice.focus({ preventScroll: true });
+      } else if (next.kind === "open" && before.kind === "sending") {
+        send.focus({ preventScroll: true });
+      }
+    },
+  };
+  card.update(item, now);
+  refresh();
+  return card;
+}
