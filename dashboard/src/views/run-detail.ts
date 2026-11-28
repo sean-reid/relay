@@ -19,6 +19,12 @@ import { banner, errorNotice, notice } from "./states.ts";
 
 const MAX_EVENT_PAGES = 50;
 
+function keyed(notice: HTMLElement): HTMLElement {
+  notice.tabIndex = -1;
+  notice.dataset["key"] = "publish-error";
+  return notice;
+}
+
 export function runDetailScreen(ctx: Ctx, id: string): Screen {
   let detail: RunDetail | null = null;
   let events: RunEvent[] = [];
@@ -32,6 +38,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   let publishError: unknown = null;
   let lastView: PublishView | null = null;
   let focusKey: string | null = null;
+  let started = 0;
+  let floor = 0;
 
   const header = pageHeader(ctx, `Run ${shortId(id)}`, "", true);
   const body = h("div", { class: "detail" });
@@ -47,36 +55,70 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     poller.refreshNow();
   };
 
+  const say = (text: string): void => {
+    live.textContent = text;
+  };
+
+  const focusAfter = (): string | null => {
+    switch (detail === null ? "none" : publishView(detail).kind) {
+      case "ready":
+        return "publish";
+      case "pending":
+        return "publish-status";
+      case "failed":
+        return "retry";
+      default:
+        return null;
+    }
+  };
+
   const send = async (): Promise<void> => {
     if (detail === null || sending) return;
     sending = true;
     publishError = null;
+    say("Sending the publish request.");
     safeRender();
+    let failure: unknown = null;
     try {
       const answer = await ctx.api.publish(id, detail.run.version, abort.signal);
+      floor = started;
       if (disposed) return;
       detail = { ...detail, run: answer.run, publish_request: answer.publish_request };
-      focusKey = "publish-status";
-      poller.refreshNow();
-    } catch (failure) {
+    } catch (caught) {
+      floor = started;
       if (disposed) return;
-      if (runMoved(failure)) await tick().catch(() => undefined);
-      else publishError = failure;
-    } finally {
-      sending = false;
-      confirming = false;
-      safeRender();
+      failure = caught;
     }
+    const kept = failure !== null && !runMoved(failure);
+    if (!kept) await tick().catch(() => undefined);
+    if (abort.signal.aborted) return;
+    sending = false;
+    confirming = false;
+    if (kept) {
+      publishError = failure;
+      say(`The publish request failed. ${failure instanceof Error ? failure.message : ""}`.trim());
+      focusKey = "publish-error";
+    } else {
+      focusKey = focusAfter();
+    }
+    safeRender();
   };
   const ask = (): void => {
+    if (sending) return;
     confirming = true;
-    focusKey = "confirm";
+    focusKey = "confirm-text";
     safeRender();
   };
   const cancel = (): void => {
+    if (sending) return;
     confirming = false;
     focusKey = "publish";
     safeRender();
+  };
+  const retryPublish = (): void => {
+    publishError = null;
+    if (detail !== null && publishView(detail).kind === "ready") ask();
+    else void send();
   };
 
   const render = (): void => {
@@ -104,6 +146,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const pr = safeHttpsUrl(detail.pull_request);
     const view = publishView(detail);
     if (view.kind !== "ready") confirming = false;
+    if (lastView !== null && lastView.kind !== view.kind) publishError = null;
     header.title.textContent = run.project_id;
     header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
     header.sub.className = "sub mono";
@@ -150,11 +193,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             "View pull request",
           ),
       ),
-      publishError !== null &&
-        errorNotice(publishError, {
-          retry: () => void send(),
-          signIn,
-        }),
+      publishError !== null && keyed(errorNotice(publishError, { retry: retryPublish, signIn })),
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
         ? detail.tasks.map(taskCard)
@@ -196,13 +235,16 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   };
 
   const tick = async (): Promise<void> => {
+    started += 1;
+    const mine = started;
     try {
       const [fresh] = await Promise.all([ctx.api.run(id, abort.signal), fetchEvents()]);
-      if (disposed) return;
+      if (disposed || mine <= floor) return;
       detail = fresh;
       error = null;
+      publishError = null;
     } catch (failure) {
-      if (disposed) return;
+      if (disposed || mine <= floor) return;
       if (failure instanceof ApiError && failure.kind === "not_found") {
         missing = true;
         safeRender();

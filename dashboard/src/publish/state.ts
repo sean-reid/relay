@@ -7,11 +7,12 @@ export type PublishView =
   | { kind: "pending"; requestedAt: string }
   | { kind: "failed"; problem: string; attemptedAt: string | null };
 
-/** What the State card offers for a run: nothing, the button, the wait, or the failure. */
+/** What the State card offers for a run: nothing, the button, the wait, or the failure.
+ * A request made at another run version counts as no request. */
 export function publishView(detail: RunDetail): PublishView {
   if (detail.run.state !== "publishing") return { kind: "none" };
   const request = detail.publish_request;
-  if (request === null) return { kind: "ready" };
+  if (request === null || request.run_version !== detail.run.version) return { kind: "ready" };
   if (request.problem === null) return { kind: "pending", requestedAt: request.requested_at };
   return { kind: "failed", problem: request.problem, attemptedAt: request.attempted_at };
 }
@@ -41,7 +42,14 @@ export function announcement(
   }
 }
 
-/** A 409 means the run moved since this page read it, so the page reloads it quietly. */
+const MOVED_CODES = new Set(["stale_version", "not_publishing"]);
+
+/** These two conflicts mean the run moved since this page read it, so the page reloads it quietly. */
 export function runMoved(error: unknown): boolean {
-  return error instanceof ApiError && error.kind === "conflict";
+  return (
+    error instanceof ApiError &&
+    error.kind === "conflict" &&
+    error.code !== null &&
+    MOVED_CODES.has(error.code)
+  );
 }

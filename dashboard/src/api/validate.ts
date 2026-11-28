@@ -113,7 +113,7 @@ export function runDetail(value: unknown): RunDetail {
     tasks,
     candidate,
     pull_request: pr,
-    publish_request: request === null ? null : publishRequest(request),
+    publish_request: lenientRequest(request),
   } as unknown as RunDetail;
 }
 
@@ -185,10 +185,22 @@ export function decisionPage(value: unknown): Page<Decision> {
   return { items: items.map(decision), next };
 }
 
+function lenientRequest(value: unknown): PublishRequest | null {
+  if (value === null) return null;
+  try {
+    return publishRequest(value);
+  } catch (error) {
+    if (!(error instanceof MalformedError)) throw error;
+    console.warn("ignoring a publish request the API sent in an unknown shape");
+    return null;
+  }
+}
+
 export function publishRequest(value: unknown): PublishRequest {
   const request = obj(value, "a publish request");
   strings(request, ["run_id", "requested_at"], "a publish request");
-  strings(obj(request["requested_by"], "a publish request"), ["kind"], "a publish request");
+  strings(obj(request["requested_by"], "a publish request"), ["kind", "id"], "a publish request");
+  count(request, "run_version", "a publish request");
   for (const key of ["problem", "attempted_at"]) {
     if (request[key] !== null && typeof request[key] !== "string") {
       throw new MalformedError("a publish request");

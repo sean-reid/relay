@@ -15,16 +15,28 @@ export interface PublishPanel {
   retry: () => void;
 }
 
-function button(label: string, key: string, onclick: () => void, primary: boolean, busy: boolean) {
+function button(
+  label: string,
+  key: string,
+  onclick: () => void,
+  primary: boolean,
+  busy: boolean,
+  wide = false,
+) {
   return h(
     "button",
     {
-      class: primary ? "btn primary" : "btn",
+      class: ["btn", primary ? "primary" : "", wide ? "wide" : ""].filter(Boolean).join(" "),
       type: "button",
       "data-key": key,
-      disabled: busy,
+      "aria-disabled": busy ? "true" : undefined,
       "aria-busy": busy ? "true" : undefined,
-      onclick,
+      onclick: () => {
+        if (!busy) onclick();
+      },
+      onkeydown: (event) => {
+        if ((event as KeyboardEvent).repeat) event.preventDefault();
+      },
     },
     label,
   );
@@ -56,7 +68,7 @@ export function publishPanel(panel: PublishPanel): Child[] {
               },
               h(
                 "p",
-                { class: "t", id: "publish-confirm" },
+                { class: "t", id: "publish-confirm", tabindex: "-1", "data-key": "confirm-text" },
                 `Open a pull request on ${panel.repository}?`,
               ),
               h(
@@ -68,7 +80,7 @@ export function publishPanel(panel: PublishPanel): Child[] {
             ),
             note(panel.branch),
           ]
-        : [button("Publish", "publish", panel.ask, true, false), note(panel.branch)];
+        : [button("Publish", "publish", panel.ask, true, panel.sending, true), note(panel.branch)];
     case "pending":
       return [
         h(
@@ -83,7 +95,7 @@ export function publishPanel(panel: PublishPanel): Child[] {
         h("p", { class: "blocker", "data-key": "publish-problem" }, view.problem),
         view.attemptedAt !== null &&
           h("p", { class: "m" }, `Tried ${relativeTime(view.attemptedAt, panel.now)}`),
-        button("Try again", "retry", panel.retry, true, panel.sending),
+        button("Try again", "retry", panel.retry, true, panel.sending, true),
       ];
   }
 }

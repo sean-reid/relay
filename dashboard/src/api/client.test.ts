@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Api, ApiError } from "./client.ts";
 
 const session = {
@@ -144,9 +144,24 @@ describe("run detail with a publish request", () => {
     expect((await api(base).run("r")).publish_request).toBeNull();
   });
 
-  it("raises a malformed error for a request with the wrong shape", async () => {
-    for (const bad of [{ ...request, problem: 3 }, { ...request, requested_at: 5 }, "x", []]) {
-      expect(await kindOf(api({ ...base, publish_request: bad }).run("r"))).toBe("malformed");
+  it("drops a request with the wrong shape, warns once, and keeps the rest", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    for (const bad of [
+      { ...request, problem: 3 },
+      { ...request, requested_at: 5 },
+      { ...request, run_version: -1 },
+      { ...request, run_version: 1.5 },
+      { ...request, run_version: "4" },
+      { ...request, requested_by: { kind: "owner" } },
+      "x",
+      [],
+    ]) {
+      warn.mockClear();
+      const detail = await api({ ...base, publish_request: bad }).run("r");
+      expect(detail.publish_request, JSON.stringify(bad)).toBeNull();
+      expect(detail.run.run_id).toBe(run.run_id);
+      expect(warn).toHaveBeenCalledTimes(1);
     }
+    warn.mockRestore();
   });
 });

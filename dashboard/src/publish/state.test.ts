@@ -71,6 +71,22 @@ describe("publishView", () => {
     });
   });
 
+  it("treats a request made at another run version as no request", () => {
+    expect(publishView(detail("publishing", { run_version: 3 }))).toEqual({ kind: "ready" });
+    expect(
+      publishView(detail("publishing", { run_version: 3, problem: "No.", attempted_at: "t" })),
+    ).toEqual({ kind: "ready" });
+  });
+
+  it("ignores a request on a run that is not publishing", () => {
+    for (const state of ["running", "verifying", "completed_with_pr", "failed"] as const) {
+      expect(publishView(detail(state, {})), state).toEqual({ kind: "none" });
+      expect(publishView(detail(state, { problem: "No.", attempted_at: "t" })), state).toEqual({
+        kind: "none",
+      });
+    }
+  });
+
   it("shows nothing once the run left publishing, whatever the request says", () => {
     expect(publishView(detail("completed_with_pr", {}))).toEqual({ kind: "none" });
   });
@@ -103,8 +119,11 @@ describe("announcement", () => {
 });
 
 describe("runMoved", () => {
-  it("is true only for a conflict", () => {
+  it("is true only for the two conflicts that say the run moved", () => {
     expect(runMoved(new ApiError("conflict", 409, "x", "stale_version"))).toBe(true);
+    expect(runMoved(new ApiError("conflict", 409, "x", "not_publishing"))).toBe(true);
+    expect(runMoved(new ApiError("conflict", 409, "x", "idempotency_conflict"))).toBe(false);
+    expect(runMoved(new ApiError("conflict", 409, "x"))).toBe(false);
     expect(runMoved(new ApiError("server", 500, "x"))).toBe(false);
     expect(runMoved(new Error("x"))).toBe(false);
   });
