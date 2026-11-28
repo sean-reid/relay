@@ -1,10 +1,11 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,7 +27,7 @@ jobs:
           fetch-depth: 0
       - id: paths
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
