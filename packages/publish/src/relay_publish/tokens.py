@@ -3,10 +3,12 @@
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 from relay_publish.appconfig import (
+    APP_ID_VARIABLE,
     JWT_LIFETIME_SECONDS,
+    KEY_FILE_VARIABLE,
     AppConfig,
     app_jwt,
     read_key,
@@ -27,12 +29,17 @@ class _Minted:
     expires_at: float
 
 
+class RepositoryUnavailableError(PublishError):
+    """The App is not installed on the repository, or the repository has moved."""
+
+
 def _expiry(raw: object) -> float:
     """The API's `expires_at` as epoch seconds; a missing or odd one is already past."""
     try:
-        return datetime.fromisoformat(str(raw)).timestamp()
+        stamp = datetime.fromisoformat(str(raw))
     except ValueError:
         return 0.0
+    return (stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).timestamp()
 
 
 class InstallationTokens:
@@ -92,6 +99,17 @@ class InstallationTokens:
         self._jwt = (signed, int(now) + JWT_LIFETIME_SECONDS)
         return signed
 
+    def _failure(
+        self, error: ApiError, translate: Callable[[ApiError, str], PublishError]
+    ) -> PublishError:
+        if error.status == 401:
+            self._jwt = None
+            return PublishError(
+                "GitHub rejected the App's credentials (401); check "
+                f"{APP_ID_VARIABLE}, {KEY_FILE_VARIABLE} and this machine's clock"
+            )
+        return translate(error, self._repository)
+
     def _mint(self) -> str:
         owner, _, name = self._repository.partition("/")
         if not owner or not name or "/" in name:
@@ -103,7 +121,7 @@ class InstallationTokens:
             try:
                 found = api.send("GET", f"/repos/{owner}/{name}/installation")
             except ApiError as error:
-                raise _lookup_failure(error, self._repository) from None
+                raise self._failure(error, _lookup_failure) from None
             installation = int(found.json()["id"])
             try:
                 minted = api.send(
@@ -112,7 +130,7 @@ class InstallationTokens:
                     {"repositories": [name], "permissions": PERMISSIONS},
                 )
             except ApiError as error:
-                raise _mint_failure(error, self._repository) from None
+                raise self._failure(error, _mint_failure) from None
             reply = minted.json()
             held = _Minted(str(reply["token"]), _expiry(reply.get("expires_at")))
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -126,11 +144,11 @@ class InstallationTokens:
 
 def _lookup_failure(error: ApiError, repository: str) -> PublishError:
     if error.status == 404:
-        return PublishError(
+        return RepositoryUnavailableError(
             f"the GitHub App is not installed on {repository}; install it there or pass --as owner"
         )
     if 300 <= error.status < 400:
-        return PublishError(
+        return RepositoryUnavailableError(
             f"{repository} has moved or been renamed (GitHub answered {error.status}); "
             "correct the repository in the manifest"
         )
@@ -144,7 +162,7 @@ def _mint_failure(error: ApiError, repository: str) -> PublishError:
             f"(GitHub answered {error.status}); grant both and accept them on the installation"
         )
     if 300 <= error.status < 400:
-        return PublishError(
+        return RepositoryUnavailableError(
             f"{repository} has moved or been renamed (GitHub answered {error.status}); "
             "correct the repository in the manifest"
         )

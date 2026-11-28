@@ -1,9 +1,12 @@
+from datetime import UTC, datetime
+
 import pytest
 from fake_github import TOKEN, FakeGitHub, Reply
 
 from relay_publish.appconfig import AppConfig
 from relay_publish.github_app import AppSession
 from relay_publish.publish import PublishError
+from relay_publish.tokens import _expiry
 
 REPOSITORY = "sean-reid/relay"
 BRANCH = "relay/run-abcd1234"
@@ -122,3 +125,34 @@ def test_no_token_appears_in_a_repr_or_an_error(github: FakeGitHub, config: AppC
     for secret in secrets:
         assert secret not in text
         assert all(secret not in error for error in errors)
+
+
+def test_an_expiry_without_a_zone_is_utc_whatever_the_local_zone() -> None:
+    expected = datetime(2026, 11, 28, 12, 0, tzinfo=UTC).timestamp()
+    assert _expiry("2026-11-28T12:00:00") == expected
+    assert _expiry("2026-11-28T12:00:00Z") == expected
+    assert _expiry("2026-11-28T14:00:00+02:00") == expected
+    assert _expiry("not a time") == 0.0
+
+
+@pytest.mark.parametrize("refusal", ["installation", "access_tokens"])
+def test_a_401_on_the_lookup_or_the_mint_drops_the_jwt_and_names_what_to_check(
+    github: FakeGitHub, config: AppConfig, refusal: str
+) -> None:
+    pulls = session(github, config)
+    pulls.find(REPOSITORY, BRANCH, "main")
+    before = app_credentials(github)[0]
+    github.revoke(TOKEN)
+    github.refusals[refusal] = Reply(401, "A JSON web token could not be decoded")
+    sent = len(github.requests)
+    with pytest.raises(PublishError, match="401") as failed:
+        pulls.find(REPOSITORY, BRANCH, "main")
+    message = str(failed.value)
+    for named in ("RELAY_GITHUB_APP_ID", "RELAY_GITHUB_APP_KEY_FILE", "clock"):
+        assert named in message
+    assert before not in message
+    assert len(github.requests) - sent == (2 if refusal == "installation" else 3)
+    del github.refusals[refusal]
+    github.clock.advance(1)
+    pulls.find(REPOSITORY, BRANCH, "main")
+    assert app_credentials(github)[-1] != before
