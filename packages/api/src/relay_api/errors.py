@@ -16,6 +16,7 @@ from starlette.responses import Response
 
 from relay_domain.events import StaleVersionError
 from relay_store.errors import (
+    AlreadyAnsweredError,
     IdempotencyConflictError,
     InvalidCursorError,
     NotPublishingError,
@@ -23,6 +24,7 @@ from relay_store.errors import (
     StoreUnavailableError,
     TooLargeError,
     UnknownInputsError,
+    UnknownQuestionError,
     UnknownRunError,
     UnknownUploadError,
     UploadError,
@@ -78,6 +80,10 @@ def from_store(error: Exception) -> ApiError:
         return ApiError(409, "not_publishing", "The run is not waiting to be published.")
     if isinstance(error, TooLargeError):
         return ApiError(413, "too_large", "A file is larger than a single upload can carry.")
+    if isinstance(error, UnknownQuestionError):
+        return ApiError(404, "unknown_question", "That run has no such question.")
+    if isinstance(error, AlreadyAnsweredError):
+        return ApiError(409, "already_answered", "The question was answered already.")
     if isinstance(error, UploadError):
         return ApiError(
             422, "upload_rejected", "The uploaded files do not match the index.", error.problems

@@ -1,5 +1,6 @@
 """The report and run detail, built the way the CLI builds them for the file store."""
 
+from collections.abc import Iterable
 from typing import Any
 
 from relay_api.deps import Services
@@ -16,9 +17,28 @@ def render_report(data: dict[str, Any]) -> str:
     return report.render(data)
 
 
-def detail(data: dict[str, Any], request: PublishRequest | None) -> dict[str, Any]:
+def damaged_list(found: Iterable[tuple[str, str]]) -> list[dict[str, str]]:
+    return [{"run_id": run_id, "question_id": question_id} for run_id, question_id in found]
+
+
+def run_questions(stores: Services, run_id: str) -> dict[str, Any]:
+    """The run's questions, answered ones too, and those that could not be read."""
+    return {
+        "items": [q.model_dump(mode="json") for q in stores.records.questions(run_id)],
+        "damaged": damaged_list(
+            (run_id, question_id) for question_id in stores.records.damaged_questions(run_id)
+        ),
+    }
+
+
+def detail(
+    data: dict[str, Any], request: PublishRequest | None, asked: dict[str, Any]
+) -> dict[str, Any]:
+    """Run detail: the report's parts, the publish request, and the run's questions."""
     found = {key: data[key] for key in ("run", "tasks", "candidate", "pull_request")}
     return {
         **found,
         "publish_request": None if request is None else request.model_dump(mode="json"),
+        "questions": asked["items"],
+        "damaged": asked["damaged"],
     }

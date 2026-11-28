@@ -5,8 +5,8 @@ from typing import TYPE_CHECKING, Any
 
 from relay_domain.runs import RunRecord
 from relay_store.dynamo_io import read
-from relay_store.dynamo_summary import batch_get
 from relay_store.dynamo_items import CURSOR_FIELDS, INDEX_NAME, INDEX_PARTITION, Item, s
+from relay_store.dynamo_summary import batch_get
 from relay_store.errors import InvalidCursorError
 from relay_store.records import (
     RunPage,
