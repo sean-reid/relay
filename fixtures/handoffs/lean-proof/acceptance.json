@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "proof-builds",
+      "adapter": "lean_build",
+      "version": 1,
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 600,
+      "proof_file": "Proofs/EvenAdd.lean"
+    },
+    {
+      "id": "proof-statement",
+      "adapter": "lean_challenge",
+      "version": 1,
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 900,
+      "proof_file": "Proofs/EvenAdd.lean",
+      "target": "trusted/EvenAdd.lean",
+      "target_sha256": "68f700d8323725642b6084b76978f27f2d0bfe603a79e3bda20cc691d169e533",
+      "held_out": "heldout/lean"
+    },
+    {
+      "id": "proof-axioms",
+      "adapter": "lean_axioms",
+      "version": 1,
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 900,
+      "proof_file": "Proofs/EvenAdd.lean",
+      "allowed_axioms": ["propext", "Classical.choice", "Quot.sound"]
+    },
+    {
+      "id": "proof-kernel",
+      "adapter": "lean_recheck",
+      "version": 1,
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 900,
+      "proof_file": "Proofs/EvenAdd.lean"
+    }
+  ]
+}
