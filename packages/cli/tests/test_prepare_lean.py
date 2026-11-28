@@ -40,6 +40,13 @@ def test_a_trusted_file_with_a_public_sorry_theorem_prepares(repo: Repo, handoff
         HEAD + "def t : Nat := 1\n-- sorry\n",
         HEAD + "private theorem t : 1 = 1 := by\n  sorry\n",
         "-- nothing here\n",
+        HEAD + "theorem t : 1 = 1 := rfl\n-- sorry\n",
+        HEAD + "theorem t : 1 = 1 := rfl\n/- sorry -/\n",
+        HEAD + "theorem t : 1 = 1 := rfl /- a /- nested sorry -/ still a comment -/\n",
+        HEAD + 'theorem t : 1 = 1 := by\n  have _ := "sorry"\n  rfl\n',
+        HEAD + "/- theorem t : 1 = 1 := by\n  sorry -/\n",
+        HEAD + "theorem t : 1 = 1 := by\n  sorry_not_a_word\n",
+        HEAD + "theorem t : 1 = 1 := by\n  trivial\n\ntheorem u : 2 = 2 := rfl\n-- sorry\n",
     ],
 )
 def test_a_trusted_file_without_a_public_theorem_left_to_sorry_is_a_fault_of_the_handoff(
@@ -49,6 +56,55 @@ def test_a_trusted_file_without_a_public_theorem_left_to_sorry_is_a_fault_of_the
     assert refused(repo, handoff) == [
         f"the trusted file {TRUSTED} of check lean-challenge has no public theorem proved by sorry"
     ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        HEAD + "theorem t : 1 = 1 := by sorry\n",
+        HEAD + "/-- A claim. -/\ntheorem t : 1 = 1 := by\n  sorry\n",
+        HEAD + "/- a block -/ -- and a line\ntheorem t (h : 1 = 1) : 1 = 1 := sorry\n",
+        HEAD + "theorem t : 1 = 1 := rfl\n\ntheorem u : 2 = 2 := by\n  sorry\n",
+        HEAD + "@[simp] protected theorem t : 1 = 1 := by\n  sorry\n",
+    ],
+)
+def test_a_theorem_whose_whole_proof_is_sorry_is_found_however_it_is_written(
+    repo: Repo, handoff: Path, text: str
+) -> None:
+    trust(handoff, text)
+    assert prepare(handoff, repo.root).problems == []
+
+
+def test_a_trusted_theorem_with_a_quoted_name_is_refused(repo: Repo, handoff: Path) -> None:
+    trust(handoff, HEAD + "theorem «a.b» : 1 = 1 := by\n  sorry\n")
+    assert refused(repo, handoff) == [
+        f"the trusted file {TRUSTED} of check lean-challenge names a theorem with a quoted name, "
+        "which cannot be told from a dotted one"
+    ]
+
+
+def test_a_proof_file_whose_name_cannot_be_mounted_is_refused(repo: Repo, handoff: Path) -> None:
+    path = handoff / "acceptance.json"
+    data = json.loads(path.read_text())
+    for check in data["checks"]:
+        if "proof_file" in check:
+            check["proof_file"] = 'Formal/a,b".lean'
+    path.write_text(json.dumps(data))
+    problems = refused(repo, handoff)
+    assert any("names a proof file with a comma" in p for p in problems), problems
+
+
+def test_a_check_no_task_requires_is_still_held_to_the_environments(
+    repo: Repo, handoff: Path
+) -> None:
+    path = handoff / "acceptance.json"
+    data = json.loads(path.read_text())
+    unused = {**data["checks"][0], "id": "unused", "environment": "node@20"}
+    path.write_text(json.dumps({**data, "checks": [*data["checks"], unused]}))
+    assert any(
+        "check unused names the environment node@20, which does not exist" in p
+        for p in refused(repo, handoff)
+    )
 
 
 def test_an_environment_the_controller_cannot_start_is_refused_at_prepare(

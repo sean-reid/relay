@@ -1,8 +1,8 @@
 """What prepare refuses about held-out check files: anything that would hand them to a worker."""
 
-import re
 from pathlib import Path
 
+from relay_cli.lean_source import sorry_theorems
 from relay_cli.source import Capture
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
 from relay_domain.bundle import BundleFile
@@ -33,13 +33,6 @@ def held_out_problems(
     return problems
 
 
-PROVED_BY_SORRY = re.compile(
-    r"^[ \t]*(?:@\[[^\]]*\][ \t]*)*(?:(?:protected|nonrec|noncomputable)[ \t]+)*"
-    r"(?:theorem|lemma)[ \t]+\S+",
-    re.MULTILINE,
-)
-
-
 def _trusted_problems(
     directory: Path, held: list[CheckDefinition], files: tuple[BundleFile, ...]
 ) -> list[str]:
@@ -54,10 +47,16 @@ def _trusted_problems(
                 source = (directory / entry.path).read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
-            if not (PROVED_BY_SORRY.search(source) and re.search(r"\bsorry\b", source)):
+            names = sorry_theorems(source)
+            if not names:
                 problems.append(
                     f"the trusted file {entry.path} of check {check.id} has no public theorem "
                     "proved by sorry"
+                )
+            if any("«" in name or "»" in name for name in names):
+                problems.append(
+                    f"the trusted file {entry.path} of check {check.id} names a theorem with "
+                    "a quoted name, which cannot be told from a dotted one"
                 )
     return problems
 
