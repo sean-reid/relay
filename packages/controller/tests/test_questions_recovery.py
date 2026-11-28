@@ -1,7 +1,7 @@
 """Interrupted resumes, results that ask by any status, the asking cap, and the stuck rule's edges."""
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
