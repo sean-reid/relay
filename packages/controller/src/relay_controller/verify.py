@@ -1,7 +1,7 @@
 """The trusted verdict on a candidate: did it stay in scope, and did the approved checks pass."""
 
 import contextlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -150,11 +150,14 @@ def checked(
     evidence: str,
     runner: CheckRunner = LOCAL,
     held_out: HeldOutFiles | None = None,
+    owners: Mapping[str, str] | None = None,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after."""
     tree = workspace.export(commit, name)
     try:
-        return run_all_checks(definitions, tree, commit, run_directory, evidence, runner, held_out)
+        return run_all_checks(
+            definitions, tree, commit, run_directory, evidence, runner, held_out, owners
+        )
     finally:
         workspace.remove(tree)
 

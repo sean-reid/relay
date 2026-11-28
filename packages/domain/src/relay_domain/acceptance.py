@@ -144,6 +144,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
     problems += _unwritable_problems(manifest, defined)
     problems += _lean_problems(manifest, defined)
     problems += _check_problems(acceptance, problems)
+    problems += _shared_proof_problems(manifest, defined)
     for check in acceptance.checks:
         if check.target is None:
             continue
@@ -155,6 +156,23 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                         f"{check.target} of check {check.id}"
                     )
     return problems
+
+
+def _shared_proof_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
+    """One proof file belongs to the Lean checks of one task."""
+    owners: dict[str, list[str]] = {}
+    for task in manifest.tasks:
+        for check_id in task.acceptance_checks:
+            check = defined.get(check_id)
+            if check is not None and check.adapter in LEAN_ADAPTERS and check.proof_file:
+                tasks = owners.setdefault(str(check.proof_file), [])
+                if task.id not in tasks:
+                    tasks.append(task.id)
+    return [
+        f"the Lean checks of tasks {' and '.join(tasks)} name the same proof file {file}"
+        for file, tasks in owners.items()
+        if len(tasks) > 1
+    ]
 
 
 def _check_problems(acceptance: AcceptanceManifest, known: list[str]) -> list[str]:

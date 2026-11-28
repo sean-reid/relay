@@ -55,7 +55,7 @@ class Step:
 
 @dataclass(frozen=True)
 class Plan:
-    """The two steps a task's Lean checks share, read off the checks themselves."""
+    """The two steps a proof's Lean checks share, read off the checks themselves."""
 
     proof_file: str
     environment: str
@@ -65,15 +65,18 @@ class Plan:
     challenge: CheckDefinition
 
 
-def groups(definitions: Sequence[CheckDefinition]) -> list[list[CheckDefinition]]:
-    """The Lean checks of `definitions` grouped by proof file, in the order they first appear.
-
-    One group is one proof: its checks share a build and a verify.
+def groups(
+    definitions: Sequence[CheckDefinition], owners: Mapping[str, str] | None = None
+) -> list[list[CheckDefinition]]:
+    """The Lean checks of `definitions` grouped by task and proof file, in the order they first
+    appear. `owners` says which task a check id belongs to when several tasks are checked
+    together. One group is one proof: its checks share a build and a verify.
     """
-    found: dict[str, list[CheckDefinition]] = {}
+    found: dict[tuple[str, str], list[CheckDefinition]] = {}
     for item in definitions:
         if item.adapter in LEAN_ADAPTERS:
-            found.setdefault(str(item.proof_file), []).append(item)
+            key = ((owners or {}).get(item.id, ""), str(item.proof_file))
+            found.setdefault(key, []).append(item)
     return list(found.values())
 
 

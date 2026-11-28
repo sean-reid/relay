@@ -64,6 +64,7 @@ def run_lean_checks(
     evidence: str,
     runner: LeanRunner,
     held_out: HeldOutFiles | None,
+    owners: Mapping[str, str] | None = None,
 ) -> list[CheckRecord]:
     """Verify each proof among `definitions` on its own and give every check its record."""
     relatives = {item.id: f"{evidence}/{item.id}.log" for item in definitions}
@@ -71,7 +72,7 @@ def run_lean_checks(
     for log in logs.values():
         log.parent.mkdir(parents=True, exist_ok=True)
     found: dict[str, Result] = {}
-    for group in groups(definitions):
+    for group in groups(definitions, owners):
         steps = shared_steps(group)
         trusted = None if steps is None else _trusted(steps.challenge, held_out)
         if steps is None or trusted is None:
@@ -97,8 +98,10 @@ def run_all_checks(
     evidence: str,
     runner: CheckRunner,
     held_out: HeldOutFiles | None = None,
+    owners: Mapping[str, str] | None = None,
 ) -> tuple[CheckRecord, ...]:
-    """`run_checks`, with the Lean checks run together when the runner can verify proofs."""
+    """`run_checks`, with each proof's Lean checks run together when the runner can verify
+    proofs. `owners` names the task of each check id when several tasks are checked at once."""
     lean = [item for item in definitions if item.adapter in LEAN_ADAPTERS]
     if not lean or not isinstance(runner, LeanRunner):
         return run_checks(definitions, tree, commit, run_directory, evidence, runner, held_out)
@@ -111,6 +114,6 @@ def run_all_checks(
         runner,
         held_out,
     )
-    proofs = run_lean_checks(lean, tree, commit, run_directory, evidence, runner, held_out)
+    proofs = run_lean_checks(lean, tree, commit, run_directory, evidence, runner, held_out, owners)
     by_id = {record.check_id: record for record in (*others, *proofs)}
     return tuple(by_id[item.id] for item in definitions)

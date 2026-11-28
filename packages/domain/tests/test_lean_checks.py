@@ -190,3 +190,38 @@ def test_a_challenge_pinning_a_hash_the_bundle_does_not_have_is_a_problem() -> N
     assert held(run, checks, files()) == [
         "challenge check proof-statement pins a hash that is not the bundle's trusted/EvenAdd.lean"
     ]
+
+
+def second_task(run: dict[str, Any], checks: dict[str, Any], proof_file: str) -> None:
+    """Add a copy of the proof task with its own check ids, on `proof_file`."""
+    first = copy.deepcopy(run["tasks"][0])
+    first["id"] = "even-add-2"
+    first["acceptance_checks"] = [f"{c}-2" for c in first["acceptance_checks"]]
+    first["writable_paths"] = [proof_file]
+    run["tasks"].append(first)
+    for item in list(checks["checks"]):
+        copied = copy.deepcopy(item) | {"id": f"{item['id']}-2"}
+        if "proof_file" in copied:
+            copied["proof_file"] = proof_file
+        checks["checks"].append(copied)
+
+
+def test_two_tasks_cannot_name_the_same_proof_file() -> None:
+    run, checks = load()
+    second_task(run, checks, "Proofs/EvenAdd.lean")
+    assert (
+        "the Lean checks of tasks even-add and even-add-2 name the same proof file "
+        "Proofs/EvenAdd.lean"
+    ) in problems(run, checks)
+
+
+def test_two_tasks_with_their_own_proof_files_share_nothing() -> None:
+    run, checks = load()
+    second_task(run, checks, "Proofs/Second.lean")
+    assert not [p for p in problems(run, checks) if "same proof file" in p]
+
+
+def test_a_check_two_tasks_both_require_names_its_proof_file_for_both() -> None:
+    run, checks = load()
+    run["tasks"].append(copy.deepcopy(run["tasks"][0]) | {"id": "again"})
+    assert any("same proof file" in p for p in problems(run, checks))
