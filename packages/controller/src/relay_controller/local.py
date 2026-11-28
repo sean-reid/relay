@@ -58,7 +58,9 @@ def carry(
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
-    A run that was interrupted is picked up where its records say it stopped. A run with a
+    A run that was interrupted is picked up where its records say it stopped. A run in
+    needs_input is resumed once a blocked task has all its questions answered, and otherwise
+    left as it is. A run with a
     held-out check is refused unless its worker and checks both run in containers, or
     `scripted` accepts that they do not.
     """
@@ -235,12 +237,7 @@ class _Session(Combining, Questioning):
         task = self.manifest.task(record.task_id)
         base = self._base(task)
         if base is None:
-            self._move(
-                record,
-                TaskState.BLOCKED,
-                "its dependencies conflict with each other",
-                blocker="its dependencies conflict with each other",
-            )
+            self._block(record, "its dependencies conflict with each other")
             return
         now = self.clock()
         lease = claim(

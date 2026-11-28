@@ -388,6 +388,28 @@ def test_a_decision_that_needs_the_owner_becomes_a_question(slice_run: Slice) ->
     assert question.choices == ("Approve", "Decline")
 
 
+def test_a_waiting_run_from_before_questions_existed_gets_one_to_answer(
+    tmp_path: Path, repo: Repo
+) -> None:
+    store = file_backend(tmp_path / "store")
+    old = Slice(store, repo, Ticking())
+    old.carry(asking())
+    for stored in (store.scratch.run_directory(old.run_id) / "questions").glob("*.json"):
+        stored.unlink()
+    assert not old.questions
+    run = old.carry(asking())
+    assert run.state is RunState.NEEDS_INPUT
+    (question,) = old.questions
+    assert (question.task_id, question.asked_by, question.kind) == (
+        "api",
+        Asker.CONTROLLER,
+        QuestionKind.OTHER,
+    )
+    assert "the worker needs the owner" in question.text
+    old.answer("Try again")
+    assert old.carry(asking()).state is RunState.PUBLISHING
+
+
 def test_the_summary_of_a_waiting_run_counts_its_questions_and_equals_a_rebuild(
     slice_run: Slice,
 ) -> None:
