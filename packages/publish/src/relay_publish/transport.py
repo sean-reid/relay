@@ -1,0 +1,174 @@
+"""One REST client for the GitHub API: a timeout on each call and one retry after a short rate limit."""
+
+import math
+import time
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol
+
+import httpx2
+
+from relay_publish.publish import PublishError
+
+TIMEOUT_SECONDS = 20.0
+MAX_RETRY_AFTER_SECONDS = 60.0
+_HEADERS = {
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "relay",
+}
+
+
+class ApiError(PublishError):
+    def __init__(self, message: str, status: int, rate_limited: bool = False) -> None:
+        super().__init__(message)
+        self.status = status
+        self.rate_limited = rate_limited
+
+
+class TokenSource(Protocol):
+    def current(self) -> str:
+        """The token to send now."""
+        ...
+
+    def reject(self, token: str) -> bool:
+        """Forget `token` after a 401; True if `current` will now answer with a fresh one."""
+        ...
+
+
+class StaticToken:
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    def current(self) -> str:
+        return self._token
+
+    def reject(self, token: str) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "StaticToken()"
+
+
+def _message(response: httpx2.Response) -> str:
+    try:
+        payload = response.json()
+        return str(payload["message"]) if isinstance(payload, dict) else ""
+    except (ValueError, KeyError):
+        return ""
+
+
+def _rate_limited(response: httpx2.Response) -> bool:
+    if response.status_code == 429:
+        return True
+    if response.status_code != 403:
+        return False
+    return (
+        response.headers.get("X-RateLimit-Remaining") == "0"
+        or "rate limit" in _message(response).lower()
+    )
+
+
+def _seconds(raw: str) -> int | None:
+    """A header value of ASCII digits, at most ten of them; anything else is no hint."""
+    raw = raw.strip()
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 10 else None
+
+
+class Api:
+    """The REST calls relay makes, with the token taken from a source on each request."""
+
+    def __init__(
+        self,
+        base: str,
+        token: str | TokenSource,
+        sleep: Callable[[float], None] = time.sleep,
+        *,
+        wall: Callable[[], float] = time.time,
+    ) -> None:
+        self._base = base.rstrip("/")
+        self._source = StaticToken(token) if isinstance(token, str) else token
+        self._sleep = sleep
+        self._wall = wall
+        self._used: set[str] = set()
+        self._client = httpx2.Client(timeout=TIMEOUT_SECONDS, headers=_HEADERS)
+
+    def __repr__(self) -> str:
+        return f"Api({self._base!r})"
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        body: Mapping[str, Any] | None = None,
+        params: Mapping[str, str] | None = None,
+    ) -> httpx2.Response:
+        url = path if path.startswith("http") else f"{self._base}{path}"
+        if not url.startswith(f"{self._base}/"):
+            raise PublishError("GitHub pointed at an address outside its API; nothing was sent")
+        response = self._authorized(method, url, body, params)
+        wait = self._wait_for(response)
+        if wait is not None:
+            self._sleep(wait)
+            response = self._authorized(method, url, body, params)
+        if response.status_code >= 300:
+            raise self._refusal(method, url, response)
+        return response
+
+    def _wait_for(self, response: httpx2.Response) -> float | None:
+        """Seconds to wait before the one retry, only after a rate limit and only if it is short."""
+        if not _rate_limited(response):
+            return None
+        headers = response.headers
+        wait = _seconds(headers.get("Retry-After", ""))
+        if wait is None:
+            reset = _seconds(headers.get("X-RateLimit-Reset", ""))
+            if reset is None:
+                return None
+            wait = max(math.ceil(reset - self._wall()), 0)
+        return float(wait) if wait <= MAX_RETRY_AFTER_SECONDS else None
+
+    def _authorized(
+        self,
+        method: str,
+        url: str,
+        body: Mapping[str, Any] | None,
+        params: Mapping[str, str] | None,
+    ) -> httpx2.Response:
+        token = self._source.current()
+        self._used.add(token)
+        response = self._request(method, url, body, params, token)
+        if response.status_code == 401 and self._source.reject(token):
+            token = self._source.current()
+            self._used.add(token)
+            response = self._request(method, url, body, params, token)
+        return response
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        body: Mapping[str, Any] | None,
+        params: Mapping[str, str] | None,
+        token: str,
+    ) -> httpx2.Response:
+        try:
+            return self._client.request(
+                method,
+                url,
+                json=body,
+                params=params,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
+            raise PublishError(f"GitHub could not be reached ({type(error).__name__})") from None
+
+    def _refusal(self, method: str, url: str, response: httpx2.Response) -> ApiError:
+        message = _message(response)
+        for token in self._used:
+            message = message.replace(token, "[redacted]")
+        route = url.removeprefix(self._base).partition("?")[0]
+        text = f"GitHub refused {method} {route} with {response.status_code}: {message}"
+        return ApiError(text.rstrip(": "), response.status_code, _rate_limited(response))
+
+    def close(self) -> None:
+        self._client.close()

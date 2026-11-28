@@ -1,7 +1,10 @@
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
+from fake_github import APP_ID, FakeGitHub, private_pem
 
+from relay_publish.appconfig import AppConfig
 from repo_fixture import isolated_git
 
 
@@ -9,3 +12,20 @@ from repo_fixture import isolated_git
 def git_isolation(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     with isolated_git(tmp_path_factory.mktemp("home")):
         yield
+
+
+@pytest.fixture
+def github() -> Iterator[FakeGitHub]:
+    fake = FakeGitHub()
+    fake.installed.add("sean-reid/relay")
+    fake.start()
+    yield fake
+    fake.stop()
+
+
+@pytest.fixture
+def config(github: FakeGitHub, tmp_path: Path) -> AppConfig:
+    key = tmp_path / "app.pem"
+    key.write_bytes(private_pem(github.key))
+    key.chmod(0o600)
+    return AppConfig(APP_ID, key, github.url)

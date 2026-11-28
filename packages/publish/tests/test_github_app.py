@@ -1,6 +1,5 @@
 import os
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -32,23 +31,6 @@ from relay_publish.publish import Found, PublishError, PullState
 
 REPOSITORY = "sean-reid/relay"
 BRANCH = "relay/run-abcd1234"
-
-
-@pytest.fixture
-def github() -> Iterator[FakeGitHub]:
-    fake = FakeGitHub()
-    fake.installed.add(REPOSITORY)
-    fake.start()
-    yield fake
-    fake.stop()
-
-
-@pytest.fixture
-def config(github: FakeGitHub, tmp_path: Path) -> AppConfig:
-    key = tmp_path / "app.pem"
-    key.write_bytes(private_pem(github.key))
-    key.chmod(0o600)
-    return AppConfig(APP_ID, key, github.url)
 
 
 def _no_secret_in(text: str, github: FakeGitHub) -> None:

@@ -1,0 +1,147 @@
+"""Installation tokens, minted once and reused until they near their expiry."""
+
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from relay_publish.appconfig import (
+    JWT_LIFETIME_SECONDS,
+    AppConfig,
+    app_jwt,
+    read_key,
+)
+from relay_publish.publish import PublishError
+from relay_publish.transport import Api, ApiError
+
+PERMISSIONS = {"contents": "write", "pull_requests": "write"}
+REFRESH_MARGIN_SECONDS = 300
+JWT_REFRESH_MARGIN_SECONDS = 60
+_Key = tuple[str, int, str, tuple[tuple[str, str], ...]]
+
+
+@dataclass(frozen=True)
+class _Minted:
+    token: str = field(repr=False)
+    expires_at: float
+
+
+def _expiry(raw: object) -> float:
+    """The API's `expires_at` as epoch seconds; a missing or odd one is already past."""
+    try:
+        return datetime.fromisoformat(str(raw)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+class InstallationTokens:
+    """The App's token for one repository, cached by app, installation, repository, permissions.
+
+    Nothing is written to disk and no token appears in the repr.
+    """
+
+    def __init__(
+        self,
+        config: AppConfig,
+        repository: str,
+        sleep: Callable[[float], None] = time.sleep,
+        *,
+        wall: Callable[[], float] = time.time,
+    ) -> None:
+        self._config = config
+        self._repository = repository
+        self._sleep = sleep
+        self._wall = wall
+        self._lock = threading.RLock()
+        self._installation: int | None = None
+        self._minted: dict[_Key, _Minted] = {}
+        self._jwt: tuple[str, float] | None = None
+
+    def __repr__(self) -> str:
+        return f"InstallationTokens({self._repository!r})"
+
+    def _key(self, installation: int) -> _Key:
+        permissions = tuple(sorted(PERMISSIONS.items()))
+        return (self._config.app_id, installation, self._repository, permissions)
+
+    def current(self) -> str:
+        with self._lock:
+            if self._installation is not None:
+                held = self._minted.get(self._key(self._installation))
+                if held and self._wall() < held.expires_at - REFRESH_MARGIN_SECONDS:
+                    return held.token
+            return self._mint()
+
+    def reject(self, token: str) -> bool:
+        with self._lock:
+            stale = [key for key, held in self._minted.items() if held.token == token]
+            for key in stale:
+                del self._minted[key]
+            if stale:
+                self._installation = None
+            return bool(stale)
+
+    def _app_jwt(self) -> str:
+        now = self._wall()
+        if self._jwt is not None and now < self._jwt[1] - JWT_REFRESH_MARGIN_SECONDS:
+            return self._jwt[0]
+        signed = app_jwt(self._config.app_id, read_key(self._config.key_file), now)
+        self._jwt = (signed, int(now) + JWT_LIFETIME_SECONDS)
+        return signed
+
+    def _mint(self) -> str:
+        owner, _, name = self._repository.partition("/")
+        if not owner or not name or "/" in name:
+            raise PublishError(f"{self._repository} is not owner/name")
+        api = Api(self._config.api, self._app_jwt(), self._sleep, wall=self._wall)
+        try:
+            try:
+                found = api.send("GET", f"/repos/{owner}/{name}/installation")
+            except ApiError as error:
+                raise _lookup_failure(error, self._repository) from None
+            installation = int(found.json()["id"])
+            try:
+                minted = api.send(
+                    "POST",
+                    f"/app/installations/{installation}/access_tokens",
+                    {"repositories": [name], "permissions": PERMISSIONS},
+                )
+            except ApiError as error:
+                raise _mint_failure(error, self._repository) from None
+            reply = minted.json()
+            held = _Minted(str(reply["token"]), _expiry(reply.get("expires_at")))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise PublishError("GitHub's installation reply was not what was expected") from None
+        finally:
+            api.close()
+        self._installation = installation
+        self._minted[self._key(installation)] = held
+        return held.token
+
+
+def _lookup_failure(error: ApiError, repository: str) -> PublishError:
+    if error.status == 404:
+        return PublishError(
+            f"the GitHub App is not installed on {repository}; install it there or pass --as owner"
+        )
+    if 300 <= error.status < 400:
+        return PublishError(
+            f"{repository} has moved or been renamed (GitHub answered {error.status}); "
+            "correct the repository in the manifest"
+        )
+    return error
+
+
+def _mint_failure(error: ApiError, repository: str) -> PublishError:
+    if error.status in (403, 422) and not error.rate_limited:
+        return PublishError(
+            f"the GitHub App lacks Contents or Pull requests write on {repository} "
+            f"(GitHub answered {error.status}); grant both and accept them on the installation"
+        )
+    if 300 <= error.status < 400:
+        return PublishError(
+            f"{repository} has moved or been renamed (GitHub answered {error.status}); "
+            "correct the repository in the manifest"
+        )
+    return error
