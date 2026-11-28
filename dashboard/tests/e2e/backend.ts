@@ -89,6 +89,11 @@ export async function publisherReleasesBranch(run: string): Promise<void> {
   await control("/publisher/release", { run });
 }
 
+/** The controller moves the run to `state`, a move publishing allows, such as "paused". */
+export async function runMoved(run: string, state: string): Promise<void> {
+  await control("/publisher/move", { run, state });
+}
+
 /** The run goes back to verifying and on to publishing, so every page showing it is stale. */
 export async function runReverified(run: string): Promise<void> {
   await control("/publisher/reverify", { run });

@@ -480,6 +480,10 @@ def control_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
                 assert stack.publisher is not None
                 stack.publisher.release(str(body["run"]))
                 return {}
+            if path == "/publisher/move":
+                assert stack.publisher is not None
+                stack.publisher.move(str(body["run"]), str(body["state"]))
+                return {}
             if path == "/publisher/reverify":
                 assert stack.publisher is not None
                 stack.publisher.reverify(str(body["run"]))

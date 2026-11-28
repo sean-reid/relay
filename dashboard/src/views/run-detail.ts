@@ -121,6 +121,16 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     else void send();
   };
 
+  const lostFocus = (): void => {
+    for (const key of ["publish", "retry", "publish-status", "state"]) {
+      const next = body.querySelector<HTMLElement>(`[data-key="${key}"]`);
+      if (next !== null) {
+        next.focus({ preventScroll: true });
+        return;
+      }
+    }
+  };
+
   const render = (): void => {
     if (missing) {
       swap(
@@ -150,6 +160,11 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     header.title.textContent = run.project_id;
     header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
     header.sub.className = "sub mono";
+    const active = document.activeElement;
+    const held =
+      active instanceof HTMLElement && body.contains(active)
+        ? (active.closest<HTMLElement>("[data-key]")?.dataset["key"] ?? null)
+        : null;
     swap(
       body,
       error !== null &&
@@ -160,7 +175,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
         ),
       h(
         "section",
-        { class: "card", "aria-label": "State" },
+        { class: "card", "aria-label": "State", tabindex: "-1", "data-key": "state" },
         h(
           "div",
           { class: "row" },
@@ -210,6 +225,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     if (focusKey !== null) {
       body.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
       focusKey = null;
+    } else if (held !== null && !body.contains(document.activeElement)) {
+      lostFocus();
     }
   };
 

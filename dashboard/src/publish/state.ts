@@ -53,3 +53,9 @@ export function runMoved(error: unknown): boolean {
     MOVED_CODES.has(error.code)
   );
 }
+
+/** A key held down repeats keydown, and on a button a repeated Enter would click again. */
+export function swallowRepeat(event: { repeat: boolean; preventDefault(): void }): boolean {
+  if (event.repeat) event.preventDefault();
+  return event.repeat;
+}

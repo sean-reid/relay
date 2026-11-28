@@ -89,5 +89,17 @@ class Publisher:
                 rationale=f"the controller moved the run to {target.value}",
             )
 
+    def move(self, run_id: str, state: str) -> None:
+        """The controller moves the run to `state`, which must be a move publishing allows."""
+        records = self.backend.records
+        target = RunState(state)
+        records.advance(
+            records.run(run_id),
+            target,
+            actor=CONTROLLER,
+            at=datetime.now(UTC),
+            rationale=f"the controller moved the run to {target.value}",
+        )
+
     def close(self) -> None:
         self.github.stop()

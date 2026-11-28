@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client.ts";
 import type { PublishRequest, RunDetail, RunState } from "../api/types.ts";
-import { announcement, publishBranch, publishView, runMoved, type PublishView } from "./state.ts";
+import {
+  announcement,
+  publishBranch,
+  publishView,
+  runMoved,
+  swallowRepeat,
+  type PublishView,
+} from "./state.ts";
 
 function detail(state: RunState, request: Partial<PublishRequest> | null): RunDetail {
   return {
@@ -126,5 +133,21 @@ describe("runMoved", () => {
     expect(runMoved(new ApiError("conflict", 409, "x"))).toBe(false);
     expect(runMoved(new ApiError("server", 500, "x"))).toBe(false);
     expect(runMoved(new Error("x"))).toBe(false);
+  });
+});
+
+describe("swallowRepeat", () => {
+  it("stops a repeated keydown from clicking again, and lets the first one through", () => {
+    let stopped = 0;
+    const press = (repeat: boolean) => ({
+      repeat,
+      preventDefault: () => {
+        stopped += 1;
+      },
+    });
+    expect(swallowRepeat(press(false))).toBe(false);
+    expect(stopped).toBe(0);
+    expect(swallowRepeat(press(true))).toBe(true);
+    expect(stopped).toBe(1);
   });
 });

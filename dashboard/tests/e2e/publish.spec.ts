@@ -3,6 +3,7 @@ import {
   publisherActs,
   publisherReleasesBranch,
   publisherTakesBranch,
+  runMoved,
   runReverified,
   seedPublish,
   type Seeded,
@@ -427,4 +428,64 @@ test.describe("dark", () => {
     await shot(page, info, "publish-4-failed-dark");
     await expectAccessible(page);
   });
+});
+
+test("a key already held does not click Confirm again", async ({ page }) => {
+  const sent = posts(page);
+  await signIn(page, `/runs/${ids.publishing}`);
+  await publish(page).focus();
+  await page.keyboard.down("Enter");
+  await expect(page.locator("[data-key='confirm-text']")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Confirm" })).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await quiesce(page);
+  expect(sent).toHaveLength(0);
+  await expect(confirmGroup(page)).toBeVisible();
+});
+
+test("focus is not dropped when the error notice goes away on the next poll", async ({ page }) => {
+  await page.clock.install();
+  await injectApi(page, "**/runs/*/publish", 503, {
+    error: { code: "store_unavailable", message: "The store did not answer in time; try again." },
+  });
+  await signIn(page, `/runs/${ids.publishing}`);
+  await publish(page).click();
+  await confirmGroup(page).getByRole("button", { name: "Confirm" }).click();
+  await expect(page.locator("[data-key='publish-error']")).toBeFocused();
+  await advanceUntil(page, async () => (await page.locator(".notice").count()) === 0);
+  await expect(publish(page)).toBeFocused();
+});
+
+test("focus goes to the State card when a quiet reload leaves nothing to press", async ({
+  page,
+}) => {
+  await signIn(page, `/runs/${ids.publishing}`);
+  await publish(page).click();
+  await page.keyboard.press("Tab");
+  const confirm = page.getByRole("button", { name: "Confirm" });
+  await expect(confirm).toBeFocused();
+  await runMoved(ids.publishing, "paused");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("region", { name: "State" })).toContainText("paused");
+  await expect(publish(page)).toHaveCount(0);
+  await expect(page.locator(".banner")).toHaveCount(0);
+  await expect(page.locator("[data-key='state']")).toBeFocused();
+});
+
+test("focus follows the panel when a poll changes its state under it", async ({ page }) => {
+  await page.clock.install();
+  await signIn(page, `/runs/${ids.publishing}`);
+  await publish(page).click();
+  await confirmGroup(page).getByRole("button", { name: "Confirm" }).click();
+  await expect(requested(page)).toBeFocused();
+  await publisherTakesBranch(ids.publishing);
+  expect((await publisherActs()).failed).toBe(true);
+  await advanceUntil(
+    page,
+    async () => (await page.locator("[data-key='publish-problem']").count()) === 1,
+  );
+  await expect(page.getByRole("button", { name: "Try again" })).toBeFocused();
 });

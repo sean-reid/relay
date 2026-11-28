@@ -1,6 +1,6 @@
 import { h, type Child } from "../dom.ts";
 import { relativeTime } from "../format.ts";
-import type { PublishView } from "../publish/state.ts";
+import { swallowRepeat, type PublishView } from "../publish/state.ts";
 
 export interface PublishPanel {
   view: PublishView;
@@ -35,7 +35,7 @@ function button(
         if (!busy) onclick();
       },
       onkeydown: (event) => {
-        if ((event as KeyboardEvent).repeat) event.preventDefault();
+        swallowRepeat(event as KeyboardEvent);
       },
     },
     label,
