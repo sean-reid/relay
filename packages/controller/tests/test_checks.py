@@ -199,7 +199,7 @@ def test_non_executable_program_is_environment_error(tree: Path, run_dir: Path) 
 
 
 def test_other_adapters_are_not_run(tree: Path, run_dir: Path) -> None:
-    check = definition("touch", "ran", adapter="lean_build")
+    check = definition("touch", "ran", adapter="lean_build", proof_file="A.lean")
     record = run(check, tree, run_dir)
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
     assert record.detail == "no local verifier for the lean_build adapter"

@@ -1,0 +1,143 @@
+import pytest
+from lean_support import ALL
+
+from relay_controller.lean_steps import (
+    STANDARD_AXIOMS,
+    Ended,
+    Step,
+    clip_messages,
+    parse_verdict,
+    results,
+    shared_steps,
+)
+from relay_domain.acceptance import CheckOutcome
+
+PASSED = Step(Ended.PASSED, 0)
+GOOD = "imports=ok\nkind=ok\nstatement=ok\ndeclarations=ok\naxioms=ok\nkernel=ok\n"
+
+
+def outcomes(**changes: str) -> dict[str, tuple[CheckOutcome, str]]:
+    lines = dict(line.split("=") for line in GOOD.split()) | changes
+    verdict = parse_verdict("\n".join(f"{k}={v}" for k, v in lines.items()))
+    found = results(ALL, PASSED, b"", PASSED, verdict)
+    return {check_id: (outcome, detail) for check_id, (outcome, _, detail) in found.items()}
+
+
+def test_four_declared_checks_share_one_build_and_one_verify() -> None:
+    steps = shared_steps(ALL)
+    assert steps is not None
+    assert (steps.build_seconds, steps.verify_seconds) == (100, 400)
+    assert steps.allowed_axioms == ("propext",)
+    assert (steps.proof_file, steps.environment) == ("Proofs/A.lean", "lean@4.36.0")
+
+
+def test_without_a_build_check_the_challenge_sets_the_build_time() -> None:
+    steps = shared_steps([ALL[1]])
+    assert steps is not None
+    assert (steps.build_seconds, steps.verify_seconds) == (200, 200)
+    assert steps.allowed_axioms == STANDARD_AXIOMS
+
+
+def test_no_challenge_means_no_steps() -> None:
+    assert shared_steps([ALL[0], ALL[2]]) is None
+
+
+def test_every_property_ok_passes_all_four() -> None:
+    assert {o for o, _ in outcomes().values()} == {CheckOutcome.PASSED}
+
+
+@pytest.mark.parametrize(
+    ("change", "failing", "line"),
+    [
+        ({"statement": "changed"}, "lean-challenge", "statement: changed"),
+        ({"kind": "not_a_theorem"}, "lean-challenge", "kind: not a theorem"),
+        ({"imports": "not_allowed"}, "lean-challenge", "imports: not allowed"),
+        ({"declarations": "changed"}, "lean-challenge", "declarations: changed"),
+        ({"axioms": "sorryAx"}, "lean-axioms", "axioms: sorryAx"),
+        ({"axioms": "sorryAx,other"}, "lean-axioms", "axioms: sorryAx, other"),
+        ({"kernel": "rejected"}, "lean-recheck", "kernel: rejected"),
+    ],
+)
+def test_each_failed_property_fails_only_its_own_check_with_a_fixed_line(
+    change: dict[str, str], failing: str, line: str
+) -> None:
+    found = outcomes(**change)
+    assert found[failing] == (CheckOutcome.FAILED, line)
+    assert [k for k, (o, _) in found.items() if o is not CheckOutcome.PASSED] == [failing]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        GOOD + "kernel=ok\n",
+        GOOD.replace("statement=ok", "statement=whatever"),
+        GOOD.replace("axioms=ok", "axioms=myAxiom"),
+        GOOD.replace("kernel=ok", "kernel=ok\nextra=ok"),
+        GOOD.replace("kernel=ok\n", ""),
+        GOOD.replace("kind=ok", "kind=not_allowed"),
+    ],
+)
+def test_a_verdict_is_read_only_when_it_is_exactly_the_known_lines(text: str) -> None:
+    assert parse_verdict(text) is None
+
+
+def test_a_failed_build_fails_the_build_check_and_leaves_the_rest_not_run() -> None:
+    build = Step(Ended.FAILED, 1)
+    found = results(ALL, build, b"A.lean:3:2: error: unknown tactic\n", None, None)
+    assert found["lean-build"][0] is CheckOutcome.FAILED
+    assert "unknown tactic" in found["lean-build"][2]
+    assert {found[i][0] for i in ("lean-challenge", "lean-axioms", "lean-recheck")} == {
+        CheckOutcome.NOT_RUN
+    }
+
+
+def test_a_build_that_ran_out_of_time_is_inconclusive_and_its_text_is_fixed() -> None:
+    build = Step(Ended.TIMED_OUT, None, "timed out after 100 seconds")
+    found = results(ALL, build, b"partial output", None, None)
+    assert found["lean-build"] == (
+        CheckOutcome.INCONCLUSIVE,
+        None,
+        "timed out after 100 seconds",
+    )
+
+
+def test_a_build_killed_by_the_memory_limit_shows_no_compiler_text() -> None:
+    build = Step(Ended.OUT_OF_MEMORY, 137, "killed by the memory limit")
+    found = results(ALL, build, b"secret-looking text", None, None)
+    assert found["lean-build"] == (CheckOutcome.FAILED, 137, "killed by the memory limit")
+
+
+def test_a_verify_step_that_timed_out_is_inconclusive_for_the_three_it_serves() -> None:
+    verify = Step(Ended.TIMED_OUT, None, "timed out after 400 seconds")
+    found = results(ALL, PASSED, b"", verify, None)
+    assert found["lean-build"][0] is CheckOutcome.PASSED
+    assert {found[i][0] for i in ("lean-challenge", "lean-axioms", "lean-recheck")} == {
+        CheckOutcome.INCONCLUSIVE
+    }
+
+
+def test_a_module_that_leaves_no_verdict_fails_with_a_fixed_line() -> None:
+    found = results(ALL, PASSED, b"", Step(Ended.FAILED, 4), None)
+    assert found["lean-challenge"] == (CheckOutcome.FAILED, 4, "module: unreadable")
+
+
+def test_a_trusted_file_that_does_not_compile_is_an_environment_error() -> None:
+    verify = Step(Ended.BROKEN, 3, "the trusted file does not compile")
+    found = results(ALL, PASSED, b"", verify, None)
+    assert found["lean-axioms"][0] is CheckOutcome.ENVIRONMENT_ERROR
+
+
+def test_clipped_messages_drop_escapes_controls_and_everything_past_the_limits() -> None:
+    noisy = b"\x1b[31merror\x1b[0m: bad\x07 tactic\n" + b"line\n" * 100
+    shown = clip_messages(noisy)
+    assert shown.startswith("error: bad tactic\n")
+    assert "\x1b" not in shown
+    assert "\x07" not in shown
+    assert shown.count("\n") <= 41
+    assert shown.endswith("...")
+    assert len(clip_messages(b"x" * 10_000)) <= 2004
+
+
+def test_short_messages_are_shown_whole() -> None:
+    assert clip_messages(b"A.lean:1:0: error: oops\n") == "A.lean:1:0: error: oops"

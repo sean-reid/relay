@@ -76,7 +76,12 @@ def test_sandboxes_use_the_default_for_shell_and_build_each_other_image_once() -
 
 def test_ready_builds_every_named_environment_and_refuses_an_unknown_one() -> None:
     built: list[str] = []
-    boxes = Sandboxes(build=lambda dockerfile, name: built.append(name) or name)
+
+    def build(dockerfile: Path, name: str) -> str:
+        built.append(name)
+        return name
+
+    boxes = Sandboxes(build=build)
     boxes.ready(["lean@4.36.0", "shell@project", "lean@4.36.0"])
     assert built == ["relay-lean-sandbox", "relay-python"]
     with pytest.raises(UnknownEnvironmentError):
