@@ -310,7 +310,6 @@ def test_the_stuck_rule_does_not_compare_across_an_attempt_that_asked(slice_run:
 def test_a_crash_after_the_only_task_is_resumed_leaves_a_queued_run(
     slice_run: Slice, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With the run moved last, this crash would leave a needs_input run that nothing can work."""
     slice_run.carry(asking())
     slice_run.answer("The brief")
     with monkeypatch.context() as patched:
