@@ -1,0 +1,66 @@
+"""The run listing of the DynamoDB table, read from the index `gsi1`, newest first."""
+
+from typing import TYPE_CHECKING, Any
+
+from relay_domain.runs import RunRecord
+from relay_store.dynamo_io import read
+from relay_store.dynamo_items import CURSOR_FIELDS, INDEX_NAME, INDEX_PARTITION, Item, s
+from relay_store.errors import InvalidCursorError
+from relay_store.records import (
+    RunPage,
+    check_limit,
+    decode_cursor,
+    encode_cursor,
+    sort_key_run_id,
+)
+
+if TYPE_CHECKING:
+    from relay_store.dynamo import DynamoRecords
+
+
+def runs(db: "DynamoRecords", limit: int, before: str | None) -> RunPage:
+    check_limit(limit)
+    deadline = db._deadline()
+    start: Item | None = None
+    if before is not None:
+        position = decode_cursor(before, CURSOR_FIELDS)
+        _require_run_position(position)
+        start = {name: s(value) for name, value in position.items()}
+    found: list[Item] = []
+    while len(found) <= limit:
+        request: dict[str, Any] = {
+            "TableName": db.table_name,
+            "IndexName": INDEX_NAME,
+            "KeyConditionExpression": "#p = :p",
+            "ExpressionAttributeNames": {"#p": "gsi1pk"},
+            "ExpressionAttributeValues": {":p": s(INDEX_PARTITION)},
+            "ScanIndexForward": False,
+            "Limit": limit + 1 - len(found),
+        }
+        if start:
+            request["ExclusiveStartKey"] = start
+        response = read(deadline, lambda request=request: db.client.query(**request))  # type: ignore[misc]
+        found.extend(response["Items"])
+        start = response.get("LastEvaluatedKey")
+        if not start:
+            break
+    page = found[:limit]
+    cursor = None
+    if len(found) > limit:
+        cursor = encode_cursor({name: page[-1][name]["S"] for name in CURSOR_FIELDS})
+    return RunPage(
+        runs=tuple(RunRecord.model_validate_json(item["record"]["S"]) for item in page),
+        next=cursor,
+    )
+
+
+def _require_run_position(position: dict[str, str]) -> None:
+    run_id = position["pk"].removeprefix("RUN#")
+    valid = (
+        position["gsi1pk"] == INDEX_PARTITION
+        and position["pk"].startswith("RUN#")
+        and position["sk"] == "RUN"
+        and sort_key_run_id(position["gsi1sk"]) == run_id
+    )
+    if not valid:
+        raise InvalidCursorError("the cursor is not one this store gave out")

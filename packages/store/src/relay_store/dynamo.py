@@ -24,7 +24,7 @@ from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import dynamo_requests, dynamo_summary
+from relay_store import dynamo_listing, dynamo_requests, dynamo_summary
 from relay_store.budget import clip
 from relay_store.claims import Claim, conflict_message
 from relay_store.dynamo_io import (
@@ -37,9 +37,7 @@ from relay_store.dynamo_io import (
     transact,
 )
 from relay_store.dynamo_items import (
-    CURSOR_FIELDS,
     INDEX_NAME,
-    INDEX_PARTITION,
     Item,
 )
 from relay_store.dynamo_items import claim_pk as _claim_pk
@@ -53,7 +51,6 @@ from relay_store.dynamo_items import s as _s
 from relay_store.dynamo_items import token_of as _token_of
 from relay_store.errors import (
     IdempotencyConflictError,
-    InvalidCursorError,
     StoreError,
     StoreUnavailableError,
     UnknownRunError,
@@ -62,10 +59,6 @@ from relay_store.publish_requests import Requested
 from relay_store.records import (
     RunPage,
     Submission,
-    check_limit,
-    decode_cursor,
-    encode_cursor,
-    sort_key_run_id,
 )
 
 if TYPE_CHECKING:
@@ -170,39 +163,7 @@ class DynamoRecords:
         The index is eventually consistent, so a run submitted a moment ago may not be listed
         yet; `run` finds it by id.
         """
-        check_limit(limit)
-        deadline = self._deadline()
-        start: Item | None = None
-        if before is not None:
-            position = decode_cursor(before, CURSOR_FIELDS)
-            _require_run_position(position)
-            start = {name: _s(value) for name, value in position.items()}
-        found: list[Item] = []
-        while len(found) <= limit:
-            request: dict[str, Any] = {
-                "TableName": self.table_name,
-                "IndexName": INDEX_NAME,
-                "KeyConditionExpression": "#p = :p",
-                "ExpressionAttributeNames": {"#p": "gsi1pk"},
-                "ExpressionAttributeValues": {":p": _s(INDEX_PARTITION)},
-                "ScanIndexForward": False,
-                "Limit": limit + 1 - len(found),
-            }
-            if start:
-                request["ExclusiveStartKey"] = start
-            response = read(deadline, lambda request=request: self.client.query(**request))  # type: ignore[misc]
-            found.extend(response["Items"])
-            start = response.get("LastEvaluatedKey")
-            if not start:
-                break
-        page = found[:limit]
-        cursor = None
-        if len(found) > limit:
-            cursor = encode_cursor({name: page[-1][name]["S"] for name in CURSOR_FIELDS})
-        return RunPage(
-            runs=tuple(RunRecord.model_validate_json(item["record"]["S"]) for item in page),
-            next=cursor,
-        )
+        return dynamo_listing.runs(self, limit, before)
 
     def events(self, run_id: str) -> tuple[Event, ...]:
         found = self._query(run_id, "EVENT#", self._deadline())
@@ -485,15 +446,3 @@ class DynamoRecords:
         item = _record_item(record, "RUN", token)
         item["seq"] = _n(1)
         return [self._put(item, NOT_THERE), self._put(_event_item(event, 0), NOT_THERE)]
-
-
-def _require_run_position(position: dict[str, str]) -> None:
-    run_id = position["pk"].removeprefix("RUN#")
-    valid = (
-        position["gsi1pk"] == INDEX_PARTITION
-        and position["pk"].startswith("RUN#")
-        and position["sk"] == "RUN"
-        and sort_key_run_id(position["gsi1sk"]) == run_id
-    )
-    if not valid:
-        raise InvalidCursorError("the cursor is not one this store gave out")
