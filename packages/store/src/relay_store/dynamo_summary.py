@@ -1,7 +1,7 @@
 """Run summaries in the DynamoDB table: a put beside the run, and a chunked batch read."""
 
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -52,11 +52,21 @@ def load(
     summary that no longer validates counts as missing.
     """
     found: dict[str, RunSummary] = {}
+    for item in batch_get(client, table, run_ids, SUMMARY_SK, deadline):
+        summary = _stored(item)
+        if summary is not None:
+            found[summary.run_id] = summary
+    return found
+
+
+def batch_get(
+    client: DynamoDBClient, table: str, run_ids: Sequence[str], sk: str, deadline: float
+) -> Iterator[Item]:
+    """The items at `sk` of each run, read in batches of at most 100 keys."""
     unique = list(dict.fromkeys(run_ids))
     for start in range(0, len(unique), BATCH_LIMIT):
         pending: Any = [
-            {"pk": s(run_pk(run_id)), "sk": s(SUMMARY_SK)}
-            for run_id in unique[start : start + BATCH_LIMIT]
+            {"pk": s(run_pk(run_id)), "sk": s(sk)} for run_id in unique[start : start + BATCH_LIMIT]
         ]
         turn = 0
         while pending:
@@ -65,17 +75,13 @@ def load(
                 deadline,
                 lambda request=request: client.batch_get_item(RequestItems=request),  # type: ignore[misc]
             )
-            for item in response.get("Responses", {}).get(table, []):
-                summary = _stored(item)
-                if summary is not None:
-                    found[summary.run_id] = summary
+            yield from response.get("Responses", {}).get(table, [])
             pending = response.get("UnprocessedKeys", {}).get(table, {}).get("Keys", [])
             if pending:
                 if time.monotonic() >= deadline:
-                    raise StoreUnavailableError("the table left summaries unread")
+                    raise StoreUnavailableError("the table left items unread")
                 pause(turn)
                 turn += 1
-    return found
 
 
 def _stored(item: Item) -> RunSummary | None:

@@ -1,10 +1,11 @@
 """The run listing of the DynamoDB table, read from the index `gsi1`, newest first."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from relay_domain.runs import RunRecord
 from relay_store.dynamo_io import read
+from relay_store.dynamo_summary import batch_get
 from relay_store.dynamo_items import CURSOR_FIELDS, INDEX_NAME, INDEX_PARTITION, Item, s
 from relay_store.errors import InvalidCursorError
 from relay_store.records import (
@@ -25,6 +26,15 @@ def runs(db: "DynamoRecords", limit: int, before: str | None) -> RunPage:
         runs=tuple(RunRecord.model_validate_json(item["record"]["S"]) for item in items),
         next=cursor,
     )
+
+
+def by_id(db: "DynamoRecords", run_ids: Sequence[str]) -> dict[str, RunRecord]:
+    """The runs of the ids, in batches; an id with no run is left out."""
+    found = (
+        RunRecord.model_validate_json(item["record"]["S"])
+        for item in batch_get(db.client, db.table_name, run_ids, "RUN", db._deadline())
+    )
+    return {record.run_id: record for record in found}
 
 
 def index_page(

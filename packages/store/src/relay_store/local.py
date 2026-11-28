@@ -201,6 +201,15 @@ class LocalStore:
         directory = self._run_directory(run_id)
         return RunRecord.model_validate_json((directory / RUN_RECORD_FILE).read_text("utf-8"))
 
+    def runs_by_id(self, run_ids: Sequence[str]) -> dict[str, RunRecord]:
+        found: dict[str, RunRecord] = {}
+        for run_id in dict.fromkeys(run_ids):
+            try:
+                found[run_id] = self.run(run_id)
+            except (UnknownRunError, OSError, ValueError):
+                continue
+        return found
+
     def runs(self, limit: int = 50, before: str | None = None) -> RunPage:
         """Runs newest first by submission time, `limit` at a time."""
         check_limit(limit)
@@ -320,6 +329,9 @@ class LocalStore:
             run_id = one_run(questions)
             with self._locked(run_id):
                 local_questions.write_absent(self._run_directory(run_id), questions)
+
+    def question(self, run_id: str, question_id: str) -> Question | None:
+        return local_questions.read_one(self._run_directory(run_id), question_id)
 
     def questions(self, run_id: str) -> tuple[Question, ...]:
         return local_questions.scan(self._run_directory(run_id))[0]

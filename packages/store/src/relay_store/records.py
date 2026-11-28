@@ -78,6 +78,10 @@ class Records(Protocol):
 
     def runs(self, limit: int = 50, before: str | None = None) -> RunPage: ...
 
+    def runs_by_id(self, run_ids: Sequence[str]) -> dict[str, RunRecord]:
+        """The runs of the given ids, read together; an id with no run is left out."""
+        ...
+
     def events(self, run_id: str) -> tuple[Event, ...]: ...
 
     def create(self, record: TaskRecord | AttemptRecord) -> None: ...
@@ -124,6 +128,13 @@ class Records(Protocol):
 
         One whose id is stored already is left as it is, so a repeated call changes nothing.
         Raises UnknownRunError if the run does not exist.
+        """
+        ...
+
+    def question(self, run_id: str, question_id: str) -> Question | None:
+        """One question of the run, or None if it has none by that id.
+
+        Raises StoreError if the stored question does not load.
         """
         ...
 
