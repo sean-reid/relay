@@ -78,6 +78,7 @@ known-first-party = [
   "s3_server",
   "fake_jev",
   "deploy_dashboard",
+  "ci_changes",
   "deploy_support",
   "jev_harness",
 ]
