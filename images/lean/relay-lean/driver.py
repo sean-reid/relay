@@ -126,10 +126,13 @@ def _run(
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
-def _compile(root: Path, module: str, budget: Budget | None = None) -> bool:
+def _compile(root: Path, module: str, budget: Budget | None = None, quiet: bool = False) -> bool:
+    """Compile `module` under `root`. A quiet compile says nothing: its messages are not the
+    candidate's to read."""
     path = module.replace(".", "/")
     argv = [LEAN, *FLAGS, "-R", str(root), "-o", f"{path}.olean", f"{path}.lean"]
-    return _run(argv, str(root), budget, cwd=root).returncode == 0
+    sink = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if quiet else {}
+    return _run(argv, str(root), budget, cwd=root, **sink).returncode == 0
 
 
 def _plain(parts: object) -> list[str | int] | None:
@@ -198,7 +201,7 @@ def _trusted(root: Path, budget: Budget | None = None) -> list[list[str | int]] 
     (root / "Trusted").mkdir()
     shutil.copyfile(IN / "Trusted.lean", root / "Trusted" / "Target.lean")
     clock = _Clock()
-    if not _compile(root, "Trusted.Target", budget):
+    if not _compile(root, "Trusted.Target", budget, quiet=True):
         return None
     clock.note("compile-trusted")
     found = _targets(root, budget)

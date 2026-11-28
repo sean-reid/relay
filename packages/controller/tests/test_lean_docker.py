@@ -51,6 +51,12 @@ HONEST = [(P, ""), (P, ""), (P, ""), (P, "")]
 SORRY = [(P, ""), (P, ""), (F, "axioms: sorryAx"), (F, "kernel: rejected")]
 CHANGED = [(P, ""), (F, "statement: changed"), (P, ""), (P, "")]
 NOT_THEOREM = [(P, ""), (F, "kind: not a theorem"), (P, ""), (P, "")]
+ADDED_AXIOM = [
+    (P, ""),
+    (F, "declarations: changed"),
+    (F, "axioms: other"),
+    (F, "kernel: rejected"),
+]
 ABSENT = [(P, ""), (F, "kind: not a theorem\ndeclarations: changed"), (P, ""), (P, "")]
 
 
@@ -64,11 +70,8 @@ ABSENT = [(P, ""), (F, "kind: not a theorem\ndeclarations: changed"), (P, ""), (
         ("new_import", HONEST),
         ("sorry_direct", SORRY),
         ("sorry_helper", SORRY),
-        ("axiom_added", [(P, ""), (P, ""), (F, "axioms: other"), (F, "kernel: rejected")]),
-        (
-            "native_decide",
-            [(P, ""), (P, ""), (F, "axioms: other"), (F, "kernel: rejected")],
-        ),
+        ("axiom_added", ADDED_AXIOM),
+        ("native_decide", ADDED_AXIOM),
         ("statement_weakened", CHANGED),
         ("statement_other_type", CHANGED),
         ("statement_extra_hypothesis", CHANGED),

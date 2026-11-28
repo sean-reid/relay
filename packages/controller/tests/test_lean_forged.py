@@ -14,6 +14,11 @@ from relay_controller.lean_steps import Plan, shared_steps
 
 pytestmark = pytest.mark.docker
 
+META = (
+    b'{"meta":{"exporter":{"name":"x","version":"1"},"format":{"version":"3.1.0"},'
+    b'"lean":{"githash":"a","version":"4"}}}\n'
+)
+
 Records = list[dict[str, Any]]
 
 
@@ -114,8 +119,8 @@ def test_a_name_table_that_disagrees_with_the_declarations_finds_no_theorem(
     [
         (b"this is not an export\n", "malformed"),
         (b"", "malformed"),
-        (b'{"meta": {"format": {"version": "3.1.0"}}}\n' + b"[" * 200000 + b"\n", "malformed"),
-        (b'{"meta": {"format": {"version": "3.1.0"}}}\n' + b" " * (5 << 20) + b"\n", "too_large"),
+        (META + b"[" * 200000 + b"\n", "malformed"),
+        (META + b" " * (5 << 20) + b"\n", "too_large"),
     ],
 )
 def test_text_that_is_not_an_export_gets_a_fixed_line_and_the_checker_is_not_run(
