@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -5,6 +6,7 @@ import pytest
 from bundle_fixture import COMMIT, Bundle
 from records_fixture import (
     CONTROLLER,
+    OWNER,
     T0,
     make_attempt,
     make_task,
@@ -12,10 +14,12 @@ from records_fixture import (
     submit_run,
 )
 from relay_domain.events import IllegalTransitionError, StaleVersionError
+from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import CandidateRecord, Integration
-from relay_store.errors import StoreError, UnknownRunError
+from relay_store.dynamo import DynamoRecords
+from relay_store.errors import NotPublishingError, StoreError, UnknownRunError
 from relay_store.records import Records
 
 
@@ -91,6 +95,201 @@ def test_the_candidate_is_replaced_whole(records: Records, run_id: str) -> None:
     second = first.model_copy(update={"head": "3" * 40, "integrated": (step,)})
     records.save_candidate(second)
     assert records.candidate(run_id) == second
+
+
+def publishing(records: Records, run_id: str) -> RunRecord:
+    run = records.run(run_id)
+    for target in (RunState.RUNNING, RunState.VERIFYING, RunState.PUBLISHING):
+        run = move(records, run, target)
+    return run
+
+
+def test_a_publishing_run_takes_a_request_that_is_read_back(records: Records, run_id: str) -> None:
+    run = publishing(records, run_id)
+    assert records.publish_request(run_id) is None
+    made = records.request_publish(run, OWNER, T0)
+    assert made.created
+    request = made.request
+    assert (request.run_id, request.requested_by, request.requested_at) == (run_id, OWNER, T0)
+    assert (request.run_version, request.problem, request.attempted_at) == (run.version, None, None)
+    assert records.publish_request(run_id) == request
+    assert records.run(run_id) == run
+    assert len(records.events(run_id)) == 4
+
+
+def test_a_request_made_again_while_pending_comes_back_unchanged(
+    records: Records, run_id: str
+) -> None:
+    run = publishing(records, run_id)
+    first = records.request_publish(run, OWNER, T0)
+    again = records.request_publish(run, OWNER, T0 + timedelta(minutes=5))
+    assert (again.created, again.request) == (False, first.request)
+    assert records.publish_request(run_id) == first.request
+
+
+def test_a_request_for_a_run_that_moved_is_stale(records: Records, run_id: str) -> None:
+    run = publishing(records, run_id)
+    records.advance(run, RunState.COMPLETED_WITH_PR, actor=CONTROLLER, at=T0, rationale="done")
+    with pytest.raises(StaleVersionError) as raised:
+        records.request_publish(run, OWNER, T0)
+    assert (raised.value.expected, raised.value.actual) == (run.version, run.version + 1)
+    assert records.publish_request(run_id) is None
+
+
+def test_a_request_for_a_run_that_is_not_publishing_is_refused(
+    records: Records, run_id: str
+) -> None:
+    queued = records.run(run_id)
+    with pytest.raises(NotPublishingError, match="queued"):
+        records.request_publish(queued, OWNER, T0)
+    assert records.publish_request(run_id) is None
+
+
+def test_a_request_for_an_unknown_run_is_refused(records: Records, run_id: str) -> None:
+    run = records.run(run_id)
+    ghost = run.model_copy(update={"run_id": "11111111-2222-4333-8444-555555555555"})
+    with pytest.raises(UnknownRunError):
+        records.request_publish(ghost, OWNER, T0)
+    with pytest.raises(UnknownRunError):
+        records.publish_request(ghost.run_id)
+
+
+def test_a_failed_attempt_is_recorded_on_the_request(records: Records, run_id: str) -> None:
+    run = publishing(records, run_id)
+    request = records.request_publish(run, OWNER, T0).request
+    later = T0 + timedelta(minutes=2)
+    failed = records.fail_publish(request, "The branch is taken.", later)
+    assert (failed.problem, failed.attempted_at) == ("The branch is taken.", later)
+    assert (failed.requested_at, failed.run_version) == (request.requested_at, request.run_version)
+    assert records.publish_request(run_id) == failed
+
+
+def test_a_retry_replaces_a_failed_request_with_a_fresh_one(records: Records, run_id: str) -> None:
+    run = publishing(records, run_id)
+    request = records.request_publish(run, OWNER, T0).request
+    records.fail_publish(request, "The branch is taken.", T0 + timedelta(minutes=2))
+    retried = records.request_publish(run, OWNER, T0 + timedelta(minutes=9))
+    assert retried.created
+    fresh = retried.request
+    assert (fresh.requested_at, fresh.problem, fresh.attempted_at) == (
+        T0 + timedelta(minutes=9),
+        None,
+        None,
+    )
+    assert records.publish_request(run_id) == fresh
+
+
+def test_a_failure_does_not_overwrite_a_request_made_since(records: Records, run_id: str) -> None:
+    run = publishing(records, run_id)
+    old = records.request_publish(run, OWNER, T0).request
+    records.fail_publish(old, "The branch is taken.", T0 + timedelta(minutes=1))
+    fresh = records.request_publish(run, OWNER, T0 + timedelta(minutes=2)).request
+    assert records.fail_publish(old, "Stale news.", T0 + timedelta(minutes=3)) == fresh
+    assert records.publish_request(run_id) == fresh
+
+
+def test_a_failure_is_refused_for_an_unknown_run_and_for_a_run_with_no_request(
+    records: Records, run_id: str
+) -> None:
+    run = publishing(records, run_id)
+    request = records.request_publish(run, OWNER, T0).request
+    unknown = request.model_copy(update={"run_id": "11111111-2222-4333-8444-555555555555"})
+    with pytest.raises(UnknownRunError):
+        records.fail_publish(unknown, "No.", T0)
+    other = submit_run(records, Bundle(), "key-2")
+    with pytest.raises(StoreError, match="no publish request"):
+        records.fail_publish(request.model_copy(update={"run_id": other}), "No.", T0)
+
+
+def test_the_run_moving_during_the_write_defeats_the_request(
+    dynamo: DynamoRecords, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = publishing(dynamo, submit_run(dynamo, bundle))
+    read = dynamo._run
+    moved: list[bool] = []
+
+    def stale_once(rid: str, deadline: float) -> RunRecord:
+        found = read(rid, deadline)
+        if not moved:
+            moved.append(True)
+            dynamo.advance(run, RunState.COMPLETED_WITH_PR, actor=CONTROLLER, at=T0, rationale="x")
+        return found
+
+    monkeypatch.setattr(dynamo, "_run", stale_once)
+    with pytest.raises(StaleVersionError):
+        dynamo.request_publish(run, OWNER, T0)
+    assert dynamo.publish_request(run.run_id) is None
+
+
+def test_the_request_changing_during_the_write_is_read_again(
+    dynamo: DynamoRecords, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = publishing(dynamo, submit_run(dynamo, bundle))
+    read: Any = dynamo._get
+    raced: list[bool] = []
+
+    def rival_first(pk: str, sk: str, deadline: float) -> Any:
+        item = read(pk, sk, deadline)
+        if sk == "PUBLISH" and not raced:
+            raced.append(True)
+            dynamo.request_publish(run, OWNER, T0 + timedelta(minutes=1))
+        return item
+
+    monkeypatch.setattr(dynamo, "_get", rival_first)
+    made = dynamo.request_publish(run, OWNER, T0 + timedelta(minutes=2))
+    assert not made.created
+    assert made.request.requested_at == T0 + timedelta(minutes=1)
+
+
+def reverified(records: Records, run: RunRecord) -> RunRecord:
+    for target in (RunState.VERIFYING, RunState.PUBLISHING):
+        run = move(records, run, target, 20)
+    return run
+
+
+def test_a_request_made_at_an_older_version_is_replaced_pending_or_failed(
+    records: Records, run_id: str
+) -> None:
+    run = publishing(records, run_id)
+    pending = records.request_publish(run, OWNER, T0).request
+    again = reverified(records, run)
+    fresh = records.request_publish(again, OWNER, T0 + timedelta(hours=1))
+    assert fresh.created
+    assert (fresh.request.run_version, fresh.request.problem) == (again.version, None)
+    assert fresh.request != pending
+    assert records.publish_request(run_id) == fresh.request
+
+    records.fail_publish(fresh.request, "The branch is taken.", T0 + timedelta(hours=2))
+    last = reverified(records, again)
+    replaced = records.request_publish(last, OWNER, T0 + timedelta(hours=3))
+    assert (replaced.created, replaced.request.run_version) == (True, last.version)
+    assert replaced.request.problem is None
+
+
+def test_a_failure_racing_a_fresh_retry_does_not_overwrite_it(
+    dynamo: DynamoRecords, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = publishing(dynamo, submit_run(dynamo, bundle))
+    old = dynamo.request_publish(run, OWNER, T0).request
+    dynamo.fail_publish(old, "The branch is taken.", T0 + timedelta(minutes=1))
+    pending = dynamo.request_publish(run, OWNER, T0 + timedelta(minutes=2)).request
+    read: Any = dynamo._get
+    raced: list[bool] = []
+
+    def retried_after_the_read(pk: str, sk: str, deadline: float) -> Any:
+        item = read(pk, sk, deadline)
+        if sk == "PUBLISH" and not raced:
+            raced.append(True)
+            dynamo.fail_publish(pending, "First failure.", T0 + timedelta(minutes=3))
+            dynamo.request_publish(run, OWNER, T0 + timedelta(minutes=4))
+        return item
+
+    monkeypatch.setattr(dynamo, "_get", retried_after_the_read)
+    result = dynamo.fail_publish(pending, "Late failure.", T0 + timedelta(minutes=5))
+    monkeypatch.undo()
+    assert result.problem is None
+    assert result.requested_at == T0 + timedelta(minutes=4)
+    assert dynamo.publish_request(run.run_id) == result
 
 
 def _summary(run_id: str, **changes: Any) -> RunSummary:

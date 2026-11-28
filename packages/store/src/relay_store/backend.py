@@ -89,6 +89,13 @@ def endpoint_override(environ: Mapping[str, str], name: str) -> str | None:
     return url
 
 
+def selects_cloud(store: Path | None, environ: Mapping[str, str] = os.environ) -> bool:
+    """Whether `open_backend` would choose DynamoDB and S3, decided without opening anything."""
+    if store is not None or environ.get(STORE):
+        return False
+    return bool(environ.get(TABLE) or environ.get(BUCKET) or environ.get(EVIDENCE_BUCKET))
+
+
 def open_backend(
     store: Path | None, environ: Mapping[str, str] = os.environ, limits: Limits | None = None
 ) -> Backend:

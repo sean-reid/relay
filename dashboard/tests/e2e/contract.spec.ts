@@ -37,7 +37,13 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
   const body = (await detail.json()) as {
     tasks: { attempts: Record<string, unknown>[] }[];
   } & Record<string, unknown>;
-  expect(Object.keys(body).sort()).toEqual(["candidate", "pull_request", "run", "tasks"]);
+  expect(Object.keys(body).sort()).toEqual([
+    "candidate",
+    "publish_request",
+    "pull_request",
+    "run",
+    "tasks",
+  ]);
   for (const task of body.tasks) {
     for (const attempt of task.attempts) expect("evidence" in attempt).toBe(true);
   }

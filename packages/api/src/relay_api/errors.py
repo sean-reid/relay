@@ -18,6 +18,7 @@ from relay_domain.events import StaleVersionError
 from relay_store.errors import (
     IdempotencyConflictError,
     InvalidCursorError,
+    NotPublishingError,
     StoreError,
     StoreUnavailableError,
     TooLargeError,
@@ -73,6 +74,8 @@ def from_store(error: Exception) -> ApiError:
         )
     if isinstance(error, StaleVersionError):
         return ApiError(409, "stale_version", "The record moved since it was read.")
+    if isinstance(error, NotPublishingError):
+        return ApiError(409, "not_publishing", "The run is not waiting to be published.")
     if isinstance(error, TooLargeError):
         return ApiError(413, "too_large", "A file is larger than a single upload can carry.")
     if isinstance(error, UploadError):

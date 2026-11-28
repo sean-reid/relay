@@ -2,6 +2,8 @@ import type {
   Budget,
   Decision,
   Page,
+  PublishAnswer,
+  PublishRequest,
   RunDetail,
   RunEvent,
   RunItem,
@@ -153,7 +155,14 @@ export function runDetail(value: unknown): RunDetail {
   }
   const pr = body["pull_request"];
   if (pr !== null && typeof pr !== "string") throw new MalformedError("a pull request");
-  return { run: record, tasks, candidate, pull_request: pr } as unknown as RunDetail;
+  const request = body["publish_request"] ?? null;
+  return {
+    run: record,
+    tasks,
+    candidate,
+    pull_request: pr,
+    publish_request: lenientRequest(request),
+  } as unknown as RunDetail;
 }
 
 const USD = /^\d{1,15}\.\d{2,12}$/;
@@ -222,4 +231,33 @@ function decision(value: unknown): Decision {
 export function decisionPage(value: unknown): Page<Decision> {
   const { items, next } = page(value, "the decision list");
   return { items: items.map(decision), next };
+}
+
+function lenientRequest(value: unknown): PublishRequest | null {
+  if (value === null) return null;
+  try {
+    return publishRequest(value);
+  } catch (error) {
+    if (!(error instanceof MalformedError)) throw error;
+    console.warn("ignoring a publish request the API sent in an unknown shape");
+    return null;
+  }
+}
+
+export function publishRequest(value: unknown): PublishRequest {
+  const request = obj(value, "a publish request");
+  strings(request, ["run_id", "requested_at"], "a publish request");
+  strings(obj(request["requested_by"], "a publish request"), ["kind", "id"], "a publish request");
+  count(request, "run_version", "a publish request");
+  for (const key of ["problem", "attempted_at"]) {
+    if (request[key] !== null && typeof request[key] !== "string") {
+      throw new MalformedError("a publish request");
+    }
+  }
+  return request as unknown as PublishRequest;
+}
+
+export function publishAnswer(value: unknown): PublishAnswer {
+  const body = obj(value, "a publish answer");
+  return { run: run(body["run"]), publish_request: publishRequest(body["publish_request"]) };
 }

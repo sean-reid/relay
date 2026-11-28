@@ -11,7 +11,6 @@ from typing import Annotated, Any
 import typer
 
 from relay_cli.config import ENV_FILE_META_KEY
-from relay_cli.github_app import AppSession, configuration
 from relay_cli.login_commands import AuthDirOption, login, logout, settings_for, whoami
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.publish import GitHubCli, PublishError, refuse_option_like
@@ -20,13 +19,14 @@ from relay_cli.remote import report as remote_report
 from relay_cli.remote import runs as remote_runs
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
 from relay_cli.remote_submit import submit as remote_submit
+from relay_cli.requested import AppConfigError, publish_as_app, publish_requested
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
 from relay_store import report as reports
-from relay_store.backend import Backend, file_backend
+from relay_store.backend import Backend, file_backend, open_backend, selects_cloud
 from relay_store.errors import IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.local import default_root
@@ -193,7 +193,9 @@ def report(
 @app.command()
 def publish(
     context: typer.Context,
-    run: RunArgument,
+    run: Annotated[
+        str | None, typer.Argument(help="Run id, or the start of one. Not with --requested.")
+    ] = None,
     store: StoreOption = None,
     remote: Annotated[
         str | None,
@@ -209,11 +211,25 @@ def publish(
             "RELAY_GITHUB_APP_KEY_FILE; owner uses your SSH key and GitHub CLI login.",
         ),
     ] = Identity.APP,
+    requested: Annotated[
+        bool,
+        typer.Option(
+            "--requested",
+            help="Instead of one run, publish as the app every run whose owner asked for it "
+            "from the dashboard. Works on the file store or the cloud store.",
+        ),
+    ] = False,
 ) -> None:
     """Push a finished run's branch and open its pull request. Nothing is merged."""
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
-    session: AppSession | None = None
-    if store is None and settings_for(context).api_url:
+    if (run is not None) == requested:
+        typer.echo("give a run, or --requested and no run", err=True)
+        raise typer.Exit(2)
+    if requested and (identity is not Identity.APP or remote is not None):
+        typer.echo("--requested publishes as the app, to the repository's own remote", err=True)
+        raise typer.Exit(2)
+    cloud = selects_cloud(store)
+    if store is None and not cloud and settings_for(context).api_url:
         typer.echo(
             "publish works on the file store only; an API URL is configured, so pass --store",
             err=True,
@@ -221,36 +237,20 @@ def publish(
         raise typer.Exit(2)
     try:
         refuse_option_like(remote)
-        backend = _open(store)
-        run = resolve(backend.records, run)
-        record = backend.records.run(run)
-        now = datetime.now(UTC)
-        if identity is Identity.APP and record.state is not RunState.COMPLETED_WITH_PR:
-            session = AppSession(record.repository, configuration())
-            result = publish_run(
-                backend.records,
-                backend.inputs,
-                backend.scratch,
-                run,
-                session,
+        if requested:
+            failed = publish_requested(
+                open_backend(store),
                 actor,
-                now,
-                remote,
-                session.token,
-                evidence=backend.evidence,
+                say=typer.echo,
+                warn=lambda line: typer.echo(line, err=True),
             )
         else:
-            result = publish_run(
-                backend.records,
-                backend.inputs,
-                backend.scratch,
-                run,
-                GitHubCli(),
-                actor,
-                now,
-                remote,
-                evidence=backend.evidence,
-            )
+            assert run is not None
+            typer.echo(_publish_one(_open(store), run, actor, remote, identity))
+            failed = False
+    except AppConfigError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
     except (PublishError, StaleVersionError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
@@ -260,12 +260,34 @@ def publish(
     except Exception as error:
         typer.echo(f"publish failed unexpectedly ({type(error).__name__})", err=True)
         raise typer.Exit(1) from None
-    finally:
-        if session is not None:
-            session.close()
+    if failed:
+        raise typer.Exit(1)
+
+
+def _publish_one(
+    backend: Backend, run: str, actor: Actor, remote: str | None, identity: Identity
+) -> str:
+    run = resolve(backend.records, run)
+    record = backend.records.run(run)
+    now = datetime.now(UTC)
+    if identity is Identity.APP and record.state is not RunState.COMPLETED_WITH_PR:
+        result = publish_as_app(backend, record, actor, now, remote)
+    else:
+        result = publish_run(
+            backend.records,
+            backend.inputs,
+            backend.scratch,
+            run,
+            GitHubCli(),
+            actor,
+            now,
+            remote,
+            evidence=backend.evidence,
+        )
+    line = f"{result.branch}  {result.url}"
     if record.state is not RunState.COMPLETED_WITH_PR:
-        typer.echo(f"published as {identity.value}")
-    typer.echo(f"{result.branch}  {result.url}")
+        line = f"published as {identity.value}\n{line}"
+    return line
 
 
 def _open(store: Path | None) -> Backend:

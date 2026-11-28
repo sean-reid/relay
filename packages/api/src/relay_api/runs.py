@@ -77,7 +77,8 @@ def lookup(stores: Stores, key: IdempotencyKey, content_sha256: Sha256) -> dict[
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
-    return detail(build_report(stores, known_run(stores, run_id)))
+    known = known_run(stores, run_id)
+    return detail(build_report(stores, known), stores.records.publish_request(known))
 
 
 @router.get("/runs/{run_id}/events")

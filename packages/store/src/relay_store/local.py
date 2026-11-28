@@ -5,8 +5,9 @@ Layout under the root:
     uploads/<upload id>/     an upload in progress, shaped like the inputs it becomes
     inputs/<content sha256>/ bundle.json, manifest.json, and files/, never changed once here
     keys/<sha256 of key>.json  which content and run an idempotency key belongs to
-    runs/<run id>/           run.json, events.jsonl, candidate.json, summary.json, and
-                             tasks/<task id>/task.json with attempts/<number>/attempt.json
+    runs/<run id>/           run.json, events.jsonl, candidate.json, publish-request.json,
+                             summary.json, and tasks/<task id>/task.json with
+                             attempts/<number>/attempt.json
     work/<run id>/           the controller's git repository and working trees for the run
 
 `scratch` names the run directories, workspaces, and locks among these.
@@ -29,6 +30,7 @@ from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
 from relay_domain.manifest import RunManifest
+from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
@@ -47,6 +49,7 @@ from relay_store.fsio import dump as _dump
 from relay_store.fsio import replace as _replace
 from relay_store.fsio import sync as _sync
 from relay_store.fsio import write as _write
+from relay_store.publish_requests import Requested, decide, failure
 from relay_store.records import (
     RunPage,
     Submission,
@@ -63,6 +66,7 @@ MANIFEST_FILE = "manifest.json"
 RUN_RECORD_FILE = "run.json"
 EVENTS_FILE = "events.jsonl"
 CANDIDATE_FILE = "candidate.json"
+PUBLISH_REQUEST_FILE = "publish-request.json"
 SUMMARY_FILE = "summary.json"
 FILES_DIR = "files"
 CHUNK = 1 << 20
@@ -281,6 +285,32 @@ class LocalStore:
     def save_candidate(self, record: CandidateRecord) -> None:
         with self._locked(record.run_id):
             _replace(self._run_directory(record.run_id) / CANDIDATE_FILE, _dump(record))
+
+    def request_publish(self, run: RunRecord, actor: Actor, at: datetime) -> Requested:
+        with self._locked(run.run_id):
+            directory = self._run_directory(run.run_id)
+            journal.recover(directory)
+            stored = RunRecord.model_validate_json((directory / RUN_RECORD_FILE).read_text("utf-8"))
+            requested = decide(stored, run, self._request(run.run_id), actor, at)
+            if requested.created:
+                _replace(directory / PUBLISH_REQUEST_FILE, _dump(requested.request))
+        return requested
+
+    def publish_request(self, run_id: str) -> PublishRequest | None:
+        return self._request(run_id)
+
+    def fail_publish(self, request: PublishRequest, problem: str, at: datetime) -> PublishRequest:
+        with self._locked(request.run_id):
+            failed = failure(self._request(request.run_id), request, problem, at)
+            _replace(self._run_directory(request.run_id) / PUBLISH_REQUEST_FILE, _dump(failed))
+        return failed
+
+    def _request(self, run_id: str) -> PublishRequest | None:
+        try:
+            text = (self._run_directory(run_id) / PUBLISH_REQUEST_FILE).read_text("utf-8")
+        except FileNotFoundError:
+            return None
+        return PublishRequest.model_validate_json(text)
 
     def save_summary(self, summary: RunSummary) -> None:
         with self._locked(summary.run_id):

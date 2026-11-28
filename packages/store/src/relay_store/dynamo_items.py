@@ -5,6 +5,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from relay_domain.events import Event
+from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord
 from relay_store.claims import Claim
@@ -52,7 +53,15 @@ def n(value: int) -> "AttributeValueTypeDef":
     return {"N": str(value)}
 
 
-def dump(model: Claim | RunRecord | TaskRecord | AttemptRecord | CandidateRecord | Event) -> str:
+def dump(
+    model: Claim
+    | RunRecord
+    | TaskRecord
+    | AttemptRecord
+    | CandidateRecord
+    | Event
+    | PublishRequest,
+) -> str:
     return model.model_dump_json()
 
 

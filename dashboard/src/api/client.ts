@@ -1,9 +1,32 @@
 import type { Session } from "../auth/session.ts";
-import type { Budget, Decision, Page, RunDetail, RunEvent, RunItem } from "./types.ts";
-import { budget, decisionPage, eventPage, MalformedError, runDetail, runPage } from "./validate.ts";
+import type {
+  Budget,
+  Decision,
+  Page,
+  PublishAnswer,
+  RunDetail,
+  RunEvent,
+  RunItem,
+} from "./types.ts";
+import {
+  budget,
+  decisionPage,
+  eventPage,
+  MalformedError,
+  publishAnswer,
+  runDetail,
+  runPage,
+} from "./validate.ts";
 
 export type ApiErrorKind =
-  "network" | "unauthorized" | "forbidden" | "not_found" | "throttled" | "malformed" | "server";
+  | "network"
+  | "unauthorized"
+  | "forbidden"
+  | "not_found"
+  | "conflict"
+  | "throttled"
+  | "malformed"
+  | "server";
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
@@ -39,6 +62,7 @@ function kindFor(status: number): ApiErrorKind {
   if (status === 401) return "unauthorized";
   if (status === 403) return "forbidden";
   if (status === 404) return "not_found";
+  if (status === 409) return "conflict";
   if (status === 429) return "throttled";
   return "server";
 }
@@ -78,6 +102,7 @@ export class Api {
     path: string,
     signal: AbortSignal | undefined,
     retried: boolean,
+    body?: unknown,
   ): Promise<Response> {
     const token = await this.session.token();
     if (token === null) {
@@ -90,7 +115,13 @@ export class Api {
     let response: Response;
     try {
       response = await this.fetcher(`${this.base}${path}`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        body: body === undefined ? null : JSON.stringify(body),
         cache: "no-store",
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
@@ -99,21 +130,22 @@ export class Api {
       throw new ApiError("network", 0, "The API could not be reached.");
     }
     if (response.status === 401 && !retried) {
-      if (await this.session.refresh()) return this.send(path, signal, true);
+      if (await this.session.refresh()) return this.send(path, signal, true, body);
     }
     return response;
   }
 
-  private async get<T>(
+  private async call<T>(
     path: string,
     check: (body: unknown) => T,
     signal?: AbortSignal,
+    body?: unknown,
   ): Promise<T> {
-    const response = await this.send(path, signal, false);
+    const response = await this.send(path, signal, false, body);
     if (!response.ok) throw await errorFrom(response, Date.now());
-    let body: unknown;
+    let answer: unknown;
     try {
-      body = await response.json();
+      answer = await response.json();
     } catch {
       if (signal?.aborted === true) throw new DOMException("aborted", "AbortError");
       throw new ApiError(
@@ -123,7 +155,7 @@ export class Api {
       );
     }
     try {
-      return check(body);
+      return check(answer);
     } catch (error) {
       if (error instanceof MalformedError) {
         throw new ApiError("malformed", response.status, error.message);
@@ -135,17 +167,24 @@ export class Api {
   runs(before: string | null, signal?: AbortSignal): Promise<Page<RunItem>> {
     const query = new URLSearchParams({ limit: "50" });
     if (before !== null) query.set("before", before);
-    return this.get(`/runs?${query.toString()}`, runPage, signal);
+    return this.call(`/runs?${query.toString()}`, runPage, signal);
   }
 
   run(id: string, signal?: AbortSignal): Promise<RunDetail> {
-    return this.get(`/runs/${encodeURIComponent(id)}`, runDetail, signal);
+    return this.call(`/runs/${encodeURIComponent(id)}`, runDetail, signal);
+  }
+
+  /** Asks for the run to be published, as seen at `version`. Throws a conflict if it moved. */
+  publish(id: string, version: number, signal?: AbortSignal): Promise<PublishAnswer> {
+    return this.call(`/runs/${encodeURIComponent(id)}/publish`, publishAnswer, signal, {
+      expected_version: version,
+    });
   }
 
   events(id: string, after: string | null, signal?: AbortSignal): Promise<Page<RunEvent>> {
     const query = new URLSearchParams({ limit: String(EVENT_PAGE) });
     if (after !== null) query.set("after", after);
-    return this.get(
+    return this.call(
       `/runs/${encodeURIComponent(id)}/events?${query.toString()}`,
       eventPage,
       signal,
@@ -154,12 +193,12 @@ export class Api {
 
   budget(month: string | null, signal?: AbortSignal): Promise<Budget> {
     const query = month === null ? "" : `?${new URLSearchParams({ month }).toString()}`;
-    return this.get(`/budget${query}`, budget, signal);
+    return this.call(`/budget${query}`, budget, signal);
   }
 
   decisions(before: string | null, signal?: AbortSignal): Promise<Page<Decision>> {
     const query = new URLSearchParams({ limit: String(DECISION_RUNS) });
     if (before !== null) query.set("before", before);
-    return this.get(`/decisions?${query.toString()}`, decisionPage, signal);
+    return this.call(`/decisions?${query.toString()}`, decisionPage, signal);
   }
 }

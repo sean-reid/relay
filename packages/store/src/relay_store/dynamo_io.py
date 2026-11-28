@@ -67,6 +67,21 @@ def exists_write(table: str, pk: str, sk: str) -> TransactWriteItemTypeDef:
     }
 
 
+def condition_write(
+    table: str, pk: str, sk: str, condition: str, values: Item
+) -> TransactWriteItemTypeDef:
+    """A check that the item at `pk`, `sk` meets `condition`, written nowhere."""
+    return {
+        "ConditionCheck": {
+            "TableName": table,
+            "Key": {"pk": s(pk), "sk": s(sk)},
+            "ConditionExpression": condition,
+            "ExpressionAttributeNames": names(condition),
+            "ExpressionAttributeValues": values,
+        }
+    }
+
+
 def transact(
     client: DynamoDBClient, writes: list[TransactWriteItemTypeDef], deadline: float
 ) -> tuple[str, ...]:
