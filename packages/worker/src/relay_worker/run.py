@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import DockerSandbox, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.environments import Sandboxes, UnknownEnvironmentError
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
 from relay_domain.runs import RunRecord
@@ -164,7 +165,11 @@ def work_run(
             ignore_damaged_evidence,
             behind,
         )
-        sandbox = DockerSandbox(build_image())
+        sandboxes = Sandboxes(DockerSandbox(build_image()))
+        try:
+            sandboxes.ready(task.environment for task in manifest.tasks)
+        except UnknownEnvironmentError as error:
+            raise RefusedError(str(error)) from error
         with serving(host=bind_address(), api_base=api_base) as gateway:
             spend.seed(gateway)
             return carry(
@@ -173,7 +178,7 @@ def work_run(
                 scratch,
                 record.run_id,
                 lambda workspace: SdkWorker(
-                    sandbox,
+                    sandboxes,
                     gateway,
                     workspace.commit_all,
                     budget=manifest.budget,
@@ -184,7 +189,7 @@ def work_run(
                     routes=routes,
                     month=month,
                 ),
-                runner=ContainerRunner(sandbox),
+                runner=ContainerRunner(sandboxes),
                 identity=identity,
                 candidate_scan=candidate_scan,
                 evidence=evidence,

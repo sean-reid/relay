@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from relay_controller.container import DockerSandbox
+from relay_controller.environments import Sandboxes
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
@@ -164,7 +165,7 @@ def _subject(task: Task, report: Report) -> tuple[str, bool]:
 class SdkWorker:
     def __init__(
         self,
-        sandbox: Sandbox,
+        sandbox: Sandbox | Sandboxes,
         gateway: Serving,
         commit: Callable[[Path, str], str],
         *,
@@ -193,7 +194,7 @@ class SdkWorker:
 
     @property
     def isolated(self) -> bool:
-        return isinstance(self._sandbox, DockerSandbox)
+        return isinstance(self._sandbox, DockerSandbox | Sandboxes)
 
     def work(self, assignment: Assignment) -> TaskResult:
         task = assignment.task
@@ -300,6 +301,7 @@ class SdkWorker:
             out.mkdir()
             description = AssignmentFile(
                 task_id=task.id,
+                kind=task.kind.value,
                 attempt=assignment.number,
                 goal=task.goal,
                 brief=assignment.brief,
@@ -312,7 +314,12 @@ class SdkWorker:
                 result_schema=Report.model_json_schema(),
             )
             (inbox / "assignment.json").write_text(description.model_dump_json(), encoding="utf-8")
-            status = self._sandbox.run(
+            sandbox = (
+                self._sandbox.get(task.environment)
+                if isinstance(self._sandbox, Sandboxes)
+                else self._sandbox
+            )
+            status = sandbox.run(
                 ["python", f"{IN_DIR}/agent_main.py"],
                 assignment.tree,
                 env={"RELAY_ATTEMPT_TOKEN": token},
