@@ -359,3 +359,33 @@ def test_a_session_for_a_repository_the_app_left_is_dropped_from_the_kept_mappin
     assert failed
     assert "not installed" in said[0]
     assert kept == {}
+
+
+def test_the_harness_pass_with_default_clocks_publishes_after_a_taken_branch(
+    machine: Machine,
+) -> None:
+    run = machine.store.run(machine.carried)
+    branch = f"refs/heads/{branch_name(run.run_id)}"
+    machine.repo.git("push", "--quiet", str(machine.remote), f"HEAD:{branch}")
+
+    def harness_pass() -> tuple[bool, list[str]]:
+        said: list[str] = []
+        failed = requested.publish_requested(
+            file_backend(machine.store.root),
+            OWNER,
+            str(machine.remote),
+            say=said.append,
+            warn=lambda line: None,
+        )
+        return failed, said
+
+    ask(machine, run)
+    failed, said = harness_pass()
+    assert failed
+    assert "already has" in said[0]
+    subprocess.run(["git", "-C", str(machine.remote), "update-ref", "-d", branch], check=True)
+    ask(machine, machine.store.run(machine.carried))
+    failed, said = harness_pass()
+    assert not failed, said
+    assert said[0].split()[-1] == machine.github.pulls[0]["html_url"]
+    assert machine.store.run(machine.carried).state is RunState.COMPLETED_WITH_PR

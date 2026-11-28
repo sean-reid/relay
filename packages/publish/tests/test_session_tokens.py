@@ -1,3 +1,4 @@
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -156,3 +157,11 @@ def test_a_401_on_the_lookup_or_the_mint_drops_the_jwt_and_names_what_to_check(
     github.clock.advance(1)
     pulls.find(REPOSITORY, BRANCH, "main")
     assert app_credentials(github)[-1] != before
+
+
+def test_a_default_fake_follows_the_real_clock_so_a_default_client_is_accepted() -> None:
+    fake = FakeGitHub()
+    before = time.time()
+    time.sleep(0.05)
+    assert abs(fake.clock.wall() - time.time()) < 0.5
+    assert fake.clock.wall() - before >= 0.05

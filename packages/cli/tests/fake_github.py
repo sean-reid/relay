@@ -54,18 +54,22 @@ def _decode(segment: str) -> bytes:
 
 
 class ManualClock:
-    """Wall and monotonic time that move only when a test sleeps or advances them."""
+    """Wall and monotonic time that move only when a test sleeps or advances them.
 
-    def __init__(self) -> None:
+    With `frozen=False` they follow the real clocks and a sleep or advance adds to them.
+    """
+
+    def __init__(self, frozen: bool = True) -> None:
+        self._frozen = frozen
         self._start = time.time()
         self.elapsed = 0.0
         self.slept: list[float] = []
 
     def wall(self) -> float:
-        return self._start + self.elapsed
+        return (self._start if self._frozen else time.time()) + self.elapsed
 
     def monotonic(self) -> float:
-        return 1000.0 + self.elapsed
+        return (1000.0 if self._frozen else time.monotonic()) + self.elapsed
 
     def advance(self, seconds: float) -> None:
         self.elapsed += seconds
@@ -81,7 +85,9 @@ class _Server(ThreadingHTTPServer):
 
 
 class FakeGitHub:
-    def __init__(self, key: rsa.RSAPrivateKey | None = None) -> None:
+    def __init__(
+        self, key: rsa.RSAPrivateKey | None = None, clock: ManualClock | None = None
+    ) -> None:
         self.key = key or rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.installed: set[str] = set()
         self.pulls: list[dict[str, Any]] = []
@@ -97,7 +103,7 @@ class FakeGitHub:
         self.in_flight = 0
         self.most_in_flight = 0
         self.minted: list[Any] = []
-        self.clock = ManualClock()
+        self.clock = clock or ManualClock(frozen=False)
         self.valid: set[str] = {TOKEN}
         self.expires: dict[str, float] = {}
         self._script: list[Reply] = []
