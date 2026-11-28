@@ -14,6 +14,7 @@ from relay_publish.appconfig import (
     configuration,
     read_key,
 )
+from relay_publish.pacing import Pacer
 from relay_publish.publish import Found, PublishError, PullRequests, PullState, ranked
 from relay_publish.tokens import PERMISSIONS, InstallationTokens
 from relay_publish.transport import (
@@ -61,8 +62,9 @@ class GitHubApp:
         sleep: Callable[[float], None] = time.sleep,
         *,
         wall: Callable[[], float] = time.time,
+        pacer: Pacer | None = None,
     ) -> None:
-        self._api = Api(api, token, sleep, wall=wall)
+        self._api = Api(api, token, sleep, wall=wall, pacer=pacer)
 
     def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:
         owner = repository.partition("/")[0]
@@ -119,12 +121,14 @@ class AppSession(PullRequests):
         sleep: Callable[[float], None] = time.sleep,
         *,
         wall: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._repository = repository
         self._config = config
         self._sleep = sleep
         self._wall = wall
-        self._tokens = InstallationTokens(config, repository, sleep, wall=wall)
+        self._pacer = Pacer(sleep, monotonic)
+        self._tokens = InstallationTokens(config, repository, sleep, wall=wall, pacer=self._pacer)
         self._client: GitHubApp | None = None
 
     def __repr__(self) -> str:
@@ -135,7 +139,9 @@ class AppSession(PullRequests):
 
     def _pulls(self) -> GitHubApp:
         if self._client is None:
-            self._client = GitHubApp(self._tokens, self._config.api, self._sleep, wall=self._wall)
+            self._client = GitHubApp(
+                self._tokens, self._config.api, self._sleep, wall=self._wall, pacer=self._pacer
+            )
         return self._client
 
     def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:

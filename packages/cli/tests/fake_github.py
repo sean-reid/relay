@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -80,6 +80,9 @@ class FakeGitHub:
         self.endless = False
         self.refusals: dict[str, Reply] = {}
         self.requests: list[Seen] = []
+        self.delay = 0.0
+        self.in_flight = 0
+        self.most_in_flight = 0
         self.minted: list[Any] = []
         self.clock = ManualClock()
         self.valid: set[str] = {TOKEN}
@@ -96,7 +99,16 @@ class FakeGitHub:
 
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", "0"))
-                fake._handle(self, json.loads(self.rfile.read(length)))
+                fake._handle(self, json.loads(self.rfile.read(length)) if length else None)
+
+            def do_PATCH(self) -> None:
+                self.do_POST()
+
+            def do_PUT(self) -> None:
+                self.do_POST()
+
+            def do_DELETE(self) -> None:
+                self.do_POST()
 
             def log_message(self, format: str, *args: Any) -> None:
                 return
@@ -159,6 +171,23 @@ class FakeGitHub:
         with self._lock:
             self.requests.append(seen)
             scripted = self._script.pop(0) if self._script else None
+            self.in_flight += 1
+            self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            time.sleep(self.delay)
+            self._answer(handler, seen, scripted, split, body)
+        finally:
+            with self._lock:
+                self.in_flight -= 1
+
+    def _answer(
+        self,
+        handler: BaseHTTPRequestHandler,
+        seen: Seen,
+        scripted: Reply | None,
+        split: SplitResult,
+        body: Any,
+    ) -> None:
         if scripted is not None:
             message = f"{scripted.message} {seen.authorization}"
             self._send(handler, scripted.status, {"message": message}, scripted.headers)
@@ -181,13 +210,14 @@ class FakeGitHub:
         if token not in self.valid or self.clock.wall() >= self.expires.get(token, float("inf")):
             self._send(handler, 401, {"message": "Bad credentials"})
             return
-        if parts[0] == "repos" and parts[3] == "pulls":
+        if parts[0] == "repos" and parts[3] == "pulls" and len(parts) == 4:
             repository = "/".join(parts[1:3])
             if handler.command == "POST":
                 self._create(handler, repository, body)
                 return
-            self._list(handler, repository, query)
-            return
+            if handler.command == "GET":
+                self._list(handler, repository, query)
+                return
         self._send(handler, 404, {"message": "Not Found"})
 
     def verify(self, authorization: str) -> str:

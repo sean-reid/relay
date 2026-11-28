@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 import httpx2
 
+from relay_publish.pacing import Pacer
 from relay_publish.publish import PublishError
 
 TIMEOUT_SECONDS = 20.0
@@ -93,11 +94,13 @@ class Api:
         sleep: Callable[[float], None] = time.sleep,
         *,
         wall: Callable[[], float] = time.time,
+        pacer: Pacer | None = None,
     ) -> None:
         self._base = base.rstrip("/")
         self._source = StaticToken(token) if isinstance(token, str) else token
         self._sleep = sleep
         self._wall = wall
+        self._pacer = pacer or Pacer(sleep)
         self._used: set[str] = set()
         self._client = httpx2.Client(timeout=TIMEOUT_SECONDS, headers=_HEADERS)
 
@@ -114,12 +117,13 @@ class Api:
         url = path if path.startswith("http") else f"{self._base}{path}"
         if not url.startswith(f"{self._base}/"):
             raise PublishError("GitHub pointed at an address outside its API; nothing was sent")
-        response = self._authorized(method, url, body, params)
-        wait = self._hint(response)
-        if wait is not None and wait <= MAX_RETRY_AFTER_SECONDS:
-            self._sleep(wait)
+        with self._pacer.lock:
             response = self._authorized(method, url, body, params)
             wait = self._hint(response)
+            if wait is not None and wait <= MAX_RETRY_AFTER_SECONDS:
+                self._sleep(wait)
+                response = self._authorized(method, url, body, params)
+                wait = self._hint(response)
         if response.status_code >= 300:
             raise self._refusal(method, url, response, wait)
         return response
@@ -161,6 +165,7 @@ class Api:
         params: Mapping[str, str] | None,
         token: str,
     ) -> httpx2.Response:
+        self._pacer.before(method)
         try:
             return self._client.request(
                 method,
@@ -171,6 +176,8 @@ class Api:
             )
         except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
             raise PublishError(f"GitHub could not be reached ({type(error).__name__})") from None
+        finally:
+            self._pacer.after(method)
 
     def _refusal(
         self, method: str, url: str, response: httpx2.Response, wait: float | None

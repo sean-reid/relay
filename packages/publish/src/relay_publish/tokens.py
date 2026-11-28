@@ -1,6 +1,5 @@
 """Installation tokens, minted once and reused until they near their expiry."""
 
-import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -12,6 +11,7 @@ from relay_publish.appconfig import (
     app_jwt,
     read_key,
 )
+from relay_publish.pacing import Pacer
 from relay_publish.publish import PublishError
 from relay_publish.transport import Api, ApiError
 
@@ -48,12 +48,14 @@ class InstallationTokens:
         sleep: Callable[[float], None] = time.sleep,
         *,
         wall: Callable[[], float] = time.time,
+        pacer: Pacer | None = None,
     ) -> None:
         self._config = config
         self._repository = repository
         self._sleep = sleep
         self._wall = wall
-        self._lock = threading.RLock()
+        self._pacer = pacer or Pacer(sleep)
+        self._lock = self._pacer.lock
         self._installation: int | None = None
         self._minted: dict[_Key, _Minted] = {}
         self._jwt: tuple[str, float] | None = None
@@ -94,7 +96,9 @@ class InstallationTokens:
         owner, _, name = self._repository.partition("/")
         if not owner or not name or "/" in name:
             raise PublishError(f"{self._repository} is not owner/name")
-        api = Api(self._config.api, self._app_jwt(), self._sleep, wall=self._wall)
+        api = Api(
+            self._config.api, self._app_jwt(), self._sleep, wall=self._wall, pacer=self._pacer
+        )
         try:
             try:
                 found = api.send("GET", f"/repos/{owner}/{name}/installation")
