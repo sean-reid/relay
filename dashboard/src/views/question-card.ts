@@ -51,7 +51,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     asked,
   );
 
-  const prose = clampedText(`${id}-q`, key, question.text);
+  const prose = clampedText(`${id}-q`, key, title, question.text);
   const area = h("div", { class: "answer", "data-key": `area:${key}` });
   const field = h("textarea", {
     id: `${id}-text`,

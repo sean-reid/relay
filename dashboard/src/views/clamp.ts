@@ -7,7 +7,7 @@ export interface Clamped {
 }
 
 /** A question's text cut to about 12 lines with a button to show all of it, when it does not fit. */
-export function clampedText(id: string, key: string, text: string): Clamped {
+export function clampedText(id: string, key: string, title: string, text: string): Clamped {
   let expanded = false;
   let overflows = false;
   const body = h("p", { class: "q-text clamp", id }, text);
@@ -18,6 +18,7 @@ export function clampedText(id: string, key: string, text: string): Clamped {
       type: "button",
       "aria-controls": id,
       "aria-expanded": "false",
+      "aria-label": `Show all for ${title}`,
       "data-key": `toggle:${key}`,
       onclick: () => {
         expanded = !expanded;
@@ -31,7 +32,9 @@ export function clampedText(id: string, key: string, text: string): Clamped {
   function apply(): void {
     body.classList.toggle("clamp", !expanded);
     toggle.hidden = !overflows && !expanded;
-    toggle.textContent = expanded ? "Show less" : "Show all";
+    const words = expanded ? "Show less" : "Show all";
+    toggle.textContent = words;
+    toggle.setAttribute("aria-label", `${words} for ${title}`);
     toggle.setAttribute("aria-expanded", String(expanded));
   }
 

@@ -3,7 +3,7 @@ import type { DamagedQuestion, WaitingQuestion } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { Poller } from "../poll.ts";
-import { listAll } from "../questions/listing.ts";
+import { listAll, listNotes, reading } from "../questions/listing.ts";
 import {
   announcement,
   canSend,
@@ -138,7 +138,7 @@ export function questionsScreen(ctx: Ctx): Screen {
       return;
     }
     const line = damagedLine(damaged);
-    const empty = visible().length === 0 && error === null;
+    const notes = listNotes(visible().length, more, error !== null);
     swap(
       status,
       error !== null &&
@@ -148,8 +148,8 @@ export function questionsScreen(ctx: Ctx): Screen {
             : "The API did not answer. Showing the last list. Retrying.",
         ),
       line !== null && h("p", { class: "banner", "data-key": "damaged" }, line),
-      empty && emptyNotice(),
-      more &&
+      notes.empty && emptyNotice(),
+      notes.more &&
         h(
           "p",
           { class: "m pad" },
@@ -191,35 +191,42 @@ export function questionsScreen(ctx: Ctx): Screen {
   };
 
   /** Reads the list and shows it, unless a newer reading has been shown since this one began. */
-  const tick = async (): Promise<void> => {
-    const mine = order.begin();
-    let page;
-    try {
-      page = await listAll((cursor) => ctx.api.questions(cursor, abort.signal));
-    } catch (failure) {
-      if (disposed || order.stale(mine)) return;
-      if (failure instanceof ApiError && failure.kind === "not_found") {
+  const read = async (): Promise<boolean> => {
+    const result = await reading(order, () =>
+      listAll((cursor) => ctx.api.questions(cursor, abort.signal)),
+    );
+    if (disposed) return false;
+    switch (result.kind) {
+      case "stale":
+        return false;
+      case "unsupported":
         unsupported = true;
         ctx.reportWaiting(null);
         render();
         poller.stop();
-        return;
+        return false;
+      case "failed":
+        error = result.error;
+        render();
+        throw result.error;
+      case "applied": {
+        const page = result.listing;
+        const listed = new Set(page.found.map((item) => questionKey(item.question)));
+        for (const [key, entry] of held) {
+          if (entry.state.kind === "sent" && !listed.has(key)) entry.gone = true;
+        }
+        items = page.found;
+        damaged = page.lost;
+        more = page.more;
+        error = null;
+        render();
+        anchor();
+        return true;
       }
-      error = failure;
-      render();
-      throw failure;
     }
-    if (disposed || !order.accept(mine)) return;
-    const listed = new Set(page.found.map((item) => questionKey(item.question)));
-    for (const [key, entry] of held) {
-      if (entry.state.kind === "sent" && !listed.has(key)) entry.gone = true;
-    }
-    items = page.found;
-    damaged = page.lost;
-    more = page.more;
-    error = null;
-    render();
-    anchor();
+  };
+  const tick = async (): Promise<void> => {
+    await read();
   };
 
   const send = async (key: string): Promise<void> => {
@@ -255,10 +262,7 @@ export function questionsScreen(ctx: Ctx): Screen {
     if (outcome.kind === "sent") {
       render();
     } else if (outcome.kind === "open" && why !== null) {
-      const reloaded = await tick().then(
-        () => error === null,
-        () => false,
-      );
+      const reloaded = await read().catch(() => false);
       render();
       say(movedLine(why, reloaded));
     }

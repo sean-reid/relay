@@ -1,5 +1,6 @@
+import { ApiError } from "../api/client.ts";
 import type { DamagedQuestion, QuestionPage, WaitingQuestion } from "../api/types.ts";
-import { questionKey } from "./state.ts";
+import { questionKey, type Sequence } from "./state.ts";
 
 export const MAX_PAGES = 5;
 
@@ -36,4 +37,38 @@ export async function listAll(
       return { found: [...found.values()], lost: [...lost.values()], more: false };
   }
   return { found: [...found.values()], lost: [...lost.values()], more: true };
+}
+
+export type Reading =
+  | { kind: "applied"; listing: Listing }
+  | { kind: "stale" }
+  | { kind: "unsupported" }
+  | { kind: "failed"; error: unknown };
+
+/**
+ * One reading of the list. It is "applied" only when no newer reading was applied first; a 404
+ * means the API has no such route.
+ */
+export async function reading(order: Sequence, load: () => Promise<Listing>): Promise<Reading> {
+  const mine = order.begin();
+  try {
+    const listing = await load();
+    return order.accept(mine) ? { kind: "applied", listing } : { kind: "stale" };
+  } catch (error) {
+    if (order.stale(mine)) return { kind: "stale" };
+    if (error instanceof ApiError && error.kind === "not_found") return { kind: "unsupported" };
+    return { kind: "failed", error };
+  }
+}
+
+/** What the list screen says besides the cards: nothing waiting, or pages it did not read. */
+export function listNotes(
+  shown: number,
+  more: boolean,
+  failed: boolean,
+): {
+  empty: boolean;
+  more: boolean;
+} {
+  return { empty: shown === 0 && !more && !failed, more };
 }

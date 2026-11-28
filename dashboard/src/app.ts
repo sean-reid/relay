@@ -14,6 +14,7 @@ import { notice } from "./views/states.ts";
 import { questionsScreen } from "./views/questions.ts";
 import { badgeLabel, badgeSpeech } from "./questions/state.ts";
 import { Poller } from "./poll.ts";
+import { listAll } from "./questions/listing.ts";
 
 const TABS = [
   {
@@ -155,11 +156,13 @@ export class App {
       tick: async () => {
         if (matchRoute(location.pathname).name === "questions") return;
         try {
-          const page = await this.ctx().api.questions(null);
-          this.reportWaiting(page.items.length);
+          const api = this.ctx().api;
+          const listing = await listAll((cursor) => api.questions(cursor));
+          this.reportWaiting(listing.found.length);
         } catch (failure) {
           if (failure instanceof ApiError && failure.kind === "not_found") {
             this.badgePoller?.stop();
+            this.badgePoller = null;
             this.reportWaiting(null);
             return;
           }
@@ -237,7 +240,10 @@ export class App {
       if (link.dataset["tab"] === tab) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    if (this.current === "questions" && route.name !== "questions") this.badgePoller?.refreshNow();
+    if (this.current === "questions" && route.name !== "questions") {
+      if (this.badgePoller === null) this.pollBadge();
+      else this.badgePoller.refreshNow();
+    }
     this.current = route.name;
     const heading = this.main.querySelector("h1");
     document.title = `${heading?.textContent ?? "relay"} - relay`;

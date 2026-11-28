@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Question, QuestionPage, WaitingQuestion } from "../api/types.ts";
-import { listAll } from "./listing.ts";
+import { ApiError } from "../api/client.ts";
+import { listAll, listNotes, reading, type Listing } from "./listing.ts";
+import { Sequence } from "./state.ts";
 
 function waiting(run: string, id: string): WaitingQuestion {
   return {
@@ -66,5 +68,88 @@ describe("listAll", () => {
     const found = await listAll(endless, 3);
     expect(found.found).toHaveLength(3);
     expect(found.more).toBe(true);
+  });
+});
+
+const NONE: Listing = { found: [], lost: [], more: false };
+
+describe("reading", () => {
+  it("is applied when it is the newest", async () => {
+    const order = new Sequence();
+    expect(await reading(order, () => Promise.resolve(NONE))).toEqual({
+      kind: "applied",
+      listing: NONE,
+    });
+  });
+
+  it("is stale when a newer reading was applied first", async () => {
+    const order = new Sequence();
+    let release: () => void = () => undefined;
+    const slow = reading(
+      order,
+      () =>
+        new Promise<Listing>((resolve) => {
+          release = () => {
+            resolve(NONE);
+          };
+        }),
+    );
+    expect((await reading(order, () => Promise.resolve(NONE))).kind).toBe("applied");
+    release();
+    expect(await slow).toEqual({ kind: "stale" });
+  });
+
+  it("is stale when an answer fenced it off", async () => {
+    const order = new Sequence();
+    let release: () => void = () => undefined;
+    const slow = reading(
+      order,
+      () =>
+        new Promise<Listing>((resolve) => {
+          release = () => {
+            resolve(NONE);
+          };
+        }),
+    );
+    order.fence();
+    release();
+    expect(await slow).toEqual({ kind: "stale" });
+  });
+
+  it("says unsupported for a 404 and failed for anything else", async () => {
+    const order = new Sequence();
+    const missing = new ApiError("not_found", 404, "no route", "not_found");
+    expect(await reading(order, () => Promise.reject(missing))).toEqual({ kind: "unsupported" });
+    const down = new ApiError("server", 503, "down", "store_unavailable");
+    expect(await reading(order, () => Promise.reject(down))).toEqual({
+      kind: "failed",
+      error: down,
+    });
+  });
+
+  it("drops a failure that a newer reading has overtaken", async () => {
+    const order = new Sequence();
+    let fail: () => void = () => undefined;
+    const older = reading(
+      order,
+      () =>
+        new Promise<Listing>((_, reject) => {
+          fail = () => {
+            reject(new Error("late"));
+          };
+        }),
+    );
+    expect((await reading(order, () => Promise.resolve(NONE))).kind).toBe("applied");
+    fail();
+    expect(await older).toEqual({ kind: "stale" });
+  });
+});
+
+describe("listNotes", () => {
+  it("says nothing is waiting only when no page was left unread", () => {
+    expect(listNotes(0, false, false)).toEqual({ empty: true, more: false });
+    expect(listNotes(0, true, false)).toEqual({ empty: false, more: true });
+    expect(listNotes(3, true, false)).toEqual({ empty: false, more: true });
+    expect(listNotes(0, false, true)).toEqual({ empty: false, more: false });
   });
 });
