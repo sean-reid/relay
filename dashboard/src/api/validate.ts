@@ -12,7 +12,6 @@ import type {
   TaskState,
 } from "./types.ts";
 import { count, list, MalformedError, obj, page, strings, type Obj } from "./shape.ts";
-
 import { damagedList, lenientQuestions } from "./validate-questions.ts";
 
 export { MalformedError };
