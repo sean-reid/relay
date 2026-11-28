@@ -127,11 +127,16 @@ def test_a_compile_error_shows_the_compilers_messages_and_nothing_else(
     text = "import Mathlib\n\ntheorem even_add_even : nope := by\n  rfl\n"
     build, *rest = verdicts(runner, tmp_path, text)
     assert build[0] is F
-    lines = build[1].splitlines()
-    assert lines[0].startswith("Proof.lean:3:") or "Proofs" in lines[0] or "error" in lines[0]
-    assert all("relay-time" not in line for line in lines)
-    assert any("Unknown identifier `nope`" in line for line in lines)
-    assert len(lines) <= 41
+    assert build[1] == (
+        "Cand/Proof.lean:3:24: error(lean.unknownIdentifier): Unknown identifier `nope`\n\n"
+        "Note: It is not possible to treat `nope` as an implicitly bound variable here "
+        "because the `autoImplicit` option is set to `false`.\n"
+        "Cand/Proof.lean:4:2: error: Tactic `rfl` failed: The left-hand side\n  true\n"
+        "is not definitionally equal to the right-hand side\n"
+        "  Function.const Lean.Name () "
+        "`Cand.Proof.3.24.3.28.24.28._sorry._@.Cand.Proof.3199817508._hygCtx._hyg.3\n\n"
+        "\u22a2 sorry"
+    )
     assert [r[0] for r in rest] == [N, N, N]
     assert all(r[1] == "the build did not pass" for r in rest)
 
