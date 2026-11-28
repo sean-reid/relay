@@ -11,7 +11,9 @@ from relay_controller import feedback
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.combine import Combining
+from relay_controller.enduring import Enduring
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.notices import Notifier
 from relay_controller.questioning import Questioning
 from relay_controller.questions import heal, workability
 from relay_controller.session import (
@@ -55,6 +57,8 @@ def carry(
     candidate_scan: CandidateScan | None = None,
     scripted: bool = False,
     evidence: EvidenceStore | None = None,
+    enduring: bool = False,
+    notifier: Notifier | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -63,6 +67,10 @@ def carry(
     left as it is. A run with a
     held-out check is refused unless its worker and checks both run in containers, or
     `scripted` accepts that they do not.
+
+    With `enduring`, an infrastructure failure never fails a task: it returns to ready and
+    waits out a backoff, and `notifier` hears when it keeps failing. A run whose only ready
+    tasks are backing off is returned as it is, still running; `wake` says when to come back.
     """
     records.run(run_id)
     with _exclusive(scratch.controller_lock(run_id), run_id):
@@ -84,6 +92,8 @@ def carry(
             candidate_scan,
             scripted,
             evidence,
+            enduring,
+            notifier,
         ).carry()
 
 
@@ -101,7 +111,7 @@ def _exclusive(path: Path, run_id: str) -> Iterator[None]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
-class _Session(Combining, Questioning):
+class _Session(Enduring, Combining, Questioning):
     def carry(self) -> RunRecord:
         self.require_secrecy()
         self._resume()
@@ -127,6 +137,8 @@ class _Session(Combining, Questioning):
         self._reconcile()
         while (task := self._next()) is not None:
             self._attempt(task)
+        if self._backing_off():
+            return self.record
         return self._conclude()
 
     def _warn_if_identity_changed(self) -> None:
@@ -206,6 +218,7 @@ class _Session(Combining, Questioning):
 
     def _next(self) -> TaskRecord | None:
         tasks = self._tasks()
+        now = self.clock()
         for task in self.manifest.tasks:
             record = tasks[task.id]
             if record.state is TaskState.PENDING and all(
@@ -218,7 +231,7 @@ class _Session(Combining, Questioning):
             (
                 tasks[task.id]
                 for task in self.manifest.tasks
-                if tasks[task.id].state is TaskState.READY
+                if self._startable(tasks[task.id], now)
             ),
             None,
         )
