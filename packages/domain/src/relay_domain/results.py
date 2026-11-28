@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.base import Contract
 from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug
+from relay_domain.questions import MAX_QUESTIONS, AskedQuestion
 
 
 class ResultStatus(StrEnum):
@@ -46,6 +47,7 @@ class TaskResult(Contract):
     uncertainties: tuple[str, ...]
     proposed_decisions: tuple[ProposedDecision, ...]
     next_context: str
+    questions: tuple[AskedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
 
     @model_validator(mode="after")
     def _candidate_has_commit(self) -> Self:
@@ -55,6 +57,11 @@ class TaskResult(Contract):
         if len(set(claimed)) != len(claimed):
             raise ValueError("a check is claimed twice")
         return self
+
+    @property
+    def asks(self) -> bool:
+        """Whether the worker stopped to ask the owner, by status, by proposal, or by question."""
+        return self.status is ResultStatus.BLOCKED or self.needs_owner or bool(self.questions)
 
     @property
     def needs_owner(self) -> bool:

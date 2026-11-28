@@ -35,12 +35,10 @@ from relay_store.errors import (
 )
 from relay_store.fsio import dump
 from relay_store.local import (
-    CHUNK,
     FILES_DIR,
     LEFTOVER_SECONDS,
     MANIFEST_FILE,
     UPLOAD_ID,
-    measure,
 )
 from relay_store.presign import Presigned, presign_put
 from relay_store.s3_checks import checked, file_problems
@@ -62,6 +60,7 @@ from relay_store.s3_uploads import (
     stale_keys,
     upload_prefix,
 )
+from relay_store.upload_files import CHUNK, measure
 from relay_store.verify import input_problems
 
 if TYPE_CHECKING:

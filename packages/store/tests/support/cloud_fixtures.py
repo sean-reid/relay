@@ -134,7 +134,7 @@ def dynamo(dynamodb: "DynamoDBClient", table: str) -> DynamoRecords:
 
 
 @pytest.fixture
-def cloud(
+def cloud_settings(
     table: str,
     s3: S3Inputs,
     evidence_bucket: str,
@@ -142,8 +142,8 @@ def cloud(
     s3_endpoint: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> Backend:
-    """DynamoDB Local and the S3 server chosen the way relay-controller chooses them.
+) -> dict[str, str]:
+    """The variables that select DynamoDB Local and the S3 server, not yet set.
 
     The S3 server's credentials come through the standard chain from the environment.
     DynamoDB Local refuses a key with a hyphen, so its client carries its own.
@@ -152,7 +152,7 @@ def cloud(
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", s3_server.ACCESS_KEY)
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", s3_server.SECRET_KEY)
     monkeypatch.setenv("AWS_DEFAULT_REGION", s3_server.REGION)
-    environ = {
+    return {
         selection.TABLE: table,
         selection.BUCKET: s3.bucket,
         selection.EVIDENCE_BUCKET: evidence_bucket,
@@ -160,4 +160,20 @@ def cloud(
         selection.DYNAMODB_ENDPOINT: dynamodb_endpoint,
         selection.S3_ENDPOINT: s3_endpoint,
     }
-    return open_backend(None, environ)
+
+
+@pytest.fixture
+def cloud_environment(
+    cloud_settings: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> dict[str, str]:
+    """The same variables, set for the process, so a command selects the cloud store itself."""
+    monkeypatch.delenv(selection.STORE, raising=False)
+    for name, value in cloud_settings.items():
+        monkeypatch.setenv(name, value)
+    return cloud_settings
+
+
+@pytest.fixture
+def cloud(cloud_settings: dict[str, str]) -> Backend:
+    """DynamoDB Local and the S3 server chosen the way relay-controller chooses them."""
+    return open_backend(None, cloud_settings)

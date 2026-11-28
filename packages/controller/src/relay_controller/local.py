@@ -7,31 +7,27 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from relay_controller import feedback
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.combine import Combining
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.questioning import Questioning
+from relay_controller.questions import heal, workability
 from relay_controller.session import (
+    CARRIED,
     HELD,
     HOLDER,
     VERIFIER,
     ControllerError,
-    Session,
     run_branch,
 )
 from relay_controller.verify import (
     Verdict,
-    all_passed,
-    checked,
-    describe,
-    held_out_problems,
-    protected_problems,
-    record_held_out_paths,
-    reserved_problems,
     verify,
 )
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace, WorkspaceError
-from relay_domain.acceptance import CheckDefinition
 from relay_domain.leases import FencedError, claim, require_acceptable_submission
 from relay_domain.manifest import Task
 from relay_domain.results import ResultStatus, SubmittedResult, TaskResult
@@ -45,8 +41,6 @@ from relay_store.records import Records
 from relay_store.scratch import Scratch
 
 __all__ = ["CARRIED", "ControllerError", "carry", "run_branch"]
-
-CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
 
 
 def carry(
@@ -64,7 +58,9 @@ def carry(
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
-    A run that was interrupted is picked up where its records say it stopped. A run with a
+    A run that was interrupted is picked up where its records say it stopped. A run in
+    needs_input is resumed once a blocked task has all its questions answered, and otherwise
+    left as it is. A run with a
     held-out check is refused unless its worker and checks both run in containers, or
     `scripted` accepts that they do not.
     """
@@ -72,7 +68,9 @@ def carry(
     with _exclusive(scratch.controller_lock(run_id), run_id):
         scratch.recover(run_id)
         record = records.run(run_id)
-        if record.state not in CARRIED:
+        if record.state is RunState.NEEDS_INPUT:
+            heal(records, record, clock())
+        if not workability(records, record).workable:
             return record
         return _Session(
             records,
@@ -103,9 +101,10 @@ def _exclusive(path: Path, run_id: str) -> Iterator[None]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
-class _Session(Session):
+class _Session(Combining, Questioning):
     def carry(self) -> RunRecord:
         self.require_secrecy()
+        self._resume()
         if self.record.state is RunState.QUEUED:
             self._move_run(RunState.RUNNING, "local capacity is free")
         try:
@@ -156,6 +155,10 @@ class _Session(Session):
                 self._finish(record, last, last.attempt_id in integrated)
             elif last.state is AttemptState.REJECTED:
                 self._after_rejection(record, last)
+            elif last.state is AttemptState.SUBMITTED and last.result and last.result.asks:
+                detail = f"the worker needs the owner: {last.result.summary}"
+                self._reject(last, FailureCategory.SEMANTIC, detail)
+                self._put_to_owner(record, last, detail)
             else:
                 if not is_terminal(last.state):
                     self._abandon(last)
@@ -189,11 +192,10 @@ class _Session(Session):
     def _after_rejection(self, record: TaskRecord, attempt: AttemptRecord) -> None:
         """Take the step a rejection calls for, as the interrupted controller would have."""
         result = attempt.result
-        asks_owner = result is not None and (
-            result.status is ResultStatus.BLOCKED or result.needs_owner
-        )
         verdict = Verdict(checks=attempt.checks)
-        if asks_owner or verdict.passed:
+        if result is not None and result.asks:
+            self._put_to_owner(record, attempt, attempt.detail)
+        elif verdict.passed:
             self._block(record, attempt.detail)
         elif verdict.transient:
             self._retry_infrastructure(record, attempt.detail)
@@ -236,12 +238,7 @@ class _Session(Session):
         task = self.manifest.task(record.task_id)
         base = self._base(task)
         if base is None:
-            self._move(
-                record,
-                TaskState.BLOCKED,
-                "its dependencies conflict with each other",
-                blocker="its dependencies conflict with each other",
-            )
+            self._block(record, "its dependencies conflict with each other")
             return
         now = self.clock()
         lease = claim(
@@ -273,6 +270,7 @@ class _Session(Session):
         self.records.create(attempt)
         attempt = self._move(attempt, AttemptState.RUNNING, "the worker started")
 
+        attempts = self.records.attempts(self.run_id, task.id)
         tree = self.workspace.checkout(base, attempt.attempt_id)
         assignment = Assignment(
             run_id=self.run_id,
@@ -282,7 +280,9 @@ class _Session(Session):
             base_commit=base,
             tree=tree,
             brief=self.brief,
-            feedback=self._feedback(task.id),
+            feedback=feedback.history(attempts),
+            notes=feedback.notes(attempts),
+            answers=self._answers(task.id),
         )
         try:
             result = self.worker.work(assignment)
@@ -300,10 +300,6 @@ class _Session(Session):
         finally:
             self.workspace.remove(tree)
         self._receive(task, record, attempt, result)
-
-    def _feedback(self, task_id: str) -> tuple[str, ...]:
-        attempts = self.records.attempts(self.run_id, task_id)
-        return tuple(attempt.detail for attempt in attempts if attempt.detail)
 
     def _receive(
         self, task: Task, record: TaskRecord, attempt: AttemptRecord, result: TaskResult
@@ -339,10 +335,10 @@ class _Session(Session):
             return
         attempt = self._move(attempt, AttemptState.SUBMITTED, "the result arrived", result=result)
 
-        if result.status is ResultStatus.BLOCKED or result.needs_owner:
+        if result.asks:
             detail = f"the worker needs the owner: {result.summary}"
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
-            self._block(record, detail)
+            self._put_to_owner(record, attempt, detail)
             return
         if result.status is ResultStatus.FAILED or result.candidate_commit is None:
             detail = f"the worker gave up: {result.summary}"
@@ -440,61 +436,3 @@ class _Session(Session):
                 self._move(record, TaskState.CANCELLED, "a task it depends on failed")
         target = RunState.INCOMPLETE if TaskState.ACCEPTED in states else RunState.FAILED
         return self._move_run(target, f"failed tasks: {', '.join(failed)}")
-
-    def _run_definitions(self) -> list[CheckDefinition]:
-        definitions: dict[str, CheckDefinition] = {}
-        for task in self.manifest.tasks:
-            for check_id in task.acceptance_checks:
-                definitions.setdefault(check_id, self.acceptance.check(check_id))
-        return list(definitions.values())
-
-    def _combined(self) -> RunRecord:
-        if self.record.state is RunState.RUNNING:
-            self._move_run(RunState.VERIFYING, "every task was accepted")
-        candidate = self._candidate()
-        definitions = self._run_definitions()
-        try:
-            changed = self.workspace.changed_paths(self.record.source_commit, candidate.head)
-            violations = (
-                reserved_problems(changed)
-                + protected_problems(changed, definitions)
-                + held_out_problems(changed, self.held_out)
-            )
-            record_held_out_paths(changed, self.held_out, self.directory, "combined")
-        except GitError as error:
-            return self._move_run(
-                RunState.FAILED, f"git could not process the combined candidate: {error}"
-            )
-        if not changed:
-            return self._move_run(
-                RunState.FAILED,
-                f"the combined candidate changes nothing against the source commit "
-                f"{self.record.source_commit}",
-            )
-        if violations:
-            return self._move_run(
-                RunState.FAILED,
-                f"the combined candidate changed protected paths: {'; '.join(violations)}",
-            )
-        checks = checked(
-            self.workspace,
-            definitions,
-            candidate.head,
-            "combined",
-            self.directory,
-            "combined",
-            self.runner,
-            self.held_out,
-        )
-        self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
-        if all_passed(checks):
-            return self._move_run(
-                RunState.PUBLISHING,
-                f"the combined candidate {candidate.head} passed every check",
-                ("candidate.json",),
-            )
-        return self._move_run(
-            RunState.FAILED,
-            f"the combined candidate did not pass: {describe(checks)}",
-            ("candidate.json",),
-        )

@@ -4,9 +4,12 @@ from bundle_fixture import COMMIT, Bundle
 from relay_domain.events import Actor, ActorKind
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest
+from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.dynamo import DynamoRecords
+from relay_store.local import LocalStore
 from relay_store.records import Records
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -59,3 +62,16 @@ def move[R: (RunRecord, TaskRecord, AttemptRecord)](
     return records.advance(
         record, target, actor=CONTROLLER, at=T0 + timedelta(minutes=minutes), rationale="because"
     )
+
+
+def damage(records: Records, question: Question, text: str = "{not json") -> None:
+    """Overwrite the stored question with `text`, which by default does not load."""
+    if isinstance(records, LocalStore):
+        run = records._run_directory(question.run_id)
+        (run / "questions" / f"{question.question_id}.json").write_text(text)
+        return
+    assert isinstance(records, DynamoRecords)
+    item = records._get(f"RUN#{question.run_id}", f"QUESTION#{question.question_id}", 1e12)
+    assert item is not None
+    item["record"] = {"S": text}
+    records.client.put_item(TableName=records.table_name, Item=item)

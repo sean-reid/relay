@@ -14,6 +14,7 @@ from relay_controller.checks import run_check
 from relay_controller.local import carry
 from relay_controller.scripted import Script, ScriptedWorker, Step
 from relay_controller.verify import held_out_problems
+from relay_controller.worker import Feedback
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
@@ -54,9 +55,13 @@ def test_a_candidate_failing_only_the_held_out_check_is_retried_with_the_limited
         ("api-no-overlay", CheckOutcome.PASSED, False),
     ]
     assert second.state is AttemptState.ACCEPTED
-    assert [a.feedback for a in spy[0].assignments] == [(), (LIMITED,)]
-    assert SECRET not in "".join(spy[0].assignments[1].feedback)
-    assert "src/api.txt names" not in "".join(spy[0].assignments[1].feedback)
+    assert [a.feedback for a in spy[0].assignments] == [
+        (),
+        (Feedback(attempt=1, check_id="api-held-out", lines=tuple(LIMITED.splitlines())),),
+    ]
+    sent = "".join(line for entry in spy[0].assignments[1].feedback for line in entry.lines)
+    assert SECRET not in sent
+    assert "src/api.txt names" not in sent
 
 
 def test_the_owner_keeps_the_full_output_of_a_held_out_check(

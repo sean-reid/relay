@@ -115,6 +115,30 @@ def test_a_real_session_edits_the_tree_reports_and_is_metered(
     assert (allowance.reserved, allowance.settled) == (0, 2 * each)
 
 
+def test_a_session_that_ends_blocked_hands_back_its_question_and_the_prompt_carried_the_rules(
+    scripted: FakeUpstream,
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+) -> None:
+    ask = {
+        "kind": "conflict",
+        "text": "The check wants A and the brief wants B. Under A I add a flag.",
+        "choices": ["A", "B"],
+    }
+    blocked = REPORT | {"status": "blocked", "summary": "The check contradicts the brief."}
+    scripted.responder = agent_answers("true", blocked | {"questions": [ask]})
+    assignment = replace(assignment, attempt_id="api-asks")
+    result = make_worker(LocalSandbox()).work(assignment)
+
+    assert (result.status, result.candidate_commit) == (ResultStatus.BLOCKED, None)
+    assert [(q.kind.value, q.text, q.choices) for q in result.questions] == [
+        ("conflict", ask["text"], ("A", "B"))
+    ]
+    first = json.dumps(scripted.sent()[0]["body"]["messages"])
+    assert "failed these checks" in first
+    assert "Never pick a side in a conflict between a check and the brief" in first
+
+
 def test_a_session_with_no_structured_answer_is_a_crash(
     scripted: FakeUpstream,
     make_worker: Callable[..., SdkWorker],

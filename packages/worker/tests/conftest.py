@@ -11,6 +11,8 @@ from sandbox_fixtures import sandbox_image
 from slice_support import init_repo, submit_local_slice
 
 from cloud_fixtures import cloud as cloud
+from cloud_fixtures import cloud_environment as cloud_environment
+from cloud_fixtures import cloud_settings as cloud_settings
 from cloud_fixtures import dynamodb as dynamodb
 from cloud_fixtures import dynamodb_endpoint as dynamodb_endpoint
 from cloud_fixtures import evidence_bucket as evidence_bucket
@@ -18,7 +20,7 @@ from cloud_fixtures import evidence_s3 as evidence_s3
 from cloud_fixtures import s3 as s3
 from cloud_fixtures import s3_endpoint as s3_endpoint
 from cloud_fixtures import table as table
-from relay_controller.worker import Assignment
+from relay_controller.worker import Assignment, Feedback
 from relay_controller.workspace import Workspace
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest, Task
@@ -130,7 +132,7 @@ def assignment(task: Task, tree: Path) -> Assignment:
         base_commit="b" * 40,
         tree=tree,
         brief="Add the reach function notes.",
-        feedback=("the checks found no reach section",),
+        feedback=(Feedback(attempt=1, check_id="api-has-reach", lines=("exited with status 1",)),),
     )
 
 

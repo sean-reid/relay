@@ -25,6 +25,38 @@
       "title": "Artifact",
       "type": "object"
     },
+    "AskedQuestion": {
+      "additionalProperties": false,
+      "description": "A question as the worker writes it: text the owner can answer without opening the code.",
+      "properties": {
+        "choices": {
+          "default": [],
+          "items": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 6,
+          "title": "Choices",
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/QuestionKind"
+        },
+        "text": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "title": "AskedQuestion",
+      "type": "object"
+    },
     "AttemptState": {
       "enum": [
         "claimed",
@@ -226,6 +258,18 @@
       "title": "ProposedDecision",
       "type": "object"
     },
+    "QuestionKind": {
+      "enum": [
+        "conflict",
+        "scope",
+        "dependency",
+        "budget",
+        "stuck",
+        "other"
+      ],
+      "title": "QuestionKind",
+      "type": "string"
+    },
     "ResultStatus": {
       "enum": [
         "candidate",
@@ -273,6 +317,15 @@
             "$ref": "#/$defs/ProposedDecision"
           },
           "title": "Proposed Decisions",
+          "type": "array"
+        },
+        "questions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AskedQuestion"
+          },
+          "maxItems": 10,
+          "title": "Questions",
           "type": "array"
         },
         "status": {

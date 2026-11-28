@@ -29,6 +29,7 @@ HOLDER = "local-worker"
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
 VERIFIER = Actor(kind=ActorKind.VERIFIER, id="local")
 HELD = (TaskState.RUNNING, TaskState.VERIFYING)
+CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
 
 
 class ControllerError(Exception):
@@ -117,10 +118,14 @@ class Session:
         return source_conflicts(self.held_out, self.workspace.paths(self.record.source_commit))
 
     def _move_run(
-        self, target: RunState, rationale: str, evidence: tuple[str, ...] = ()
+        self,
+        target: RunState,
+        rationale: str,
+        evidence: tuple[str, ...] = (),
+        **changes: object,
     ) -> RunRecord:
         self.record = self.records.advance(
-            self.record,
+            self.record.model_copy(update=changes) if changes else self.record,
             target,
             actor=CONTROLLER,
             at=self.clock(),
