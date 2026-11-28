@@ -68,11 +68,27 @@ def test_any_other_task_gets_no_proof_note(
     assert "Lean" not in agent_prompt(description(**extra))
 
 
-def test_the_proof_note_comes_before_the_feedback(
+def test_the_proof_note_comes_before_the_feedback_the_notes_the_answers_and_the_asking(
     agent_prompt: Callable[[dict[str, Any]], str],
 ) -> None:
-    text = agent_prompt(description(kind="lean_proof", feedback=["statement: changed"]))
-    assert text.index("This is a Lean proof task.") < text.index("statement: changed")
+    text = agent_prompt(
+        description(
+            kind="lean_proof",
+            feedback=[
+                {"attempt": 1, "check_id": "proof-statement", "lines": ["statement: changed"]}
+            ],
+            notes=["the statement uses a coercion"],
+            answers=[{"question": "May I add a lemma?", "answer": "Yes."}],
+        )
+    )
+    note = text.index("This is a Lean proof task.")
+    for later in (
+        "statement: changed",
+        "the statement uses a coercion",
+        "May I add a lemma?",
+        "Ask the owner only when",
+    ):
+        assert note < text.index(later), later
 
 
 def test_an_assignment_file_without_a_kind_is_a_code_task() -> None:
