@@ -173,7 +173,8 @@ def test_the_same_failure_twice_asks_the_owner_instead_of_trying_again(slice_run
     question = stuck(slice_run)
     assert (question.kind, question.asked_by) == (QuestionKind.STUCK, Asker.CONTROLLER)
     assert question.choices == ("Try again", "Drop the task")
-    assert "api-has-reach: exited with status 1" in question.text
+    assert "Failing checks:\n- api-has-reach" in question.text
+    assert "Failing ids:\n- exited with status 1" in question.text
     assert question.attempt_id == "api-2"
     assert [a.number for a in slice_run.seen if a.task.id == "api"] == [1, 2]
     (task,) = [t for t in slice_run.backend.records.tasks(slice_run.run_id) if t.task_id == "api"]
