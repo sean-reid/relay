@@ -16,6 +16,7 @@ import {
   type CardState,
 } from "../questions/state.ts";
 import { pill } from "./chrome.ts";
+import { clampedText, lowerHeading } from "./clamp.ts";
 import { errorNotice } from "./states.ts";
 
 export interface CardHooks {
@@ -40,21 +41,24 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
   const key = questionKey(question);
   const id = questionAnchor(question);
   const asked = h("span", {}, "");
+  const title = `${run.project_id} \u00b7 ${question.task_id}`;
   const meta = h(
     "p",
     { class: "m" },
-    `${run.project_id} · run `,
+    "run ",
     h("a", { href: runPath(run.run_id), "data-link": true }, shortId(run.run_id)),
     " · asked ",
     asked,
   );
 
+  const prose = clampedText(`${id}-q`, key, question.text);
   const area = h("div", { class: "answer", "data-key": `area:${key}` });
   const field = h("textarea", {
     id: `${id}-text`,
     class: "field",
     rows: 4,
     autocomplete: "off",
+    "aria-labelledby": `${id}-label ${id}-title`,
     "data-key": `text:${key}`,
   });
   const count = h("p", { class: "m", id: `${id}-count` });
@@ -115,7 +119,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     question.choices.length > 0 &&
     h(
       "div",
-      { class: "choices", role: "group", "aria-label": "Choices" },
+      { class: "choices", role: "group", "aria-label": `Choices for ${title}` },
       ...question.choices.map((text, index) =>
         h(
           "button",
@@ -136,7 +140,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     );
   const form: (HTMLElement | false)[] = [
     choices,
-    h("label", { class: "label", for: field.id }, "Your answer"),
+    h("label", { class: "label", id: `${id}-label`, for: field.id }, "Your answer"),
     field,
     count,
     warning,
@@ -160,11 +164,11 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     h(
       "div",
       { class: "row" },
-      h("h3", { class: "t", id: `${id}-title` }, question.task_id),
+      h("h2", { class: "t", id: `${id}-title` }, title),
       pill(kindLabel(question.kind), "warn"),
     ),
     meta,
-    h("p", { class: "q-text" }, question.text),
+    prose.el,
     area,
   );
 
@@ -177,6 +181,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     text: () => field.value,
     update(next, at) {
       card.version = next.question.version;
+      prose.measure();
       const when = relativeTime(next.question.asked_at, at);
       if (asked.textContent !== when) asked.textContent = when;
     },
@@ -200,6 +205,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
       refresh();
       if (next.kind === "failed") {
         const notice = errorNotice(next.error, { retry: hooks.send, signIn: hooks.signIn });
+        lowerHeading(notice);
         notice.tabIndex = -1;
         notice.dataset["key"] = `error:${key}`;
         slot.append(notice);

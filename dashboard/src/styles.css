@@ -850,3 +850,15 @@ a.card:hover {
 .given > * + * {
   margin-top: 4px;
 }
+
+.q-text.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 12;
+  line-clamp: 12;
+  overflow: hidden;
+}
+
+.prose > .toggle {
+  margin-top: 4px;
+}
