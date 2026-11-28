@@ -107,3 +107,10 @@ def test_every_tracked_file_belongs_to_a_group_or_needs_no_job() -> None:
         and not any(path.startswith(ci_changes.PREFIXES[group]) for group in ci_changes.GROUPS)
     )
     assert unknown == []
+
+
+def test_ci_runs_on_pull_requests_weekly_and_by_hand_and_not_on_every_push() -> None:
+    triggers = yaml.safe_load(WORKFLOW.read_text("utf-8"))[True]
+    assert set(triggers) == {"pull_request", "schedule", "workflow_dispatch"}
+    assert triggers["pull_request"] == {"branches": ["main"]}
+    assert [entry["cron"] for entry in triggers["schedule"]] == ["17 9 * * 1"]
