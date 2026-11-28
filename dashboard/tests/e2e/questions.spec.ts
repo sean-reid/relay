@@ -1,5 +1,5 @@
 import { runWorked, seedEmpty, seedManyQuestions, seedQuestions, type Asked } from "./backend.ts";
-import { advanceUntil, expect, quiesce, signIn, test } from "./helpers.ts";
+import { advanceUntil, advanceUntilRequest, expect, quiesce, signIn, test } from "./helpers.ts";
 import {
   SENT,
   DROPPED,
@@ -11,8 +11,11 @@ import {
   sentBlock,
   live,
   posts,
+  headingLevels,
   inBoth,
+  noSkippedLevel,
   overflow,
+  tall,
 } from "./questions-parts.ts";
 
 let ids: Asked;
@@ -26,7 +29,7 @@ test("the tab lists waiting questions oldest first and the tab bar counts them",
 }, info) => {
   await signIn(page);
   await expect(page.locator(".badge")).toHaveText("4");
-  await tabs(page).getByRole("link", { name: "Questions, 4 waiting" }).click();
+  await tabs(page).getByRole("link", { name: "Questions, 4 waiting", exact: true }).click();
   await expect(page).toHaveURL(/\/questions$/);
   await expect(page.getByRole("heading", { name: "Questions", level: 1 })).toBeVisible();
   await expect(tabs(page).getByRole("link", { name: /^Questions/ })).toHaveAttribute(
@@ -44,7 +47,15 @@ test("the tab lists waiting questions oldest first and the tab bar counts them",
   await expect(page.locator(".badge")).toHaveText("4");
 
   const first = cardOf(page, "durations-weeks");
-  await expect(first.getByRole("heading", { name: "api", level: 3 })).toBeVisible();
+  await expect(
+    first.getByRole("heading", { name: "durations-weeks \u00b7 api", level: 2 }),
+  ).toBeVisible();
+  expect(noSkippedLevel(await headingLevels(page))).toBe(true);
+  for (const project of ["durations-weeks", "iso-durations", "durations-parse", "config-loader"]) {
+    await expect(
+      page.getByRole("textbox", { name: new RegExp(`^Your answer ${project} \u00b7 api$`) }),
+    ).toHaveCount(1);
+  }
   await expect(first).toContainText("Conflicting instructions");
   await expect(first).toContainText(
     "The brief says a duration may mix weeks with other units, but two protected tests reject P1W2D. Which should hold?",
@@ -56,8 +67,11 @@ test("the tab lists waiting questions oldest first and the tab bar counts them",
   );
   await expect(cardOf(page, "durations-parse")).toContainText("Task is stuck");
   for (const name of ["Follow the tests", "Follow the brief", "Cancel this task"]) {
-    const box = await first.getByRole("button", { name }).boundingBox();
-    expect(box?.height ?? 0, name).toBeGreaterThanOrEqual(44);
+    await tall(first.getByRole("button", { name }));
+  }
+  await tall(send(first));
+  for (const name of ["Runs", "Questions", "Budget", "Decisions"]) {
+    await tall(tabs(page).getByRole("link", { name: new RegExp(`^${name}`) }));
   }
   await expect(send(first)).toBeDisabled();
   expect((await overflow(page, "article.question")).page).toBeLessThanOrEqual(0);
@@ -69,7 +83,7 @@ test("the badge reads 9+ when ten questions wait, on every screen", async ({ pag
   await signIn(page);
   await expect(page.locator(".badge")).toHaveText("9+");
   await expect(
-    tabs(page).getByRole("link", { name: "Questions, more than nine waiting" }),
+    tabs(page).getByRole("link", { name: "Questions, more than nine waiting", exact: true }),
   ).toBeVisible();
   await tabs(page)
     .getByRole("link", { name: /^Questions/ })
@@ -224,21 +238,63 @@ test("any other answer to the controller's question goes on to the next attempt"
   expect(await runWorked(ids.stuck)).toBe("publishing");
 });
 
-test("the 3000-character question wraps whole with no sideways scroll", async ({ page }, info) => {
+test("the 3000-character question is cut to 12 lines with a button, and opens whole", async ({
+  page,
+}, info) => {
+  await page.clock.install();
   await signIn(page, "/questions");
   const card = cardOf(page, "config-loader");
   const text = card.locator(".q-text").first();
+  const toggle = card.getByRole("button", { name: /^Show (all|less)$/ });
   await expect(text).toContainText("The configuration loader reads three files");
   expect(((await text.textContent()) ?? "").length).toBe(3000);
-  const sizes = await text.evaluate((el) => ({
+  await expect(toggle).toHaveText("Show all");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toHaveAttribute("aria-controls", /question-.*-q$/);
+  await tall(toggle);
+  const cut = await text.evaluate((el) => ({
+    lines: el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
+    hidden: el.scrollHeight - el.clientHeight,
+  }));
+  expect(cut.lines).toBeLessThanOrEqual(12.5);
+  expect(cut.hidden).toBeGreaterThan(0);
+  const size = page.viewportSize()?.height ?? 0;
+  const top = (await card.boundingBox())?.y ?? 0;
+  const box = (await field(card).boundingBox())?.y ?? 0;
+  expect(box - top).toBeLessThan(size * 1.8);
+  await card.scrollIntoViewIfNeeded();
+  await inBoth(page, info, "questions-5-long-clamped");
+
+  await toggle.click();
+  await expect(toggle).toHaveText("Show less");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await tall(toggle);
+  const whole = await text.evaluate((el) => ({
     clipped: el.scrollHeight - el.clientHeight,
     wide: el.scrollWidth - el.clientWidth,
     page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     card: (el.closest("article")?.scrollWidth ?? 0) - (el.closest("article")?.clientWidth ?? 0),
   }));
-  expect(sizes).toEqual({ clipped: 0, wide: 0, page: 0, card: 0 });
-  await card.scrollIntoViewIfNeeded();
-  await inBoth(page, info, "questions-5-long");
+  expect(whole).toEqual({ clipped: 0, wide: 0, page: 0, card: 0 });
+  await inBoth(page, info, "questions-5-long-open");
+
+  await advanceUntilRequest(page, (url) => url.pathname === "/questions");
+  await quiesce(page);
+  await expect(toggle).toHaveText("Show less");
+  await toggle.click();
+  await expect(toggle).toHaveText("Show all");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+});
+
+test("a question that fits is never cut and has no button", async ({ page }) => {
+  await signIn(page, "/questions");
+  await expect(cards(page)).toHaveCount(4);
+  for (const project of ["durations-weeks", "iso-durations", "durations-parse"]) {
+    const card = cardOf(page, project);
+    await expect(card.getByRole("button", { name: /^Show (all|less)$/ })).toHaveCount(0);
+    const text = card.locator(".q-text").first();
+    expect(await text.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+  }
 });
 
 test("nothing waiting says so in one sentence", async ({ page }, info) => {

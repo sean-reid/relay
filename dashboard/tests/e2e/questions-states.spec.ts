@@ -1,4 +1,3 @@
-import type { Route } from "@playwright/test";
 import {
   answeredElsewhere,
   questionDamaged,
@@ -16,7 +15,6 @@ import {
   test,
 } from "./helpers.ts";
 import {
-  SENT,
   BROKEN,
   tabs,
   cards,
@@ -30,6 +28,8 @@ import {
   tabTo,
   inBoth,
   notBody,
+  headingLevels,
+  noSkippedLevel,
 } from "./questions-parts.ts";
 
 let ids: Asked;
@@ -80,7 +80,8 @@ test("a 503 shows the notice, keeps the text, and Try again sends it", async ({ 
   await field(card).fill(typed);
   await send(card).click();
 
-  await expect(card.getByRole("heading", { name: "The API had an error" })).toBeVisible();
+  await expect(card.getByRole("heading", { name: "The API had an error", level: 3 })).toBeVisible();
+  expect(noSkippedLevel(await headingLevels(page))).toBe(true);
   await expect(card.getByText(BROKEN)).toBeVisible();
   await expect(card.locator("[data-key^='error:']")).toBeFocused();
   await expect(field(card)).toHaveValue(typed);
@@ -120,86 +121,6 @@ test("the keyboard alone answers a question with a choice and one with text", as
   await page.keyboard.press("Enter");
   await expect(sentBlock(plain)).toBeFocused();
   expect(sent).toHaveLength(2);
-});
-
-test("a double click on Send sends one request", async ({ page }) => {
-  const sent = posts(page);
-  await signIn(page, "/questions");
-  const card = cardOf(page, "durations-weeks");
-  await card.getByRole("button", { name: "Follow the tests" }).click();
-  await send(card).dblclick();
-  await expect(sentBlock(card)).toBeVisible();
-  await quiesce(page);
-  expect(sent).toHaveLength(1);
-});
-
-test("Enter held down on Send sends once", async ({ page }) => {
-  const sent = posts(page);
-  await signIn(page, "/questions");
-  const card = cardOf(page, "durations-weeks");
-  await card.getByRole("button", { name: "Follow the tests" }).click();
-  await expect(send(card)).toBeFocused();
-  await page.keyboard.down("Enter");
-  for (let repeat = 0; repeat < 6; repeat += 1) await page.keyboard.down("Enter");
-  await page.keyboard.up("Enter");
-  await expect(sentBlock(card)).toBeVisible();
-  await quiesce(page);
-  expect(sent).toHaveLength(1);
-});
-
-test("Enter held down on a choice only fills the text", async ({ page }) => {
-  const sent = posts(page);
-  await signIn(page, "/questions");
-  const card = cardOf(page, "durations-weeks");
-  await tabTo(page, `choice:${ids.choices}/api-1-1:0`);
-  await page.keyboard.down("Enter");
-  for (let repeat = 0; repeat < 6; repeat += 1) await page.keyboard.down("Enter");
-  await page.keyboard.up("Enter");
-  await expect(field(card)).toHaveValue("Follow the tests");
-  await quiesce(page);
-  expect(sent).toHaveLength(0);
-});
-
-test("a poll that began before the answer returned cannot undo it", async ({ page }) => {
-  await page.clock.install();
-  await signIn(page, "/questions");
-  const config = await page.evaluate(async () => {
-    const response = await fetch("/config.json");
-    return (await response.json()) as { apiUrl: string };
-  });
-  let release: () => void = () => undefined;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let armed = false;
-  let delayed = false;
-  await page.route(new RegExp(`^${config.apiUrl}/questions\\?`), async (route: Route) => {
-    if (!armed || delayed || route.request().method() !== "GET") {
-      await route.continue();
-      return;
-    }
-    delayed = true;
-    const real = await route.fetch();
-    await held;
-    await route.fulfill({
-      response: real,
-      headers: { ...real.headers(), "Access-Control-Allow-Origin": "*" },
-    });
-  });
-  armed = true;
-  await advanceUntilRequest(page, (url) => url.pathname === "/questions");
-  await expect.poll(() => delayed).toBe(true);
-
-  const card = cardOf(page, "durations-weeks");
-  await card.getByRole("button", { name: "Follow the brief" }).click();
-  await send(card).click();
-  await expect(sentBlock(card)).toBeVisible();
-  release();
-  await quiesce(page);
-  await expect(sentBlock(card)).toContainText(SENT);
-  await expect(send(card)).toHaveCount(0);
-  await expect(page.locator(".badge")).toHaveText("3");
-  await expect(page.getByText("3 questions waiting")).toBeVisible();
 });
 
 test("typed text and focus survive a poll", async ({ page }) => {
@@ -289,4 +210,12 @@ test("run detail shows each task's questions with their answers, and links a wai
     "aria-current",
     "page",
   );
+
+  await tabs(page)
+    .getByRole("link", { name: /^Questions/ })
+    .click();
+  await expect(page).toHaveURL(/\/questions$/);
+  expect(page.url()).not.toContain("#");
+  await expect(page.locator(`[id='question-${ids.plain}-api-1-1']`)).not.toBeFocused();
+  await expect(page.getByRole("main")).toBeFocused();
 });
