@@ -19,10 +19,19 @@ _HEADERS = {
 
 
 class ApiError(PublishError):
-    def __init__(self, message: str, status: int, rate_limited: bool = False) -> None:
+    """GitHub refused a request. `retry_after` is the wait in seconds a rate limit asked for."""
+
+    def __init__(
+        self,
+        message: str,
+        status: int,
+        rate_limited: bool = False,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.rate_limited = rate_limited
+        self.retry_after = retry_after
 
 
 class TokenSource(Protocol):
@@ -106,16 +115,17 @@ class Api:
         if not url.startswith(f"{self._base}/"):
             raise PublishError("GitHub pointed at an address outside its API; nothing was sent")
         response = self._authorized(method, url, body, params)
-        wait = self._wait_for(response)
-        if wait is not None:
+        wait = self._hint(response)
+        if wait is not None and wait <= MAX_RETRY_AFTER_SECONDS:
             self._sleep(wait)
             response = self._authorized(method, url, body, params)
+            wait = self._hint(response)
         if response.status_code >= 300:
-            raise self._refusal(method, url, response)
+            raise self._refusal(method, url, response, wait)
         return response
 
-    def _wait_for(self, response: httpx2.Response) -> float | None:
-        """Seconds to wait before the one retry, only after a rate limit and only if it is short."""
+    def _hint(self, response: httpx2.Response) -> float | None:
+        """The wait a rate-limited response asks for, or None when it gave no usable hint."""
         if not _rate_limited(response):
             return None
         headers = response.headers
@@ -125,7 +135,7 @@ class Api:
             if reset is None:
                 return None
             wait = max(math.ceil(reset - self._wall()), 0)
-        return float(wait) if wait <= MAX_RETRY_AFTER_SECONDS else None
+        return float(wait)
 
     def _authorized(
         self,
@@ -162,13 +172,15 @@ class Api:
         except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
             raise PublishError(f"GitHub could not be reached ({type(error).__name__})") from None
 
-    def _refusal(self, method: str, url: str, response: httpx2.Response) -> ApiError:
+    def _refusal(
+        self, method: str, url: str, response: httpx2.Response, wait: float | None
+    ) -> ApiError:
         message = _message(response)
         for token in self._used:
             message = message.replace(token, "[redacted]")
         route = url.removeprefix(self._base).partition("?")[0]
         text = f"GitHub refused {method} {route} with {response.status_code}: {message}"
-        return ApiError(text.rstrip(": "), response.status_code, _rate_limited(response))
+        return ApiError(text.rstrip(": "), response.status_code, _rate_limited(response), wait)
 
     def close(self) -> None:
         self._client.close()

@@ -59,8 +59,10 @@ class GitHubApp:
         token: str | TokenSource,
         api: str = DEFAULT_API,
         sleep: Callable[[float], None] = time.sleep,
+        *,
+        wall: Callable[[], float] = time.time,
     ) -> None:
-        self._api = Api(api, token, sleep)
+        self._api = Api(api, token, sleep, wall=wall)
 
     def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:
         owner = repository.partition("/")[0]
@@ -121,6 +123,7 @@ class AppSession(PullRequests):
         self._repository = repository
         self._config = config
         self._sleep = sleep
+        self._wall = wall
         self._tokens = InstallationTokens(config, repository, sleep, wall=wall)
         self._client: GitHubApp | None = None
 
@@ -132,7 +135,7 @@ class AppSession(PullRequests):
 
     def _pulls(self) -> GitHubApp:
         if self._client is None:
-            self._client = GitHubApp(self._tokens, self._config.api, self._sleep)
+            self._client = GitHubApp(self._tokens, self._config.api, self._sleep, wall=self._wall)
         return self._client
 
     def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:
