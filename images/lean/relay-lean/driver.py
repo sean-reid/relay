@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +35,29 @@ IN, OUT = (
 )
 MAX_FILE_BYTES = 1 << 30
 MAX_TARGETS = 64
+
+
+def _peak() -> int:
+    try:
+        return int(Path("/sys/fs/cgroup/memory.peak").read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+class _Clock:
+    """Each phase's duration and the container's peak memory so far, for the log."""
+
+    def __init__(self) -> None:
+        self.last = time.monotonic()
+
+    def note(self, label: str, size: int = 0) -> None:
+        now = time.monotonic()
+        print(
+            f"relay-time {label} {now - self.last:.1f}s peak {_peak() >> 20}MiB size {size}",
+            file=sys.stderr,
+            flush=True,
+        )
+        self.last = now
 
 
 def _limit_files() -> None:
@@ -88,9 +112,13 @@ def _trusted(root: Path) -> list[str] | None:
     """Lay out the trusted file under `root` and find its targets; None when it is unusable."""
     (root / "Trusted").mkdir()
     shutil.copyfile(IN / "Trusted.lean", root / "Trusted" / "Target.lean")
+    clock = _Clock()
     if not _compile(root, "Trusted.Target"):
         return None
-    return _targets(root)
+    clock.note("compile-trusted")
+    found = _targets(root)
+    clock.note("targets")
+    return found
 
 
 def build() -> int:
@@ -102,9 +130,13 @@ def build() -> int:
         if names is None:
             return 3
         shutil.copyfile(IN / "Proof.lean", candidate / "Cand" / "Proof.lean")
+        clock = _Clock()
         if not _compile(candidate, "Cand.Proof"):
             return 1
-        return 0 if _export(candidate, "Cand.Proof", names, OUT / "proof.export") else 5
+        clock.note("compile-candidate")
+        made = _export(candidate, "Cand.Proof", names, OUT / "proof.export")
+        clock.note("export-candidate", (OUT / "proof.export").stat().st_size)
+        return 0 if made else 5
 
 
 def _nanoda(export: Path, allowed: list[str], config: Path) -> bool:
@@ -138,15 +170,20 @@ def verify(allowed: list[str]) -> int:
             return 3
         reference_file = root / "reference.export"
         interner = exportcheck.Interner()
+        clock = _Clock()
         try:
             if not _export(root, "Trusted.Target", names, reference_file, whole=True):
                 return 3
+            clock.note("export-reference", reference_file.stat().st_size)
             reference = exportcheck.read(str(reference_file), interner)
+            clock.note("parse-reference")
         except exportcheck.ExportError:
             return 3
         try:
             candidate = exportcheck.read(str(IN / "proof.export"), interner)
+            clock.note("parse-candidate", (IN / "proof.export").stat().st_size)
             found = exportcheck.compare(reference, candidate, names, allowed)
+            clock.note("compare")
         except exportcheck.TooLargeError:
             _verdict(["export=too_large"])
             return 0
@@ -154,6 +191,7 @@ def verify(allowed: list[str]) -> int:
             _verdict(["export=malformed"])
             return 0
         kernel = _nanoda(IN / "proof.export", allowed, root / "nanoda.json")
+        clock.note("nanoda")
         order = ("kind", "statement", "declarations", "axioms")
         lines = ["export=ok", *(f"{key}={found[key]}" for key in order)]
         _verdict([*lines, f"kernel={'ok' if kernel else 'rejected'}"])
