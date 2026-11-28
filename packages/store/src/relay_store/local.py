@@ -51,7 +51,7 @@ from relay_store.fsio import replace as _replace
 from relay_store.fsio import sync as _sync
 from relay_store.fsio import write as _write
 from relay_store.publish_requests import Requested, decide, failure
-from relay_store.question_rules import answered
+from relay_store.question_rules import answered, one_run
 from relay_store.records import (
     QuestionPage,
     RunPage,
@@ -317,18 +317,24 @@ class LocalStore:
 
     def ask(self, questions: Sequence[Question]) -> None:
         if questions:
-            run_id = questions[0].run_id
-            if any(question.run_id != run_id for question in questions):
-                raise ValueError("one call asks the questions of one run")
+            run_id = one_run(questions)
             with self._locked(run_id):
                 local_questions.write_absent(self._run_directory(run_id), questions)
 
     def questions(self, run_id: str) -> tuple[Question, ...]:
-        return local_questions.read_all(self._run_directory(run_id))
+        return local_questions.scan(self._run_directory(run_id))[0]
+
+    def damaged_questions(self, run_id: str) -> tuple[str, ...]:
+        return local_questions.scan(self._run_directory(run_id))[1]
 
     def pending_questions(self, limit: int = 50, before: str | None = None) -> QuestionPage:
-        pending = (q for run in self._all_runs() for q in self.questions(run.run_id) if q.pending)
-        return local_questions.page(pending, limit, before)
+        pending: list[Question] = []
+        damaged: list[tuple[str, str]] = []
+        for run in self._all_runs():
+            found, bad = local_questions.scan(self._run_directory(run.run_id))
+            pending += [question for question in found if question.pending]
+            damaged += [(run.run_id, question_id) for question_id in bad]
+        return local_questions.page(pending, damaged, limit, before)
 
     def answer_question(
         self, question: Question, answer: str, actor: Actor, at: datetime

@@ -314,6 +314,9 @@ class DynamoRecords:
     def questions(self, run_id: str) -> tuple[Question, ...]:
         return dynamo_questions.listing(self, run_id)
 
+    def damaged_questions(self, run_id: str) -> tuple[str, ...]:
+        return dynamo_questions.scan(self, run_id)[1]
+
     def pending_questions(self, limit: int = 50, before: str | None = None) -> QuestionPage:
         return dynamo_questions.pending(self, limit, before)
 

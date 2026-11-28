@@ -48,10 +48,15 @@ class RunPage:
 
 @dataclass(frozen=True)
 class QuestionPage:
-    """Pending questions oldest first. `next` goes back as `before`; None means the last page."""
+    """Pending questions oldest first. `next` goes back as `before`; None means the last page.
+
+    `damaged` names the (run id, question id) of stored questions that did not load and are
+    left out.
+    """
 
     questions: tuple[Question, ...]
     next: str | None
+    damaged: tuple[tuple[str, str], ...] = ()
 
 
 class Records(Protocol):
@@ -124,6 +129,10 @@ class Records(Protocol):
 
     def questions(self, run_id: str) -> tuple[Question, ...]:
         """Every question of the run, answered or not, oldest first."""
+        ...
+
+    def damaged_questions(self, run_id: str) -> tuple[str, ...]:
+        """The ids of the run's stored questions that do not load, which `questions` skips."""
         ...
 
     def pending_questions(self, limit: int = 50, before: str | None = None) -> QuestionPage:

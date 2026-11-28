@@ -17,7 +17,13 @@ from relay_store.dynamo_io import NOT_THERE, UNKNOWN, pause
 from relay_store.dynamo_items import Item, n, run_pk, s
 from relay_store.dynamo_listing import index_page
 from relay_store.errors import InvalidCursorError, StoreError, StoreUnavailableError
-from relay_store.question_rules import PENDING_PARTITION, answered, position, position_ids
+from relay_store.question_rules import (
+    PENDING_PARTITION,
+    answered,
+    one_run,
+    position,
+    position_ids,
+)
 from relay_store.records import QuestionPage
 
 if TYPE_CHECKING:
@@ -25,34 +31,53 @@ if TYPE_CHECKING:
 
 PREFIX = "QUESTION#"
 HELD = "#version = :version AND #state = :state"
-BATCH_LIMIT = 99
 
 
 def sort_key(question: Question) -> str:
     return f"{PREFIX}{question.question_id}"
 
 
+def _load(item: Item) -> Question | None:
+    try:
+        return Question.model_validate_json(item["record"]["S"])
+    except (KeyError, ValueError):
+        return None
+
+
 def get(db: "DynamoRecords", run_id: str, question_id: str, deadline: float) -> Question | None:
     item = db._get(run_pk(run_id), f"{PREFIX}{question_id}", deadline)
-    return None if item is None else Question.model_validate_json(item["record"]["S"])
+    if item is None:
+        return None
+    found = _load(item)
+    if found is None:
+        raise StoreError(f"question {question_id} of run {run_id} is damaged and cannot be read")
+    return found
+
+
+def scan(db: "DynamoRecords", run_id: str) -> tuple[tuple[Question, ...], tuple[str, ...]]:
+    """The run's questions oldest first, and the ids of the items that do not load."""
+    valid: list[Question] = []
+    damaged: list[str] = []
+    for item in db._query(run_id, PREFIX, db._deadline()):
+        found = _load(item)
+        if found is None:
+            damaged.append(item["sk"]["S"].removeprefix(PREFIX))
+        else:
+            valid.append(found)
+    ordered = sorted(valid, key=lambda question: (question.asked_at, question.question_id))
+    return tuple(ordered), tuple(damaged)
 
 
 def listing(db: "DynamoRecords", run_id: str) -> tuple[Question, ...]:
-    found = db._query(run_id, PREFIX, db._deadline())
-    held = (Question.model_validate_json(item["record"]["S"]) for item in found)
-    return tuple(sorted(held, key=lambda question: (question.asked_at, question.question_id)))
+    return scan(db, run_id)[0]
 
 
 def ask(db: "DynamoRecords", questions: Sequence[Question]) -> None:
     """Write the questions not stored yet in one transaction, retried if another writer won."""
     if not questions:
         return
-    run_id = questions[0].run_id
-    if any(question.run_id != run_id for question in questions):
-        raise ValueError("one call asks the questions of one run")
+    run_id = one_run(questions)
     unique = list({question.question_id: question for question in questions}.values())
-    if len(unique) > BATCH_LIMIT:
-        raise StoreError(f"a call asks at most {BATCH_LIMIT} questions")
     deadline = db._deadline()
     token = uuid4().hex
     turn = 0
@@ -103,8 +128,17 @@ def answer(db: "DynamoRecords", seen: Question, text: str, actor: Actor, at: dat
 
 def pending(db: "DynamoRecords", limit: int, before: str | None) -> QuestionPage:
     items, cursor = index_page(db, PENDING_PARTITION, True, limit, before, _require_position)
-    found = tuple(Question.model_validate_json(item["record"]["S"]) for item in items)
-    return QuestionPage(questions=found, next=cursor)
+    found: list[Question] = []
+    damaged: list[tuple[str, str]] = []
+    for item in items:
+        question = _load(item)
+        if question is None:
+            damaged.append(
+                (item["pk"]["S"].removeprefix("RUN#"), item["sk"]["S"].removeprefix(PREFIX))
+            )
+        else:
+            found.append(question)
+    return QuestionPage(questions=tuple(found), next=cursor, damaged=tuple(damaged))
 
 
 def _item(question: Question, token: str) -> Item:
