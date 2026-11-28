@@ -1,6 +1,7 @@
 """A local HTTP server that speaks enough of the GitHub REST API to publish as an App."""
 
 import base64
+import hashlib
 import json
 import threading
 import time
@@ -80,6 +81,9 @@ class FakeGitHub:
         self.endless = False
         self.refusals: dict[str, Reply] = {}
         self.requests: list[Seen] = []
+        self.etags = True
+        self.full_reads = 0
+        self.not_modified = 0
         self.delay = 0.0
         self.in_flight = 0
         self.most_in_flight = 0
@@ -218,6 +222,18 @@ class FakeGitHub:
             if handler.command == "GET":
                 self._list(handler, repository, query)
                 return
+        if parts[0] == "repos" and parts[3] == "pulls" and len(parts) == 5:
+            repository = "/".join(parts[1:3])
+            number = int(parts[4])
+            held = self.pulls[number - 1] if 0 < number <= len(self.pulls) else None
+            if held is None or held["repository"] != repository:
+                self._send(handler, 404, {"message": "Not Found"})
+                return
+            if handler.command == "PATCH":
+                held["state"] = body["state"]
+            if handler.command in ("GET", "PATCH"):
+                self._send(handler, 200, self._item(held))
+                return
         self._send(handler, 404, {"message": "Not Found"})
 
     def verify(self, authorization: str) -> str:
@@ -305,10 +321,21 @@ class FakeGitHub:
         headers: dict[str, str] | None = None,
     ) -> None:
         raw = json.dumps(payload).encode()
+        headers = dict(headers or {})
+        if self.etags and status == 200 and handler.command == "GET":
+            etag = '"' + hashlib.sha1(raw).hexdigest() + '"'
+            headers["ETag"] = etag
+            with self._lock:
+                fresh = handler.headers.get("If-None-Match") == etag
+                self.not_modified += fresh
+                self.full_reads += not fresh
+            if fresh:
+                status, raw = 304, b""
         handler.send_response(status)
-        handler.send_header("Content-Type", "application/json")
+        if raw:
+            handler.send_header("Content-Type", "application/json")
         handler.send_header("Content-Length", str(len(raw)))
-        for name, value in (headers or {}).items():
+        for name, value in headers.items():
             handler.send_header(name, value)
         handler.end_headers()
         handler.wfile.write(raw)

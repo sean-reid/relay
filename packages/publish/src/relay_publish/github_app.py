@@ -14,6 +14,7 @@ from relay_publish.appconfig import (
     configuration,
     read_key,
 )
+from relay_publish.conditional import ConditionalCache
 from relay_publish.pacing import Pacer
 from relay_publish.publish import Found, PublishError, PullRequests, PullState, ranked
 from relay_publish.tokens import PERMISSIONS, InstallationTokens
@@ -63,8 +64,9 @@ class GitHubApp:
         *,
         wall: Callable[[], float] = time.time,
         pacer: Pacer | None = None,
+        cache: ConditionalCache | None = None,
     ) -> None:
-        self._api = Api(api, token, sleep, wall=wall, pacer=pacer)
+        self._api = Api(api, token, sleep, wall=wall, pacer=pacer, cache=cache)
 
     def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:
         owner = repository.partition("/")[0]
@@ -87,6 +89,14 @@ class GitHubApp:
                 return ranked(found)
             path, params = following, None
         raise PublishError(f"GitHub listed more than {MAX_PAGES} pages of pull requests")
+
+    def pull(self, repository: str, number: int) -> Found:
+        """The current state of one pull request."""
+        response = self._api.send("GET", f"/repos/{repository}/pulls/{number}")
+        try:
+            return _found(response.json())
+        except (ValueError, KeyError, TypeError):
+            raise PublishError("GitHub's pull request was not what was expected") from None
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
         response = self._api.send(
@@ -128,6 +138,7 @@ class AppSession(PullRequests):
         self._sleep = sleep
         self._wall = wall
         self._pacer = Pacer(sleep, monotonic)
+        self._cache = ConditionalCache()
         self._tokens = InstallationTokens(config, repository, sleep, wall=wall, pacer=self._pacer)
         self._client: GitHubApp | None = None
 
@@ -140,12 +151,20 @@ class AppSession(PullRequests):
     def _pulls(self) -> GitHubApp:
         if self._client is None:
             self._client = GitHubApp(
-                self._tokens, self._config.api, self._sleep, wall=self._wall, pacer=self._pacer
+                self._tokens,
+                self._config.api,
+                self._sleep,
+                wall=self._wall,
+                pacer=self._pacer,
+                cache=self._cache,
             )
         return self._client
 
     def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:
         return self._pulls().find(repository, head, base)
+
+    def pull(self, repository: str, number: int) -> Found:
+        return self._pulls().pull(repository, number)
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
         return self._pulls().open(repository, head, base, title, body)

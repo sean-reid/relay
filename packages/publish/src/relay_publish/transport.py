@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 import httpx2
 
+from relay_publish.conditional import ConditionalCache
 from relay_publish.pacing import Pacer
 from relay_publish.publish import PublishError
 
@@ -95,12 +96,14 @@ class Api:
         *,
         wall: Callable[[], float] = time.time,
         pacer: Pacer | None = None,
+        cache: ConditionalCache | None = None,
     ) -> None:
         self._base = base.rstrip("/")
         self._source = StaticToken(token) if isinstance(token, str) else token
         self._sleep = sleep
         self._wall = wall
         self._pacer = pacer or Pacer(sleep)
+        self._cache = ConditionalCache() if cache is None else cache
         self._used: set[str] = set()
         self._client = httpx2.Client(timeout=TIMEOUT_SECONDS, headers=_HEADERS)
 
@@ -167,17 +170,36 @@ class Api:
     ) -> httpx2.Response:
         self._pacer.before(method)
         try:
-            return self._client.request(
+            request = self._client.build_request(
                 method,
                 url,
                 json=body,
                 params=params,
                 headers={"Authorization": f"Bearer {token}"},
             )
+            key = str(request.url)
+            if method == "GET" and (etag := self._cache.etag(key)):
+                request.headers["If-None-Match"] = etag
+            response = self._client.send(request)
         except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
             raise PublishError(f"GitHub could not be reached ({type(error).__name__})") from None
         finally:
             self._pacer.after(method)
+        if method != "GET":
+            if scope := self._repository_pulls(url):
+                self._cache.forget(scope)
+        elif response.status_code == 304:
+            return self._cache.replay(key, request) or response
+        else:
+            self._cache.remember(key, response)
+        return response
+
+    def _repository_pulls(self, url: str) -> str | None:
+        """The URL prefix of every pull request read for the repository `url` belongs to."""
+        parts = url.removeprefix(self._base).partition("?")[0].split("/")
+        if len(parts) < 4 or parts[1] != "repos":
+            return None
+        return f"{self._base}/repos/{parts[2]}/{parts[3]}/pulls"
 
     def _refusal(
         self, method: str, url: str, response: httpx2.Response, wait: float | None
