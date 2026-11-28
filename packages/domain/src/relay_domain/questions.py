@@ -12,6 +12,9 @@ from relay_domain.identifiers import RunId, Slug
 MAX_CHOICES = 6
 MAX_QUESTIONS = 10
 MAX_ANSWER = 2000
+Choice = Annotated[str, StringConstraints(min_length=1, max_length=80)]
+TRY_AGAIN = "Try again"
+DROP = "Drop the task"
 QuestionId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,79}$")]
 
 
@@ -39,9 +42,7 @@ class AskedQuestion(Contract):
 
     kind: QuestionKind
     text: str = Field(min_length=1, max_length=4000)
-    choices: tuple[Annotated[str, StringConstraints(min_length=1, max_length=80)], ...] = Field(
-        default=(), max_length=MAX_CHOICES
-    )
+    choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_CHOICES)
 
 
 class Question(Contract):
@@ -58,7 +59,7 @@ class Question(Contract):
     attempt_id: str = Field(min_length=1)
     kind: QuestionKind
     text: str = Field(min_length=1, max_length=4000)
-    choices: tuple[str, ...] = Field(default=(), max_length=MAX_CHOICES)
+    choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_CHOICES)
     asked_by: Asker
     asked_at: UtcDatetime
     state: QuestionState = QuestionState.PENDING
@@ -79,6 +80,16 @@ class Question(Contract):
     @property
     def pending(self) -> bool:
         return self.state is QuestionState.PENDING
+
+
+def drops(question: Question) -> bool:
+    """Whether the owner answered a question of the controller's with exactly the choice that
+    drops the task."""
+    return (
+        question.asked_by is Asker.CONTROLLER
+        and question.state is QuestionState.ANSWERED
+        and question.answer == DROP
+    )
 
 
 def question_id(task_id: str, number: int, position: int) -> str:

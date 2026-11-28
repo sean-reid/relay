@@ -119,6 +119,8 @@
     "choices": {
       "default": [],
       "items": {
+        "maxLength": 80,
+        "minLength": 1,
         "type": "string"
       },
       "maxItems": 6,

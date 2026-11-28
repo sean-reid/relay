@@ -59,6 +59,11 @@ class TaskResult(Contract):
         return self
 
     @property
+    def asks(self) -> bool:
+        """Whether the worker stopped to ask the owner, by status, by proposal, or by question."""
+        return self.status is ResultStatus.BLOCKED or self.needs_owner or bool(self.questions)
+
+    @property
     def needs_owner(self) -> bool:
         return any(
             decision.changes_scope or decision.changes_theorem_meaning or decision.changes_budget
