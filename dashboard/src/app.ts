@@ -1,4 +1,4 @@
-import { Api } from "./api/client.ts";
+import { Api, ApiError } from "./api/client.ts";
 import type { Session, SessionState, Timers } from "./auth/session.ts";
 import type { Config } from "./config.ts";
 import type { Ctx } from "./ctx.ts";
@@ -77,7 +77,7 @@ export class App {
   private waiting: number | null = null;
   private current: Route["name"] | null = null;
   private badge: HTMLElement | null = null;
-  private badgeText: HTMLElement | null = null;
+  private questionsLink: HTMLElement | null = null;
   private badgePoller: Poller | null = null;
 
   constructor(deps: AppDeps) {
@@ -107,6 +107,7 @@ export class App {
 
   navigate(path: string): void {
     if (path !== location.pathname) history.pushState(null, "", path);
+    else if (location.hash !== "") history.replaceState(null, "", path);
     this.route();
     window.scrollTo(0, 0);
   }
@@ -145,7 +146,7 @@ export class App {
       this.badge.textContent = label ?? "";
       this.badge.hidden = label === null;
     }
-    if (this.badgeText !== null) this.badgeText.textContent = badgeSpeech(count);
+    this.questionsLink?.setAttribute("aria-label", `Questions${badgeSpeech(count)}`);
   }
 
   /** Keeps the Questions tab's count current while another screen is showing. */
@@ -153,8 +154,17 @@ export class App {
     this.badgePoller = new Poller({
       tick: async () => {
         if (matchRoute(location.pathname).name === "questions") return;
-        const page = await this.ctx().api.questions(null);
-        this.reportWaiting(page.items.length);
+        try {
+          const page = await this.ctx().api.questions(null);
+          this.reportWaiting(page.items.length);
+        } catch (failure) {
+          if (failure instanceof ApiError && failure.kind === "not_found") {
+            this.badgePoller?.stop();
+            this.reportWaiting(null);
+            return;
+          }
+          throw failure;
+        }
       },
       visibility: documentVisibility,
       timers: this.deps.timers,
@@ -168,15 +178,17 @@ export class App {
     this.nav = h(
       "nav",
       { class: "tabs", "aria-label": "Primary" },
-      ...TABS.map((tab) =>
-        h(
+      ...TABS.map((tab) => {
+        const link = h(
           "a",
           { class: "tab", href: tab.href, "data-link": true, "data-tab": tab.id },
           icon([...tab.paths]),
-          h("span", {}, tab.label, ...(tab.id === "questions" ? this.speech() : [])),
+          h("span", {}, tab.label),
           ...(tab.id === "questions" ? this.questionsBadge() : []),
-        ),
-      ),
+        );
+        if (tab.id === "questions") this.questionsLink = link;
+        return link;
+      }),
     );
     replace(
       this.deps.root,
@@ -187,11 +199,6 @@ export class App {
     this.reportWaiting(this.waiting);
     this.pollBadge();
     this.route();
-  }
-
-  private speech(): HTMLElement[] {
-    this.badgeText = h("span", { class: "sr-only" });
-    return [this.badgeText];
   }
 
   private questionsBadge(): HTMLElement[] {
