@@ -1,0 +1,76 @@
+"""The step that checks the run's combined candidate once every task is accepted."""
+
+from relay_controller.session import Session
+from relay_controller.verify import (
+    all_passed,
+    checked,
+    describe,
+    held_out_problems,
+    protected_problems,
+    record_held_out_paths,
+    reserved_problems,
+)
+from relay_domain.acceptance import CheckDefinition
+from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
+from relay_store.gitio import GitError
+
+
+class Combining(Session):
+    def _run_definitions(self) -> list[CheckDefinition]:
+        definitions: dict[str, CheckDefinition] = {}
+        for task in self.manifest.tasks:
+            for check_id in task.acceptance_checks:
+                definitions.setdefault(check_id, self.acceptance.check(check_id))
+        return list(definitions.values())
+
+    def _combined(self) -> RunRecord:
+        if self.record.state is RunState.RUNNING:
+            self._move_run(RunState.VERIFYING, "every task was accepted")
+        candidate = self._candidate()
+        definitions = self._run_definitions()
+        try:
+            changed = self.workspace.changed_paths(self.record.source_commit, candidate.head)
+            violations = (
+                reserved_problems(changed)
+                + protected_problems(changed, definitions)
+                + held_out_problems(changed, self.held_out)
+            )
+            record_held_out_paths(changed, self.held_out, self.directory, "combined")
+        except GitError as error:
+            return self._move_run(
+                RunState.FAILED, f"git could not process the combined candidate: {error}"
+            )
+        if not changed:
+            return self._move_run(
+                RunState.FAILED,
+                f"the combined candidate changes nothing against the source commit "
+                f"{self.record.source_commit}",
+            )
+        if violations:
+            return self._move_run(
+                RunState.FAILED,
+                f"the combined candidate changed protected paths: {'; '.join(violations)}",
+            )
+        checks = checked(
+            self.workspace,
+            definitions,
+            candidate.head,
+            "combined",
+            self.directory,
+            "combined",
+            self.runner,
+            self.held_out,
+        )
+        self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
+        if all_passed(checks):
+            return self._move_run(
+                RunState.PUBLISHING,
+                f"the combined candidate {candidate.head} passed every check",
+                ("candidate.json",),
+            )
+        return self._move_run(
+            RunState.FAILED,
+            f"the combined candidate did not pass: {describe(checks)}",
+            ("candidate.json",),
+        )

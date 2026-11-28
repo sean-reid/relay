@@ -9,29 +9,21 @@ from pathlib import Path
 
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.combine import Combining
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.session import (
     HELD,
     HOLDER,
     VERIFIER,
     ControllerError,
-    Session,
     run_branch,
 )
 from relay_controller.verify import (
     Verdict,
-    all_passed,
-    checked,
-    describe,
-    held_out_problems,
-    protected_problems,
-    record_held_out_paths,
-    reserved_problems,
     verify,
 )
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace, WorkspaceError
-from relay_domain.acceptance import CheckDefinition
 from relay_domain.leases import FencedError, claim, require_acceptable_submission
 from relay_domain.manifest import Task
 from relay_domain.results import ResultStatus, SubmittedResult, TaskResult
@@ -103,7 +95,7 @@ def _exclusive(path: Path, run_id: str) -> Iterator[None]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
-class _Session(Session):
+class _Session(Combining):
     def carry(self) -> RunRecord:
         self.require_secrecy()
         if self.record.state is RunState.QUEUED:
@@ -440,61 +432,3 @@ class _Session(Session):
                 self._move(record, TaskState.CANCELLED, "a task it depends on failed")
         target = RunState.INCOMPLETE if TaskState.ACCEPTED in states else RunState.FAILED
         return self._move_run(target, f"failed tasks: {', '.join(failed)}")
-
-    def _run_definitions(self) -> list[CheckDefinition]:
-        definitions: dict[str, CheckDefinition] = {}
-        for task in self.manifest.tasks:
-            for check_id in task.acceptance_checks:
-                definitions.setdefault(check_id, self.acceptance.check(check_id))
-        return list(definitions.values())
-
-    def _combined(self) -> RunRecord:
-        if self.record.state is RunState.RUNNING:
-            self._move_run(RunState.VERIFYING, "every task was accepted")
-        candidate = self._candidate()
-        definitions = self._run_definitions()
-        try:
-            changed = self.workspace.changed_paths(self.record.source_commit, candidate.head)
-            violations = (
-                reserved_problems(changed)
-                + protected_problems(changed, definitions)
-                + held_out_problems(changed, self.held_out)
-            )
-            record_held_out_paths(changed, self.held_out, self.directory, "combined")
-        except GitError as error:
-            return self._move_run(
-                RunState.FAILED, f"git could not process the combined candidate: {error}"
-            )
-        if not changed:
-            return self._move_run(
-                RunState.FAILED,
-                f"the combined candidate changes nothing against the source commit "
-                f"{self.record.source_commit}",
-            )
-        if violations:
-            return self._move_run(
-                RunState.FAILED,
-                f"the combined candidate changed protected paths: {'; '.join(violations)}",
-            )
-        checks = checked(
-            self.workspace,
-            definitions,
-            candidate.head,
-            "combined",
-            self.directory,
-            "combined",
-            self.runner,
-            self.held_out,
-        )
-        self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
-        if all_passed(checks):
-            return self._move_run(
-                RunState.PUBLISHING,
-                f"the combined candidate {candidate.head} passed every check",
-                ("candidate.json",),
-            )
-        return self._move_run(
-            RunState.FAILED,
-            f"the combined candidate did not pass: {describe(checks)}",
-            ("candidate.json",),
-        )
