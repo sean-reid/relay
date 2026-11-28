@@ -21,12 +21,12 @@ from scripted import (
     writes,
 )
 
-from relay_cli.pulltext import title
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.manifest import Task
 from relay_domain.results import ResultStatus
 from relay_gateway.serve import Serving
+from relay_publish.pulltext import title
 from relay_worker import SdkWorker
 from relay_worker.models import Report
 from relay_worker.sdk_worker import _subject

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from relay_cli.publish import push_environment
+from relay_publish.publish import push_environment
 
 TOKEN = "ghs_installation_token_for_tests"
 EXPECTED = "Basic " + base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()

@@ -16,7 +16,7 @@ from fake_github import (
     private_pem,
 )
 
-from relay_cli.github_app import (
+from relay_publish.github_app import (
     API_VARIABLE,
     APP_ID_VARIABLE,
     KEY_FILE_VARIABLE,
@@ -28,7 +28,7 @@ from relay_cli.github_app import (
     installation_token,
     read_key,
 )
-from relay_cli.publish import Found, PublishError, PullState
+from relay_publish.publish import Found, PublishError, PullState
 
 REPOSITORY = "sean-reid/relay"
 BRANCH = "relay/run-abcd1234"

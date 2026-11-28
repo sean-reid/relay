@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-publish"
+dynamic = ["version"]
+description = "Publishes a finished run as a pull request"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "relay-store",
+  "cryptography>=50.0.2",
+  "httpx2==2.16.2",
+]
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+relay-store = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_publish"]
+
+[tool.hatch.version]
+source = "regex"
+path = "../../version.txt"
+pattern = '(?P<version>\S+)'
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "../../version.txt" }]
