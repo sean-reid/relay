@@ -1,6 +1,9 @@
 #!/bin/sh
-# lean and leanexport with the search path of the image's compiled libraries.
+# lean, leanexport and relay-export with the search path of the image's compiled libraries.
 libs=/opt/lean-libs
 export LEAN_PATH="$libs/mathlib:$libs/batteries:$libs/Qq:$libs/aesop:$libs/proofwidgets:$libs/importGraph:$libs/LeanSearchClient:$libs/plausible:/opt/lean/lib/lean${LEAN_PATH_EXTRA:+:$LEAN_PATH_EXTRA}"
 export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-2}"
-exec "/opt/lean/bin/$(basename "$0")" "$@"
+case "$(basename "$0")" in
+  relay-export) exec /opt/relay-lean/native/relay-export "$@" ;;
+  *) exec "/opt/lean/bin/$(basename "$0")" "$@" ;;
+esac

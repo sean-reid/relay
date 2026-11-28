@@ -2,30 +2,39 @@
 
 build   compiles /relay/in/Proof.lean, then writes /relay/out/proof.export: the lean4export text
         of the theorems the trusted file leaves to prove and everything they depend on.
-verify  reads /relay/in/proof.export as text only, exports the same theorems from the trusted
-        file, compares the two, and checks the export with nanoda. It writes one result per
-        property to /relay/out/verdict.txt. No compiled module of the candidate is read.
+verify  reads /relay/in/proof.export as text only. It exports the same theorems from the trusted
+        file, and every constant of the candidate's export the trusted environment also has,
+        compares the two, and replays a canonical copy of the candidate's export with nanoda. It
+        writes one result per property to /relay/out/verdict.txt. No compiled module of the
+        candidate is read.
 
-Exit codes: 0 done, 1 the proof does not compile, 3 the trusted file is not usable,
-5 the export could not be made.
+Exit codes: 0 done, 3 the trusted file is not usable, 4 the time budget ran out, 5 the export
+could not be made, 20 the proof does not compile. Any other code is a fault of the image.
 """
 
 import json
 import os
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import exportcheck
 
+EXIT_TRUSTED_UNUSABLE = 3
+EXIT_BUDGET_SPENT = 4
+EXIT_EXPORT_FAILED = 5
+EXIT_COMPILE_FAILED = 20
+
 LEAN = "/usr/local/bin/lean"
-EXPORTER = "/usr/local/bin/leanexport"
+EXPORTER = "/usr/local/bin/relay-export"
 CHECKER = "/opt/lean/bin/nanoda_bin"
 TARGETS = "/opt/relay-lean/Targets.lean"
 FLAGS = ["-DautoImplicit=false"]
@@ -33,8 +42,29 @@ IN, OUT = (
     Path(os.environ.get("RELAY_IN", "/relay/in")),
     Path(os.environ.get("RELAY_OUT", "/relay/out")),
 )
-MAX_FILE_BYTES = 1 << 30
+MAX_FILE_BYTES = exportcheck.MAX_BYTES
 MAX_TARGETS = 64
+AWKWARD = (".", "«", "»")
+
+
+class BudgetSpent(Exception):
+    pass
+
+
+class Budget:
+    """The seconds the verify step may use, enforced on Python and on every program it runs."""
+
+    def __init__(self, seconds: float) -> None:
+        self.end = time.monotonic() + seconds
+        signal.signal(signal.SIGALRM, self._raise)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+
+    @staticmethod
+    def _raise(_number: int, _frame: Any) -> None:
+        raise BudgetSpent
+
+    def remaining(self) -> float:
+        return max(self.end - time.monotonic(), 0.0)
 
 
 def _peak() -> int:
@@ -45,15 +75,18 @@ def _peak() -> int:
 
 
 class _Clock:
-    """Each phase's duration and the container's peak memory so far, for the log."""
+    """Each phase's duration, the container's peak memory and this process's, for the log."""
 
     def __init__(self) -> None:
         self.last = time.monotonic()
 
     def note(self, label: str, size: int = 0) -> None:
         now = time.monotonic()
+        mine = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        mine = mine >> 20 if sys.platform == "darwin" else mine >> 10
         print(
-            f"relay-time {label} {now - self.last:.1f}s peak {_peak() >> 20}MiB size {size}",
+            f"relay-time {label} {now - self.last:.1f}s peak {_peak() >> 20}MiB "
+            f"python {mine}MiB size {size}",
             file=sys.stderr,
             flush=True,
         )
@@ -64,59 +97,111 @@ def _limit_files() -> None:
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_FILE_BYTES, MAX_FILE_BYTES))
 
 
-def _run(argv: list[str], extra: str = "", **options: object) -> subprocess.CompletedProcess[str]:
+def _run(
+    argv: list[str],
+    extra: str = "",
+    budget: Budget | None = None,
+    **options: Any,
+) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, LEAN_PATH_EXTRA=extra) if extra else dict(os.environ)
-    return subprocess.run(  # type: ignore[call-overload,no-any-return]
-        argv, env=env, stdin=subprocess.DEVNULL, check=False, preexec_fn=_limit_files, **options
+    process = subprocess.Popen(  # noqa: S603
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        preexec_fn=_limit_files,  # noqa: PLW1509
+        start_new_session=True,
+        text=True,
+        **options,
     )
+    try:
+        out, err = process.communicate(timeout=None if budget is None else budget.remaining())
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        raise BudgetSpent from None
+    except BaseException:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
-def _compile(root: Path, module: str) -> bool:
+def _compile(root: Path, module: str, budget: Budget | None = None) -> bool:
     path = module.replace(".", "/")
     argv = [LEAN, *FLAGS, "-R", str(root), "-o", f"{path}.olean", f"{path}.lean"]
-    return _run(argv, str(root), cwd=root).returncode == 0
+    return _run(argv, str(root), budget, cwd=root).returncode == 0
 
 
-def _targets(root: Path) -> list[str] | None:
-    """The theorems the trusted file proves by sorry, or None when there are none."""
+def _plain(parts: object) -> list[str | int] | None:
+    """A name's parts as the trusted side printed them, unless one could be misread."""
+    if not isinstance(parts, list) or not parts or len(parts) > exportcheck.MAX_NAME_PARTS:
+        return None
+    for part in parts:
+        if isinstance(part, bool) or not isinstance(part, int | str):
+            return None
+        if isinstance(part, str) and (not part or any(mark in part for mark in AWKWARD)):
+            return None
+    return parts
+
+
+def _targets(root: Path, budget: Budget | None = None) -> list[list[str | int]] | None:
+    """The theorems the trusted file proves by sorry, each as its parts, or None when there are
+    none, there are too many, or a name could be misread."""
     done = _run(
         [LEAN, "--run", TARGETS, "Trusted.Target"],
         str(root),
+        budget,
         cwd=root,
         stdout=subprocess.PIPE,
-        text=True,
     )
-    names = [line for line in done.stdout.splitlines() if line]
-    return names if done.returncode == 0 and 0 < len(names) <= MAX_TARGETS else None
+    if done.returncode != 0:
+        return None
+    found = []
+    for line in done.stdout.splitlines():
+        if not line:
+            continue
+        try:
+            parts = _plain(json.loads(line))
+        except ValueError:
+            return None
+        if parts is None:
+            return None
+        found.append(parts)
+    return found if 0 < len(found) <= MAX_TARGETS else None
 
 
 def _export(
-    root: Path, module: str, names: list[str], destination: Path, whole: bool = False
+    root: Path,
+    module: str,
+    names: list[list[str | int]],
+    destination: Path,
+    budget: Budget | None = None,
 ) -> bool:
-    """Write the export of `names`. The exporter panics and still exits 0 when a name is
-    missing, so `whole` also refuses any panic: the trusted side must not export less than it
-    was asked for."""
+    """Write the export of `names`, those the module has. The exporter reports a fault it
+    cannot recover from by panicking and exiting 0, so a panic is a failure too."""
+    listing = destination.with_suffix(".names")
+    listing.write_text(json.dumps(names), encoding="utf-8")
     with destination.open("wb") as handle:
         done = _run(
-            [EXPORTER, module, "--", *names],
+            [EXPORTER, module, str(listing)],
             str(root),
+            budget,
             cwd=root,
             stdout=handle,
             stderr=subprocess.PIPE,
-            text=True,
         )
-    return done.returncode == 0 and not (whole and "PANIC" in done.stderr)
+    return done.returncode == 0 and "PANIC" not in done.stderr
 
 
-def _trusted(root: Path) -> list[str] | None:
+def _trusted(root: Path, budget: Budget | None = None) -> list[list[str | int]] | None:
     """Lay out the trusted file under `root` and find its targets; None when it is unusable."""
     (root / "Trusted").mkdir()
     shutil.copyfile(IN / "Trusted.lean", root / "Trusted" / "Target.lean")
     clock = _Clock()
-    if not _compile(root, "Trusted.Target"):
+    if not _compile(root, "Trusted.Target", budget):
         return None
     clock.note("compile-trusted")
-    found = _targets(root)
+    found = _targets(root, budget)
     clock.note("targets")
     return found
 
@@ -128,18 +213,19 @@ def build() -> int:
         (candidate / "Cand").mkdir(parents=True)
         names = _trusted(trusted)
         if names is None:
-            return 3
+            return EXIT_TRUSTED_UNUSABLE
         shutil.copyfile(IN / "Proof.lean", candidate / "Cand" / "Proof.lean")
         clock = _Clock()
         if not _compile(candidate, "Cand.Proof"):
-            return 1
+            return EXIT_COMPILE_FAILED
         clock.note("compile-candidate")
         made = _export(candidate, "Cand.Proof", names, OUT / "proof.export")
         clock.note("export-candidate", (OUT / "proof.export").stat().st_size)
-        return 0 if made else 5
+        return 0 if made else EXIT_EXPORT_FAILED
 
 
-def _nanoda(export: Path, allowed: list[str], config: Path) -> bool:
+def _nanoda(export: Path, allowed: list[str], config: Path, budget: Budget) -> bool:
+    """Whether nanoda accepts `export`. A crash, a refusal and running out of time all say no."""
     config.write_text(
         json.dumps(
             {
@@ -152,58 +238,94 @@ def _nanoda(export: Path, allowed: list[str], config: Path) -> bool:
         ),
         encoding="utf-8",
     )
-    return (
-        subprocess.run([CHECKER, str(config)], check=False, stdin=subprocess.DEVNULL).returncode
-        == 0
+    process = subprocess.Popen(  # noqa: S603
+        [CHECKER, str(config)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
+    try:
+        return process.wait(timeout=max(budget.remaining() - 2, 1)) == 0
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        return False
 
 
 def _verdict(lines: list[str]) -> None:
     (OUT / "verdict.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def verify(allowed: list[str]) -> int:
+def _candidate_names(candidate: exportcheck.Export) -> list[list[str | int]]:
+    return [candidate.parts(name) for name in candidate.consts]
+
+
+def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget: Budget) -> int:
+    clock = _Clock()
+    interner = exportcheck.Interner()
+    targets = [exportcheck.intern_name(interner, parts) for parts in names]
+    try:
+        first = root / "targets.export"
+        if not _export(root, "Trusted.Target", names, first, budget):
+            return EXIT_TRUSTED_UNUSABLE
+        clock.note("export-targets", first.stat().st_size)
+        reference = exportcheck.read(str(first), interner)
+        exportcheck.check_targets(reference, targets)
+    except (exportcheck.ExportError, exportcheck.ReferenceProblem):
+        return EXIT_TRUSTED_UNUSABLE
+    clock.note("parse-targets")
+    canonical = root / "canonical.export"
+    try:
+        candidate = exportcheck.read(str(IN / "proof.export"), interner, canonical=str(canonical))
+        clock.note("parse-candidate", (IN / "proof.export").stat().st_size)
+        every = root / "every.export"
+        if not _export(
+            root, "Trusted.Target", [*names, *_candidate_names(candidate)], every, budget
+        ):
+            return EXIT_TRUSTED_UNUSABLE
+        clock.note("export-reference", every.stat().st_size)
+        whole = exportcheck.read(str(every), interner)
+        clock.note("parse-reference")
+        found = exportcheck.compare(whole, candidate, targets, allowed)
+        clock.note("compare")
+    except exportcheck.ReferenceProblem:
+        return EXIT_TRUSTED_UNUSABLE
+    except exportcheck.TooLargeError:
+        _verdict(["export=too_large"])
+        return 0
+    except (exportcheck.ExportError, MemoryError, RecursionError):
+        _verdict(["export=malformed"])
+        return 0
+    kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
+    clock.note("nanoda")
+    order = ("kind", "statement", "declarations", "axioms")
+    lines = ["export=ok", *(f"{key}={found[key]}" for key in order)]
+    _verdict([*lines, f"kernel={'ok' if kernel else 'rejected'}"])
+    return 0
+
+
+def verify(seconds: int, allowed: list[str]) -> int:
+    budget = Budget(max(seconds - max(5, seconds // 10), 1))
     with tempfile.TemporaryDirectory(prefix="verify-") as scratch:
         root = Path(scratch)
-        names = _trusted(root)
-        if names is None:
-            return 3
-        reference_file = root / "reference.export"
-        interner = exportcheck.Interner()
-        clock = _Clock()
         try:
-            if not _export(root, "Trusted.Target", names, reference_file, whole=True):
-                return 3
-            clock.note("export-reference", reference_file.stat().st_size)
-            reference = exportcheck.read(str(reference_file), interner)
-            clock.note("parse-reference")
-        except exportcheck.ExportError:
-            return 3
-        try:
-            candidate = exportcheck.read(str(IN / "proof.export"), interner)
-            clock.note("parse-candidate", (IN / "proof.export").stat().st_size)
-            found = exportcheck.compare(reference, candidate, names, allowed)
-            clock.note("compare")
-        except exportcheck.TooLargeError:
-            _verdict(["export=too_large"])
-            return 0
-        except (exportcheck.ExportError, MemoryError, RecursionError):
-            _verdict(["export=malformed"])
-            return 0
-        kernel = _nanoda(IN / "proof.export", allowed, root / "nanoda.json")
-        clock.note("nanoda")
-        order = ("kind", "statement", "declarations", "axioms")
-        lines = ["export=ok", *(f"{key}={found[key]}" for key in order)]
-        _verdict([*lines, f"kernel={'ok' if kernel else 'rejected'}"])
-        return 0
+            names = _trusted(root, budget)
+            if names is None:
+                return EXIT_TRUSTED_UNUSABLE
+            return _judge(root, names, allowed, budget)
+        except BudgetSpent:
+            return EXIT_BUDGET_SPENT
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["build"] and len(argv) == 1:
         return build()
-    if argv[:1] == ["verify"]:
-        return verify(argv[1:])
-    print("usage: driver.py build | verify <allowed axiom>...", file=sys.stderr)
+    if argv[:1] == ["verify"] and len(argv) >= 2 and argv[1].isdigit():
+        return verify(int(argv[1]), argv[2:])
+    print("usage: driver.py build | verify <seconds> <allowed axiom>...", file=sys.stderr)
     return 2
 
 
