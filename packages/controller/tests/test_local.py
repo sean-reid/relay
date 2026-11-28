@@ -251,11 +251,10 @@ def test_a_check_with_no_local_verifier_never_passes(
     def lean(checks: dict[str, Any]) -> None:
         checks["checks"][1] = {
             "id": "cli-present",
-            "adapter": "lean_build",
+            "adapter": "document_build",
             "version": 1,
-            "environment": "lean@project",
+            "environment": "shell@project",
             "timeout_seconds": 30,
-            "proof_file": "cli/main.txt",
         }
 
     run_id = submit_slice(acceptance=lean)

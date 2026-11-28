@@ -5,7 +5,7 @@
       "id": "rust-tests",
       "adapter": "command",
       "version": 1,
-      "environment": "rust@project",
+      "environment": "shell@project",
       "argv": ["cargo", "test", "--locked"],
       "timeout_seconds": 1800,
       "protected_paths": ["tests/**"]
@@ -30,10 +30,27 @@
       "held_out": "heldout/lean"
     },
     {
+      "id": "lean-axioms",
+      "adapter": "lean_axioms",
+      "version": 1,
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 3600,
+      "proof_file": "Formal/Reachability.lean",
+      "allowed_axioms": ["propext", "Classical.choice", "Quot.sound"]
+    },
+    {
+      "id": "lean-recheck",
+      "adapter": "lean_recheck",
+      "version": 1,
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 3600,
+      "proof_file": "Formal/Reachability.lean"
+    },
+    {
       "id": "docs-build",
       "adapter": "document_build",
       "version": 1,
-      "environment": "docs@project",
+      "environment": "shell@project",
       "timeout_seconds": 900,
       "required_outputs": ["paper/main.pdf"]
     },
@@ -41,7 +58,7 @@
       "id": "claim-map",
       "adapter": "claim_map",
       "version": 1,
-      "environment": "docs@project",
+      "environment": "shell@project",
       "timeout_seconds": 300
     }
   ]

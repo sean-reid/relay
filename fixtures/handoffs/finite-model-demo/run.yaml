@@ -30,7 +30,7 @@ tasks:
   - id: rust-implementation
     kind: code
     depends_on: []
-    environment: rust@project
+    environment: shell@project
     goal: "Implement the agreed finite-state reachability API."
     writable_paths: ["src/**"]
     model_budget_usd: "4.00"
@@ -45,11 +45,11 @@ tasks:
     model_budget_usd: "8.00"
     route_policy: proof-engineering@1
     trusted_target: challenges/Reachability.lean
-    acceptance_checks: [lean-build, lean-challenge]
+    acceptance_checks: [lean-build, lean-challenge, lean-axioms, lean-recheck]
   - id: documentation
     kind: documentation
     depends_on: [rust-implementation, lean-proof]
-    environment: docs@project
+    environment: shell@project
     goal: "Document the API and explain the checked lemma and its assumptions."
     writable_paths: ["docs/**", "paper/**"]
     model_budget_usd: "2.00"

@@ -7,6 +7,7 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
+from relay_domain.environments import FORBIDDEN_AXIOMS, environment_problem
 from relay_domain.identifiers import (
     RESERVED_PATHS,
     RelativeGlob,
@@ -18,7 +19,7 @@ from relay_domain.identifiers import (
     glob_covers,
     may_write,
 )
-from relay_domain.manifest import RunManifest, TaskKind
+from relay_domain.manifest import RunManifest, Task, TaskKind
 
 
 class CheckOutcome(StrEnum):
@@ -87,6 +88,10 @@ class CheckDefinition(Contract):
                 raise ValueError(
                     f"check {self.id} has a feedback pattern that does not compile: {error}"
                 ) from error
+        if self.allowed_axioms and self.adapter is not CheckAdapter.LEAN_AXIOMS:
+            raise ValueError(f"check {self.id} lists allowed axioms but is not an axioms check")
+        if forbidden := sorted(set(self.allowed_axioms) & set(FORBIDDEN_AXIOMS)):
+            raise ValueError(f"check {self.id} allows {', '.join(forbidden)}, which proves nothing")
         if self.adapter is CheckAdapter.COMMAND and not self.argv:
             raise ValueError(f"command check {self.id} has no argv")
         if self.adapter is CheckAdapter.LEAN_CHALLENGE and not (self.target and self.target_sha256):
@@ -149,29 +154,43 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
 
 
 def _lean_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
-    """Lean checks of one task read one proof file in one environment, and the file is writable."""
+    """Environments are known, and the Lean checks of one task are one set that agrees."""
     problems: list[str] = []
     for task in manifest.tasks:
-        lean = [
-            defined[check_id]
-            for check_id in task.acceptance_checks
-            if check_id in defined and defined[check_id].adapter in LEAN_ADAPTERS
-        ]
-        if not lean:
-            continue
-        if len({check.proof_file for check in lean}) > 1:
-            problems.append(f"the Lean checks of task {task.id} name different proof files")
-        if len({check.environment for check in lean}) > 1:
-            problems.append(f"the Lean checks of task {task.id} run in different environments")
-        challenges = sum(check.adapter is CheckAdapter.LEAN_CHALLENGE for check in lean)
-        verifying = any(check.adapter is not CheckAdapter.LEAN_BUILD for check in lean)
-        if challenges > 1 or (verifying and challenges == 0):
-            problems.append(
-                f"task {task.id} needs exactly one challenge beside its verifying checks"
+        proof = task.kind is TaskKind.LEAN_PROOF
+        found = environment_problem(task.environment, f"task {task.id}", lean=proof)
+        problems += [found] if found else []
+        checks = [defined[c] for c in task.acceptance_checks if c in defined]
+        for check in checks:
+            found = environment_problem(
+                check.environment, f"check {check.id}", lean=check.adapter in LEAN_ADAPTERS
             )
-        proof_file = lean[0].proof_file
-        if proof_file is not None and not may_write(task.writable_paths, proof_file):
-            problems.append(f"task {task.id} may not write its proof file {proof_file}")
+            problems += [found] if found and found not in problems else []
+        lean = [check for check in checks if check.adapter in LEAN_ADAPTERS]
+        if lean or proof:
+            problems += _lean_task_problems(task, lean)
+    return problems
+
+
+def _lean_task_problems(task: Task, lean: list[CheckDefinition]) -> list[str]:
+    problems: list[str] = []
+    adapters = [check.adapter for check in lean]
+    repeated = sorted({a.value for a in adapters if adapters.count(a) > 1})
+    if repeated:
+        problems.append(f"task {task.id} has more than one {', '.join(repeated)} check")
+    if lean and CheckAdapter.LEAN_CHALLENGE not in adapters:
+        problems.append(f"task {task.id} has Lean checks and no challenge check")
+    if task.kind is TaskKind.LEAN_PROOF:
+        missing = sorted(a.value for a in LEAN_ADAPTERS if a not in adapters)
+        if missing:
+            problems.append(f"proof task {task.id} lacks the checks {', '.join(missing)}")
+    if len({check.proof_file for check in lean}) > 1:
+        problems.append(f"the Lean checks of task {task.id} name different proof files")
+    if len({check.environment for check in lean}) > 1:
+        problems.append(f"the Lean checks of task {task.id} run in different environments")
+    proof_file = lean[0].proof_file if lean else None
+    if proof_file is not None and not may_write(task.writable_paths, proof_file):
+        problems.append(f"task {task.id} may not write its proof file {proof_file}")
     return problems
 
 

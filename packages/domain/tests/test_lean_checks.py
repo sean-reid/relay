@@ -82,22 +82,64 @@ def test_a_proof_file_the_task_may_not_write_is_a_problem() -> None:
 def test_lean_checks_of_one_task_agree_on_the_file_and_the_environment() -> None:
     run, checks = load()
     check(checks, "proof-axioms")["proof_file"] = "Proofs/Other.lean"
-    check(checks, "proof-kernel")["environment"] = "lean@9.9.9"
+    check(checks, "proof-kernel")["environment"] = "shell@project"
     assert problems(run, checks) == [
+        "check proof-kernel needs a Lean environment, not shell@project",
         "the Lean checks of task even-add name different proof files",
         "the Lean checks of task even-add run in different environments",
     ]
 
 
-def test_a_verifying_check_needs_a_challenge_beside_it() -> None:
+def test_a_proof_task_declares_all_four_checks() -> None:
+    run, checks = load()
+    run["tasks"][0]["acceptance_checks"].remove("proof-kernel")
+    assert problems(run, checks) == ["proof task even-add lacks the checks lean_recheck"]
+
+
+def test_any_lean_check_needs_a_challenge_beside_it() -> None:
     run, checks = load()
     run["tasks"][0]["kind"] = "code"
     del run["tasks"][0]["trusted_target"]
     checks["checks"] = [c for c in checks["checks"] if c["id"] != "proof-statement"]
     run["tasks"][0]["acceptance_checks"].remove("proof-statement")
-    assert problems(run, checks) == [
-        "task even-add needs exactly one challenge beside its verifying checks"
-    ]
+    assert problems(run, checks) == ["task even-add has Lean checks and no challenge check"]
+
+
+def test_a_task_has_at_most_one_check_of_each_lean_adapter() -> None:
+    run, checks = load()
+    checks["checks"].append(check(checks, "proof-axioms") | {"id": "proof-axioms-again"})
+    run["tasks"][0]["acceptance_checks"].append("proof-axioms-again")
+    assert problems(run, checks) == ["task even-add has more than one lean_axioms check"]
+
+
+@pytest.mark.parametrize("axiom", ["sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler"])
+def test_the_axioms_that_prove_nothing_cannot_be_allowed(axiom: str) -> None:
+    _, checks = load()
+    definition = check(checks, "proof-axioms") | {"allowed_axioms": ["propext", axiom]}
+    with pytest.raises(ValidationError, match=f"allows {axiom}"):
+        CheckDefinition.model_validate(definition)
+
+
+def test_allowed_axioms_belong_to_the_axioms_check() -> None:
+    _, checks = load()
+    definition = check(checks, "proof-kernel") | {"allowed_axioms": ["propext"]}
+    with pytest.raises(ValidationError, match="not an axioms check"):
+        CheckDefinition.model_validate(definition)
+
+
+def test_an_unknown_environment_is_a_problem_for_a_task_and_for_a_check() -> None:
+    run, checks = load()
+    run["tasks"][0]["environment"] = "node@20"
+    check(checks, "proof-builds")["environment"] = "rust@project"
+    found = problems(run, checks)
+    assert "task even-add names the environment node@20, which does not exist" in found
+    assert "check proof-builds names the environment rust@project, which does not exist" in found
+
+
+def test_a_proof_task_in_the_shell_environment_is_a_problem() -> None:
+    run, checks = load()
+    run["tasks"][0]["environment"] = "shell@project"
+    assert "task even-add needs a Lean environment, not shell@project" in problems(run, checks)
 
 
 def files(**changes: str | None) -> list[BundleFile]:
