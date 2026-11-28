@@ -1,3 +1,4 @@
+import json
 import threading
 from datetime import timedelta
 from typing import Any
@@ -339,3 +340,16 @@ def test_a_damaged_question_is_left_out_named_and_cannot_be_answered(
     ):
         records.answer_question(broken, "A", OWNER, T0)
     assert records.answer_question(sound, "A", OWNER, T0).answer == "A"
+
+
+def test_a_stored_choice_longer_than_80_characters_does_not_load(
+    records: Records, run_id: str
+) -> None:
+    sound, long = make(run_id, position=1), make(run_id, position=2, minutes=1)
+    records.ask([sound, long])
+    stored = json.loads(long.model_dump_json())
+    stored["choices"] = ["x" * 81]
+    damage(records, long, json.dumps(stored))
+    assert records.questions(run_id) == (sound,)
+    assert records.damaged_questions(run_id) == (long.question_id,)
+    assert records.pending_questions().damaged == ((run_id, long.question_id),)

@@ -5,11 +5,13 @@ from pydantic import ValidationError
 
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import (
+    DROP,
     AskedQuestion,
     Asker,
     Question,
     QuestionKind,
     QuestionState,
+    drops,
     question_id,
     raised,
 )
@@ -90,3 +92,49 @@ def test_a_stored_result_without_questions_still_loads() -> None:
         }
     )
     assert result.questions == ()
+
+
+def answered_by(asked_by: Asker, answer: str) -> Question:
+    held = raised(
+        asked(choices=("Try again", DROP)),
+        run_id=RUN,
+        task_id="api",
+        attempt_id="api-2",
+        number=2,
+        position=1,
+        asked_by=asked_by,
+        at=AT,
+    )
+    return Question.model_validate(
+        {
+            **held.model_dump(),
+            "state": "answered",
+            "answer": answer,
+            "answered_by": OWNER,
+            "answered_at": AT,
+            "version": 1,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked_by", "answer", "drops_it"),
+    [
+        (Asker.CONTROLLER, DROP, True),
+        (Asker.WORKER, DROP, False),
+        (Asker.CONTROLLER, DROP.lower(), False),
+        (Asker.CONTROLLER, DROP.upper(), False),
+        (Asker.CONTROLLER, DROP + " ", False),
+        (Asker.CONTROLLER, " " + DROP, False),
+        (Asker.CONTROLLER, "drop it", False),
+        (Asker.CONTROLLER, "Try again", False),
+    ],
+)
+def test_only_the_exact_label_on_a_controller_question_drops_the_task(
+    asked_by: Asker, answer: str, drops_it: bool
+) -> None:
+    assert drops(answered_by(asked_by, answer)) is drops_it
+
+
+def test_a_pending_question_drops_nothing() -> None:
+    assert drops(stored().model_copy(update={"asked_by": Asker.CONTROLLER})) is False
