@@ -12,9 +12,11 @@ import typer
 
 from relay_cli.config import ENV_FILE_META_KEY
 from relay_cli.login_commands import AuthDirOption, login, logout, settings_for, whoami
+from relay_cli.options import RunArgument, StoreOption
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.publish import GitHubCli, PublishError, refuse_option_like
 from relay_cli.publish import publish as publish_run
+from relay_cli.questions import answer, questions
 from relay_cli.remote import report as remote_report
 from relay_cli.remote import runs as remote_runs
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
@@ -37,16 +39,6 @@ class Identity(StrEnum):
     APP = "app"
     OWNER = "owner"
 
-
-StoreOption = Annotated[
-    Path | None,
-    typer.Option(
-        "--store",
-        envvar="RELAY_STORE",
-        help="Directory holding submitted inputs and runs. Defaults to ~/.relay/store.",
-    ),
-]
-RunArgument = Annotated[str, typer.Argument(help="Run id, or the start of one.")]
 
 app = typer.Typer(
     no_args_is_help=True, add_completion=False, help=__doc__, pretty_exceptions_show_locals=False
@@ -72,6 +64,8 @@ def _root(
 app.command()(login)
 app.command()(logout)
 app.command()(whoami)
+app.command()(questions)
+app.command()(answer)
 
 
 @app.command()
