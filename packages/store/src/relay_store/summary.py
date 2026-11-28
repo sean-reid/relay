@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from relay_domain.events import EntityKind
 from relay_domain.money import ceil_nanos, from_nanos
+from relay_domain.questions import Question
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -45,6 +46,7 @@ def summarise(records: Records, evidence: EvidenceStore, run_id: str) -> RunSumm
         sum(settled.values()),
         max(stamps),
         lambda: last_rationale(records, run_id, run.state),
+        records.questions(run_id),
     )
 
 
@@ -73,6 +75,7 @@ def build(
     nanos: int,
     stamp: datetime,
     rationale: Callable[[], str | None],
+    questions: Iterable[Question] = (),
 ) -> RunSummary:
     held = tuple(tasks)
     counts = Counter(task.state for task in held)
@@ -82,7 +85,7 @@ def build(
         tasks={state: counts[state] for state in TaskState},
         attempts=sum(task.attempts for task in held),
         settled_usd=from_nanos(nanos),
-        blocker=blocker(state, held, rationale),
+        blocker=blocker(state, held, rationale, questions),
         updated_at=stamp,
     )
 
@@ -101,11 +104,17 @@ def refresh(records: Records, evidence: EvidenceStore, run_id: str) -> str | Non
 
 
 def blocker(
-    state: RunState, tasks: Iterable[TaskRecord], rationale: Callable[[], str | None]
+    state: RunState,
+    tasks: Iterable[TaskRecord],
+    rationale: Callable[[], str | None],
+    questions: Iterable[Question] = (),
 ) -> str | None:
     """One sentence under 240 characters on what holds the run up, or None."""
     if state in NOTHING_TO_SAY:
         return None
+    waiting = [question for question in questions if question.pending]
+    if waiting:
+        return _asking(waiting)
     stuck = [task for task in tasks if task.state in _STUCK]
     if stuck:
         return _stuck(stuck)
@@ -121,6 +130,17 @@ def last_rationale(records: Records, run_id: str, state: RunState) -> str | None
         if event.entity is EntityKind.RUN and event.new_state == state.value
     ]
     return moves[-1].rationale if moves else None
+
+
+def _asking(waiting: list[Question]) -> str:
+    names = list(dict.fromkeys(question.task_id for question in waiting))
+    more = len(names) - LISTED
+    tail = f" and {more} more" if more > 0 else ""
+    noun = "question waits" if len(waiting) == 1 else "questions wait"
+    return _plain(
+        f"{len(waiting)} {noun} for your answer, on {', '.join(names[:LISTED])}{tail}.",
+        SENTENCE_LIMIT,
+    )
 
 
 def _stuck(stuck: list[TaskRecord]) -> str:

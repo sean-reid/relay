@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from relay_domain.money import to_nanos
+from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState
 from relay_domain.summary import RunSummary
@@ -31,6 +32,7 @@ class Tally:
         self.rationale: str | None = None
         self.tasks: dict[str, TaskRecord] = {}
         self.settled: dict[str, int] = {}
+        self.questions: tuple[Question, ...] = ()
         self.carried = 0
         self.stamp: datetime = run.updated_at
         self.started = False
@@ -45,6 +47,7 @@ class Tally:
         """
         run_id = self.run.run_id
         run = self.records.run(run_id)
+        questions = self.records.questions(run_id)
         tasks = {task.task_id: task for task in self.records.tasks(run_id)}
         attempts = [
             attempt for task_id in tasks for attempt in self.records.attempts(run_id, task_id)
@@ -64,11 +67,15 @@ class Tally:
             settled = {a.attempt_id: 0 for a in attempts if a.state not in OPEN}
             carried = 0 if last is None else to_nanos(last.settled_usd)
             problem = type(error).__name__
-        self.run, self.tasks, self.stamp = run, tasks, stamp
+        self.run, self.tasks, self.stamp, self.questions = run, tasks, stamp, questions
         self.settled, self.carried = settled, carried
         self.rationale = rationale
         self.started = True
         return problem
+
+    def asked(self) -> None:
+        """Read the run's questions again, after one was asked or answered."""
+        self.questions = self.records.questions(self.run.run_id)
 
     def moved_task(self, task: TaskRecord) -> None:
         self.tasks[task.task_id] = task
@@ -102,4 +109,5 @@ class Tally:
             self.carried + sum(self.settled.values()),
             self.stamp,
             lambda: self.rationale or last_rationale(self.records, self.run.run_id, self.run.state),
+            self.questions,
         )
