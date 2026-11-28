@@ -87,3 +87,9 @@ def names_in(manifest: RunManifest, acceptance: AcceptanceManifest) -> set[str]:
     return {task.environment for task in manifest.tasks} | {
         check.environment for check in acceptance.checks
     }
+
+
+def sandbox_of(sandboxes: Any, name: str) -> Any:
+    """The sandbox for environment `name`: one of `sandboxes` if it is a set of them, else the
+    single sandbox given."""
+    return sandboxes.get(name) if isinstance(sandboxes, Sandboxes) else sandboxes

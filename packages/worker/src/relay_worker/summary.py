@@ -5,8 +5,8 @@ from pydantic import ValidationError
 from relay_domain.states import AttemptState
 from relay_store.evidence import EvidenceStore
 from relay_store.records import Records
+from relay_worker.agent_files import clean_text
 from relay_worker.models import Evidence
-from relay_worker.sdk_worker import clean_text
 
 
 def _evidence(store: EvidenceStore, run_id: str) -> dict[tuple[str, str], Evidence]:

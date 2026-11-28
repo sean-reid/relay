@@ -14,9 +14,11 @@ from urllib.parse import urlsplit
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import DockerSandbox, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.environments import Sandboxes, UnknownEnvironmentError
+from relay_controller.environments import Sandboxes, UnknownEnvironmentError, names_in
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
@@ -166,8 +168,10 @@ def work_run(
             behind,
         )
         sandboxes = Sandboxes(DockerSandbox(build_image()))
+        checks = inputs.input_file(record.input_revision, manifest.acceptance.checks_manifest)
+        acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
         try:
-            sandboxes.ready(task.environment for task in manifest.tasks)
+            sandboxes.ready(names_in(manifest, acceptance))
         except UnknownEnvironmentError as error:
             raise RefusedError(str(error)) from error
         with serving(host=bind_address(), api_base=api_base) as gateway:
