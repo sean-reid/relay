@@ -1,69 +1,108 @@
+import pytest
+
 from relay_cli.publish import PublishError
-from relay_cli.requested import MAX_PROBLEM, sentence
+from relay_cli.scrub import MAX_SENTENCE, sentence
+
+
+def said(message: str, hidden: tuple[tuple[str, str], ...] = ()) -> str:
+    return sentence(PublishError(message), hidden)
 
 
 def test_a_message_becomes_one_capitalised_sentence() -> None:
-    error = PublishError("git push failed: remote: error\n  refusing to update\n")
-    assert sentence(error) == "Git push failed: remote: error refusing to update."
+    assert (
+        said("git push failed: remote: error\n  refusing to update\n")
+        == "Git push failed: remote: error refusing to update."
+    )
 
 
 def test_credentials_in_a_url_are_dropped() -> None:
-    error = PublishError(
-        "git ls-remote failed: unable to access https://user:pa55@example.com/o/r.git"
-    )
-    problem = sentence(error)
+    problem = said("git ls-remote failed: unable to access https://user:pa55@example.com/o/r.git")
     assert "pa55" not in problem
     assert "https://example.com/o/r.git" in problem
 
 
 def test_tokens_are_redacted() -> None:
-    error = PublishError("denied for ghs_abc123DEF and github_pat_11AAA_bbb and ghp_zzz9")
-    assert sentence(error) == "Denied for [redacted] and [redacted] and [redacted]."
+    assert (
+        said("denied for ghs_abc123DEF and github_pat_11AAA_bbb and ghp_zzz9")
+        == "Denied for [redacted] and [redacted] and [redacted]."
+    )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "denied: https://example.com/o/r.git?access_token=s3cret&x=1",
+        "denied: https://example.com/o/r.git?x=1&token=s3cret",
+        "denied: https://example.com/o/r.git?password=s3cret",
+    ],
+)
+def test_a_token_in_a_query_string_is_removed(message: str) -> None:
+    problem = said(message)
+    assert "s3cret" not in problem
+    assert "https://example.com/o/r.git" in problem
+
+
+def test_a_bare_jwt_and_a_bearer_header_are_removed() -> None:
+    jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+    problem = said(f"rejected {jwt} and Authorization: Bearer abc.def-123")
+    assert "eyJ" not in problem
+    assert "abc.def" not in problem
 
 
 def test_a_long_message_is_cut_at_a_word() -> None:
-    problem = sentence(PublishError("word " * 200))
-    assert len(problem) <= MAX_PROBLEM + 1
+    problem = said("word " * 200)
+    assert len(problem) <= MAX_SENTENCE + 1
     assert problem.endswith("word.")
 
 
 def test_commit_ids_are_shortened() -> None:
-    error = PublishError(f"origin has relay/run-1 at {'a1b2c3d4' * 5}, not the run's {'0' * 40}")
-    assert sentence(error) == "Origin has relay/run-1 at a1b2c3d4, not the run's 00000000."
+    problem = said(f"the remote has relay/run-1 at {'a1b2c3d4' * 5}, not the run's {'0' * 40}")
+    assert problem == "The remote has relay/run-1 at a1b2c3d4, not the run's 00000000."
 
 
 def test_a_finished_sentence_is_left_alone() -> None:
-    assert sentence(PublishError("The branch is taken.")) == "The branch is taken."
+    assert said("The branch is taken.") == "The branch is taken."
 
 
-def test_a_local_path_never_reaches_the_sentence() -> None:
-    error = PublishError("/var/folders/x/remote.git already has relay/run-1 at a1")
-    problem = sentence(error)
-    assert "/var" not in problem
-    assert "remote.git" not in problem
-    assert "relay/run-1" in problem
-
-
-def test_relative_and_home_paths_are_scrubbed_too() -> None:
-    problem = sentence(PublishError("cannot read ~/keys/app.pem and ./local/app.pem and ../x/y"))
-    assert "keys" not in problem
-    assert "local" not in problem
-    assert "x/y" not in problem
-
-
-def test_the_key_file_path_is_scrubbed_wherever_it_sits() -> None:
-    key = "relative-key-dir/app.pem"
-    problem = sentence(PublishError(f"cannot open {key}: denied"), (key,))
-    assert key not in problem
-    assert "[path]" in problem
+@pytest.mark.parametrize(
+    ("message", "gone"),
+    [
+        ("fatal: /private/tmp/x/remote.git is bad", "/private"),
+        ("error:/Users/me/x/y failed", "/Users"),
+        ("could not reach host:/srv/repo.git", "/srv"),
+        ("cannot read ~/keys/app.pem", "keys"),
+        ("cannot read ~sean/keys/app.pem", "keys"),
+        ("cannot read ./local/app.pem and ../x/y", "app.pem"),
+        ("cannot open file:///Users/me/repo.git", "Users"),
+        ("fatal: '/Users/me/My Work/repo.git' does not appear to be a repository", "My Work"),
+        ('fatal: "~/My Work/repo.git" is not a repository', "My Work"),
+    ],
+)
+def test_a_local_path_never_reaches_the_sentence(message: str, gone: str) -> None:
+    problem = said(message)
+    assert gone not in problem
+    assert "[" not in problem
+    assert "a local path" in problem
 
 
 def test_a_url_keeps_its_own_path() -> None:
-    problem = sentence(PublishError("could not read https://github.com/o/r.git: not found"))
+    problem = said("could not read https://github.com/o/r.git: not found")
     assert "https://github.com/o/r.git" in problem
 
 
-def test_a_path_with_spaces_is_scrubbed_when_it_is_named() -> None:
+def test_named_locations_become_nouns_and_never_two_placeholders_side_by_side() -> None:
+    work = "/Users/o/My Work"
     where = "/Users/o/My Work/remote.git"
-    problem = sentence(PublishError(f"{where} already has a branch"), (where,))
+    problem = said(
+        f"{where} cannot be used from {work}", ((where, "the remote"), (work, "the work directory"))
+    )
     assert "My Work" not in problem
+    assert problem == "The remote cannot be used from the work directory."
+    twice = said("/a/b /c/d already has a branch")
+    assert twice == "A local path already has a branch."
+
+
+def test_the_key_file_path_is_replaced_by_a_noun_wherever_it_sits() -> None:
+    key = "relative-key-dir/app.pem"
+    problem = said(f"cannot open {key}: denied", ((key, "the key file"),))
+    assert problem == "Cannot open the key file: denied."

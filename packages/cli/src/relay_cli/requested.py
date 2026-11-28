@@ -1,6 +1,5 @@
 """Publish the runs whose owner asked for it from the dashboard."""
 
-import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,6 +7,7 @@ from pathlib import Path
 from relay_cli.github_app import AppConfig, AppSession, configuration
 from relay_cli.publish import WORKSPACE_REPOSITORY, Published, PublishError
 from relay_cli.publish import publish as publish_run
+from relay_cli.scrub import sentence
 from relay_domain.events import Actor, StaleVersionError
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
@@ -18,11 +18,6 @@ from relay_store.records import every_run
 NOTE = "the owner requested it from the dashboard"
 MOVED = "The run changed while it was being published."
 UNEXPECTED = "Publishing failed unexpectedly; see the controller's log."
-MAX_PROBLEM = 300
-_COMMIT = re.compile(r"\b([0-9a-f]{8})[0-9a-f]{32}\b")
-_USERINFO = re.compile(r"(?<=://)[^/\s@]+@")
-_TOKEN = re.compile(r"\b(?:gh[pousr]_|github_pat_)\w+")
-_PATH = re.compile(r"(?<![\w:/.])(?:~|\.{1,2})?/(?:[\w.@+~-]+/)*[\w.@+~-]*")
 
 
 class AppConfigError(Exception):
@@ -58,19 +53,6 @@ def publish_as_app(
         session.close()
 
 
-def sentence(error: Exception, hidden: tuple[str, ...] = ()) -> str:
-    """One line a person can read: no local path, no credentials in a URL, no token."""
-    text = " ".join(str(error).split())
-    for secret in hidden:
-        text = text.replace(secret, "[path]")
-    text = _PATH.sub("[path]", _TOKEN.sub("[redacted]", _USERINFO.sub("", text)))
-    text = _COMMIT.sub(r"\1", text)
-    if len(text) > MAX_PROBLEM:
-        text = text[:MAX_PROBLEM].rsplit(" ", 1)[0].rstrip(".,;:")
-    text = text[:1].upper() + text[1:]
-    return text if text.endswith((".", "!", "?")) else text + "."
-
-
 def _waiting(backend: Backend, run: RunRecord) -> PublishRequest | None:
     """The request this machine should act on for `run`, if it has one."""
     request = backend.records.publish_request(run.run_id)
@@ -104,9 +86,12 @@ def publish_requested(
     try:
         config = configuration()
     except PublishError as error:
-        raise AppConfigError(str(error)) from None
-    hidden = tuple(
-        item for item in (str(config.key_file), remote, str(backend.scratch.root)) if item
+        raise AppConfigError(str(error).split("; set both")[0] + "; set both") from None
+    hidden = (
+        (str(config.key_file), "the key file"),
+        (remote or "", "the remote"),
+        (str(backend.scratch.root), "the work directory"),
+        (str(Path.home()), "the home directory"),
     )
     failed = False
     for run, request in work:
@@ -119,10 +104,13 @@ def publish_requested(
                 problem = sentence(error, hidden)
             else:
                 problem = UNEXPECTED
-                warn(f"{run.run_id}  {type(error).__name__}")
-            records.fail_publish(request, problem, clock())
+                warn(f"{run.run_id}  {type(error).__name__}: {sentence(error, hidden)}")
             say(f"{run.run_id}  failed: {problem}")
             failed = True
+            try:
+                records.fail_publish(request, problem, clock())
+            except Exception as recording:
+                warn(f"{run.run_id}  could not record the failure ({type(recording).__name__})")
         else:
             say(f"{run.run_id}  {done.branch}  {done.url}")
     return failed

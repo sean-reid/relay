@@ -88,7 +88,8 @@ class Records(Protocol):
         """Record that the owner asked to publish `run`, the record the caller just read.
 
         Raises StaleVersionError if the stored run moved since, and NotPublishingError if it is
-        not publishing. A pending request is returned unchanged; a failed one is replaced.
+        not publishing. A pending request made at this run version is returned unchanged; a failed
+        one, and a pending one made at another run version, are replaced.
         """
         ...
 

@@ -179,7 +179,7 @@ def refuse_foreign_remote(remote: str) -> None:
     if remote.startswith(GITHUB_URL) or Path(remote).is_absolute():
         return
     raise PublishError(
-        f"{remote} is neither {GITHUB_URL}... nor a local path; "
+        f"the remote is neither {GITHUB_URL}... nor a local path; "
         "the App's token goes only to GitHub, so nothing was pushed"
     )
 
@@ -291,7 +291,7 @@ def publish(
 def _target_head(repo: Path, remote: str, run: RunRecord, env: Mapping[str, str] | None) -> str:
     head = _remote_head(repo, remote, f"refs/heads/{run.target_branch}", env)
     if head is None:
-        raise PublishError(f"{remote} has no branch {run.target_branch}")
+        raise PublishError(f"the remote has no branch {run.target_branch}")
     return head
 
 
@@ -345,7 +345,7 @@ def _push(repo: Path, remote: str, head: str, branch: str, env: Mapping[str, str
         return
     if existing is not None:
         raise PublishError(
-            f"{remote} already has {branch} at {existing}, not the run's {head}; nothing was pushed"
+            f"the remote already has {branch} at {existing}, not the run's {head}; nothing was pushed"
         )
     _plain_git(repo, env, "push", "--quiet", "--", remote, f"{head}:{ref}")
 

@@ -136,6 +136,8 @@ def test_missing_app_configuration_stops_the_pass_and_records_nothing(
     result = runner.invoke(app, ["publish", "--requested", "--store", str(machine.store.root)])
     assert result.exit_code == 2
     assert "RELAY_GITHUB_APP_ID" in result.output
+    assert "RELAY_GITHUB_APP_KEY_FILE" in result.output
+    assert "--as" not in result.output
     request = machine.store.publish_request(machine.carried)
     assert request is not None
     assert (request.problem, request.attempted_at) == (None, None)
@@ -167,7 +169,7 @@ def test_the_pass_goes_on_after_a_run_raises_something_unexpected(
     assert failed
     assert [line.split()[0] for line in said] == [machine.carried, broken.run_id]
     assert said[1] == f"{broken.run_id}  failed: {requested.UNEXPECTED}"
-    assert warned == [f"{broken.run_id}  GitError"]
+    assert warned == [f"{broken.run_id}  GitError: Fatal: a local path is not a repository."]
     request = machine.store.publish_request(broken.run_id)
     assert request is not None
     assert request.problem == requested.UNEXPECTED
@@ -229,7 +231,7 @@ def test_a_problem_carries_no_local_path(machine: Machine) -> None:
     request = machine.store.publish_request(machine.carried)
     assert request is not None
     assert request.problem is not None
-    assert "already has relay/run-" in request.problem
+    assert request.problem.startswith("The remote already has relay/run-")
     for path in (str(machine.remote), str(machine.store.root.parent)):
         assert path not in request.problem
         assert path not in said[0]
@@ -252,3 +254,26 @@ def test_a_missing_workspace_commit_says_what_is_wrong_without_the_path(
     assert request.problem is not None
     assert request.problem.startswith("This machine does not hold the candidate")
     assert "/" not in request.problem.replace("relay/", "")
+
+
+def test_a_failure_that_cannot_be_recorded_does_not_stop_the_pass(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = another(machine, "unrecordable", workspace=True)
+    ask(machine, machine.store.run(machine.carried))
+    ask(machine, broken)
+    store = machine.store
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("the disk went away at /private/tmp/x")
+
+    monkeypatch.setattr(LocalStore, "fail_publish", refuse)
+    failed, said, warned = go(machine)
+    assert failed
+    assert [line.split()[0] for line in said] == [machine.carried, broken.run_id]
+    assert said[1].startswith(f"{broken.run_id}  failed: ")
+    assert warned == [f"{broken.run_id}  could not record the failure (OSError)"]
+    assert store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
+    pending = store.publish_request(broken.run_id)
+    assert pending is not None
+    assert pending.problem is None
