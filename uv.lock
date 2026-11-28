@@ -3174,22 +3174,20 @@ requires-dist = [
 name = "relay-cli"
 source = { editable = "packages/cli" }
 dependencies = [
-    { name = "cryptography" },
-    { name = "httpx2" },
     { name = "pyyaml" },
     { name = "relay-auth" },
     { name = "relay-domain" },
+    { name = "relay-publish" },
     { name = "relay-store" },
     { name = "typer" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "cryptography", specifier = ">=50.0.2" },
-    { name = "httpx2", specifier = "==2.16.2" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "relay-auth", editable = "packages/auth" },
     { name = "relay-domain", editable = "packages/domain" },
+    { name = "relay-publish", editable = "packages/publish" },
     { name = "relay-store", editable = "packages/store" },
     { name = "typer", specifier = ">=0.29.2" },
 ]

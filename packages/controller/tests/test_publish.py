@@ -17,10 +17,14 @@ from slice_support import OWNER, scripted, submit_local_slice
 from typer.testing import CliRunner
 
 import relay_cli.main as cli
-import relay_cli.requested as requested
+import relay_publish.requested as requested
 from bundle_fixture import built, file_evidence, seam
 from relay_cli.main import app
-from relay_cli.publish import (
+from relay_controller.local import carry
+from relay_domain.conventional import ChangeType
+from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
+from relay_publish.publish import (
     PublishError,
     PullState,
     branch_name,
@@ -28,12 +32,8 @@ from relay_cli.publish import (
     publish,
     push_environment,
 )
-from relay_cli.pulltext import body as pull_body
-from relay_cli.pulltext import title as pull_title
-from relay_controller.local import carry
-from relay_domain.conventional import ChangeType
-from relay_domain.runs import RunRecord
-from relay_domain.states import RunState
+from relay_publish.pulltext import body as pull_body
+from relay_publish.pulltext import title as pull_title
 from relay_store.local import CANDIDATE_FILE, RUN_RECORD_FILE, LocalStore
 from relay_store.report import render, status
 from relay_store.summary import summarise

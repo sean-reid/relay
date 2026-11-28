@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from relay_cli.github_app import Api, AppSession, configuration
-from relay_cli.publish import Found, GitHubCli, PullState, push_environment
 from relay_controller.identity import CommitIdentity
 from relay_controller.workspace import commit_environment
+from relay_publish.github_app import Api, AppSession, configuration
+from relay_publish.publish import Found, GitHubCli, PullState, push_environment
 
 REPOSITORY = os.environ.get("RELAY_LIVE_PUBLISH_REPO", "")
 
