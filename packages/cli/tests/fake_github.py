@@ -25,7 +25,7 @@ TOKEN_LIFETIME = 3600
 
 @dataclass
 class Reply:
-    """A scripted answer; status 0 drops the connection without one."""
+    """A scripted answer; status 0 drops the connection without one, 304 sends no body."""
 
     status: int
     message: str = "refused"
@@ -75,15 +75,21 @@ class ManualClock:
         self.elapsed += seconds
 
 
+class _Server(ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        return
+
+
 class FakeGitHub:
-    def __init__(self) -> None:
-        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    def __init__(self, key: rsa.RSAPrivateKey | None = None) -> None:
+        self.key = key or rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.installed: set[str] = set()
         self.pulls: list[dict[str, Any]] = []
         self.page_size = 100
         self.endless = False
         self.refusals: dict[str, Reply] = {}
         self.requests: list[Seen] = []
+        self.drop_after_create = 0
         self.etags = True
         self.full_reads = 0
         self.not_modified = 0
@@ -120,7 +126,7 @@ class FakeGitHub:
             def log_message(self, format: str, *args: Any) -> None:
                 return
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = _Server(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(
             target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
@@ -196,8 +202,7 @@ class FakeGitHub:
         body: Any,
     ) -> None:
         if scripted is not None and scripted.status == 0:
-            handler.close_connection = True
-            handler.connection.shutdown(socket.SHUT_RDWR)
+            self._drop(handler)
             return
         if scripted is not None:
             message = f"{scripted.message} {seen.authorization}"
@@ -289,7 +294,16 @@ class FakeGitHub:
         number = len(self.pulls) + 1
         self.plant(repository, body["head"], body["base"], "open", HEAD_SHA)
         self.pulls[-1]["html_url"] = f"https://github.test/{repository}/pull/{number}"
+        if self.drop_after_create:
+            self.drop_after_create -= 1
+            self._drop(handler)
+            return
         self._send(handler, 201, self._item(self.pulls[-1]))
+
+    @staticmethod
+    def _drop(handler: BaseHTTPRequestHandler) -> None:
+        handler.close_connection = True
+        handler.connection.shutdown(socket.SHUT_RDWR)
 
     @staticmethod
     def _item(pull: dict[str, Any]) -> dict[str, Any]:
@@ -327,7 +341,7 @@ class FakeGitHub:
         payload: Any,
         headers: dict[str, str] | None = None,
     ) -> None:
-        raw = json.dumps(payload).encode()
+        raw = b"" if status == 304 else json.dumps(payload).encode()
         headers = dict(headers or {})
         if self.etags and status == 200 and handler.command == "GET":
             etag = '"' + hashlib.sha1(raw).hexdigest() + '"'

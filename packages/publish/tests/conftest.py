@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fake_github import APP_ID, FakeGitHub, private_pem
 
 from relay_publish.appconfig import AppConfig
@@ -14,9 +15,14 @@ def git_isolation(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
         yield
 
 
+@pytest.fixture(scope="session")
+def app_key() -> rsa.RSAPrivateKey:
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
 @pytest.fixture
-def github() -> Iterator[FakeGitHub]:
-    fake = FakeGitHub()
+def github(app_key: rsa.RSAPrivateKey) -> Iterator[FakeGitHub]:
+    fake = FakeGitHub(app_key)
     fake.installed.add("sean-reid/relay")
     fake.start()
     yield fake

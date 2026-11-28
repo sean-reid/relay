@@ -1,7 +1,13 @@
+import httpx2
 import pytest
 from fake_github import TOKEN, FakeGitHub, Reply
 
-from relay_publish.conditional import MAX_ENTRIES, ConditionalCache
+from relay_publish.conditional import (
+    MAX_BODY_BYTES,
+    MAX_BYTES,
+    MAX_ENTRIES,
+    ConditionalCache,
+)
 from relay_publish.github_app import GitHubApp
 from relay_publish.publish import Found, PublishError, PullState
 from relay_publish.transport import Api
@@ -135,3 +141,67 @@ def test_the_cache_drops_its_oldest_entry_past_the_limit(github: FakeGitHub) -> 
 
 def test_the_default_limit_holds_a_few_hundred_entries(github: FakeGitHub) -> None:
     assert 200 <= MAX_ENTRIES <= 1000
+
+
+def remembered(cache: ConditionalCache, url: str, size: int) -> None:
+    reply = httpx2.Response(200, headers={"ETag": f'"{url}"'}, content=b"x" * size)
+    cache.remember(url, reply)
+
+
+def test_the_cache_is_bounded_by_bytes_as_well_as_entries() -> None:
+    cache = ConditionalCache(limit=100, max_bytes=100, max_body=60)
+    for url in ("a", "b", "c"):
+        remembered(cache, url, 40)
+    assert len(cache) == 2
+    assert (cache.etag("a"), cache.etag("b"), cache.etag("c")) == (None, '"b"', '"c"')
+
+
+def test_a_body_over_the_per_body_limit_is_not_kept_and_forgets_the_old_one() -> None:
+    cache = ConditionalCache(limit=100, max_bytes=1000, max_body=60)
+    remembered(cache, "a", 10)
+    remembered(cache, "a", 61)
+    assert cache.etag("a") is None
+    assert len(cache) == 0
+
+
+def test_replacing_an_entry_does_not_count_its_old_body_twice() -> None:
+    cache = ConditionalCache(limit=100, max_bytes=100, max_body=100)
+    for _ in range(5):
+        remembered(cache, "a", 90)
+    remembered(cache, "b", 10)
+    assert len(cache) == 2
+
+
+def test_the_default_byte_limits_are_eight_and_one_megabyte() -> None:
+    assert (MAX_BYTES, MAX_BODY_BYTES) == (8 * 1024 * 1024, 1024 * 1024)
+
+
+def test_a_bare_304_for_an_entry_the_cache_no_longer_holds_is_read_again(
+    github: FakeGitHub,
+) -> None:
+    github.plant(REPOSITORY, BRANCH, "main", "open", "a" * 40)
+    github.script(Reply(304))
+    found = client(github).find(REPOSITORY, BRANCH, "main")
+    assert [pull.state for pull in found] == [PullState.OPEN]
+    assert sent(github) == [None, None]
+    assert len(github.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "spell",
+    [
+        lambda url: url.replace("http://127.0.0.1", "HTTP://LOCALHOST"),
+        lambda url: url.replace("http://127.0.0.1", "http://LocalHost") + "/",
+        lambda url: url.replace("http://", "HTTP://"),
+    ],
+)
+def test_a_base_spelled_another_way_still_invalidates_on_a_write(
+    github: FakeGitHub, spell: object
+) -> None:
+    pulls = GitHubApp(TOKEN, spell(github.url), github.clock.sleep)  # type: ignore[operator]
+    pulls.find(REPOSITORY, BRANCH, "main")
+    pulls.find(REPOSITORY, BRANCH, "main")
+    assert github.not_modified == 1
+    pulls.open(REPOSITORY, BRANCH, "main", "A title", "")
+    assert len(pulls.find(REPOSITORY, BRANCH, "main")) == 1
+    assert sent(github)[-1] is None

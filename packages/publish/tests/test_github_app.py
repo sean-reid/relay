@@ -232,7 +232,6 @@ def test_a_second_rate_limit_is_an_error_and_is_not_retried_again(github: FakeGi
         Reply(403, "Resource not accessible by integration"),
         Reply(500, "boom", {"Retry-After": "1"}),
         Reply(429, "slow down", {"Retry-After": "3600"}),
-        Reply(403, "Resource not accessible by integration", {"Retry-After": "1"}),
     ],
 )
 def test_nothing_but_a_rate_limit_with_a_short_retry_after_is_retried(
@@ -431,7 +430,7 @@ def test_a_malformed_api_base_is_refused_by_name(base: str) -> None:
 
 @pytest.mark.parametrize("base", ["http://[::1", "http://exa mple.com", "http://127.0.0.1:99999"])
 def test_an_api_base_the_http_client_rejects_is_a_fixed_message(base: str) -> None:
-    pulls = GitHubApp(TOKEN, base)
+    pulls = GitHubApp(TOKEN, base, sleep=lambda _: None)
     with pytest.raises(PublishError, match=r"could not be reached \(\w+\)") as refused:
         pulls.find(REPOSITORY, BRANCH, "main")
     assert TOKEN not in str(refused.value)

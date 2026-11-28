@@ -16,6 +16,8 @@ TIMEOUT_SECONDS = 20.0
 TRANSPORT_RETRIES = 2
 TRANSPORT_BACKOFF_SECONDS = 0.5
 MAX_RETRY_AFTER_SECONDS = 60.0
+MIN_RETRY_WAIT_SECONDS = 1.0
+_NOTHING_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout)
 _HEADERS = {
     "Accept": "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
@@ -87,9 +89,17 @@ def _rate_limited(response: httpx2.Response) -> bool:
     if response.status_code != 403:
         return False
     return (
-        response.headers.get("X-RateLimit-Remaining") == "0"
+        "Retry-After" in response.headers
+        or response.headers.get("X-RateLimit-Remaining") == "0"
         or "rate limit" in _message(response).lower()
     )
+
+
+def _normal(url: str) -> str:
+    try:
+        return str(httpx2.URL(url))
+    except httpx2.InvalidURL:
+        return url
 
 
 def _seconds(raw: str) -> int | None:
@@ -111,7 +121,7 @@ class Api:
         pacer: Pacer | None = None,
         cache: ConditionalCache | None = None,
     ) -> None:
-        self._base = base.rstrip("/")
+        self._base = _normal(base.rstrip("/")).rstrip("/")
         self._source = StaticToken(token) if isinstance(token, str) else token
         self._sleep = sleep
         self._wall = wall
@@ -135,14 +145,14 @@ class Api:
         body: Mapping[str, Any] | None = None,
         params: Mapping[str, str] | None = None,
     ) -> httpx2.Response:
-        url = path if path.startswith("http") else f"{self._base}{path}"
+        url = _normal(path) if path.lower().startswith("http") else f"{self._base}{path}"
         if not url.startswith(f"{self._base}/"):
             raise PublishError("GitHub pointed at an address outside its API; nothing was sent")
         with self._pacer.lock:
             response = self._authorized(method, url, body, params)
             wait = self._hint(response)
             if wait is not None and wait <= MAX_RETRY_AFTER_SECONDS:
-                self._sleep(wait)
+                self._sleep(max(wait, MIN_RETRY_WAIT_SECONDS))
                 response = self._authorized(method, url, body, params)
                 wait = self._hint(response)
         if response.status_code >= 300:
@@ -192,7 +202,8 @@ class Api:
             try:
                 return self._attempt(method, url, body, params, token)
             except httpx2.TransportError as error:
-                if attempt == TRANSPORT_RETRIES:
+                unsent = method == "GET" or isinstance(error, _NOTHING_SENT)
+                if not unsent or attempt == TRANSPORT_RETRIES:
                     raise _unreachable(error) from None
                 self._sleep(TRANSPORT_BACKOFF_SECONDS * 2**attempt)
             except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
@@ -225,7 +236,14 @@ class Api:
         if method != "GET":
             return response
         if response.status_code == 304:
-            return self._cache.replay(key, request) or response
+            if (held := self._cache.replay(key, request)) is not None:
+                return held
+            request.headers.pop("If-None-Match", None)
+            self._pacer.before(method)
+            try:
+                response = self._client.send(request)
+            finally:
+                self._pacer.after(method)
         self._cache.remember(key, response)
         return response
 

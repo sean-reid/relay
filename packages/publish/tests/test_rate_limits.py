@@ -88,3 +88,36 @@ def test_a_refusal_that_is_not_a_rate_limit_has_no_wait(github: FakeGitHub) -> N
     github.script(Reply(404, "Not Found", {"Retry-After": "5"}))
     error = refused(github)
     assert (error.rate_limited, error.retry_after) == (False, None)
+
+
+def test_a_403_with_only_retry_after_is_a_rate_limit(github: FakeGitHub) -> None:
+    github.script(Reply(403, "Forbidden", {"Retry-After": "7"}))
+    assert client(github).find(REPOSITORY, BRANCH, "main") == ()
+    assert github.clock.slept == [7.0]
+    github.script(Reply(403, "Forbidden", {"Retry-After": "600"}))
+    error = refused(github)
+    assert (error.status, error.rate_limited, error.retry_after) == (403, True, 600.0)
+
+
+def test_a_403_with_no_hint_at_all_stays_a_permission_error(github: FakeGitHub) -> None:
+    github.script(Reply(403, "Resource not accessible by integration"))
+    error = refused(github)
+    assert (error.rate_limited, error.retry_after) == (False, None)
+    assert github.clock.slept == []
+    assert len(github.requests) == 1
+
+
+def test_a_wait_under_a_second_is_slept_as_a_second(github: FakeGitHub) -> None:
+    github.script(Reply(429, "slow", {"Retry-After": "0"}))
+    client(github).find(REPOSITORY, BRANCH, "main")
+    past = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(github.clock.wall()) - 30)}
+    github.script(Reply(403, "API rate limit exceeded", past))
+    client(github).find(REPOSITORY, BRANCH, "main")
+    assert github.clock.slept == [1.0, 1.0]
+
+
+def test_the_error_keeps_the_exact_wait_even_when_it_is_under_a_second(
+    github: FakeGitHub,
+) -> None:
+    github.script(*[Reply(429, "slow", {"Retry-After": "0"})] * 2)
+    assert refused(github).retry_after == 0.0
