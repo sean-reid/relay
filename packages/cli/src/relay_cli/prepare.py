@@ -352,7 +352,6 @@ def summarize(result: Prepared) -> dict[str, Any]:
             ],
             "gross_ceiling_usd": str(total),
             "needs_run_approval": total > RUN_APPROVAL_USD,
-            "auto_merge": manifest.policy.publication is Publication.AUTO_MERGE_AFTER_CHECKS,
             "publication": manifest.policy.publication.value,
             "sandbox_deployment": manifest.policy.sandbox_deployment_profile,
         }

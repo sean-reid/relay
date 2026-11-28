@@ -42,7 +42,7 @@ def test_a_clean_checkout_prepares_a_complete_bundle(repo: Repo, handoff: Path) 
     assert report["ready"] is True
     assert report["run"]["gross_ceiling_usd"] == "20.00"
     assert report["run"]["needs_run_approval"] is False
-    assert report["run"]["auto_merge"] is True
+    assert report["run"]["publication"] == "auto_merge_after_checks"
     assert report["bundle"]["content_sha256"] == index.content_sha256
     markdown = (handoff / "preflight.md").read_text()
     assert "Ready to submit." in markdown
