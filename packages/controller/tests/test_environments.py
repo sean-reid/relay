@@ -104,6 +104,11 @@ def test_the_lean_environment_gives_the_agent_the_same_home_as_the_shell_one() -
     assert environment("lean@4.36.0").home_size == environment("shell@project").home_size
 
 
+def test_the_lean_verify_scratch_is_a_memory_backed_tmp_of_two_gigabytes() -> None:
+    assert environment("lean@4.36.0").tmp_size == "2g"
+    assert environment("lean@4.36.0").memory == "10g"
+
+
 def test_the_environments_of_a_run_include_those_of_its_checks() -> None:
     run, checks = load_run()
     shelled = run.model_copy(
