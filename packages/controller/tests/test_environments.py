@@ -1,8 +1,10 @@
 import hashlib
+import json
 import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 from relay_controller.container import DockerSandbox
 from relay_controller.dockerio import DOCKERFILE, IMAGES, image_tag
@@ -11,7 +13,11 @@ from relay_controller.environments import (
     Sandboxes,
     UnknownEnvironmentError,
     environment,
+    names_in,
 )
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.environments import ENVIRONMENT_NAMES
+from relay_domain.manifest import RunManifest
 
 
 def test_shell_project_keeps_the_python_image_and_its_limits() -> None:
@@ -42,11 +48,55 @@ def test_the_python_tag_is_still_the_hash_of_its_dockerfile() -> None:
     assert image_tag() == f"relay-python:{digest}"
 
 
-def test_a_file_beside_the_dockerfile_changes_the_tag(tmp_path: Path) -> None:
+def test_a_stray_file_beside_the_dockerfile_leaves_the_tag_alone(tmp_path: Path) -> None:
     (tmp_path / "Dockerfile").write_text("FROM scratch\n")
     before = image_tag(tmp_path / "Dockerfile", "relay-x")
-    (tmp_path / "tool.py").write_text("print(1)\n")
+    (tmp_path / "notes.txt").write_text("not part of the build\n")
+    assert image_tag(tmp_path / "Dockerfile", "relay-x") == before
+
+
+def test_a_file_the_build_copies_in_changes_the_tag(tmp_path: Path) -> None:
+    (tmp_path / "Dockerfile").write_text("FROM scratch\nCOPY tool /opt/tool\n")
+    (tmp_path / "tool").mkdir()
+    (tmp_path / "tool" / "run.py").write_text("print(1)\n")
+    before = image_tag(tmp_path / "Dockerfile", "relay-x")
+    (tmp_path / "tool" / "run.py").write_text("print(2)\n")
     assert image_tag(tmp_path / "Dockerfile", "relay-x") != before
+
+
+def test_a_file_copied_from_another_stage_is_not_read_from_the_directory(tmp_path: Path) -> None:
+    (tmp_path / "Dockerfile").write_text("FROM scratch\nCOPY --from=fetch /opt/a /opt/a\n")
+    assert image_tag(tmp_path / "Dockerfile", "relay-x").startswith("relay-x:")
+
+
+def test_the_lean_image_tag_follows_the_files_it_copies_in() -> None:
+    changed = IMAGES / "lean" / "relay-lean" / "driver.py"
+    assert changed.is_file()
+    assert image_tag(IMAGES / "lean" / "Dockerfile", "relay-lean-sandbox").startswith(
+        "relay-lean-sandbox:"
+    )
+
+
+def test_the_table_names_exactly_the_environments_a_handoff_may_name() -> None:
+    assert set(ENVIRONMENTS) == set(ENVIRONMENT_NAMES)
+
+
+def test_a_falsy_default_sandbox_is_kept_and_never_replaced_by_a_build() -> None:
+    def build(dockerfile: Path, name: str, seconds: float) -> str:
+        raise AssertionError("an image was built")
+
+    boxes = Sandboxes(None, build)
+    assert boxes.get("shell@project") is None
+    boxes.ready(["shell@project"])
+
+
+def test_the_lean_environment_gives_the_agent_the_same_home_as_the_shell_one() -> None:
+    assert environment("lean@4.36.0").home_size == environment("shell@project").home_size
+
+
+def test_the_environments_of_a_run_include_those_of_its_checks() -> None:
+    run, checks = load_run()
+    assert names_in(run, checks) == {"lean@4.36.0"}
 
 
 def test_the_lean_image_installs_what_the_python_image_installs() -> None:
@@ -60,24 +110,24 @@ def test_the_lean_image_installs_what_the_python_image_installs() -> None:
 
 def test_sandboxes_use_the_default_for_shell_and_build_each_other_image_once() -> None:
     default = DockerSandbox("relay-python:test")
-    built: list[tuple[Path, str]] = []
+    built: list[tuple[Path, str, float]] = []
 
-    def build(dockerfile: Path, name: str) -> str:
-        built.append((dockerfile, name))
+    def build(dockerfile: Path, name: str, seconds: float) -> str:
+        built.append((dockerfile, name, seconds))
         return f"{name}:fake"
 
     boxes = Sandboxes(default, build)
     assert boxes.get("shell@project") is default
     lean = boxes.get("lean@4.36.0")
     assert boxes.get("lean@4.36.0") is lean
-    assert built == [(IMAGES / "lean" / "Dockerfile", "relay-lean-sandbox")]
+    assert built == [(IMAGES / "lean" / "Dockerfile", "relay-lean-sandbox", 3 * 3600)]
     assert lean is not default
 
 
 def test_ready_builds_every_named_environment_and_refuses_an_unknown_one() -> None:
     built: list[str] = []
 
-    def build(dockerfile: Path, name: str) -> str:
+    def build(dockerfile: Path, name: str, seconds: float) -> str:
         built.append(name)
         return name
 
@@ -86,3 +136,12 @@ def test_ready_builds_every_named_environment_and_refuses_an_unknown_one() -> No
     assert built == ["relay-lean-sandbox", "relay-python"]
     with pytest.raises(UnknownEnvironmentError):
         boxes.ready(["nope@1"])
+
+
+def load_run() -> tuple[RunManifest, AcceptanceManifest]:
+    handoff = IMAGES.parent / "fixtures" / "handoffs" / "lean-proof"
+    run = RunManifest.model_validate(yaml.safe_load((handoff / "run.yaml").read_text()))
+    checks = AcceptanceManifest.model_validate(
+        json.loads((handoff / "acceptance.json").read_text())
+    )
+    return run, checks

@@ -130,6 +130,30 @@ class DockerSandbox:
         container left something a tree may not hold. The tree is discardable after any
         exception.
         """
+        return self.run_finished(
+            argv,
+            tree,
+            env=env,
+            files=files,
+            out=out,
+            gateway_port=gateway_port,
+            timeout_seconds=timeout_seconds,
+            log=log,
+        ).status
+
+    def run_finished(
+        self,
+        argv: Sequence[str],
+        tree: Path,
+        *,
+        env: Mapping[str, str],
+        files: Mapping[str, Path],
+        out: Path,
+        gateway_port: int | None,
+        timeout_seconds: float,
+        log: Path,
+    ) -> Finished:
+        """`run`, saying also whether the memory limit killed the container."""
         _user()
         mounts = [_Mount(out, "/relay/out", True)]
         for name, source in files.items():
@@ -159,7 +183,7 @@ class DockerSandbox:
             finally:
                 with contextlib.suppress(OSError):
                     sandbox_tree.open_up(copy)
-        return finished.status
+        return finished
 
     def run_in_place(
         self,

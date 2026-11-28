@@ -1,7 +1,8 @@
 """What the four Lean adapters mean: the two steps they share, and what each step's result says.
 
-`lean_build` is the build step. The other three read one verify step that runs on the module
-the build produced. Every line a worker may read is chosen here from a fixed vocabulary.
+`lean_build` is the build step, which compiles the proof and exports it as text. The other
+three read one verify step that compares that text with the trusted statement and checks it.
+Every line a worker may read is chosen here from a fixed vocabulary.
 """
 
 import re
@@ -18,8 +19,8 @@ MESSAGE_CHARS = 2000
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DROPPED = {"Cc", "Cf", "Zl", "Zp"}
 AXIOM_NAMES = {"sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler", "other"}
+EXPORT_LINES = {"malformed": "export: malformed", "too_large": "export: too large"}
 CHALLENGE_LINES = {
-    ("imports", "not_allowed"): "imports: not allowed",
     ("kind", "not_a_theorem"): "kind: not a theorem",
     ("statement", "changed"): "statement: changed",
     ("declarations", "changed"): "declarations: changed",
@@ -90,22 +91,28 @@ def clip_messages(data: bytes) -> str:
     return shown + ("\n..." if len(lines) > MESSAGE_LINES or len(shown) < len(kept.strip()) else "")
 
 
+VERDICT_KEYS = {"kind", "statement", "declarations", "axioms", "kernel"}
+
+
 def parse_verdict(text: str) -> dict[str, str] | None:
-    """The verify step's result lines, or None unless there is exactly one valid line per key."""
+    """The verify step's result lines, or None unless they are exactly the known ones.
+
+    The export line comes first; the other five follow it when the export was readable.
+    """
     found: dict[str, str] = {}
     for line in text.splitlines():
         key, _, value = line.partition("=")
         if key in found or not _known(key, value):
             return None
         found[key] = value
-    return (
-        found
-        if set(found) == {"imports", "kind", "statement", "declarations", "axioms", "kernel"}
-        else None
-    )
+    readable = found.get("export") == "ok"
+    expected = {"export", *VERDICT_KEYS} if readable else {"export"}
+    return found if set(found) == expected else None
 
 
 def _known(key: str, value: str) -> bool:
+    if key == "export":
+        return value == "ok" or value in EXPORT_LINES
     if key == "axioms":
         return value == "ok" or (bool(value) and set(value.split(",")) <= AXIOM_NAMES)
     if key == "kernel":
@@ -125,8 +132,10 @@ def _from_build(build: Step, log: bytes) -> Result:
 
 
 def _failing(adapter: CheckAdapter, verdict: Mapping[str, str]) -> list[str]:
+    if verdict["export"] != "ok":
+        return [EXPORT_LINES[verdict["export"]]] if adapter is CheckAdapter.LEAN_CHALLENGE else []
     if adapter is CheckAdapter.LEAN_CHALLENGE:
-        keys = ("imports", "kind", "statement", "declarations")
+        keys = ("kind", "statement", "declarations")
         return [CHALLENGE_LINES[(key, verdict[key])] for key in keys if verdict[key] != "ok"]
     if adapter is CheckAdapter.LEAN_AXIOMS:
         names = verdict["axioms"].replace(",", ", ")
@@ -135,6 +144,8 @@ def _failing(adapter: CheckAdapter, verdict: Mapping[str, str]) -> list[str]:
 
 
 def _from_verify(adapter: CheckAdapter, verify: Step, verdict: Mapping[str, str]) -> Result:
+    if verdict["export"] != "ok" and adapter is not CheckAdapter.LEAN_CHALLENGE:
+        return CheckOutcome.NOT_RUN, None, "the export was not readable"
     failing = _failing(adapter, verdict)
     if not failing:
         return CheckOutcome.PASSED, 0, ""
@@ -145,25 +156,33 @@ def results(
     definitions: Sequence[CheckDefinition],
     build: Step,
     build_log: bytes,
+    exported: bool,
     verify: Step | None,
     verdict: Mapping[str, str] | None,
 ) -> dict[str, Result]:
     """Each Lean check's own result, by check id.
 
-    `verify` is None when the build did not pass, so nothing was verified.
+    `verify` is None when the build did not pass or left no export, so nothing was verified.
     """
     found: dict[str, Result] = {}
     for item in definitions:
         if item.adapter is CheckAdapter.LEAN_BUILD:
             found[item.id] = _from_build(build, build_log)
+        elif verify is None and build.ended is Ended.PASSED and not exported:
+            export = (CheckOutcome.FAILED, build.status, "export: failed")
+            skipped = (CheckOutcome.NOT_RUN, None, "the export failed")
+            found[item.id] = export if item.adapter is CheckAdapter.LEAN_CHALLENGE else skipped
         elif verify is None:
             found[item.id] = (CheckOutcome.NOT_RUN, None, "the build did not pass")
         elif verdict is not None:
             found[item.id] = _from_verify(item.adapter, verify, verdict)
         elif verify.ended is Ended.TIMED_OUT:
             found[item.id] = (CheckOutcome.INCONCLUSIVE, None, verify.detail)
-        elif verify.ended is Ended.BROKEN:
-            found[item.id] = (CheckOutcome.ENVIRONMENT_ERROR, verify.status, verify.detail)
+        elif verify.ended in (Ended.BROKEN, Ended.OUT_OF_MEMORY):
+            outcome = CheckOutcome.ENVIRONMENT_ERROR
+            if verify.ended is Ended.OUT_OF_MEMORY:
+                outcome = CheckOutcome.FAILED
+            found[item.id] = (outcome, verify.status, verify.detail)
         else:
-            found[item.id] = (CheckOutcome.FAILED, verify.status, "module: unreadable")
+            found[item.id] = (CheckOutcome.FAILED, verify.status, "export: malformed")
     return found

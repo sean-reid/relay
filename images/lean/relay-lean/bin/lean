@@ -1,5 +1,5 @@
 #!/bin/sh
-# lean and leanchecker with the search path of the image's compiled libraries.
+# lean and leanexport with the search path of the image's compiled libraries.
 libs=/opt/lean-libs
 export LEAN_PATH="$libs/mathlib:$libs/batteries:$libs/Qq:$libs/aesop:$libs/proofwidgets:$libs/importGraph:$libs/LeanSearchClient:$libs/plausible:/opt/lean/lib/lean${LEAN_PATH_EXTRA:+:$LEAN_PATH_EXTRA}"
 export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-2}"

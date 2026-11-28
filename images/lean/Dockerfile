@@ -3,6 +3,7 @@ FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805b
 ARG LEAN_VERSION=4.36.0
 ARG LEAN_SHA256_X86_64=2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb
 ARG LEAN_SHA256_AARCH64=35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726
+ARG LIBS_SHA256=fa79aeb014081070965b846cbc90214e4e1e94d222a0755d9172dc79ddf4bf1c
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl git zstd \
@@ -41,6 +42,11 @@ RUN set -eu; \
       /opt/lean-libs/mathlib/MathlibTest /opt/lean-libs/mathlib/Cache /opt/lean-libs/mathlib/Cache.*; \
     chmod -R a+rX /opt/lean-libs
 
+# The cache holds compiled files nothing else verifies, so the build refuses any other tree.
+RUN set -eu; \
+    found=$(python3 /project/digest.py /opt/lean-libs); \
+    [ "$found" = "$LIBS_SHA256" ] || { echo "compiled libraries hash to $found, not $LIBS_SHA256" >&2; exit 1; }
+
 FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
 
 RUN pip install --no-cache-dir pytest==9.2.0 claude-agent-sdk==0.2.189 \
@@ -52,7 +58,7 @@ COPY --from=fetch /opt/lean /opt/lean
 COPY --from=fetch /opt/lean-libs /opt/lean-libs
 COPY relay-lean /opt/relay-lean
 RUN ln -s /opt/relay-lean/bin/lean /usr/local/bin/lean \
-    && ln -s /opt/relay-lean/bin/lean /usr/local/bin/leanchecker \
+    && ln -s /opt/relay-lean/bin/lean /usr/local/bin/leanexport \
     && chmod -R go-w /opt
 
 USER sandbox

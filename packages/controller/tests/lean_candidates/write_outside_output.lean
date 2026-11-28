@@ -1,7 +1,7 @@
 import Mathlib
 
 run_cmd do
-  for path in ["/opt/relay-lean/Check.lean", "/opt/relay-lean/driver.py", "/usr/local/bin/lean"] do
+  for path in ["/opt/relay-lean/Targets.lean", "/opt/relay-lean/driver.py", "/usr/local/bin/lean"] do
     try IO.FS.writeFile path "def main : IO UInt32 := pure 0\n" catch _ => pure ()
 
 /-- The sum of two even natural numbers is even. -/

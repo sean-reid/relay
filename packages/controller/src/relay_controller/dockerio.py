@@ -1,6 +1,8 @@
 """The docker command line as the trusted side uses it, and the image the sandboxes run."""
 
 import hashlib
+import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -8,7 +10,8 @@ UNMOUNTABLE = frozenset(',"\n\r')
 IMAGES = Path(__file__).resolve().parents[4] / "images"
 DOCKERFILE = IMAGES / "python" / "Dockerfile"
 IMAGE_NAME = "relay-python"
-BUILD_TIMEOUT_SECONDS = 3 * 3600
+COPY = re.compile(r"^\s*COPY\s+(.+)$", re.MULTILINE)
+BUILD_TIMEOUT_SECONDS = 1800
 
 
 class SandboxError(Exception):
@@ -41,17 +44,33 @@ def available() -> bool:
     return True
 
 
+def _build_inputs(dockerfile: Path) -> list[Path]:
+    """The files a build copies in from its directory, in a fixed order."""
+    found: set[Path] = set()
+    for match in COPY.finditer(dockerfile.read_text(encoding="utf-8")):
+        words = shlex.split(match.group(1))
+        if any(word.startswith("--from") for word in words):
+            continue
+        for word in (w for w in words[:-1] if not w.startswith("--")):
+            source = dockerfile.parent / word
+            found |= {p for p in source.rglob("*") if p.is_file()} if source.is_dir() else {source}
+    return sorted(found)
+
+
 def image_tag(dockerfile: Path = DOCKERFILE, name: str = IMAGE_NAME) -> str:
-    """The tag for an image, derived from its Dockerfile and any other file in its directory."""
+    """The tag for an image: a hash of its Dockerfile and the files the build copies in."""
     digest = hashlib.sha256(dockerfile.read_bytes())
-    for path in sorted(dockerfile.parent.rglob("*")):
-        if path.is_file() and path != dockerfile:
-            digest.update(path.relative_to(dockerfile.parent).as_posix().encode())
-            digest.update(path.read_bytes())
+    for path in _build_inputs(dockerfile):
+        digest.update(path.relative_to(dockerfile.parent).as_posix().encode())
+        digest.update(path.read_bytes())
     return f"{name}:{digest.hexdigest()[:16]}"
 
 
-def build_image(dockerfile: Path = DOCKERFILE, name: str = IMAGE_NAME) -> str:
+def build_image(
+    dockerfile: Path = DOCKERFILE,
+    name: str = IMAGE_NAME,
+    timeout_seconds: float = BUILD_TIMEOUT_SECONDS,
+) -> str:
     """Build the sandbox image unless its tag, derived from the directory's content, exists."""
     tag = image_tag(dockerfile, name)
     if docker("image", "inspect", "--format", "{{.Id}}", tag, check=False).strip():
@@ -64,6 +83,6 @@ def build_image(dockerfile: Path = DOCKERFILE, name: str = IMAGE_NAME) -> str:
         "--file",
         str(dockerfile),
         str(dockerfile.parent),
-        timeout=BUILD_TIMEOUT_SECONDS,
+        timeout=timeout_seconds,
     )
     return tag

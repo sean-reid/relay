@@ -3,9 +3,12 @@
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from relay_controller.container import DockerSandbox, build_image
 from relay_controller.dockerio import IMAGES
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.manifest import RunManifest
 
 
 class UnknownEnvironmentError(ValueError):
@@ -19,11 +22,21 @@ class Environment:
     memory: str
     tmp_size: str
     home_size: str
+    max_output_bytes: int = 256 << 20
+    build_seconds: int = 1800
 
 
 ENVIRONMENTS: dict[str, Environment] = {
     "shell@project": Environment(IMAGES / "python", "relay-python", "2g", "512m", "256m"),
-    "lean@4.36.0": Environment(IMAGES / "lean", "relay-lean-sandbox", "10g", "512m", "64m"),
+    "lean@4.36.0": Environment(
+        IMAGES / "lean",
+        "relay-lean-sandbox",
+        "10g",
+        "512m",
+        "256m",
+        max_output_bytes=2 << 30,
+        build_seconds=3 * 3600,
+    ),
 }
 
 
@@ -34,30 +47,43 @@ def environment(name: str) -> Environment:
         raise UnknownEnvironmentError(f"there is no environment named {name}") from None
 
 
+_UNSET: Any = object()
+
+
 class Sandboxes:
-    """One sandbox per environment. `shell@project` runs in `default` when one is given; any
-    other environment's image is built the first time it is asked for."""
+    """One sandbox per environment. `shell@project` runs in `default` when one is given, even
+    a default that is falsy; every other environment's image is built the first time it is
+    asked for."""
 
     def __init__(
         self,
-        default: DockerSandbox | None = None,
-        build: Callable[[Path, str], str] = build_image,
+        default: Any = _UNSET,
+        build: Callable[[Path, str, float], str] = build_image,
     ) -> None:
-        self._built: dict[str, DockerSandbox] = (
-            {} if default is None else {"shell@project": default}
-        )
+        self._built: dict[str, Any] = {} if default is _UNSET else {"shell@project": default}
         self._build = build
 
     def get(self, name: str) -> DockerSandbox:
         if name not in self._built:
             spec = environment(name)
-            tag = self._build(spec.image_dir / "Dockerfile", spec.image_name)
+            tag = self._build(spec.image_dir / "Dockerfile", spec.image_name, spec.build_seconds)
             self._built[name] = DockerSandbox(
-                tag, memory=spec.memory, tmp_size=spec.tmp_size, home_size=spec.home_size
+                tag,
+                memory=spec.memory,
+                tmp_size=spec.tmp_size,
+                home_size=spec.home_size,
+                max_bytes=spec.max_output_bytes,
             )
-        return self._built[name]
+        return self._built[name]  # type: ignore[no-any-return]
 
     def ready(self, names: Iterable[str]) -> None:
         """Build the image of each environment now, so a run does not stop to build one."""
         for name in sorted(set(names)):
             self.get(name)
+
+
+def names_in(manifest: RunManifest, acceptance: AcceptanceManifest) -> set[str]:
+    """Every environment the tasks and the checks of a run name."""
+    return {task.environment for task in manifest.tasks} | {
+        check.environment for check in acceptance.checks
+    }
