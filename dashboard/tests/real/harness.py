@@ -36,7 +36,9 @@ for support in (
 ):
     sys.path.insert(0, str(ROOT / support))
 
+import question_controls  # noqa: E402
 import services  # noqa: E402
+from controls import control_handler  # noqa: E402
 from idp_fixture import CLIENT_ID, SUB, FakeIdp, sign  # noqa: E402
 from publisher import Publisher  # noqa: E402
 from seed import Seeder  # noqa: E402
@@ -308,10 +310,7 @@ class Stack:
                 ids["bulk"] = seeder.bulk(25)
             if name == "unusable":
                 seeder.damaged()
-            if name == "questions":
-                ids = seeder.questions()
-            if name == "questions-many":
-                ids = seeder.many_questions()
+            ids |= question_controls.seed(seeder, name)
             if name == "wide":
                 ids = {"wide": seeder.wide()}
             if name == "long":
@@ -426,111 +425,6 @@ def dashboard_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def control_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
-    class Handler(BaseHTTPRequestHandler):
-        def _answer(self, status: int, body: Any) -> None:
-            payload = json.dumps(body).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def do_GET(self) -> None:
-            path = urlsplit(self.path).path
-            if path == "/ready":
-                self._answer(
-                    200, {"dashboard": DASHBOARD_URL, "api": API_URL, "auth": stack.idp.url}
-                )
-            elif path == "/idp":
-                idp = stack.idp
-                self._answer(
-                    200,
-                    {
-                        "tokenRequests": [r.get("grant_type") for r in idp.token_requests],
-                        "revoked": [r.get("token") for r in idp.revoke_requests],
-                        "logouts": [q.get("logout_uri") for q in idp.logouts],
-                    },
-                )
-            else:
-                self._answer(404, {})
-
-        def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length)
-            body: dict[str, Any] = json.loads(raw) if raw else {}
-            path = urlsplit(self.path).path
-            try:
-                self._answer(200, self._route(path, body))
-            except KeyError:
-                self._answer(404, {})
-            except Exception as error:
-                print(f"control {path} failed: {error!r}", file=sys.stderr, flush=True)
-                self._answer(500, {"error": repr(error)})
-
-        def _route(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-            if path == "/seed":
-                return stack.seed(str(body["scenario"]))
-            if path == "/add-finished":
-                return stack.add_finished(int(body["count"]))
-            if path == "/extend-long":
-                return stack.extend_long(int(body["events"]))
-            if path == "/answer":
-                assert stack.seeder is not None
-                stack.seeder.answer(str(body["run"]), str(body["question"]), str(body["text"]))
-                return {}
-            if path == "/damage":
-                assert stack.seeder is not None
-                stack.seeder.damage(str(body["run"]), str(body["question"]))
-                return {}
-            if path == "/work":
-                assert stack.seeder is not None
-                return {"state": stack.seeder.work(str(body["run"]))}
-            if path == "/publisher/act":
-                assert stack.publisher is not None
-                return stack.publisher.act()
-            if path == "/publisher/take":
-                assert stack.publisher is not None
-                stack.publisher.take(str(body["run"]))
-                return {}
-            if path == "/publisher/release":
-                assert stack.publisher is not None
-                stack.publisher.release(str(body["run"]))
-                return {}
-            if path == "/publisher/move":
-                assert stack.publisher is not None
-                stack.publisher.move(str(body["run"]), str(body["state"]))
-                return {}
-            if path == "/publisher/reverify":
-                assert stack.publisher is not None
-                stack.publisher.reverify(str(body["run"]))
-                return {}
-            if path == "/idp/reset":
-                stack.idp_reset()
-                return {}
-            if path == "/idp":
-                idp = stack.idp
-                for name in ("authorize_mode", "expires_in", "access_overrides", "revoke_status"):
-                    if name in body:
-                        setattr(idp, name, body[name])
-                return {}
-            if path == "/api/stop":
-                stack.stop_api()
-                return {}
-            if path == "/api/start":
-                stack.start_api()
-                return {}
-            if path == "/api/limit":
-                stack.set_month_limit(body.get("limit"))
-                return {}
-            raise KeyError(path)
-
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    return Handler
-
-
 def serve(stack: Stack, port: int, handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer((LOOPBACK, port), handler)
     stack.servers.append(server)
@@ -558,7 +452,13 @@ def main() -> int:
         stack = Stack()
         stack.start_api()
         serve(stack, DASHBOARD_PORT, dashboard_handler(stack))
-        serve(stack, CONTROL_PORT, control_handler(stack))
+        serve(
+            stack,
+            CONTROL_PORT,
+            control_handler(
+                stack, {"dashboard": DASHBOARD_URL, "api": API_URL, "auth": stack.idp.url}
+            ),
+        )
         for server in stack.servers:
             if server.server_address[0] != LOOPBACK:
                 raise SystemExit(f"a harness listener is bound to {server.server_address[0]}")
