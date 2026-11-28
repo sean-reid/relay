@@ -38,6 +38,7 @@ from relay_domain.results import ResultStatus, SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState, is_terminal
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.evidence import EvidenceStore
 from relay_store.gitio import GitError
 from relay_store.inputs import Inputs
 from relay_store.records import Records
@@ -59,6 +60,7 @@ def carry(
     identity: CommitIdentity = PLACEHOLDER,
     candidate_scan: CandidateScan | None = None,
     scripted: bool = False,
+    evidence: EvidenceStore | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -83,6 +85,7 @@ def carry(
             identity,
             candidate_scan,
             scripted,
+            evidence,
         ).carry()
 
 

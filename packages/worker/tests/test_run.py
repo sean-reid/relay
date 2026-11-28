@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from held_out_support import submit_held_out
 from scripted import ScriptedSandbox, writes
-from slice_support import init_repo, scripted
+from slice_support import init_repo, metered, scripted
 
 from bundle_fixture import file_evidence, seam
 from relay_controller.candidate_scan import CandidateScan
@@ -34,6 +34,7 @@ from relay_store.evidence import FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore
 from relay_store.records import Records
+from relay_store.report import build
 from relay_store.scratch import Scratch
 from relay_worker import DEFAULT_ROUTES, RouteError, SdkWorker
 from relay_worker.main import main
@@ -720,3 +721,50 @@ def test_a_local_runner_with_the_sdk_worker_is_refused_for_a_held_out_run(
             clock,
         )
     assert store.run(run_id).state is RunState.QUEUED
+
+
+def test_the_summary_counts_evidence_that_lives_in_the_evidence_store_not_in_scratch(
+    ready: None,
+    gateway: Serving,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    elsewhere = FileEvidence(Scratch(tmp_path / "elsewhere"))
+    real_carry = carry
+
+    def carried(*args: Any, **kwargs: Any) -> RunRecord:
+        ticks = iter(range(1, 100_000))
+        return real_carry(
+            args[0],
+            args[1],
+            args[2],
+            args[3],
+            metered(kwargs.get("evidence") or file_evidence(store)),
+            lambda: T0 + timedelta(seconds=next(ticks)),
+            evidence=kwargs.get("evidence"),
+        )
+
+    @contextlib.contextmanager
+    def serve(**kwargs: Any) -> Iterator[Serving]:
+        yield gateway
+
+    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
+    monkeypatch.setattr("relay_worker.run.carry", carried)
+    monkeypatch.setattr("relay_worker.run.serving", serve)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a, **k: types.SimpleNamespace(seed=lambda g: None)
+    )
+    run_id = submit_one()
+    run = work_run(*seam(store), run_id, evidence=elsewhere, month_limit_usd=LIMIT)
+    assert run.state is RunState.PUBLISHING
+    assert list(file_evidence(store).read_all(run_id)) == []
+    saved = store.summaries([run_id])[run_id]
+    reported = build(store, store, elsewhere, run_id)
+    costs = [
+        Decimal(attempt["evidence"]["ledger_usd"])
+        for task in reported["tasks"]
+        for attempt in task["attempts"]
+    ]
+    assert saved.settled_usd == sum(costs, Decimal(0)) == Decimal("0.0125")

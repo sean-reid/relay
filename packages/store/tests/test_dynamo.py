@@ -28,6 +28,7 @@ from relay_domain.manifest import RunManifest
 from relay_domain.results import Artifact, ClaimedCheck, ResultStatus, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
+from relay_domain.summary import RunSummary
 from relay_domain.tasks import CandidateRecord, CheckRecord, Integration, TaskRecord
 from relay_store.claims import Claim
 from relay_store.dynamo import DynamoRecords
@@ -901,3 +902,99 @@ def test_a_read_that_stays_throttled_gives_up_at_the_deadline(
     _throttle_reads(dynamodb, 1000)
     with pytest.raises(StoreError, match="kept throttling"):
         DynamoRecords(table, dynamodb, deadline_seconds=0).run(run_id)
+
+
+def _summary(run_id: str) -> RunSummary:
+    return RunSummary(
+        schema_version="1.0",
+        run_id=run_id,
+        tasks=dict.fromkeys(TaskState, 0),
+        attempts=1,
+        settled_usd="0.01",
+        updated_at=T0,
+    )
+
+
+def _ration(dynamodb: "DynamoDBClient", table: str, per_call: int) -> list[int]:
+    """Make the table answer at most `per_call` keys of a batch read and leave the rest unprocessed."""
+    sizes: list[int] = []
+    real: Any = dynamodb.batch_get_item
+
+    def rationed(**request: Any) -> Any:
+        keys = request["RequestItems"][table]["Keys"]
+        sizes.append(len(keys))
+        taken = {table: {"Keys": keys[:per_call]}}
+        response = real(RequestItems=taken) if per_call else {"Responses": {}}
+        rest = keys[per_call:]
+        response["UnprocessedKeys"] = {table: {"Keys": rest}} if rest else {}
+        return response
+
+    dynamodb.batch_get_item = rationed  # type: ignore[method-assign]
+    return sizes
+
+
+def test_a_batch_read_never_asks_for_more_than_a_hundred_keys(
+    dynamodb: "DynamoDBClient", dynamo: DynamoRecords, run_id: str
+) -> None:
+    sizes: list[int] = []
+    real = dynamodb.batch_get_item
+
+    def counted(**request: Any) -> Any:
+        sizes.append(len(next(iter(request["RequestItems"].values()))["Keys"]))
+        return real(**request)
+
+    dynamodb.batch_get_item = counted  # type: ignore[method-assign]
+    dynamo.save_summary(_summary(run_id))
+    found = dynamo.summaries([run_id, *(f"run-{n:04d}" for n in range(250))])
+    assert list(found) == [run_id]
+    assert sizes == [100, 100, 51]
+
+
+def test_keys_the_table_leaves_unprocessed_are_read_again(
+    dynamodb: "DynamoDBClient", dynamo: DynamoRecords, run_id: str
+) -> None:
+    dynamo.save_summary(_summary(run_id))
+    sizes = _ration(dynamodb, dynamo.table_name, 1)
+    ids = [f"run-{n:04d}" for n in range(3)]
+    assert dynamo.summaries([*ids, run_id]) == {run_id: _summary(run_id)}
+    assert sizes == [4, 3, 2, 1]
+
+
+def test_keys_that_stay_unprocessed_end_at_the_deadline(
+    dynamodb: "DynamoDBClient", table: str, run_id: str
+) -> None:
+    _ration(dynamodb, table, 0)
+    with pytest.raises(StoreError, match="unread"):
+        DynamoRecords(table, dynamodb, deadline_seconds=0.2).summaries([run_id])
+
+
+def test_a_batch_read_is_consistent_like_every_other_base_table_read(
+    dynamodb: "DynamoDBClient", table: str, dynamo: DynamoRecords, run_id: str
+) -> None:
+    seen: list[Any] = []
+    real: Any = dynamodb.batch_get_item
+
+    def watching(**request: Any) -> Any:
+        seen.append(request["RequestItems"][table]["ConsistentRead"])
+        return real(**request)
+
+    dynamodb.batch_get_item = watching  # type: ignore[method-assign]
+    dynamo.save_summary(_summary(run_id))
+    assert dynamo.summaries([run_id]) == {run_id: _summary(run_id)}
+    assert seen == [True]
+
+
+def test_a_summary_item_that_is_not_the_runs_own_counts_as_missing(
+    dynamodb: "DynamoDBClient", table: str, dynamo: DynamoRecords, run_id: str, bundle: Bundle
+) -> None:
+    other = dynamo.submit(*_inputs(bundle), "second", OWNER, T0).run.run_id
+    key = {"pk": {"S": f"RUN#{run_id}"}, "sk": {"S": "SUMMARY"}}
+    dynamodb.put_item(TableName=table, Item={**key, "version": {"N": "1"}})
+    assert dynamo.summaries([run_id]) == {}
+    stranger = _summary(other).model_dump_json()
+    dynamodb.put_item(TableName=table, Item={**key, "record": {"S": stranger}})
+    assert dynamo.summaries([run_id]) == {}
+    dynamodb.put_item(TableName=table, Item={**key, "record": {"S": "{not json"}})
+    assert dynamo.summaries([run_id]) == {}
+    dynamo.save_summary(_summary(run_id))
+    assert dynamo.summaries([run_id, other]) == {run_id: _summary(run_id)}

@@ -29,7 +29,7 @@ from relay_domain.results import ResultStatus, TaskResult
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
-from relay_store.evidence import EvidenceStore, evidence_stem
+from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
 from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route, SessionFile
 from relay_worker.sandbox import IN_DIR, Sandbox
 
@@ -56,7 +56,6 @@ USAGE_KEYS = (
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
 PROVISIONAL_SECONDS = 2.0
-PROVISIONAL_DETAIL = "the attempt did not finish; the most it could spend is counted as held"
 LOG = logging.getLogger("relay_worker")
 
 

@@ -6,7 +6,7 @@ import type {
   PublishAnswer,
   RunDetail,
   RunEvent,
-  RunRecord,
+  RunItem,
 } from "./types.ts";
 import {
   budget,
@@ -164,7 +164,7 @@ export class Api {
     }
   }
 
-  runs(before: string | null, signal?: AbortSignal): Promise<Page<RunRecord>> {
+  runs(before: string | null, signal?: AbortSignal): Promise<Page<RunItem>> {
     const query = new URLSearchParams({ limit: "50" });
     if (before !== null) query.set("before", before);
     return this.call(`/runs?${query.toString()}`, runPage, signal);

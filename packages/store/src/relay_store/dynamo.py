@@ -1,8 +1,8 @@
-"""Run, task, attempt, candidate, and event records in one DynamoDB table.
+"""Run, task, attempt, candidate, summary, and event records in one DynamoDB table.
 
 Keys, all strings in `pk` and `sk`:
 
-    RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, PUBLISH,
+    RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, PUBLISH, SUMMARY,
                       EVENT#<sequence>
     KEY#<sha256 key>  CLAIM
 
@@ -11,7 +11,7 @@ newest first. Both are set when the run is created and written again unchanged b
 """
 
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -22,8 +22,9 @@ from relay_domain.manifest import RunManifest
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import dynamo_requests
+from relay_store import dynamo_requests, dynamo_summary
 from relay_store.budget import clip
 from relay_store.claims import Claim, conflict_message
 from relay_store.dynamo_io import (
@@ -342,6 +343,12 @@ class DynamoRecords:
 
     def fail_publish(self, request: PublishRequest, problem: str, at: datetime) -> PublishRequest:
         return dynamo_requests.fail(self, request, problem, at)
+
+    def save_summary(self, summary: RunSummary) -> None:
+        dynamo_summary.save(self.client, self.table_name, summary, self._deadline())
+
+    def summaries(self, run_ids: Sequence[str]) -> dict[str, RunSummary]:
+        return dynamo_summary.load(self.client, self.table_name, run_ids, self._deadline())
 
     def _deadline(self) -> float:
         return clip(time.monotonic() + self.deadline_seconds)

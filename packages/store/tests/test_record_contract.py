@@ -16,6 +16,7 @@ from records_fixture import (
 from relay_domain.events import IllegalTransitionError, StaleVersionError
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.summary import RunSummary
 from relay_domain.tasks import CandidateRecord, Integration
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import NotPublishingError, StoreError, UnknownRunError
@@ -289,3 +290,49 @@ def test_a_failure_racing_a_fresh_retry_does_not_overwrite_it(
     assert result.problem is None
     assert result.requested_at == T0 + timedelta(minutes=4)
     assert dynamo.publish_request(run.run_id) == result
+
+
+def _summary(run_id: str, **changes: Any) -> RunSummary:
+    data: dict[str, Any] = {
+        "schema_version": "1.0",
+        "run_id": run_id,
+        "tasks": {state.value: 0 for state in TaskState},
+        "attempts": 0,
+        "settled_usd": "0.00",
+        "blocker": None,
+        "updated_at": T0,
+    }
+    return RunSummary.model_validate(data | changes)
+
+
+def test_a_summary_is_saved_and_replaced_whole(records: Records, run_id: str) -> None:
+    first = _summary(run_id, attempts=1, settled_usd="0.0792")
+    records.save_summary(first)
+    assert records.summaries([run_id]) == {run_id: first}
+    second = _summary(run_id, attempts=2, settled_usd="0.1", blocker="parse is blocked")
+    records.save_summary(second)
+    assert records.summaries([run_id]) == {run_id: second}
+
+
+def test_a_run_without_a_summary_is_left_out(records: Records, run_id: str, bundle: Bundle) -> None:
+    other = submit_run(records, bundle, key="key-2")
+    records.save_summary(_summary(other))
+    assert records.summaries([run_id]) == {}
+    assert set(records.summaries([run_id, other, "run-unknown"])) == {other}
+    assert records.summaries([]) == {}
+
+
+def test_a_summary_needs_its_run(records: Records) -> None:
+    with pytest.raises(UnknownRunError):
+        records.save_summary(_summary("run-unknown"))
+
+
+def test_a_page_of_more_than_a_hundred_runs_is_read_whole(records: Records, bundle: Bundle) -> None:
+    ids = [submit_run(records, bundle, key=f"page-{number}") for number in range(230)]
+    for number, run_id in enumerate(ids):
+        if number % 3:
+            records.save_summary(_summary(run_id, attempts=number))
+    found = records.summaries([*ids, ids[0]])
+    assert {run_id: found[run_id].attempts for run_id in found} == {
+        run_id: number for number, run_id in enumerate(ids) if number % 3
+    }

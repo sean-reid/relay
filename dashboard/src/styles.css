@@ -196,6 +196,39 @@ a.card:hover {
   gap: 8px;
 }
 
+.counts {
+  display: block;
+}
+
+.metered {
+  position: relative;
+  padding-bottom: 7px;
+  background: linear-gradient(
+      color-mix(in srgb, var(--accent) 18%, var(--surface)),
+      color-mix(in srgb, var(--accent) 18%, var(--surface))
+    )
+    left bottom / 100% 3px no-repeat;
+}
+
+.bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
+}
+
+.bar.over {
+  background: var(--warn);
+}
+
+.run-blocker {
+  display: block;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .pill {
   display: inline-flex;
   align-items: center;

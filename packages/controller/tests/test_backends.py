@@ -1,6 +1,7 @@
 """A scripted run carried from submit to publishing on each backend, with a real git workspace."""
 
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,10 @@ from relay_controller.local import carry
 from relay_controller.main import main
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.summary import RunSummary
+from relay_store import dynamo_summary
 from relay_store.backend import Backend, file_backend
+from relay_store.dynamo import DynamoRecords
 from relay_store.errors import UnknownRunError
 from relay_store.records import resolve
 from repo_fixture import Repo
@@ -92,3 +96,37 @@ def test_the_controller_names_the_cloud_variable_that_is_missing(
     monkeypatch.setenv("RELAY_TABLE_NAME", "table")
     assert main(["run", "deadbeef", "--script", str(SLICE / "script.json")]) == 2
     assert "RELAY_INPUTS_BUCKET is not set" in capsys.readouterr().err
+
+
+def test_a_failing_table_save_prints_no_table_name_and_does_not_fail_the_run(
+    cloud: Backend,
+    repo: Repo,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert isinstance(cloud.records, DynamoRecords)
+
+    def save(self: DynamoRecords, summary: RunSummary) -> None:
+        dynamo_summary.save(
+            self.client, "no-such-table-relay-secret", summary, time.monotonic() + 5
+        )
+
+    monkeypatch.setattr(DynamoRecords, "save_summary", save)
+    run_id = submit_slice_to(repo, cloud.records, cloud.inputs)
+    run = carry(
+        cloud.records,
+        cloud.inputs,
+        cloud.scratch,
+        run_id,
+        scripted(),
+        clock,
+        evidence=cloud.evidence,
+    )
+    assert run.state is RunState.PUBLISHING
+    printed = capsys.readouterr().err
+    assert "the summary was not saved (StoreError)" in printed
+    assert "secret" not in printed
+    assert "no-such-table" not in printed
+    monkeypatch.undo()
+    assert cloud.records.summaries([run_id]) == {}

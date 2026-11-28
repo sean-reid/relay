@@ -16,8 +16,10 @@ from relay_controller.scripted import Script, ScriptedWorker, Step, load_script
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.events import Actor, ActorKind
+from relay_domain.evidence import Evidence
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import TaskState
+from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore
 from relay_store.records import Records
@@ -82,6 +84,41 @@ def submit_local_slice(
 
 def scripted(script: Script = GOOD) -> Callable[[Workspace], Worker]:
     return lambda workspace: ScriptedWorker(script, workspace.commit_all)
+
+
+class Metered(ScriptedWorker):
+    """Plays the script and leaves an evidence file for each attempt, as a real worker does."""
+
+    def __init__(self, evidence: EvidenceStore, script: Script, workspace: Workspace) -> None:
+        super().__init__(script, workspace.commit_all)
+        self.evidence = evidence
+
+    def work(self, assignment: Assignment) -> TaskResult:
+        result = super().work(assignment)
+        item = Evidence(
+            run_id=assignment.run_id,
+            task_id=assignment.task.id,
+            attempt_id=assignment.attempt_id,
+            number=assignment.number,
+            model="sonnet",
+            effort="medium",
+            max_output_tokens=1000,
+            max_turns=5,
+            outcome="completed",
+            ledger_nanos=12_500_000,
+            ledger_usd="0.0125",
+        )
+        self.evidence.write(
+            assignment.run_id,
+            assignment.task.id,
+            assignment.attempt_id,
+            item.model_dump_json().encode(),
+        )
+        return result
+
+
+def metered(evidence: EvidenceStore, script: Script = GOOD) -> Callable[[Workspace], Worker]:
+    return lambda workspace: Metered(evidence, script, workspace)
 
 
 def altered(**steps: tuple[Step, ...]) -> Script:

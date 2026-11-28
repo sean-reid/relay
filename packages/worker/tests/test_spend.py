@@ -10,10 +10,9 @@ import pytest
 
 from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
-from relay_store.evidence import FileEvidence, evidence_name
+from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence, evidence_name
 from relay_store.local import LocalStore
 from relay_worker.models import Evidence
-from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 from relay_worker.spend import DamagedEvidenceError, prior_spend
 
 _MONTHS = itertools.count()

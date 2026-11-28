@@ -1,4 +1,4 @@
-import type { RunRecord, RunState } from "../api/types.ts";
+import type { RunItem, RunState } from "../api/types.ts";
 
 export type GroupId = "needs_you" | "active" | "finished";
 export type Tone = "warn" | "info" | "good" | "bad" | "idle";
@@ -63,16 +63,16 @@ export function pillFor(state: string): Pill {
   );
 }
 
-export type Grouped = Record<GroupId, RunRecord[]>;
+export type Grouped = Record<GroupId, RunItem[]>;
 
 /** Runs in each group, each group keeping the order the API gave (newest first). */
-export function groupRuns(runs: readonly RunRecord[]): Grouped {
+export function groupRuns(items: readonly RunItem[]): Grouped {
   const grouped: Grouped = { needs_you: [], active: [], finished: [] };
-  for (const run of runs) grouped[groupOf(run.state)].push(run);
+  for (const item of items) grouped[groupOf(item.run.state)].push(item);
   return grouped;
 }
 
-export function mergeRuns(first: readonly RunRecord[], rest: readonly RunRecord[]): RunRecord[] {
-  const seen = new Set(first.map((run) => run.run_id));
-  return [...first, ...rest.filter((run) => !seen.has(run.run_id))];
+export function mergeRuns(first: readonly RunItem[], rest: readonly RunItem[]): RunItem[] {
+  const seen = new Set(first.map((item) => item.run.run_id));
+  return [...first, ...rest.filter((item) => !seen.has(item.run.run_id))];
 }

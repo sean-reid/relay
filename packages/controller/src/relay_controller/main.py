@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 
+from relay_controller.backfill import backfill
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
@@ -14,6 +15,17 @@ from relay_store.backend import open_backend
 from relay_store.errors import StoreError
 from relay_store.gitio import GitError
 from relay_store.records import resolve
+
+
+def _store_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--store",
+        type=Path,
+        default=None,
+        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store); "
+        "without it and RELAY_STORE, RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and "
+        "RELAY_EVIDENCE_BUCKET select DynamoDB and S3",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -26,14 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument(
         "--script", type=Path, required=True, help="JSON file of file edits per task and attempt"
     )
-    run.add_argument(
-        "--store",
-        type=Path,
-        default=None,
-        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store); "
-        "without it and RELAY_STORE, RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and "
-        "RELAY_EVIDENCE_BUCKET select DynamoDB and S3",
-    )
+    _store_option(run)
     add_commit_as(run)
     run.add_argument(
         "--candidate-scan",
@@ -43,7 +48,24 @@ def main(argv: list[str] | None = None) -> int:
         "checks; COMMIT_SUBJECT holds the commit subject and is always the first path "
         "(default: $RELAY_CANDIDATE_SCAN); a nonzero exit refuses the candidate",
     )
+    summarise = commands.add_parser(
+        "summarise",
+        help="write the summary each run's card shows, for runs that have none",
+    )
+    _store_option(summarise)
+    summarise.add_argument(
+        "--all",
+        action="store_true",
+        help="write a fresh summary for every run; without it a run that already has one is "
+        "left as it is",
+    )
     args = parser.parse_args(argv)
+    if args.command == "summarise":
+        try:
+            return 1 if backfill(open_backend(args.store), args.all) else 0
+        except (StoreError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 2
     try:
         script = load_script(args.script)
         backend = open_backend(args.store)
@@ -56,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
             identity=args.commit_as,
             candidate_scan=parse_command(args.candidate_scan),
             scripted=True,
+            evidence=backend.evidence,
         )
     except (ScriptError, StoreError, ControllerError, GitError, OSError, ValueError) as error:
         print(error, file=sys.stderr)

@@ -36,6 +36,7 @@ from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.backend import Backend
 from relay_store.dynamo import create_table
+from relay_store.summary import refresh
 from repo_fixture import isolated_git
 
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
@@ -154,6 +155,7 @@ class Seeder:
                 run.run_id,
                 scripted(script),
                 clock,
+                evidence=self.backend.evidence,
             )
 
     def evidence(
@@ -193,6 +195,14 @@ class Seeder:
             held_usd=format_usd(Decimal(holding).scaleb(-9)),
         )
         self.backend.evidence.write(run_id, task, attempt, body.model_dump_json().encode())
+        if run_id in self.backend.records.summaries([run_id]):
+            self.summarise(run_id)
+
+    def summarise(self, run_id: str) -> None:
+        """Rewrite the run's summary from its records, as the controller does after a move."""
+        problem = refresh(self.backend.records, self.backend.evidence, run_id)
+        if problem:
+            raise RuntimeError(f"the summary of {run_id} was not saved: {problem}")
 
     def clear_evidence(self) -> None:
         """Remove every evidence object, so a scenario starts with the spend it seeds."""
@@ -237,6 +247,7 @@ class Seeder:
             rationale="the pull request was opened",
             evidence=(PULL_REQUEST,),
         )
+        self.summarise(landed.run_id)
         ids["pullRequest"] = landed.run_id
 
         failed = self.move(
@@ -253,6 +264,18 @@ class Seeder:
         ids["cancelled"] = cancelled.run_id
         self.state_ids = ids
         return ids
+
+    def wide(self) -> str:
+        """A run whose project name and blocker are long and unbroken, blocked by a real carry."""
+        script = Script(
+            tasks={
+                **GOOD.tasks,
+                "api": (Step(status=ResultStatus.BLOCKED, summary="x" * 300),),
+            }
+        )
+        run = self.carried("a" * 60, datetime.now(UTC) - MINUTE, script)
+        assert run.state is RunState.NEEDS_INPUT, run.state
+        return run.run_id
 
     def finished(self, count: int) -> list[str]:
         """`count` runs that merged: one real prepare and submit, the same stored bundle queued

@@ -40,7 +40,10 @@ def list_runs(
     before: str | None = None,
     state: Annotated[list[RunState] | None, Query()] = None,
 ) -> dict[str, Any]:
-    """Newest first. With `state`, a page may hold fewer than `limit` runs while `next` is set."""
+    """Newest first, each run beside its summary, which is null for a run that has none.
+
+    With `state`, a page may hold fewer than `limit` runs while `next` is set.
+    """
     wanted = set(state or ())
     page = stores.records.runs(limit, before)
     runs = [run for run in page.runs if not wanted or run.state in wanted]
@@ -49,7 +52,19 @@ def list_runs(
         page = stores.records.runs(limit, page.next)
         runs = [run for run in page.runs if run.state in wanted]
         scanned += 1
-    return {"items": [run.model_dump(mode="json") for run in runs], "next": page.next}
+    summaries = stores.records.summaries([run.run_id for run in runs])
+    return {
+        "items": [
+            {
+                "run": run.model_dump(mode="json"),
+                "summary": summary.model_dump(mode="json")
+                if (summary := summaries.get(run.run_id))
+                else None,
+            }
+            for run in runs
+        ],
+        "next": page.next,
+    }
 
 
 @router.get("/runs/lookup")

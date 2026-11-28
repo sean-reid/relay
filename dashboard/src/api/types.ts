@@ -28,6 +28,23 @@ export interface RunRecord {
   deadline_at: string;
 }
 
+export type TaskState =
+  "pending" | "ready" | "running" | "verifying" | "blocked" | "accepted" | "failed" | "cancelled";
+
+export interface RunSummary {
+  run_id: string;
+  tasks: Record<TaskState, number>;
+  attempts: number;
+  settled_usd: string;
+  blocker: string | null;
+  updated_at: string;
+}
+
+export interface RunItem {
+  run: RunRecord;
+  summary: RunSummary | null;
+}
+
 export interface Page<T> {
   items: T[];
   next: string | null;

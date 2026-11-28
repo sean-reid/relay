@@ -8,12 +8,11 @@ from pathlib import Path
 import pytest
 
 import s3_server
-from relay_store.evidence import FileEvidence
+from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence
 from relay_store.evidence_s3 import S3Evidence
 from relay_store.local import LocalStore
 from relay_worker.evidence_sync import Behind, upload_missing
 from relay_worker.models import Evidence
-from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 from relay_worker.spend import DamagedEvidenceError, prior_spend
 
 RUN = "11111111-2222-4333-8444-555555555555"

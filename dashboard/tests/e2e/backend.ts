@@ -98,6 +98,8 @@ export async function runMoved(run: string, state: string): Promise<void> {
 export async function runReverified(run: string): Promise<void> {
   await control("/publisher/reverify", { run });
 }
+/** One run whose project name and blocker are long and unbroken. */
+export const seedWide = async (): Promise<{ wide: string }> => seeded<{ wide: string }>("wide");
 
 export const seedEmpty = async (): Promise<void> => {
   await seeded<object>("empty");

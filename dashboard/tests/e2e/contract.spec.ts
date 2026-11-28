@@ -11,10 +11,27 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
 
   const list = await request.get(`${urls.api}/runs?limit=50`, { headers });
   expect(list.status()).toBe(200);
-  const runs = (await list.json()) as { items: Record<string, unknown>[]; next: string | null };
+  const runs = (await list.json()) as {
+    items: { run: Record<string, unknown>; summary: Record<string, unknown> | null }[];
+    next: string | null;
+  };
   expect(Object.keys(runs).sort()).toEqual(["items", "next"]);
-  const times = runs.items.map((item) => String(item["submitted_at"]));
+  const times = runs.items.map((item) => String(item.run["submitted_at"]));
   expect([...times].sort().reverse()).toEqual(times);
+  for (const item of runs.items) expect(Object.keys(item).sort()).toEqual(["run", "summary"]);
+  const held = runs.items.find((item) => item.run["run_id"] === ids.publishing)?.summary;
+  expect(Object.keys(held ?? {}).sort()).toEqual([
+    "attempts",
+    "blocker",
+    "run_id",
+    "schema_version",
+    "settled_usd",
+    "tasks",
+    "updated_at",
+  ]);
+  expect(Object.keys(held?.["tasks"] ?? {})).toHaveLength(8);
+  const bare = runs.items.find((item) => item.run["run_id"] === ids.failed);
+  expect(bare?.summary).toBeNull();
 
   const detail = await request.get(`${urls.api}/runs/${ids.publishing}`, { headers });
   const body = (await detail.json()) as {
