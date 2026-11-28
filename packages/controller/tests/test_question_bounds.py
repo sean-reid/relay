@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from relay_controller import feedback
-from relay_controller.questions import stuck_question
+from relay_controller.questions import DROP_NOTE, blocked_question, stuck_question
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import AskedQuestion, Asker, QuestionKind, raised
@@ -66,11 +66,14 @@ def test_feedback_comes_from_the_last_three_rejected_attempts() -> None:
     attempts = [attempt(n, (check(f"check-{n}", "exited with status 1"),)) for n in range(1, 6)]
     kept = feedback.history(attempts)
     assert [(entry.attempt, entry.check_id) for entry in kept] == [
+        (2, "earlier-attempts"),
         (3, "check-3"),
         (4, "check-4"),
         (5, "check-5"),
     ]
     assert feedback.FEEDBACK_ATTEMPTS == 3
+    assert kept[0].lines == ("2 earlier attempts not shown",)
+    assert feedback.history(attempts[2:]) == kept[1:]
 
 
 def test_an_entry_keeps_20_lines_and_says_how_many_it_cut() -> None:
@@ -122,10 +125,12 @@ def answered(position: int, text: str, answer: str) -> object:
 def test_answers_are_the_last_ten_with_text_and_answer_clipped() -> None:
     held = [answered(n, f"question {n}?" + "q" * 1500, "a" * 2000) for n in range(1, 13)]
     kept = feedback.answers(held)  # type: ignore[arg-type]
-    assert len(kept) == 10
-    assert kept[0].question.startswith("question 3?")
-    assert kept[0].question.endswith(f" [{len('question 3?') + 1500 - 1000} more characters cut]")
-    assert kept[0].answer == "a" * 2000
+    assert len(kept) == 11
+    assert (kept[0].question, kept[0].answer) == ("2 earlier answers not shown", "")
+    assert kept[1].question.startswith("question 3?")
+    assert kept[1].question.endswith(f" [{len('question 3?') + 1500 - 1000} more characters cut]")
+    assert kept[1].answer == "a" * 2000
+    assert len(feedback.answers(held[2:])) == 10  # type: ignore[arg-type]
     long = feedback.answers([answered(1, "q", "z" * 2000)])  # type: ignore[list-item]
     assert long[0].answer == "z" * 2000
 
@@ -162,3 +167,23 @@ def test_a_stuck_question_lists_at_most_five_uncertainties_of_300_characters() -
     shown = question.text.split("uncertainties:\n")[1].split("\nTry again")[0]
     assert shown.count("u" * 300 + " [101 more characters cut]") == 5
     assert "and 2 more" in shown
+
+
+def test_a_stuck_question_keeps_the_drop_instruction_whole_however_long_the_rest_is() -> None:
+    lines = [f"{n:03d}" + "x" * 197 for n in range(20)]
+    both = (check("alpha", *lines),)
+    tell = tuple("u" * 400 for _ in range(5))
+    question = stuck_question(
+        task(), attempt(2, both), attempt(3, both, uncertainties=tell), [], AT
+    )
+    assert len(question.text) <= 4000
+    assert question.text.endswith(f"Try again, or drop the task?\n{DROP_NOTE}")
+    assert question.choices == ("Try again", "Drop the task")
+
+
+def test_a_blocked_question_keeps_the_drop_instruction_whole_for_a_long_detail() -> None:
+    question = blocked_question(task(), "d" * 6000, [], AT)
+    assert len(question.text) <= 4000
+    assert question.text.endswith(f"\n{DROP_NOTE}")
+    assert question.text.startswith("Task api is blocked: ddd")
+    assert question.choices == ("Try again", "Drop the task")

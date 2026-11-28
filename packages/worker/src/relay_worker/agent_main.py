@@ -59,6 +59,12 @@ def _list(items: list[str], indent: str = "") -> str:
     return "\n".join(f"{indent}- {item}" for item in items)
 
 
+def _said(entry: dict[str, str]) -> str:
+    if not entry["answer"]:
+        return f"- {entry['question']}"
+    return f"- Question: {entry['question']}\n  Answer: {entry['answer']}"
+
+
 def _failed(feedback: list[dict[str, Any]]) -> str:
     lines = ["Earlier attempts at this task failed these checks:"]
     for entry in feedback:
@@ -83,9 +89,7 @@ def prompt(assignment: dict[str, Any]) -> str:
     if assignment.get("notes"):
         parts.append("Notes the earlier attempts left for this one:\n" + _list(assignment["notes"]))
     if assignment.get("answers"):
-        said = [
-            f"- Question: {a['question']}\n  Answer: {a['answer']}" for a in assignment["answers"]
-        ]
+        said = [_said(a) for a in assignment["answers"]]
         parts.append("The owner answered your earlier questions:\n" + "\n".join(said))
     parts.append(ASKING)
     parts.append(

@@ -86,6 +86,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(f"run {record.run_id}  {record.state.value}")
     if record.state is RunState.NEEDS_INPUT:
-        for line in waiting_lines(workability(backend.records, record).waiting):
+        for line in waiting_lines(workability(backend.records, record), record.run_id):
             print(line)
     return 0 if record.state is RunState.PUBLISHING else 1

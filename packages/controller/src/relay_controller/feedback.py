@@ -18,6 +18,7 @@ ANSWERS = 10
 QUESTION_CHARS = 1000
 ANSWER_CHARS = 2000
 ATTEMPT_ENTRY = "attempt"
+EARLIER_ENTRY = "earlier-attempts"
 
 
 def clip(text: str, limit: int) -> str:
@@ -28,8 +29,13 @@ def clip(text: str, limit: int) -> str:
 
 
 def asked(attempt: AttemptRecord) -> bool:
-    """Whether the attempt ended by asking the owner, which is not a failure to learn from."""
-    return attempt.result is not None and attempt.result.asks
+    """Whether the attempt ended, rejected, by asking the owner, which is not a failure to learn
+    from. An attempt whose ask was never recorded as rejected did not reach the owner."""
+    return (
+        attempt.state is AttemptState.REJECTED
+        and attempt.result is not None
+        and attempt.result.asks
+    )
 
 
 def failures(attempt: AttemptRecord) -> tuple[Feedback, ...]:
@@ -68,9 +74,21 @@ def _bounded(entry: Feedback) -> Feedback:
 
 
 def history(attempts: Sequence[AttemptRecord]) -> tuple[Feedback, ...]:
-    """The failures of the last few rejected attempts, oldest first."""
+    """The failures of the last few rejected attempts, oldest first.
+
+    A first entry says how many earlier rejected attempts are left out.
+    """
     failed = [found for attempt in attempts if (found := failures(attempt))]
-    return tuple(_bounded(entry) for found in failed[-FEEDBACK_ATTEMPTS:] for entry in found)
+    kept = tuple(_bounded(entry) for found in failed[-FEEDBACK_ATTEMPTS:] for entry in found)
+    left = failed[:-FEEDBACK_ATTEMPTS]
+    if not left:
+        return kept
+    said = Feedback(
+        attempt=left[-1][0].attempt,
+        check_id=EARLIER_ENTRY,
+        lines=(f"{len(left)} earlier attempts not shown",),
+    )
+    return (said, *kept)
 
 
 def notes(attempts: Sequence[AttemptRecord]) -> tuple[str, ...]:
@@ -84,15 +102,22 @@ def notes(attempts: Sequence[AttemptRecord]) -> tuple[str, ...]:
 
 
 def answers(questions: Sequence[Question]) -> tuple[Answered, ...]:
-    """The last answered questions of a task, oldest first."""
+    """The last answered questions of a task, oldest first.
+
+    A first entry with no answer says how many earlier ones are left out.
+    """
     given = [question for question in questions if question.answer is not None]
-    return tuple(
+    kept = tuple(
         Answered(
             question=clip(question.text, QUESTION_CHARS),
             answer=clip(question.answer or "", ANSWER_CHARS),
         )
         for question in given[-ANSWERS:]
     )
+    left = len(given) - len(kept)
+    if left <= 0:
+        return kept
+    return (Answered(question=f"{left} earlier answers not shown", answer=""), *kept)
 
 
 def earlier_failure(attempts: Sequence[AttemptRecord]) -> AttemptRecord | None:

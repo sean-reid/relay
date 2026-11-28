@@ -155,6 +155,10 @@ class _Session(Combining, Questioning):
                 self._finish(record, last, last.attempt_id in integrated)
             elif last.state is AttemptState.REJECTED:
                 self._after_rejection(record, last)
+            elif last.state is AttemptState.SUBMITTED and last.result and last.result.asks:
+                detail = f"the worker needs the owner: {last.result.summary}"
+                self._reject(last, FailureCategory.SEMANTIC, detail)
+                self._put_to_owner(record, last, detail)
             else:
                 if not is_terminal(last.state):
                     self._abandon(last)

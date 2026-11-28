@@ -102,9 +102,13 @@ def refuse_unless_ready(
     if record.state is RunState.NEEDS_INPUT:
         heal(records, record, datetime.now(UTC))
     found = workability(records, record)
-    if found.waiting and not found.workable:
-        waiting = ", ".join(question.question_id for question in found.waiting)
-        raise RefusedError(f"run {record.run_id} waits for answers to: {waiting}")
+    if (found.waiting or found.damaged) and not found.workable:
+        waiting = [question.question_id for question in found.waiting]
+        broken = [question_id for _, question_id in found.damaged]
+        said = f"waits for answers to: {', '.join(waiting)}" if waiting else ""
+        said += f"; cannot read: {', '.join(broken)}" if waiting and broken else ""
+        said += f"cannot read: {', '.join(broken)}" if broken and not waiting else ""
+        raise RefusedError(f"run {record.run_id} {said}")
     if not found.workable:
         wanted = ", ".join(state.value for state in CARRIED)
         raise RefusedError(

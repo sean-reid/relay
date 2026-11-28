@@ -18,6 +18,7 @@ from question_support import backend as backend
 from question_support import slice_run as slice_run
 from slice_support import GOOD, OWNER, Submit, altered, scripted, submit_slice_to, write
 
+from records_fixture import damage
 from relay_controller.local import carry
 from relay_controller.main import main
 from relay_controller.questions import workable
@@ -88,6 +89,10 @@ def test_the_command_says_which_questions_are_waiting(
     assert printed.count("run " + run_id + "  needs_input") == 2
     assert printed.count("waiting  api-1-1  task api") == 2
     assert ASKED.text not in printed
+
+    damage(store, store.questions(run_id)[0])
+    assert main(["run", run_id, "--script", str(script), "--store", str(store.root)]) == 1
+    assert f"damaged  run {run_id}  task api  question api-1-1" in capsys.readouterr().out
 
 
 def test_the_asking_attempt_does_not_use_up_a_semantic_attempt(

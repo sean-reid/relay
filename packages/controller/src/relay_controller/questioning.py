@@ -90,7 +90,7 @@ class Questioning(Session):
 
     def _resume_tasks(self) -> None:
         """Move each blocked task whose questions are all answered to ready, or fail it."""
-        _, resumable = resumable_tasks(self.records, self.run_id)
+        _, resumable, _ = resumable_tasks(self.records, self.run_id)
         if not resumable:
             return
         self.tally.asked()

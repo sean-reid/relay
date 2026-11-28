@@ -21,8 +21,10 @@ from question_support import (
 )
 from slice_support import GOOD, OWNER, altered, stop_at, write
 
+from records_fixture import damage
+from relay_controller import feedback
 from relay_controller.questioning import MAX_ASKS
-from relay_controller.questions import workable
+from relay_controller.questions import waiting_lines, workability, workable
 from relay_controller.scripted import Step
 from relay_controller.session import Session
 from relay_domain.questions import DROP, AskedQuestion, Asker, QuestionKind
@@ -80,7 +82,7 @@ def test_a_crash_after_the_run_is_queued_is_finished_by_the_next_call(
     assert run.deadline_at == stored.deadline_at
 
 
-def test_a_crash_between_two_task_writes_is_finished_by_the_next_call(
+def test_a_crash_between_two_resumed_tasks_is_finished_by_the_next_call(
     slice_run: Slice, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     slice_run.carry(BOTH_ASK)
@@ -303,3 +305,110 @@ def test_the_stuck_rule_does_not_compare_across_an_attempt_that_asked(slice_run:
     assert [q.kind for q in slice_run.questions] == [QuestionKind.CONFLICT]
     (task,) = [t for t in slice_run.backend.records.tasks(slice_run.run_id) if t.task_id == "api"]
     assert (task.attempts, task.semantic_attempts) == (4, 2)
+
+
+def test_a_crash_after_the_only_task_is_resumed_leaves_a_queued_run(
+    slice_run: Slice, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the run moved last, this crash would leave a needs_input run that nothing can work."""
+    slice_run.carry(asking())
+    slice_run.answer("The brief")
+    with monkeypatch.context() as patched:
+        interrupt(patched, "_move", lambda _, target, *a: target is TaskState.READY, after=True)
+        with pytest.raises(KeyboardInterrupt):
+            slice_run.carry(asking())
+    assert slice_run.backend.records.run(slice_run.run_id).state is RunState.QUEUED
+    assert slice_run.states()["api"] is TaskState.READY
+    assert slice_run.carry(asking()).state is RunState.PUBLISHING
+
+
+@pytest.mark.parametrize("near_miss", [DROP.lower(), DROP + " ", " " + DROP, DROP.upper()])
+def test_an_answer_that_is_not_the_exact_label_does_not_fail_the_task(
+    slice_run: Slice, near_miss: str
+) -> None:
+    script = altered(api=(WRONG, WRONG, *GOOD.tasks["api"]))
+    slice_run.carry(script)
+    slice_run.answer(near_miss)
+    assert slice_run.carry(script).state is RunState.PUBLISHING
+    assert slice_run.states()["api"] is TaskState.ACCEPTED
+
+
+def test_the_exact_label_fails_the_task(slice_run: Slice) -> None:
+    script = altered(api=(WRONG, WRONG, *GOOD.tasks["api"]))
+    slice_run.carry(script)
+    slice_run.answer(DROP)
+    assert slice_run.carry(script).state is RunState.INCOMPLETE
+    assert slice_run.states()["api"] is TaskState.FAILED
+
+
+def test_a_crash_after_an_asking_attempt_is_submitted_finishes_the_ask(
+    slice_run: Slice, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patched:
+        interrupt(
+            patched, "_move", lambda _, target, *a: target is AttemptState.SUBMITTED, after=True
+        )
+        with pytest.raises(KeyboardInterrupt):
+            slice_run.carry(asking())
+    assert not slice_run.questions
+    run = slice_run.carry(asking())
+    assert run.state is RunState.NEEDS_INPUT
+    assert slice_run.states()["api"] is TaskState.BLOCKED
+    (question,) = slice_run.questions
+    assert question.attempt_id == "api-1"
+    states = [a.state for a in slice_run.backend.records.attempts(slice_run.run_id, "api")]
+    assert states == [AttemptState.REJECTED]
+    slice_run.answer("The brief")
+    assert slice_run.carry(asking()).state is RunState.PUBLISHING
+    (task,) = [t for t in slice_run.backend.records.tasks(slice_run.run_id) if t.task_id == "api"]
+    assert (task.attempts, task.semantic_attempts, task.infrastructure_retries) == (2, 0, 0)
+
+
+def test_a_fenced_attempt_whose_questions_were_never_stored_is_not_an_ask(
+    slice_run: Slice,
+) -> None:
+    slice_run.carry(asking())
+    (attempt,) = slice_run.backend.records.attempts(slice_run.run_id, "api")
+    assert feedback.asked(attempt)
+    fenced = attempt.model_copy(update={"state": AttemptState.FENCED})
+    assert not feedback.asked(fenced)
+    assert feedback.earlier_failure([fenced, fenced]) is None
+    assert feedback.failures(fenced) != ()
+
+
+def test_a_blocked_task_with_a_damaged_question_beside_an_answered_one_does_not_resume(
+    slice_run: Slice,
+) -> None:
+    two = Step(
+        status=ResultStatus.BLOCKED,
+        summary="two doubts",
+        questions=(ASKED, AskedQuestion(kind=QuestionKind.SCOPE, text="May I touch the build?")),
+    )
+    script = altered(api=(two, *GOOD.tasks["api"]))
+    slice_run.carry(script)
+    first, second = slice_run.questions
+    slice_run.answer("The brief", 0)
+    damage(slice_run.backend.records, second)
+    events = slice_run.backend.records.events(slice_run.run_id)
+    assert not workable(slice_run.backend.records, slice_run.run_id)
+    assert slice_run.carry(script).state is RunState.NEEDS_INPUT
+    assert slice_run.backend.records.events(slice_run.run_id) == events
+    found = workability(slice_run.backend.records, slice_run.backend.records.run(slice_run.run_id))
+    assert waiting_lines(found, slice_run.run_id) == [
+        f"damaged  run {slice_run.run_id}  task api  question {second.question_id}"
+    ]
+    assert first.question_id != second.question_id
+
+
+def test_a_blocked_task_whose_only_question_is_damaged_reports_it_and_changes_nothing(
+    slice_run: Slice,
+) -> None:
+    slice_run.carry(asking())
+    (only,) = slice_run.questions
+    damage(slice_run.backend.records, only)
+    events = slice_run.backend.records.events(slice_run.run_id)
+    for _ in range(2):
+        assert slice_run.carry(asking()).state is RunState.NEEDS_INPUT
+        assert slice_run.backend.records.events(slice_run.run_id) == events
+        assert not slice_run.questions
+        assert slice_run.backend.records.damaged_questions(slice_run.run_id) == (only.question_id,)

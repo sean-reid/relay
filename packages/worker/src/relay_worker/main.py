@@ -137,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
             signal.signal(signal.SIGTERM, previous)
     print(f"run {record.run_id}  {record.state.value}")
     if record.state is RunState.NEEDS_INPUT:
-        lines = [*waiting_lines(workability(backend.records, record).waiting), *lines]
+        lines = [*waiting_lines(workability(backend.records, record), record.run_id), *lines]
     for line in lines:
         print(line)
     return 0 if record.state is RunState.PUBLISHING else 1
