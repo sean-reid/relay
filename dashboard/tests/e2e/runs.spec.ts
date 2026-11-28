@@ -50,16 +50,16 @@ test("a card shows task counts and settled spend from its summary", async ({ pag
   await shot(page, info, "runs-summaries");
 });
 
-test("a blocked run in needs you says which task and why, whole", async ({ page }, info) => {
+test("a run waiting on an answer in needs you says how many questions and on which task, whole", async ({
+  page,
+}, info) => {
   const ids = await seedDefault();
   await signIn(page);
   const needs = page.locator("section", { has: page.getByRole("heading", { name: "Needs you" }) });
   const blocked = needs.locator(`[data-key="run:${ids.question}"]`);
   await expect(blocked).toContainText("1 of 3 tasks accepted, 1 blocked, 1 waiting");
   const sentence = blocked.locator(".run-blocker");
-  await expect(sentence).toHaveText(
-    "blocked: api, latest reason: the worker needs the owner: the brief and the protected tests disagree",
-  );
+  await expect(sentence).toHaveText("1 question waits for your answer, on api.");
   await expect(sentence).not.toHaveAttribute("title", /./);
   const whole = await sentence.evaluate((el) => el.scrollHeight <= el.clientHeight + 1);
   expect(whole).toBe(true);
