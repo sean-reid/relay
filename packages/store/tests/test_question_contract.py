@@ -6,7 +6,7 @@ import pytest
 from botocore.exceptions import ConnectionClosedError
 
 from bundle_fixture import Bundle
-from records_fixture import OWNER, T0, submit_run
+from records_fixture import OWNER, T0, damage, submit_run
 from relay_domain.events import StaleVersionError
 from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
 from relay_store.dynamo import DynamoRecords
@@ -321,18 +321,6 @@ def test_an_answer_whose_reply_was_lost_is_a_success_with_one_winner(
     assert plain.questions(run_id) == (done,)
     with pytest.raises(AlreadyAnsweredError):
         plain.answer_question(asked, "Use B.", OWNER, T0)
-
-
-def damage(records: Records, question: Question) -> None:
-    if isinstance(records, LocalStore):
-        run = records._run_directory(question.run_id)
-        (run / "questions" / f"{question.question_id}.json").write_text("{not json")
-        return
-    assert isinstance(records, DynamoRecords)
-    item = records._get(f"RUN#{question.run_id}", f"QUESTION#{question.question_id}", 1e12)
-    assert item is not None
-    item["record"] = {"S": "{not json"}
-    records.client.put_item(TableName=records.table_name, Item=item)
 
 
 def test_a_damaged_question_is_left_out_named_and_cannot_be_answered(

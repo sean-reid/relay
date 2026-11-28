@@ -7,11 +7,13 @@ import pytest
 from typer.testing import CliRunner
 
 from bundle_fixture import Bundle
-from records_fixture import submit_run
+from records_fixture import damage, submit_run
 from relay_cli.main import app
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
 from relay_store.backend import Backend, file_backend
+from relay_store.errors import StoreUnavailableError
+from relay_store.summary import refresh
 
 runner = CliRunner()
 AT = datetime(2026, 11, 27, 9, 0, tzinfo=UTC)
@@ -50,8 +52,8 @@ def where(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Mo
     if request.param == "file":
         store = tmp_path / "store"
         return Where(file_backend(store), ["--store", str(store)])
+    monkeypatch.delenv("RELAY_API_URL", raising=False)
     cloud: Backend = request.getfixturevalue("cloud")
-    monkeypatch.setattr("relay_cli.questions.open_backend", lambda store: cloud)
     return Where(cloud, [])
 
 
@@ -83,7 +85,7 @@ def test_a_run_lists_every_question_with_the_answers(where: Where) -> None:
     code, output = where.run("questions", where.run_id[:8])
     assert code == 0
     assert output.index(first.question_id) < output.index(second.question_id)
-    assert "answered by" in output
+    assert "answered 2026-11-27 09:00 UTC by owner" in output
     code, pending = where.run("questions")
     assert first.question_id not in pending
     assert second.question_id in pending
@@ -172,3 +174,135 @@ def test_control_characters_in_a_question_do_not_reach_the_terminal(where: Where
     assert "\x1b" not in output
     assert "\x07" not in output
     assert "before[31mredafter" in output
+
+
+def test_a_choice_on_a_question_with_no_choices_is_refused(where: Where) -> None:
+    asked = where.ask(choices=())
+    code, output = where.run("answer", where.run_id, asked.question_id, "--choice", "1")
+    assert code == 2
+    assert f"question {asked.question_id} has no choice 1; it has none" in output
+    assert where.backend.records.questions(where.run_id) == (asked,)
+
+
+def test_the_cloud_store_is_chosen_by_the_environment_alone(
+    cloud: Backend, cloud_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("RELAY_API_URL", raising=False)
+    here = Where(cloud, [])
+    asked = here.ask()
+    assert cloud_environment["RELAY_TABLE_NAME"]
+    code, output = here.run("questions")
+    assert code == 0
+    assert asked.question_id in output
+    code, output = here.run("answer", here.run_id, asked.question_id, "--choice", "1")
+    assert (code, output.strip()) == (0, f"answered {asked.question_id}")
+
+
+@pytest.mark.parametrize("command", [["questions"], ["answer", "abcd1234", "api-1-1", "yes"]])
+def test_an_api_url_without_a_store_is_refused_before_any_store_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("RELAY_API_URL", "https://api.example")
+    for name in ("RELAY_STORE", "RELAY_TABLE_NAME", "RELAY_INPUTS_BUCKET", "RELAY_EVIDENCE_BUCKET"):
+        monkeypatch.delenv(name, raising=False)
+    result = runner.invoke(app, command)
+    assert result.exit_code == 2
+    assert (
+        f"{command[0]} works on the file store only; an API URL is configured, so pass --store"
+        in result.output
+    )
+    assert list(home.iterdir()) == []
+
+
+def test_answering_refreshes_the_summary_the_run_card_shows(where: Where) -> None:
+    asked = where.ask()
+    assert refresh(where.backend.records, where.backend.evidence, where.run_id) is None
+    held = where.backend.records.summaries([where.run_id])[where.run_id]
+    assert held.blocker == "1 question waits for your answer, on rust-implementation."
+    code, _ = where.run("answer", where.run_id, asked.question_id, "yes")
+    assert code == 0
+    after = where.backend.records.summaries([where.run_id])[where.run_id]
+    assert after.blocker is None
+
+
+def test_a_summary_that_cannot_be_refreshed_is_reported_and_the_answer_stands(
+    where: Where, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = where.ask()
+
+    def refuse(self: object, summary: object) -> None:
+        raise StoreUnavailableError("the table is somewhere secret")
+
+    monkeypatch.setattr(type(where.backend.records), "save_summary", refuse)
+    code, output = where.run("answer", where.run_id, asked.question_id, "yes")
+    assert code == 0
+    assert f"answered {asked.question_id}" in output
+    assert "the run's summary was not refreshed (StoreUnavailableError)" in output
+    assert "secret" not in output
+    (stored,) = where.backend.records.questions(where.run_id)
+    assert stored.answer == "yes"
+
+
+def test_an_answered_question_shows_when_it_was_answered(where: Where) -> None:
+    asked = where.ask()
+    where.backend.records.answer_question(asked, "yes", OWNER, AT + timedelta(hours=2))
+    code, output = where.run("questions", where.run_id)
+    assert code == 0
+    assert "answered 2026-11-27 11:00 UTC by owner" in output
+
+
+def test_an_answered_question_says_so_before_the_text_is_checked(where: Where) -> None:
+    asked = where.ask()
+    where.run("answer", where.run_id, asked.question_id, "first")
+    code, output = where.run("answer", where.run_id, asked.question_id, "x" * 3000)
+    assert code == 1
+    assert "was already answered; the first answer stands" in output
+    assert "characters" not in output
+
+
+def test_dropping_a_controller_question_says_the_task_will_fail(where: Where) -> None:
+    asked = raised(
+        AskedQuestion(
+            kind=QuestionKind.STUCK, text="Stuck.", choices=("Try again", "Drop the task")
+        ),
+        run_id=where.run_id,
+        task_id="rust-implementation",
+        attempt_id="rust-implementation-2",
+        number=2,
+        position=1,
+        asked_by=Asker.CONTROLLER,
+        at=AT,
+    )
+    where.backend.records.ask([asked])
+    code, output = where.run("answer", where.run_id, asked.question_id, "--choice", "2")
+    assert code == 0
+    assert "task rust-implementation will be failed when the run is next worked" in output
+
+
+def test_a_worker_question_that_offers_the_drop_choice_prints_no_such_line(where: Where) -> None:
+    asked = where.ask(choices=("Drop the task", "Go on"))
+    code, output = where.run("answer", where.run_id, asked.question_id, "--choice", "1")
+    assert code == 0
+    assert "will be failed" not in output
+
+
+def test_a_damaged_question_is_named_on_stderr_and_the_rest_are_listed(where: Where) -> None:
+    sound, broken = where.ask(1, 0), where.ask(2, 1)
+    damage(where.backend.records, broken)
+    code, output = where.run("questions")
+    assert code == 0
+    assert sound.question_id in output
+    assert (
+        f"question {broken.question_id} of run {where.run_id} is damaged and was left out" in output
+    )
+    code, output = where.run("questions", where.run_id)
+    assert f"question {broken.question_id} of run {where.run_id} is damaged" in output
+    code, output = where.run("answer", where.run_id, broken.question_id, "yes")
+    assert code == 2
+    assert (
+        f"question {broken.question_id} of run {where.run_id} is damaged and cannot be read"
+        in output
+    )

@@ -11,8 +11,8 @@ from typing import Annotated, Any
 import typer
 
 from relay_cli.config import ENV_FILE_META_KEY
-from relay_cli.login_commands import AuthDirOption, login, logout, settings_for, whoami
-from relay_cli.options import RunArgument, StoreOption
+from relay_cli.login_commands import AuthDirOption, login, logout, whoami
+from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.publish import GitHubCli, PublishError, refuse_option_like
 from relay_cli.publish import publish as publish_run
@@ -28,7 +28,7 @@ from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
 from relay_store import report as reports
-from relay_store.backend import Backend, file_backend, open_backend, selects_cloud
+from relay_store.backend import Backend, file_backend, open_backend
 from relay_store.errors import IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.local import default_root
@@ -222,13 +222,7 @@ def publish(
     if requested and (identity is not Identity.APP or remote is not None):
         typer.echo("--requested publishes as the app, to the repository's own remote", err=True)
         raise typer.Exit(2)
-    cloud = selects_cloud(store)
-    if store is None and not cloud and settings_for(context).api_url:
-        typer.echo(
-            "publish works on the file store only; an API URL is configured, so pass --store",
-            err=True,
-        )
-        raise typer.Exit(2)
+    require_direct_store(context, store, "publish")
     try:
         refuse_option_like(remote)
         if requested:

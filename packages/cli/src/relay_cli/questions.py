@@ -7,12 +7,13 @@ from typing import Annotated
 
 import typer
 
-from relay_cli.options import RunArgument, StoreOption
+from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_domain.events import Actor, ActorKind, StaleVersionError
-from relay_domain.questions import MAX_ANSWER, Question
+from relay_domain.questions import MAX_ANSWER, Question, drops
 from relay_store.backend import open_backend
 from relay_store.errors import AlreadyAnsweredError, StoreError, UnknownRunError
 from relay_store.records import LIST_LIMIT_MAX, Records, resolve
+from relay_store.summary import refresh
 
 
 class BadInputError(Exception):
@@ -40,30 +41,36 @@ def block(question: Question) -> str:
         lines += ["", "choices"]
         lines += [f"  {number}  {shown(item)}" for number, item in enumerate(question.choices, 1)]
     if question.answer is not None and question.answered_by is not None:
-        lines += ["", f"answered by {shown(question.answered_by.id)}", ""]
+        when = f"{question.answered_at:%Y-%m-%d %H:%M} UTC" if question.answered_at else ""
+        lines += ["", f"answered {when} by {shown(question.answered_by.id)}", ""]
         lines += [f"  {line}" for line in shown(question.answer).splitlines()]
     return "\n".join(lines)
 
 
-def pending_across_runs(records: Records) -> list[Question]:
+def pending_across_runs(records: Records) -> tuple[list[Question], list[tuple[str, str]]]:
     found: list[Question] = []
+    damaged: list[tuple[str, str]] = []
     before = None
     while True:
         page = records.pending_questions(LIST_LIMIT_MAX, before)
         found.extend(page.questions)
+        damaged.extend(page.damaged)
         if page.next is None:
-            return found
+            return found, damaged
         before = page.next
 
 
-def listing(records: Records, run: str | None) -> str:
+def listing(records: Records, run: str | None) -> tuple[str, list[tuple[str, str]]]:
+    """The text to print, and the (run id, question id) of questions that could not be read."""
     if run is None:
-        found = pending_across_runs(records)
+        found, damaged = pending_across_runs(records)
         empty = "no question is waiting for an answer"
     else:
-        found = list(records.questions(resolve(records, run)))
+        run_id = resolve(records, run)
+        found = list(records.questions(run_id))
+        damaged = [(run_id, question_id) for question_id in records.damaged_questions(run_id)]
         empty = f"run {run} asked no question"
-    return "\n\n".join(block(question) for question in found) or empty
+    return "\n\n".join(block(question) for question in found) or empty, damaged
 
 
 def chosen_text(question: Question, text: str | None, choice: int | None) -> str:
@@ -96,12 +103,18 @@ def give(
     run_id = resolve(records, run)
     found = next((q for q in records.questions(run_id) if q.question_id == question_id), None)
     if found is None:
+        if question_id in records.damaged_questions(run_id):
+            raise StoreError(
+                f"question {question_id} of run {run_id} is damaged and cannot be read"
+            )
         raise BadInputError(f"run {run_id} has no question {question_id}")
-    answer = chosen_text(found, text, choice)
-    return records.answer_question(found, answer, actor, at)
+    if not found.pending:
+        raise AlreadyAnsweredError(f"question {question_id} was already answered")
+    return records.answer_question(found, chosen_text(found, text, choice), actor, at)
 
 
 def questions(
+    context: typer.Context,
     run: Annotated[
         str | None,
         typer.Argument(help="Run id, or the start of one. Without it, every pending question."),
@@ -109,14 +122,19 @@ def questions(
     store: StoreOption = None,
 ) -> None:
     """List the questions waiting for an answer, or every question of one run."""
+    require_direct_store(context, store, "questions")
     try:
-        typer.echo(listing(open_backend(store).records, run))
+        text, damaged = listing(open_backend(store).records, run)
     except (StoreError, OSError, ValueError) as error:
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None
+    typer.echo(text)
+    for run_id, question_id in damaged:
+        typer.echo(f"question {question_id} of run {run_id} is damaged and was left out", err=True)
 
 
 def answer(
+    context: typer.Context,
     run: RunArgument,
     question: Annotated[str, typer.Argument(help="Question id, as agentctl questions prints it.")],
     text: Annotated[str | None, typer.Argument(help="The answer, 1 to 2000 characters.")] = None,
@@ -126,11 +144,11 @@ def answer(
     store: StoreOption = None,
 ) -> None:
     """Answer a question. The run goes on when you run the controller or worker on it again."""
+    require_direct_store(context, store, "answer")
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     try:
-        done = give(
-            open_backend(store).records, run, question, text, choice, actor, datetime.now(UTC)
-        )
+        backend = open_backend(store)
+        done = give(backend.records, run, question, text, choice, actor, datetime.now(UTC))
     except (BadInputError, UnknownRunError) as error:
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None
@@ -144,3 +162,8 @@ def answer(
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None
     typer.echo(f"answered {done.question_id}")
+    if drops(done):
+        typer.echo(f"task {done.task_id} will be failed when the run is next worked")
+    problem = refresh(backend.records, backend.evidence, done.run_id)
+    if problem:
+        typer.echo(f"the run's summary was not refreshed ({problem})", err=True)
