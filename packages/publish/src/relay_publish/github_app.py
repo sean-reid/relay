@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
-from relay_cli.publish import Found, PublishError, PullRequests, PullState, ranked
+from relay_publish.publish import Found, PublishError, PullRequests, PullState, ranked
 
 APP_ID_VARIABLE = "RELAY_GITHUB_APP_ID"
 KEY_FILE_VARIABLE = "RELAY_GITHUB_APP_KEY_FILE"

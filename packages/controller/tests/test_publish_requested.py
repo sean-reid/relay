@@ -11,14 +11,14 @@ from fake_github import APP_ID, FakeGitHub, private_pem
 from slice_support import scripted, submit_local_slice
 from typer.testing import CliRunner
 
-import relay_cli.publish as publish_module
-import relay_cli.requested as requested
+import relay_publish.publish as publish_module
+import relay_publish.requested as requested
 from relay_cli.main import app
-from relay_cli.publish import WORKSPACE_REPOSITORY, branch_name
 from relay_controller.local import carry
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
+from relay_publish.publish import WORKSPACE_REPOSITORY, branch_name
 from relay_store.backend import file_backend
 from relay_store.gitio import GitError
 from relay_store.local import LocalStore
@@ -164,7 +164,7 @@ def test_the_pass_goes_on_after_a_run_raises_something_unexpected(
             raise GitError("fatal: /private/tmp/secret/place is not a repository")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr("relay_cli.requested.publish_run", flaky)
+    monkeypatch.setattr("relay_publish.requested.publish_run", flaky)
     failed, said, warned = go(machine)
     assert failed
     assert [line.split()[0] for line in said] == [machine.carried, broken.run_id]

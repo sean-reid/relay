@@ -1,8 +1,8 @@
 from typing import Any
 
-from relay_cli.pulltext import title
 from relay_domain.conventional import ChangeType
 from relay_domain.manifest import Task, TaskKind
+from relay_publish.pulltext import title
 
 RUN = "0123456789abcdef"
 

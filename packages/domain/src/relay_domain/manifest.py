@@ -36,6 +36,17 @@ class Autonomy(StrEnum):
 class Publication(StrEnum):
     AUTO_MERGE_AFTER_CHECKS = "auto_merge_after_checks"
     PULL_REQUEST_ONLY = "pull_request_only"
+    ON_REQUEST = "on_request"
+
+
+def publishes_automatically(publication: Publication) -> bool:
+    """Whether a run's result is published without the owner asking.
+
+    Automatic means relay pushes the branch and opens the pull request when the run's checks
+    pass; on request means the owner asks first. Relay never merges into the target branch
+    under any value.
+    """
+    return publication is not Publication.ON_REQUEST
 
 
 class Source(Contract):

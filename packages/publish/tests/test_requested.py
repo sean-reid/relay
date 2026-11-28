@@ -1,7 +1,7 @@
 import pytest
 
-from relay_cli.publish import PublishError
-from relay_cli.scrub import MAX_SENTENCE, sentence
+from relay_publish.publish import PublishError
+from relay_publish.scrub import MAX_SENTENCE, sentence
 
 
 def said(message: str, hidden: tuple[tuple[str, str], ...] = ()) -> str:

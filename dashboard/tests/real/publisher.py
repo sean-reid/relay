@@ -15,10 +15,10 @@ from typing import Any
 
 from fake_github import APP_ID, FakeGitHub, private_pem
 
-from relay_cli.publish import branch_name
-from relay_cli.requested import publish_requested
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import RunState
+from relay_publish.publish import branch_name
+from relay_publish.requested import publish_requested
 from relay_store.backend import Backend
 
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
