@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from relay_cli.publish import Found, PublishError, PullState, located, parse_pulls, ranked
+from relay_publish.publish import Found, PublishError, PullState, located, parse_pulls, ranked
 
 A = "a" * 40
 B = "b" * 40

@@ -2,7 +2,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_cli.publish import Found, PullState, ranked
+from relay_publish.publish import Found, PullState, ranked
 
 
 @dataclass(frozen=True)
