@@ -78,7 +78,5 @@ def test_a_changed_statement_is_rejected_and_the_next_attempt_is_told_in_a_fixed
     )
     assert first.detail == "proof-statement failed (statement: changed)"
     assert second.state is AttemptState.ACCEPTED
-    assert [a.feedback for a in worker.assignments] == [
-        (),
-        ("proof-statement failed (statement: changed)",),
-    ]
+    told = [[(f.attempt, f.check_id, f.lines) for f in a.feedback] for a in worker.assignments]
+    assert told == [[], [(1, "proof-statement", ("statement: changed",))]]
