@@ -1,0 +1,181 @@
+{
+  "$defs": {
+    "Actor": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ActorKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "Actor",
+      "type": "object"
+    },
+    "ActorKind": {
+      "enum": [
+        "owner",
+        "api",
+        "controller",
+        "router",
+        "worker",
+        "verifier",
+        "broker",
+        "lifecycle"
+      ],
+      "title": "ActorKind",
+      "type": "string"
+    },
+    "Asker": {
+      "enum": [
+        "worker",
+        "controller"
+      ],
+      "title": "Asker",
+      "type": "string"
+    },
+    "QuestionKind": {
+      "enum": [
+        "conflict",
+        "scope",
+        "dependency",
+        "budget",
+        "stuck",
+        "other"
+      ],
+      "title": "QuestionKind",
+      "type": "string"
+    },
+    "QuestionState": {
+      "enum": [
+        "pending",
+        "answered"
+      ],
+      "title": "QuestionState",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A question of one run, from the attempt that asked it, until the owner answers.\n\n`question_id` is the task, the attempt number, and the position in that attempt, so it is\nunique in the run and the same attempt always derives the same ones.",
+  "properties": {
+    "answer": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Answer"
+    },
+    "answered_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Answered At"
+    },
+    "answered_by": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "asked_at": {
+      "format": "date-time",
+      "title": "Asked At",
+      "type": "string"
+    },
+    "asked_by": {
+      "$ref": "#/$defs/Asker"
+    },
+    "attempt_id": {
+      "minLength": 1,
+      "title": "Attempt Id",
+      "type": "string"
+    },
+    "choices": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 6,
+      "title": "Choices",
+      "type": "array"
+    },
+    "kind": {
+      "$ref": "#/$defs/QuestionKind"
+    },
+    "question_id": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,79}$",
+      "title": "Question Id",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/QuestionState",
+      "default": "pending"
+    },
+    "task_id": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "title": "Task Id",
+      "type": "string"
+    },
+    "text": {
+      "maxLength": 4000,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    },
+    "version": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "question_id",
+    "run_id",
+    "task_id",
+    "attempt_id",
+    "kind",
+    "text",
+    "asked_by",
+    "asked_at"
+  ],
+  "title": "Question",
+  "type": "object"
+}

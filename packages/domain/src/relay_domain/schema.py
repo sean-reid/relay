@@ -16,6 +16,7 @@ from relay_domain.leases import Lease
 from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest
 from relay_domain.publishing import PublishRequest
+from relay_domain.questions import Question
 from relay_domain.results import SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.summary import RunSummary
@@ -37,6 +38,7 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "attempt-record": AttemptRecord,
     "candidate-record": CandidateRecord,
     "publish-request": PublishRequest,
+    "question": Question,
     "run-summary": RunSummary,
 }
 

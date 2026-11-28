@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.base import Contract
 from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug
+from relay_domain.questions import AskedQuestion
 
 
 class ResultStatus(StrEnum):
@@ -46,6 +47,7 @@ class TaskResult(Contract):
     uncertainties: tuple[str, ...]
     proposed_decisions: tuple[ProposedDecision, ...]
     next_context: str
+    questions: tuple[AskedQuestion, ...] = ()
 
     @model_validator(mode="after")
     def _candidate_has_commit(self) -> Self:
