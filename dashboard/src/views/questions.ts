@@ -175,7 +175,12 @@ export function questionsScreen(ctx: Ctx): Screen {
   const anchor = (): void => {
     if (anchored || items === null) return;
     anchored = true;
-    const id = decodeURIComponent(location.hash.slice(1));
+    let id = "";
+    try {
+      id = decodeURIComponent(location.hash.slice(1));
+    } catch {
+      return;
+    }
     if (id === "") return;
     const target = [...cards.values()].find((card) => card.el.id === id);
     target?.el.scrollIntoView({ block: "start" });
