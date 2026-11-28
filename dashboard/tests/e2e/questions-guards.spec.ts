@@ -16,6 +16,7 @@ import {
   sendButton,
   sentBlock,
   tabTo,
+  tabs,
 } from "./questions-parts.ts";
 
 let ids: Asked;
@@ -214,7 +215,11 @@ test("an older list read that lands last cannot bring back a question answered e
   await quiesce(page);
   await expect(cards(page)).toHaveCount(2);
   await expect(cardOf(page, "durations-weeks")).toHaveCount(0);
+  await expect(cards(page)).toHaveCount(2);
   await expect(page.getByText("2 questions waiting")).toBeVisible();
+  await expect(live(page)).toHaveText(
+    "That question was already answered. The list could not be reloaded yet.",
+  );
 });
 
 test("two answers in a row are each announced, even in the same words", async ({ page }) => {
@@ -314,4 +319,105 @@ test("a question that cannot be read says so and drops out of the list", async (
   await expect(cards(page)).toHaveCount(3);
   await expect(page.locator("[data-key='damaged']")).toContainText("1 question could not be read");
   await expect(page.locator("[role='alert']")).toHaveCount(0);
+});
+
+test("the tab count follows next through an empty first page", async ({ page }) => {
+  await page.route(listUrl, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const url = new URL(route.request().url());
+    const later = url.searchParams.has("before");
+    url.searchParams.delete("before");
+    const real = await route.fetch({ url: url.toString() });
+    const body = (await real.json()) as { items: unknown[]; next: string | null };
+    const json = later
+      ? { ...body, items: body.items.slice(0, 2), next: null }
+      : { ...body, items: [], next: "second" };
+    await route.fulfill({
+      response: real,
+      json,
+      headers: { ...real.headers(), "Access-Control-Allow-Origin": "*" },
+    });
+  });
+  await signIn(page, "/");
+  await expect(page.locator(".badge")).toHaveText("2");
+  await expect(
+    page
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: "Questions, 2 waiting", exact: true }),
+  ).toBeVisible();
+});
+
+test("an API without the questions route hides the tab count and is asked once", async ({
+  page,
+}) => {
+  await page.clock.install();
+  let calls = 0;
+  await injectApi(
+    page,
+    listUrl,
+    404,
+    { error: { code: "not_found", message: "There is no such route." } },
+    {},
+    () => {
+      calls += 1;
+    },
+  );
+  await signIn(page, "/");
+  await expect.poll(() => calls).toBe(1);
+  for (let turn = 0; turn < 4; turn += 1) await page.clock.fastForward(60_000);
+  await quiesce(page);
+  expect(calls).toBe(1);
+  await expect(page.locator(".badge")).toBeHidden();
+});
+
+test("the tab count comes back after the route does, without a reload", async ({ page }) => {
+  let broken = true;
+  await page.route(listUrl, async (route) => {
+    if (broken && route.request().method() === "GET") {
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        headers: { "Access-Control-Allow-Origin": "*" },
+        body: JSON.stringify({ error: { code: "not_found", message: "There is no such route." } }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await signIn(page, "/");
+  await expect(page.locator(".badge")).toBeHidden();
+  broken = false;
+  await tabs(page)
+    .getByRole("link", { name: /^Questions/ })
+    .click();
+  await expect(cards(page)).toHaveCount(4);
+  await expect(page.locator(".badge")).toHaveText("4");
+  await answeredElsewhere(ids.plain, "api-1-1", "Done already");
+  await tabs(page).getByRole("link", { name: "Runs" }).click();
+  await expect(page.locator(".badge")).toHaveText("3");
+});
+
+test("pages left unread are not called nothing waiting", async ({ page }) => {
+  await page.route(listUrl, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const url = new URL(route.request().url());
+    const cursor = String(Number(url.searchParams.get("before") ?? "0") + 1);
+    url.searchParams.delete("before");
+    const real = await route.fetch({ url: url.toString() });
+    const body = (await real.json()) as { items: unknown[] };
+    await route.fulfill({
+      response: real,
+      json: { ...body, items: [], next: cursor },
+      headers: { ...real.headers(), "Access-Control-Allow-Origin": "*" },
+    });
+  });
+  await signIn(page, "/questions");
+  await expect(page.getByText("More questions are waiting than this page shows.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Nothing is waiting" })).toHaveCount(0);
 });

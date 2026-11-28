@@ -39,14 +39,29 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
   } & Record<string, unknown>;
   expect(Object.keys(body).sort()).toEqual([
     "candidate",
+    "damaged",
     "publish_request",
     "pull_request",
+    "questions",
     "run",
     "tasks",
   ]);
+  expect(body["questions"]).toEqual([]);
+  expect(body["damaged"]).toEqual([]);
   for (const task of body.tasks) {
     for (const attempt of task.attempts) expect("evidence" in attempt).toBe(true);
   }
+
+  const waiting = await request.get(`${urls.api}/questions?limit=50`, { headers });
+  expect(waiting.status()).toBe(200);
+  const asked = (await waiting.json()) as Record<string, unknown>;
+  expect(Object.keys(asked).sort()).toEqual(["damaged", "items", "next"]);
+  expect(asked["items"]).toEqual([]);
+  expect(asked["damaged"]).toEqual([]);
+  expect(asked["next"]).toBeNull();
+  const ofRun = await request.get(`${urls.api}/runs/${ids.publishing}/questions`, { headers });
+  const kept = (await ofRun.json()) as Record<string, unknown>;
+  expect(Object.keys(kept).sort()).toEqual(["damaged", "items"]);
 
   const unknown = await request.get(`${urls.api}/runs/99999999-aaaa-4aaa-8aaa-000000000009`, {
     headers,

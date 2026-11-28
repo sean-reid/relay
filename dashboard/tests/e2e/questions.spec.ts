@@ -245,10 +245,11 @@ test("the 3000-character question is cut to 12 lines with a button, and opens wh
   await signIn(page, "/questions");
   const card = cardOf(page, "config-loader");
   const text = card.locator(".q-text").first();
-  const toggle = card.getByRole("button", { name: /^Show (all|less)$/ });
+  const toggle = card.getByRole("button", { name: /^Show (all|less) for / });
   await expect(text).toContainText("The configuration loader reads three files");
   expect(((await text.textContent()) ?? "").length).toBe(3000);
   await expect(toggle).toHaveText("Show all");
+  await expect(toggle).toHaveAccessibleName("Show all for config-loader \u00b7 api");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(toggle).toHaveAttribute("aria-controls", /question-.*-q$/);
   await tall(toggle);
@@ -267,6 +268,7 @@ test("the 3000-character question is cut to 12 lines with a button, and opens wh
 
   await toggle.click();
   await expect(toggle).toHaveText("Show less");
+  await expect(toggle).toHaveAccessibleName("Show less for config-loader \u00b7 api");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await tall(toggle);
   const whole = await text.evaluate((el) => ({
@@ -291,7 +293,7 @@ test("a question that fits is never cut and has no button", async ({ page }) => 
   await expect(cards(page)).toHaveCount(4);
   for (const project of ["durations-weeks", "iso-durations", "durations-parse"]) {
     const card = cardOf(page, project);
-    await expect(card.getByRole("button", { name: /^Show (all|less)$/ })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: /^Show (all|less)/ })).toHaveCount(0);
     const text = card.locator(".q-text").first();
     expect(await text.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
   }
