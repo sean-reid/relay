@@ -13,6 +13,7 @@ from relay_publish.github_app import ApiError, AppConfig, AppSession, configurat
 from relay_publish.publish import WORKSPACE_REPOSITORY, Published, PublishError
 from relay_publish.publish import publish as publish_run
 from relay_publish.scrub import sentence
+from relay_publish.tokens import RepositoryUnavailableError
 from relay_store.backend import Backend
 from relay_store.records import every_run
 
@@ -62,12 +63,20 @@ def publish_as_app(
             session.close()
 
 
+def _count(number: int, unit: str, about: bool) -> str:
+    if number == 1:
+        return f"1 {unit}"
+    return f"{'about ' if about else ''}{number} {unit}s"
+
+
 def _wait_in_words(seconds: float) -> str:
+    if seconds > 24 * 3600:
+        return "about a day"
     if seconds < 60:
-        return f"{max(math.ceil(seconds), 1)} seconds"
+        return _count(max(math.ceil(seconds), 1), "second", False)
     if seconds < 3600:
-        return f"about {math.ceil(seconds / 60)} minutes"
-    return f"about {math.ceil(seconds / 3600)} hours"
+        return _count(math.ceil(seconds / 60), "minute", True)
+    return _count(math.ceil(seconds / 3600), "hour", True)
 
 
 def _problem(error: PublishError, hidden: tuple[tuple[str, str], ...]) -> str:
@@ -141,6 +150,10 @@ def publish_requested(
                     problem = MOVED
                 elif isinstance(error, PublishError):
                     problem = _problem(error, hidden)
+                    if isinstance(error, RepositoryUnavailableError) and (
+                        dead := held.pop(run.repository, None)
+                    ):
+                        dead.close()
                 else:
                     problem = UNEXPECTED
                     warn(f"{run.run_id}  {type(error).__name__}: {sentence(error, hidden)}")

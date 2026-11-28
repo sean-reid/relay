@@ -321,3 +321,41 @@ def test_sessions_the_caller_keeps_share_one_token_across_runs_and_passes(
     assert len(machine.github.minted) == 1
     go(machine, sessions=kept)
     assert len(machine.github.minted) == 1
+
+
+def test_a_pull_request_opened_before_the_connection_dropped_is_found_not_opened_again(
+    machine: Machine,
+) -> None:
+    machine.github.drop_after_create = 1
+    run = machine.store.run(machine.carried)
+    ask(machine, run)
+    failed, said, _ = go(machine)
+    assert failed
+    assert "could not be reached" in said[0]
+    assert len(machine.github.pulls) == 1
+    pushed = subprocess.run(
+        ["git", "-C", str(machine.remote), "rev-parse", f"refs/heads/{branch_name(run.run_id)}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    machine.github.pulls[0]["head"]["sha"] = pushed
+    ask(machine, machine.store.run(machine.carried))
+    failed, said, _ = go(machine)
+    assert not failed, said
+    assert said[0].endswith(machine.github.pulls[0]["html_url"])
+    posts = [seen for seen in machine.github.requests if seen.method == "POST"]
+    assert [seen.path for seen in posts].count(f"/repos/{run.repository}/pulls") == 1
+    assert machine.store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
+
+
+def test_a_session_for_a_repository_the_app_left_is_dropped_from_the_kept_mapping(
+    machine: Machine,
+) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    machine.github.installed.clear()
+    kept: dict[str, AppSession] = {}
+    failed, said, _ = go(machine, sessions=kept)
+    assert failed
+    assert "not installed" in said[0]
+    assert kept == {}
