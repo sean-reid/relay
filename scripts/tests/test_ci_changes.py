@@ -114,3 +114,10 @@ def test_ci_runs_on_pull_requests_weekly_and_by_hand_and_not_on_every_push() -> 
     assert set(triggers) == {"pull_request", "schedule", "workflow_dispatch"}
     assert triggers["pull_request"] == {"branches": ["main"]}
     assert [entry["cron"] for entry in triggers["schedule"]] == ["17 9 * * 1"]
+
+
+def test_a_run_with_no_base_commit_turns_every_group_on() -> None:
+    steps = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "paths")
+    assert "echo .github/workflows/ci.yml | python3 scripts/ci_changes.py" in script
+    assert ci_changes.needed([".github/workflows/ci.yml"]) == ALL
