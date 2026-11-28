@@ -16,6 +16,7 @@ from relay_domain.identifiers import (
     VersionedRef,
     fold,
     glob_covers,
+    may_write,
 )
 from relay_domain.manifest import RunManifest, TaskKind
 
@@ -38,6 +39,19 @@ class CheckAdapter(StrEnum):
     CLAIM_MAP = "claim_map"
 
 
+LEAN_ADAPTERS = frozenset(
+    {
+        CheckAdapter.LEAN_BUILD,
+        CheckAdapter.LEAN_AXIOMS,
+        CheckAdapter.LEAN_CHALLENGE,
+        CheckAdapter.LEAN_RECHECK,
+    }
+)
+
+
+HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
+
+
 class CheckDefinition(Contract):
     id: Slug
     adapter: CheckAdapter
@@ -51,14 +65,21 @@ class CheckDefinition(Contract):
     allowed_axioms: tuple[str, ...] = ()
     protected_paths: tuple[RelativeGlob, ...] = ()
     held_out: RelativePath | None = None
+    proof_file: RelativePath | None = None
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
-        if self.held_out is not None and self.adapter is not CheckAdapter.COMMAND:
-            raise ValueError(f"check {self.id} holds out files but is not a command check")
+        if self.held_out is not None and self.adapter not in HOLDS_OUT:
+            raise ValueError(f"check {self.id} holds out files but is not a command or challenge")
+        if self.adapter is CheckAdapter.LEAN_CHALLENGE and self.held_out is None:
+            raise ValueError(f"challenge check {self.id} needs a held-out trusted file")
+        if (self.adapter in LEAN_ADAPTERS) != (self.proof_file is not None):
+            raise ValueError(
+                f"check {self.id} needs a proof file if and only if it is a Lean check"
+            )
         if self.feedback_pattern is not None:
-            if self.held_out is None:
+            if self.held_out is None or self.adapter is not CheckAdapter.COMMAND:
                 raise ValueError(f"check {self.id} has a feedback pattern without held-out files")
             try:
                 re.compile(self.feedback_pattern)
@@ -113,6 +134,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"{task.trusted_target}"
             )
     problems += _unwritable_problems(manifest, defined)
+    problems += _lean_problems(manifest, defined)
     for check in acceptance.checks:
         if check.target is None:
             continue
@@ -123,6 +145,33 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                         f"task {task.id} may write {pattern}, which covers the target "
                         f"{check.target} of check {check.id}"
                     )
+    return problems
+
+
+def _lean_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
+    """Lean checks of one task read one proof file in one environment, and the file is writable."""
+    problems: list[str] = []
+    for task in manifest.tasks:
+        lean = [
+            defined[check_id]
+            for check_id in task.acceptance_checks
+            if check_id in defined and defined[check_id].adapter in LEAN_ADAPTERS
+        ]
+        if not lean:
+            continue
+        if len({check.proof_file for check in lean}) > 1:
+            problems.append(f"the Lean checks of task {task.id} name different proof files")
+        if len({check.environment for check in lean}) > 1:
+            problems.append(f"the Lean checks of task {task.id} run in different environments")
+        challenges = sum(check.adapter is CheckAdapter.LEAN_CHALLENGE for check in lean)
+        verifying = any(check.adapter is not CheckAdapter.LEAN_BUILD for check in lean)
+        if challenges > 1 or (verifying and challenges == 0):
+            problems.append(
+                f"task {task.id} needs exactly one challenge beside its verifying checks"
+            )
+        proof_file = lean[0].proof_file
+        if proof_file is not None and not may_write(task.writable_paths, proof_file):
+            problems.append(f"task {task.id} may not write its proof file {proof_file}")
     return problems
 
 

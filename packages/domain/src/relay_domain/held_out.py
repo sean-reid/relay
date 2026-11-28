@@ -4,7 +4,7 @@ import posixpath
 import re
 from collections.abc import Iterable, Sequence
 
-from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
+from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
 from relay_domain.bundle import (
     ATTACHMENTS_DIR,
     DECISIONS_FILE,
@@ -64,6 +64,7 @@ def held_out_problems(
         if not found:
             problems.append(f"check {check.id} holds out {check.held_out}, which has no files")
         problems += _argv_problems(check, found)
+        problems += _trusted_problems(check, found)
         problems += _case_problems(check, found)
         for entry in found.values():
             if entry.path in reserved or within(entry.path, ATTACHMENTS_DIR):
@@ -79,6 +80,18 @@ def held_out_problems(
     problems += _directory_problems(held)
     problems += _landing_problems(held, files)
     return problems
+
+
+def _trusted_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list[str]:
+    """A challenge holds out exactly its trusted file, at its target, with the pinned hash."""
+    if check.adapter is not CheckAdapter.LEAN_CHALLENGE or not found:
+        return []
+    entry = found.get(check.target or "")
+    if len(found) != 1 or entry is None:
+        return [f"challenge check {check.id} must hold out exactly its target {check.target}"]
+    if entry.sha256 != check.target_sha256:
+        return [f"challenge check {check.id} pins a hash that is not the bundle's {check.target}"]
+    return []
 
 
 def _argv_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list[str]:
@@ -129,7 +142,7 @@ def _landing_problems(held: Sequence[CheckDefinition], files: Sequence[BundleFil
 def held_out_warnings(acceptance: AcceptanceManifest) -> list[str]:
     warnings: list[str] = []
     for check in acceptance.checks:
-        if check.held_out is None:
+        if check.held_out is None or check.adapter is not CheckAdapter.COMMAND:
             continue
         if not check.protected_paths:
             warnings.append(

@@ -42,7 +42,7 @@ def test_a_proof_task_is_checked_against_its_own_trusted_target(
     acceptance = AcceptanceManifest.model_validate(acceptance_data)
     assert bundle_problems(manifest, acceptance) == [
         "proof task lean-proof has no challenge check against its trusted target "
-        "challenges/reachability.json"
+        "challenges/Reachability.lean"
     ]
 
 

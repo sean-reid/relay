@@ -60,6 +60,7 @@ def handoff(repo: Repo) -> Path:
     directory.mkdir(parents=True)
     for name in ("run.yaml", "acceptance.json"):
         shutil.copy(REFERENCE / name, directory / name)
+    shutil.copytree(REFERENCE / "heldout", directory / "heldout")
     (directory / "brief.md").write_text("# Goal\n\nImplement the reachability API.\n")
     digest = hashlib.sha256((repo.root / "src/lib.rs").read_bytes()).hexdigest()
     context = {

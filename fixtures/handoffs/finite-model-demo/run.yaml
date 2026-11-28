@@ -39,12 +39,12 @@ tasks:
   - id: lean-proof
     kind: lean_proof
     depends_on: []
-    environment: lean@project
+    environment: lean@4.36.0
     goal: "Prove the fixed reachability lemma in the trusted challenge."
     writable_paths: ["Formal/**"]
     model_budget_usd: "8.00"
     route_policy: proof-engineering@1
-    trusted_target: challenges/reachability.json
+    trusted_target: challenges/Reachability.lean
     acceptance_checks: [lean-build, lean-challenge]
   - id: documentation
     kind: documentation

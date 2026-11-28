@@ -173,7 +173,7 @@ def test_a_three_task_cycle_is_found(run_data: dict[str, Any]) -> None:
         RunManifest.model_validate(run_data)
 
 
-@pytest.mark.parametrize("pattern", ["challenges", "Challenges/*", "**/*.json", "*"])
+@pytest.mark.parametrize("pattern", ["challenges", "Challenges/*", "**/*.lean", "*"])
 def test_no_spelling_of_write_access_reaches_the_trusted_target(
     run_data: dict[str, Any], pattern: str
 ) -> None:

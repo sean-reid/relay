@@ -34,6 +34,7 @@ def test_a_clean_checkout_prepares_a_complete_bundle(repo: Repo, handoff: Path) 
         "brief.md",
         "context.json",
         "decisions.jsonl",
+        "heldout/lean/challenges/Reachability.lean",
         "run.yaml",
         "source.bundle",
         "source.json",

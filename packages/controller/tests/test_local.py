@@ -255,6 +255,7 @@ def test_a_check_with_no_local_verifier_never_passes(
             "version": 1,
             "environment": "lean@project",
             "timeout_seconds": 30,
+            "proof_file": "cli/main.txt",
         }
 
     run_id = submit_slice(acceptance=lean)
