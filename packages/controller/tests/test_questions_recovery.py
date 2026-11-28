@@ -271,17 +271,36 @@ def test_a_second_wait_shifts_the_deadline_by_that_wait_only(backend: Backend, r
     )
 
 
+def test_time_after_the_answer_before_the_run_resumes_is_not_credited(
+    backend: Backend, repo: Repo
+) -> None:
+    clock = Ticking()
+    run = Slice(backend, repo, clock)
+    first = run.carry(asking())
+    clock.wait(timedelta(hours=2))
+    answered = run.answer("a").answered_at
+    assert answered is not None
+    asked = run.questions[0].asked_at
+    clock.wait(timedelta(hours=6))
+    resumed = run.carry(asking())
+    assert resumed.state is RunState.PUBLISHING
+    assert resumed.deadline_at == first.deadline_at + (answered - asked)
+    assert resumed.deadline_at - first.deadline_at < timedelta(hours=3)
+
+
 def test_a_wait_while_another_task_kept_the_run_running_is_credited(
     backend: Backend, repo: Repo
 ) -> None:
     clock = Ticking()
     run = Slice(backend, repo, clock)
     script = altered(api=(ASK, *GOOD.tasks["api"]))
+    slow_from: list[datetime] = []
 
     def worker(workspace: Workspace) -> Worker:
         class Slow(Recording):
             def work(self, assignment: Assignment) -> TaskResult:
                 if assignment.task.id == "cli":
+                    slow_from.append(clock())
                     clock.wait(timedelta(hours=5))
                 return super().work(assignment)
 
@@ -301,6 +320,8 @@ def test_a_wait_while_another_task_kept_the_run_running_is_credited(
     first = carry_again()
     assert first.state is RunState.NEEDS_INPUT
     asked = run.questions[0].asked_at
+    assert slow_from
+    assert asked < slow_from[0]
     answered = run.answer("a").answered_at
     assert answered is not None
     assert answered - asked >= timedelta(hours=5)
