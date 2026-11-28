@@ -93,6 +93,8 @@ class DockerSandbox:
         image: str,
         *,
         memory: str = "2g",
+        tmp_size: str = "512m",
+        home_size: str = "256m",
         pids_limit: int = 512,
         max_bytes: int = 256 << 20,
         max_entries: int = 20_000,
@@ -102,6 +104,8 @@ class DockerSandbox:
             raise ValueError(f"{image!r} is not an image name")
         self._image = image
         self._memory = memory
+        self._tmp_size = tmp_size
+        self._home_size = home_size
         self._pids = pids_limit
         self._limits = Limits(max_bytes, max_entries)
         self._max_log = max_log_bytes
@@ -256,8 +260,8 @@ class DockerSandbox:
             *("--pids-limit", str(self._pids)),
             *("--memory", self._memory, "--memory-swap", self._memory),
             *("--read-only", "--init"),
-            *("--tmpfs", "/tmp:rw,nosuid,nodev,exec,mode=1777,size=512m"),
-            *("--tmpfs", f"{HOME}:rw,nosuid,nodev,exec,mode=1777,size=256m"),
+            *("--tmpfs", f"/tmp:rw,nosuid,nodev,exec,mode=1777,size={self._tmp_size}"),
+            *("--tmpfs", f"{HOME}:rw,nosuid,nodev,exec,mode=1777,size={self._home_size}"),
         ]
         for mount in mounts:
             options += ["--mount", mount.option()]

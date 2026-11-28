@@ -5,7 +5,10 @@ import subprocess
 from pathlib import Path
 
 UNMOUNTABLE = frozenset(',"\n\r')
-DOCKERFILE = Path(__file__).resolve().parents[4] / "images" / "python" / "Dockerfile"
+IMAGES = Path(__file__).resolve().parents[4] / "images"
+DOCKERFILE = IMAGES / "python" / "Dockerfile"
+IMAGE_NAME = "relay-python"
+BUILD_TIMEOUT_SECONDS = 3 * 3600
 
 
 class SandboxError(Exception):
@@ -38,14 +41,19 @@ def available() -> bool:
     return True
 
 
-def image_tag(dockerfile: Path = DOCKERFILE) -> str:
-    digest = hashlib.sha256(dockerfile.read_bytes()).hexdigest()[:16]
-    return f"relay-python:{digest}"
+def image_tag(dockerfile: Path = DOCKERFILE, name: str = IMAGE_NAME) -> str:
+    """The tag for an image, derived from its Dockerfile and any other file in its directory."""
+    digest = hashlib.sha256(dockerfile.read_bytes())
+    for path in sorted(dockerfile.parent.rglob("*")):
+        if path.is_file() and path != dockerfile:
+            digest.update(path.relative_to(dockerfile.parent).as_posix().encode())
+            digest.update(path.read_bytes())
+    return f"{name}:{digest.hexdigest()[:16]}"
 
 
-def build_image(dockerfile: Path = DOCKERFILE) -> str:
-    """Build the sandbox image unless its tag, derived from the Dockerfile's content, exists."""
-    tag = image_tag(dockerfile)
+def build_image(dockerfile: Path = DOCKERFILE, name: str = IMAGE_NAME) -> str:
+    """Build the sandbox image unless its tag, derived from the directory's content, exists."""
+    tag = image_tag(dockerfile, name)
     if docker("image", "inspect", "--format", "{{.Id}}", tag, check=False).strip():
         return tag
     docker(
@@ -56,6 +64,6 @@ def build_image(dockerfile: Path = DOCKERFILE) -> str:
         "--file",
         str(dockerfile),
         str(dockerfile.parent),
-        timeout=1800,
+        timeout=BUILD_TIMEOUT_SECONDS,
     )
     return tag
