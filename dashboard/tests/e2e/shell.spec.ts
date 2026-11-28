@@ -5,22 +5,6 @@ test.beforeEach(async () => {
   await seedDefault();
 });
 
-const UNAVAILABLE = [["Questions", "/questions", "does not list questions"]] as const;
-
-for (const [name, path, reason] of UNAVAILABLE) {
-  test(`${name} says plainly that it is not available yet`, async ({ page }, info) => {
-    await signIn(page);
-    await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name }).click();
-    await expect(page).toHaveURL(new RegExp(`${path}$`));
-    await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
-    await expect(page.getByText(/This screen is not available yet/)).toContainText(reason);
-    await expect(page.locator("main button:not(.quiet), main input, main select")).toHaveCount(0);
-    await expect(page.locator(".badge")).toHaveCount(0);
-    await shot(page, info, name.toLowerCase());
-    await expectAccessible(page);
-  });
-}
-
 test("the tab bar marks the current screen and keeps Runs current on a run", async ({ page }) => {
   await signIn(page);
   const tabs = page.getByRole("navigation", { name: "Primary" });
