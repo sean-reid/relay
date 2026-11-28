@@ -74,6 +74,8 @@ def carry(
     waits out a backoff, and `notifier` hears when it keeps failing. A run whose only ready
     tasks are backing off is returned as it is, still running; `wake` says when to come back.
 
+    `ControllerError` propagates to the caller.
+
     A running run past its deadline, counted from the questions it holds, has its open tasks
     cancelled and ends through the usual rules; accepted work is kept.
 
@@ -227,7 +229,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         elif verdict.transient:
             self._retry_infrastructure(record, attempt.detail)
         elif attempt.failure_category is FailureCategory.INFRASTRUCTURE:
-            self._block(record, attempt.detail)
+            self._unfit(record, attempt.detail)
         else:
             self._retry_semantic(record, attempt.detail)
 
@@ -414,7 +416,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             if verdict.transient:
                 self._retry_infrastructure(record, detail)
             else:
-                self._block(record, detail)
+                self._unfit(record, detail)
             return
         try:
             merged = self._merged(record.task_id, candidate)

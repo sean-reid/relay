@@ -22,6 +22,8 @@ class Notice:
 
 
 class Notifier(Protocol):
+    """Hears of a task that keeps failing. A crash between a task's move and its notice loses that one notice."""
+
     def notify(self, notice: Notice) -> None: ...
 
 

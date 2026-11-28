@@ -5,10 +5,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from enduring_support import HOUR2, Heard, api, default_limits, go
 from question_support import Ticking
-from slice_support import GOOD, Submit, altered, scripted
+from slice_support import GOOD, Submit, altered
 
-from bundle_fixture import seam
 from relay_controller.enduring import (
     FIRST_BACKOFF,
     MAX_BACKOFF,
@@ -18,46 +18,12 @@ from relay_controller.enduring import (
     notice_due,
     wake,
 )
-from relay_controller.local import _Session, carry
+from relay_controller.local import _Session
 from relay_controller.notices import NOTICES, Notice
-from relay_controller.scripted import Script, Step
+from relay_controller.scripted import Step
 from relay_domain.manifest import Task
-from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, TaskState
-from relay_domain.tasks import TaskRecord
 from relay_store.local import LocalStore
-
-HOUR2 = timedelta(hours=2)
-
-
-RETRY = altered(api=GOOD.tasks["api"] * 8)
-
-
-def default_limits(run: dict[str, Any]) -> None:
-    run["execution"].update(max_infrastructure_retries=2, deadline_hours=720)
-
-
-class Heard:
-    def __init__(self) -> None:
-        self.notices: list[Notice] = []
-
-    def notify(self, notice: Notice) -> None:
-        self.notices.append(notice)
-
-
-def go(
-    store: LocalStore,
-    run_id: str,
-    clock: Ticking,
-    script: Script = RETRY,
-    **options: Any,
-) -> RunRecord:
-    return carry(*seam(store), run_id, scripted(script), clock, **options)
-
-
-def api(store: LocalStore, run_id: str) -> TaskRecord:
-    (found,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
-    return found
 
 
 def interrupt_api(patched: pytest.MonkeyPatch) -> None:
@@ -156,7 +122,7 @@ def test_a_task_is_not_started_before_its_backoff_has_passed(
     assert run.state is RunState.RUNNING
     waiting = api(store, run_id)
     assert (waiting.state, waiting.attempts) == (TaskState.READY, 1)
-    due = not_before(waiting)
+    due = not_before(waiting, store.attempts(run_id, "api"))
     assert due == waiting.updated_at + FIRST_BACKOFF
     clock.now = due + timedelta(seconds=1)
     run = go(store, run_id, clock, enduring=True, notifier=Heard())
@@ -193,11 +159,9 @@ def test_wake_is_the_earliest_end_of_a_backoff_still_running(
 ) -> None:
     run_id, clock = interrupted_once(store, submit_slice, monkeypatch)
     go(store, run_id, clock, enduring=True, notifier=Heard())
-    held = store.tasks(run_id)
     due = api(store, run_id).updated_at + FIRST_BACKOFF
-    assert wake(held, clock.now) == due
-    assert wake(held, due) is None
-    assert wake([t for t in held if t.task_id != "api"], clock.now) is None
+    assert wake(store, run_id, clock.now) == due
+    assert wake(store, run_id, due) is None
 
 
 def test_one_notice_at_the_threshold_survives_a_restart_and_the_next_comes_at_the_doubling(
