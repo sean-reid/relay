@@ -4,9 +4,9 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from relay_domain.questions import Question
-from relay_store.errors import StoreError
+from relay_store.errors import DamagedQuestionError
 from relay_store.fsio import dump, replace
-from relay_store.question_rules import position, position_ids
+from relay_store.question_rules import QUESTION_ID, position, position_ids
 from relay_store.records import QuestionPage, check_limit, decode_cursor, encode_cursor
 
 DIRECTORY = "questions"
@@ -18,12 +18,15 @@ def path_of(run_directory: Path, question_id: str) -> Path:
 
 
 def read_one(run_directory: Path, question_id: str) -> Question | None:
+    """The question, None when there is none or the id is not one a question can have."""
+    if QUESTION_ID.fullmatch(question_id) is None:
+        return None
     try:
         return Question.model_validate_json(path_of(run_directory, question_id).read_text("utf-8"))
     except FileNotFoundError:
         return None
     except (ValueError, OSError):
-        raise StoreError(
+        raise DamagedQuestionError(
             f"question {question_id} of run {run_directory.name} is damaged and cannot be read"
         ) from None
 

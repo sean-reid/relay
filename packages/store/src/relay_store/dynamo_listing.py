@@ -3,10 +3,11 @@
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from pydantic import ValidationError
+
 from relay_domain.runs import RunRecord
-from relay_store.dynamo_io import read
-from relay_store.dynamo_items import CURSOR_FIELDS, INDEX_NAME, INDEX_PARTITION, Item, s
-from relay_store.dynamo_summary import batch_get
+from relay_store.dynamo_io import batch_get, read
+from relay_store.dynamo_items import CURSOR_FIELDS, INDEX_NAME, INDEX_PARTITION, Item, run_pk, s
 from relay_store.errors import InvalidCursorError
 from relay_store.records import (
     RunPage,
@@ -29,12 +30,16 @@ def runs(db: "DynamoRecords", limit: int, before: str | None) -> RunPage:
 
 
 def by_id(db: "DynamoRecords", run_ids: Sequence[str]) -> dict[str, RunRecord]:
-    """The runs of the ids, in batches; an id with no run is left out."""
-    found = (
-        RunRecord.model_validate_json(item["record"]["S"])
-        for item in batch_get(db.client, db.table_name, run_ids, "RUN", db._deadline())
-    )
-    return {record.run_id: record for record in found}
+    """The runs of the ids, in batches; an id with no run, or a run that does not load, is left out."""
+    found: dict[str, RunRecord] = {}
+    for item in batch_get(db.client, db.table_name, run_ids, "RUN", db._deadline()):
+        try:
+            record = RunRecord.model_validate_json(item["record"]["S"])
+        except (KeyError, ValidationError):
+            continue
+        if run_pk(record.run_id) == item["pk"]["S"]:
+            found[record.run_id] = record
+    return found
 
 
 def index_page(

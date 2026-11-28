@@ -49,3 +49,7 @@ class UnknownQuestionError(StoreError):
 
 class AlreadyAnsweredError(StoreError):
     pass
+
+
+class DamagedQuestionError(StoreError):
+    pass

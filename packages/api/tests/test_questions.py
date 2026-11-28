@@ -8,7 +8,7 @@ from idp_fixture import SUB, FakeIdp
 
 from api_server import READ_ONLY, WRITE_ONLY, access_token, call, queue_upload
 from bundle_fixture import Bundle
-from records_fixture import T0, damage
+from records_fixture import T0, damage, damage_run
 from relay_domain.questions import (
     DROP,
     AskedQuestion,
@@ -376,3 +376,65 @@ def test_question_text_and_answers_are_never_logged(
         call(api, idp, "GET", "/questions")
     ours = [r.getMessage() for r in caplog.records if r.name.startswith("relay_api")]
     assert "secret" not in " ".join(ours)
+
+
+def test_a_question_whose_run_does_not_load_is_named_and_an_empty_page_still_has_next(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    broken, sound = make_run(api, idp, bundle, "a"), make_run(api, idp, bundle, "b")
+    lost = ask(cloud, broken, "orphan", minutes=1)
+    kept = ask(cloud, sound, "kept", minutes=2)
+    damage_run(cloud.records, broken)
+
+    first = call(api, idp, "GET", "/questions?limit=1").json()
+    assert first["items"] == []
+    assert first["next"] is not None
+    assert first["damaged"] == [{"run_id": broken, "question_id": lost.question_id}]
+    second = call(api, idp, "GET", f"/questions?limit=1&before={first['next']}").json()
+    assert [item["question"]["question_id"] for item in second["items"]] == [kept.question_id]
+    assert second["next"] is None
+
+
+def test_a_question_whose_run_is_gone_is_named_too(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run_id = make_run(api, idp, bundle)
+    lost = ask(cloud, run_id)
+    records = cloud.records
+    assert isinstance(records, DynamoRecords)
+    records.client.delete_item(
+        TableName=records.table_name, Key={"pk": {"S": f"RUN#{run_id}"}, "sk": {"S": "RUN"}}
+    )
+    body = call(api, idp, "GET", "/questions").json()
+    assert body["items"] == []
+    assert body["damaged"] == [{"run_id": run_id, "question_id": lost.question_id}]
+
+
+def test_answering_a_damaged_question_is_a_409_that_names_no_text(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run_id = make_run(api, idp, bundle)
+    asked = ask(cloud, run_id, "secret wording")
+    damage(cloud.records, asked)
+    response = answer(api, idp, run_id, asked, "A")
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "damaged_question"
+    assert "secret wording" not in response.text
+    assert asked.question_id not in error["message"]
+    assert cloud.records.damaged_questions(run_id) == (asked.question_id,)
+
+
+@pytest.mark.parametrize("question_id", ["a%00b", "a%5Cb", "UPPER-1-1", "x" * 81, "%C3%A9"])
+def test_an_id_no_question_can_have_is_unknown_not_a_500(
+    api: str, idp: FakeIdp, bundle: Bundle, question_id: str
+) -> None:
+    run_id = make_run(api, idp, bundle)
+    response = call(
+        api,
+        idp,
+        "POST",
+        f"/runs/{run_id}/questions/{question_id}/answer",
+        json={"answer": "A", "expected_version": 0},
+    )
+    assert (response.status_code, response.json()["error"]["code"]) == (404, "unknown_question")

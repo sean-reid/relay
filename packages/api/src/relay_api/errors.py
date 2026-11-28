@@ -17,6 +17,7 @@ from starlette.responses import Response
 from relay_domain.events import StaleVersionError
 from relay_store.errors import (
     AlreadyAnsweredError,
+    DamagedQuestionError,
     IdempotencyConflictError,
     InvalidCursorError,
     NotPublishingError,
@@ -84,6 +85,10 @@ def from_store(error: Exception) -> ApiError:
         return ApiError(404, "unknown_question", "That run has no such question.")
     if isinstance(error, AlreadyAnsweredError):
         return ApiError(409, "already_answered", "The question was answered already.")
+    if isinstance(error, DamagedQuestionError):
+        return ApiError(
+            409, "damaged_question", "That question is stored in a form the API cannot read."
+        )
     if isinstance(error, UploadError):
         return ApiError(
             422, "upload_rejected", "The uploaded files do not match the index.", error.problems

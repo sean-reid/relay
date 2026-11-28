@@ -2,13 +2,13 @@
 
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from botocore.exceptions import ClientError, HTTPClientError, SSLError
 from botocore.exceptions import ConnectionError as BotoConnectionError
 
-from relay_store.dynamo_items import Item, names, require_fits, s
+from relay_store.dynamo_items import Item, names, require_fits, run_pk, s
 from relay_store.errors import StoreError, StoreUnavailableError
 
 if TYPE_CHECKING:
@@ -19,6 +19,7 @@ else:
     TransactWriteItemTypeDef = dict[str, Any]
 
 UNKNOWN = "Unknown"
+BATCH_LIMIT = 100
 NOT_THERE = "attribute_not_exists(#pk)"
 PAUSE_CAP_SECONDS = 0.5
 RETRY_CANCELLATIONS = {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"}
@@ -140,3 +141,28 @@ def read[T](deadline: float, call: Callable[[], T]) -> T:
             raise StoreUnavailableError("the table kept throttling a read")
         pause(turn)
         turn += 1
+
+
+def batch_get(
+    client: DynamoDBClient, table: str, run_ids: Sequence[str], sk: str, deadline: float
+) -> Iterator[Item]:
+    """The items at `sk` of each run, read in batches of at most 100 keys."""
+    unique = list(dict.fromkeys(run_ids))
+    for start in range(0, len(unique), BATCH_LIMIT):
+        pending: Any = [
+            {"pk": s(run_pk(run_id)), "sk": s(sk)} for run_id in unique[start : start + BATCH_LIMIT]
+        ]
+        turn = 0
+        while pending:
+            request = {table: {"Keys": pending, "ConsistentRead": True}}
+            response: Any = read(
+                deadline,
+                lambda request=request: client.batch_get_item(RequestItems=request),  # type: ignore[misc]
+            )
+            yield from response.get("Responses", {}).get(table, [])
+            pending = response.get("UnprocessedKeys", {}).get(table, {}).get("Keys", [])
+            if pending:
+                if time.monotonic() >= deadline:
+                    raise StoreUnavailableError("the table left items unread")
+                pause(turn)
+                turn += 1

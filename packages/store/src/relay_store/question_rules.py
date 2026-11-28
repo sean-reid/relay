@@ -10,11 +10,14 @@ from relay_domain.questions import Question, QuestionState
 from relay_store.errors import AlreadyAnsweredError, InvalidCursorError, UnknownQuestionError
 
 PENDING_PARTITION = "QUESTIONS"
+QUESTION_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 MAX_ASKED = 99
 _POSITION = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z#(?P<run>"
     + RUN_ID_PATTERN[1:-1]
-    + r")#(?P<question>[a-z0-9][a-z0-9-]{0,79})"
+    + r")#(?P<question>"
+    + QUESTION_ID.pattern
+    + ")"
 )
 
 

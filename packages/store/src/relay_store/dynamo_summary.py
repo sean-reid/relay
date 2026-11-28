@@ -1,13 +1,13 @@
-"""Run summaries in the DynamoDB table: a put beside the run, and a chunked batch read."""
+"""Run summaries in the DynamoDB table: a put beside the run and a batched read."""
 
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
 from relay_domain.summary import RunSummary
-from relay_store.dynamo_io import UNKNOWN, exists_write, pause, put_write, read, transact
+from relay_store.dynamo_io import UNKNOWN, batch_get, exists_write, pause, put_write, transact
 from relay_store.dynamo_items import Item, run_pk, s
 from relay_store.errors import StoreError, StoreUnavailableError, UnknownRunError
 
@@ -17,7 +17,6 @@ else:
     DynamoDBClient = Any
 
 SUMMARY_SK = "SUMMARY"
-BATCH_LIMIT = 100
 
 
 def save(client: DynamoDBClient, table: str, summary: RunSummary, deadline: float) -> None:
@@ -57,31 +56,6 @@ def load(
         if summary is not None:
             found[summary.run_id] = summary
     return found
-
-
-def batch_get(
-    client: DynamoDBClient, table: str, run_ids: Sequence[str], sk: str, deadline: float
-) -> Iterator[Item]:
-    """The items at `sk` of each run, read in batches of at most 100 keys."""
-    unique = list(dict.fromkeys(run_ids))
-    for start in range(0, len(unique), BATCH_LIMIT):
-        pending: Any = [
-            {"pk": s(run_pk(run_id)), "sk": s(sk)} for run_id in unique[start : start + BATCH_LIMIT]
-        ]
-        turn = 0
-        while pending:
-            request = {table: {"Keys": pending, "ConsistentRead": True}}
-            response: Any = read(
-                deadline,
-                lambda request=request: client.batch_get_item(RequestItems=request),  # type: ignore[misc]
-            )
-            yield from response.get("Responses", {}).get(table, [])
-            pending = response.get("UnprocessedKeys", {}).get(table, {}).get("Keys", [])
-            if pending:
-                if time.monotonic() >= deadline:
-                    raise StoreUnavailableError("the table left items unread")
-                pause(turn)
-                turn += 1
 
 
 def _stored(item: Item) -> RunSummary | None:
