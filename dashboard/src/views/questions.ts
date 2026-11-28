@@ -3,21 +3,23 @@ import type { DamagedQuestion, WaitingQuestion } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { Poller } from "../poll.ts";
+import { listAll } from "../questions/listing.ts";
 import {
   announcement,
-  answerMoved,
   canSend,
   damagedLine,
+  movedLine,
+  movedReason,
   questionKey,
+  Sequence,
   step,
   waitingLine,
   type CardState,
+  type MovedReason,
 } from "../questions/state.ts";
 import { pageHeader } from "./chrome.ts";
 import { questionCard, type QuestionCard } from "./question-card.ts";
 import { banner, errorNotice, notice } from "./states.ts";
-
-const MAX_PAGES = 5;
 
 interface Held {
   state: CardState;
@@ -29,10 +31,10 @@ export function questionsScreen(ctx: Ctx): Screen {
   let damaged: DamagedQuestion[] = [];
   let more = false;
   let error: unknown = null;
+  let unsupported = false;
   let disposed = false;
-  let started = 0;
-  let floor = 0;
   let anchored = false;
+  const order = new Sequence();
   const abort = new AbortController();
   const cards = new Map<string, QuestionCard>();
   const held = new Map<string, Held>();
@@ -43,8 +45,9 @@ export function questionsScreen(ctx: Ctx): Screen {
   const live = h("div", { class: "sr-only", role: "status", "aria-live": "polite" });
   const el = h("div", { class: "screen" }, header.el, status, list, live);
 
+  /** A new node each time, so a message repeated word for word is announced again. */
   const say = (text: string): void => {
-    live.textContent = text;
+    live.replaceChildren(h("p", {}, text));
   };
   const signIn = (): void => {
     void ctx.session.signIn(location.pathname);
@@ -104,7 +107,27 @@ export function questionsScreen(ctx: Ctx): Screen {
     if (hadFocus && !list.contains(document.activeElement)) lost();
   };
 
+  const emptyNotice = (): HTMLElement => {
+    const found = notice("Nothing is waiting", "No run is waiting for an answer from you.");
+    const title = found.querySelector("h2");
+    if (title !== null) {
+      title.tabIndex = -1;
+      title.dataset["key"] = "empty";
+    }
+    return found;
+  };
+
   const renderStatus = (): void => {
+    if (unsupported) {
+      swap(
+        status,
+        notice(
+          "This API does not list questions yet",
+          "Questions waiting for an answer cannot be shown here until the API is updated.",
+        ),
+      );
+      return;
+    }
     if (items === null) {
       swap(
         status,
@@ -125,13 +148,7 @@ export function questionsScreen(ctx: Ctx): Screen {
             : "The API did not answer. Showing the last list. Retrying.",
         ),
       line !== null && h("p", { class: "banner", "data-key": "damaged" }, line),
-      empty &&
-        (() => {
-          const found = notice("Nothing is waiting", "No run is waiting for an answer from you.");
-          found.tabIndex = -1;
-          found.dataset["key"] = "empty";
-          return found;
-        })(),
+      empty && emptyNotice(),
       more &&
         h(
           "p",
@@ -144,7 +161,11 @@ export function questionsScreen(ctx: Ctx): Screen {
   const render = (): void => {
     if (disposed) return;
     try {
-      header.sub.textContent = items === null ? "loading" : waitingLine(waiting());
+      header.sub.textContent = unsupported
+        ? "not available"
+        : items === null
+          ? "loading"
+          : waitingLine(waiting());
       renderStatus();
       if (items !== null) reconcile();
       if (items !== null) ctx.reportWaiting(waiting());
@@ -152,24 +173,6 @@ export function questionsScreen(ctx: Ctx): Screen {
       console.error("questions render failed", failure);
       swap(status, errorNotice(failure, { retry, signIn }));
     }
-  };
-
-  const fetchAll = async (): Promise<{
-    found: WaitingQuestion[];
-    lost: DamagedQuestion[];
-    more: boolean;
-  }> => {
-    const found: WaitingQuestion[] = [];
-    const unread: DamagedQuestion[] = [];
-    let cursor: string | null = null;
-    for (let pageNumber = 0; pageNumber < MAX_PAGES; pageNumber += 1) {
-      const page = await ctx.api.questions(cursor, abort.signal);
-      found.push(...page.items);
-      unread.push(...page.damaged);
-      cursor = page.next;
-      if (cursor === null) return { found, lost: unread, more: false };
-    }
-    return { found, lost: unread, more: true };
   };
 
   const anchor = (): void => {
@@ -187,19 +190,26 @@ export function questionsScreen(ctx: Ctx): Screen {
     target?.el.focus({ preventScroll: true });
   };
 
+  /** Reads the list and shows it, unless a newer reading has been shown since this one began. */
   const tick = async (): Promise<void> => {
-    started += 1;
-    const mine = started;
+    const mine = order.begin();
     let page;
     try {
-      page = await fetchAll();
+      page = await listAll((cursor) => ctx.api.questions(cursor, abort.signal));
     } catch (failure) {
-      if (disposed || mine <= floor) return;
+      if (disposed || order.stale(mine)) return;
+      if (failure instanceof ApiError && failure.kind === "not_found") {
+        unsupported = true;
+        ctx.reportWaiting(null);
+        render();
+        poller.stop();
+        return;
+      }
       error = failure;
       render();
       throw failure;
     }
-    if (disposed || mine <= floor) return;
+    if (disposed || !order.accept(mine)) return;
     const listed = new Set(page.found.map((item) => questionKey(item.question)));
     for (const [key, entry] of held) {
       if (entry.state.kind === "sent" && !listed.has(key)) entry.gone = true;
@@ -221,6 +231,7 @@ export function questionsScreen(ctx: Ctx): Screen {
     move(key, next);
     const text = card.text();
     let outcome: CardState;
+    let why: MovedReason | null = null;
     try {
       const result = await ctx.api.answer(
         card.runId,
@@ -232,19 +243,24 @@ export function questionsScreen(ctx: Ctx): Screen {
       outcome = step(next, { type: "sent", drops: result.drops });
     } catch (failure) {
       if (disposed) return;
+      why = movedReason(failure);
       outcome = step(
         next,
-        answerMoved(failure) ? { type: "moved" } : { type: "failed", error: failure },
+        why === null ? { type: "failed", error: failure } : { type: "moved", reason: why },
       );
     }
-    floor = started;
+    order.fence();
     if (disposed) return;
     move(key, outcome);
     if (outcome.kind === "sent") {
       render();
-    } else if (outcome.kind === "open") {
-      await tick().catch(() => undefined);
+    } else if (outcome.kind === "open" && why !== null) {
+      const reloaded = await tick().then(
+        () => error === null,
+        () => false,
+      );
       render();
+      say(movedLine(why, reloaded));
     }
   };
 

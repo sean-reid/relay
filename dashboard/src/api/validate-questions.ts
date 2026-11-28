@@ -11,7 +11,7 @@ export function question(value: unknown): Question {
   const record = obj(value, "a question");
   strings(
     record,
-    ["question_id", "run_id", "task_id", "kind", "text", "asked_by", "asked_at"],
+    ["question_id", "run_id", "task_id", "attempt_id", "kind", "text", "asked_by", "asked_at"],
     "a question",
   );
   for (const choice of list(record["choices"], "a question")) {

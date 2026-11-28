@@ -6,7 +6,6 @@ import {
   NEAR_LIMIT,
   announcement,
   answerLength,
-  answerMoved,
   badgeLabel,
   badgeSpeech,
   canSend,
@@ -14,8 +13,11 @@ import {
   damagedLine,
   dropsTask,
   kindLabel,
+  movedLine,
+  movedReason,
   questionAnchor,
   questionKey,
+  Sequence,
   sentLine,
   step,
   verdict,
@@ -138,14 +140,14 @@ describe("the card state table", () => {
   });
 
   it("goes back to open when the question moved, so the list can reload", () => {
-    expect(step(SENDING, { type: "moved" })).toEqual(OPEN);
+    expect(step(SENDING, { type: "moved", reason: "answered" })).toEqual(OPEN);
   });
 
   it("keeps a sent card sent whatever comes after", () => {
     const sent: CardState = { kind: "sent", drops: false };
     for (const event of [
       { type: "send" },
-      { type: "moved" },
+      { type: "moved", reason: "answered" },
       { type: "failed", error: new Error("late") },
       { type: "sent", drops: true },
     ] as const) {
@@ -155,17 +157,59 @@ describe("the card state table", () => {
 
   it("does nothing for events that do not apply to a state", () => {
     expect(step(OPEN, { type: "sent", drops: false })).toBe(OPEN);
-    expect(step(OPEN, { type: "moved" })).toBe(OPEN);
+    expect(step(OPEN, { type: "moved", reason: "answered" })).toBe(OPEN);
   });
 });
 
 describe("moved conflicts", () => {
-  it("are the two that mean the question changed or was answered", () => {
-    expect(answerMoved(conflict("already_answered"))).toBe(true);
-    expect(answerMoved(conflict("stale_version"))).toBe(true);
-    expect(answerMoved(conflict("something_else"))).toBe(false);
-    expect(answerMoved(new ApiError("server", 503, "down", "store_unavailable"))).toBe(false);
-    expect(answerMoved(new Error("x"))).toBe(false);
+  it("name why the question is no longer as the page read it", () => {
+    expect(movedReason(conflict("already_answered"))).toBe("answered");
+    expect(movedReason(conflict("stale_version"))).toBe("changed");
+    expect(movedReason(conflict("damaged_question"))).toBe("damaged");
+    expect(movedReason(conflict("something_else"))).toBeNull();
+    expect(movedReason(new ApiError("server", 503, "down", "store_unavailable"))).toBeNull();
+    expect(movedReason(new Error("x"))).toBeNull();
+  });
+
+  it("say each reason in its own words, and claim a reload only when there was one", () => {
+    expect(movedLine("answered", true)).toBe(
+      "That question was already answered. The list was reloaded.",
+    );
+    expect(movedLine("changed", true)).toBe("That question changed. The list was reloaded.");
+    expect(movedLine("damaged", true)).toBe(
+      "That question could not be read, so it cannot be answered here. The list was reloaded.",
+    );
+    expect(movedLine("changed", false)).toBe(
+      "That question changed. The list could not be reloaded yet.",
+    );
+  });
+});
+
+describe("the order of list responses", () => {
+  it("drops a response that began before a newer one was applied", () => {
+    const order = new Sequence();
+    const slow = order.begin();
+    const fast = order.begin();
+    expect(order.accept(fast)).toBe(true);
+    expect(order.stale(slow)).toBe(true);
+    expect(order.accept(slow)).toBe(false);
+  });
+
+  it("applies responses that arrive in the order they began", () => {
+    const order = new Sequence();
+    const first = order.begin();
+    const second = order.begin();
+    expect(order.accept(first)).toBe(true);
+    expect(order.accept(second)).toBe(true);
+  });
+
+  it("fences off every response that began before an answer returned, and keeps later ones", () => {
+    const order = new Sequence();
+    const before = order.begin();
+    order.fence();
+    const after = order.begin();
+    expect(order.accept(before)).toBe(false);
+    expect(order.accept(after)).toBe(true);
   });
 });
 
@@ -188,10 +232,8 @@ describe("the announcements", () => {
     );
   });
 
-  it("announces a reload only after a send that found the question moved", () => {
-    expect(announcement(SENDING, OPEN)).toBe(
-      "That question was already answered. The list was reloaded.",
-    );
+  it("leaves a moved question to the screen, which knows whether the list reloaded", () => {
+    expect(announcement(SENDING, OPEN)).toBeNull();
     expect(announcement({ kind: "failed", error: null }, OPEN)).toBeNull();
   });
 

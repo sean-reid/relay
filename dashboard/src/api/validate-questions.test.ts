@@ -45,6 +45,8 @@ describe("question", () => {
   it.each([
     ["a non-object", "nope"],
     ["a missing id", { ...PENDING, question_id: undefined }],
+    ["a missing attempt id", { ...PENDING, attempt_id: undefined }],
+    ["an attempt id that is a number", { ...PENDING, attempt_id: 4 }],
     ["choices that are not text", { ...PENDING, choices: [1] }],
     ["choices that are not a list", { ...PENDING, choices: "a" }],
     ["a negative version", { ...PENDING, version: -1 }],

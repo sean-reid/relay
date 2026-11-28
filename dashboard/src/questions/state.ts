@@ -95,11 +95,13 @@ export type CardState =
   | { kind: "sent"; drops: boolean }
   | { kind: "failed"; error: unknown };
 
+export type MovedReason = "answered" | "changed" | "damaged";
+
 export type CardEvent =
   | { type: "send" }
   | { type: "sent"; drops: boolean }
   | { type: "failed"; error: unknown }
-  | { type: "moved" };
+  | { type: "moved"; reason: MovedReason };
 
 /** What a card does next. A card that is sending ignores a second send, and a sent card stays sent. */
 export function step(state: CardState, event: CardEvent): CardState {
@@ -124,16 +126,56 @@ export function step(state: CardState, event: CardEvent): CardState {
   }
 }
 
-const MOVED_CODES = new Set(["already_answered", "stale_version"]);
+const MOVED_CODES: Record<string, MovedReason> = {
+  already_answered: "answered",
+  stale_version: "changed",
+  damaged_question: "damaged",
+};
 
-/** These two conflicts mean the question was answered or changed since this page read it. */
-export function answerMoved(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.kind === "conflict" &&
-    error.code !== null &&
-    MOVED_CODES.has(error.code)
-  );
+/** Why an answer could not be taken because the question is no longer as this page read it. */
+export function movedReason(error: unknown): MovedReason | null {
+  if (!(error instanceof ApiError) || error.kind !== "conflict" || error.code === null) return null;
+  return MOVED_CODES[error.code] ?? null;
+}
+
+const MOVED_WORDS: Record<MovedReason, string> = {
+  answered: "That question was already answered.",
+  changed: "That question changed.",
+  damaged: "That question could not be read, so it cannot be answered here.",
+};
+
+/** What the owner is told after a send found the question moved, and whether the list reloaded. */
+export function movedLine(reason: MovedReason, reloaded: boolean): string {
+  const tail = reloaded ? "The list was reloaded." : "The list could not be reloaded yet.";
+  return `${MOVED_WORDS[reason]} ${tail}`;
+}
+
+/** Orders list responses: one that began before a newer one was applied is dropped. */
+export class Sequence {
+  private issued = 0;
+  private applied = 0;
+
+  begin(): number {
+    this.issued += 1;
+    return this.issued;
+  }
+
+  /** Whether a response that began at `number` is older than one already applied or fenced off. */
+  stale(number: number): boolean {
+    return number <= this.applied;
+  }
+
+  /** Marks `number` applied, or refuses it when it is stale. */
+  accept(number: number): boolean {
+    if (this.stale(number)) return false;
+    this.applied = number;
+    return true;
+  }
+
+  /** Drops every response that has begun and not yet been applied. */
+  fence(): void {
+    this.applied = this.issued;
+  }
 }
 
 /** The words for assistive technology when a card moves, or null when nothing changed. */
@@ -151,9 +193,7 @@ export function announcement(before: CardState, after: CardState): string | null
       return `The answer was not sent. ${reason}`.trim();
     }
     case "open":
-      return before.kind === "sending"
-        ? "That question was already answered. The list was reloaded."
-        : null;
+      return null;
   }
 }
 
