@@ -46,8 +46,8 @@ def expired(
     questions: Iterable[Question],
     now: datetime,
 ) -> bool:
-    """Whether the deadline has passed. It cannot while any question is pending."""
+    """Whether the deadline has passed. It cannot while a question asked by `now` is pending."""
     held = tuple(questions)
-    if any(q.pending for q in held):
+    if any(q.pending and q.asked_at <= now for q in held):
         return False
     return now >= effective_deadline(submitted_at, deadline_hours, held, now)

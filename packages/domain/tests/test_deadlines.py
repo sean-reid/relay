@@ -87,6 +87,13 @@ def test_a_pending_question_grows_the_wait_one_for_one_and_never_expires() -> No
         assert effective_deadline(T0, HOURS, held, at(now)) == at(HOURS * 60 + now - 10)
 
 
+def test_a_question_asked_after_now_does_not_stop_the_clock() -> None:
+    late = [question(HOURS * 60 + 30)]
+    assert expired(T0, HOURS, late, at(HOURS * 60))
+    assert not expired(T0, HOURS, late, at(HOURS * 60 - 1))
+    assert not expired(T0, HOURS, [*late, question(10)], at(HOURS * 60 + 5))
+
+
 GRID = range(0, 13, 3)
 SPANS = [(a, b) for a in GRID for b in GRID if a < b]
 
