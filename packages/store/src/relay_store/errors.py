@@ -41,3 +41,11 @@ class TooLargeError(StoreError):
 
 class NotPublishingError(StoreError):
     pass
+
+
+class UnknownQuestionError(StoreError):
+    pass
+
+
+class AlreadyAnsweredError(StoreError):
+    pass

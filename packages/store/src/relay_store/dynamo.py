@@ -3,11 +3,12 @@
 Keys, all strings in `pk` and `sk`:
 
     RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, PUBLISH, SUMMARY,
-                      EVENT#<sequence>
+                      QUESTION#<id>, EVENT#<sequence>
     KEY#<sha256 key>  CLAIM
 
 The RUN item also holds `gsi1pk` and `gsi1sk`, which place it in the index `gsi1` that lists runs
 newest first. Both are set when the run is created and written again unchanged by every move.
+A pending question holds them too, under `gsi1pk` `QUESTIONS`, until it is answered.
 """
 
 import time
@@ -20,11 +21,12 @@ from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.manifest import RunManifest
 from relay_domain.publishing import PublishRequest
+from relay_domain.questions import Question
 from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import dynamo_listing, dynamo_requests, dynamo_summary
+from relay_store import dynamo_listing, dynamo_questions, dynamo_requests, dynamo_summary
 from relay_store.budget import clip
 from relay_store.claims import Claim, conflict_message
 from relay_store.dynamo_io import (
@@ -57,6 +59,7 @@ from relay_store.errors import (
 )
 from relay_store.publish_requests import Requested
 from relay_store.records import (
+    QuestionPage,
     RunPage,
     Submission,
 )
@@ -304,6 +307,20 @@ class DynamoRecords:
 
     def fail_publish(self, request: PublishRequest, problem: str, at: datetime) -> PublishRequest:
         return dynamo_requests.fail(self, request, problem, at)
+
+    def ask(self, questions: Sequence[Question]) -> None:
+        dynamo_questions.ask(self, questions)
+
+    def questions(self, run_id: str) -> tuple[Question, ...]:
+        return dynamo_questions.listing(self, run_id)
+
+    def pending_questions(self, limit: int = 50, before: str | None = None) -> QuestionPage:
+        return dynamo_questions.pending(self, limit, before)
+
+    def answer_question(
+        self, question: Question, answer: str, actor: Actor, at: datetime
+    ) -> Question:
+        return dynamo_questions.answer(self, question, answer, actor, at)
 
     def save_summary(self, summary: RunSummary) -> None:
         dynamo_summary.save(self.client, self.table_name, summary, self._deadline())

@@ -1,5 +1,6 @@
 """The run listing of the DynamoDB table, read from the index `gsi1`, newest first."""
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from relay_domain.runs import RunRecord
@@ -19,12 +20,28 @@ if TYPE_CHECKING:
 
 
 def runs(db: "DynamoRecords", limit: int, before: str | None) -> RunPage:
+    items, cursor = index_page(db, INDEX_PARTITION, False, limit, before, _require_run_position)
+    return RunPage(
+        runs=tuple(RunRecord.model_validate_json(item["record"]["S"]) for item in items),
+        next=cursor,
+    )
+
+
+def index_page(
+    db: "DynamoRecords",
+    partition: str,
+    forward: bool,
+    limit: int,
+    before: str | None,
+    require: Callable[[dict[str, str]], None],
+) -> tuple[list[Item], str | None]:
+    """`limit` items of one partition of the index, and the cursor for the page after."""
     check_limit(limit)
     deadline = db._deadline()
     start: Item | None = None
     if before is not None:
         position = decode_cursor(before, CURSOR_FIELDS)
-        _require_run_position(position)
+        require(position)
         start = {name: s(value) for name, value in position.items()}
     found: list[Item] = []
     while len(found) <= limit:
@@ -33,8 +50,8 @@ def runs(db: "DynamoRecords", limit: int, before: str | None) -> RunPage:
             "IndexName": INDEX_NAME,
             "KeyConditionExpression": "#p = :p",
             "ExpressionAttributeNames": {"#p": "gsi1pk"},
-            "ExpressionAttributeValues": {":p": s(INDEX_PARTITION)},
-            "ScanIndexForward": False,
+            "ExpressionAttributeValues": {":p": s(partition)},
+            "ScanIndexForward": forward,
             "Limit": limit + 1 - len(found),
         }
         if start:
@@ -48,10 +65,7 @@ def runs(db: "DynamoRecords", limit: int, before: str | None) -> RunPage:
     cursor = None
     if len(found) > limit:
         cursor = encode_cursor({name: page[-1][name]["S"] for name in CURSOR_FIELDS})
-    return RunPage(
-        runs=tuple(RunRecord.model_validate_json(item["record"]["S"]) for item in page),
-        next=cursor,
-    )
+    return page, cursor
 
 
 def _require_run_position(position: dict[str, str]) -> None:
