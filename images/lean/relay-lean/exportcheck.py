@@ -44,7 +44,7 @@ class TooLargeError(ExportError):
     pass
 
 
-class ReferenceProblem(Exception):
+class TrustedSideError(Exception):
     """The trusted export does not hold what was asked of it. Not the candidate's fault."""
 
 
@@ -625,13 +625,13 @@ def _axiom_line(candidate: Export, reference: Export, allowed: set[str]) -> str:
 
 
 def check_targets(reference: Export, targets: list[int]) -> None:
-    """Raises ReferenceProblem unless the reference declares every target as a closed theorem."""
+    """Raises TrustedSideError unless the reference declares every target as a closed theorem."""
     for target in targets:
         entry = reference.consts.get(target)
         if entry is None or entry.kind != "thm":
-            raise ReferenceProblem("the reference lacks a target theorem")
+            raise TrustedSideError("the reference lacks a target theorem")
     if reference.closure([reference.consts[t].roots[0] for t in targets])[1]:
-        raise ReferenceProblem("the reference export is not closed")
+        raise TrustedSideError("the reference export is not closed")
 
 
 def compare(
@@ -644,7 +644,7 @@ def compare(
     environment has, and each of those must be identical in the candidate, an axiom included.
     A constant the trusted environment lacks may be added if it is a definition, a theorem, an
     opaque constant or an inductive type, but never an axiom or a quotient. Raises
-    ReferenceProblem when the reference itself is unfit.
+    TrustedSideError when the reference itself is unfit.
     """
     check_targets(reference, targets)
     statements = [reference.consts[target].roots[0] for target in targets]

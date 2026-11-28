@@ -263,16 +263,16 @@ def test_a_reference_missing_its_target_raises_a_reference_problem() -> None:
     shared = ec.Interner()
     reference = parse(load(), shared)
     nowhere = [ec.intern_name(shared, ["Nope"])]
-    with pytest.raises(ec.ReferenceProblem):
+    with pytest.raises(ec.TrustedSideError):
         ec.compare(reference, parse(load(), shared), nowhere, [])
-    with pytest.raises(ec.ReferenceProblem):
+    with pytest.raises(ec.TrustedSideError):
         ec.check_targets(reference, nowhere)
 
 
 def test_a_reference_target_that_is_not_a_theorem_is_a_reference_problem() -> None:
     shared = ec.Interner()
     reference = parse(load(), shared)
-    with pytest.raises(ec.ReferenceProblem):
+    with pytest.raises(ec.TrustedSideError):
         ec.compare(reference, parse(load(), shared), [ec.intern_name(shared, ["Nat"])], [])
 
 

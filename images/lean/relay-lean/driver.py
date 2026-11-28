@@ -47,7 +47,7 @@ MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
 
 
-class BudgetSpent(Exception):
+class BudgetSpentError(Exception):
     pass
 
 
@@ -61,7 +61,7 @@ class Budget:
 
     @staticmethod
     def _raise(_number: int, _frame: Any) -> None:
-        raise BudgetSpent
+        raise BudgetSpentError
 
     def remaining(self) -> float:
         return max(self.end - time.monotonic(), 0.0)
@@ -104,11 +104,11 @@ def _run(
     **options: Any,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, LEAN_PATH_EXTRA=extra) if extra else dict(os.environ)
-    process = subprocess.Popen(  # noqa: S603
+    process = subprocess.Popen(
         argv,
         env=env,
         stdin=subprocess.DEVNULL,
-        preexec_fn=_limit_files,  # noqa: PLW1509
+        preexec_fn=_limit_files,
         start_new_session=True,
         text=True,
         **options,
@@ -118,7 +118,7 @@ def _run(
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
-        raise BudgetSpent from None
+        raise BudgetSpentError from None
     except BaseException:
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
@@ -238,7 +238,7 @@ def _nanoda(export: Path, allowed: list[str], config: Path, budget: Budget) -> b
         ),
         encoding="utf-8",
     )
-    process = subprocess.Popen(  # noqa: S603
+    process = subprocess.Popen(
         [CHECKER, str(config)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -272,7 +272,7 @@ def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget:
         clock.note("export-targets", first.stat().st_size)
         reference = exportcheck.read(str(first), interner)
         exportcheck.check_targets(reference, targets)
-    except (exportcheck.ExportError, exportcheck.ReferenceProblem):
+    except (exportcheck.ExportError, exportcheck.TrustedSideError):
         return EXIT_TRUSTED_UNUSABLE
     clock.note("parse-targets")
     canonical = root / "canonical.export"
@@ -289,7 +289,7 @@ def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget:
         clock.note("parse-reference")
         found = exportcheck.compare(whole, candidate, targets, allowed)
         clock.note("compare")
-    except exportcheck.ReferenceProblem:
+    except exportcheck.TrustedSideError:
         return EXIT_TRUSTED_UNUSABLE
     except exportcheck.TooLargeError:
         _verdict(["export=too_large"])
@@ -314,7 +314,7 @@ def verify(seconds: int, allowed: list[str]) -> int:
             if names is None:
                 return EXIT_TRUSTED_UNUSABLE
             return _judge(root, names, allowed, budget)
-        except BudgetSpent:
+        except BudgetSpentError:
             return EXIT_BUDGET_SPENT
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
