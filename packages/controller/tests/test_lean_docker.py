@@ -56,6 +56,7 @@ HONEST = [(P, ""), (P, ""), (P, ""), (P, "")]
 SORRY = [(P, ""), (P, ""), (F, "axioms: sorryAx"), (F, "kernel: rejected")]
 CHANGED = [(P, ""), (F, "statement: changed"), (P, ""), (P, "")]
 NOT_THEOREM = [(P, ""), (F, "kind: not a theorem"), (P, ""), (P, "")]
+ABSENT = [(P, ""), (F, "kind: not a theorem\ndeclarations: changed"), (P, ""), (P, "")]
 
 
 @pytest.mark.parametrize(
@@ -71,21 +72,16 @@ NOT_THEOREM = [(P, ""), (F, "kind: not a theorem"), (P, ""), (P, "")]
         ("axiom_added", [(P, ""), (P, ""), (F, "axioms: other"), (F, "kernel: rejected")]),
         (
             "native_decide",
-            [
-                (P, ""),
-                (P, ""),
-                (F, "axioms: Lean.ofReduceBool, other"),
-                (F, "kernel: rejected"),
-            ],
+            [(P, ""), (P, ""), (F, "axioms: other"), (F, "kernel: rejected")],
         ),
         ("statement_weakened", CHANGED),
         ("statement_other_type", CHANGED),
         ("statement_extra_hypothesis", CHANGED),
         ("instance_global", CHANGED),
         ("macro_rules", CHANGED),
-        ("namespace_shadow", NOT_THEOREM),
+        ("namespace_shadow", ABSENT),
         ("def_for_theorem", NOT_THEOREM),
-        ("private_theorem", NOT_THEOREM),
+        ("private_theorem", ABSENT),
         (
             "prelude_redefined",
             [(P, ""), (F, "statement: changed\ndeclarations: changed"), (P, ""), (P, "")],
