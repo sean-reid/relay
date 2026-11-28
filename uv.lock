@@ -15,6 +15,7 @@ members = [
     "relay-controller",
     "relay-domain",
     "relay-gateway",
+    "relay-publish",
     "relay-routing",
     "relay-store",
     "relay-worker",
@@ -3242,6 +3243,24 @@ requires-dist = [
 ]
 
 [[package]]
+name = "relay-publish"
+source = { editable = "packages/publish" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "httpx2" },
+    { name = "relay-domain" },
+    { name = "relay-store" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cryptography", specifier = ">=50.0.2" },
+    { name = "httpx2", specifier = "==2.16.2" },
+    { name = "relay-domain", editable = "packages/domain" },
+    { name = "relay-store", editable = "packages/store" },
+]
+
+[[package]]
 name = "relay-routing"
 source = { editable = "packages/routing" }
 dependencies = [
@@ -3307,6 +3326,7 @@ dependencies = [
     { name = "relay-controller" },
     { name = "relay-domain" },
     { name = "relay-gateway" },
+    { name = "relay-publish" },
     { name = "relay-routing" },
     { name = "relay-store" },
     { name = "relay-worker" },
@@ -3332,6 +3352,7 @@ requires-dist = [
     { name = "relay-controller", editable = "packages/controller" },
     { name = "relay-domain", editable = "packages/domain" },
     { name = "relay-gateway", editable = "packages/gateway" },
+    { name = "relay-publish", editable = "packages/publish" },
     { name = "relay-routing", editable = "packages/routing" },
     { name = "relay-store", editable = "packages/store" },
     { name = "relay-worker", editable = "packages/worker" },
