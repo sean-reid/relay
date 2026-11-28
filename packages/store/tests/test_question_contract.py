@@ -1,7 +1,9 @@
 import threading
 from datetime import timedelta
+from typing import Any
 
 import pytest
+from botocore.exceptions import ConnectionClosedError
 
 from bundle_fixture import Bundle
 from records_fixture import OWNER, T0, submit_run
@@ -11,9 +13,12 @@ from relay_store.dynamo import DynamoRecords
 from relay_store.errors import (
     AlreadyAnsweredError,
     InvalidCursorError,
+    StoreError,
     UnknownQuestionError,
     UnknownRunError,
 )
+from relay_store.local import LocalStore
+from relay_store.question_rules import MAX_ASKED
 from relay_store.records import Records
 
 
@@ -192,3 +197,157 @@ def test_two_answers_at_once_leave_one_winner(
     assert sum(isinstance(item, AlreadyAnsweredError) for item in outcomes) == 1
     assert dynamo.questions(run_id) == (winners[0],)
     assert dynamo.pending_questions().questions == ()
+
+
+def test_runs_lists_runs_only_while_questions_are_pending(
+    records: Records, bundle: Bundle, run_id: str
+) -> None:
+    other = submit_run(records, bundle, key="key-2")
+    records.ask([make(run_id)])
+    records.ask([make(other)])
+    assert {run.run_id for run in records.runs().runs} == {run_id, other}
+    assert {q.run_id for q in records.pending_questions().questions} == {run_id, other}
+
+
+def test_a_runs_cursor_is_refused_by_the_questions_and_the_other_way_round(
+    records: Records, bundle: Bundle, run_id: str
+) -> None:
+    other = submit_run(records, bundle, key="key-2", at=T0 + timedelta(minutes=1))
+    records.ask([make(run_id, minutes=1)])
+    records.ask([make(other, minutes=2)])
+    runs_cursor = records.runs(1).next
+    questions_cursor = records.pending_questions(1).next
+    assert runs_cursor is not None
+    assert questions_cursor is not None
+    with pytest.raises(InvalidCursorError):
+        records.pending_questions(1, runs_cursor)
+    with pytest.raises(InvalidCursorError):
+        records.runs(1, questions_cursor)
+
+
+def test_a_question_cannot_be_answered_into_another_run(
+    records: Records, bundle: Bundle, run_id: str
+) -> None:
+    other = submit_run(records, bundle, key="key-2")
+    asked = make(run_id)
+    records.ask([asked])
+    with pytest.raises(UnknownQuestionError):
+        records.answer_question(asked.model_copy(update={"run_id": other}), "A", OWNER, T0)
+    assert records.questions(other) == ()
+    assert records.questions(run_id) == (asked,)
+
+
+def test_one_ask_takes_99_questions_and_refuses_more(records: Records, run_id: str) -> None:
+    many = [make(run_id, position=place) for place in range(1, 101)]
+    with pytest.raises(ValueError, match="at most 99 questions"):
+        records.ask(many)
+    assert records.questions(run_id) == ()
+    records.ask(many[:99])
+    assert len(records.questions(run_id)) == 99
+    assert MAX_ASKED == 99
+
+
+def test_two_answers_at_once_leave_one_winner_on_the_file_store(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    run_id = submit_run(store, bundle)
+    asked = make(run_id)
+    store.ask([asked])
+    rival = LocalStore(store.root)
+    start = threading.Barrier(2)
+    outcomes: list[object] = []
+
+    def answer(held: LocalStore, text: str) -> None:
+        start.wait()
+        try:
+            outcomes.append(held.answer_question(asked, text, OWNER, T0))
+        except AlreadyAnsweredError as error:
+            outcomes.append(error)
+
+    threads = [
+        threading.Thread(target=answer, args=(store, "one")),
+        threading.Thread(target=answer, args=(rival, "two")),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    winners = [item for item in outcomes if isinstance(item, Question)]
+    assert len(winners) == 1
+    assert sum(isinstance(item, AlreadyAnsweredError) for item in outcomes) == 1
+    assert store.questions(run_id) == (winners[0],)
+
+
+class LosesTheReply:
+    """A client whose first transaction lands and then reports a dropped connection."""
+
+    def __init__(self, client: Any) -> None:
+        self.client = client
+        self.lost = False
+
+    def transact_write_items(self, **request: Any) -> Any:
+        done = self.client.transact_write_items(**request)
+        if not self.lost:
+            self.lost = True
+            raise ConnectionClosedError(endpoint_url="http://localhost:8000")
+        return done
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.client, name)
+
+
+def test_an_ask_whose_reply_was_lost_is_a_success_and_writes_once(
+    dynamodb: Any, table: str, bundle: Bundle
+) -> None:
+    records = DynamoRecords(table, LosesTheReply(dynamodb))  # type: ignore[arg-type]
+    run_id = submit_run(DynamoRecords(table, dynamodb), bundle)
+    asked = make(run_id)
+    records.ask([asked, make(run_id, position=2)])
+    assert [q.question_id for q in records.questions(run_id)] == [
+        asked.question_id,
+        make(run_id, position=2).question_id,
+    ]
+
+
+def test_an_answer_whose_reply_was_lost_is_a_success_with_one_winner(
+    dynamodb: Any, table: str, bundle: Bundle
+) -> None:
+    plain = DynamoRecords(table, dynamodb)
+    run_id = submit_run(plain, bundle)
+    asked = make(run_id)
+    plain.ask([asked])
+    losing = DynamoRecords(table, LosesTheReply(dynamodb))  # type: ignore[arg-type]
+    done = losing.answer_question(asked, "Use A.", OWNER, T0)
+    assert plain.questions(run_id) == (done,)
+    with pytest.raises(AlreadyAnsweredError):
+        plain.answer_question(asked, "Use B.", OWNER, T0)
+
+
+def damage(records: Records, question: Question) -> None:
+    if isinstance(records, LocalStore):
+        run = records._run_directory(question.run_id)
+        (run / "questions" / f"{question.question_id}.json").write_text("{not json")
+        return
+    assert isinstance(records, DynamoRecords)
+    item = records._get(f"RUN#{question.run_id}", f"QUESTION#{question.question_id}", 1e12)
+    assert item is not None
+    item["record"] = {"S": "{not json"}
+    records.client.put_item(TableName=records.table_name, Item=item)
+
+
+def test_a_damaged_question_is_left_out_named_and_cannot_be_answered(
+    records: Records, run_id: str
+) -> None:
+    sound, broken = make(run_id, position=1), make(run_id, position=2, minutes=1)
+    records.ask([sound, broken])
+    damage(records, broken)
+    assert records.questions(run_id) == (sound,)
+    assert records.damaged_questions(run_id) == (broken.question_id,)
+    page = records.pending_questions()
+    assert page.questions == (sound,)
+    assert page.damaged == ((run_id, broken.question_id),)
+    with pytest.raises(
+        StoreError, match=f"question {broken.question_id} of run {run_id} is damaged"
+    ):
+        records.answer_question(broken, "A", OWNER, T0)
+    assert records.answer_question(sound, "A", OWNER, T0).answer == "A"
