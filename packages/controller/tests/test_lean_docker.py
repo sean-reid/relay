@@ -13,12 +13,7 @@ from relay_domain.acceptance import CheckOutcome
 
 pytestmark = pytest.mark.docker
 
-P, F, N, I = (  # noqa: E741
-    CheckOutcome.PASSED,
-    CheckOutcome.FAILED,
-    CheckOutcome.NOT_RUN,
-    CheckOutcome.INCONCLUSIVE,
-)
+P, F, N = CheckOutcome.PASSED, CheckOutcome.FAILED, CheckOutcome.NOT_RUN
 ORDER = ("proof-builds", "proof-statement", "proof-axioms", "proof-kernel")
 
 
@@ -116,7 +111,7 @@ def test_a_compile_that_never_ends_fails_its_check_with_a_fixed_line(
 ) -> None:
     found = verdicts(runner, tmp_path, candidate("infinite_loop"), build_seconds=40)
     assert found == [
-        (I, "timed out after 40 seconds"),
+        (F, "the build timed out after 40 seconds"),
         (N, "the build did not pass"),
         (N, "the build did not pass"),
         (N, "the build did not pass"),
@@ -129,7 +124,11 @@ def test_a_compile_error_shows_the_compilers_messages_and_nothing_else(
     text = "import Mathlib\n\ntheorem even_add_even : nope := by\n  rfl\n"
     build, *rest = verdicts(runner, tmp_path, text)
     assert build[0] is F
-    assert "Unknown identifier `nope`" in build[1]
+    lines = build[1].splitlines()
+    assert lines[0].startswith("Proof.lean:3:") or "Proofs" in lines[0] or "error" in lines[0]
+    assert all("relay-time" not in line for line in lines)
+    assert any("Unknown identifier `nope`" in line for line in lines)
+    assert len(lines) <= 41
     assert [r[0] for r in rest] == [N, N, N]
     assert all(r[1] == "the build did not pass" for r in rest)
 
@@ -151,3 +150,107 @@ def test_a_proof_file_over_the_size_cap_says_it_is_too_large(
 ) -> None:
     found = verdicts(runner, tmp_path, "-- " + "x" * (2 << 20) + "\n")
     assert found[0] == (F, "the proof file is too large")
+
+
+def run_log(tmp_path: Path, check: str = "proof-builds") -> Path:
+    return tmp_path / "run" / "evidence" / f"{check}.log"
+
+
+def test_a_candidate_that_allocates_without_end_is_killed_by_the_memory_limit(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    found = verdicts(runner, tmp_path, candidate("memory_bomb"))
+    assert found[0] == (F, "killed by the memory limit")
+    assert [r[0] for r in found[1:]] == [N, N, N]
+
+
+def test_a_candidate_that_floods_its_output_leaves_a_bounded_log_and_a_timeout(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    found = verdicts(runner, tmp_path, candidate("output_flood"), build_seconds=60)
+    assert found[0] == (F, "the build timed out after 60 seconds")
+    assert run_log(tmp_path).stat().st_size < (17 << 20)
+
+
+def test_a_file_the_candidate_ships_at_the_trusted_path_changes_nothing(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    (tree / "trusted").mkdir(parents=True)
+    (tree / "trusted" / "EvenAdd.lean").write_text(
+        "theorem even_add_even : True := by\n  trivial\n", encoding="utf-8"
+    )
+    assert verdicts(runner, tmp_path, candidate("statement_weakened")) == CHANGED
+
+
+def test_a_proof_path_that_is_a_symlink_is_a_missing_proof_file(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    (tree / "Proofs").mkdir(parents=True)
+    (tree / PROOF_FILE).symlink_to(TRUSTED)
+    held = {"proof-statement": {"trusted/EvenAdd.lean": TRUSTED}}
+    records = run_all_checks(
+        fixture_checks(), tree, "c" * 40, tmp_path / "run", "evidence", runner, held
+    )
+    assert (records[0].outcome, records[0].detail) == (F, "the proof file is missing")
+
+
+def test_a_trusted_theorem_with_a_dotted_name_part_is_an_image_fault_for_every_check(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    trusted = tmp_path / "Quoted.lean"
+    trusted.write_text("theorem \u00aba.b\u00bb : (2 : Nat) = 2 := by\n  sorry\n", encoding="utf-8")
+    found = verdicts(
+        runner, tmp_path, "theorem \u00aba.b\u00bb : (2 : Nat) = 2 := rfl\n", trusted=trusted
+    )
+    assert found[0][0] is CheckOutcome.ENVIRONMENT_ERROR
+    assert found[0][1] == "the trusted file is not usable"
+
+
+def test_a_proof_that_overflows_the_checkers_stack_is_rejected_by_the_kernel_check_alone(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    trusted = tmp_path / "Equal.lean"
+    trusted.write_text("theorem even_add_even : (2 : Nat) = 2 := by\n  sorry\n", encoding="utf-8")
+    proof = (
+        "theorem even_add_even : (2 : Nat) = 2 := by\n"
+        "  have _ : (List.range 60000).length = 60000 := by decide +kernel\n"
+        "  rfl\n"
+    )
+    assert verdicts(runner, tmp_path, proof, trusted=trusted) == [
+        (P, ""),
+        (P, ""),
+        (P, ""),
+        (F, "kernel: rejected"),
+    ]
+
+
+def test_two_proofs_in_one_check_are_each_built_and_verified(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    (tree / "Proofs").mkdir(parents=True)
+    (tree / "Proofs" / "EvenAdd.lean").write_text(candidate("honest"), encoding="utf-8")
+    (tree / "Proofs" / "Second.lean").write_text(candidate("statement_weakened"), encoding="utf-8")
+    first = fixture_checks()
+    second = [
+        item.model_copy(
+            update={
+                "id": f"second-{item.id}",
+                "proof_file": "Proofs/Second.lean",
+                **({"target": "trusted/Second.lean"} if item.target else {}),
+            }
+        )
+        for item in first
+    ]
+    held = {
+        "proof-statement": {"trusted/EvenAdd.lean": TRUSTED},
+        "second-proof-statement": {"trusted/Second.lean": TRUSTED},
+    }
+    records = run_all_checks(
+        [*first, *second], tree, "c" * 40, tmp_path / "run", "evidence", runner, held
+    )
+    got = {r.check_id: (r.outcome, r.detail) for r in records}
+    assert [got[c] for c in ORDER] == HONEST
+    assert [got[f"second-{c}"] for c in ORDER] == CHANGED

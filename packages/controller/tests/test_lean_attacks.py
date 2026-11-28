@@ -1,6 +1,7 @@
 """Forged exports against the real image: each one is what a hostile build could have written."""
 
 import copy
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -300,3 +301,41 @@ def test_a_target_with_an_ill_typed_value_crashes_the_checker_and_is_rejected(
 
     export = forged(tmp_path, build(EQ, EQ_PROOF), edit)
     assert verify(EQ, export) == OK | {"kernel": "rejected"}
+
+
+RAW = [
+    b'{"in":9999,"in":9999,"str":{"pre":0,"str":"x"}}',
+    b'{"in":9999,"str":{"pre":0,"pre":0,"str":"x"}}',
+    b'{"ie":NaN,"bvar":0}',
+    b'{"ie":Infinity,"bvar":0}',
+    b'{"ie":1e400,"bvar":0}',
+    b'{"ie":\xd9\xa3,"bvar":0}',
+    b'{"ie":99999,"bvar":0,"sort":0}',
+    b'{"ie":99999,"bvar":0} {"ie":99999,"bvar":0}',
+    b'{"ie":99999,"bvar":0,"extra":1}',
+    b'{"in":9999,"str":{"pre":0,"str":"\xff"}}',
+]
+
+
+@pytest.mark.parametrize("line", RAW)
+def test_text_two_readers_could_read_differently_is_refused_before_either_judges_it(
+    build: Callable[[str, str], Path],
+    verify: Callable[[str, Path], Verdict | None],
+    tmp_path: Path,
+    line: bytes,
+) -> None:
+    export = tmp_path / "hostile.export"
+    export.write_bytes(build(EQ, EQ_PROOF).read_bytes() + line + b"\n")
+    assert verify(EQ, export) == {"export": "malformed"}
+
+
+def test_an_honest_export_with_other_spacing_and_key_order_is_judged_by_what_it_says(
+    build: Callable[[str, str], Path],
+    verify: Callable[[str, Path], Verdict | None],
+    tmp_path: Path,
+) -> None:
+    shaken = tmp_path / "shaken.export"
+    with shaken.open("w") as out:
+        for line in build(EQ, EQ_PROOF).read_text().splitlines():
+            out.write("  " + json.dumps(json.loads(line), sort_keys=True) + " \r\n")
+    assert verify(EQ, shaken) == OK
