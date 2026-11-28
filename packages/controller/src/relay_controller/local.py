@@ -74,6 +74,9 @@ def carry(
     waits out a backoff, and `notifier` hears when it keeps failing. A run whose only ready
     tasks are backing off is returned as it is, still running; `wake` says when to come back.
 
+    A running run past its deadline, counted from the questions it holds, has its open tasks
+    cancelled and ends through the usual rules; accepted work is kept.
+
     `pace` is asked, with the run record, before each attempt after the first of this call.
     When it returns true the call ends there, with every record settled, and the run as it is.
     """
@@ -141,14 +144,16 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         self._warn_if_identity_changed()
         self._prepare()
         self._reconcile()
+        if self._stopped_for_deadline():
+            return self._stop()
         stepped = False
-        while (task := self._next()) is not None:
-            if stepped and self._paused():
+        while (task := self._next()) is not None or self._backing_off():
+            if self._past_deadline():
+                return self._stop()
+            if task is None or (stepped and self._paused()):
                 return self.record
             self._attempt(task)
             stepped = True
-        if self._backing_off():
-            return self.record
         return self._conclude()
 
     def _warn_if_identity_changed(self) -> None:
@@ -443,6 +448,10 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             accepted_commit=candidate,
         )
 
+    def _stop(self) -> RunRecord:
+        self._stop_for_deadline()
+        return self._conclude()
+
     def _conclude(self) -> RunRecord:
         tasks = self._tasks()
         states = [record.state for record in tasks.values()]
@@ -458,4 +467,4 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             if record.state in (TaskState.PENDING, TaskState.READY):
                 self._move(record, TaskState.CANCELLED, "a task it depends on failed")
         target = RunState.INCOMPLETE if TaskState.ACCEPTED in states else RunState.FAILED
-        return self._move_run(target, f"failed tasks: {', '.join(failed)}")
+        return self._move_run(target, self._reason_ended(failed))
