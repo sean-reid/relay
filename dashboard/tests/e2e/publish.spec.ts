@@ -72,7 +72,9 @@ test("pressing Publish asks in place, and Cancel puts the button back", async ({
   const cancel = group.getByRole("button", { name: "Cancel" });
   await expect(page.locator("[data-key='confirm-text']")).toBeFocused();
   for (const control of [confirm, cancel]) {
-    expect((await control.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await expect
+      .poll(async () => (await control.boundingBox())?.height ?? 0)
+      .toBeGreaterThanOrEqual(44);
   }
   await shot(page, info, "publish-2-confirm");
   await expectAccessible(page);
@@ -156,7 +158,9 @@ test("a failed attempt shows its problem, and Try again asks once more", async (
   await expect(publish(page)).toHaveCount(0);
   await expect(page.locator(".sr-only")).toContainText("Publishing failed.");
   const retry = page.getByRole("button", { name: "Try again" });
-  expect((await retry.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await expect
+    .poll(async () => (await retry.boundingBox())?.height ?? 0)
+    .toBeGreaterThanOrEqual(44);
   await shot(page, info, "publish-4-failed");
   await expectAccessible(page);
 

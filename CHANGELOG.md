@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0](https://github.com/sean-reid/relay/compare/v0.3.0...v0.4.0) (2026-11-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* list each run with a stored summary of its tasks, spend, and blocker ([#62](https://github.com/sean-reid/relay/issues/62))
+
+### Features
+
+* add a script that publishes the built dashboard ([#61](https://github.com/sean-reid/relay/issues/61)) ([7a7423b](https://github.com/sean-reid/relay/commit/7a7423b7f9ae443d8e714b72a9f14a13f7ab2c0b))
+* add Budget and Decisions to the API and dashboard ([#55](https://github.com/sean-reid/relay/issues/55)) ([a390d02](https://github.com/sean-reid/relay/commit/a390d02feb40ca8d1014faeb2dd33896402dcfe0))
+* **infra:** set the API month limit from a variable ([#57](https://github.com/sean-reid/relay/issues/57)) ([4ea154c](https://github.com/sean-reid/relay/commit/4ea154c5caa20613f885fc07688501d7f0b7340a))
+* list each run with a stored summary of its tasks, spend, and blocker ([#62](https://github.com/sean-reid/relay/issues/62)) ([df8ef4f](https://github.com/sean-reid/relay/commit/df8ef4f69151c08e12f670467c8efc64c313030b))
+* publish a run from the dashboard ([#63](https://github.com/sean-reid/relay/issues/63)) ([eaef7dc](https://github.com/sean-reid/relay/commit/eaef7dcde9db584750024ce65e3a04c17b5f83b3))
+
 ## [0.3.0](https://github.com/sean-reid/relay/compare/v0.2.0...v0.3.0) (2026-11-27)
 
 
