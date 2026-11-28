@@ -24,6 +24,7 @@ from relay_controller.session import (
     ControllerError,
     run_branch,
 )
+from relay_controller.stopping import Stopping
 from relay_controller.verify import (
     Verdict,
     verify,
@@ -59,6 +60,7 @@ def carry(
     evidence: EvidenceStore | None = None,
     enduring: bool = False,
     notifier: Notifier | None = None,
+    pace: Callable[[RunRecord], bool] | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -71,6 +73,9 @@ def carry(
     With `enduring`, an infrastructure failure never fails a task: it returns to ready and
     waits out a backoff, and `notifier` hears when it keeps failing. A run whose only ready
     tasks are backing off is returned as it is, still running; `wake` says when to come back.
+
+    `pace` is asked, with the run record, before each attempt after the first of this call.
+    When it returns true the call ends there, with every record settled, and the run as it is.
     """
     records.run(run_id)
     with _exclusive(scratch.controller_lock(run_id), run_id):
@@ -94,6 +99,7 @@ def carry(
             evidence,
             enduring,
             notifier,
+            pace,
         ).carry()
 
 
@@ -111,7 +117,7 @@ def _exclusive(path: Path, run_id: str) -> Iterator[None]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
-class _Session(Enduring, Combining, Questioning):
+class _Session(Stopping, Enduring, Combining, Questioning):
     def carry(self) -> RunRecord:
         self.require_secrecy()
         self._resume()
@@ -135,8 +141,12 @@ class _Session(Enduring, Combining, Questioning):
         self._warn_if_identity_changed()
         self._prepare()
         self._reconcile()
+        stepped = False
         while (task := self._next()) is not None:
+            if stepped and self._paused():
+                return self.record
             self._attempt(task)
+            stepped = True
         if self._backing_off():
             return self.record
         return self._conclude()
