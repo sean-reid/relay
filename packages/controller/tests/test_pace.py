@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from slice_support import Submit, init_repo, scripted, show, submit_local_slice
 
 from bundle_fixture import seam
@@ -83,3 +84,23 @@ def test_a_stop_never_falls_between_an_accepted_attempt_and_its_integration(
         go(store, run_id, clock, pace=pace)
     assert seen == [1, 2]
     assert store.run(run_id).state is RunState.PUBLISHING
+
+
+def test_a_pace_that_raises_leaves_the_records_settled_and_the_next_call_finishes(
+    store: LocalStore, submit_slice: Submit, clock: Callable[[], datetime]
+) -> None:
+    run_id = submit_slice()
+
+    def broken(run: RunRecord) -> bool:
+        raise RuntimeError("the caller failed")
+
+    with pytest.raises(RuntimeError):
+        go(store, run_id, clock, pace=broken)
+    held = store.tasks(run_id)
+    assert all(task.state not in (TaskState.RUNNING, TaskState.VERIFYING) for task in held)
+    assert [t.state for t in held if t.task_id == "api"] == [TaskState.ACCEPTED]
+    candidate = store.candidate(run_id)
+    assert candidate is not None
+    assert [step.task_id for step in candidate.integrated] == ["api"]
+    assert go(store, run_id, clock).state is RunState.PUBLISHING
+    assert {t.state for t in store.tasks(run_id)} == {TaskState.ACCEPTED}

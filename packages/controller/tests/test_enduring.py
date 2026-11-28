@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from enduring_support import HOUR2, Heard, api, default_limits, go
+from enduring_support import HOUR2, Heard, api, default_limits, go, interrupt_api
 from question_support import Ticking
 from slice_support import GOOD, Submit, altered
 
@@ -18,23 +18,10 @@ from relay_controller.enduring import (
     notice_due,
     wake,
 )
-from relay_controller.local import _Session
 from relay_controller.notices import NOTICES, Notice
 from relay_controller.scripted import Step
-from relay_domain.manifest import Task
 from relay_domain.states import RunState, TaskState
 from relay_store.local import LocalStore
-
-
-def interrupt_api(patched: pytest.MonkeyPatch) -> None:
-    real = _Session._receive
-
-    def receive(self: _Session, task: Task, *args: Any) -> None:
-        if task.id == "api":
-            raise KeyboardInterrupt
-        real(self, task, *args)
-
-    patched.setattr(_Session, "_receive", receive)
 
 
 def interrupt_once(

@@ -1,15 +1,17 @@
 """Shared setup for the tests of the enduring mode."""
 
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
-from question_support import Ticking
+import pytest
 from slice_support import GOOD, altered, scripted
 
 from bundle_fixture import seam
-from relay_controller.local import carry
+from relay_controller.local import _Session, carry
 from relay_controller.notices import Notice
 from relay_controller.scripted import Script
+from relay_domain.manifest import Task
 from relay_domain.runs import RunRecord
 from relay_domain.tasks import TaskRecord
 from relay_store.local import LocalStore
@@ -35,7 +37,7 @@ class Heard:
 def go(
     store: LocalStore,
     run_id: str,
-    clock: Ticking,
+    clock: Callable[[], datetime],
     script: Script = RETRY,
     **options: Any,
 ) -> RunRecord:
@@ -45,3 +47,14 @@ def go(
 def api(store: LocalStore, run_id: str) -> TaskRecord:
     (found,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
     return found
+
+
+def interrupt_api(patched: pytest.MonkeyPatch) -> None:
+    real = _Session._receive
+
+    def receive(self: _Session, task: Task, *args: Any) -> None:
+        if task.id == "api":
+            raise KeyboardInterrupt
+        real(self, task, *args)
+
+    patched.setattr(_Session, "_receive", receive)

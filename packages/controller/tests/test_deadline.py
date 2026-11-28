@@ -1,14 +1,18 @@
 """A run past its deadline is stopped: open tasks cancel, accepted work stays, downtime counts."""
 
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from enduring_support import RETRY, interrupt_api
 from question_support import ASK, Ticking
-from slice_support import GOOD, OWNER, Submit, altered, scripted
+from slice_support import GOOD, OWNER, SLICE, T0, Submit, altered, scripted
 
 from bundle_fixture import seam
+from relay_controller.enduring import wake
 from relay_controller.local import _Session, carry
+from relay_controller.main import main
 from relay_controller.session import CONTROLLER
 from relay_controller.stopping import CLOSED, DEADLINE
 from relay_domain.events import EntityKind
@@ -21,7 +25,9 @@ from relay_store.summary import last_rationale
 DAY = timedelta(hours=24)
 
 
-def go(store: LocalStore, run_id: str, clock: Ticking, script: Any = GOOD, **kw: Any) -> RunRecord:
+def go(
+    store: LocalStore, run_id: str, clock: Callable[[], datetime], script: Any = GOOD, **kw: Any
+) -> RunRecord:
     return carry(*seam(store), run_id, scripted(script), clock, **kw)
 
 
@@ -121,6 +127,9 @@ def test_a_run_waiting_on_an_answer_does_not_expire_and_gets_the_wait_back(
     waiting = go(store, run_id, clock, script, pace=lambda run: True)
     assert waiting.state is RunState.RUNNING
     (question,) = store.questions(run_id)
+    manifest = store.manifest(waiting.input_revision)
+    assert "api" not in manifest.task("cli").depends_on
+    assert task_states(store, run_id)["cli"] is TaskState.READY
     clock.wait(DAY + timedelta(hours=6))
     blocked = go(store, run_id, clock, script)
     assert blocked.state is RunState.NEEDS_INPUT
@@ -222,3 +231,55 @@ def test_a_stop_interrupted_at_any_step_is_finished_by_the_next_call_without_a_r
     moves = [(e.entity, e.task_id, e.attempt_id, e.new_state) for e in store.events(run_id)]
     assert len(moves) == len(set(moves))
     assert go(store, run_id, clock) == run
+
+
+class Still:
+    """A clock that reads where it was set."""
+
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def one_hour(run: dict[str, Any]) -> None:
+    run["execution"].update(deadline_hours=1, max_infrastructure_retries=2)
+
+
+def test_a_deadline_stops_a_run_whose_only_open_task_is_backing_off(
+    store: LocalStore, submit_slice: Submit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id, clock = submit_slice(one_hour), Still(T0 + timedelta(minutes=30))
+    with monkeypatch.context() as patched:
+        interrupt_api(patched)
+        with pytest.raises(KeyboardInterrupt):
+            go(store, run_id, clock, RETRY, enduring=True)
+    clock.now = T0 + timedelta(minutes=59, seconds=50)
+    waiting = go(store, run_id, clock, RETRY, enduring=True)
+    assert waiting.state is RunState.RUNNING
+    assert task_states(store, run_id) == {
+        "api": TaskState.READY,
+        "cli": TaskState.ACCEPTED,
+        "guide": TaskState.PENDING,
+    }
+    clock.now = T0 + timedelta(hours=1, seconds=5)
+    assert wake(store, run_id, clock.now) == T0 + timedelta(minutes=60, seconds=20)
+    run = go(store, run_id, clock, RETRY, enduring=True)
+    assert run.state is RunState.INCOMPLETE
+    assert task_states(store, run_id) == {
+        "api": TaskState.CANCELLED,
+        "cli": TaskState.ACCEPTED,
+        "guide": TaskState.CANCELLED,
+    }
+    assert wake(store, run_id, clock.now) is None
+
+
+def test_the_command_stops_a_run_whose_deadline_has_passed(
+    store: LocalStore, submit_slice: Submit, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_id = submit_slice()
+    where = ["--store", str(store.root), "--script", str(SLICE / "script.json")]
+    assert main(["run", run_id, *where]) == 1
+    assert capsys.readouterr().out == f"run {run_id}  failed\n"
+    assert last_rationale(store, run_id, RunState.FAILED) == DEADLINE

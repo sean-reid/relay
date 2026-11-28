@@ -5,6 +5,7 @@ them. Nothing in the commands or the store is patched; the fixture only gives th
 client a key DynamoDB Local accepts.
 """
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,7 @@ def backend(
 def test_a_run_asks_is_answered_with_agentctl_and_the_rerun_ends_at_publishing(
     backend: Backend, repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run_id = submit_slice_to(repo, backend.records, backend.inputs)
+    run_id = submit_slice_to(repo, backend.records, backend.inputs, at=datetime.now(UTC))
     script = tmp_path / "script.json"
     script.write_text(altered(api=(ASK, *GOOD.tasks["api"])).model_dump_json())
     runner = CliRunner()

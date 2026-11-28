@@ -5,7 +5,10 @@ from relay_domain.deadlines import expired
 from relay_domain.states import RunState, TaskState, is_terminal
 
 DEADLINE = "the run passed its deadline"
-CLOSED = "The run stopped at its deadline and this task was cancelled."
+CLOSED = (
+    "The controller closed this question because the run passed its deadline. "
+    "The owner did not answer it."
+)
 
 
 class Stopping(Session):
@@ -39,6 +42,7 @@ class Stopping(Session):
         self._close_questions()
 
     def _close_questions(self) -> None:
+        """A damaged question neither holds the clock nor is closed by the stop."""
         cancelled = {
             task.task_id
             for task in self._tasks().values()

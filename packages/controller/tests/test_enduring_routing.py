@@ -27,6 +27,10 @@ def immediate_limits(run: dict[str, Any]) -> None:
     run["execution"].update(max_infrastructure_retries=0, deadline_hours=720)
 
 
+def other_limits(run: dict[str, Any]) -> None:
+    run["execution"].update(max_infrastructure_retries=0, deadline_hours=700)
+
+
 def test_a_semantic_retry_after_infrastructure_failures_starts_at_once(
     store: LocalStore, submit_slice: Submit
 ) -> None:
@@ -140,9 +144,7 @@ def test_a_worker_error_and_a_fenced_attempt_retry_instead_of_failing(
     assert run(False, failed_id).state is RunState.INCOMPLETE
     assert api(store, failed_id).state is TaskState.FAILED
 
-    run_id = submit_slice(
-        lambda run: immediate_limits(run) or run["execution"].update(deadline_hours=700)
-    )
+    run_id = submit_slice(other_limits)
     assert run(True, run_id).state is RunState.RUNNING
     waiting = api(store, run_id)
     assert (waiting.state, waiting.infrastructure_retries) == (TaskState.READY, 1)

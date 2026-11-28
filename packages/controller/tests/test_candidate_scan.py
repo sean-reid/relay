@@ -1,6 +1,7 @@
 import stat
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -501,13 +502,13 @@ def test_the_controller_takes_the_scan_from_the_flag_or_the_environment(
     program, record = scanner
     monkeypatch.delenv("RELAY_CANDIDATE_SCAN", raising=False)
     store = LocalStore(tmp_path / "flag-store")
-    run_id = submit_local_slice(repo, store)
+    run_id = submit_local_slice(repo, store, at=datetime.now(UTC))
     assert run_main(store.root, run_id, "--candidate-scan", str(program)) == 0
     assert len(calls(record)) == 3
     record.unlink()
     other = init_repo(tmp_path / "other-project")
     env_store = LocalStore(tmp_path / "env-store")
-    env_id = submit_local_slice(other, env_store)
+    env_id = submit_local_slice(other, env_store, at=datetime.now(UTC))
     monkeypatch.setenv("RELAY_CANDIDATE_SCAN", str(program))
     assert run_main(env_store.root, env_id) == 0
     assert len(calls(record)) == 3
@@ -517,7 +518,7 @@ def test_an_unbalanced_quote_in_the_command_is_an_error(
     tmp_path: Path, repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     store = LocalStore(tmp_path / "store")
-    run_id = submit_local_slice(repo, store)
+    run_id = submit_local_slice(repo, store, at=datetime.now(UTC))
     assert run_main(store.root, run_id, "--candidate-scan", "tool 'open") == 2
     assert "quotation" in capsys.readouterr().err
     assert store.run(run_id).state is RunState.QUEUED
