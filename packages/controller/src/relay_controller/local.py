@@ -7,11 +7,15 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from relay_controller import feedback
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.combine import Combining
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.questioning import Questioning
+from relay_controller.questions import heal, workability
 from relay_controller.session import (
+    CARRIED,
     HELD,
     HOLDER,
     VERIFIER,
@@ -38,8 +42,6 @@ from relay_store.scratch import Scratch
 
 __all__ = ["CARRIED", "ControllerError", "carry", "run_branch"]
 
-CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
-
 
 def carry(
     records: Records,
@@ -64,7 +66,9 @@ def carry(
     with _exclusive(scratch.controller_lock(run_id), run_id):
         scratch.recover(run_id)
         record = records.run(run_id)
-        if record.state not in CARRIED:
+        if record.state is RunState.NEEDS_INPUT:
+            heal(records, record, clock())
+        if not workability(records, record).workable:
             return record
         return _Session(
             records,
@@ -95,9 +99,10 @@ def _exclusive(path: Path, run_id: str) -> Iterator[None]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
-class _Session(Combining):
+class _Session(Combining, Questioning):
     def carry(self) -> RunRecord:
         self.require_secrecy()
+        self._resume()
         if self.record.state is RunState.QUEUED:
             self._move_run(RunState.RUNNING, "local capacity is free")
         try:
@@ -186,6 +191,8 @@ class _Session(Combining):
         )
         verdict = Verdict(checks=attempt.checks)
         if asks_owner or verdict.passed:
+            if asks_owner:
+                self._ask_owner(attempt)
             self._block(record, attempt.detail)
         elif verdict.transient:
             self._retry_infrastructure(record, attempt.detail)
@@ -265,6 +272,7 @@ class _Session(Combining):
         self.records.create(attempt)
         attempt = self._move(attempt, AttemptState.RUNNING, "the worker started")
 
+        attempts = self.records.attempts(self.run_id, task.id)
         tree = self.workspace.checkout(base, attempt.attempt_id)
         assignment = Assignment(
             run_id=self.run_id,
@@ -274,7 +282,9 @@ class _Session(Combining):
             base_commit=base,
             tree=tree,
             brief=self.brief,
-            feedback=self._feedback(task.id),
+            feedback=feedback.history(attempts),
+            notes=feedback.notes(attempts),
+            answers=self._answers(task.id),
         )
         try:
             result = self.worker.work(assignment)
@@ -292,10 +302,6 @@ class _Session(Combining):
         finally:
             self.workspace.remove(tree)
         self._receive(task, record, attempt, result)
-
-    def _feedback(self, task_id: str) -> tuple[str, ...]:
-        attempts = self.records.attempts(self.run_id, task_id)
-        return tuple(attempt.detail for attempt in attempts if attempt.detail)
 
     def _receive(
         self, task: Task, record: TaskRecord, attempt: AttemptRecord, result: TaskResult
@@ -334,6 +340,7 @@ class _Session(Combining):
         if result.status is ResultStatus.BLOCKED or result.needs_owner:
             detail = f"the worker needs the owner: {result.summary}"
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
+            self._ask_owner(attempt)
             self._block(record, detail)
             return
         if result.status is ResultStatus.FAILED or result.candidate_commit is None:

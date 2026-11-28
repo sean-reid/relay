@@ -21,7 +21,7 @@ from bundle_fixture import built, seam
 from relay_controller.candidate_scan import CandidateScan, parse_command
 from relay_controller.local import carry
 from relay_controller.main import main
-from relay_controller.worker import Assignment, Worker
+from relay_controller.worker import Assignment, Feedback, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
@@ -134,7 +134,7 @@ class Retrying(Planting):
     def __init__(self, workspace: Workspace) -> None:
         marker = plant_files(**{"src/notes.txt": "a forbidden word\n"})
         super().__init__(workspace.commit_all, {"api": marker})
-        self.feedback: list[tuple[str, ...]] = []
+        self.feedback: list[tuple[Feedback, ...]] = []
 
     def work(self, assignment: Assignment) -> Any:
         if assignment.task.id == "api":
@@ -168,7 +168,7 @@ def test_a_candidate_adding_the_marker_is_refused_and_the_feedback_carries_the_m
     assert first.checks[0].exit_status == 2
     assert "found forbidden in src/notes.txt" in first.detail
     assert workers[0].feedback[0] == ()
-    assert "found forbidden in src/notes.txt" in workers[0].feedback[1][0]
+    assert "found forbidden in src/notes.txt" in "\n".join(workers[0].feedback[1][0].lines)
     assert second.state is AttemptState.ACCEPTED
     assert "candidate-scan failed" in render(built(store, run_id))
 
@@ -248,7 +248,7 @@ class Recorder(Planting):
 
     def __init__(self, workspace: Workspace, plant: Callable[[Path], None]) -> None:
         super().__init__(workspace.commit_all, {"api": plant})
-        self.feedback: list[tuple[str, ...]] = []
+        self.feedback: list[tuple[Feedback, ...]] = []
 
     def work(self, assignment: Assignment) -> Any:
         if assignment.task.id == "api":
@@ -284,7 +284,7 @@ def test_a_scanner_that_times_out_fails_the_candidate_and_uses_an_attempt(
     ]
     assert first.failure_category is FailureCategory.SEMANTIC
     assert "the scan timed out on this candidate" in first.detail
-    assert "the scan timed out on this candidate" in workers[0].feedback[1][0]
+    assert "the scan timed out on this candidate" in "\n".join(workers[0].feedback[1][0].lines)
     assert second.failure_category is FailureCategory.SEMANTIC
     [task] = [t for t in store.tasks(run_id) if t.task_id == "api"]
     assert (task.semantic_attempts, task.infrastructure_retries) == (2, 0)

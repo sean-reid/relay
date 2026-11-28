@@ -5,7 +5,7 @@ from slice_support import Clock, Submit, altered, scripted, states, write
 from bundle_fixture import seam
 from relay_controller.local import carry
 from relay_controller.scripted import ScriptedWorker, Step
-from relay_controller.worker import Assignment
+from relay_controller.worker import Assignment, Feedback
 from relay_domain.results import TaskResult
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.local import LocalStore
@@ -32,7 +32,7 @@ def checks_that_pass_anywhere(checks: dict[str, Any]) -> None:
 def test_an_attempt_that_changed_no_file_is_refused_with_feedback(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
-    seen: list[tuple[str, ...]] = []
+    seen: list[tuple[Feedback, ...]] = []
 
     class Recording(ScriptedWorker):
         def work(self, assignment: Assignment) -> TaskResult:
@@ -51,7 +51,10 @@ def test_an_attempt_that_changed_no_file_is_refused_with_feedback(
     assert first.detail == "the attempt changed no file"
     assert first.checks == ()
     assert second.state is AttemptState.ACCEPTED
-    assert seen == [(), ("the attempt changed no file",)]
+    assert seen == [
+        (),
+        (Feedback(attempt=1, check_id="attempt", lines=("the attempt changed no file",)),),
+    ]
 
 
 def test_a_task_that_never_changes_a_file_fails_and_the_run_does_not_publish(

@@ -305,6 +305,8 @@ class SdkWorker:
                 brief=assignment.brief,
                 writable_paths=task.writable_paths,
                 feedback=assignment.feedback,
+                notes=assignment.notes,
+                answers=assignment.answers,
                 model=route.model,
                 effort=route.effort,
                 max_output_tokens=route.max_output_tokens,

@@ -1,0 +1,185 @@
+"""What the agent is told and what it can ask: the prompt, the assignment file, the report."""
+
+import importlib.util
+import json
+import sys
+import types
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from scripted import REPORT, ScriptedSandbox, writes
+
+from relay_controller.scripted import WorkerCrashError
+from relay_controller.worker import Answered, Assignment, Feedback
+from relay_domain.questions import AskedQuestion, QuestionKind
+from relay_domain.results import ResultStatus
+from relay_worker import Report, SdkWorker
+from relay_worker.models import AssignmentFile
+from relay_worker.sdk_worker import AGENT_MAIN
+
+ASKED = {
+    "kind": "conflict",
+    "text": "The check wants A and the brief wants B. Under A I add a flag, under B I do not.",
+    "choices": ["A", "B"],
+}
+BLOCKED = REPORT | {"status": "blocked", "summary": "The check contradicts the brief."}
+
+
+@pytest.fixture
+def agent_main(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    """The sandbox script, loaded under a stand-in for the SDK it imports and never calls."""
+    stand_in = types.ModuleType("claude_agent_sdk")
+    for name in ("ClaudeAgentOptions", "ResultMessage", "SystemMessage", "query"):
+        setattr(stand_in, name, object)
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", stand_in)
+    spec = importlib.util.spec_from_file_location("agent_main_under_test", AGENT_MAIN)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def described(assignment: Assignment) -> dict[str, Any]:
+    sent = AssignmentFile(
+        task_id=assignment.task.id,
+        attempt=assignment.number,
+        goal=assignment.task.goal,
+        brief=assignment.brief,
+        writable_paths=assignment.task.writable_paths,
+        feedback=assignment.feedback,
+        notes=assignment.notes,
+        answers=assignment.answers,
+        model="m",
+        effort="medium",
+        max_output_tokens=1,
+        max_turns=1,
+        result_schema={},
+    )
+    found: dict[str, Any] = json.loads(sent.model_dump_json())
+    return found
+
+
+def test_the_prompt_lists_each_failing_id_on_its_own_line(
+    agent_main: types.ModuleType, assignment: Assignment
+) -> None:
+    feedback = (
+        Feedback(
+            attempt=1,
+            check_id="held-proof",
+            lines=("held-out check held-proof failed", "case-1: expected 1", "case-2: expected 1"),
+        ),
+        Feedback(attempt=2, check_id="api-has-reach", lines=("exited with status 1",)),
+    )
+    text = agent_main.prompt(described(replace(assignment, feedback=feedback)))
+    assert (
+        "Earlier attempts at this task failed these checks:\n"
+        "- attempt 1, check held-proof:\n"
+        "  - held-out check held-proof failed\n"
+        "  - case-1: expected 1\n"
+        "  - case-2: expected 1\n"
+        "- attempt 2, check api-has-reach:\n"
+        "  - exited with status 1"
+    ) in text
+
+
+def test_the_prompt_carries_the_notes_and_the_answers(
+    agent_main: types.ModuleType, assignment: Assignment
+) -> None:
+    held = replace(
+        assignment,
+        feedback=(),
+        notes=("I chose the plain wording", "the parser is in src/parse.txt"),
+        answers=(Answered(question="Which wins?", answer="The brief"),),
+    )
+    text = agent_main.prompt(described(held))
+    assert (
+        "Notes the earlier attempts left for this one:\n"
+        "- I chose the plain wording\n"
+        "- the parser is in src/parse.txt"
+    ) in text
+    assert (
+        "The owner answered your earlier questions:\n- Question: Which wins?\n  Answer: The brief"
+        in text
+    )
+    assert "failed these checks" not in text
+
+
+def test_the_prompt_leaves_out_what_a_first_attempt_does_not_have(
+    agent_main: types.ModuleType, assignment: Assignment
+) -> None:
+    text = agent_main.prompt(described(replace(assignment, feedback=())))
+    for absent in ("failed these checks", "Notes the earlier", "owner answered"):
+        assert absent not in text
+
+
+def test_the_prompt_says_when_to_ask_and_when_not_to(
+    agent_main: types.ModuleType, assignment: Assignment
+) -> None:
+    text = agent_main.prompt(described(assignment))
+    for said in (
+        "Decide anything the task leaves open yourself",
+        "feedback contradicts the brief",
+        "Never pick a side in a conflict between a check and the brief",
+        "stop with status blocked and one or more questions",
+        "conflict, scope, dependency, budget, stuck, or other",
+        "at most 6",
+    ):
+        assert said in text
+
+
+def test_the_assignment_file_carries_feedback_notes_and_answers(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    held = replace(
+        assignment,
+        notes=("a note",),
+        answers=(Answered(question="Which wins?", answer="The brief"),),
+    )
+    sandbox = ScriptedSandbox(writes())
+    make_worker(sandbox).work(held)
+    (call,) = sandbox.calls
+    sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
+    assert sent.feedback == held.feedback
+    assert (sent.notes, sent.answers) == (held.notes, held.answers)
+
+
+def test_a_report_with_questions_comes_back_as_the_result(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    sandbox = ScriptedSandbox(writes(BLOCKED | {"questions": [ASKED]}))
+    result = make_worker(sandbox).work(assignment)
+    assert result.status is ResultStatus.BLOCKED
+    assert result.questions == (
+        AskedQuestion(kind=QuestionKind.CONFLICT, text=ASKED["text"], choices=("A", "B")),
+    )
+    (call,) = sandbox.calls
+    sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
+    assert "questions" in sent.result_schema["properties"]
+
+
+def test_a_blocked_report_without_questions_is_still_accepted(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    result = make_worker(ScriptedSandbox(writes(BLOCKED))).work(assignment)
+    assert (result.status, result.questions) == (ResultStatus.BLOCKED, ())
+    assert Report.model_validate(BLOCKED).questions == ()
+
+
+@pytest.mark.parametrize(
+    "questions",
+    [
+        [{**ASKED, "kind": "whim"}],
+        [{**ASKED, "choices": list("abcdefg")}],
+        [{**ASKED, "text": ""}],
+        [ASKED] * 11,
+    ],
+)
+def test_a_malformed_question_makes_the_report_invalid(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, questions: list[Any]
+) -> None:
+    sandbox = ScriptedSandbox(writes(BLOCKED | {"questions": questions}))
+    with pytest.raises(WorkerCrashError, match=r"result\.json is invalid"):
+        make_worker(sandbox).work(assignment)

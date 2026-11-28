@@ -4,8 +4,26 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from pydantic import Field
+
+from relay_domain.base import Contract
 from relay_domain.manifest import Task
 from relay_domain.results import TaskResult
+
+
+class Feedback(Contract):
+    """One check an earlier attempt failed, with one line per failing id."""
+
+    attempt: int = Field(ge=1)
+    check_id: str = Field(min_length=1)
+    lines: tuple[str, ...]
+
+
+class Answered(Contract):
+    """A question put to the owner and what the owner said."""
+
+    question: str
+    answer: str
 
 
 @dataclass(frozen=True)
@@ -17,7 +35,9 @@ class Assignment:
     base_commit: str
     tree: Path
     brief: str
-    feedback: tuple[str, ...] = ()
+    feedback: tuple[Feedback, ...] = ()
+    notes: tuple[str, ...] = ()
+    answers: tuple[Answered, ...] = ()
 
 
 class Worker(Protocol):

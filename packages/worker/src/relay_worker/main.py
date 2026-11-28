@@ -11,6 +11,7 @@ from pathlib import Path
 
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
+from relay_controller.questions import waiting_lines, workability
 from relay_domain.states import RunState
 from relay_store.backend import open_backend
 from relay_store.records import resolve
@@ -135,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
         if on_main:
             signal.signal(signal.SIGTERM, previous)
     print(f"run {record.run_id}  {record.state.value}")
+    if record.state is RunState.NEEDS_INPUT:
+        lines = [*waiting_lines(workability(backend.records, record).waiting), *lines]
     for line in lines:
         print(line)
     return 0 if record.state is RunState.PUBLISHING else 1
