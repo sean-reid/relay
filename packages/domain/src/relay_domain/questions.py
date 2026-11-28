@@ -10,6 +10,7 @@ from relay_domain.events import Actor, UtcDatetime
 from relay_domain.identifiers import RunId, Slug
 
 MAX_CHOICES = 6
+MAX_QUESTIONS = 10
 MAX_ANSWER = 2000
 QuestionId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,79}$")]
 

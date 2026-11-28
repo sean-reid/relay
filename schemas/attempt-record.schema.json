@@ -324,6 +324,7 @@
           "items": {
             "$ref": "#/$defs/AskedQuestion"
           },
+          "maxItems": 10,
           "title": "Questions",
           "type": "array"
         },
