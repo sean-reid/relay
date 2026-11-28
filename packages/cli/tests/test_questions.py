@@ -53,6 +53,7 @@ def where(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Mo
         store = tmp_path / "store"
         return Where(file_backend(store), ["--store", str(store)])
     monkeypatch.delenv("RELAY_API_URL", raising=False)
+    request.getfixturevalue("cloud_environment")
     cloud: Backend = request.getfixturevalue("cloud")
     return Where(cloud, [])
 
