@@ -1,6 +1,6 @@
 """Say which CI job groups a change needs, from the changed paths on standard input.
 
-    git diff --name-only BASE HEAD | python3 scripts/ci_changes.py >> "$GITHUB_OUTPUT"
+    git diff --no-renames --name-only BASE HEAD | python3 scripts/ci_changes.py
 
 Prints `python=`, `dashboard=`, and `infra=` lines, each `true` or `false`. A path this file does
 not know turns every group on.
@@ -21,6 +21,7 @@ PREFIXES = {
         "pyproject.toml",
         "uv.lock",
         ".python-version",
+        "version.txt",
     ),
     "dashboard": ("dashboard/",),
     "infra": ("infra/",),
@@ -32,7 +33,6 @@ NO_JOBS = frozenset(
         "LICENSE",
         "SECURITY.md",
         "CONTRIBUTING.md",
-        "version.txt",
         ".gitignore",
         ".release-please-manifest.json",
         "release-please-config.json",

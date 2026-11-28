@@ -3,10 +3,12 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 import ci_changes
 
 ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 ALL = {"python": True, "dashboard": True, "infra": True}
 NONE = {"python": False, "dashboard": False, "infra": False}
 
@@ -26,7 +28,8 @@ NONE = {"python": False, "dashboard": False, "infra": False}
             ["infra/platform/api.tf", "packages/api/src/relay_api/config.py"],
             ALL | {"dashboard": False},
         ),
-        (["README.md", "CHANGELOG.md", "version.txt", ".release-please-manifest.json"], NONE),
+        (["README.md", "CHANGELOG.md", ".release-please-manifest.json"], NONE),
+        (["CHANGELOG.md", "version.txt"], NONE | {"python": True}),
         ([], NONE),
     ],
 )
@@ -44,7 +47,7 @@ def test_a_path_nobody_listed_turns_everything_on(path: str) -> None:
     assert ci_changes.needed(["README.md", path]) == ALL
 
 
-def test_every_group_the_workflow_reads_is_printed() -> None:
+def test_the_script_prints_every_group() -> None:
     done = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "ci_changes.py")],
         input="infra/bootstrap/main.tf\n\nREADME.md\n",
@@ -53,15 +56,47 @@ def test_every_group_the_workflow_reads_is_printed() -> None:
         check=True,
     )
     assert done.stdout.splitlines() == ["python=false", "dashboard=false", "infra=true"]
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8")
-    for group in ci_changes.GROUPS:
-        assert f"steps.paths.outputs.{group}" in workflow
-        assert f"needs.changes.outputs.{group} == 'true'" in workflow
+
+
+def test_each_job_runs_for_the_groups_it_depends_on() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text("utf-8"))
+    jobs = workflow["jobs"]
+    assert jobs["changes"]["outputs"] == {
+        group: f"${{{{ steps.paths.outputs.{group} }}}}" for group in ci_changes.GROUPS
+    }
+    python = "needs.changes.outputs.python == 'true'"
+    dashboard = "needs.changes.outputs.dashboard == 'true'"
+    infra = "needs.changes.outputs.infra == 'true'"
+    expected = {
+        "check": python,
+        "agent": python,
+        "dynamodb": python,
+        "stores": python,
+        "api": python,
+        "container": f"{python} || {dashboard}",
+        "dashboard": f"{python} || {dashboard}",
+        "infra": infra,
+    }
+    gated = {name: job for name, job in jobs.items() if name != "changes"}
+    assert {name: job.get("if") for name, job in gated.items()} == expected
+    assert {job.get("needs") for job in gated.values()} == {"changes"}
+
+
+def test_runs_on_main_share_no_group_and_only_pull_requests_cancel() -> None:
+    concurrency = yaml.safe_load(WORKFLOW.read_text("utf-8"))["concurrency"]
+    assert concurrency == {
+        "group": "ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
 
 
 def test_every_tracked_file_belongs_to_a_group_or_needs_no_job() -> None:
     tracked = subprocess.run(
-        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+        ["git", "-c", "core.quotePath=false", "ls-files"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.split("\n")
     unknown = sorted(
         path

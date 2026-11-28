@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -29,7 +29,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            git diff --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
           else
             echo .github/workflows/ci.yml | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
           fi
