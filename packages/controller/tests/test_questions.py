@@ -139,8 +139,8 @@ def test_the_time_a_run_waited_moves_its_deadline(backend: Backend, repo: Repo) 
     waiting = Slice(backend, repo, clock)
     run = waiting.carry(asking())
     assert run.state is RunState.NEEDS_INPUT
-    waiting.answer("The brief")
     clock.wait(timedelta(hours=5))
+    waiting.answer("The brief")
     resumed = waiting.carry(asking())
     shift = resumed.deadline_at - run.deadline_at
     assert timedelta(hours=5) <= shift < timedelta(hours=5, minutes=1)

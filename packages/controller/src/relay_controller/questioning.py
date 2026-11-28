@@ -1,7 +1,5 @@
 """The steps of a session that put questions to the owner and carry their answers back."""
 
-from datetime import timedelta
-
 from relay_controller import feedback
 from relay_controller.questions import (
     blocked_question,
@@ -11,6 +9,7 @@ from relay_controller.questions import (
 )
 from relay_controller.session import Session
 from relay_controller.worker import Answered
+from relay_domain.deadlines import effective_deadline
 from relay_domain.questions import Question, drops
 from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -75,15 +74,21 @@ class Questioning(Session):
     def _resume(self) -> None:
         """Queue a waiting run and take its answered tasks back to work.
 
-        The run moves first, with the time it waited added to its deadline, so a crash leaves a
-        run the next call can finish. The task step repeats from any state the run is in.
+        The run moves first, with its deadline derived again from every wait on the owner, so a
+        crash leaves a run the next call can finish. The task step repeats from any state the
+        run is in.
         """
         if self.record.state is RunState.NEEDS_INPUT:
-            waited = max(self.clock() - self.record.updated_at, timedelta(0))
+            deadline = effective_deadline(
+                self.record.submitted_at,
+                self.manifest.execution.deadline_hours,
+                self._held(),
+                self.clock(),
+            )
             self._move_run(
                 RunState.QUEUED,
-                "the owner answered; the time waited is added to the deadline",
-                deadline_at=self.record.deadline_at + waited,
+                "the owner answered; the time waited does not count against the deadline",
+                deadline_at=deadline,
             )
         if self.record.state in (RunState.QUEUED, RunState.RUNNING):
             self._resume_tasks()
