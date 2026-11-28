@@ -187,4 +187,5 @@ def work_run(
                 runner=ContainerRunner(sandbox),
                 identity=identity,
                 candidate_scan=candidate_scan,
+                evidence=evidence,
             )

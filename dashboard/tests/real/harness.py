@@ -303,6 +303,8 @@ class Stack:
                 ids["bulk"] = seeder.bulk(25)
             if name == "unusable":
                 seeder.damaged()
+            if name == "wide":
+                ids = {"wide": seeder.wide()}
             if name == "long":
                 ids = {"long": seeder.long(30)}
             if name == "long-large":

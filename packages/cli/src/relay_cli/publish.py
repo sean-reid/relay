@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ from relay_store.gitio import git
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.scratch import Scratch
+from relay_store.summary import refresh
 
 WORKSPACE_REPOSITORY = "repo.git"
 
@@ -282,6 +284,8 @@ def publish(
         rationale=rationale,
         evidence=(url,),
     )
+    if problem := refresh(records, evidence, run.run_id):
+        print(f"run {run.run_id}: the summary was not saved ({problem})", file=sys.stderr)
     return Published(url, branch)
 
 

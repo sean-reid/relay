@@ -19,9 +19,11 @@ from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
+from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.scratch import Scratch
+from relay_store.tally import Tally
 
 HOLDER = "local-worker"
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
@@ -65,8 +67,11 @@ class Session:
         identity: CommitIdentity = PLACEHOLDER,
         candidate_scan: CandidateScan | None = None,
         scripted: bool = False,
+        evidence: EvidenceStore | None = None,
     ) -> None:
         self.scripted = scripted
+        self.evidence = evidence or FileEvidence(scratch)
+        self.tally = Tally(records, self.evidence, record)
         self.runner = runner
         self.candidate_scan = candidate_scan
         self.records = records
@@ -122,6 +127,7 @@ class Session:
             rationale=rationale,
             evidence=evidence,
         )
+        self._summarise(rebuild=True, rationale=rationale)
         return self.record
 
     def _move[R: (TaskRecord, AttemptRecord)](
@@ -137,9 +143,40 @@ class Session:
         if isinstance(record, TaskRecord) and target not in HELD and record.lease is not None:
             changes["lease"] = _let_go(record.lease, now)
         changed = record.model_copy(update=changes) if changes else record
-        return self.records.advance(
+        moved = self.records.advance(
             changed, target, actor=actor, at=now, rationale=rationale, evidence=evidence
         )
+        if isinstance(moved, TaskRecord):
+            self.tally.moved_task(moved)
+            self._summarise()
+        else:
+            self._learn(moved)
+        return moved
+
+    def _learn(self, attempt: AttemptRecord) -> None:
+        """Take an attempt's settled cost from the evidence store once it has left the worker."""
+        self.tally.moved_attempt(attempt)
+        if attempt.state in (AttemptState.CLAIMED, AttemptState.RUNNING) or self.tally.knows(
+            attempt
+        ):
+            return
+        try:
+            self.tally.ended(attempt)
+        except Exception as error:
+            self._say(f"the evidence of {attempt.attempt_id} was not read ({type(error).__name__})")
+
+    def _summarise(self, rebuild: bool = False, rationale: str | None = None) -> None:
+        """Save the run's summary. A failure is printed with its type only; the next save repairs it."""
+        try:
+            problem = self.tally.rebuild(rationale) if rebuild or not self.tally.started else None
+            if problem:
+                self._say(f"the evidence was not read ({problem}); the summary keeps its spend")
+            self.records.save_summary(self.tally.summary())
+        except Exception as error:
+            self._say(f"the summary was not saved ({type(error).__name__})")
+
+    def _say(self, message: str) -> None:
+        print(f"run {self.run_id}: {message}", file=sys.stderr)
 
     def _tasks(self) -> dict[str, TaskRecord]:
         stored = {record.task_id: record for record in self.records.tasks(self.run_id)}
@@ -174,6 +211,7 @@ class Session:
                 )
             )
         self._point_branch(self._candidate().head)
+        self._summarise(rebuild=True)
 
     def _point_branch(self, head: str) -> None:
         """The candidate record is the authority; the branch follows it."""

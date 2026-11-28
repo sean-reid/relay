@@ -9,10 +9,9 @@ from pydantic import ValidationError
 from relay_domain.money import format_usd, from_nanos
 from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
-from relay_store.evidence import EvidenceStore
+from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore
 from relay_worker.evidence_sync import Behind
 from relay_worker.models import Evidence
-from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 
 
 class DamagedEvidenceError(Exception):

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { budget, decisionPage, MalformedError } from "./validate.ts";
+import { describe, expect, it, vi } from "vitest";
+import { budget, decisionPage, MalformedError, runPage } from "./validate.ts";
 
 const BUDGET = {
   month: "2026-11",
@@ -83,5 +83,108 @@ describe("decisionPage", () => {
     ["a missing detail", { items: [{ ...DECISION, detail: undefined }], next: null }],
   ])("refuses %s", (_name, body) => {
     expect(() => decisionPage(body)).toThrow(MalformedError);
+  });
+});
+
+const RUN = {
+  run_id: "r-12345678",
+  project_id: "p",
+  repository: "o/r",
+  source_commit: "a".repeat(40),
+  target_branch: "main",
+  budget_total_usd: "1.00",
+  state: "running",
+  submitted_at: "2026-11-26T10:00:00Z",
+  updated_at: "2026-11-26T10:00:00Z",
+  deadline_at: "2026-11-26T20:00:00Z",
+};
+
+const SUMMARY = {
+  run_id: "r-12345678",
+  tasks: {
+    pending: 0,
+    ready: 0,
+    running: 1,
+    verifying: 0,
+    blocked: 0,
+    accepted: 2,
+    failed: 0,
+    cancelled: 0,
+  },
+  attempts: 3,
+  settled_usd: "0.0792",
+  blocker: null,
+  updated_at: "2026-11-26T10:00:00Z",
+};
+
+function pageOf(...items: unknown[]): unknown {
+  return { items, next: null };
+}
+
+describe("runPage summaries", () => {
+  it("keeps a sound summary beside its run, and a null one as null", () => {
+    const page = runPage(
+      pageOf({ run: RUN, summary: SUMMARY }, { run: { ...RUN, run_id: "r-2" }, summary: null }),
+    );
+    expect(page.items[0]?.summary?.tasks.accepted).toBe(2);
+    expect(page.items[1]?.summary).toBeNull();
+  });
+
+  const refusals: [string, Record<string, unknown>][] = [
+    ["a missing task state", { tasks: { ...SUMMARY.tasks, blocked: undefined } }],
+    ["a fractional count", { tasks: { ...SUMMARY.tasks, running: 1.5 } }],
+    ["a negative count", { tasks: { ...SUMMARY.tasks, accepted: -1 } }],
+    ["a count as text", { tasks: { ...SUMMARY.tasks, accepted: "2" } }],
+    ["tasks that are not an object", { tasks: [1, 2] }],
+    ["negative attempts", { attempts: -1 }],
+    ["fractional attempts", { attempts: 2.5 }],
+    ["spend as a number", { settled_usd: 0.5 }],
+    ["spend with an exponent", { settled_usd: "1e3" }],
+    ["spend with a sign", { settled_usd: "-1.00" }],
+    ["spend with no digits before the point", { settled_usd: ".5" }],
+    ["another run's id", { run_id: "r-other" }],
+    ["a blocker that is a number", { blocker: 4 }],
+  ];
+
+  it.each(refusals)("drops a summary with %s to null and warns once", (_name, change) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const page = runPage(pageOf({ run: RUN, summary: { ...SUMMARY, ...change } }));
+    expect(page.items[0]?.run.run_id).toBe("r-12345678");
+    expect(page.items[0]?.summary).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("drops a summary that is not an object", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    for (const summary of ["x", 3, [], undefined]) {
+      expect(runPage(pageOf({ run: RUN, summary })).items[0]?.summary).toBeNull();
+    }
+    warn.mockRestore();
+  });
+
+  it("renders the rest of the page when one card's summary is bad", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const page = runPage(
+      pageOf(
+        { run: RUN, summary: SUMMARY },
+        { run: { ...RUN, run_id: "r-2" }, summary: { ...SUMMARY, run_id: "r-2", attempts: -3 } },
+        { run: { ...RUN, run_id: "r-3" }, summary: { ...SUMMARY, run_id: "r-3" } },
+      ),
+    );
+    expect(page.items.map((item) => item.run.run_id)).toEqual(["r-12345678", "r-2", "r-3"]);
+    expect(page.items.map((item) => item.summary === null)).toEqual([false, true, false]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("still fails the page for a malformed run", () => {
+    expect(() => runPage(pageOf({ run: { ...RUN, state: 5 }, summary: null }))).toThrow(
+      MalformedError,
+    );
+    expect(() => runPage(pageOf({ summary: null }))).toThrow(MalformedError);
+    expect(() => runPage(pageOf({ run: RUN, summary: SUMMARY }, { run: "x" }))).toThrow(
+      MalformedError,
+    );
   });
 });

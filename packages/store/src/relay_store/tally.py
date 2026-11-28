@@ -1,0 +1,105 @@
+"""What a controller session knows of its run, kept so a task move costs a fixed number of requests."""
+
+from datetime import datetime
+
+from relay_domain.money import to_nanos
+from relay_domain.runs import RunRecord
+from relay_domain.states import AttemptState
+from relay_domain.summary import RunSummary
+from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, names, parse
+from relay_store.records import Records
+from relay_store.summary import build, last_rationale, nanos_of, settled_nanos
+
+OPEN = (AttemptState.CLAIMED, AttemptState.RUNNING)
+
+
+class Tally:
+    """The task records, the settled cost per attempt, and the run, as one session has seen them.
+
+    Open attempts are left out of the spend until they end.
+
+    `rebuild` reads everything, and the session calls it at every run move, so a run at rest
+    equals a fresh `summarise`. Between run moves a task the session moved is taken as it comes
+    back from the store, and an attempt's final evidence is read when the attempt ends.
+    """
+
+    def __init__(self, records: Records, evidence: EvidenceStore, run: RunRecord) -> None:
+        self.records = records
+        self.evidence = evidence
+        self.run = run
+        self.rationale: str | None = None
+        self.tasks: dict[str, TaskRecord] = {}
+        self.settled: dict[str, int] = {}
+        self.carried = 0
+        self.stamp: datetime = run.updated_at
+        self.started = False
+
+    def rebuild(self, rationale: str | None = None) -> str | None:
+        """Read the run, its tasks, its attempts, and its evidence, and seed the tally from them.
+
+        None, or the type of what stopped the evidence being read, in which case the spend is
+        the last saved one and the attempts it already holds are not counted again. Nothing is
+        taken until every read has succeeded; a read that fails and cannot be covered by the last
+        saved summary raises and leaves the tally as it was, still to be rebuilt.
+        """
+        run_id = self.run.run_id
+        run = self.records.run(run_id)
+        tasks = {task.task_id: task for task in self.records.tasks(run_id)}
+        attempts = [
+            attempt for task_id in tasks for attempt in self.records.attempts(run_id, task_id)
+        ]
+        stamp = max(
+            [run.updated_at, *(t.updated_at for t in tasks.values())]
+            + [attempt.updated_at for attempt in attempts]
+        )
+        settled: dict[str, int]
+        problem = None
+        try:
+            found = settled_nanos(self.evidence, run_id, attempts)
+            settled = {a.attempt_id: found[a.attempt_id] for a in attempts if a.state not in OPEN}
+            carried = 0
+        except Exception as error:
+            last = self.records.summaries([run_id]).get(run_id)
+            settled = {a.attempt_id: 0 for a in attempts if a.state not in OPEN}
+            carried = 0 if last is None else to_nanos(last.settled_usd)
+            problem = type(error).__name__
+        self.run, self.tasks, self.stamp = run, tasks, stamp
+        self.settled, self.carried = settled, carried
+        self.rationale = rationale
+        self.started = True
+        return problem
+
+    def moved_task(self, task: TaskRecord) -> None:
+        self.tasks[task.task_id] = task
+        self.stamp = max(self.stamp, task.updated_at)
+
+    def moved_attempt(self, attempt: AttemptRecord) -> None:
+        self.stamp = max(self.stamp, attempt.updated_at)
+
+    def knows(self, attempt: AttemptRecord) -> bool:
+        return attempt.attempt_id in self.settled
+
+    def ended(self, attempt: AttemptRecord) -> None:
+        """Read the attempt's evidence. Only a final record of this attempt is taken; one that is
+        absent, damaged, another attempt's, or still provisional leaves the attempt unknown, to be
+        read again at its next move. A read that fails raises."""
+        found = self.evidence.read_one(attempt.run_id, attempt.task_id, attempt.attempt_id)
+        data = None if found is None or found.body is None else parse(found.body)
+        if (
+            data is None
+            or not names(data, attempt.run_id, attempt.task_id, attempt.attempt_id)
+            or data.get("detail") == PROVISIONAL_DETAIL
+        ):
+            return
+        self.settled[attempt.attempt_id] = nanos_of(data)
+
+    def summary(self) -> RunSummary:
+        return build(
+            self.run.run_id,
+            self.run.state,
+            self.tasks.values(),
+            self.carried + sum(self.settled.values()),
+            self.stamp,
+            lambda: self.rationale or last_rationale(self.records, self.run.run_id, self.run.state),
+        )

@@ -1,5 +1,5 @@
 import type { Session } from "../auth/session.ts";
-import type { Budget, Decision, Page, RunDetail, RunEvent, RunRecord } from "./types.ts";
+import type { Budget, Decision, Page, RunDetail, RunEvent, RunItem } from "./types.ts";
 import { budget, decisionPage, eventPage, MalformedError, runDetail, runPage } from "./validate.ts";
 
 export type ApiErrorKind =
@@ -132,7 +132,7 @@ export class Api {
     }
   }
 
-  runs(before: string | null, signal?: AbortSignal): Promise<Page<RunRecord>> {
+  runs(before: string | null, signal?: AbortSignal): Promise<Page<RunItem>> {
     const query = new URLSearchParams({ limit: "50" });
     if (before !== null) query.set("before", before);
     return this.get(`/runs?${query.toString()}`, runPage, signal);

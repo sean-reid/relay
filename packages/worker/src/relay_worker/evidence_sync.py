@@ -5,6 +5,7 @@ from typing import Any, NamedTuple
 
 from relay_store.errors import StoreError
 from relay_store.evidence import (
+    PROVISIONAL_DETAIL,
     EvidenceStore,
     FileEvidence,
     Found,
@@ -12,7 +13,6 @@ from relay_store.evidence import (
     names,
     parse,
 )
-from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 
 _TRIES = 4
 SYNC_SECONDS = 30.0

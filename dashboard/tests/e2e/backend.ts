@@ -67,6 +67,9 @@ export const seedDecisions = (): Promise<Seeded & Spent & { bulk: string[] }> =>
 /** The spend scenario and one evidence object that is not JSON. */
 export const seedUnusable = (): Promise<Seeded & Spent> => seeded<Seeded & Spent>("unusable");
 
+/** One run whose project name and blocker are long and unbroken. */
+export const seedWide = async (): Promise<{ wide: string }> => seeded<{ wide: string }>("wide");
+
 export const seedEmpty = async (): Promise<void> => {
   await seeded<object>("empty");
 };

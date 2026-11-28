@@ -35,6 +35,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store.local import CANDIDATE_FILE, RUN_RECORD_FILE, LocalStore
 from relay_store.report import render, status
+from relay_store.summary import summarise
 from repo_fixture import Repo, isolated_git
 
 NOW = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
@@ -160,6 +161,31 @@ def test_a_publishing_run_is_pushed_opened_and_moved(ready: Published) -> None:
     assert ready.run().state is RunState.COMPLETED_WITH_PR
     last = ready.store.events(ready.run_id)[-1]
     assert (last.new_state, last.evidence, last.actor) == ("completed_with_pr", (url,), OWNER)
+
+
+def test_publishing_clears_the_ready_to_publish_blocker(ready: Published) -> None:
+    before = ready.store.summaries([ready.run_id])[ready.run_id]
+    assert before.blocker is not None
+    assert "publish" in before.blocker
+    ready.go()
+    after = ready.store.summaries([ready.run_id])[ready.run_id]
+    assert after.blocker is None
+    assert after == summarise(ready.store, file_evidence(ready.store), ready.run_id)
+
+
+def test_a_summary_that_cannot_be_saved_is_reported_and_the_publish_still_lands(
+    ready: Published, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Refusing(LocalStore):
+        def save_summary(self, summary: Any) -> None:
+            raise OSError("the disk at /private/place went away")
+
+    url = ready.go(Refusing(ready.store.root))
+    assert ready.run().state is RunState.COMPLETED_WITH_PR
+    assert ready.pulls.opened[0].url == url
+    printed = capsys.readouterr().err
+    assert f"run {ready.run_id}: the summary was not saved (OSError)" in printed
+    assert "private" not in printed
 
 
 def test_the_report_and_status_show_the_pull_request(ready: Published) -> None:

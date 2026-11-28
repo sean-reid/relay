@@ -21,14 +21,13 @@ from relay_domain.states import RunState
 from relay_gateway.admission import month_scope
 from relay_gateway.serve import Serving
 from relay_store.backend import Backend
-from relay_store.evidence import FileEvidence
+from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence
 from relay_store.evidence_s3 import S3Evidence
 from relay_store.report import build
 from relay_worker import SdkWorker
 from relay_worker.evidence_sync import upload_missing
 from relay_worker.models import Evidence
 from relay_worker.run import work_run
-from relay_worker.sdk_worker import PROVISIONAL_DETAIL
 from relay_worker.spend import prior_spend
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)

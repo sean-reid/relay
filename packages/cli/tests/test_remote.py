@@ -1,10 +1,13 @@
 import _thread
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from idp_fixture import CLIENT_ID, FakeIdp
 from typer.testing import CliRunner, Result
 
@@ -16,6 +19,8 @@ from relay_cli.auth import Tokens
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_cli.tokenstore import FileStore
+from relay_domain.states import TaskState
+from relay_domain.summary import RunSummary
 from relay_store import report as reports
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
@@ -213,6 +218,79 @@ def test_runs_pages_with_a_cursor_and_filters_by_state(
     assert [line.split()[0] for line in everything.output.splitlines()] == ids[::-1]
     assert cli("runs", "--state", "queued").output.count("queued") == 3
     assert cli("runs", "--state", "running").output == ""
+
+
+ONE_RUN = {
+    "run_id": "abcdef12-0000-4000-8000-000000000000",
+    "state": "queued",
+    "submitted_at": "2026-11-26T10:00:00Z",
+    "project_id": "demo",
+}
+
+
+@pytest.mark.parametrize(
+    "item",
+    [{"run_id": ONE_RUN["run_id"]}, {"run": "abcdef12"}, {"run": [1]}, {"run": None}, "text", 4],
+)
+def test_an_api_that_lists_runs_in_the_older_shape_is_named_in_one_sentence(
+    configured: str, monkeypatch: pytest.MonkeyPatch, item: Any
+) -> None:
+    old = FastAPI()
+
+    @old.get("/runs")
+    def listing() -> dict[str, Any]:
+        return {"items": [item], "next": None}
+
+    with serve(old) as url:
+        monkeypatch.setenv("RELAY_API_URL", url)
+        for arguments in (["runs"], ["status", "abcdef12"]):
+            result = cli(*arguments)
+            assert result.exit_code != 0, result.output
+            assert "older shape than this CLI reads" in result.output
+            assert "Traceback" not in result.output
+            assert not isinstance(result.exception, (KeyError, TypeError, AttributeError))
+
+
+def test_an_item_with_no_summary_key_reads_as_a_run_with_no_summary(
+    configured: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = FastAPI()
+
+    @old.get("/runs")
+    def listing() -> dict[str, Any]:
+        return {
+            "items": [{"run": ONE_RUN}, {"run": ONE_RUN, "summary": {"tasks": "x"}}],
+            "next": None,
+        }
+
+    with serve(old) as url:
+        monkeypatch.setenv("RELAY_API_URL", url)
+        result = cli("runs")
+        assert result.exit_code == 0, result.output
+        assert (
+            result.output.splitlines()
+            == [f"{ONE_RUN['run_id']}  queued              2026-11-26T10:00:00Z  demo"] * 2
+        )
+
+
+def test_runs_shows_the_summary_the_api_lists_beside_each_run(
+    configured: str, prepared: Path, cloud: Backend
+) -> None:
+    with_summary = run_id(cli("submit", str(prepared), "--idempotency-key", "k1"))
+    without = run_id(cli("submit", str(prepared), "--idempotency-key", "k2"))
+    cloud.records.save_summary(
+        RunSummary(
+            schema_version="1.0",
+            run_id=with_summary,
+            tasks={**dict.fromkeys(TaskState, 0), TaskState.ACCEPTED: 2, TaskState.PENDING: 1},
+            attempts=3,
+            settled_usd=Decimal("0.0792"),
+            updated_at=datetime(2026, 11, 25, 12, 0, tzinfo=UTC),
+        )
+    )
+    lines = {line.split()[0]: line for line in cli("runs").output.splitlines()}
+    assert lines[with_summary].endswith("  2/3 tasks  $0.0792")
+    assert "tasks" not in lines[without]
 
 
 def test_status_and_report_match_the_store_for_a_full_id_and_a_prefix(

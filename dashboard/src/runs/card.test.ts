@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import type { RunItem, RunState, RunSummary } from "../api/types.ts";
+import { cardText } from "./card.ts";
+
+const NOW = Date.parse("2026-11-26T12:00:00Z");
+
+function item(state: RunState, summary: RunSummary | null): RunItem {
+  return {
+    summary,
+    run: {
+      run_id: "0123456789abcdef",
+      project_id: "demo",
+      repository: "o/r",
+      source_commit: "a".repeat(40),
+      target_branch: "main",
+      budget_total_usd: "1.00",
+      state,
+      version: 1,
+      submitted_at: "2026-11-26T10:00:00Z",
+      updated_at: "2026-11-26T11:00:00Z",
+      deadline_at: "2026-11-26T20:00:00Z",
+    },
+  };
+}
+
+function summary(over: Partial<RunSummary> = {}): RunSummary {
+  return {
+    run_id: "0123456789abcdef",
+    tasks: {
+      pending: 0,
+      ready: 0,
+      running: 0,
+      verifying: 0,
+      blocked: 1,
+      accepted: 1,
+      failed: 0,
+      cancelled: 0,
+    },
+    attempts: 2,
+    settled_usd: "0.22",
+    blocker: "blocked: parse-weeks",
+    updated_at: "2026-11-26T11:00:00Z",
+    ...over,
+  };
+}
+
+describe("cardText", () => {
+  it("is the card as it was for a run with no summary: no counts, no blocker, no bar", () => {
+    for (const state of ["needs_input", "running", "failed"] as const) {
+      const text = cardText(item(state, null), NOW);
+      expect(text.counts).toBeNull();
+      expect(text.blocker).toBeNull();
+      expect(text.bar).toBeNull();
+      expect(text.money).toBe("$1.00 run budget");
+    }
+  });
+
+  it("says deadline for a run that is going and updated for one that is over", () => {
+    expect(cardText(item("running", null), NOW).when).toBe("deadline in 8 h");
+    expect(cardText(item("failed", null), NOW).when).toBe("updated 1 h ago");
+  });
+
+  it("shows counts, spend against the budget, the blocker, and a bar from a summary", () => {
+    const text = cardText(item("needs_input", summary()), NOW);
+    expect(text.counts).toBe("1 of 2 tasks accepted, 1 blocked");
+    expect(text.money).toBe("$0.2200 of $1.00");
+    expect(text.blocker).toBe("blocked: parse-weeks");
+    expect(text.bar).toEqual({ percent: 22, over: false });
+  });
+
+  it("shows no blocker line for an empty or missing blocker", () => {
+    expect(cardText(item("needs_input", summary({ blocker: "" })), NOW).blocker).toBeNull();
+    expect(cardText(item("merged", summary({ blocker: null })), NOW).blocker).toBeNull();
+  });
+
+  it("marks a bar past the budget, and holds it at full width", () => {
+    const text = cardText(item("running", summary({ settled_usd: "1.50" })), NOW);
+    expect(text.bar).toEqual({ percent: 100, over: true });
+    expect(text.money).toBe("$1.5000 of $1.00");
+  });
+});

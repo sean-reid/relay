@@ -19,6 +19,7 @@ from relay_store.errors import StoreError
 from relay_store.scratch import Scratch
 
 EVIDENCE_DIRECTORY = "evidence"
+PROVISIONAL_DETAIL = "the attempt did not finish; the most it could spend is counted as held"
 MAX_EVIDENCE_BYTES = 1 << 20
 MAX_KEY_BYTES = 1024
 RUN_ID = re.compile(RUN_ID_PATTERN)

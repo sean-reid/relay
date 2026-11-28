@@ -107,9 +107,15 @@ test("a run in a state the page does not know lands under needs you", async ({ p
   const listed = await request.get(`${urls.api}/runs?limit=1`, {
     headers: { Authorization: await token },
   });
-  const base = ((await listed.json()) as { items: Record<string, unknown>[] }).items[0] ?? {};
+  const first = ((await listed.json()) as { items: { run: Record<string, unknown> }[] }).items[0];
+  const base = first?.run ?? {};
   await injectApi(page, RUNS, 200, {
-    items: [{ ...base, run_id: "88888888-aaaa-4aaa-8aaa-000000000008", state: "weird_state" }],
+    items: [
+      {
+        run: { ...base, run_id: "88888888-aaaa-4aaa-8aaa-000000000008", state: "weird_state" },
+        summary: null,
+      },
+    ],
     next: null,
   });
   await page.reload();

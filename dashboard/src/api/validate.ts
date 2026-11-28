@@ -1,4 +1,14 @@
-import type { Budget, Decision, Page, RunDetail, RunEvent, RunRecord } from "./types.ts";
+import type {
+  Budget,
+  Decision,
+  Page,
+  RunDetail,
+  RunEvent,
+  RunItem,
+  RunRecord,
+  RunSummary,
+  TaskState,
+} from "./types.ts";
 
 type Obj = Record<string, unknown>;
 
@@ -58,9 +68,54 @@ function page(value: unknown, what: string): Page<unknown> {
   return { items, next };
 }
 
-export function runPage(value: unknown): Page<RunRecord> {
+const TASK_STATES: TaskState[] = [
+  "pending",
+  "ready",
+  "running",
+  "verifying",
+  "blocked",
+  "accepted",
+  "failed",
+  "cancelled",
+];
+const MONEY = /^\d{1,9}(\.\d{1,9})?$/;
+
+function wholeCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/** The summary beside a run, or null when it is not one this page can show for that run. */
+function summary(value: unknown, runId: string): RunSummary | null {
+  if (value === null) return null;
+  const record = typeof value === "object" && !Array.isArray(value) ? (value as Obj) : null;
+  const counts = record?.["tasks"];
+  const sound =
+    record !== null &&
+    record["run_id"] === runId &&
+    typeof record["settled_usd"] === "string" &&
+    MONEY.test(record["settled_usd"]) &&
+    wholeCount(record["attempts"]) &&
+    (record["blocker"] === null || typeof record["blocker"] === "string") &&
+    typeof record["updated_at"] === "string" &&
+    typeof counts === "object" &&
+    counts !== null &&
+    TASK_STATES.every((state) => wholeCount((counts as Obj)[state]));
+  if (!sound) {
+    console.warn("a run summary the API sent was not understood and is not shown", runId);
+    return null;
+  }
+  return record as unknown as RunSummary;
+}
+
+function runItem(value: unknown): RunItem {
+  const item = obj(value, "a run");
+  const record = run(item["run"]);
+  return { run: record, summary: summary(item["summary"], record.run_id) };
+}
+
+export function runPage(value: unknown): Page<RunItem> {
   const { items, next } = page(value, "the run list");
-  return { items: items.map(run), next };
+  return { items: items.map(runItem), next };
 }
 
 export function eventPage(value: unknown): Page<RunEvent> {
