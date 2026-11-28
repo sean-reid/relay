@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sandbox_fixtures import Run, leftovers, sandbox_image, serving, stop
@@ -18,7 +19,10 @@ from cloud_fixtures import evidence_s3 as evidence_s3
 from cloud_fixtures import s3 as s3
 from cloud_fixtures import s3_endpoint as s3_endpoint
 from cloud_fixtures import table as table
+from relay_controller import main as controller_main
 from relay_controller.container import DockerSandbox, bind_address
+from relay_controller.local import carry
+from relay_domain.runs import RunRecord
 from relay_store.local import LocalStore
 from repo_fixture import Repo, isolated_git
 
@@ -29,6 +33,20 @@ T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 def git_isolation(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     with isolated_git(tmp_path_factory.mktemp("home")):
         yield
+
+
+@pytest.fixture(autouse=True)
+def command_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scripted command reads time from the run's own era, as its submissions are dated."""
+    ticks = iter(range(1_000_000))
+
+    def now() -> datetime:
+        return T0 + timedelta(seconds=next(ticks))
+
+    def carry_at(*args: Any, **kwargs: Any) -> RunRecord:
+        return carry(*args, **{**kwargs, "clock": now})
+
+    monkeypatch.setattr(controller_main, "carry", carry_at)
 
 
 @pytest.fixture

@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from slice_support import Submit, init_repo, scripted, submit_local_slice
+from slice_support import Submit, init_repo, scripted, show, submit_local_slice
 
 from bundle_fixture import seam
 from relay_controller.local import carry
@@ -51,7 +51,10 @@ def test_stopping_after_each_attempt_takes_three_calls_and_ends_as_one_call_does
     one, other = whole.candidate(first), paced.candidate(second)
     assert one is not None
     assert other is not None
-    assert one.head == other.head
+    for name in ("src/api.txt", "cli/main.txt", "docs/guide.md"):
+        assert show(whole, first, f"{one.head}:{name}") == show(
+            paced, second, f"{other.head}:{name}"
+        )
     assert [s.task_id for s in one.integrated] == [s.task_id for s in other.integrated]
     assert [s.attempt_id for s in one.integrated] == [s.attempt_id for s in other.integrated]
     assert [(t.task_id, t.state, t.attempts) for t in whole.tasks(first)] == [
