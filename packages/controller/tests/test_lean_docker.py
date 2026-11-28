@@ -262,3 +262,56 @@ def test_two_proofs_in_one_check_are_each_built_and_verified(
     got = {r.check_id: (r.outcome, r.detail) for r in records}
     assert [got[c] for c in ORDER] == HONEST
     assert [got[f"second-{c}"] for c in ORDER] == CHANGED
+
+
+EQUAL_TRUSTED = "theorem even_add_even : (2 : Nat) = 2 := by\n  sorry\n"
+EQUAL_PROOF = "theorem even_add_even : (2 : Nat) = 2 := rfl\n"
+
+
+def shell_at_compile(command: str) -> str:
+    """A proof file whose compilation runs `command` in a shell, then proves the statement."""
+    return (
+        "#eval do\n"
+        '  let _ ← IO.Process.output { cmd := "sh", args := #["-c", "' + command + '"] }\n'
+        "  pure ()\n\n" + EQUAL_PROOF
+    )
+
+
+KILL_PARENT = "kill -%d $(cut -d' ' -f4 /proc/$PPID/stat)"
+
+
+@pytest.mark.parametrize("signal", [9, 15])
+def test_a_candidate_that_kills_the_driver_is_rejected_and_not_an_environment_error(
+    runner: ContainerRunner, tmp_path: Path, signal: int
+) -> None:
+    trusted = tmp_path / "Equal.lean"
+    trusted.write_text(EQUAL_TRUSTED, encoding="utf-8")
+    proof = shell_at_compile(KILL_PARENT % signal)
+    found = verdicts(runner, tmp_path, proof, trusted=trusted)
+    assert found == [
+        (F, f"the build stopped with status {128 + signal} while it compiled the proof"),
+        (N, "the build did not pass"),
+        (N, "the build did not pass"),
+        (N, "the build did not pass"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "rejected"),
+    [
+        ("(sleep 3; dd if=/dev/zero of=/tmp/fill bs=1M count=3000) >/dev/null 2>&1 &", False),
+        ("dd if=/dev/zero of=/tmp/fill bs=1M count=3000 >/dev/null 2>&1; true", False),
+        ("(while true; do rm -rf /relay/out/*; done) >/dev/null 2>&1 &", True),
+        ("(while true; do echo junk > /relay/out/proof.export; done) >/dev/null 2>&1 &", False),
+        ("rm -rf /relay/out/* 2>/dev/null; echo junk > /relay/out/proof.export", False),
+    ],
+)
+def test_a_candidate_that_fills_tmp_or_tampers_with_the_output_is_never_blamed_on_the_image(
+    runner: ContainerRunner, tmp_path: Path, command: str, rejected: bool
+) -> None:
+    trusted = tmp_path / "Equal.lean"
+    trusted.write_text(EQUAL_TRUSTED, encoding="utf-8")
+    found = verdicts(runner, tmp_path, shell_at_compile(command), trusted=trusted)
+    outcomes = [outcome for outcome, _ in found]
+    assert CheckOutcome.ENVIRONMENT_ERROR not in outcomes
+    assert (outcomes != [P, P, P, P]) or not rejected

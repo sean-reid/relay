@@ -30,7 +30,8 @@ EXIT_TRUSTED_UNUSABLE = 3
 EXIT_BUDGET_SPENT = 4
 EXIT_EXPORT_FAILED = 5
 EXIT_COMPILE_FAILED = 20
-RELAY_TIME = re.compile(r"^relay-time .*$", re.MULTILINE)
+PHASE_LINE = "relay-phase candidate"
+RELAY_TIME = re.compile(r"^relay-(?:time|phase) .*$", re.MULTILINE)
 
 Result = tuple[CheckOutcome, int | None, str]
 

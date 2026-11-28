@@ -14,6 +14,7 @@ from relay_controller.lean_steps import (
     EXIT_COMPILE_FAILED,
     EXIT_EXPORT_FAILED,
     EXIT_TRUSTED_UNUSABLE,
+    PHASE_LINE,
     Ended,
     Plan,
     Step,
@@ -57,6 +58,14 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
     if status in (EXIT_COMPILE_FAILED, EXIT_EXPORT_FAILED):
         return Step(Ended.FAILED, status)
     return Step(Ended.BROKEN, status, f"the {what} stopped with status {status}")
+
+
+def _candidate_phase(log: Path) -> bool:
+    """Whether the build had begun to run the candidate's code. The driver prints its marker
+    first and the log keeps its head, so nothing the candidate does can hide it."""
+    with contextlib.suppress(OSError), log.open("rb") as handle:
+        return PHASE_LINE.encode() in handle.read(1 << 20).splitlines()
+    return False
 
 
 class LeanContainers:
@@ -143,6 +152,9 @@ class LeanContainers:
         except SandboxError as error:
             return None, Step(Ended.BROKEN, None, f"the sandbox failed: {error}")
         step = _ended(finished, plan.build_seconds, "build")
+        if step.ended is Ended.BROKEN and _candidate_phase(log):
+            detail = f"the build stopped with status {step.status} while it compiled the proof"
+            step = Step(Ended.FAILED, step.status, detail)
         built = _regular(out, EXPORT)
         if step.status == EXIT_EXPORT_FAILED:
             return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)

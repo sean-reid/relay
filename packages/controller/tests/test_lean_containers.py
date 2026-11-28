@@ -30,6 +30,7 @@ class Script:
     oom: bool = False
     writes: dict[str, bytes] = field(default_factory=dict)
     raises: Exception | None = None
+    phase: bool = False
 
 
 class FakeSandbox:
@@ -63,7 +64,8 @@ class FakeSandbox:
             raise script.raises
         for name, data in script.writes.items():
             (out / name).write_bytes(data)
-        log.write_bytes(f"relay-time {step} 1.0s\nsome {step} output\n".encode())
+        marker = "relay-phase candidate\n" if script.phase else ""
+        log.write_bytes(f"{marker}relay-time {step} 1.0s\nsome {step} output\n".encode())
         return Finished(script.status, script.oom)
 
 
@@ -142,6 +144,37 @@ def test_the_build_exit_status_decides_whose_fault_it_was(
     export, step = build_step(FakeSandbox(script), plan, tree, trusted, tmp_path)
     assert (step.ended, step.status) == (ended, status)
     assert (export is not None) == (script.status == 0)
+
+
+@pytest.mark.parametrize("status", [1, 2, 126, 127, 137, 143])
+def test_a_build_that_ends_abnormally_after_the_candidates_code_began_is_the_candidates(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path, status: int
+) -> None:
+    export, step = build_step(
+        FakeSandbox(Script(status=status, phase=True)), plan, tree, trusted, tmp_path
+    )
+    assert export is None
+    assert (step.ended, step.status) == (Ended.FAILED, status)
+    assert step.detail == f"the build stopped with status {status} while it compiled the proof"
+
+
+def test_a_driver_that_died_before_any_candidate_code_ran_is_still_the_images_fault(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path
+) -> None:
+    _, step = build_step(FakeSandbox(Script(status=137)), plan, tree, trusted, tmp_path)
+    assert step.ended is Ended.BROKEN
+
+
+def test_the_marker_is_found_whatever_the_candidate_printed_after_it(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path
+) -> None:
+    class Flooding(FakeSandbox):
+        def run_finished(self, *args: Any, **kwargs: Any) -> Finished:
+            kwargs["log"].write_bytes(b"relay-phase candidate\n" + b"x" * (3 << 20))
+            return Finished(137)
+
+    _, step = build_step(Flooding(Script()), plan, tree, trusted, tmp_path)
+    assert step.ended is Ended.FAILED
 
 
 def test_a_build_that_timed_out_says_which_step_and_its_limit(

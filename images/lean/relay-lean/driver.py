@@ -8,6 +8,9 @@ verify  reads /relay/in/proof.export as text only. It exports the same theorems 
         writes one result per property to /relay/out/verdict.txt. No compiled module of the
         candidate is read.
 
+Before it runs any code of the candidate's the build step prints PHASE_LINE, so whatever ends
+the container after that is the candidate's doing.
+
 Exit codes: 0 done, 3 the trusted file is not usable, 4 the time budget ran out, 5 the export
 could not be made, 20 the proof does not compile. Any other code is a fault of the image.
 """
@@ -45,6 +48,7 @@ IN, OUT = (
 MAX_FILE_BYTES = exportcheck.MAX_BYTES
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
+PHASE_LINE = "relay-phase candidate"
 
 
 class BudgetSpentError(Exception):
@@ -182,7 +186,7 @@ def _export(
 ) -> bool:
     """Write the export of `names`, those the module has. The exporter reports a fault it
     cannot recover from by panicking and exiting 0, so a panic is a failure too."""
-    listing = destination.with_suffix(".names")
+    listing = root / f"{destination.name}.names"
     listing.write_text(json.dumps(names), encoding="utf-8")
     with destination.open("wb") as handle:
         done = _run(
@@ -219,11 +223,15 @@ def build() -> int:
             return EXIT_TRUSTED_UNUSABLE
         shutil.copyfile(IN / "Proof.lean", candidate / "Cand" / "Proof.lean")
         clock = _Clock()
+        print(PHASE_LINE, file=sys.stderr, flush=True)
         if not _compile(candidate, "Cand.Proof"):
             return EXIT_COMPILE_FAILED
         clock.note("compile-candidate")
-        made = _export(candidate, "Cand.Proof", names, OUT / "proof.export")
-        clock.note("export-candidate", (OUT / "proof.export").stat().st_size)
+        try:
+            made = _export(candidate, "Cand.Proof", names, OUT / "proof.export")
+            clock.note("export-candidate", (OUT / "proof.export").stat().st_size)
+        except OSError:
+            return EXIT_EXPORT_FAILED
         return 0 if made else EXIT_EXPORT_FAILED
 
 

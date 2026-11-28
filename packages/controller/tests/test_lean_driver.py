@@ -262,3 +262,35 @@ def test_the_driver_refuses_arguments_it_does_not_know(driver: Any) -> None:
     assert driver.main(["verify"]) == 2
     assert driver.main(["verify", "soon"]) == 2
     assert driver.main(["build", "extra"]) == 2
+
+
+def test_the_build_prints_its_marker_after_the_trusted_file_and_before_the_candidates_code(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    seen: list[tuple[str, bool]] = []
+
+    def compile_(root: Path, module: str, budget: Any = None, quiet: bool = False) -> bool:
+        seen.append((module, lean_steps.PHASE_LINE in capsys.readouterr().err))
+        return False
+
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    monkeypatch.setattr(driver, "_compile", compile_)
+    assert driver.build() == driver.EXIT_COMPILE_FAILED
+    assert seen == [("Cand.Proof", True)]
+    assert driver.PHASE_LINE == lean_steps.PHASE_LINE
+
+
+def test_a_build_whose_output_directory_is_emptied_under_it_ends_as_a_failed_export(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    monkeypatch.setattr(driver, "_compile", lambda *a, **k: True)
+
+    def vanishing(*args: Any, **kwargs: Any) -> bool:
+        (driver.OUT / "proof.export").unlink(missing_ok=True)
+        return True
+
+    monkeypatch.setattr(driver, "_export", vanishing)
+    assert driver.build() == driver.EXIT_EXPORT_FAILED
