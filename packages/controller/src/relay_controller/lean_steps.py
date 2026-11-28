@@ -26,6 +26,12 @@ CHALLENGE_LINES = {
     ("declarations", "changed"): "declarations: changed",
 }
 
+EXIT_TRUSTED_UNUSABLE = 3
+EXIT_BUDGET_SPENT = 4
+EXIT_EXPORT_FAILED = 5
+EXIT_COMPILE_FAILED = 20
+RELAY_TIME = re.compile(r"^relay-time .*$", re.MULTILINE)
+
 Result = tuple[CheckOutcome, int | None, str]
 
 
@@ -59,8 +65,20 @@ class Plan:
     challenge: CheckDefinition
 
 
+def groups(definitions: Sequence[CheckDefinition]) -> list[list[CheckDefinition]]:
+    """The Lean checks of `definitions` grouped by proof file, in the order they first appear.
+
+    One group is one proof: its checks share a build and a verify.
+    """
+    found: dict[str, list[CheckDefinition]] = {}
+    for item in definitions:
+        if item.adapter in LEAN_ADAPTERS:
+            found.setdefault(str(item.proof_file), []).append(item)
+    return list(found.values())
+
+
 def shared_steps(definitions: Sequence[CheckDefinition]) -> Plan | None:
-    """The shared steps for `definitions`, all Lean checks of one task; None without a challenge.
+    """The shared steps for `definitions`, all Lean checks of one proof; None without a challenge.
 
     The build runs for as long as `lean_build` allows, or the challenge when it is not
     declared; the verify step for as long as the longest of the other three.
@@ -84,7 +102,7 @@ def shared_steps(definitions: Sequence[CheckDefinition]) -> Plan | None:
 
 def clip_messages(data: bytes) -> str:
     """The compiler's messages as a worker may read them: no escapes, no controls, clipped."""
-    text = ANSI.sub("", data.decode(errors="replace"))
+    text = ANSI.sub("", RELAY_TIME.sub("", data.decode(errors="replace")))
     kept = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in DROPPED)
     lines = kept.strip().splitlines()
     shown = "\n".join(lines[:MESSAGE_LINES])[:MESSAGE_CHARS]
@@ -122,9 +140,9 @@ def _known(key: str, value: str) -> bool:
 
 def _from_build(build: Step, log: bytes) -> Result:
     if build.ended is Ended.PASSED:
-        return CheckOutcome.PASSED, 0, ""
+        return CheckOutcome.PASSED, build.status, ""
     if build.ended is Ended.TIMED_OUT:
-        return CheckOutcome.INCONCLUSIVE, None, build.detail
+        return CheckOutcome.FAILED, build.status, build.detail
     if build.ended is Ended.BROKEN:
         return CheckOutcome.ENVIRONMENT_ERROR, build.status, build.detail
     messages = "" if build.ended is Ended.OUT_OF_MEMORY else clip_messages(log)
@@ -176,13 +194,9 @@ def results(
             found[item.id] = (CheckOutcome.NOT_RUN, None, "the build did not pass")
         elif verdict is not None:
             found[item.id] = _from_verify(item.adapter, verify, verdict)
-        elif verify.ended is Ended.TIMED_OUT:
-            found[item.id] = (CheckOutcome.INCONCLUSIVE, None, verify.detail)
-        elif verify.ended in (Ended.BROKEN, Ended.OUT_OF_MEMORY):
-            outcome = CheckOutcome.ENVIRONMENT_ERROR
-            if verify.ended is Ended.OUT_OF_MEMORY:
-                outcome = CheckOutcome.FAILED
-            found[item.id] = (outcome, verify.status, verify.detail)
+        elif verify.ended in (Ended.TIMED_OUT, Ended.OUT_OF_MEMORY):
+            found[item.id] = (CheckOutcome.FAILED, verify.status, verify.detail)
         else:
-            found[item.id] = (CheckOutcome.FAILED, verify.status, "export: malformed")
+            detail = verify.detail or "the verifier left no readable result"
+            found[item.id] = (CheckOutcome.ENVIRONMENT_ERROR, verify.status, detail)
     return found

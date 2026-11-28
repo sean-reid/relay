@@ -1,4 +1,4 @@
-"""Run a task's Lean checks as one verification and give each declared check its own record."""
+"""Run each proof's Lean checks as one verification and give each declared check its own record."""
 
 import contextlib
 import hashlib
@@ -8,7 +8,7 @@ from typing import Protocol, runtime_checkable
 
 from relay_controller.checks import CheckRunner, _sha256, run_checks
 from relay_controller.held_out import HeldOutFiles
-from relay_controller.lean_steps import Plan, Result, shared_steps
+from relay_controller.lean_steps import Plan, Result, groups, shared_steps
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
@@ -65,19 +65,24 @@ def run_lean_checks(
     runner: LeanRunner,
     held_out: HeldOutFiles | None,
 ) -> list[CheckRecord]:
-    steps = shared_steps(definitions)
+    """Verify each proof among `definitions` on its own and give every check its record."""
     relatives = {item.id: f"{evidence}/{item.id}.log" for item in definitions}
     logs = {check_id: run_directory / relative for check_id, relative in relatives.items()}
     for log in logs.values():
         log.parent.mkdir(parents=True, exist_ok=True)
-    trusted = None if steps is None else _trusted(steps.challenge, held_out)
-    if steps is None or trusted is None:
-        found: dict[str, Result] = dict.fromkeys(
-            logs,
-            (CheckOutcome.ENVIRONMENT_ERROR, None, "the trusted file was not available"),
-        )
-    else:
-        found = runner.lean(steps, definitions, tree, trusted, logs)
+    found: dict[str, Result] = {}
+    for group in groups(definitions):
+        steps = shared_steps(group)
+        trusted = None if steps is None else _trusted(steps.challenge, held_out)
+        if steps is None or trusted is None:
+            unavailable = (
+                CheckOutcome.ENVIRONMENT_ERROR,
+                None,
+                "the trusted file was not available",
+            )
+            found |= dict.fromkeys((item.id for item in group), unavailable)
+        else:
+            found |= runner.lean(steps, group, tree, trusted, {i.id: logs[i.id] for i in group})
     return [
         _record(item, commit, found[item.id], run_directory, relatives[item.id])
         for item in definitions

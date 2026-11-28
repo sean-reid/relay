@@ -101,6 +101,9 @@ class CheckDefinition(Contract):
         return self
 
 
+UNMOUNTABLE = frozenset(',"\n')
+
+
 class AcceptanceManifest(Contract):
     schema_version: Literal["1.0"]
     checks: tuple[CheckDefinition, ...] = Field(min_length=1)
@@ -140,6 +143,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
             )
     problems += _unwritable_problems(manifest, defined)
     problems += _lean_problems(manifest, defined)
+    problems += _check_problems(acceptance, problems)
     for check in acceptance.checks:
         if check.target is None:
             continue
@@ -150,6 +154,22 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                         f"task {task.id} may write {pattern}, which covers the target "
                         f"{check.target} of check {check.id}"
                     )
+    return problems
+
+
+def _check_problems(acceptance: AcceptanceManifest, known: list[str]) -> list[str]:
+    """Faults of any check in the acceptance file, whether or not a task requires it."""
+    problems: list[str] = []
+    for check in acceptance.checks:
+        found = environment_problem(
+            check.environment, f"check {check.id}", lean=check.adapter in LEAN_ADAPTERS
+        )
+        if found and found not in known and found not in problems:
+            problems.append(found)
+        if check.proof_file is not None and UNMOUNTABLE & set(check.proof_file):
+            problems.append(
+                f"check {check.id} names a proof file with a comma, a quote or a newline"
+            )
     return problems
 
 

@@ -32,7 +32,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         IMAGES / "lean",
         "relay-lean-sandbox",
         "10g",
-        "512m",
+        "2g",
         "256m",
         max_output_bytes=2 << 30,
         build_seconds=3 * 3600,

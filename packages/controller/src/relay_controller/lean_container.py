@@ -9,17 +9,25 @@ from pathlib import Path
 
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.container_start import Finished
-from relay_controller.lean_steps import Ended, Plan, Step, parse_verdict, results
+from relay_controller.lean_steps import (
+    EXIT_BUDGET_SPENT,
+    EXIT_COMPILE_FAILED,
+    EXIT_EXPORT_FAILED,
+    EXIT_TRUSTED_UNUSABLE,
+    Ended,
+    Plan,
+    Step,
+    parse_verdict,
+    results,
+)
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 
 DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
 EXPORT = "proof.export"
 MAX_PROOF_BYTES = 1 << 20
-MAX_EXPORT_BYTES = 1 << 30
+MAX_EXPORT_BYTES = 256 << 20
 MAX_VERDICT_BYTES = 4096
-TRUSTED_PROBLEM = 3
-EXPORT_FAILED = 5
 
 Result = tuple[CheckOutcome, int | None, str]
 
@@ -34,14 +42,21 @@ def _regular(root: Path, relative: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def _ended(finished: Finished, seconds: int) -> Step:
-    if finished.status is None:
-        return Step(Ended.TIMED_OUT, None, f"timed out after {seconds} seconds")
+def _ended(finished: Finished, seconds: int, what: str) -> Step:
+    """How a container ended. The driver's exit status says what it found; any other status is
+    the image's fault, never the candidate's, and a kill nobody asked for is too."""
+    status = finished.status
+    if status is None or status == EXIT_BUDGET_SPENT:
+        return Step(Ended.TIMED_OUT, status, f"the {what} timed out after {seconds} seconds")
     if finished.oom_killed:
-        return Step(Ended.OUT_OF_MEMORY, finished.status, "killed by the memory limit")
-    if finished.status == 0:
+        return Step(Ended.OUT_OF_MEMORY, status, "killed by the memory limit")
+    if status == 0:
         return Step(Ended.PASSED, 0)
-    return Step(Ended.FAILED, finished.status)
+    if status == EXIT_TRUSTED_UNUSABLE:
+        return Step(Ended.BROKEN, status, "the trusted file is not usable")
+    if status in (EXIT_COMPILE_FAILED, EXIT_EXPORT_FAILED):
+        return Step(Ended.FAILED, status)
+    return Step(Ended.BROKEN, status, f"the {what} stopped with status {status}")
 
 
 class LeanContainers:
@@ -127,16 +142,14 @@ class LeanContainers:
             return None, Step(Ended.FAILED, None, "the build left output that is not accepted")
         except SandboxError as error:
             return None, Step(Ended.BROKEN, None, f"the sandbox failed: {error}")
-        step = _ended(finished, plan.build_seconds)
-        if finished.status == TRUSTED_PROBLEM and not finished.oom_killed:
-            return None, Step(Ended.BROKEN, TRUSTED_PROBLEM, "the trusted file is not usable")
-        if finished.status == EXPORT_FAILED and not finished.oom_killed:
-            return None, Step(Ended.PASSED, EXPORT_FAILED)
+        step = _ended(finished, plan.build_seconds, "build")
         built = _regular(out, EXPORT)
+        if step.status == EXIT_EXPORT_FAILED:
+            return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)
         if step.ended is not Ended.PASSED:
             return None, step
         if built is None or built.stat().st_size > MAX_EXPORT_BYTES:
-            return None, Step(Ended.PASSED, EXPORT_FAILED)
+            return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)
         kept = root / EXPORT
         shutil.copyfile(built, kept)
         return kept, step
@@ -146,20 +159,16 @@ class LeanContainers:
     ) -> tuple[Step, dict[str, str] | None]:
         try:
             finished, out = self._step(
-                [*DRIVER, "verify", *plan.allowed_axioms],
+                [*DRIVER, "verify", str(plan.verify_seconds), *plan.allowed_axioms],
                 root,
                 "verify",
                 {EXPORT: export, "Trusted.lean": trusted},
                 plan.verify_seconds,
                 log,
             )
-        except SandboxError as error:
+        except (SandboxError, RefusedError) as error:
             return Step(Ended.BROKEN, None, f"the sandbox failed: {error}"), None
-        except RefusedError:
-            return Step(Ended.FAILED, None), None
-        step = _ended(finished, plan.verify_seconds)
-        if finished.status == TRUSTED_PROBLEM and not finished.oom_killed:
-            return Step(Ended.BROKEN, TRUSTED_PROBLEM, "the trusted file is not usable"), None
+        step = _ended(finished, plan.verify_seconds, "verification")
         written = _regular(out, "verdict.txt")
         if step.ended is not Ended.PASSED or written is None:
             return step, None

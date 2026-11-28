@@ -44,6 +44,11 @@ def available() -> bool:
     return True
 
 
+def _kept(path: Path) -> bool:
+    """A file the build copies in, which is neither bytecode nor a cache of it."""
+    return path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+
+
 def _build_inputs(dockerfile: Path) -> list[Path]:
     """The files a build copies in from its directory, in a fixed order."""
     found: set[Path] = set()
@@ -53,7 +58,7 @@ def _build_inputs(dockerfile: Path) -> list[Path]:
             continue
         for word in (w for w in words[:-1] if not w.startswith("--")):
             source = dockerfile.parent / word
-            found |= {p for p in source.rglob("*") if p.is_file()} if source.is_dir() else {source}
+            found |= {p for p in source.rglob("*") if _kept(p)} if source.is_dir() else {source}
     return sorted(found)
 
 
