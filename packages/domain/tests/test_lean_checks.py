@@ -102,7 +102,19 @@ def test_any_lean_check_needs_a_challenge_beside_it() -> None:
     del run["tasks"][0]["trusted_target"]
     checks["checks"] = [c for c in checks["checks"] if c["id"] != "proof-statement"]
     run["tasks"][0]["acceptance_checks"].remove("proof-statement")
-    assert problems(run, checks) == ["task even-add has Lean checks and no challenge check"]
+    assert problems(run, checks) == [
+        "task even-add has Lean checks and lacks the checks lean_challenge"
+    ]
+
+
+def test_any_lean_check_needs_all_four_whatever_the_task_kind() -> None:
+    run, checks = load()
+    run["tasks"][0]["kind"] = "code"
+    del run["tasks"][0]["trusted_target"]
+    run["tasks"][0]["acceptance_checks"] = ["proof-statement"]
+    assert problems(run, checks) == [
+        "task even-add has Lean checks and lacks the checks lean_axioms, lean_build, lean_recheck"
+    ]
 
 
 def test_a_task_has_at_most_one_check_of_each_lean_adapter() -> None:

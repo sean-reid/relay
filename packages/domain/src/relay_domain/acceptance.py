@@ -221,12 +221,11 @@ def _lean_task_problems(task: Task, lean: list[CheckDefinition]) -> list[str]:
     repeated = sorted({a.value for a in adapters if adapters.count(a) > 1})
     if repeated:
         problems.append(f"task {task.id} has more than one {', '.join(repeated)} check")
-    if lean and CheckAdapter.LEAN_CHALLENGE not in adapters:
-        problems.append(f"task {task.id} has Lean checks and no challenge check")
-    if task.kind is TaskKind.LEAN_PROOF:
-        missing = sorted(a.value for a in LEAN_ADAPTERS if a not in adapters)
-        if missing:
-            problems.append(f"proof task {task.id} lacks the checks {', '.join(missing)}")
+    missing = sorted(a.value for a in LEAN_ADAPTERS if a not in adapters)
+    if missing and task.kind is TaskKind.LEAN_PROOF:
+        problems.append(f"proof task {task.id} lacks the checks {', '.join(missing)}")
+    elif missing:
+        problems.append(f"task {task.id} has Lean checks and lacks the checks {', '.join(missing)}")
     if len({check.proof_file for check in lean}) > 1:
         problems.append(f"the Lean checks of task {task.id} name different proof files")
     if len({check.environment for check in lean}) > 1:
