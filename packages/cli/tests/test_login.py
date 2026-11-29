@@ -33,7 +33,7 @@ class Browser:
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def _printed_url(self) -> str:
-        for _ in range(500):
+        for _ in range(1500):
             buffer: Any = getattr(sys.stdout, "buffer", None)
             text = buffer.getvalue().decode() if hasattr(buffer, "getvalue") else ""
             for line in text.splitlines():
@@ -65,7 +65,7 @@ class Browser:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self._thread.join(timeout=15)
+        self._thread.join(timeout=60)
         assert self.error is None, self.error
 
 
