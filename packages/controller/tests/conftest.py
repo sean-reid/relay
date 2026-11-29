@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from loop_support import shop as shop
 from sandbox_fixtures import Run, leftovers, sandbox_image, serving, stop
 from sandbox_fixtures import net_mode as net_mode
 from slice_support import Submit, init_repo, submit_local_slice

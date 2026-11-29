@@ -1,0 +1,343 @@
+"""The controller process: work every live run one step at a time and publish the ones that pass."""
+
+import contextlib
+import fcntl
+import json
+import os
+import sys
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from relay_controller.autopublish import AUTOMATIC
+from relay_controller.busy import RunBusyError
+from relay_controller.candidate_scan import CandidateScan
+from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
+from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.local import carry
+from relay_controller.loop_state import HEARTBEAT, LoopState, write_atomically
+from relay_controller.loop_steps import Step, choose
+from relay_controller.loop_view import Viewer
+from relay_controller.notices import Notice, Notifier
+from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAfter, Stuck
+from relay_controller.session import ControllerError
+from relay_controller.worker import Worker
+from relay_controller.workspace import Workspace
+from relay_domain.deadlines import effective_deadline
+from relay_domain.events import StaleVersionError
+from relay_domain.runs import RunRecord
+from relay_domain.states import RunState, is_terminal
+from relay_store.backend import Backend
+from relay_store.errors import NotPublishingError
+from relay_store.evidence import EvidenceStore
+from relay_store.records import every_run, sort_key
+
+__all__ = ["run_loop"]
+
+DEFAULT_INTERVAL = 15.0
+STEP_REASON = "this run keeps failing in the controller"
+PUBLISH_REASON = "publishing keeps failing for reasons that may pass"
+STUCK_REASON = "publishing cannot go on until the owner or the repository changes"
+PUBLISH_NOTICE_AFTER = 2
+
+
+def _log(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+@contextlib.contextmanager
+def _held(path: Path) -> Iterator[None]:
+    """The loop lock: a second loop on the store fails at once. The lock dies with the process."""
+    with path.open("ab") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ControllerError(
+                f"another controller loop is already working this store ({path} is held)"
+            ) from None
+        try:
+            yield
+        finally:
+            fcntl.flock(file, fcntl.LOCK_UN)
+
+
+@dataclass
+class _Cycle:
+    progress: bool = False
+    wakes: list[datetime] = field(default_factory=list)
+    last: str = "nothing to do"
+
+
+def run_loop(
+    backend: Backend,
+    make_worker: Callable[[Workspace], Worker],
+    *,
+    publisher: Publisher,
+    clock: Callable[[], datetime],
+    sleep: Callable[[float], None],
+    notifier: Notifier,
+    stop: Callable[[], bool],
+    runner: CheckRunner = LOCAL,
+    candidate_scan: CandidateScan | None = None,
+    evidence: EvidenceStore | None = None,
+    identity: CommitIdentity = PLACEHOLDER,
+    scripted: bool = False,
+    once: bool = False,
+    interval: float = DEFAULT_INTERVAL,
+    say: Callable[[str], None] = _log,
+) -> int:
+    """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
+
+    Each cycle gives every run that is not finished at most one step, in submission order:
+    one attempt, or filing or making a publish request. The loop sleeps through `sleep` until
+    the next thing is due, at most `interval` seconds. A step that raises backs its run off and
+    never stops the loop. Returns 0 after a clean stop; a second loop on the store, or an
+    unreadable state file, raises `ControllerError`.
+    """
+    with _held(backend.scratch.loop_lock()):
+        state = LoopState.open(backend.scratch.root, clock())
+        loop = _Loop(
+            backend,
+            state,
+            make_worker,
+            publisher,
+            clock,
+            notifier,
+            stop,
+            runner,
+            candidate_scan,
+            evidence or backend.evidence,
+            identity,
+            scripted,
+            say,
+        )
+        while True:
+            cycle = loop.cycle()
+            if once or stop():
+                return 0
+            if (pause := _pause(cycle, clock(), interval)) > 0:
+                sleep(pause)
+            if stop():
+                return 0
+
+
+def _delay(outcome: Outcome) -> Callable[[int], timedelta]:
+    """How long to wait after the `count`th failure in a row."""
+    if isinstance(outcome, RetryAfter):
+        return lambda count: timedelta(seconds=outcome.seconds)
+    if isinstance(outcome, Stuck):
+        return lambda count: MAX_BACKOFF
+    return backoff
+
+
+def _pause(cycle: _Cycle, now: datetime, interval: float) -> float:
+    """Zero after a cycle that did something, else until the next thing is due, at most `interval`."""
+    if cycle.progress:
+        return 0.0
+    due = min(cycle.wakes, default=None)
+    return interval if due is None else min(max((due - now).total_seconds(), 0.0), interval)
+
+
+class _Loop:
+    def __init__(
+        self,
+        backend: Backend,
+        state: LoopState,
+        make_worker: Callable[[Workspace], Worker],
+        publisher: Publisher,
+        clock: Callable[[], datetime],
+        notifier: Notifier,
+        stop: Callable[[], bool],
+        runner: CheckRunner,
+        candidate_scan: CandidateScan | None,
+        evidence: EvidenceStore,
+        identity: CommitIdentity,
+        scripted: bool,
+        say: Callable[[str], None],
+    ) -> None:
+        self.backend = backend
+        self.state = state
+        self.make_worker = make_worker
+        self.publisher = publisher
+        self.clock = clock
+        self.notifier = notifier
+        self.stop = stop
+        self.runner = runner
+        self.candidate_scan = candidate_scan
+        self.evidence = evidence
+        self.identity = identity
+        self.scripted = scripted
+        self.say = say
+        self.viewer = Viewer(backend, state)
+        self.idle: dict[str, tuple[datetime, datetime]] = {}
+        self.cycles = 0
+        self.last = "starting"
+
+    def cycle(self) -> _Cycle:
+        self.cycles += 1
+        done = _Cycle(last=self.last)
+        runs = sorted(
+            (run for run in every_run(self.backend.records) if not is_terminal(run.state)),
+            key=sort_key,
+        )
+        live = {run.run_id for run in runs}
+        self.state.keep(live)
+        self.idle = {run_id: held for run_id, held in self.idle.items() if run_id in live}
+        for run in runs:
+            if self.stop():
+                break
+            self._visit(run, done)
+        self.last = done.last
+        self._heartbeat(done)
+        return done
+
+    def _visit(self, run: RunRecord, done: _Cycle) -> None:
+        try:
+            run = self.backend.records.run(run.run_id)
+            now = self.clock()
+            choice = choose(
+                self.viewer.view(run, now, self._idle_until(run.run_id, now)),
+                self.state.cutover_at,
+                now,
+            )
+            if choice.wake is not None:
+                done.wakes.append(choice.wake)
+            if choice.step is Step.WAIT:
+                return
+            done.last = f"{choice.step.value} {run.run_id}"
+            self.say(f"loop: {done.last}")
+            done.progress |= self._step(choice.step, run, done)
+        except RunBusyError:
+            done.last = f"skipped {run.run_id}, held by another controller"
+        except Exception as error:
+            done.progress |= self._broke(run, error)
+
+    def _step(self, step: Step, run: RunRecord, done: _Cycle) -> bool:
+        if step is Step.CARRY:
+            return self._carry(run, done)
+        if step is Step.REQUEST:
+            return self._request(run)
+        return self._publish(run, done)
+
+    def _idle_until(self, run_id: str, now: datetime) -> datetime | None:
+        held = self.idle.get(run_id)
+        return held[1] if held is not None and held[0] <= now else None
+
+    def _mark(self, run_id: str) -> tuple[object, ...]:
+        records = self.backend.records
+        return (
+            records.run(run_id).version,
+            tuple((task.task_id, task.version) for task in records.tasks(run_id)),
+        )
+
+    def _carry(self, run: RunRecord, done: _Cycle) -> bool:
+        before = self._mark(run.run_id)
+        record = carry(
+            self.backend.records,
+            self.backend.inputs,
+            self.backend.scratch,
+            run.run_id,
+            self.make_worker,
+            self.clock,
+            self.runner,
+            self.identity,
+            self.candidate_scan,
+            self.scripted,
+            self.evidence,
+            enduring=True,
+            notifier=self.notifier,
+            pace=lambda _: True,
+        )
+        self.state.step_ok(run.run_id)
+        moved = self._mark(run.run_id) != before
+        self.idle.pop(run.run_id, None)
+        if not moved and record.state is RunState.RUNNING:
+            self._rest(record, done)
+        return moved
+
+    def _rest(self, run: RunRecord, done: _Cycle) -> None:
+        """Skip a running run whose tasks all back off until the first can start or it expires."""
+        now = self.clock()
+        due = wake(self.backend.records, run.run_id, now)
+        if due is None:
+            return
+        manifest = self.backend.inputs.manifest(run.input_revision)
+        questions = self.backend.records.questions(run.run_id)
+        expiry = effective_deadline(
+            run.submitted_at, manifest.execution.deadline_hours, questions, now
+        )
+        self.idle[run.run_id] = (now, min(due, expiry))
+        done.wakes.append(min(due, expiry))
+
+    def _request(self, run: RunRecord) -> bool:
+        try:
+            self.backend.records.request_publish(run, AUTOMATIC, self.clock())
+        except (StaleVersionError, NotPublishingError):
+            return False
+        self.state.step_ok(run.run_id)
+        return True
+
+    def _publish(self, run: RunRecord, done: _Cycle) -> bool:
+        request = self.viewer.current_request(run)
+        if request is None:
+            return False
+        outcome = self.publisher.publish(run, request)
+        self.state.step_ok(run.run_id)
+        if isinstance(outcome, Done):
+            self.state.publish_ok(run.run_id)
+            return True
+        now = self.clock()
+        count, not_before, stuck = self._failed_publish(run, request.requested_at, now, outcome)
+        done.wakes.append(not_before)
+        if isinstance(outcome, Stuck):
+            if stuck:
+                self._tell(run, STUCK_REASON, count, now)
+        elif isinstance(outcome, Retry) and notice_due(count, PUBLISH_NOTICE_AFTER):
+            self._tell(run, PUBLISH_REASON, count, now)
+        return False
+
+    def _failed_publish(
+        self, run: RunRecord, request_at: datetime, now: datetime, outcome: Outcome
+    ) -> tuple[int, datetime, bool]:
+        failed = self.state.publish_failed(
+            run.run_id, request_at, now, _delay(outcome), isinstance(outcome, Stuck)
+        )
+        return failed.count, failed.not_before, failed.newly_stuck
+
+    def _broke(self, run: RunRecord, error: Exception) -> bool:
+        """Back the run off after a step raised, and tell the owner at 1, 2, 4, 8 failures."""
+        now = self.clock()
+        failures = self.state.step_failed(run.run_id, now)
+        if isinstance(error, ControllerError):
+            what = f"{STEP_REASON}: {error}"
+        else:
+            what = f"{STEP_REASON} ({type(error).__name__})"
+        self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}")
+        if notice_due(failures.count, 0):
+            self._tell(run, what, failures.count, now)
+        return False
+
+    def _tell(self, run: RunRecord, reason: str, count: int, at: datetime) -> None:
+        try:
+            self.notifier.notify(Notice(run.run_id, "", reason, count, at))
+        except Exception as error:
+            self.say(
+                f"loop: the notice for {run.run_id} was not delivered ({type(error).__name__})"
+            )
+
+    def _heartbeat(self, done: _Cycle) -> None:
+        text = json.dumps(
+            {
+                "at": self.clock().isoformat(),
+                "pid": os.getpid(),
+                "cycle": self.cycles,
+                "last": done.last,
+            },
+            sort_keys=True,
+        )
+        try:
+            write_atomically(self.backend.scratch.root / HEARTBEAT, text + "\n")
+        except OSError as error:
+            self.say(f"loop: the heartbeat was not written ({type(error).__name__})")

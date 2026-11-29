@@ -9,9 +9,11 @@ from relay_controller.backfill import backfill
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
+from relay_controller.loop_main import add_loop_options, loop
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
 from relay_domain.states import RunState
+from relay_publish.publish import PublishError
 from relay_store.backend import open_backend
 from relay_store.errors import StoreError
 from relay_store.gitio import GitError
@@ -29,19 +31,13 @@ def _store_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="relay-controller", description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser(
-        "run", help="work a run with a scripted worker in place of a model, then stop"
-    )
-    run.add_argument("run", help="run id, or the start of one")
-    run.add_argument(
+def _scripted_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
         "--script", type=Path, required=True, help="JSON file of file edits per task and attempt"
     )
-    _store_option(run)
-    add_commit_as(run)
-    run.add_argument(
+    _store_option(parser)
+    add_commit_as(parser)
+    parser.add_argument(
         "--candidate-scan",
         metavar="COMMAND",
         default=os.environ.get("RELAY_CANDIDATE_SCAN"),
@@ -49,6 +45,23 @@ def main(argv: list[str] | None = None) -> int:
         "checks; COMMIT_SUBJECT holds the commit subject and is always the first path "
         "(default: $RELAY_CANDIDATE_SCAN); a nonzero exit refuses the candidate",
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="relay-controller", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser(
+        "run", help="work a run with a scripted worker in place of a model, then stop"
+    )
+    run.add_argument("run", help="run id, or the start of one")
+    _scripted_options(run)
+    looping = commands.add_parser(
+        "loop",
+        help="work every live run one step at a time with a scripted worker, and publish the "
+        "ones that pass, until stopped",
+    )
+    _scripted_options(looping)
+    add_loop_options(looping)
     summarise = commands.add_parser(
         "summarise",
         help="write the summary each run's card shows, for runs that have none",
@@ -65,6 +78,20 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return 1 if backfill(open_backend(args.store), args.all) else 0
         except (StoreError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 2
+    if args.command == "loop":
+        try:
+            return loop(args)
+        except (
+            ScriptError,
+            StoreError,
+            ControllerError,
+            GitError,
+            PublishError,
+            OSError,
+            ValueError,
+        ) as error:
             print(error, file=sys.stderr)
             return 2
     try:
