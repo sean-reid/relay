@@ -107,26 +107,46 @@ def timing_out(marker: Path, wait: int = 30) -> Callable[[dict[str, Any]], None]
     return alter
 
 
-def test_a_check_that_times_out_is_retried_as_an_infrastructure_failure(
-    store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
+@pytest.mark.parametrize("enduring", [False, True])
+def test_a_check_that_times_out_is_a_semantic_rejection_and_the_retry_hears_of_it(
+    store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path, enduring: bool
 ) -> None:
+    seen: list[Assignment] = []
+
+    class Watching(ScriptedWorker):
+        def work(self, assignment: Assignment) -> TaskResult:
+            seen.append(assignment)
+            return super().work(assignment)
+
     script = altered(api=(*GOOD.tasks["api"], *GOOD.tasks["api"]))
     run_id = submit_slice(acceptance=timing_out(tmp_path / "marker"))
-    run = carry(*seam(store), run_id, scripted(script), clock)
+    run = carry(
+        *seam(store),
+        run_id,
+        lambda workspace: Watching(script, workspace.commit_all),
+        clock,
+        enduring=enduring,
+    )
     assert run.state is RunState.PUBLISHING
     first, second = store.attempts(run_id, "api")
     assert (first.state, first.failure_category) == (
         AttemptState.REJECTED,
-        FailureCategory.INFRASTRUCTURE,
+        FailureCategory.SEMANTIC,
     )
-    assert first.checks[0].outcome is CheckOutcome.INCONCLUSIVE
+    assert first.checks[0].outcome is CheckOutcome.FAILED
+    assert first.checks[0].detail == "api-has-reach timed out after 1 seconds"
     assert second.state is AttemptState.ACCEPTED
+    (retry,) = [a for a in seen if a.task.id == "api" and a.number == 2]
+    assert [line for entry in retry.feedback for line in entry.lines] == [
+        "api-has-reach timed out after 1 seconds"
+    ]
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
-    assert (task.semantic_attempts, task.infrastructure_retries) == (0, 1)
+    assert (task.semantic_attempts, task.infrastructure_retries) == (1, 0)
 
 
+@pytest.mark.parametrize("enduring", [False, True])
 def test_a_check_that_keeps_timing_out_fails_the_task_when_the_allowance_is_spent(
-    store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
+    store: LocalStore, submit_slice: Submit, clock: Clock, enduring: bool
 ) -> None:
     def always(checks: dict[str, Any]) -> None:
         checks["checks"][0]["argv"] = ["sleep", "30"]
@@ -134,15 +154,14 @@ def test_a_check_that_keeps_timing_out_fails_the_task_when_the_allowance_is_spen
 
     script = altered(api=(*GOOD.tasks["api"], *GOOD.tasks["api"]))
     run_id = submit_slice(acceptance=always)
-    run = carry(*seam(store), run_id, scripted(script), clock)
+    run = carry(*seam(store), run_id, scripted(script), clock, enduring=enduring)
     assert run.state is RunState.INCOMPLETE
     assert states(store, run_id)["api"] is TaskState.FAILED
     attempts = store.attempts(run_id, "api")
-    assert [attempt.failure_category for attempt in attempts] == [
-        FailureCategory.INFRASTRUCTURE
-    ] * 2
+    assert [attempt.failure_category for attempt in attempts] == [FailureCategory.SEMANTIC] * 2
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
-    assert task.blocker.startswith("infrastructure retries ran out")
+    assert (task.semantic_attempts, task.infrastructure_retries) == (2, 0)
+    assert task.blocker.startswith("attempt 2 of 2 allowed was turned down")
 
 
 class Crafted(ScriptedWorker):
@@ -195,3 +214,23 @@ def test_a_candidate_git_cannot_export_is_turned_down_as_a_semantic_failure(
     assert attempts[0].detail.startswith("git could not process the candidate: ")
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "cli"]
     assert (task.semantic_attempts, task.infrastructure_retries) == (2, 0)
+
+
+def test_a_check_whose_program_is_missing_from_the_candidate_tree_is_a_semantic_rejection(
+    store: LocalStore, submit_slice: Submit, clock: Clock
+) -> None:
+    def missing(checks: dict[str, Any]) -> None:
+        checks["checks"][0]["argv"] = ["./src/tool"]
+
+    run_id = submit_slice(acceptance=missing)
+    carry(*seam(store), run_id, scripted(), clock)
+    (first, *_) = store.attempts(run_id, "api")
+    assert (first.state, first.failure_category) == (
+        AttemptState.REJECTED,
+        FailureCategory.SEMANTIC,
+    )
+    assert first.checks[0].detail == (
+        "api-has-reach could not be started: its program is missing or not executable"
+    )
+    (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
+    assert task.infrastructure_retries == 0

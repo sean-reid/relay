@@ -239,6 +239,7 @@ def run_check(
             sink.write(f"relay: the held-out files could not be laid over the tree: {error}\n")
         detail = unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, "")
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
+    candidate_fault = _candidate_fault(definition, outcome, status, detail)
     if definition.held_out is not None and outcome is not CheckOutcome.PASSED:
         if outcome is CheckOutcome.FAILED:
             shown = limited_feedback(definition.id, definition.feedback_pattern, read_scanned(log))
@@ -247,7 +248,31 @@ def run_check(
         with log.open("a", encoding="utf-8") as sink:
             sink.write(f"relay: {detail}\n")
         detail = shown
+        if candidate_fault is not None:
+            outcome = CheckOutcome.FAILED
+    elif candidate_fault is not None:
+        outcome, detail = CheckOutcome.FAILED, candidate_fault
     return record(outcome, detail, status, relative, _sha256(log))
+
+
+def _candidate_fault(
+    definition: CheckDefinition, outcome: CheckOutcome, status: int | None, detail: str
+) -> str | None:
+    """The worker's line for a check that ran out of time, was killed, or whose program the
+    candidate's own tree lost: each is the candidate's failure, not the machine's."""
+    if outcome is CheckOutcome.INCONCLUSIVE and detail.startswith("timed out"):
+        return f"{definition.id} {detail}"
+    if outcome is CheckOutcome.INCONCLUSIVE and status is not None and status < 0:
+        return f"{definition.id} was stopped by signal {-status}"
+    program = definition.argv[0]
+    in_tree = "/" in program and not program.startswith("/")
+    if (
+        outcome is CheckOutcome.ENVIRONMENT_ERROR
+        and in_tree
+        and detail.startswith("could not start")
+    ):
+        return f"{definition.id} could not be started: its program is missing or not executable"
+    return None
 
 
 def _execute_in(

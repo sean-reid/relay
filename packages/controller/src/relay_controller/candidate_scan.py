@@ -175,7 +175,9 @@ def scan_candidate(
             raise GitError(f"cannot lay out the scan of {candidate}: {error}") from error
         record = run_check(definition, tree, candidate, run_directory, evidence, LOCAL)
     record = record.model_copy(update={"argv": (*scan.command, f"<{len(names)} paths>")})
-    if record.outcome is CheckOutcome.INCONCLUSIVE and record.detail.startswith("timed out"):
+    if record.outcome is CheckOutcome.FAILED and record.detail.startswith(
+        f"{definition.id} timed out after"
+    ):
         detail = f"the scan timed out on this candidate ({record.detail})"
         record = record.model_copy(update={"outcome": CheckOutcome.FAILED, "detail": detail})
     if record.outcome is not CheckOutcome.FAILED or record.output is None:

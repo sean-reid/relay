@@ -129,13 +129,13 @@ def test_the_leader_is_not_reaped_before_its_group_is_killed(
     assert unreaped == [True]
 
 
-def test_timeout_is_inconclusive_and_kills_children(tree: Path, run_dir: Path) -> None:
+def test_timeout_is_the_candidates_failure_and_kills_children(tree: Path, run_dir: Path) -> None:
     script = "sleep 30 & echo $! > child.pid; sleep 30"
     started = time.monotonic()
     record = run(sh(script, timeout_seconds=1), tree, run_dir)
     assert time.monotonic() - started < 5
-    assert record.outcome is CheckOutcome.INCONCLUSIVE
-    assert record.detail == "timed out after 1 seconds"
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.detail == f"{record.check_id} timed out after 1 seconds"
     assert record.output_sha256 is not None
     pid = int((tree / "child.pid").read_text())
     for _ in range(20):
@@ -161,13 +161,14 @@ def test_missing_program_is_environment_error(tree: Path, run_dir: Path) -> None
     assert record.output_sha256 == hashlib.sha256(b"").hexdigest()
 
 
-def test_a_program_path_that_does_not_exist_keeps_the_system_message(
+def test_a_program_path_in_the_tree_that_does_not_exist_is_the_candidates_failure(
     tree: Path, run_dir: Path
 ) -> None:
     record = run(definition("./relay-no-such-program"), tree, run_dir)
-    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
-    assert "not on the controller's PATH" not in record.detail
-    assert "No such file or directory" in record.detail
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.detail == (
+        f"{record.check_id} could not be started: its program is missing or not executable"
+    )
 
 
 def test_a_script_with_a_missing_interpreter_does_not_blame_the_path(
@@ -192,10 +193,13 @@ def test_a_missing_tree_does_not_blame_the_path(tmp_path: Path, run_dir: Path) -
     assert "not on the controller's PATH" not in record.detail
 
 
-def test_non_executable_program_is_environment_error(tree: Path, run_dir: Path) -> None:
+def test_non_executable_program_in_the_tree_is_the_candidates_failure(
+    tree: Path, run_dir: Path
+) -> None:
     (tree / "tool").write_text("echo hi\n")
     record = run(definition("./tool"), tree, run_dir)
-    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.detail.endswith("its program is missing or not executable")
 
 
 def test_other_adapters_are_not_run(tree: Path, run_dir: Path) -> None:
@@ -267,11 +271,11 @@ def test_required_output_directory_does_not_count(tree: Path, run_dir: Path) -> 
     assert record.outcome is CheckOutcome.FAILED
 
 
-def test_signal_death_is_inconclusive(tree: Path, run_dir: Path) -> None:
+def test_signal_death_is_the_candidates_failure(tree: Path, run_dir: Path) -> None:
     record = run(sh("kill -KILL $$"), tree, run_dir)
-    assert record.outcome is CheckOutcome.INCONCLUSIVE
+    assert record.outcome is CheckOutcome.FAILED
     assert record.exit_status == -9
-    assert "9" in record.detail
+    assert record.detail == f"{record.check_id} was stopped by signal 9"
     assert record.output_sha256 is not None
 
 

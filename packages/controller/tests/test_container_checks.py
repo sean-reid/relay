@@ -59,12 +59,12 @@ def test_a_failing_command_fails(check: Callable[..., CheckRecord]) -> None:
     assert record.detail == "exited with status 3"
 
 
-def test_a_slow_command_is_inconclusive(check: Callable[..., CheckRecord]) -> None:
+def test_a_slow_command_is_the_candidates_failure(check: Callable[..., CheckRecord]) -> None:
     started = time.monotonic()
     record = check(sh("sleep 60", timeout_seconds=2))
-    assert record.outcome is CheckOutcome.INCONCLUSIVE
+    assert record.outcome is CheckOutcome.FAILED
     assert record.exit_status is None
-    assert record.detail == "timed out after 2 seconds"
+    assert record.detail == f"{record.check_id} timed out after 2 seconds"
     assert time.monotonic() - started < 30
 
 
@@ -130,13 +130,14 @@ def test_a_missing_program_is_an_environment_error(check: Callable[..., CheckRec
     assert record.detail == "could not start no-such-program: not found"
 
 
-def test_a_program_that_is_not_executable_is_an_environment_error(
+def test_a_program_in_the_tree_that_is_not_executable_is_the_candidates_failure(
     check: Callable[..., CheckRecord], tree: Path
 ) -> None:
     (tree / "plain.sh").write_text("#!/bin/sh\n")
     (tree / "plain.sh").chmod(0o644)
     record = check(definition("./plain.sh"))
-    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.detail.endswith("its program is missing or not executable")
 
 
 def test_a_check_that_exits_127_itself_is_a_failure(check: Callable[..., CheckRecord]) -> None:
