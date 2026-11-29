@@ -1,6 +1,14 @@
 import type { Page, Route } from "@playwright/test";
 import { answeredElsewhere, questionDamaged, seedQuestions, type Asked } from "./backend.ts";
-import { advanceUntilRequest, expect, injectApi, quiesce, signIn, test } from "./helpers.ts";
+import {
+  advanceUntil,
+  advanceUntilRequest,
+  expect,
+  injectApi,
+  quiesce,
+  signIn,
+  test,
+} from "./helpers.ts";
 import {
   BROKEN,
   SENT,
@@ -108,34 +116,27 @@ async function holdNextList(
   page: Page,
   edit: (body: { items: { question: { version: number } }[] }) => unknown = (body) => body,
 ): Promise<{ arm: () => void; started: () => boolean; release: () => void }> {
-  const config = await page.evaluate(async () => {
-    const response = await fetch("/config.json");
-    return (await response.json()) as { apiUrl: string };
-  });
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   let armed = false;
   let delayed = false;
-  await page.route(
-    (url) => url.href.startsWith(`${config.apiUrl}/questions?`),
-    async (route: Route) => {
-      if (!armed || delayed || route.request().method() !== "GET") {
-        await route.continue();
-        return;
-      }
-      delayed = true;
-      const real = await route.fetch();
-      const body = (await real.json()) as { items: { question: { version: number } }[] };
-      await gate;
-      await route.fulfill({
-        response: real,
-        json: edit(body),
-        headers: { ...real.headers(), "Access-Control-Allow-Origin": "*" },
-      });
-    },
-  );
+  await page.route(listUrl, async (route: Route) => {
+    if (!armed || delayed || route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    delayed = true;
+    const real = await route.fetch();
+    const body = (await real.json()) as { items: { question: { version: number } }[] };
+    await gate;
+    await route.fulfill({
+      response: real,
+      json: edit(body),
+      headers: { ...real.headers(), "Access-Control-Allow-Origin": "*" },
+    });
+  });
   return {
     arm: () => {
       armed = true;
@@ -215,11 +216,8 @@ test("an older list read that lands last cannot bring back a question answered e
   await quiesce(page);
   await expect(cards(page)).toHaveCount(2);
   await expect(cardOf(page, "durations-weeks")).toHaveCount(0);
-  await expect(cards(page)).toHaveCount(2);
   await expect(page.getByText("2 questions waiting")).toBeVisible();
-  await expect(live(page)).toHaveText(
-    "That question was already answered. The list could not be reloaded yet.",
-  );
+  await expect(live(page)).toHaveText("That question was already answered. The list was reloaded.");
 });
 
 test("two answers in a row are each announced, even in the same words", async ({ page }) => {
@@ -350,10 +348,12 @@ test("the tab count follows next through an empty first page", async ({ page }) 
   ).toBeVisible();
 });
 
-test("an API without the questions route hides the tab count and is asked once", async ({
+test("an API that stops answering the questions route loses its tab count and is asked once more", async ({
   page,
 }) => {
   await page.clock.install();
+  await signIn(page, "/");
+  await expect(page.locator(".badge")).toHaveText("4");
   let calls = 0;
   await injectApi(
     page,
@@ -365,12 +365,58 @@ test("an API without the questions route hides the tab count and is asked once",
       calls += 1;
     },
   );
-  await signIn(page, "/");
-  await expect.poll(() => calls).toBe(1);
+  await advanceUntil(page, async () => (await page.locator(".badge").isHidden()) && calls > 0);
+  await expect(page.locator(".badge")).toBeHidden();
   for (let turn = 0; turn < 4; turn += 1) await page.clock.fastForward(60_000);
   await quiesce(page);
   expect(calls).toBe(1);
-  await expect(page.locator(".badge")).toBeHidden();
+});
+
+test("a tab count that began on another screen cannot overwrite the Questions screen's", async ({
+  page,
+}) => {
+  const first = await holdNextList(page);
+  first.arm();
+  await signIn(page, "/");
+  await expect.poll(first.started).toBe(true);
+  await answeredElsewhere(ids.plain, "api-1-1", "Done already");
+  await tabs(page)
+    .getByRole("link", { name: /^Questions/ })
+    .click();
+  await expect(cards(page)).toHaveCount(3);
+  await expect(page.locator(".badge")).toHaveText("3");
+  first.release();
+  await quiesce(page);
+  await expect(page.locator(".badge")).toHaveText("3");
+  await expect(
+    tabs(page).getByRole("link", { name: "Questions, 3 waiting", exact: true }),
+  ).toBeVisible();
+});
+
+test("five empty pages with more behind them show the tab count as more than nine", async ({
+  page,
+}) => {
+  await page.route(listUrl, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const url = new URL(route.request().url());
+    const cursor = String(Number(url.searchParams.get("before") ?? "0") + 1);
+    url.searchParams.delete("before");
+    const real = await route.fetch({ url: url.toString() });
+    const body = (await real.json()) as { items: unknown[] };
+    await route.fulfill({
+      response: real,
+      json: { ...body, items: [], next: cursor },
+      headers: { ...real.headers(), "Access-Control-Allow-Origin": "*" },
+    });
+  });
+  await signIn(page, "/");
+  await expect(page.locator(".badge")).toHaveText("9+");
+  await expect(
+    tabs(page).getByRole("link", { name: "Questions, more than nine waiting", exact: true }),
+  ).toBeVisible();
 });
 
 test("the tab count comes back after the route does, without a reload", async ({ page }) => {

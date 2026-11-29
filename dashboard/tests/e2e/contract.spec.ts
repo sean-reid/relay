@@ -86,8 +86,17 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
   expect(asked["damaged"]).toEqual([]);
   expect(asked["next"]).toBeNull();
   const ofRun = await request.get(`${urls.api}/runs/${ids.publishing}/questions`, { headers });
+  expect(ofRun.status()).toBe(200);
   const kept = (await ofRun.json()) as Record<string, unknown>;
   expect(Object.keys(kept).sort()).toEqual(["damaged", "items"]);
+  expect(Array.isArray(kept["items"])).toBe(true);
+  const waitingRun = await request.get(`${urls.api}/runs/${ids.question}/questions`, { headers });
+  expect(waitingRun.status()).toBe(200);
+  const asking = (await waitingRun.json()) as { items: Record<string, unknown>[] };
+  expect(asking.items.length).toBeGreaterThan(0);
+  for (const question of asking.items) {
+    expect(Object.keys(question).sort()).toEqual(Object.keys(items[0]?.question ?? {}).sort());
+  }
 
   const unknown = await request.get(`${urls.api}/runs/99999999-aaaa-4aaa-8aaa-000000000009`, {
     headers,
