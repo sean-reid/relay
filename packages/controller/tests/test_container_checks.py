@@ -59,7 +59,7 @@ def test_a_failing_command_fails(check: Callable[..., CheckRecord]) -> None:
     assert record.detail == "exited with status 3"
 
 
-def test_a_slow_command_is_the_candidates_failure(check: Callable[..., CheckRecord]) -> None:
+def test_a_command_past_its_limit_rejects_the_candidate(check: Callable[..., CheckRecord]) -> None:
     started = time.monotonic()
     record = check(sh("sleep 60", timeout_seconds=2))
     assert record.outcome is CheckOutcome.FAILED
@@ -130,7 +130,7 @@ def test_a_missing_program_is_an_environment_error(check: Callable[..., CheckRec
     assert record.detail == "could not start no-such-program: not found"
 
 
-def test_a_program_in_the_tree_that_is_not_executable_is_the_candidates_failure(
+def test_a_program_in_the_tree_that_cannot_run_rejects_the_candidate(
     check: Callable[..., CheckRecord], tree: Path
 ) -> None:
     (tree / "plain.sh").write_text("#!/bin/sh\n")

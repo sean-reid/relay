@@ -129,7 +129,9 @@ def test_the_leader_is_not_reaped_before_its_group_is_killed(
     assert unreaped == [True]
 
 
-def test_timeout_is_the_candidates_failure_and_kills_children(tree: Path, run_dir: Path) -> None:
+def test_a_timed_out_check_rejects_the_candidate_and_kills_its_children(
+    tree: Path, run_dir: Path
+) -> None:
     script = "sleep 30 & echo $! > child.pid; sleep 30"
     started = time.monotonic()
     record = run(sh(script, timeout_seconds=1), tree, run_dir)
@@ -161,7 +163,7 @@ def test_missing_program_is_environment_error(tree: Path, run_dir: Path) -> None
     assert record.output_sha256 == hashlib.sha256(b"").hexdigest()
 
 
-def test_a_program_path_in_the_tree_that_does_not_exist_is_the_candidates_failure(
+def test_a_check_whose_program_is_missing_from_the_tree_rejects_the_candidate(
     tree: Path, run_dir: Path
 ) -> None:
     record = run(definition("./relay-no-such-program"), tree, run_dir)
@@ -193,7 +195,7 @@ def test_a_missing_tree_does_not_blame_the_path(tmp_path: Path, run_dir: Path) -
     assert "not on the controller's PATH" not in record.detail
 
 
-def test_non_executable_program_in_the_tree_is_the_candidates_failure(
+def test_a_check_whose_program_in_the_tree_cannot_run_rejects_the_candidate(
     tree: Path, run_dir: Path
 ) -> None:
     (tree / "tool").write_text("echo hi\n")
@@ -271,7 +273,7 @@ def test_required_output_directory_does_not_count(tree: Path, run_dir: Path) -> 
     assert record.outcome is CheckOutcome.FAILED
 
 
-def test_signal_death_is_the_candidates_failure(tree: Path, run_dir: Path) -> None:
+def test_a_check_killed_by_a_signal_rejects_the_candidate(tree: Path, run_dir: Path) -> None:
     record = run(sh("kill -KILL $$"), tree, run_dir)
     assert record.outcome is CheckOutcome.FAILED
     assert record.exit_status == -9
