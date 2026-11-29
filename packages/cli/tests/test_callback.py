@@ -1,3 +1,4 @@
+import contextlib
 import socket
 import time
 import urllib.error
@@ -240,10 +241,8 @@ def stall(port: int, count: int) -> list[socket.socket]:
 def closed_by_server(held: list[socket.socket]) -> None:
     for client in held:
         client.settimeout(30)
-        try:
+        with contextlib.suppress(ConnectionResetError):
             assert client.recv(1024) == b""
-        except ConnectionResetError:
-            pass
 
 
 def test_a_client_that_sends_one_byte_and_stalls_does_not_block_the_redirect() -> None:
@@ -262,9 +261,11 @@ def test_stalled_connections_are_closed_at_the_deadline_and_the_cap_frees_up(
 ) -> None:
     monkeypatch.setattr(callback, "CONNECTION_SECONDS", 0.5)
     with CallbackListener(0, STATE) as listener:
+        started = time.monotonic()
         held = stall(listener.port, callback.MAX_CONNECTIONS + 12)
         try:
             closed_by_server(held)
+            assert time.monotonic() - started < 10 * callback.CONNECTION_SECONDS
             assert request(listener.port, "/callback?state=s&code=ok")[0] == 200
             assert listener.wait(1) == {"state": "s", "code": "ok"}
         finally:
