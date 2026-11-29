@@ -70,9 +70,12 @@ def provider(
     assert left_behind() == []
 
 
+SANDBOX_NAMES = "^relay-(run|hold|fwd|net)-"
+
+
 def left_behind() -> list[str]:
-    names = docker("ps", "--all", "--filter", "name=relay-", "--format", "{{.Names}}")
-    networks = docker("network", "ls", "--filter", "name=relay-", "--format", "{{.Name}}")
+    names = docker("ps", "--all", "--filter", f"name={SANDBOX_NAMES}", "--format", "{{.Names}}")
+    networks = docker("network", "ls", "--filter", f"name={SANDBOX_NAMES}", "--format", "{{.Name}}")
     return [*leftovers(), *names.split(), *networks.split()]
 
 

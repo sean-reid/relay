@@ -19,6 +19,7 @@ PREFIXES = {
         "images/",
         "dashboard/tests/real/",
         "pyproject.toml",
+        "conftest.py",
         "uv.lock",
         ".python-version",
         "version.txt",

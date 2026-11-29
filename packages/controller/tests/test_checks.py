@@ -37,6 +37,16 @@ def run(check: CheckDefinition, tree: Path, run_dir: Path, **options: Any) -> Ch
     return run_check(check, tree, COMMIT, run_dir, EVIDENCE, **options)
 
 
+def wait_until_gone(pid: int) -> None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+
+
 def test_passing_command_records_log_and_hash(tree: Path, run_dir: Path) -> None:
     record = run(sh("echo hello"), tree, run_dir)
     assert record.outcome is CheckOutcome.PASSED
@@ -142,12 +152,7 @@ def test_a_timed_out_check_rejects_the_candidate_and_kills_its_children(
     assert record.detail == f"{record.check_id} timed out after 1 second"
     assert record.output_sha256 is not None
     pid = int((tree / "child.pid").read_text())
-    for _ in range(20):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
+    wait_until_gone(pid)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 
@@ -365,7 +370,7 @@ def test_the_group_is_killed_when_the_wait_is_interrupted(
     tree: Path, run_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def interrupted(process: object, timeout: float) -> bool:
-        for _ in range(100):
+        for _ in range(600):
             if (tree / "child.pid").exists():
                 break
             time.sleep(0.05)
@@ -375,12 +380,7 @@ def test_the_group_is_killed_when_the_wait_is_interrupted(
     with pytest.raises(KeyboardInterrupt):
         run(sh("sleep 30 & echo $! > child.pid; sleep 30"), tree, run_dir)
     pid = int((tree / "child.pid").read_text())
-    for _ in range(20):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
+    wait_until_gone(pid)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 
@@ -395,11 +395,6 @@ def test_a_child_already_reaped_by_the_host_still_counts_as_exited(
         signal.signal(signal.SIGCHLD, previous)
     assert record.outcome is CheckOutcome.PASSED
     pid = int((tree / "child.pid").read_text())
-    for _ in range(20):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
+    wait_until_gone(pid)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)

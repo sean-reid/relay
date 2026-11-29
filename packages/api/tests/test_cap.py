@@ -98,6 +98,7 @@ def test_finalize_at_the_cap_finishes_inside_the_bound(cloud: Backend) -> None:
     index = inputs.finalize(upload_id)
     elapsed = time.monotonic() - started
     assert index == bundle.index()
+    print(f"finalize of {MAX_FILES} files took {elapsed:.2f} s of {FINALIZE_SECONDS} s")
     assert elapsed < FINALIZE_SECONDS, f"{elapsed:.1f} s for {MAX_FILES} files"
 
 
