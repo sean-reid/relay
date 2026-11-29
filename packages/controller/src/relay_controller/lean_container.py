@@ -7,6 +7,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from relay_controller.check_result import SIGNALS, Executed, limit_line, sandbox_failed_line
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.container_start import Finished
 from relay_controller.lean_steps import (
@@ -21,7 +22,7 @@ from relay_controller.lean_steps import (
     parse_verdict,
     results,
 )
-from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.acceptance import CheckAdapter, CheckDefinition
 
 DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
@@ -29,8 +30,6 @@ EXPORT = "proof.export"
 MAX_PROOF_BYTES = 1 << 20
 MAX_EXPORT_BYTES = 256 << 20
 MAX_VERDICT_BYTES = 4096
-
-Result = tuple[CheckOutcome, int | None, str]
 
 
 def _regular(root: Path, relative: str) -> Path | None:
@@ -48,7 +47,7 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
     the image's fault, never the candidate's, and a kill nobody asked for is too."""
     status = finished.status
     if status is None or status == EXIT_BUDGET_SPENT:
-        return Step(Ended.TIMED_OUT, status, f"the {what} timed out after {seconds} seconds")
+        return Step(Ended.TIMED_OUT, status, limit_line(seconds))
     if finished.oom_killed:
         return Step(Ended.OUT_OF_MEMORY, status, "killed by the memory limit")
     if status == 0:
@@ -68,6 +67,15 @@ def _candidate_phase(log: Path) -> bool:
     return False
 
 
+def _in_candidate_phase(step: Step) -> Step:
+    """A build that ended abnormally once the candidate's code ran: the candidate's end."""
+    status = step.status
+    if status is not None and status in SIGNALS:
+        return Step(Ended.SIGNALLED, status, f"killed by signal {status - 128}", status - 128)
+    detail = f"the build stopped with status {status} while it compiled the proof"
+    return Step(Ended.FAILED, status, detail)
+
+
 class LeanContainers:
     def __init__(self, sandbox: DockerSandbox) -> None:
         self._sandbox = sandbox
@@ -79,7 +87,7 @@ class LeanContainers:
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
-    ) -> dict[str, Result]:
+    ) -> dict[str, Executed]:
         """Build once, verify once on that build's export, and give each check its own result."""
         with tempfile.TemporaryDirectory(prefix="relay-lean-") as scratch:
             root = Path(scratch)
@@ -150,11 +158,10 @@ class LeanContainers:
         except RefusedError:
             return None, Step(Ended.FAILED, None, "the build left output that is not accepted")
         except SandboxError as error:
-            return None, Step(Ended.BROKEN, None, f"the sandbox failed: {error}")
+            return None, Step(Ended.BROKEN, None, sandbox_failed_line(error))
         step = _ended(finished, plan.build_seconds, "build")
         if step.ended is Ended.BROKEN and _candidate_phase(log):
-            detail = f"the build stopped with status {step.status} while it compiled the proof"
-            step = Step(Ended.FAILED, step.status, detail)
+            step = _in_candidate_phase(step)
         built = _regular(out, EXPORT)
         if step.status == EXIT_EXPORT_FAILED:
             return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)
@@ -179,7 +186,7 @@ class LeanContainers:
                 log,
             )
         except (SandboxError, RefusedError) as error:
-            return Step(Ended.BROKEN, None, f"the sandbox failed: {error}"), None
+            return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
         step = _ended(finished, plan.verify_seconds, "verification")
         written = _regular(out, "verdict.txt")
         if step.ended is not Ended.PASSED or written is None:

@@ -1,6 +1,7 @@
 """The trusted verdict on a candidate: did it stay in scope, and did the approved checks pass."""
 
 import contextlib
+import posixpath
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,7 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.held_out import HeldOutFiles, held_paths
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
@@ -37,7 +38,7 @@ class Verdict:
 
     @property
     def transient(self) -> bool:
-        """A timeout or a signal gave no verdict, and a rerun may: nothing else is wrong."""
+        """A scan killed by a signal gave no verdict, and a rerun may: nothing else is wrong."""
         return (
             not self.refuted
             and any(check.outcome is CheckOutcome.INCONCLUSIVE for check in self.checks)
@@ -150,16 +151,60 @@ def checked(
     evidence: str,
     runner: CheckRunner = LOCAL,
     held_out: HeldOutFiles | None = None,
+    candidate_programs: frozenset[str] = frozenset(),
     owners: Mapping[str, str] | None = None,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after."""
     tree = workspace.export(commit, name)
     try:
         return run_all_checks(
-            definitions, tree, commit, run_directory, evidence, runner, held_out, owners
+            definitions,
+            tree,
+            commit,
+            run_directory,
+            evidence,
+            runner,
+            held_out,
+            candidate_programs,
+            owners,
         )
     finally:
         workspace.remove(tree)
+
+
+def candidate_programs(
+    task: Task,
+    definitions: Sequence[CheckDefinition],
+    protecting: Sequence[CheckDefinition],
+    held_out: HeldOutFiles,
+) -> frozenset[str]:
+    """The checks whose program is a path in the tree that only this task's candidate controls.
+
+    That is a path the task may write that no check protects and no check holds out; anything
+    else is the handoff's to provide, and a program missing there is not the candidate's fault.
+    """
+    protected = [pattern for item in protecting for pattern in item.protected_paths]
+    found: set[str] = set()
+    for item in definitions:
+        command = item.adapter is CheckAdapter.COMMAND and item.held_out is None
+        path = tree_path(item.argv[0]) if command and item.argv else None
+        if (
+            path is not None
+            and may_write(task.writable_paths, path)
+            and not is_reserved(path)
+            and not any(glob_covers(pattern, path) for pattern in protected)
+            and not held_paths(held_out, path)
+        ):
+            found.add(item.id)
+    return frozenset(found)
+
+
+def tree_path(program: str) -> str | None:
+    """`program` as a path inside the tree, or None when the shell would look it up elsewhere."""
+    if "/" not in program or program.startswith("/"):
+        return None
+    path = posixpath.normpath(program)
+    return None if path == ".." or path.startswith("../") else path
 
 
 def verify(
@@ -193,6 +238,14 @@ def verify(
     return Verdict(
         checks=scanned
         + checked(
-            workspace, definitions, candidate, name, run_directory, evidence, runner, held_out
+            workspace,
+            definitions,
+            candidate,
+            name,
+            run_directory,
+            evidence,
+            runner,
+            held_out,
+            candidate_programs(task, definitions, protecting, held_out or {}),
         )
     )

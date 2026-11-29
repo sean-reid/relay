@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -36,7 +36,7 @@ def test_a_run_with_a_held_out_check_is_refused_unless_it_runs_in_containers(
 def test_the_scripted_controller_runs_a_held_out_check_and_warns_once_on_stderr(
     store: LocalStore, repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run_id = submit_held_out(repo, store)
+    run_id = submit_held_out(repo, store, at=datetime.now(UTC))
     status = main(
         ["run", run_id, "--script", str(HELD_OUT / "script.json"), "--store", str(store.root)]
     )

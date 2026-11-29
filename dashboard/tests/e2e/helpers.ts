@@ -51,7 +51,7 @@ const CORS = {
 /** Answers matching API requests with a body the real API cannot be made to send on demand. */
 export async function injectApi(
   page: Page,
-  pattern: string,
+  pattern: string | RegExp | ((url: URL) => boolean),
   status: number,
   body: unknown,
   headers: Record<string, string> = {},

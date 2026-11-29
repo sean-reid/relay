@@ -78,9 +78,9 @@ def test_running_again_with_the_question_pending_changes_nothing(slice_run: Slic
 
 
 def test_the_command_says_which_questions_are_waiting(
-    store: LocalStore, submit_slice: Submit, capsys: pytest.CaptureFixture[str]
+    store: LocalStore, submit_now: Submit, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run_id = submit_slice()
+    run_id = submit_now()
     script = Path(store.root).parent / "script.json"
     script.write_text(Script(tasks={**GOOD.tasks, "api": (ASK,)}).model_dump_json())
     assert main(["run", run_id, "--script", str(script), "--store", str(store.root)]) == 1

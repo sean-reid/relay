@@ -1,6 +1,7 @@
 """Runs approved acceptance checks against a clean checkout and records what happened."""
 
 import contextlib
+import errno
 import hashlib
 import os
 import select
@@ -15,6 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
+from relay_controller.check_result import Executed, Fault, blamed, limit_line
 from relay_controller.held_out import (
     HeldOutFiles,
     OverlayError,
@@ -106,9 +108,17 @@ def _start_failure(program: str, path: str, error: OSError) -> str:
     return f"could not start {program}: {error}"
 
 
+PROGRAM_ERRORS = (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC)
+
+
+def _program_missing(error: OSError, program: str) -> bool:
+    """Whether a failed start was the program itself, and not the machine or the directory."""
+    return error.errno in PROGRAM_ERRORS and str(error.filename) == program
+
+
 def _run_to(
     definition: CheckDefinition, tree: Path, sink: BinaryIO, home: str, scratch: str
-) -> tuple[CheckOutcome, int | None, str]:
+) -> Executed:
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": home,
@@ -127,10 +137,12 @@ def _run_to(
             start_new_session=True,
         )
     except OSError as error:
-        return (
+        program = definition.argv[0]
+        return Executed(
             CheckOutcome.ENVIRONMENT_ERROR,
             None,
-            _start_failure(definition.argv[0], env["PATH"], error),
+            _start_failure(program, env["PATH"], error),
+            Fault.UNSTARTABLE if _program_missing(error, program) else None,
         )
     try:
         exited = _exited(process, definition.timeout_seconds)
@@ -139,25 +151,30 @@ def _run_to(
         raise
     if not exited:
         _kill_group(process)
-        return (
+        return Executed(
             CheckOutcome.INCONCLUSIVE,
             None,
-            f"timed out after {definition.timeout_seconds} seconds",
+            limit_line(definition.timeout_seconds),
+            Fault.TIMED_OUT,
         )
     status = _kill_group(process)
     if status < 0:
-        return CheckOutcome.INCONCLUSIVE, status, f"killed by signal {-status}"
+        return Executed(
+            CheckOutcome.INCONCLUSIVE,
+            status,
+            f"killed by signal {-status}",
+            Fault.SIGNALLED,
+            -status,
+        )
     if status != 0:
-        return CheckOutcome.FAILED, status, f"exited with status {status}"
+        return Executed(CheckOutcome.FAILED, status, f"exited with status {status}")
     missing = [path for path in definition.required_outputs if not _is_regular(tree, path)]
     if missing:
-        return CheckOutcome.FAILED, 0, f"missing required outputs: {', '.join(missing)}"
-    return CheckOutcome.PASSED, 0, ""
+        return Executed(CheckOutcome.FAILED, 0, f"missing required outputs: {', '.join(missing)}")
+    return Executed(CheckOutcome.PASSED, 0, "")
 
 
-def _execute(
-    definition: CheckDefinition, tree: Path, log: Path
-) -> tuple[CheckOutcome, int | None, str]:
+def _execute(definition: CheckDefinition, tree: Path, log: Path) -> Executed:
     with (
         tempfile.TemporaryDirectory() as home,
         tempfile.TemporaryDirectory() as scratch,
@@ -172,7 +189,7 @@ def _execute(
 class CheckRunner(Protocol):
     def execute(
         self, definition: CheckDefinition, tree: Path, log: Path
-    ) -> tuple[CheckOutcome, int | None, str]:
+    ) -> Executed | tuple[CheckOutcome, int | None, str]:
         """Run the check in `tree`, write its output to `log`, and say what happened."""
         ...
 
@@ -182,9 +199,7 @@ class LocalRunner:
 
     isolated = False
 
-    def execute(
-        self, definition: CheckDefinition, tree: Path, log: Path
-    ) -> tuple[CheckOutcome, int | None, str]:
+    def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
         return _execute(definition, tree, log)
 
 
@@ -199,7 +214,16 @@ def run_check(
     evidence: str,
     runner: CheckRunner = LOCAL,
     held_out: HeldOutFiles | None = None,
+    candidate_program: bool = False,
+    candidate_signals: bool = True,
 ) -> CheckRecord:
+    """Run one check and record it.
+
+    A check that runs out of time is the candidate's failure. So is one killed by a signal,
+    unless `candidate_signals` is false, and one whose program could not start, when
+    `candidate_program` says the candidate controls that program.
+    """
+
     def record(
         outcome: CheckOutcome,
         detail: str,
@@ -233,20 +257,28 @@ def run_check(
     log = run_directory / relative
     log.parent.mkdir(parents=True, exist_ok=True)
     try:
-        outcome, status, detail = _execute_in(definition, tree, log, runner, held_out)
+        executed = Executed(*_execute_in(definition, tree, log, runner, held_out))
     except OverlayError as error:
         with log.open("a", encoding="utf-8") as sink:
             sink.write(f"relay: the held-out files could not be laid over the tree: {error}\n")
-        detail = unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, "")
+        detail = unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, None)
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
+    outcome, status, detail, fault, _ = executed
+    blame = blamed(
+        definition.id, definition.timeout_seconds, executed, candidate_program, candidate_signals
+    )
     if definition.held_out is not None and outcome is not CheckOutcome.PASSED:
-        if outcome is CheckOutcome.FAILED:
+        if outcome is CheckOutcome.FAILED and fault is None:
             shown = limited_feedback(definition.id, definition.feedback_pattern, read_scanned(log))
         else:
-            shown = unavailable(definition.id, outcome, detail)
+            shown = unavailable(definition.id, outcome, fault)
         with log.open("a", encoding="utf-8") as sink:
             sink.write(f"relay: {detail}\n")
         detail = shown
+        if blame is not None:
+            outcome = CheckOutcome.FAILED
+    elif blame is not None:
+        outcome, detail = CheckOutcome.FAILED, blame
     return record(outcome, detail, status, relative, _sha256(log))
 
 
@@ -256,7 +288,7 @@ def _execute_in(
     log: Path,
     runner: CheckRunner,
     held_out: HeldOutFiles | None,
-) -> tuple[CheckOutcome, int | None, str]:
+) -> Executed | tuple[CheckOutcome, int | None, str]:
     if definition.held_out is None:
         return runner.execute(definition, tree, log)
     files = (held_out or {}).get(definition.id)
@@ -274,8 +306,18 @@ def run_checks(
     evidence: str,
     runner: CheckRunner = LOCAL,
     held_out: HeldOutFiles | None = None,
+    candidate_programs: frozenset[str] = frozenset(),
 ) -> tuple[CheckRecord, ...]:
     return tuple(
-        run_check(item, tree, commit, run_directory, evidence, runner, held_out)
+        run_check(
+            item,
+            tree,
+            commit,
+            run_directory,
+            evidence,
+            runner,
+            held_out,
+            candidate_program=item.id in candidate_programs,
+        )
         for item in definitions
     )

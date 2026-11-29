@@ -6,9 +6,10 @@ import pytest
 from check_support import sh
 from lean_support import ALL
 
+from relay_controller.check_result import Executed, Fault, unstartable_line
 from relay_controller.checks import LOCAL
 from relay_controller.lean_checks import run_all_checks
-from relay_controller.lean_steps import Plan, Result
+from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
 COMMIT = "c" * 40
@@ -31,20 +32,20 @@ class Recording:
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
-    ) -> dict[str, Result]:
+    ) -> dict[str, Executed]:
         self.calls.append((plan, [d.id for d in definitions], tree, trusted.read_bytes()))
         for log in logs.values():
             log.write_text("log\n")
         return {
-            d.id: (CheckOutcome.FAILED, 1, "statement: changed")
+            d.id: Executed(CheckOutcome.FAILED, 1, "statement: changed")
             if d.id == "lean-challenge"
-            else (CheckOutcome.PASSED, 0, "")
+            else Executed(CheckOutcome.PASSED, 0, "")
             for d in definitions
         }
 
-    def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Result:
+    def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
         log.write_text("ran\n")
-        return CheckOutcome.PASSED, 0, ""
+        return Executed(CheckOutcome.PASSED, 0, "")
 
 
 @pytest.fixture
@@ -101,3 +102,31 @@ def test_a_runner_that_cannot_verify_proofs_gives_each_check_an_environment_erro
     records = run_all_checks(pinned(SHA), tmp_path, COMMIT, tmp_path, "evidence", LOCAL, held)
     assert [r.outcome for r in records] == [CheckOutcome.ENVIRONMENT_ERROR] * 4
     assert records[0].detail == "no local verifier for the lean_build adapter"
+
+
+class Missing(Recording):
+    def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
+        log.write_text("")
+        return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, "not found", Fault.UNSTARTABLE)
+
+
+@pytest.mark.parametrize(("owned", "outcome"), [(True, CheckOutcome.FAILED), (False, None)])
+def test_command_checks_beside_lean_checks_are_blamed_by_the_programs_the_candidate_owns(
+    tmp_path: Path, held: dict[str, dict[str, Path]], owned: bool, outcome: CheckOutcome | None
+) -> None:
+    plain = sh("true", id="unit", environment="shell@project")
+    records = run_all_checks(
+        [plain, *pinned(SHA)],
+        tmp_path,
+        COMMIT,
+        tmp_path,
+        "evidence",
+        Missing(),
+        held,
+        frozenset({"unit"}) if owned else frozenset(),
+    )
+    unit = records[0]
+    assert unit.outcome is (outcome or CheckOutcome.ENVIRONMENT_ERROR)
+    assert unit.detail == (unstartable_line("unit") if owned else "not found")
+    assert {r.check_id: r.outcome for r in records[1:]}["lean-challenge"] is CheckOutcome.FAILED
+    assert [r.outcome for r in records[1:]].count(CheckOutcome.PASSED) == 3

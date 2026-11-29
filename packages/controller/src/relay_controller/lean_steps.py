@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
+from relay_controller.check_result import Executed, Fault
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
 
 STANDARD_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
@@ -33,13 +34,12 @@ EXIT_COMPILE_FAILED = 20
 PHASE_LINE = "relay-phase candidate"
 RELAY_TIME = re.compile(r"^relay-(?:time|phase) .*$", re.MULTILINE)
 
-Result = tuple[CheckOutcome, int | None, str]
-
 
 class Ended(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
     TIMED_OUT = "timed out"
+    SIGNALLED = "signalled"
     OUT_OF_MEMORY = "out of memory"
     BROKEN = "broken"
 
@@ -47,11 +47,13 @@ class Ended(StrEnum):
 @dataclass(frozen=True)
 class Step:
     """How one container ended. `detail` is a line the worker may read; `status` is the exit
-    status, or None when the timeout killed the container."""
+    status, or None when the timeout killed the container; `signal` is the signal that
+    killed the candidate's build."""
 
     ended: Ended
     status: int | None = None
     detail: str = ""
+    signal: int | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,12 @@ def shared_steps(definitions: Sequence[CheckDefinition]) -> Plan | None:
     )
 
 
+def step_seconds(plan: Plan, definition: CheckDefinition) -> int:
+    """The limit of the container whose end the check reports: the build's, or the verify's."""
+    build = definition.adapter is CheckAdapter.LEAN_BUILD
+    return plan.build_seconds if build else plan.verify_seconds
+
+
 def clip_messages(data: bytes) -> str:
     """The compiler's messages as a worker may read them: no escapes, no controls, clipped."""
     text = ANSI.sub("", RELAY_TIME.sub("", data.decode(errors="replace")))
@@ -142,15 +150,21 @@ def _known(key: str, value: str) -> bool:
     return value == "ok" or (key, value) in CHALLENGE_LINES
 
 
-def _from_build(build: Step, log: bytes) -> Result:
+def _from_build(build: Step, log: bytes) -> Executed:
     if build.ended is Ended.PASSED:
-        return CheckOutcome.PASSED, build.status, ""
+        return Executed(CheckOutcome.PASSED, build.status, "")
     if build.ended is Ended.TIMED_OUT:
-        return CheckOutcome.FAILED, build.status, build.detail
+        return Executed(CheckOutcome.INCONCLUSIVE, build.status, build.detail, Fault.TIMED_OUT)
+    if build.ended is Ended.SIGNALLED:
+        return Executed(
+            CheckOutcome.INCONCLUSIVE, build.status, build.detail, Fault.SIGNALLED, build.signal
+        )
     if build.ended is Ended.BROKEN:
-        return CheckOutcome.ENVIRONMENT_ERROR, build.status, build.detail
+        return Executed(CheckOutcome.ENVIRONMENT_ERROR, build.status, build.detail)
     messages = "" if build.ended is Ended.OUT_OF_MEMORY else clip_messages(log)
-    return CheckOutcome.FAILED, build.status, "\n".join(filter(None, [build.detail, messages]))
+    return Executed(
+        CheckOutcome.FAILED, build.status, "\n".join(filter(None, [build.detail, messages]))
+    )
 
 
 def _failing(adapter: CheckAdapter, verdict: Mapping[str, str]) -> list[str]:
@@ -165,13 +179,13 @@ def _failing(adapter: CheckAdapter, verdict: Mapping[str, str]) -> list[str]:
     return [] if verdict["kernel"] == "ok" else ["kernel: rejected"]
 
 
-def _from_verify(adapter: CheckAdapter, verify: Step, verdict: Mapping[str, str]) -> Result:
+def _from_verify(adapter: CheckAdapter, verify: Step, verdict: Mapping[str, str]) -> Executed:
     if verdict["export"] != "ok" and adapter is not CheckAdapter.LEAN_CHALLENGE:
-        return CheckOutcome.NOT_RUN, None, "the export was not readable"
+        return Executed(CheckOutcome.NOT_RUN, None, "the export was not readable")
     failing = _failing(adapter, verdict)
     if not failing:
-        return CheckOutcome.PASSED, 0, ""
-    return CheckOutcome.FAILED, verify.status, "\n".join(failing)
+        return Executed(CheckOutcome.PASSED, 0, "")
+    return Executed(CheckOutcome.FAILED, verify.status, "\n".join(failing))
 
 
 def results(
@@ -181,26 +195,30 @@ def results(
     exported: bool,
     verify: Step | None,
     verdict: Mapping[str, str] | None,
-) -> dict[str, Result]:
+) -> dict[str, Executed]:
     """Each Lean check's own result, by check id.
 
     `verify` is None when the build did not pass or left no export, so nothing was verified.
     """
-    found: dict[str, Result] = {}
+    found: dict[str, Executed] = {}
     for item in definitions:
         if item.adapter is CheckAdapter.LEAN_BUILD:
             found[item.id] = _from_build(build, build_log)
         elif verify is None and build.ended is Ended.PASSED and not exported:
-            export = (CheckOutcome.FAILED, build.status, "export: failed")
-            skipped = (CheckOutcome.NOT_RUN, None, "the export failed")
+            export = Executed(CheckOutcome.FAILED, build.status, "export: failed")
+            skipped = Executed(CheckOutcome.NOT_RUN, None, "the export failed")
             found[item.id] = export if item.adapter is CheckAdapter.LEAN_CHALLENGE else skipped
         elif verify is None:
-            found[item.id] = (CheckOutcome.NOT_RUN, None, "the build did not pass")
+            found[item.id] = Executed(CheckOutcome.NOT_RUN, None, "the build did not pass")
         elif verdict is not None:
             found[item.id] = _from_verify(item.adapter, verify, verdict)
-        elif verify.ended in (Ended.TIMED_OUT, Ended.OUT_OF_MEMORY):
-            found[item.id] = (CheckOutcome.FAILED, verify.status, verify.detail)
+        elif verify.ended is Ended.TIMED_OUT:
+            found[item.id] = Executed(
+                CheckOutcome.INCONCLUSIVE, verify.status, verify.detail, Fault.TIMED_OUT
+            )
+        elif verify.ended is Ended.OUT_OF_MEMORY:
+            found[item.id] = Executed(CheckOutcome.FAILED, verify.status, verify.detail)
         else:
             detail = verify.detail or "the verifier left no readable result"
-            found[item.id] = (CheckOutcome.ENVIRONMENT_ERROR, verify.status, detail)
+            found[item.id] = Executed(CheckOutcome.ENVIRONMENT_ERROR, verify.status, detail)
     return found

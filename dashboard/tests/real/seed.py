@@ -7,6 +7,11 @@ after that. The rest are reached by advancing records directly with `Records.adv
 what the controller's moves write but with no controller running: running, failed, cancelled,
 the move to a pull request (with the URL as event evidence), merged, and the long histories.
 Attempt evidence is written directly to the evidence store as JSON, not by a worker.
+
+The questions scenarios are made by the same carry path: a scripted worker that ends its step
+blocked with questions, and a worker that fails twice the same way so the controller asks its
+own "Try again" or "Drop the task". `answer` stores an answer through the code the API and the
+CLI share, and `work` carries a run again, as the controller does after an answer.
 """
 
 import json
@@ -21,8 +26,10 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from asking import MANY, STUCK, WORKER_ASKS, WORKER_ASKS_LONG, WORKER_ASKS_PLAIN
 from slice_support import GOOD, SLICE, init_repo, scripted
 
+from records_fixture import damage
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
 from relay_controller.local import carry
@@ -34,6 +41,7 @@ from relay_domain.results import ResultStatus
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.answering import find, record
 from relay_store.backend import Backend
 from relay_store.dynamo import create_table
 from relay_store.summary import refresh
@@ -88,6 +96,7 @@ class Seeder:
             self.repo = init_repo(self.home / "project")
         self.long_run: str | None = None
         self.state_ids: dict[str, str] = {}
+        self.scripts: dict[str, Script] = {}
 
     def close(self) -> None:
         shutil.rmtree(self.home, ignore_errors=True)
@@ -104,14 +113,17 @@ class Seeder:
         create_table(self.dynamodb, self.table)
         self.clear_evidence()
         self.long_run = None
+        self.scripts.clear()
 
-    def submit(self, project: str, at: datetime) -> RunRecord:
+    def submit(self, project: str, at: datetime, attempts: int | None = None) -> RunRecord:
         """Prepare the local-slice handoff from the checkout under `project` and submit it."""
         directory = self.repo.root / ".relay" / "handoffs" / "slice"
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
         manifest = yaml.safe_load((SLICE / "run.yaml").read_text())
         manifest["project_id"] = project
+        if attempts is not None:
+            manifest["execution"]["max_semantic_attempts_per_task"] = attempts
         (directory / "run.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
         (directory / "acceptance.json").write_text((SLICE / "acceptance.json").read_text())
         (directory / "brief.md").write_text("# Goal\n\nDescribe reach in three places.\n")
@@ -139,9 +151,12 @@ class Seeder:
             )
         return run
 
-    def carried(self, project: str, started: datetime, script: Script = GOOD) -> RunRecord:
+    def carried(
+        self, project: str, started: datetime, script: Script = GOOD, attempts: int | None = None
+    ) -> RunRecord:
         """Submit, then carry with the scripted worker, as `relay-controller run --script` does."""
-        run = self.submit(project, started)
+        run = self.submit(project, started, attempts)
+        self.scripts[run.run_id] = script
         ticks = iter(range(1, 100_000))
 
         def clock() -> datetime:
@@ -157,6 +172,62 @@ class Seeder:
                 clock,
                 evidence=self.backend.evidence,
             )
+
+    def questions(self) -> dict[str, str]:
+        """Four runs that wait on the owner, oldest question first: a worker's question with
+        choices, a worker's question without, the controller's own after two identical failures,
+        and a worker's question of 3000 characters. Every one is asked by a real carry."""
+        now = datetime.now(UTC)
+        made = {
+            "choices": self.carried(
+                "durations-weeks", now - 40 * MINUTE, self._asking(WORKER_ASKS)
+            ),
+            "plain": self.carried(
+                "iso-durations", now - 30 * MINUTE, self._asking(WORKER_ASKS_PLAIN)
+            ),
+            "stuck": self.carried("durations-parse", now - 20 * MINUTE, STUCK, attempts=4),
+            "long": self.carried(
+                "config-loader", now - 10 * MINUTE, self._asking(WORKER_ASKS_LONG)
+            ),
+        }
+        for name, run in made.items():
+            assert run.state is RunState.NEEDS_INPUT, (name, run.state)
+        return {name: run.run_id for name, run in made.items()}
+
+    def many_questions(self) -> dict[str, str]:
+        """One run whose worker asked ten questions at once, so the tab's badge reads 9+."""
+        run = self.carried("many-questions", datetime.now(UTC) - 5 * MINUTE, MANY)
+        assert run.state is RunState.NEEDS_INPUT, run.state
+        return {"many": run.run_id}
+
+    @staticmethod
+    def _asking(step: Step) -> Script:
+        return Script(tasks={**GOOD.tasks, "api": (step, *GOOD.tasks["api"])})
+
+    def answer(self, run_id: str, question_id: str, text: str) -> None:
+        """Answer a question as another client would, through the code the API and CLI share."""
+        records = self.backend.records
+        found = find(records, run_id, question_id)
+        record(records, self.backend.evidence, found, text, OWNER, datetime.now(UTC))
+
+    def damage(self, run_id: str, question_id: str) -> None:
+        """Overwrite a stored question with text that does not load."""
+        stored = [q for q in self.backend.records.questions(run_id) if q.question_id == question_id]
+        damage(self.backend.records, stored[0], "{broken")
+
+    def work(self, run_id: str) -> str:
+        """Carry the run again with the script it was seeded with, as the controller does."""
+        with self._git():
+            moved = carry(
+                self.backend.records,
+                self.backend.inputs,
+                self.backend.scratch,
+                run_id,
+                scripted(self.scripts[run_id]),
+                evidence=self.backend.evidence,
+            )
+        self.summarise(run_id)
+        return moved.state.value
 
     def evidence(
         self,

@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from relay_controller.check_result import timed_out_line
 from relay_controller.checks import LOCAL, run_check
 from relay_controller.workspace import TooLargeError, Workspace, _place
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
@@ -173,11 +174,13 @@ def scan_candidate(
             (tree / SUBJECT_FILE).write_text(workspace.subject(candidate) + "\n", "utf-8")
         except OSError as error:
             raise GitError(f"cannot lay out the scan of {candidate}: {error}") from error
-        record = run_check(definition, tree, candidate, run_directory, evidence, LOCAL)
+        record = run_check(
+            definition, tree, candidate, run_directory, evidence, LOCAL, candidate_signals=False
+        )
     record = record.model_copy(update={"argv": (*scan.command, f"<{len(names)} paths>")})
-    if record.outcome is CheckOutcome.INCONCLUSIVE and record.detail.startswith("timed out"):
+    if record.detail == timed_out_line(definition.id, definition.timeout_seconds):
         detail = f"the scan timed out on this candidate ({record.detail})"
-        record = record.model_copy(update={"outcome": CheckOutcome.FAILED, "detail": detail})
+        record = record.model_copy(update={"detail": detail})
     if record.outcome is not CheckOutcome.FAILED or record.output is None:
         return record
     output = _tail(run_directory / record.output)

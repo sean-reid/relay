@@ -1,0 +1,67 @@
+"""What a runner reports about one check, and the lines that name its faults."""
+
+from enum import StrEnum
+from typing import NamedTuple
+
+from relay_domain.acceptance import CheckOutcome
+
+
+class Fault(StrEnum):
+    """Why a check gave no pass or fail of its own."""
+
+    TIMED_OUT = "timed_out"
+    SIGNALLED = "signalled"
+    UNSTARTABLE = "unstartable"
+
+
+class Executed(NamedTuple):
+    """The outcome, the exit status, a detail, the fault when one applies, and the signal number."""
+
+    outcome: CheckOutcome
+    status: int | None
+    detail: str
+    fault: Fault | None = None
+    signal: int | None = None
+
+
+def limit_line(seconds: float) -> str:
+    return f"timed out after {seconds:g} second{'' if seconds == 1 else 's'}"
+
+
+def timed_out_line(check_id: str, seconds: float) -> str:
+    return f"{check_id} {limit_line(seconds)}"
+
+
+def signalled_line(check_id: str, number: int) -> str:
+    return f"{check_id} was stopped by signal {number}"
+
+
+SANDBOX_FAILED = "the sandbox failed"
+
+
+def sandbox_failed_line(error: object) -> str:
+    return f"{SANDBOX_FAILED}: {error}"
+
+
+def unstartable_line(check_id: str) -> str:
+    return f"{check_id} could not be started: its program is missing or not executable"
+
+
+SIGNALS = range(129, 160)
+
+
+def blamed(
+    check_id: str, seconds: float, executed: Executed, program: bool, signals: bool
+) -> str | None:
+    """The worker's line when the candidate is at fault for how the check ended, else None.
+
+    `seconds` is the limit the check ran under. `program` says the candidate controls the
+    program that could not start, and `signals` that a death by signal is the candidate's.
+    """
+    if executed.fault is Fault.TIMED_OUT:
+        return timed_out_line(check_id, seconds)
+    if executed.fault is Fault.SIGNALLED and signals and executed.signal is not None:
+        return signalled_line(check_id, executed.signal)
+    if executed.fault is Fault.UNSTARTABLE and program:
+        return unstartable_line(check_id)
+    return None

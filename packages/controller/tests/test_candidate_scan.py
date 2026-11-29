@@ -1,6 +1,7 @@
 import stat
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -210,6 +211,35 @@ def test_a_missing_scanner_is_an_environment_error_not_a_failed_candidate(
     ]
     assert "could not start" in attempt.detail
     assert states(store, run_id)["api"] is TaskState.BLOCKED
+
+
+def test_a_scan_killed_by_a_signal_is_not_blamed_on_the_candidate(
+    store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
+) -> None:
+    program = tmp_path / "scan"
+    program.write_text("#!/bin/sh\nkill -KILL $$\n")
+    program.chmod(0o755)
+    run_id = submit_slice()
+    carry(*seam(store), run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),)))
+    [first, *_] = api_attempts(store, run_id)
+    assert [(c.check_id, c.outcome) for c in first.checks] == [
+        ("candidate-scan", CheckOutcome.INCONCLUSIVE)
+    ]
+    assert first.failure_category is FailureCategory.INFRASTRUCTURE
+
+
+def test_a_scan_command_that_cannot_start_is_not_blamed_on_the_candidate(
+    store: LocalStore, submit_slice: Submit, clock: Clock
+) -> None:
+    run_id = submit_slice()
+    scan = CandidateScan(("./no-such-scan",))
+    run = carry(*seam(store), run_id, scripted(), clock, candidate_scan=scan)
+    assert run.state is RunState.NEEDS_INPUT
+    [first] = api_attempts(store, run_id)
+    assert [(c.check_id, c.outcome) for c in first.checks] == [
+        ("candidate-scan", CheckOutcome.ENVIRONMENT_ERROR)
+    ]
+    assert first.failure_category is FailureCategory.INFRASTRUCTURE
 
 
 def test_paths_that_start_with_a_dash_are_not_read_as_options(
@@ -501,13 +531,13 @@ def test_the_controller_takes_the_scan_from_the_flag_or_the_environment(
     program, record = scanner
     monkeypatch.delenv("RELAY_CANDIDATE_SCAN", raising=False)
     store = LocalStore(tmp_path / "flag-store")
-    run_id = submit_local_slice(repo, store)
+    run_id = submit_local_slice(repo, store, at=datetime.now(UTC))
     assert run_main(store.root, run_id, "--candidate-scan", str(program)) == 0
     assert len(calls(record)) == 3
     record.unlink()
     other = init_repo(tmp_path / "other-project")
     env_store = LocalStore(tmp_path / "env-store")
-    env_id = submit_local_slice(other, env_store)
+    env_id = submit_local_slice(other, env_store, at=datetime.now(UTC))
     monkeypatch.setenv("RELAY_CANDIDATE_SCAN", str(program))
     assert run_main(env_store.root, env_id) == 0
     assert len(calls(record)) == 3
@@ -517,7 +547,7 @@ def test_an_unbalanced_quote_in_the_command_is_an_error(
     tmp_path: Path, repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     store = LocalStore(tmp_path / "store")
-    run_id = submit_local_slice(repo, store)
+    run_id = submit_local_slice(repo, store, at=datetime.now(UTC))
     assert run_main(store.root, run_id, "--candidate-scan", "tool 'open") == 2
     assert "quotation" in capsys.readouterr().err
     assert store.run(run_id).state is RunState.QUEUED

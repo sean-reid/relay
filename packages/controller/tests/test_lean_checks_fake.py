@@ -40,7 +40,7 @@ def test_a_build_timeout_is_a_semantic_rejection_and_not_an_infrastructure_retry
     assert verdict.refuted
     assert not verdict.transient
     assert not verdict.passed
-    assert "the build timed out after 600 seconds" in verdict.summary
+    assert "a-build timed out after 600 seconds" in verdict.summary
 
 
 def test_a_verify_timeout_is_a_semantic_rejection_and_not_an_infrastructure_retry(
@@ -51,7 +51,7 @@ def test_a_verify_timeout_is_a_semantic_rejection_and_not_an_infrastructure_retr
     verdict = Verdict(checks=tuple(records))
     assert verdict.refuted
     assert not verdict.transient
-    assert "the verification timed out after 900 seconds" in verdict.summary
+    assert "a-challenge timed out after 900 seconds" in verdict.summary
 
 
 @pytest.mark.parametrize("status", [1, 2, 126, 127, 137, 143])

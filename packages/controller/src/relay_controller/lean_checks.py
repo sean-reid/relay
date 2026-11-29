@@ -6,9 +6,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from relay_controller.check_result import Executed, blamed
 from relay_controller.checks import CheckRunner, _sha256, run_checks
 from relay_controller.held_out import HeldOutFiles
-from relay_controller.lean_steps import Plan, Result, groups, shared_steps
+from relay_controller.lean_steps import Plan, groups, shared_steps, step_seconds
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
@@ -22,7 +23,7 @@ class LeanRunner(Protocol):
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
-    ) -> dict[str, Result]:
+    ) -> dict[str, Executed]:
         """Verify the proof in `tree` against the file `trusted`, once for all `definitions`."""
         ...
 
@@ -39,9 +40,17 @@ def _trusted(challenge: CheckDefinition, held_out: HeldOutFiles | None) -> Path 
 
 
 def _record(
-    definition: CheckDefinition, commit: str, result: Result, run_directory: Path, relative: str
+    definition: CheckDefinition,
+    commit: str,
+    executed: Executed,
+    seconds: float,
+    run_directory: Path,
+    relative: str,
 ) -> CheckRecord:
-    outcome, status, detail = result
+    outcome, status, detail, _, _ = executed
+    blame = blamed(definition.id, seconds, executed, False, True)
+    if blame is not None:
+        outcome, detail = CheckOutcome.FAILED, blame
     log = run_directory / relative
     return CheckRecord(
         check_id=definition.id,
@@ -71,21 +80,28 @@ def run_lean_checks(
     logs = {check_id: run_directory / relative for check_id, relative in relatives.items()}
     for log in logs.values():
         log.parent.mkdir(parents=True, exist_ok=True)
-    found: dict[str, Result] = {}
+    found: dict[str, Executed] = {}
+    limits: dict[str, float] = {}
     for group in groups(definitions, owners):
         steps = shared_steps(group)
         trusted = None if steps is None else _trusted(steps.challenge, held_out)
         if steps is None or trusted is None:
-            unavailable = (
-                CheckOutcome.ENVIRONMENT_ERROR,
-                None,
-                "the trusted file was not available",
+            unavailable = Executed(
+                CheckOutcome.ENVIRONMENT_ERROR, None, "the trusted file was not available"
             )
             found |= dict.fromkeys((item.id for item in group), unavailable)
         else:
             found |= runner.lean(steps, group, tree, trusted, {i.id: logs[i.id] for i in group})
+            limits |= {i.id: step_seconds(steps, i) for i in group}
     return [
-        _record(item, commit, found[item.id], run_directory, relatives[item.id])
+        _record(
+            item,
+            commit,
+            found[item.id],
+            limits.get(item.id, item.timeout_seconds),
+            run_directory,
+            relatives[item.id],
+        )
         for item in definitions
     ]
 
@@ -98,13 +114,16 @@ def run_all_checks(
     evidence: str,
     runner: CheckRunner,
     held_out: HeldOutFiles | None = None,
+    candidate_programs: frozenset[str] = frozenset(),
     owners: Mapping[str, str] | None = None,
 ) -> tuple[CheckRecord, ...]:
     """`run_checks`, with each proof's Lean checks run together when the runner can verify
     proofs. `owners` names the task of each check id when several tasks are checked at once."""
     lean = [item for item in definitions if item.adapter in LEAN_ADAPTERS]
     if not lean or not isinstance(runner, LeanRunner):
-        return run_checks(definitions, tree, commit, run_directory, evidence, runner, held_out)
+        return run_checks(
+            definitions, tree, commit, run_directory, evidence, runner, held_out, candidate_programs
+        )
     others = run_checks(
         [item for item in definitions if item.adapter not in LEAN_ADAPTERS],
         tree,
@@ -113,6 +132,7 @@ def run_all_checks(
         evidence,
         runner,
         held_out,
+        candidate_programs,
     )
     proofs = run_lean_checks(lean, tree, commit, run_directory, evidence, runner, held_out, owners)
     by_id = {record.check_id: record for record in (*others, *proofs)}

@@ -168,6 +168,9 @@ class DynamoRecords:
         """
         return dynamo_listing.runs(self, limit, before)
 
+    def runs_by_id(self, run_ids: Sequence[str]) -> dict[str, RunRecord]:
+        return dynamo_listing.by_id(self, run_ids)
+
     def events(self, run_id: str) -> tuple[Event, ...]:
         found = self._query(run_id, "EVENT#", self._deadline())
         return tuple(Event.model_validate_json(item["event"]["S"]) for item in found)
@@ -310,6 +313,9 @@ class DynamoRecords:
 
     def ask(self, questions: Sequence[Question]) -> None:
         dynamo_questions.ask(self, questions)
+
+    def question(self, run_id: str, question_id: str) -> Question | None:
+        return dynamo_questions.get(self, run_id, question_id, self._deadline())
 
     def questions(self, run_id: str) -> tuple[Question, ...]:
         return dynamo_questions.listing(self, run_id)

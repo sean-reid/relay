@@ -68,7 +68,7 @@ class Combining(Session):
             "combined",
             self.runner,
             self.held_out,
-            self._owners(),
+            owners=self._owners(),
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):

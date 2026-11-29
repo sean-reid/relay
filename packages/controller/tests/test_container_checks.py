@@ -59,12 +59,12 @@ def test_a_failing_command_fails(check: Callable[..., CheckRecord]) -> None:
     assert record.detail == "exited with status 3"
 
 
-def test_a_slow_command_is_inconclusive(check: Callable[..., CheckRecord]) -> None:
+def test_a_command_past_its_limit_rejects_the_candidate(check: Callable[..., CheckRecord]) -> None:
     started = time.monotonic()
     record = check(sh("sleep 60", timeout_seconds=2))
-    assert record.outcome is CheckOutcome.INCONCLUSIVE
+    assert record.outcome is CheckOutcome.FAILED
     assert record.exit_status is None
-    assert record.detail == "timed out after 2 seconds"
+    assert record.detail == f"{record.check_id} timed out after 2 seconds"
     assert time.monotonic() - started < 30
 
 
@@ -130,13 +130,18 @@ def test_a_missing_program_is_an_environment_error(check: Callable[..., CheckRec
     assert record.detail == "could not start no-such-program: not found"
 
 
-def test_a_program_that_is_not_executable_is_an_environment_error(
-    check: Callable[..., CheckRecord], tree: Path
+def test_a_program_the_candidate_controls_that_cannot_run_rejects_the_candidate(
+    tree: Path, tmp_path: Path, runner: ContainerRunner
 ) -> None:
     (tree / "plain.sh").write_text("#!/bin/sh\n")
     (tree / "plain.sh").chmod(0o644)
-    record = check(definition("./plain.sh"))
-    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    record = run_check(
+        definition("./plain.sh"), tree, COMMIT, run_dir, "evidence", runner, candidate_program=True
+    )
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.detail.endswith("its program is missing or not executable")
 
 
 def test_a_check_that_exits_127_itself_is_a_failure(check: Callable[..., CheckRecord]) -> None:
@@ -144,10 +149,10 @@ def test_a_check_that_exits_127_itself_is_a_failure(check: Callable[..., CheckRe
     assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, 127)
 
 
-def test_a_check_that_kills_itself_fails(check: Callable[..., CheckRecord]) -> None:
+def test_a_check_that_kills_itself_rejects_the_candidate(check: Callable[..., CheckRecord]) -> None:
     record = check(sh("kill -9 $$"))
     assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, 137)
-    assert record.detail == "exited with status 137"
+    assert record.detail == "unit was stopped by signal 9"
 
 
 def test_every_exit_status_above_zero_fails_including_those_that_read_as_signals(
@@ -166,13 +171,13 @@ def test_a_check_that_exhausts_memory_fails(docker_image: str, tree: Path, tmp_p
     record = run_check(definition("python", "-c", hog), tree, COMMIT, run_dir, "evidence", small)
     assert record.outcome is CheckOutcome.FAILED
     assert record.exit_status == 137
-    assert record.detail in ("killed by the memory limit", "exited with status 137")
+    assert record.detail in ("killed by the memory limit", "unit was stopped by signal 9")
 
 
 def test_a_log_that_cannot_be_opened_is_an_environment_error(
     runner: ContainerRunner, tree: Path, tmp_path: Path
 ) -> None:
-    outcome, status, detail = runner.execute(sh("true"), tree, tmp_path / "missing" / "x.log")
+    outcome, status, detail, *_ = runner.execute(sh("true"), tree, tmp_path / "missing" / "x.log")
     assert (outcome, status) == (CheckOutcome.ENVIRONMENT_ERROR, None)
     assert detail.startswith("the sandbox failed:")
 

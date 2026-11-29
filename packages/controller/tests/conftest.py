@@ -60,6 +60,14 @@ def submit_slice(repo: Repo, store: LocalStore) -> Submit:
     )
 
 
+@pytest.fixture
+def submit_now(repo: Repo, store: LocalStore) -> Submit:
+    """Like submit_slice, dated now, for commands that read the wall clock."""
+    return lambda manifest=None, acceptance=None: submit_local_slice(
+        repo, store, manifest, acceptance, at=datetime.now(UTC)
+    )
+
+
 @pytest.fixture(scope="session")
 def docker_image() -> str:
     return sandbox_image()

@@ -14,6 +14,7 @@ from lean_fake import (
     make_trusted,
 )
 
+from relay_controller.check_result import limit_line
 from relay_controller.container import RefusedError, SandboxError
 from relay_controller.container_start import Finished
 from relay_controller.lean_container import LeanContainers
@@ -76,7 +77,7 @@ def test_the_build_exit_status_decides_whose_fault_it_was(
     assert (export is not None) == (script.status == 0)
 
 
-@pytest.mark.parametrize("status", [1, 2, 126, 127, 137, 143])
+@pytest.mark.parametrize("status", [1, 2, 126, 127])
 def test_a_build_that_ends_abnormally_after_the_candidates_code_began_is_the_candidates(
     plan: Plan, tree: Path, trusted: Path, tmp_path: Path, status: int
 ) -> None:
@@ -86,6 +87,17 @@ def test_a_build_that_ends_abnormally_after_the_candidates_code_began_is_the_can
     assert export is None
     assert (step.ended, step.status) == (Ended.FAILED, status)
     assert step.detail == f"the build stopped with status {status} while it compiled the proof"
+
+
+@pytest.mark.parametrize("status", [137, 143])
+def test_a_build_killed_by_a_signal_after_the_candidates_code_began_is_the_candidates(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path, status: int
+) -> None:
+    export, step = build_step(
+        FakeSandbox(Script(status=status, phase=True)), plan, tree, trusted, tmp_path
+    )
+    assert export is None
+    assert (step.ended, step.status, step.signal) == (Ended.SIGNALLED, status, status - 128)
 
 
 def test_a_driver_that_died_before_any_candidate_code_ran_is_still_the_images_fault(
@@ -104,14 +116,14 @@ def test_the_marker_is_found_whatever_the_candidate_printed_after_it(
             return Finished(137)
 
     _, step = build_step(Flooding(Script()), plan, tree, trusted, tmp_path)
-    assert step.ended is Ended.FAILED
+    assert step.ended is Ended.SIGNALLED
 
 
-def test_a_build_that_timed_out_says_which_step_and_its_limit(
+def test_a_build_that_timed_out_carries_its_limit_in_the_shared_wording(
     plan: Plan, tree: Path, trusted: Path, tmp_path: Path
 ) -> None:
     _, step = build_step(FakeSandbox(Script(status=None)), plan, tree, trusted, tmp_path)
-    assert step.detail == "the build timed out after 600 seconds"
+    assert step.detail == limit_line(600)
 
 
 def test_a_build_that_exits_cleanly_without_an_export_is_a_failed_export(
@@ -197,11 +209,11 @@ def test_the_verify_exit_status_decides_whose_fault_it_was(
     assert (verdict is not None) == (ended is Ended.PASSED)
 
 
-def test_a_verify_timeout_names_the_step_and_its_limit(
+def test_a_verify_timeout_carries_its_limit_in_the_shared_wording(
     plan: Plan, trusted: Path, tmp_path: Path
 ) -> None:
     (step, _), _ = verify_with(Script(status=None), plan, trusted, tmp_path)
-    assert step.detail == "the verification timed out after 900 seconds"
+    assert step.detail == limit_line(900)
 
 
 @pytest.mark.parametrize("error", [SandboxError("docker died"), RefusedError("a link")])

@@ -9,6 +9,7 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
@@ -69,8 +70,14 @@ class Session:
         candidate_scan: CandidateScan | None = None,
         scripted: bool = False,
         evidence: EvidenceStore | None = None,
+        enduring: bool = False,
+        notifier: Notifier | None = None,
+        pace: Callable[[RunRecord], bool] | None = None,
     ) -> None:
         self.scripted = scripted
+        self.enduring = enduring
+        self.notifier = notifier or FileNotifier(scratch.root)
+        self.pace = pace
         self.evidence = evidence or FileEvidence(scratch)
         self.tally = Tally(records, self.evidence, record)
         self.runner = runner

@@ -8,6 +8,7 @@ from typing import Any
 
 from lean_support import lean
 
+from relay_controller.check_result import Executed
 from relay_controller.combine import Combining
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_steps import Plan, groups
@@ -52,11 +53,11 @@ class Spy:
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
-    ) -> dict[str, tuple[CheckOutcome, int | None, str]]:
+    ) -> dict[str, Executed]:
         self.seen.append((plan.allowed_axioms, trusted.read_text(), [d.id for d in definitions]))
         for log in logs.values():
             log.write_text("")
-        return {d.id: (CheckOutcome.PASSED, 0, "") for d in definitions}
+        return {d.id: Executed(CheckOutcome.PASSED, 0, "") for d in definitions}
 
 
 def combining(first: list[CheckDefinition], second: list[CheckDefinition]) -> Combining:
@@ -89,7 +90,7 @@ def test_two_tasks_that_share_a_proof_file_are_still_judged_with_their_own_trust
         "combined",
         spy,  # type: ignore[arg-type]
         files_one | files_two,
-        session._owners(),
+        owners=session._owners(),
     )
     assert spy.seen == [
         (("propext",), "theorem one : True := by\n  sorry\n", [c.id for c in first]),
@@ -107,7 +108,7 @@ def test_a_failure_in_the_second_task_is_not_hidden_by_the_first(tmp_path: Path)
         def lean(self, plan: Plan, definitions: Sequence[CheckDefinition], *rest: Any) -> Any:
             found = super().lean(plan, definitions, *rest)
             if plan.proof_file == "Proofs/B.lean":
-                found["two-recheck"] = (CheckOutcome.FAILED, 0, "kernel: rejected")
+                found["two-recheck"] = Executed(CheckOutcome.FAILED, 0, "kernel: rejected")
             return found
 
     records = run_all_checks(
@@ -118,7 +119,7 @@ def test_a_failure_in_the_second_task_is_not_hidden_by_the_first(tmp_path: Path)
         "combined",
         Judging(),  # type: ignore[arg-type]
         files_one | files_two,
-        session._owners(),
+        owners=session._owners(),
     )
     by_id = {r.check_id: r.outcome for r in records}
     assert [by_id[f"one-{k}"] for k in ("build", "challenge", "axioms", "recheck")] == [

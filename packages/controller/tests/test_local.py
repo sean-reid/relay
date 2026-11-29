@@ -306,9 +306,9 @@ def test_a_source_bundle_without_the_commit_fails_the_run(
 
 
 def test_the_command_reports_where_the_run_ended(
-    store: LocalStore, submit_slice: Submit, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    store: LocalStore, submit_now: Submit, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run_id = submit_slice()
+    run_id = submit_now()
     where = ["--store", str(store.root)]
     assert main(["run", run_id[:8], "--script", str(SLICE / "script.json"), *where]) == 0
     assert capsys.readouterr().out == f"run {run_id}  publishing\n"
