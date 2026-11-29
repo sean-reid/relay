@@ -1,9 +1,11 @@
+import errno
 import hashlib
 import os
 import signal
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from check_support import definition, sh
@@ -31,8 +33,8 @@ def run_dir(tmp_path: Path) -> Path:
     return path
 
 
-def run(check: CheckDefinition, tree: Path, run_dir: Path) -> CheckRecord:
-    return run_check(check, tree, COMMIT, run_dir, EVIDENCE)
+def run(check: CheckDefinition, tree: Path, run_dir: Path, **options: Any) -> CheckRecord:
+    return run_check(check, tree, COMMIT, run_dir, EVIDENCE, **options)
 
 
 def test_passing_command_records_log_and_hash(tree: Path, run_dir: Path) -> None:
@@ -137,7 +139,7 @@ def test_a_timed_out_check_rejects_the_candidate_and_kills_its_children(
     record = run(sh(script, timeout_seconds=1), tree, run_dir)
     assert time.monotonic() - started < 5
     assert record.outcome is CheckOutcome.FAILED
-    assert record.detail == f"{record.check_id} timed out after 1 seconds"
+    assert record.detail == f"{record.check_id} timed out after 1 second"
     assert record.output_sha256 is not None
     pid = int((tree / "child.pid").read_text())
     for _ in range(20):
@@ -166,7 +168,7 @@ def test_missing_program_is_environment_error(tree: Path, run_dir: Path) -> None
 def test_a_check_whose_program_is_missing_from_the_tree_rejects_the_candidate(
     tree: Path, run_dir: Path
 ) -> None:
-    record = run(definition("./relay-no-such-program"), tree, run_dir)
+    record = run(definition("./relay-no-such-program"), tree, run_dir, candidate_program=True)
     assert record.outcome is CheckOutcome.FAILED
     assert record.detail == (
         f"{record.check_id} could not be started: its program is missing or not executable"
@@ -199,9 +201,44 @@ def test_a_check_whose_program_in_the_tree_cannot_run_rejects_the_candidate(
     tree: Path, run_dir: Path
 ) -> None:
     (tree / "tool").write_text("echo hi\n")
-    record = run(definition("./tool"), tree, run_dir)
+    record = run(definition("./tool"), tree, run_dir, candidate_program=True)
     assert record.outcome is CheckOutcome.FAILED
     assert record.detail.endswith("its program is missing or not executable")
+
+
+def test_a_program_the_candidate_does_not_control_stays_an_environment_error(
+    tree: Path, run_dir: Path
+) -> None:
+    (tree / "tool").write_text("echo hi\n")
+    for program in ("./tool", "./relay-no-such-program"):
+        record = run(definition(program), tree, run_dir)
+        assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+
+
+def test_a_machine_error_starting_the_check_stays_an_environment_error(
+    tree: Path, run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OSError(errno.ENOMEM, "Cannot allocate memory", "./tool")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    record = run(definition("./tool"), tree, run_dir, candidate_program=True)
+    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+
+
+def test_a_missing_working_directory_is_not_blamed_on_the_program(
+    tmp_path: Path, run_dir: Path
+) -> None:
+    record = run(definition("./tool"), tmp_path / "no-such-tree", run_dir, candidate_program=True)
+    assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+
+
+def test_a_signal_the_caller_does_not_blame_on_the_candidate_stays_inconclusive(
+    tree: Path, run_dir: Path
+) -> None:
+    record = run(sh("kill -KILL $$"), tree, run_dir, candidate_signals=False)
+    assert record.outcome is CheckOutcome.INCONCLUSIVE
+    assert record.detail == "killed by signal 9"
 
 
 def test_other_adapters_are_not_run(tree: Path, run_dir: Path) -> None:

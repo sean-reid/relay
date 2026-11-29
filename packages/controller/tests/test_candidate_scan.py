@@ -213,6 +213,35 @@ def test_a_missing_scanner_is_an_environment_error_not_a_failed_candidate(
     assert states(store, run_id)["api"] is TaskState.BLOCKED
 
 
+def test_a_scan_killed_by_a_signal_is_not_blamed_on_the_candidate(
+    store: LocalStore, submit_slice: Submit, clock: Clock, tmp_path: Path
+) -> None:
+    program = tmp_path / "scan"
+    program.write_text("#!/bin/sh\nkill -KILL $$\n")
+    program.chmod(0o755)
+    run_id = submit_slice()
+    carry(*seam(store), run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),)))
+    [first, *_] = api_attempts(store, run_id)
+    assert [(c.check_id, c.outcome) for c in first.checks] == [
+        ("candidate-scan", CheckOutcome.INCONCLUSIVE)
+    ]
+    assert first.failure_category is FailureCategory.INFRASTRUCTURE
+
+
+def test_a_scan_command_that_cannot_start_is_not_blamed_on_the_candidate(
+    store: LocalStore, submit_slice: Submit, clock: Clock
+) -> None:
+    run_id = submit_slice()
+    scan = CandidateScan(("./no-such-scan",))
+    run = carry(*seam(store), run_id, scripted(), clock, candidate_scan=scan)
+    assert run.state is RunState.NEEDS_INPUT
+    [first] = api_attempts(store, run_id)
+    assert [(c.check_id, c.outcome) for c in first.checks] == [
+        ("candidate-scan", CheckOutcome.ENVIRONMENT_ERROR)
+    ]
+    assert first.failure_category is FailureCategory.INFRASTRUCTURE
+
+
 def test_paths_that_start_with_a_dash_are_not_read_as_options(
     store: LocalStore,
     submit_slice: Submit,

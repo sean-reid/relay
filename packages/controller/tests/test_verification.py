@@ -134,11 +134,11 @@ def test_a_check_that_times_out_is_a_semantic_rejection_and_the_retry_hears_of_i
         FailureCategory.SEMANTIC,
     )
     assert first.checks[0].outcome is CheckOutcome.FAILED
-    assert first.checks[0].detail == "api-has-reach timed out after 1 seconds"
+    assert first.checks[0].detail == "api-has-reach timed out after 1 second"
     assert second.state is AttemptState.ACCEPTED
     (retry,) = [a for a in seen if a.task.id == "api" and a.number == 2]
     assert [line for entry in retry.feedback for line in entry.lines] == [
-        "api-has-reach timed out after 1 seconds"
+        "api-has-reach timed out after 1 second"
     ]
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
     assert (task.semantic_attempts, task.infrastructure_retries) == (1, 0)
@@ -234,3 +234,45 @@ def test_a_check_whose_program_is_missing_from_the_candidate_tree_is_a_semantic_
     )
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "api"]
     assert task.infrastructure_retries == 0
+
+
+@pytest.mark.parametrize(
+    "alter",
+    [
+        {"argv": ["./src/tool"], "protected_paths": ["src/tool"]},
+        {"argv": ["./tools/check.sh"]},
+    ],
+    ids=["protected", "outside the writable paths"],
+)
+def test_a_missing_program_the_candidate_cannot_have_removed_blocks_the_task(
+    store: LocalStore, submit_slice: Submit, clock: Clock, alter: dict[str, Any]
+) -> None:
+    def change(checks: dict[str, Any]) -> None:
+        checks["checks"][0].update(alter)
+
+    run_id = submit_slice(acceptance=change)
+    run = carry(*seam(store), run_id, scripted(), clock)
+    assert run.state is RunState.NEEDS_INPUT
+    (first,) = store.attempts(run_id, "api")
+    assert first.failure_category is FailureCategory.INFRASTRUCTURE
+    assert first.checks[0].outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert states(store, run_id)["api"] is TaskState.BLOCKED
+
+
+def test_a_program_the_candidate_removed_from_its_writable_paths_rejects_the_attempt(
+    store: LocalStore, submit_slice: Submit, clock: Clock
+) -> None:
+    def program(checks: dict[str, Any]) -> None:
+        checks["checks"][0]["argv"] = ["./src/api.txt"]
+
+    run_id = submit_slice(acceptance=program)
+    make = planting(api=lambda tree: (tree / "src" / "api.txt").unlink())
+    carry(*seam(store), run_id, make, clock)
+    (first, *_) = store.attempts(run_id, "api")
+    assert (first.state, first.failure_category) == (
+        AttemptState.REJECTED,
+        FailureCategory.SEMANTIC,
+    )
+    assert first.checks[0].detail == (
+        "api-has-reach could not be started: its program is missing or not executable"
+    )

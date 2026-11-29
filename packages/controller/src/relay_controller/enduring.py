@@ -25,9 +25,7 @@ def backoff(retries: int) -> timedelta:
 def failed_for_infrastructure(record: TaskRecord, attempts: Sequence[AttemptRecord]) -> bool:
     """Whether the task's latest attempt ended for an infrastructure reason.
 
-    An attempt number with no record is one the controller stopped inside, which counts. A
-    task blocked by a dependency conflict right after such a failure still backs off once when
-    resumed.
+    An attempt number with no record is one the controller stopped inside, which counts.
     """
     if record.attempts < 1:
         return False

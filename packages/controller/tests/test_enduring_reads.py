@@ -1,56 +1,51 @@
 """What the enduring mode reads to decide a backoff, and the branches that decide it."""
 
-import sys
-from collections.abc import Callable
-from datetime import datetime
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
 from enduring_support import HOUR2, Heard, default_limits, go, interrupt_api
 from question_support import Ticking
-from slice_support import Submit, scripted
+from slice_support import Submit, init_repo, scripted, submit_local_slice
 
 from bundle_fixture import seam
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.enduring import failed_for_infrastructure, wake
 from relay_controller.local import _Session, carry
-from relay_domain.states import RunState, TaskState
+from relay_domain.acceptance import CheckOutcome
+from relay_domain.states import FailureCategory, TaskState
 from relay_store.local import LocalStore
-
-DECIDING = ("_startable", "wake", "<listcomp>")
 
 
 def counting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record the name of each function that reads a task's attempts."""
-    callers: list[str] = []
+    """The task id of each read of a task's attempts from now on."""
+    reads: list[str] = []
     real = LocalStore.attempts
 
     def attempts(self: LocalStore, run_id: str, task_id: str) -> Any:
-        callers.append(sys._getframe(1).f_code.co_name)
+        reads.append(task_id)
         return real(self, run_id, task_id)
 
     monkeypatch.setattr(LocalStore, "attempts", attempts)
-    return callers
-
-
-def deciding(callers: list[str]) -> int:
-    return sum(name in DECIDING for name in callers)
+    return reads
 
 
 def test_a_run_with_no_infrastructure_failure_reads_no_attempts_to_decide_a_backoff(
-    store: LocalStore,
-    submit_slice: Submit,
-    clock: Callable[[], datetime],
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_id = submit_slice(default_limits)
-    callers = counting(monkeypatch)
-    run = go(store, run_id, clock, enduring=True, pace=lambda run: True)
-    assert run.state is RunState.RUNNING
-    assert wake(store, run_id, clock()) is None
-    assert go(store, run_id, clock, enduring=True).state is RunState.PUBLISHING
-    assert deciding(callers) == 0
+    tallies: dict[bool, Counter[str]] = {}
+    for enduring in (False, True):
+        store = LocalStore(tmp_path / f"store-{enduring}")
+        run_id = submit_local_slice(init_repo(tmp_path / f"project-{enduring}"), store)
+        clock = Ticking()
+        reads = counting(monkeypatch)
+        go(store, run_id, clock, enduring=enduring, pace=lambda run: True)
+        tallies[enduring] = Counter(reads)
+        reads.clear()
+        assert wake(store, run_id, clock()) is None
+        assert reads == []
+    assert tallies[True] == tallies[False]
 
 
 def test_one_infrastructure_failure_reads_one_tasks_attempts(
@@ -64,9 +59,9 @@ def test_one_infrastructure_failure_reads_one_tasks_attempts(
             go(store, run_id, clock, enduring=True)
     clock.wait(HOUR2)
     go(store, run_id, clock, enduring=True)
-    callers = counting(monkeypatch)
+    reads = counting(monkeypatch)
     assert wake(store, run_id, clock()) is not None
-    assert deciding(callers) == 1
+    assert reads == ["api"]
 
 
 def test_the_branches_of_failed_for_infrastructure(
@@ -85,6 +80,15 @@ def test_the_branches_of_failed_for_infrastructure(
     assert failed_for_infrastructure(task.model_copy(update={"attempts": 2}), attempts)
     assert not failed_for_infrastructure(task.model_copy(update={"attempts": 0}), attempts)
     assert failed_for_infrastructure(task, ())
+    (latest,) = attempts
+    for category, expected in [
+        (FailureCategory.INFRASTRUCTURE, True),
+        (FailureCategory.TIMEOUT, True),
+        (FailureCategory.SEMANTIC, False),
+        (None, False),
+    ]:
+        shown = latest.model_copy(update={"failure_category": category})
+        assert failed_for_infrastructure(task, (shown,)) is expected
 
 
 @pytest.mark.parametrize("enduring", [False, True])
@@ -116,3 +120,32 @@ def test_a_rejection_for_infrastructure_that_a_crash_left_open_is_settled_by_the
     else:
         assert task.state is TaskState.BLOCKED
         assert [q.task_id for q in store.questions(run_id)].count("api") == 1
+
+
+def test_a_stored_inconclusive_attempt_is_retried_as_infrastructure_when_replayed(
+    store: LocalStore, submit_slice: Submit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / "scan"
+    program.write_text("#!/bin/sh\nkill -KILL $$\n")
+    program.chmod(0o755)
+    run_id, clock = submit_slice(default_limits), Ticking()
+    with monkeypatch.context() as patched:
+
+        def stop(self: _Session, *args: Any, **kwargs: Any) -> None:
+            raise KeyboardInterrupt
+
+        patched.setattr(_Session, "_retry_infrastructure", stop)
+        with pytest.raises(KeyboardInterrupt):
+            carry(
+                *seam(store),
+                run_id,
+                scripted(),
+                clock,
+                candidate_scan=CandidateScan((str(program),)),
+            )
+    (stored,) = store.attempts(run_id, "api")
+    assert [c.outcome for c in stored.checks] == [CheckOutcome.INCONCLUSIVE]
+    carry(*seam(store), run_id, scripted(), clock)
+    (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert task.infrastructure_retries == 1
+    assert store.questions(run_id) == ()

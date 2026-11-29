@@ -101,7 +101,7 @@ def test_a_timeout_gives_the_fixed_timed_out_line(
     record = check(tree, run_dir, held(tmp_path, "sleep 30\n"), candidate)
     assert record.outcome is CheckOutcome.FAILED
     assert describe((record,)) == "held-out check unit timed out"
-    assert log(run_dir) == "relay: timed out after 1 seconds\n"
+    assert log(run_dir) == "relay: timed out after 1 second\n"
 
 
 def test_a_signal_gives_the_fixed_no_verdict_line(

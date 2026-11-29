@@ -145,10 +145,10 @@ def test_a_check_that_exits_127_itself_is_a_failure(check: Callable[..., CheckRe
     assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, 127)
 
 
-def test_a_check_that_kills_itself_fails(check: Callable[..., CheckRecord]) -> None:
+def test_a_check_that_kills_itself_rejects_the_candidate(check: Callable[..., CheckRecord]) -> None:
     record = check(sh("kill -9 $$"))
     assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, 137)
-    assert record.detail == "exited with status 137"
+    assert record.detail == "unit was stopped by signal 9"
 
 
 def test_every_exit_status_above_zero_fails_including_those_that_read_as_signals(
@@ -167,13 +167,13 @@ def test_a_check_that_exhausts_memory_fails(docker_image: str, tree: Path, tmp_p
     record = run_check(definition("python", "-c", hog), tree, COMMIT, run_dir, "evidence", small)
     assert record.outcome is CheckOutcome.FAILED
     assert record.exit_status == 137
-    assert record.detail in ("killed by the memory limit", "exited with status 137")
+    assert record.detail in ("killed by the memory limit", "unit was stopped by signal 9")
 
 
 def test_a_log_that_cannot_be_opened_is_an_environment_error(
     runner: ContainerRunner, tree: Path, tmp_path: Path
 ) -> None:
-    outcome, status, detail = runner.execute(sh("true"), tree, tmp_path / "missing" / "x.log")
+    outcome, status, detail, *_ = runner.execute(sh("true"), tree, tmp_path / "missing" / "x.log")
     assert (outcome, status) == (CheckOutcome.ENVIRONMENT_ERROR, None)
     assert detail.startswith("the sandbox failed:")
 

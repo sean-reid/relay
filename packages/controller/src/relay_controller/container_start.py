@@ -10,8 +10,6 @@ from typing import BinaryIO
 
 from relay_controller.dockerio import SandboxError, docker
 
-FINISHED = ("exited", "dead")
-
 
 @dataclass(frozen=True)
 class Finished:
@@ -45,9 +43,9 @@ def _finished(name: str) -> Finished:
         "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.Error}}",
         name,
     ).split(maxsplit=3)
-    if len(fields) < 3 or fields[0] not in FINISHED:
-        detail = fields[3].strip() if len(fields) > 3 else " ".join(fields)
-        raise SandboxError(f"the container did not run to the end: {detail}")
+    detail = fields[3].strip() if len(fields) > 3 else ""
+    if len(fields) < 3 or fields[0] != "exited" or detail:
+        raise SandboxError(f"the container did not run to the end: {detail or ' '.join(fields)}")
     try:
         return Finished(int(fields[1]), fields[2] == "true")
     except ValueError as error:
