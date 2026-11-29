@@ -1,6 +1,7 @@
 """One REST client for the GitHub API: a timeout on each call and one retry after a short rate limit."""
 
 import math
+import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
@@ -17,6 +18,10 @@ TRANSPORT_RETRIES = 2
 TRANSPORT_BACKOFF_SECONDS = 0.5
 MAX_RETRY_AFTER_SECONDS = 60.0
 MIN_RETRY_WAIT_SECONDS = 1.0
+OUTSIDE_API = "GitHub pointed at an address outside its API; nothing was sent"
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_UNSAFE = re.compile(r"\\|%(?:25)*(?:2e|2f|5c)", re.IGNORECASE)
+_PATH = re.compile(r"^(?:[a-z][a-z0-9+.-]*://[^/?#]*)?(?P<path>[^?#]*)", re.IGNORECASE)
 _NOTHING_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout)
 _HEADERS = {
     "Accept": "application/vnd.github+json",
@@ -102,6 +107,21 @@ def _normal(url: str) -> str:
         return url
 
 
+def _port(url: httpx2.URL) -> int | None:
+    return url.port or _DEFAULT_PORTS.get(url.scheme)
+
+
+def _within(url: httpx2.URL, base: httpx2.URL) -> bool:
+    """Same scheme, host and port as `base`, no userinfo, and a path under the base's path."""
+    prefix = base.raw_path.split(b"?")[0].decode().rstrip("/")
+    path = url.raw_path.split(b"?")[0].decode()
+    return (
+        (url.scheme, url.host, _port(url)) == (base.scheme, base.host, _port(base))
+        and not url.userinfo
+        and path.startswith(f"{prefix}/")
+    )
+
+
 def _seconds(raw: str) -> int | None:
     """A header value of ASCII digits, at most ten of them; anything else is no hint."""
     raw = raw.strip()
@@ -145,9 +165,7 @@ class Api:
         body: Mapping[str, Any] | None = None,
         params: Mapping[str, str] | None = None,
     ) -> httpx2.Response:
-        url = _normal(path) if path.lower().startswith("http") else f"{self._base}{path}"
-        if not url.startswith(f"{self._base}/"):
-            raise PublishError("GitHub pointed at an address outside its API; nothing was sent")
+        url = self._target(path)
         with self._pacer.lock:
             response = self._authorized(method, url, body, params)
             wait = self._hint(response)
@@ -158,6 +176,25 @@ class Api:
         if response.status_code >= 300:
             raise self._refusal(method, url, response, wait)
         return response
+
+    def _target(self, path: str) -> str:
+        """The one URL to send for `path`, refused unless it stays inside the base's API."""
+        raw = path if path.lower().startswith(("http://", "https://")) else f"{self._base}{path}"
+        match = _PATH.match(raw)
+        route = match["path"] if match else ""
+        if _UNSAFE.search(route) or {".", ".."} & set(route.split("/")):
+            raise PublishError(OUTSIDE_API)
+        try:
+            base = httpx2.URL(self._base)
+        except httpx2.InvalidURL:
+            return raw
+        try:
+            url = httpx2.URL(raw)
+        except httpx2.InvalidURL:
+            raise PublishError(OUTSIDE_API) from None
+        if not _within(url, base):
+            raise PublishError(OUTSIDE_API)
+        return str(url)
 
     def _hint(self, response: httpx2.Response) -> float | None:
         """The wait a rate-limited response asks for, or None when it gave no usable hint."""

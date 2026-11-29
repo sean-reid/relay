@@ -484,6 +484,17 @@ def _hostile(base: str) -> dict[str, str]:
         "encoded slash in userinfo": f"http://{host}%2f@evil.example/x",
         "encoded slash before host": f"http://evil.example%2f{host}/x",
         "encoded slash after host": f"{base}%2fapi/x",
+        "encoded dots": f"{base}/api/%2e%2e/evil",
+        "encoded slash after dots": f"{base}/api/..%2fevil",
+        "uppercase encoded dots": f"{base}/api/%2E%2E/evil",
+        "encoded backslash": f"{base}/api/x%5cevil",
+        "literal backslash": f"{base}/api/x\\evil",
+        "double encoded dots": f"{base}/api/%252e%252e/evil",
+        "double encoded slash": f"{base}/api/x%252fevil",
+        "double encoded backslash": f"{base}/api/x%255cevil",
+        "single dot segment": f"{base}/api/./x",
+        "sibling path": f"{base}/apix/x",
+        "base path itself": f"{base}/api",
     }
 
 
@@ -495,3 +506,48 @@ def test_an_absolute_url_outside_the_api_is_refused_before_anything_is_sent(
     with pytest.raises(PublishError, match="outside its API; nothing was sent"):
         api.send("GET", _hostile(github.url)[name])
     assert github.requests == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/../evil",
+        "/x/../../evil",
+        "/%2e%2e/evil",
+        "/..%2fevil",
+        "/%2E%2E/evil",
+        "/x%5cevil",
+        "/x\\evil",
+        "/%252e%252e/evil",
+        "/x%252fevil",
+        "/./x",
+        "/x/..",
+    ],
+)
+def test_a_relative_path_that_climbs_out_or_hides_a_dot_is_refused_before_anything_is_sent(
+    github: FakeGitHub, path: str
+) -> None:
+    api = Api(f"{github.url}/api", TOKEN, sleep=lambda _: None)
+    with pytest.raises(PublishError, match="outside its API; nothing was sent"):
+        api.send("GET", path)
+    assert github.requests == []
+
+
+def test_every_path_the_client_builds_passes_the_check_with_or_without_a_base_path(
+    github: FakeGitHub, config: AppConfig
+) -> None:
+    github.page_size = 2
+    for number in range(5):
+        github.plant(REPOSITORY, BRANCH, "main", "open", f"{number:040d}")
+    session = AppSession(REPOSITORY, config, sleep=lambda _: None)
+    session.find(REPOSITORY, BRANCH, "main")
+    session.pull(REPOSITORY, 1)
+    session.open(REPOSITORY, "relay/another-branch", "main", "A title", "")
+    paths = {seen.path for seen in github.requests}
+    assert len(paths) >= 6
+    assert any("/installation" in path for path in paths)
+    assert any("access_tokens" in path for path in paths)
+    for base in (github.url, f"{github.url}/api"):
+        api = Api(base, TOKEN)
+        for path in paths:
+            assert api._target(path) == f"{base}{path}"
