@@ -1,7 +1,9 @@
 """Publish the runs whose owner asked for it from the dashboard."""
 
 import math
+import time
 from collections.abc import Callable, MutableMapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -100,6 +102,72 @@ def _waiting(backend: Backend, run: RunRecord) -> PublishRequest | None:
     return request if Path(held).is_dir() else None
 
 
+@dataclass(frozen=True)
+class Attempt:
+    """What one try at a pending request came to: the pull request, or what went wrong."""
+
+    published: Published | None = None
+    problem: str | None = None
+    error: Exception | None = None
+
+
+def hidden_strings(
+    backend: Backend, config: AppConfig, remote: str | None
+) -> tuple[tuple[str, str], ...]:
+    """What a recorded problem must not show, with the words that stand in for each."""
+    return (
+        (str(config.key_file), "the key file"),
+        (remote or "", "the remote"),
+        (str(backend.scratch.root), "the work directory"),
+        (str(Path.home()), "the home directory"),
+    )
+
+
+def publish_pending(
+    backend: Backend,
+    run: RunRecord,
+    request: PublishRequest,
+    actor: Actor,
+    remote: str | None,
+    *,
+    config: AppConfig,
+    sessions: MutableMapping[str, AppSession],
+    hidden: tuple[tuple[str, str], ...],
+    note: str,
+    clock: Callable[[], datetime],
+    warn: Callable[[str], None],
+    sleep: Callable[[float], None] = time.sleep,
+) -> Attempt:
+    """Publish one run as the App and record on its request what became of it.
+
+    A failure is recorded as one scrubbed sentence and returned with the error that caused it;
+    nothing but a stop signal escapes. `sessions` holds one session per repository.
+    """
+    session = sessions.get(run.repository)
+    if session is None:
+        session = sessions[run.repository] = AppSession(run.repository, config, sleep)
+    try:
+        done = publish_as_app(backend, run, actor, clock(), remote, note, config, session=session)
+    except Exception as error:
+        if isinstance(error, StaleVersionError):
+            problem = MOVED
+        elif isinstance(error, PublishError):
+            problem = _problem(error, hidden)
+            if isinstance(error, RepositoryUnavailableError) and (
+                dead := sessions.pop(run.repository, None)
+            ):
+                dead.close()
+        else:
+            problem = UNEXPECTED
+            warn(f"{run.run_id}  {type(error).__name__}: {sentence(error, hidden)}")
+        try:
+            backend.records.fail_publish(request, problem, clock())
+        except Exception as recording:
+            warn(f"{run.run_id}  could not record the failure ({type(recording).__name__})")
+        return Attempt(problem=problem, error=error)
+    return Attempt(published=done)
+
+
 def publish_requested(
     backend: Backend,
     actor: Actor,
@@ -128,43 +196,29 @@ def publish_requested(
         config = configuration()
     except PublishError as error:
         raise AppConfigError(str(error).split("; set both")[0] + "; set both") from None
-    hidden = (
-        (str(config.key_file), "the key file"),
-        (remote or "", "the remote"),
-        (str(backend.scratch.root), "the work directory"),
-        (str(Path.home()), "the home directory"),
-    )
+    hidden = hidden_strings(backend, config, remote)
     failed = False
     held: MutableMapping[str, AppSession] = {} if sessions is None else sessions
     try:
         for run, request in work:
-            session = held.get(run.repository)
-            if session is None:
-                session = held[run.repository] = AppSession(run.repository, config)
-            try:
-                done = publish_as_app(
-                    backend, run, actor, clock(), remote, NOTE, config, session=session
-                )
-            except Exception as error:
-                if isinstance(error, StaleVersionError):
-                    problem = MOVED
-                elif isinstance(error, PublishError):
-                    problem = _problem(error, hidden)
-                    if isinstance(error, RepositoryUnavailableError) and (
-                        dead := held.pop(run.repository, None)
-                    ):
-                        dead.close()
-                else:
-                    problem = UNEXPECTED
-                    warn(f"{run.run_id}  {type(error).__name__}: {sentence(error, hidden)}")
-                say(f"{run.run_id}  failed: {problem}")
-                failed = True
-                try:
-                    records.fail_publish(request, problem, clock())
-                except Exception as recording:
-                    warn(f"{run.run_id}  could not record the failure ({type(recording).__name__})")
+            attempt = publish_pending(
+                backend,
+                run,
+                request,
+                actor,
+                remote,
+                config=config,
+                sessions=held,
+                hidden=hidden,
+                note=NOTE,
+                clock=clock,
+                warn=warn,
+            )
+            if attempt.published is not None:
+                say(f"{run.run_id}  {attempt.published.branch}  {attempt.published.url}")
             else:
-                say(f"{run.run_id}  {done.branch}  {done.url}")
+                say(f"{run.run_id}  failed: {attempt.problem}")
+                failed = True
     finally:
         if sessions is None:
             for session in held.values():
