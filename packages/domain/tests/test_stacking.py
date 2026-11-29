@@ -1,0 +1,236 @@
+import itertools
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from relay_domain.acceptance import CheckAdapter, CheckOutcome
+from relay_domain.stacking import (
+    MILESTONE_TRANSITIONS,
+    PROBLEM_LENGTH,
+    IllegalMilestoneMoveError,
+    MilestoneRecord,
+    MilestoneState,
+    StackRecord,
+    validate_move,
+)
+from relay_domain.tasks import CheckRecord
+
+T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+HEAD, BASE, MERGED = "1" * 40, "2" * 40, "3" * 40
+PULL = {"number": 7, "url": "https://github.com/OWNER/REPO/pull/7"}
+S = MilestoneState
+
+
+def check(outcome: CheckOutcome = CheckOutcome.PASSED, commit: str = MERGED) -> dict[str, Any]:
+    return {
+        "check_id": "tests",
+        "version": 1,
+        "adapter": CheckAdapter.COMMAND,
+        "outcome": outcome,
+        "commit": commit,
+    }
+
+
+def fields(state: MilestoneState) -> dict[str, Any]:
+    """The smallest correct field set for each state."""
+    data: dict[str, Any] = {
+        "schema_version": "1.0",
+        "run_id": "run-0001",
+        "milestone_id": "core",
+        "state": state,
+        "version": 0,
+        "updated_at": T0,
+    }
+    if state is S.PENDING:
+        return data
+    data |= {"head": HEAD, "base": BASE, "merged_head": MERGED}
+    if state is S.FAILED:
+        return data | {"checks": [check(CheckOutcome.FAILED)], "problem": "the tests failed"}
+    if state is not S.BUILT:
+        data["checks"] = [check()]
+    if state in (S.PUBLISHED, S.MERGED):
+        data |= {"branch": "relay/core", "pull_request": PULL}
+    if state is S.MERGED:
+        data["merged_at"] = T0
+    return data
+
+
+def test_every_state_has_a_row_and_targets_exist() -> None:
+    assert set(MILESTONE_TRANSITIONS) == set(MilestoneState)
+    for targets in MILESTONE_TRANSITIONS.values():
+        assert targets <= set(MilestoneState)
+
+
+LEGAL = {
+    (S.PENDING, S.BUILT),
+    (S.BUILT, S.CHECKED),
+    (S.BUILT, S.FAILED),
+    (S.BUILT, S.PENDING),
+    (S.CHECKED, S.PUBLISHED),
+    (S.CHECKED, S.PENDING),
+    (S.PUBLISHED, S.MERGED),
+    (S.FAILED, S.PENDING),
+}
+
+
+@pytest.mark.parametrize(("current", "target"), sorted(LEGAL))
+def test_a_legal_move_is_accepted(current: MilestoneState, target: MilestoneState) -> None:
+    validate_move(current, target)
+
+
+@pytest.mark.parametrize(
+    ("current", "target"),
+    [pair for pair in itertools.product(S, S) if pair not in LEGAL],
+)
+def test_every_other_move_is_refused(current: MilestoneState, target: MilestoneState) -> None:
+    with pytest.raises(IllegalMilestoneMoveError, match=f"from {current.value} to {target.value}"):
+        validate_move(current, target)
+
+
+def test_a_merged_milestone_never_moves() -> None:
+    assert MILESTONE_TRANSITIONS[S.MERGED] == frozenset()
+
+
+@pytest.mark.parametrize("state", list(S))
+def test_each_state_loads_with_its_own_fields_and_round_trips(state: MilestoneState) -> None:
+    record = MilestoneRecord.model_validate(fields(state))
+    assert MilestoneRecord.model_validate_json(record.model_dump_json()) == record
+
+
+def _change(state: MilestoneState, **changes: Any) -> dict[str, Any]:
+    return fields(state) | changes
+
+
+DISAGREEMENTS = [
+    (_change(S.PENDING, head=HEAD), "pending and has no build facts"),
+    (_change(S.PENDING, base=BASE), "pending and has no build facts"),
+    (_change(S.PENDING, merged_head=MERGED), "pending and has no build facts"),
+    (_change(S.PENDING, checks=[check()]), "pending and has no build facts"),
+    (_change(S.PENDING, branch="relay/core"), "pending and has no branch"),
+    (_change(S.PENDING, pull_request=PULL), "pending and has no branch"),
+    (_change(S.PENDING, merged_at=T0), "pending and has no merge time"),
+    (_change(S.BUILT, merged_head=None), "built and records head, base, and merged_head"),
+    (_change(S.BUILT, head=None), "built and records head, base, and merged_head"),
+    (_change(S.BUILT, checks=[check()]), "built and has no checks"),
+    (_change(S.BUILT, branch="relay/core"), "built and has no branch"),
+    (_change(S.BUILT, merged_at=T0), "built and has no merge time"),
+    (_change(S.CHECKED, checks=[]), "checked and records checks that all passed"),
+    (
+        _change(S.CHECKED, checks=[check(), check(CheckOutcome.FAILED)]),
+        "checked and records checks that all passed",
+    ),
+    (_change(S.CHECKED, merged_head=None), "checked and records head, base, and merged_head"),
+    (_change(S.CHECKED, checks=[check(commit=HEAD)]), "check that ran on another commit"),
+    (_change(S.CHECKED, branch="relay/core"), "checked and has no branch"),
+    (_change(S.PUBLISHED, pull_request=None), "published and records its branch and pull"),
+    (_change(S.PUBLISHED, branch=None), "published and records its branch and pull"),
+    (_change(S.PUBLISHED, merged_at=T0), "published and has no merge time"),
+    (_change(S.PUBLISHED, checks=[]), "published and records checks that all passed"),
+    (_change(S.MERGED, merged_at=None), "merged and records when it merged"),
+    (_change(S.MERGED, merged_head=None), "merged and records head, base, and merged_head"),
+    (_change(S.MERGED, pull_request=None), "merged and records its branch and pull"),
+    (_change(S.MERGED, problem="late"), "merged and has no problem"),
+    (_change(S.MERGED, checks=[check(CheckOutcome.NOT_RUN)]), "records checks that all passed"),
+    (_change(S.FAILED, checks=[]), "failed and records a check that did not pass"),
+    (_change(S.FAILED, checks=[check()]), "failed and records a check that did not pass"),
+    (_change(S.FAILED, merged_head=None), "failed and records head, base, and merged_head"),
+    (_change(S.FAILED, branch="relay/core", pull_request=PULL), "failed and has no branch"),
+    (_change(S.FAILED, merged_at=T0), "failed and has no merge time"),
+]
+
+
+@pytest.mark.parametrize(("data", "message"), DISAGREEMENTS)
+def test_a_field_that_disagrees_with_the_state_is_refused(
+    data: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        MilestoneRecord.model_validate(data)
+
+
+@pytest.mark.parametrize("state", [S.PENDING, S.BUILT, S.CHECKED, S.PUBLISHED, S.FAILED])
+def test_a_problem_may_ride_on_any_unmerged_state(state: MilestoneState) -> None:
+    assert MilestoneRecord.model_validate(_change(state, problem="the push was refused")).problem
+
+
+@pytest.mark.parametrize("problem", ["", "x" * (PROBLEM_LENGTH + 1)])
+def test_a_problem_is_one_bounded_sentence(problem: str) -> None:
+    with pytest.raises(ValidationError):
+        MilestoneRecord.model_validate(_change(S.PENDING, problem=problem))
+    with pytest.raises(ValidationError):
+        StackRecord.model_validate(stack(problem=problem))
+
+
+def test_the_problem_field_says_it_never_holds_worker_output() -> None:
+    for model in (MilestoneRecord, StackRecord):
+        description = model.model_json_schema()["properties"]["problem"]["description"]
+        assert "never carries worker output" in description
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"surprise": 1}, {"schema_version": "2.0"}, {"version": -1}, {"milestone_id": "Core Part"}],
+)
+def test_a_record_with_an_unknown_key_or_a_bad_value_is_refused(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        MilestoneRecord.model_validate(_change(S.PENDING, **changes))
+
+
+def test_a_pull_request_is_a_positive_number_and_an_https_url() -> None:
+    for bad in ({"number": 0, "url": PULL["url"]}, {"number": 1, "url": "http://x/1"}):
+        with pytest.raises(ValidationError):
+            MilestoneRecord.model_validate(_change(S.PUBLISHED, pull_request=bad))
+
+
+def stack(**changes: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "schema_version": "1.0",
+        "run_id": "run-0001",
+        "version": 0,
+        "updated_at": T0,
+        "integration_branch": "relay/run-0001",
+    }
+    return data | changes
+
+
+def test_a_stack_record_before_the_first_milestone_has_only_its_branch() -> None:
+    record = StackRecord.model_validate(stack())
+    assert (record.integration_head, record.index_pull_request, record.index_body_sha256) == (
+        None,
+        None,
+        None,
+    )
+    assert StackRecord.model_validate_json(record.model_dump_json()) == record
+
+
+def test_a_stack_record_with_an_index_round_trips() -> None:
+    record = StackRecord.model_validate(
+        stack(integration_head=MERGED, index_pull_request=PULL, index_body_sha256="a" * 64)
+    )
+    assert StackRecord.model_validate_json(record.model_dump_json()) == record
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"index_pull_request": PULL},
+        {"index_body_sha256": "a" * 64},
+    ],
+)
+def test_the_index_pull_request_and_its_body_hash_come_together(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="recorded together"):
+        StackRecord.model_validate(stack(**changes))
+
+
+@pytest.mark.parametrize(
+    "changes", [{"integration_head": "abc"}, {"index_body_sha256": "xyz"}, {"surprise": 1}]
+)
+def test_a_stack_record_with_a_bad_value_is_refused(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        StackRecord.model_validate(stack(**changes))
+
+
+def test_the_check_record_type_is_the_one_the_tasks_use() -> None:
+    record = MilestoneRecord.model_validate(fields(S.CHECKED))
+    assert all(isinstance(item, CheckRecord) for item in record.checks)

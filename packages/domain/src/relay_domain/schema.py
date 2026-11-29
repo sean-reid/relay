@@ -19,6 +19,7 @@ from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.results import SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
+from relay_domain.stacking import MilestoneRecord, StackRecord
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord
 
@@ -40,6 +41,8 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "publish-request": PublishRequest,
     "question": Question,
     "run-summary": RunSummary,
+    "milestone-record": MilestoneRecord,
+    "stack-record": StackRecord,
 }
 
 

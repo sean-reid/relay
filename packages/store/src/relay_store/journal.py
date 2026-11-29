@@ -67,7 +67,8 @@ def recover(run_directory: Path) -> None:
                 file.flush()
                 os.fsync(file.fileno())
     for pending in sorted(run_directory.rglob(PENDING)):
-        _finish(run_directory, pending)
+        if pending.relative_to(run_directory).parts[0] != "stack":
+            _finish(run_directory, pending)
 
 
 def _finish(run_directory: Path, pending: Path) -> None:

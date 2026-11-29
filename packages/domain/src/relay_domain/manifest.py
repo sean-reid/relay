@@ -2,12 +2,13 @@
 
 from decimal import Decimal
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.conventional import ChangeType
+from relay_domain.graphs import find_cycle
 from relay_domain.identifiers import (
     BranchName,
     CommitId,
@@ -18,6 +19,7 @@ from relay_domain.identifiers import (
     VersionedRef,
     glob_covers,
 )
+from relay_domain.milestones import MAX_MILESTONES, Milestone, milestone_problem
 from relay_domain.money import Usd
 
 PLATFORM_WORKER_CEILING = 6
@@ -140,7 +142,17 @@ class RunManifest(Contract):
     budget: Budget
     execution: Execution
     tasks: tuple[Task, ...] = Field(min_length=1)
+    milestones: tuple[Milestone, ...] = Field(default=(), max_length=MAX_MILESTONES)
     acceptance: Acceptance
+
+    @model_serializer(mode="wrap")
+    def _omit_no_milestones(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A manifest without milestones serializes as it did before the field existed, so the
+        hash of every earlier manifest holds."""
+        data: dict[str, Any] = handler(self)
+        if not data.get("milestones"):
+            data.pop("milestones", None)
+        return data
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -153,9 +165,14 @@ class RunManifest(Contract):
             missing = sorted(set(task.depends_on) - known)
             if missing:
                 raise ValueError(f"task {task.id} depends on unknown tasks: {', '.join(missing)}")
-        cycle = _find_cycle({task.id: task.depends_on for task in self.tasks})
+        cycle = find_cycle({task.id: task.depends_on for task in self.tasks})
         if cycle:
             raise ValueError(f"task dependencies form a cycle: {' -> '.join(cycle)}")
+        problem = milestone_problem(
+            self.milestones, {task.id: task.depends_on for task in self.tasks}
+        )
+        if problem:
+            raise ValueError(problem)
 
         allocated = sum((task.model_budget_usd for task in self.tasks), Decimal(0))
         if allocated + self.budget.verification_model_reserve_usd > self.budget.model_usd:
@@ -177,31 +194,3 @@ class RunManifest(Contract):
             if task.id == task_id:
                 return task
         raise KeyError(task_id)
-
-
-def _find_cycle(graph: dict[str, tuple[str, ...]]) -> list[str]:
-    done: set[str] = set()
-    for start in graph:
-        if start in done:
-            continue
-        trail: list[str] = []
-        on_trail: set[str] = set()
-        stack: list[tuple[str, int]] = [(start, 0)]
-        while stack:
-            node, index = stack.pop()
-            if index == 0:
-                trail.append(node)
-                on_trail.add(node)
-            deps = graph[node]
-            if index < len(deps):
-                stack.append((node, index + 1))
-                nxt = deps[index]
-                if nxt in on_trail:
-                    return [*trail[trail.index(nxt) :], nxt]
-                if nxt not in done:
-                    stack.append((nxt, 0))
-            else:
-                done.add(node)
-                on_trail.discard(node)
-                trail.pop()
-    return []

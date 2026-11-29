@@ -355,6 +355,11 @@ def summarize(result: Prepared) -> dict[str, Any]:
             "publication": manifest.policy.publication.value,
             "sandbox_deployment": manifest.policy.sandbox_deployment_profile,
         }
+        if manifest.milestones:
+            report["run"]["milestones"] = [
+                {"id": milestone.id, "tasks": len(milestone.tasks)}
+                for milestone in manifest.milestones
+            ]
         report["unresolved_decisions"] = [
             decision.id for decision in result.decisions if decision.status is DecisionStatus.OPEN
         ]
@@ -370,6 +375,16 @@ def summarize(result: Prepared) -> dict[str, Any]:
             ],
         }
     return report
+
+
+def _milestone_lines(run: dict[str, Any]) -> list[str]:
+    if not run.get("milestones"):
+        return []
+    listed = ", ".join(
+        f"{item['id']} ({item['tasks']} {'task' if item['tasks'] == 1 else 'tasks'})"
+        for item in run["milestones"]
+    )
+    return [f"- Milestones: {listed}"]
 
 
 def render(report: dict[str, Any]) -> str:
@@ -406,6 +421,7 @@ def render(report: dict[str, Any]) -> str:
             f"- Gross ceiling ${run['gross_ceiling_usd']}{approval}",
             f"- Publication: {merge}",
             f"- Sandbox deployment: {run['sandbox_deployment'] or 'not authorized'}",
+            *_milestone_lines(run),
             "",
             "| Task | Kind | Environment | Route policy | Model budget | Checks |",
             "| --- | --- | --- | --- | --- | --- |",
