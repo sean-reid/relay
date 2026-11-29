@@ -203,6 +203,17 @@ describe("the order of list responses", () => {
     expect(order.accept(second)).toBe(true);
   });
 
+  it("knows when a newer response is on screen, and not after a fence alone", () => {
+    const order = new Sequence();
+    const slow = order.begin();
+    order.accept(order.begin());
+    expect(order.overtaken(slow)).toBe(true);
+    const fenced = new Sequence();
+    const early = fenced.begin();
+    fenced.fence();
+    expect(fenced.overtaken(early)).toBe(false);
+  });
+
   it("fences off every response that began before an answer returned, and keeps later ones", () => {
     const order = new Sequence();
     const before = order.begin();

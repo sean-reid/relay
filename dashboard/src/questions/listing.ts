@@ -1,6 +1,6 @@
 import { ApiError } from "../api/client.ts";
 import type { DamagedQuestion, QuestionPage, WaitingQuestion } from "../api/types.ts";
-import { questionKey, type Sequence } from "./state.ts";
+import { MANY, questionKey, type Sequence } from "./state.ts";
 
 export const MAX_PAGES = 5;
 
@@ -41,7 +41,7 @@ export async function listAll(
 
 export type Reading =
   | { kind: "applied"; listing: Listing }
-  | { kind: "stale" }
+  | { kind: "stale"; newer: boolean }
   | { kind: "unsupported" }
   | { kind: "failed"; error: unknown };
 
@@ -53,9 +53,11 @@ export async function reading(order: Sequence, load: () => Promise<Listing>): Pr
   const mine = order.begin();
   try {
     const listing = await load();
-    return order.accept(mine) ? { kind: "applied", listing } : { kind: "stale" };
+    return order.accept(mine)
+      ? { kind: "applied", listing }
+      : { kind: "stale", newer: order.overtaken(mine) };
   } catch (error) {
-    if (order.stale(mine)) return { kind: "stale" };
+    if (order.stale(mine)) return { kind: "stale", newer: order.overtaken(mine) };
     if (error instanceof ApiError && error.kind === "not_found") return { kind: "unsupported" };
     return { kind: "failed", error };
   }
@@ -71,4 +73,10 @@ export function listNotes(
   more: boolean;
 } {
   return { empty: shown === 0 && !more && !failed, more };
+}
+
+/** The count the tab shows: the questions found, or "more than nine" when pages remain and none held any. */
+export function tabCount(listing: Listing): number {
+  if (listing.found.length === 0 && listing.more) return MANY;
+  return listing.found.length;
 }

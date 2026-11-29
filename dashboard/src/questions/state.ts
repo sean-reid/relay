@@ -6,6 +6,8 @@ export const MAX_ANSWER = 2000;
 export const NEAR_LIMIT = 1800;
 export const DROP = "Drop the task";
 const BADGE_CAP = 9;
+/** A count past the cap, for when pages remain unread and none held a question. */
+export const MANY = BADGE_CAP + 1;
 
 const KIND_LABELS: Record<string, string> = {
   conflict: "Conflicting instructions",
@@ -154,6 +156,7 @@ export function movedLine(reason: MovedReason, reloaded: boolean): string {
 export class Sequence {
   private issued = 0;
   private applied = 0;
+  private shown = 0;
 
   begin(): number {
     this.issued += 1;
@@ -169,7 +172,13 @@ export class Sequence {
   accept(number: number): boolean {
     if (this.stale(number)) return false;
     this.applied = number;
+    this.shown = number;
     return true;
+  }
+
+  /** Whether a response that began after `number` has been applied, so its list is on screen. */
+  overtaken(number: number): boolean {
+    return this.shown > number;
   }
 
   /** Drops every response that has begun and not yet been applied. */

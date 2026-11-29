@@ -1,4 +1,4 @@
-import { Api, ApiError } from "./api/client.ts";
+import { Api } from "./api/client.ts";
 import type { Session, SessionState, Timers } from "./auth/session.ts";
 import type { Config } from "./config.ts";
 import type { Ctx } from "./ctx.ts";
@@ -14,6 +14,7 @@ import { notice } from "./views/states.ts";
 import { questionsScreen } from "./views/questions.ts";
 import { badgeLabel, badgeSpeech } from "./questions/state.ts";
 import { Poller } from "./poll.ts";
+import { badgeTick } from "./questions/badge.ts";
 import { listAll } from "./questions/listing.ts";
 
 const TABS = [
@@ -152,28 +153,30 @@ export class App {
 
   /** Keeps the Questions tab's count current while another screen is showing. */
   private pollBadge(): void {
-    this.badgePoller = new Poller({
-      tick: async () => {
-        if (matchRoute(location.pathname).name === "questions") return;
-        try {
-          const api = this.ctx().api;
-          const listing = await listAll((cursor) => api.questions(cursor));
-          this.reportWaiting(listing.found.length);
-        } catch (failure) {
-          if (failure instanceof ApiError && failure.kind === "not_found") {
-            this.badgePoller?.stop();
+    const poller: Poller = new Poller({
+      tick: () =>
+        badgeTick({
+          onQuestions: () => matchRoute(location.pathname).name === "questions",
+          current: () => this.badgePoller === poller,
+          load: () => {
+            const api = this.ctx().api;
+            return listAll((cursor) => api.questions(cursor));
+          },
+          report: (count) => {
+            this.reportWaiting(count);
+          },
+          unsupported: () => {
+            poller.stop();
             this.badgePoller = null;
             this.reportWaiting(null);
-            return;
-          }
-          throw failure;
-        }
-      },
+          },
+        }),
       visibility: documentVisibility,
       timers: this.deps.timers,
       now: this.deps.now,
     });
-    this.badgePoller.start();
+    this.badgePoller = poller;
+    poller.start();
   }
 
   private shell(): void {

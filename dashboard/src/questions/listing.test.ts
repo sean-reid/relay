@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Question, QuestionPage, WaitingQuestion } from "../api/types.ts";
 import { ApiError } from "../api/client.ts";
-import { listAll, listNotes, reading, type Listing } from "./listing.ts";
+import { listAll, listNotes, reading, tabCount, type Listing } from "./listing.ts";
 import { Sequence } from "./state.ts";
 
 function waiting(run: string, id: string): WaitingQuestion {
@@ -96,7 +96,7 @@ describe("reading", () => {
     );
     expect((await reading(order, () => Promise.resolve(NONE))).kind).toBe("applied");
     release();
-    expect(await slow).toEqual({ kind: "stale" });
+    expect(await slow).toEqual({ kind: "stale", newer: true });
   });
 
   it("is stale when an answer fenced it off", async () => {
@@ -113,7 +113,7 @@ describe("reading", () => {
     );
     order.fence();
     release();
-    expect(await slow).toEqual({ kind: "stale" });
+    expect(await slow).toEqual({ kind: "stale", newer: false });
   });
 
   it("says unsupported for a 404 and failed for anything else", async () => {
@@ -141,7 +141,7 @@ describe("reading", () => {
     );
     expect((await reading(order, () => Promise.resolve(NONE))).kind).toBe("applied");
     fail();
-    expect(await older).toEqual({ kind: "stale" });
+    expect(await older).toEqual({ kind: "stale", newer: true });
   });
 });
 
@@ -151,5 +151,13 @@ describe("listNotes", () => {
     expect(listNotes(0, true, false)).toEqual({ empty: false, more: true });
     expect(listNotes(3, true, false)).toEqual({ empty: false, more: true });
     expect(listNotes(0, false, true)).toEqual({ empty: false, more: false });
+  });
+});
+
+describe("tabCount", () => {
+  it("counts what was found, and reads more than nine when pages remain and none held one", () => {
+    expect(tabCount(NONE)).toBe(0);
+    expect(tabCount({ ...NONE, more: true })).toBe(10);
+    expect(tabCount({ found: [waiting("r", "a-1-1")], lost: [], more: true })).toBe(1);
   });
 });

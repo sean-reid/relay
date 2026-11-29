@@ -198,7 +198,7 @@ export function questionsScreen(ctx: Ctx): Screen {
     if (disposed) return false;
     switch (result.kind) {
       case "stale":
-        return false;
+        return result.newer;
       case "unsupported":
         unsupported = true;
         ctx.reportWaiting(null);
