@@ -3,6 +3,8 @@
 import fcntl
 import json
 import os
+import signal
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from slice_support import GOOD, OWNER, SLICE, T0, altered, scripted, submit_loca
 import relay_controller.loop as loop_module
 from bundle_fixture import seam
 from relay_controller.local import carry
+from relay_controller.loop_main import STOPS, _stopping
 from relay_controller.main import main
 from relay_controller.scripted import Script, ScriptedWorker, Step
 from relay_controller.worker import Assignment, Worker
@@ -388,3 +391,14 @@ def test_the_loop_command_works_a_store_one_cycle_at_a_time(
 
     assert main(["loop", "--script", str(shop.root / "missing.json"), "--once"]) == 2
     assert "missing.json" in capsys.readouterr().err
+
+
+def test_the_first_signal_asks_the_loop_to_stop_and_the_second_raises_through() -> None:
+    stopped = threading.Event()
+    before = {number: signal.getsignal(number) for number in STOPS}
+    with _stopping(stopped):
+        os.kill(os.getpid(), signal.SIGTERM)
+        assert stopped.is_set()
+        with pytest.raises(KeyboardInterrupt):
+            os.kill(os.getpid(), signal.SIGINT)
+    assert {number: signal.getsignal(number) for number in STOPS} == before
