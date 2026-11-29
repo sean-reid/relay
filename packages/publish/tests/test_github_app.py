@@ -28,6 +28,7 @@ from relay_publish.github_app import (
     read_key,
 )
 from relay_publish.publish import Found, PublishError, PullState
+from relay_publish.transport import Api
 
 REPOSITORY = "sean-reid/relay"
 BRANCH = "relay/run-abcd1234"
@@ -468,3 +469,29 @@ def test_a_fifo_at_the_key_path_is_refused_without_hanging(tmp_path: Path) -> No
     os.mkfifo(fifo, 0o600)
     with pytest.raises(PublishError, match="not a regular file"):
         read_key(fifo)
+
+
+def _hostile(base: str) -> dict[str, str]:
+    host = base.removeprefix("http://")
+    port = int(host.rpartition(":")[2])
+    return {
+        "userinfo": f"http://{host}@evil.example/x",
+        "host prefix": f"http://{host.partition(':')[0]}.evil.example:{port}/x",
+        "port suffix": f"{base}.evil.example/x",
+        "other port": f"http://127.0.0.1:{port + 1}/x",
+        "uppercase scheme, other host": "HTTP://EVIL.EXAMPLE/x",
+        "dot segments": f"{base}/api/../../evil",
+        "encoded slash in userinfo": f"http://{host}%2f@evil.example/x",
+        "encoded slash before host": f"http://evil.example%2f{host}/x",
+        "encoded slash after host": f"{base}%2fapi/x",
+    }
+
+
+@pytest.mark.parametrize("name", list(_hostile("http://127.0.0.1:1")))
+def test_an_absolute_url_outside_the_api_is_refused_before_anything_is_sent(
+    github: FakeGitHub, name: str
+) -> None:
+    api = Api(f"{github.url}/api", TOKEN, sleep=lambda _: None)
+    with pytest.raises(PublishError, match="outside its API; nothing was sent"):
+        api.send("GET", _hostile(github.url)[name])
+    assert github.requests == []

@@ -1,4 +1,5 @@
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
@@ -128,8 +129,20 @@ def test_no_token_appears_in_a_repr_or_an_error(github: FakeGitHub, config: AppC
         assert all(secret not in error for error in errors)
 
 
-def test_an_expiry_without_a_zone_is_utc_whatever_the_local_zone() -> None:
+@pytest.fixture
+def new_york(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    if not hasattr(time, "tzset"):
+        pytest.skip("no tzset on this platform")
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_an_expiry_without_a_zone_is_utc_whatever_the_local_zone(new_york: None) -> None:
     expected = datetime(2026, 11, 28, 12, 0, tzinfo=UTC).timestamp()
+    assert datetime(2026, 11, 28, 12, 0).timestamp() != expected
     assert _expiry("2026-11-28T12:00:00") == expected
     assert _expiry("2026-11-28T12:00:00Z") == expected
     assert _expiry("2026-11-28T14:00:00+02:00") == expected

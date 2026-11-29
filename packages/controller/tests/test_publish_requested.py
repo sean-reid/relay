@@ -1,6 +1,7 @@
 """The pass `agentctl publish --requested` makes, over a store, with the GitHub edge stood in."""
 
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +19,7 @@ from relay_controller.local import carry
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
-from relay_publish.github_app import AppSession
+from relay_publish.github_app import AppSession, configuration
 from relay_publish.publish import WORKSPACE_REPOSITORY, branch_name
 from relay_store.backend import file_backend
 from relay_store.gitio import GitError
@@ -361,9 +362,11 @@ def test_a_session_for_a_repository_the_app_left_is_dropped_from_the_kept_mappin
     assert kept == {}
 
 
-def test_the_harness_pass_with_default_clocks_publishes_after_a_taken_branch(
-    machine: Machine,
+def test_a_fake_that_has_stood_for_a_minute_still_publishes_after_a_taken_branch(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 60)
     run = machine.store.run(machine.carried)
     branch = f"refs/heads/{branch_name(run.run_id)}"
     machine.repo.git("push", "--quiet", str(machine.remote), f"HEAD:{branch}")
@@ -376,6 +379,7 @@ def test_the_harness_pass_with_default_clocks_publishes_after_a_taken_branch(
             str(machine.remote),
             say=said.append,
             warn=lambda line: None,
+            sessions={run.repository: AppSession(run.repository, configuration(), wall=time.time)},
         )
         return failed, said
 
