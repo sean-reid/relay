@@ -8,6 +8,7 @@ from check_support import definition, sh
 from slice_support import Clock, Submit, scripted
 
 from bundle_fixture import seam
+from relay_controller.check_result import held_out_sandbox_line
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
@@ -239,5 +240,5 @@ def test_a_held_out_check_the_sandbox_cannot_start_gives_only_the_fixed_line(
         {"unit": {"checks/hidden.sh": stored}},
     )
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
-    assert record.detail == "held-out check unit could not be run"
+    assert record.detail == held_out_sandbox_line("unit")
     assert "the sandbox failed" in (run_dir / "evidence" / "unit.log").read_text()
