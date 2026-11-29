@@ -38,13 +38,21 @@ def asked(attempt: AttemptRecord) -> bool:
     )
 
 
-def failures(attempt: AttemptRecord) -> tuple[Feedback, ...]:
+NOT_THE_WORKERS = (CheckOutcome.PASSED, CheckOutcome.NOT_RUN, CheckOutcome.ENVIRONMENT_ERROR)
+
+
+def failures(attempt: AttemptRecord, for_worker: bool = False) -> tuple[Feedback, ...]:
     """The failing checks of one attempt, one entry each, with one line per failing id.
 
-    An attempt that failed without a check verdict has one entry holding its detail.
+    An attempt that failed without a check verdict has one entry holding its detail. For the
+    worker, an attempt the infrastructure failed says nothing about its work, and a check that
+    did not run or hit a fault of the environment says nothing either.
     """
     if asked(attempt):
         return ()
+    if for_worker and attempt.failure_category is FailureCategory.INFRASTRUCTURE:
+        return ()
+    skipped = NOT_THE_WORKERS if for_worker else (CheckOutcome.PASSED,)
     entries = tuple(
         Feedback(
             attempt=attempt.number,
@@ -52,9 +60,9 @@ def failures(attempt: AttemptRecord) -> tuple[Feedback, ...]:
             lines=tuple(check.detail.splitlines()) or (check.outcome.value,),
         )
         for check in attempt.checks
-        if check.outcome is not CheckOutcome.PASSED
+        if check.outcome not in skipped
     )
-    if entries or not attempt.detail:
+    if entries or not attempt.detail or (for_worker and attempt.checks):
         return entries
     return (
         Feedback(
@@ -78,7 +86,7 @@ def history(attempts: Sequence[AttemptRecord]) -> tuple[Feedback, ...]:
 
     A first entry says how many earlier rejected attempts are left out.
     """
-    failed = [found for attempt in attempts if (found := failures(attempt))]
+    failed = [found for attempt in attempts if (found := failures(attempt, for_worker=True))]
     kept = tuple(_bounded(entry) for found in failed[-FEEDBACK_ATTEMPTS:] for entry in found)
     left = failed[:-FEEDBACK_ATTEMPTS]
     if not left:
