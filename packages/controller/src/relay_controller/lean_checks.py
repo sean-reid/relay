@@ -9,7 +9,7 @@ from typing import Protocol, runtime_checkable
 from relay_controller.check_result import Executed, blamed
 from relay_controller.checks import CheckRunner, _sha256, run_checks
 from relay_controller.held_out import HeldOutFiles
-from relay_controller.lean_steps import Plan, groups, shared_steps, step_seconds
+from relay_controller.lean_steps import Plan, groups, shared_steps
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
@@ -43,12 +43,11 @@ def _record(
     definition: CheckDefinition,
     commit: str,
     executed: Executed,
-    seconds: float,
     run_directory: Path,
     relative: str,
 ) -> CheckRecord:
-    outcome, status, detail, _, _ = executed
-    blame = blamed(definition.id, seconds, executed, False, True)
+    outcome, status, detail = executed[:3]
+    blame = blamed(definition.id, definition.timeout_seconds, executed, False, True)
     if blame is not None:
         outcome, detail = CheckOutcome.FAILED, blame
     log = run_directory / relative
@@ -81,7 +80,6 @@ def run_lean_checks(
     for log in logs.values():
         log.parent.mkdir(parents=True, exist_ok=True)
     found: dict[str, Executed] = {}
-    limits: dict[str, float] = {}
     for group in groups(definitions, owners):
         steps = shared_steps(group)
         trusted = None if steps is None else _trusted(steps.challenge, held_out)
@@ -92,13 +90,11 @@ def run_lean_checks(
             found |= dict.fromkeys((item.id for item in group), unavailable)
         else:
             found |= runner.lean(steps, group, tree, trusted, {i.id: logs[i.id] for i in group})
-            limits |= {i.id: step_seconds(steps, i) for i in group}
     return [
         _record(
             item,
             commit,
             found[item.id],
-            limits.get(item.id, item.timeout_seconds),
             run_directory,
             relatives[item.id],
         )

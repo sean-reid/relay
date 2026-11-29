@@ -47,7 +47,7 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
     the image's fault, never the candidate's, and a kill nobody asked for is too."""
     status = finished.status
     if status is None or status == EXIT_BUDGET_SPENT:
-        return Step(Ended.TIMED_OUT, status, limit_line(seconds))
+        return Step(Ended.TIMED_OUT, status, limit_line(seconds), seconds=seconds)
     if finished.oom_killed:
         return Step(Ended.OUT_OF_MEMORY, status, "killed by the memory limit")
     if status == 0:
@@ -67,9 +67,16 @@ def _candidate_phase(log: Path) -> bool:
     return False
 
 
-def _in_candidate_phase(step: Step) -> Step:
-    """A build that ended abnormally once the candidate's code ran: the candidate's end."""
+def _by_phase(step: Step, candidate_ran: bool) -> Step:
+    """A build that ended abnormally: the candidate's end once its code ran, else the image's."""
     status = step.status
+    if not candidate_ran:
+        if step.ended is Ended.OUT_OF_MEMORY:
+            detail = "the build was killed by the memory limit before the proof compiled"
+            return Step(Ended.BROKEN, status, detail)
+        return step
+    if step.ended is Ended.OUT_OF_MEMORY:
+        return step
     if status is not None and status in SIGNALS:
         return Step(Ended.SIGNALLED, status, f"killed by signal {status - 128}", status - 128)
     detail = f"the build stopped with status {status} while it compiled the proof"
@@ -160,8 +167,8 @@ class LeanContainers:
         except SandboxError as error:
             return None, Step(Ended.BROKEN, None, sandbox_failed_line(error))
         step = _ended(finished, plan.build_seconds, "build")
-        if step.ended is Ended.BROKEN and _candidate_phase(log):
-            step = _in_candidate_phase(step)
+        if step.ended in (Ended.BROKEN, Ended.OUT_OF_MEMORY):
+            step = _by_phase(step, _candidate_phase(log))
         built = _regular(out, EXPORT)
         if step.status == EXIT_EXPORT_FAILED:
             return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)

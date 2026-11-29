@@ -62,3 +62,20 @@ def test_no_lean_check_ends_inconclusive(tmp_path: Path) -> None:
     for script in scripts:
         records = check(tmp_path, tree, FakeSandbox(script))
         assert CheckOutcome.INCONCLUSIVE not in {r.outcome for r in records}
+
+
+def test_a_memory_kill_before_the_candidates_code_began_is_an_environment_error(
+    tmp_path: Path,
+) -> None:
+    records = check(tmp_path, make_tree(tmp_path), FakeSandbox(Script(status=137, oom=True)))
+    assert records[0].outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert not Verdict(checks=tuple(records)).refuted
+
+
+def test_a_memory_kill_after_the_candidates_code_began_is_the_candidates(tmp_path: Path) -> None:
+    script = Script(status=137, oom=True, phase=True)
+    records = check(tmp_path, make_tree(tmp_path), FakeSandbox(script))
+    assert (records[0].outcome, records[0].detail) == (
+        CheckOutcome.FAILED,
+        "killed by the memory limit",
+    )

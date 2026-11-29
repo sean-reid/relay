@@ -48,12 +48,13 @@ class Ended(StrEnum):
 class Step:
     """How one container ended. `detail` is a line the worker may read; `status` is the exit
     status, or None when the timeout killed the container; `signal` is the signal that
-    killed the candidate's build."""
+    killed the candidate's build; `seconds` is the limit a timeout ran under."""
 
     ended: Ended
     status: int | None = None
     detail: str = ""
     signal: int | None = None
+    seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -106,12 +107,6 @@ def shared_steps(definitions: Sequence[CheckDefinition]) -> Plan | None:
     )
 
 
-def step_seconds(plan: Plan, definition: CheckDefinition) -> int:
-    """The limit of the container whose end the check reports: the build's, or the verify's."""
-    build = definition.adapter is CheckAdapter.LEAN_BUILD
-    return plan.build_seconds if build else plan.verify_seconds
-
-
 def clip_messages(data: bytes) -> str:
     """The compiler's messages as a worker may read them: no escapes, no controls, clipped."""
     text = ANSI.sub("", RELAY_TIME.sub("", data.decode(errors="replace")))
@@ -154,7 +149,13 @@ def _from_build(build: Step, log: bytes) -> Executed:
     if build.ended is Ended.PASSED:
         return Executed(CheckOutcome.PASSED, build.status, "")
     if build.ended is Ended.TIMED_OUT:
-        return Executed(CheckOutcome.INCONCLUSIVE, build.status, build.detail, Fault.TIMED_OUT)
+        return Executed(
+            CheckOutcome.INCONCLUSIVE,
+            build.status,
+            build.detail,
+            Fault.TIMED_OUT,
+            seconds=build.seconds,
+        )
     if build.ended is Ended.SIGNALLED:
         return Executed(
             CheckOutcome.INCONCLUSIVE, build.status, build.detail, Fault.SIGNALLED, build.signal
@@ -214,11 +215,18 @@ def results(
             found[item.id] = _from_verify(item.adapter, verify, verdict)
         elif verify.ended is Ended.TIMED_OUT:
             found[item.id] = Executed(
-                CheckOutcome.INCONCLUSIVE, verify.status, verify.detail, Fault.TIMED_OUT
+                CheckOutcome.INCONCLUSIVE,
+                verify.status,
+                verify.detail,
+                Fault.TIMED_OUT,
+                seconds=verify.seconds,
             )
         elif verify.ended is Ended.OUT_OF_MEMORY:
             found[item.id] = Executed(CheckOutcome.FAILED, verify.status, verify.detail)
         else:
             detail = verify.detail or "the verifier left no readable result"
             found[item.id] = Executed(CheckOutcome.ENVIRONMENT_ERROR, verify.status, detail)
+    declared = any(item.adapter is CheckAdapter.LEAN_BUILD for item in definitions)
+    if definitions and not declared and build.ended is not Ended.PASSED:
+        found[definitions[0].id] = _from_build(build, build_log)
     return found

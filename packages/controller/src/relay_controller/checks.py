@@ -263,7 +263,7 @@ def run_check(
             sink.write(f"relay: the held-out files could not be laid over the tree: {error}\n")
         detail = unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, None)
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
-    outcome, status, detail, fault, _ = executed
+    outcome, status, detail, fault = executed[:4]
     blame = blamed(
         definition.id, definition.timeout_seconds, executed, candidate_program, candidate_signals
     )

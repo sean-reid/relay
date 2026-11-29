@@ -116,10 +116,10 @@ def test_a_build_that_compiled_but_left_no_export_fails_the_challenge_alone() ->
 
 
 def test_a_build_that_ran_out_of_time_reports_a_timeout_for_the_caller_to_blame() -> None:
-    build = Step(Ended.TIMED_OUT, None, limit_line(100))
+    build = Step(Ended.TIMED_OUT, None, limit_line(100), seconds=100)
     found = results(ALL, build, b"partial output", False, None, None)
     assert found["lean-build"] == Executed(
-        CheckOutcome.INCONCLUSIVE, None, limit_line(100), Fault.TIMED_OUT
+        CheckOutcome.INCONCLUSIVE, None, limit_line(100), Fault.TIMED_OUT, seconds=100
     )
 
 
@@ -144,12 +144,12 @@ def test_a_proof_file_that_is_too_large_says_so_and_is_not_called_missing() -> N
 
 
 def test_a_verify_step_that_timed_out_reports_a_timeout_for_the_three_it_serves() -> None:
-    verify = Step(Ended.TIMED_OUT, None, limit_line(400))
+    verify = Step(Ended.TIMED_OUT, None, limit_line(400), seconds=400)
     found = results(ALL, PASSED, b"", True, verify, None)
     assert found["lean-build"][0] is CheckOutcome.PASSED
     for check in ("lean-challenge", "lean-axioms", "lean-recheck"):
         assert found[check] == Executed(
-            CheckOutcome.INCONCLUSIVE, None, limit_line(400), Fault.TIMED_OUT
+            CheckOutcome.INCONCLUSIVE, None, limit_line(400), Fault.TIMED_OUT, seconds=400
         )
 
 
@@ -215,3 +215,21 @@ def test_clipped_messages_drop_escapes_controls_and_everything_past_the_limits()
 
 def test_short_messages_are_shown_whole() -> None:
     assert clip_messages(b"A.lean:1:0: error: oops\n") == "A.lean:1:0: error: oops"
+
+
+def test_a_failed_build_is_recorded_on_the_first_check_of_a_group_with_no_build_check() -> None:
+    group = ALL[1:]
+    build = Step(Ended.TIMED_OUT, None, limit_line(100), seconds=100)
+    found = results(group, build, b"", False, None, None)
+    assert found["lean-challenge"] == Executed(
+        CheckOutcome.INCONCLUSIVE, None, limit_line(100), Fault.TIMED_OUT, seconds=100
+    )
+    assert found["lean-axioms"].outcome is CheckOutcome.NOT_RUN
+    compile_error = results(
+        group, Step(Ended.FAILED, 20), b"A.lean:1:0: error: bad\n", False, None, None
+    )
+    assert compile_error["lean-challenge"].outcome is CheckOutcome.FAILED
+    assert "error: bad" in compile_error["lean-challenge"].detail
+    assert results(group, PASSED, b"", True, PASSED, parse_verdict(GOOD))["lean-challenge"][0] is (
+        CheckOutcome.PASSED
+    )
