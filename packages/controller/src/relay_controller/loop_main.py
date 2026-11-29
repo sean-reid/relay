@@ -1,0 +1,99 @@
+"""The `relay-controller loop` command: the loop wired to the clock, the signals, and a script."""
+
+import argparse
+import contextlib
+import signal
+import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from types import FrameType
+
+from relay_controller.autopublish import AutoPublisher
+from relay_controller.candidate_scan import parse_command
+from relay_controller.loop import DEFAULT_INTERVAL, run_loop
+from relay_controller.notices import FileNotifier
+from relay_controller.scripted import ScriptedWorker, load_script
+from relay_publish.publish import refuse_option_like
+from relay_store.backend import open_backend
+
+STOPS = (signal.SIGTERM, signal.SIGINT)
+
+
+@contextlib.contextmanager
+def _stopping(stopped: threading.Event) -> Iterator[None]:
+    """The first signal asks the loop to stop after its step; a second one raises through."""
+
+    def handle(number: int, frame: FrameType | None) -> None:
+        if stopped.is_set():
+            raise KeyboardInterrupt
+        stopped.set()
+
+    before = {number: signal.signal(number, handle) for number in STOPS}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds") from None
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError("the interval must be more than zero seconds")
+    return value
+
+
+def add_loop_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--once", action="store_true", help="make one cycle over the live runs, then exit"
+    )
+    parser.add_argument(
+        "--interval",
+        type=seconds,
+        default=DEFAULT_INTERVAL,
+        metavar="SECONDS",
+        help="the longest pause between cycles (default: %(default)s); it is shorter when "
+        "something is due sooner",
+    )
+    parser.add_argument(
+        "--remote",
+        default=None,
+        help="where to push each run's branch (default: the repository's own GitHub remote)",
+    )
+
+
+def loop(args: argparse.Namespace) -> int:
+    """Run the loop with the scripted worker for every run; returns the exit code."""
+    script = load_script(args.script)
+    refuse_option_like(args.remote)
+    backend = open_backend(args.store)
+    stopped = threading.Event()
+
+    def clock() -> datetime:
+        return datetime.now(UTC)
+
+    def pause(seconds: float) -> None:
+        stopped.wait(seconds)
+
+    publisher = AutoPublisher(backend, clock, pause, args.remote)
+    try:
+        with _stopping(stopped):
+            return run_loop(
+                backend,
+                lambda workspace: ScriptedWorker(script, workspace.commit_all),
+                publisher=publisher,
+                clock=clock,
+                sleep=pause,
+                notifier=FileNotifier(backend.scratch.root),
+                stop=stopped.is_set,
+                candidate_scan=parse_command(args.candidate_scan),
+                identity=args.commit_as,
+                scripted=True,
+                once=args.once,
+                interval=args.interval,
+            )
+    finally:
+        publisher.close()

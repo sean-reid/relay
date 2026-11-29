@@ -3198,6 +3198,7 @@ source = { editable = "packages/controller" }
 dependencies = [
     { name = "pydantic" },
     { name = "relay-domain" },
+    { name = "relay-publish" },
     { name = "relay-store" },
 ]
 
@@ -3205,6 +3206,7 @@ dependencies = [
 requires-dist = [
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "relay-domain", editable = "packages/domain" },
+    { name = "relay-publish", editable = "packages/publish" },
     { name = "relay-store", editable = "packages/store" },
 ]
 

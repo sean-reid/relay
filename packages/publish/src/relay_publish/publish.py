@@ -35,6 +35,10 @@ class PublishError(Exception):
     pass
 
 
+class RefusedError(PublishError):
+    """A refusal that waiting does not change; the owner or the repository has to."""
+
+
 class PullState(StrEnum):
     OPEN = "open"
     MERGED = "merged"
@@ -180,7 +184,7 @@ def refuse_foreign_remote(remote: str) -> None:
     """With the App's token, only GitHub over HTTPS or a local path may receive a push."""
     if remote.startswith(GITHUB_URL) or Path(remote).is_absolute():
         return
-    raise PublishError(
+    raise RefusedError(
         f"the remote is neither {GITHUB_URL}... nor a local path; "
         "the App's token goes only to GitHub, so nothing was pushed"
     )
@@ -232,14 +236,14 @@ def publish(
 
     candidate = records.candidate(run.run_id)
     if candidate is None:
-        raise PublishError(f"run {run.run_id} has no candidate")
+        raise RefusedError(f"run {run.run_id} has no candidate")
     repo = scratch.workspace(run.run_id) / WORKSPACE_REPOSITORY
     if not _has_commit(repo, candidate.head):
-        raise PublishError(f"this machine does not hold the candidate {candidate.head}")
+        raise RefusedError(f"this machine does not hold the candidate {candidate.head}")
     if not _has_commit(repo, run.source_commit):
-        raise PublishError(f"this machine does not hold the source commit {run.source_commit}")
+        raise RefusedError(f"this machine does not hold the source commit {run.source_commit}")
     if _tree(repo, candidate.head) == _tree(repo, run.source_commit):
-        raise PublishError(
+        raise RefusedError(
             f"run {run.run_id} changed nothing against {run.source_commit}; "
             "no pull request was opened"
         )
@@ -256,11 +260,11 @@ def publish(
         (pull for pull in found if pull.state is PullState.OPEN and pull is not mine), None
     )
     if mine is not None and mine.state is PullState.CLOSED:
-        raise PublishError(
+        raise RefusedError(
             f"{mine.url} was closed without merging; the owner closed it, so nothing was opened"
         )
     if mine is None and taken is not None:
-        raise PublishError(
+        raise RefusedError(
             f"{taken.url} is open from {branch} at {taken.head}, not the run's "
             f"{candidate.head}; the branch is taken"
         )
@@ -348,7 +352,7 @@ def _push(repo: Path, remote: str, head: str, branch: str, env: Mapping[str, str
     if existing == head:
         return
     if existing is not None:
-        raise PublishError(
+        raise RefusedError(
             f"the remote already has {branch} at {existing}, not the run's {head}; nothing was pushed"
         )
     _plain_git(repo, env, "push", "--quiet", "--", remote, f"{head}:{ref}")
