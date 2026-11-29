@@ -11,17 +11,16 @@ from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
 from relay_domain.acceptance import CheckOutcome
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 P, F, N = CheckOutcome.PASSED, CheckOutcome.FAILED, CheckOutcome.NOT_RUN
 ORDER = ("proof-builds", "proof-statement", "proof-axioms", "proof-kernel")
 
 
 @pytest.fixture(scope="module")
-def runner() -> ContainerRunner:
-    sandboxes = Sandboxes()
-    sandboxes.ready(["lean@4.36.0"])
-    return ContainerRunner(sandboxes)
+def runner(lean_sandboxes: Sandboxes) -> ContainerRunner:
+    lean_sandboxes.ready(["lean@4.36.0"])
+    return ContainerRunner(lean_sandboxes)
 
 
 def verdicts(

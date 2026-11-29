@@ -8,6 +8,8 @@ from lean_attack_support import attack_sandbox as attack_sandbox
 from lean_attack_support import exports as exports
 from lean_attack_support import judge as judge
 from lean_attack_support import judged as judged
+from lean_image import lean_sandboxes as lean_sandboxes
+from lean_image import unmarked
 from loop_support import shop as shop
 from sandbox_fixtures import Run, leftovers, sandbox_image, serving, stop
 from sandbox_fixtures import net_mode as net_mode
@@ -128,3 +130,11 @@ def listeners(net_mode: str) -> Iterator[tuple[int, int]]:
     yield servers[0].server_port, servers[1].server_port
     for server in servers:
         stop(server)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    found = [item.nodeid for item in unmarked(items)]
+    if found:
+        raise pytest.UsageError(
+            "tests that use the real Lean image need @pytest.mark.lean_image: " + ", ".join(found)
+        )

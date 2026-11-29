@@ -12,7 +12,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_steps import Plan, shared_steps
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 META = (
     b'{"meta":{"exporter":{"name":"x","version":"1"},"format":{"version":"3.1.0"},'
@@ -23,8 +23,8 @@ Records = list[dict[str, Any]]
 
 
 @pytest.fixture(scope="module")
-def sandbox() -> DockerSandbox:
-    return Sandboxes().get("lean@4.36.0")
+def sandbox(lean_sandboxes: Sandboxes) -> DockerSandbox:
+    return lean_sandboxes.get("lean@4.36.0")
 
 
 @pytest.fixture(scope="module")

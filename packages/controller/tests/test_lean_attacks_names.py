@@ -13,7 +13,7 @@ from lean_forge import Forge
 from relay_controller.container import DockerSandbox
 from relay_controller.lean_steps import Step
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 FALSE = "theorem bad_eq : (2 : Nat) = 3 := by\n  sorry\n"
 Judge = Callable[[str, Path], Verdict | None]

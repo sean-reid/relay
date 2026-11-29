@@ -120,7 +120,10 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["packages", "scripts"]
 addopts = "--import-mode=importlib"
-markers = ["docker: runs real containers and needs a Docker daemon"]
+markers = [
+  "docker: runs real containers and needs a Docker daemon",
+  "lean_image: needs the real Lean image; runs only with RELAY_LEAN_IMAGE_TESTS=1",
+]
 pythonpath = [
   "scripts",
   "scripts/tests/support",

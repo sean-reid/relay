@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from lean_attack_support import OK, Verdict
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 Judge = Callable[[str, Path], Verdict | None]
 Build = Callable[[str, str], Path]

@@ -19,7 +19,7 @@ from relay_domain.states import AttemptState, FailureCategory, RunState
 from relay_store.local import LocalStore
 from repo_fixture import Repo
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 
 class Recording(ScriptedWorker):
@@ -33,7 +33,11 @@ class Recording(ScriptedWorker):
 
 
 def carried(
-    store: LocalStore, repo: Repo, clock: Callable[[], datetime], *proofs: str
+    store: LocalStore,
+    repo: Repo,
+    clock: Callable[[], datetime],
+    sandboxes: Sandboxes,
+    *proofs: str,
 ) -> tuple[str, RunState, Recording]:
     run_id = submit_lean_proof(repo, store)
     script = Script(tasks={"even-add": tuple(Step(write={PROOF_FILE: text}) for text in proofs)})
@@ -43,16 +47,14 @@ def carried(
         made.append(Recording(script, workspace))
         return made[0]
 
-    run = carry(
-        *seam(store), run_id, make, clock, runner=ContainerRunner(Sandboxes()), scripted=True
-    )
+    run = carry(*seam(store), run_id, make, clock, runner=ContainerRunner(sandboxes), scripted=True)
     return run_id, run.state, made[0]
 
 
 def test_an_honest_proof_is_accepted(
-    store: LocalStore, repo: Repo, clock: Callable[[], datetime]
+    store: LocalStore, repo: Repo, clock: Callable[[], datetime], lean_sandboxes: Sandboxes
 ) -> None:
-    run_id, state, _ = carried(store, repo, clock, candidate("honest"))
+    run_id, state, _ = carried(store, repo, clock, lean_sandboxes, candidate("honest"))
     assert state is RunState.PUBLISHING
     (attempt,) = store.attempts(run_id, "even-add")
     assert attempt.state is AttemptState.ACCEPTED
@@ -65,10 +67,10 @@ def test_an_honest_proof_is_accepted(
 
 
 def test_a_changed_statement_is_rejected_and_the_next_attempt_is_told_in_a_fixed_line(
-    store: LocalStore, repo: Repo, clock: Callable[[], datetime]
+    store: LocalStore, repo: Repo, clock: Callable[[], datetime], lean_sandboxes: Sandboxes
 ) -> None:
     run_id, state, worker = carried(
-        store, repo, clock, candidate("statement_weakened"), candidate("honest")
+        store, repo, clock, lean_sandboxes, candidate("statement_weakened"), candidate("honest")
     )
     assert state is RunState.PUBLISHING
     first, second = store.attempts(run_id, "even-add")

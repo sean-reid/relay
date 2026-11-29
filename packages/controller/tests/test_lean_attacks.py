@@ -23,7 +23,7 @@ from lean_attack_support import (
 )
 from lean_forge import Forge
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 
 @pytest.mark.parametrize("axiom", ALLOWED)

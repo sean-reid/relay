@@ -39,8 +39,8 @@ Verdict = dict[str, str]
 
 
 @pytest.fixture(scope="module")
-def attack_sandbox() -> DockerSandbox:
-    return Sandboxes().get("lean@4.36.0")
+def attack_sandbox(lean_sandboxes: Sandboxes) -> DockerSandbox:
+    return lean_sandboxes.get("lean@4.36.0")
 
 
 @pytest.fixture(scope="module")
