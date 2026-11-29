@@ -130,12 +130,16 @@ def test_a_missing_program_is_an_environment_error(check: Callable[..., CheckRec
     assert record.detail == "could not start no-such-program: not found"
 
 
-def test_a_program_in_the_tree_that_cannot_run_rejects_the_candidate(
-    check: Callable[..., CheckRecord], tree: Path
+def test_a_program_the_candidate_controls_that_cannot_run_rejects_the_candidate(
+    tree: Path, tmp_path: Path, runner: ContainerRunner
 ) -> None:
     (tree / "plain.sh").write_text("#!/bin/sh\n")
     (tree / "plain.sh").chmod(0o644)
-    record = check(definition("./plain.sh"))
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    record = run_check(
+        definition("./plain.sh"), tree, COMMIT, run_dir, "evidence", runner, candidate_program=True
+    )
     assert record.outcome is CheckOutcome.FAILED
     assert record.detail.endswith("its program is missing or not executable")
 
