@@ -25,7 +25,9 @@ def backoff(retries: int) -> timedelta:
 def failed_for_infrastructure(record: TaskRecord, attempts: Sequence[AttemptRecord]) -> bool:
     """Whether the task's latest attempt ended for an infrastructure reason.
 
-    An attempt number with no record is one the controller stopped inside, which counts.
+    An attempt number with no record is one the controller stopped inside, which counts. A
+    task blocked by a dependency conflict right after such a failure still backs off once when
+    resumed.
     """
     if record.attempts < 1:
         return False
@@ -51,7 +53,9 @@ def wake(records: Records, run_id: str, now: datetime) -> datetime | None:
     due = [
         when
         for task in records.tasks(run_id)
-        if (when := not_before(task, records.attempts(run_id, task.task_id))) is not None
+        if task.state is TaskState.READY
+        and task.infrastructure_retries >= 1
+        and (when := not_before(task, records.attempts(run_id, task.task_id))) is not None
         and when > now
     ]
     return min(due, default=None)
@@ -93,7 +97,7 @@ class Enduring(Session):
     def _startable(self, record: TaskRecord, now: datetime) -> bool:
         if record.state is not TaskState.READY:
             return False
-        if not self.enduring:
+        if not self.enduring or record.infrastructure_retries < 1:
             return True
         attempts = self.records.attempts(self.run_id, record.task_id)
         due = not_before(record, attempts)

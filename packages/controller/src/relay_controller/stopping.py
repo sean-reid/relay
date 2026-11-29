@@ -1,10 +1,12 @@
 """The steps that end a carry early: the caller's pace, and a run past its deadline."""
 
-from relay_controller.session import CONTROLLER, Session
+from relay_controller.session import Session
 from relay_domain.deadlines import expired
+from relay_domain.events import Actor, ActorKind
 from relay_domain.states import RunState, TaskState, is_terminal
 
 DEADLINE = "the run passed its deadline"
+CLOSER = Actor(kind=ActorKind.CONTROLLER, id="deadline")
 CLOSED = (
     "The controller closed this question because the run passed its deadline. "
     "The owner did not answer it."
@@ -50,7 +52,7 @@ class Stopping(Session):
         }
         for question in self.records.questions(self.run_id):
             if question.pending and question.task_id in cancelled:
-                self.records.answer_question(question, CLOSED, CONTROLLER, self.clock())
+                self.records.answer_question(question, CLOSED, CLOSER, self.clock())
 
     def _reason_ended(self, failed: list[str]) -> str:
         reason = f"failed tasks: {', '.join(failed)}"

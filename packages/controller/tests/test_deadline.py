@@ -13,8 +13,7 @@ from bundle_fixture import seam
 from relay_controller.enduring import wake
 from relay_controller.local import _Session, carry
 from relay_controller.main import main
-from relay_controller.session import CONTROLLER
-from relay_controller.stopping import CLOSED, DEADLINE
+from relay_controller.stopping import CLOSED, CLOSER, DEADLINE
 from relay_domain.events import EntityKind
 from relay_domain.questions import AskedQuestion, Asker, QuestionKind, raised
 from relay_domain.runs import RunRecord
@@ -183,7 +182,7 @@ def test_a_stop_closes_a_question_still_pending_on_a_task_it_cancels(
     assert run.state is RunState.INCOMPLETE
     (stored,) = store.questions(run_id)
     assert not stored.pending
-    assert (stored.answer, stored.answered_by) == (CLOSED, CONTROLLER)
+    assert (stored.answer, stored.answered_by) == (CLOSED, CLOSER)
     assert store.pending_questions().questions == ()
     assert store.summaries([run_id])[run_id].blocker == DEADLINE
 
