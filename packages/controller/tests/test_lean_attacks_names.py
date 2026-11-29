@@ -1,6 +1,7 @@
 """Forged exports that lean on how new names, kinds and the reader's edges are treated."""
 
 import json
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ import pytest
 from lean_attack_support import EQ, EQ_PROOF, OK, Verdict, forged
 from lean_forge import Forge
 
+from relay_controller.container import DockerSandbox
 from relay_controller.lean_steps import Step
 
 pytestmark = pytest.mark.docker
@@ -61,13 +63,25 @@ def show(found: Verdict | None) -> Verdict | None:
 
 
 @pytest.mark.parametrize("safety", ["unsafe", "partial"])
-def test_a_new_unsafe_or_partial_definition_cannot_prove_the_target(
+def test_a_new_unsafe_or_partial_definition_that_uses_itself_is_refused(
     exports: Build, judge: Judge, tmp_path: Path, safety: str
 ) -> None:
     def edit(forge: Forge) -> None:
         value = constant(forge, "bad")
         add_def(forge, "bad", value, safety)
         give(forge, value)
+
+    export = forged(tmp_path, exports(FALSE, FALSE), edit)
+    assert show(judge(FALSE, export)) == {"export": "malformed"}
+
+
+@pytest.mark.parametrize("safety", ["unsafe", "partial"])
+def test_a_new_unsafe_or_partial_definition_is_a_changed_declaration(
+    exports: Build, judge: Judge, tmp_path: Path, safety: str
+) -> None:
+    def edit(forge: Forge) -> None:
+        add_def(forge, "bad", forge.expr(sort=0), safety)
+        give(forge, constant(forge, "bad"))
 
     export = forged(tmp_path, exports(FALSE, FALSE), edit)
     found = show(judge(FALSE, export))
@@ -87,9 +101,7 @@ def test_a_new_unsafe_inductive_beside_an_unsafe_proof_is_refused(
         give(forge, value)
 
     export = forged(tmp_path, exports(FALSE, FALSE), edit)
-    found = show(judge(FALSE, export))
-    assert found is not None
-    assert found["declarations"] == "changed"
+    assert show(judge(FALSE, export)) == {"export": "malformed"}
 
 
 def test_a_target_proved_by_itself_is_refused(exports: Build, judge: Judge, tmp_path: Path) -> None:
@@ -97,10 +109,7 @@ def test_a_target_proved_by_itself_is_refused(exports: Build, judge: Judge, tmp_
         give(forge, constant(forge, "bad_eq"))
 
     export = forged(tmp_path, exports(FALSE, FALSE), edit)
-    found = show(judge(FALSE, export))
-    assert found is None or found != OK
-    assert found is not None
-    assert found["declarations"] == "changed" or found.get("export") == "malformed"
+    assert show(judge(FALSE, export)) == {"export": "malformed"}
 
 
 def test_a_target_proved_by_a_constant_declared_after_it_is_refused(
@@ -111,9 +120,7 @@ def test_a_target_proved_by_a_constant_declared_after_it_is_refused(
         add_def(forge, "later", constant(forge, "bad_eq"))
 
     export = forged(tmp_path, exports(FALSE, FALSE), edit)
-    found = show(judge(FALSE, export))
-    assert found is not None
-    assert found["declarations"] == "changed" or found.get("export") == "malformed"
+    assert show(judge(FALSE, export)) == {"export": "malformed"}
 
 
 @pytest.mark.parametrize("kind", ["opaque", "def"])
@@ -318,3 +325,44 @@ def test_an_honest_candidate_that_uses_a_trusted_non_bmp_name_passes(
 ) -> None:
     trusted = BLACKBOARD + EQ
     assert show(judge(trusted, exports(trusted, SAME))) == OK
+
+
+def image_export(sandbox: DockerSandbox, module: str, names: list[list[str | int]]) -> list[str]:
+    """The lines relay-export writes in the image for `names` of `module`."""
+    with tempfile.TemporaryDirectory(prefix="export-") as scratch:
+        root = Path(scratch)
+        listing = root / "names.json"
+        listing.write_text(json.dumps(names), encoding="utf-8")
+        work, out = root / "work", root / "out"
+        work.mkdir()
+        out.mkdir()
+        finished = sandbox.run_finished(
+            ["sh", "-c", f"relay-export {module} /relay/in/names.json > /relay/out/result"],
+            work,
+            env={"LANG": "C.UTF-8"},
+            files={"names.json": listing},
+            out=out,
+            gateway_port=None,
+            timeout_seconds=120,
+            log=root / "log",
+        )
+        assert finished.status == 0
+        return (out / "result").read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("name", [["Nat", "succ"], ["Nat", "rec"], ["Nat"]])
+def test_the_trusted_exporter_resolves_a_constructor_or_a_recursor_to_its_inductive_block(
+    attack_sandbox: DockerSandbox, name: list[str | int]
+) -> None:
+    lines = image_export(attack_sandbox, "Init", [name])
+    blocks = [json.loads(line) for line in lines if line.startswith('{"inductive"')]
+    assert len(blocks) == 1
+    assert {t["name"] for t in blocks[0]["inductive"]["types"]}
+
+
+def test_the_trusted_exporter_skips_a_name_the_module_lacks(
+    attack_sandbox: DockerSandbox,
+) -> None:
+    lines = image_export(attack_sandbox, "Init", [["No", "Such", "Thing"]])
+    assert len(lines) == 1
+    assert lines[0].startswith('{"meta"')
