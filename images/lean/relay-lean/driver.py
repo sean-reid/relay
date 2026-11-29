@@ -29,7 +29,9 @@ from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import exportcheck
+import exportcompare
+import exportmodel
+import exportreader
 
 EXIT_TRUSTED_UNUSABLE = 3
 EXIT_BUDGET_SPENT = 4
@@ -45,7 +47,7 @@ IN, OUT = (
     Path(os.environ.get("RELAY_IN", "/relay/in")),
     Path(os.environ.get("RELAY_OUT", "/relay/out")),
 )
-MAX_FILE_BYTES = exportcheck.MAX_BYTES
+MAX_FILE_BYTES = exportmodel.MAX_BYTES
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
 PHASE_LINE = "relay-phase candidate"
@@ -141,7 +143,7 @@ def _compile(root: Path, module: str, budget: Budget | None = None, quiet: bool 
 
 def _plain(parts: object) -> list[str | int] | None:
     """A name's parts as the trusted side printed them, unless one could be misread."""
-    if not isinstance(parts, list) or not parts or len(parts) > exportcheck.MAX_NAME_PARTS:
+    if not isinstance(parts, list) or not parts or len(parts) > exportmodel.MAX_NAME_PARTS:
         return None
     for part in parts:
         if isinstance(part, bool) or not isinstance(part, int | str):
@@ -187,7 +189,7 @@ def _export(
     """Write the export of `names`, those the module has. The exporter reports a fault it
     cannot recover from by panicking and exiting 0, so a panic is a failure too."""
     listing = root / f"{destination.name}.names"
-    listing.write_text(json.dumps(names), encoding="utf-8")
+    listing.write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
     with destination.open("wb") as handle:
         done = _run(
             [EXPORTER, module, str(listing)],
@@ -268,45 +270,54 @@ def _verdict(lines: list[str]) -> None:
     (OUT / "verdict.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _candidate_names(candidate: exportcheck.Export) -> list[list[str | int]]:
+def _candidate_names(candidate: exportreader.Export) -> list[list[str | int]]:
     return [candidate.parts(name) for name in candidate.consts]
+
+
+def _trusted_reference(
+    root: Path,
+    names: list[list[str | int]],
+    interner: exportmodel.Interner,
+    targets: list[int],
+    clock: _Clock,
+    budget: Budget,
+) -> bool:
+    """Whether the trusted side exports the targets as closed theorems. Nothing of the
+    candidate's has been read yet, so a failure here is the image's."""
+    first = root / "targets.export"
+    try:
+        if not _export(root, "Trusted.Target", names, first, budget):
+            return False
+        clock.note("export-targets", first.stat().st_size)
+        reference = exportreader.read(str(first), interner)
+        exportcompare.check_targets(reference, targets)
+    except (exportmodel.ExportError, exportmodel.TrustedSideError, OSError):
+        return False
+    clock.note("parse-targets")
+    return True
 
 
 def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget: Budget) -> int:
     clock = _Clock()
-    interner = exportcheck.Interner()
-    targets = [exportcheck.intern_name(interner, parts) for parts in names]
-    try:
-        first = root / "targets.export"
-        if not _export(root, "Trusted.Target", names, first, budget):
-            return EXIT_TRUSTED_UNUSABLE
-        clock.note("export-targets", first.stat().st_size)
-        reference = exportcheck.read(str(first), interner)
-        exportcheck.check_targets(reference, targets)
-    except (exportcheck.ExportError, exportcheck.TrustedSideError):
+    interner = exportmodel.Interner()
+    targets = [exportmodel.intern_name(interner, parts) for parts in names]
+    if not _trusted_reference(root, names, interner, targets, clock, budget):
         return EXIT_TRUSTED_UNUSABLE
-    clock.note("parse-targets")
     canonical = root / "canonical.export"
     try:
-        candidate = exportcheck.read(str(IN / "proof.export"), interner, canonical=str(canonical))
-        clock.note("parse-candidate", (IN / "proof.export").stat().st_size)
-        every = root / "every.export"
-        if not _export(
-            root, "Trusted.Target", [*names, *_candidate_names(candidate)], every, budget
-        ):
-            return EXIT_TRUSTED_UNUSABLE
-        clock.note("export-reference", every.stat().st_size)
-        whole = exportcheck.read(str(every), interner)
-        clock.note("parse-reference")
-        found = exportcheck.compare(whole, candidate, targets, allowed)
-        clock.note("compare")
-    except exportcheck.TrustedSideError:
-        return EXIT_TRUSTED_UNUSABLE
-    except exportcheck.TooLargeError:
+        found = _candidate_verdict(
+            root, names, interner, targets, allowed, canonical, clock, budget
+        )
+    except BudgetSpentError:
+        raise
+    except exportmodel.TooLargeError:
         _verdict(["export=too_large"])
         return 0
-    except (exportcheck.ExportError, MemoryError, RecursionError):
+    except Exception:
         _verdict(["export=malformed"])
+        return 0
+    if found is None:
+        _verdict(["export=too_large"])
         return 0
     kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
     clock.note("nanoda")
@@ -314,6 +325,32 @@ def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget:
     lines = ["export=ok", *(f"{key}={found[key]}" for key in order)]
     _verdict([*lines, f"kernel={'ok' if kernel else 'rejected'}"])
     return 0
+
+
+def _candidate_verdict(
+    root: Path,
+    names: list[list[str | int]],
+    interner: exportmodel.Interner,
+    targets: list[int],
+    allowed: list[str],
+    canonical: Path,
+    clock: _Clock,
+    budget: Budget,
+) -> dict[str, str] | None:
+    """The comparison of the candidate's export, read now, with the trusted side's export of
+    every constant it names. None when the trusted side cannot export what it names."""
+    source = IN / "proof.export"
+    candidate = exportreader.read(str(source), interner, canonical=str(canonical))
+    clock.note("parse-candidate", source.stat().st_size)
+    every = root / "every.export"
+    if not _export(root, "Trusted.Target", [*names, *_candidate_names(candidate)], every, budget):
+        return None
+    clock.note("export-reference", every.stat().st_size)
+    whole = exportreader.read(str(every), interner)
+    clock.note("parse-reference")
+    found = exportcompare.compare(whole, candidate, targets, allowed)
+    clock.note("compare")
+    return found
 
 
 def verify(seconds: int, allowed: list[str]) -> int:

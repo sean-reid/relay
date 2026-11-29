@@ -142,13 +142,13 @@ def test_a_candidate_that_is_too_large_is_written_as_too_large(
 ) -> None:
     fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
     shutil.copyfile(REAL, driver.IN / "proof.export")
-    original = driver.exportcheck.read
+    original = driver.exportreader.read
 
     def read(path: str, interner: Any, max_bytes: int = 1 << 30, canonical: Any = None) -> Any:
         small = 1000 if path.endswith("proof.export") else max_bytes
         return original(path, interner, small, canonical)
 
-    monkeypatch.setattr(driver.exportcheck, "read", read)
+    monkeypatch.setattr(driver.exportreader, "read", read)
     assert driver.verify(60, []) == 0
     assert verdict_of(driver) == "export=too_large\n"
 
@@ -294,3 +294,89 @@ def test_a_build_whose_output_directory_is_emptied_under_it_ends_as_a_failed_exp
 
     monkeypatch.setattr(driver, "_export", vanishing)
     assert driver.build() == driver.EXIT_EXPORT_FAILED
+
+
+def two_exports(driver: Any, monkeypatch: pytest.MonkeyPatch, second_works: bool) -> list[Any]:
+    """The trusted side finds `Nat.add_comm`; its first export works, its second as told."""
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["Nat", "add_comm"]])
+    asked: list[Any] = []
+
+    def export(root: Path, module: str, wanted: Any, destination: Path, budget: Any = None) -> bool:
+        asked.append(wanted)
+        if len(asked) == 2 and not second_works:
+            return False
+        shutil.copyfile(REAL, destination)
+        return True
+
+    monkeypatch.setattr(driver, "_export", export)
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    return asked
+
+
+def test_a_second_trusted_export_that_fails_after_the_candidate_was_read_is_the_candidates(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = two_exports(driver, monkeypatch, second_works=False)
+    assert driver.verify(60, []) == 0
+    assert verdict_of(driver) == "export=too_large\n"
+    assert len(asked) == 2
+
+
+def test_the_first_trusted_export_that_fails_before_any_candidate_byte_is_read_is_the_images(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["Nat", "add_comm"]])
+    monkeypatch.setattr(driver, "_export", lambda *a, **k: False)
+    read: list[str] = []
+    original = driver.exportreader.read
+
+    def watching(path: str, *args: Any, **kwargs: Any) -> Any:
+        read.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(driver.exportreader, "read", watching)
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+    assert read == []
+
+
+@pytest.mark.parametrize("stage", ["compare", "canonical", "reference"])
+def test_any_unexpected_failure_in_a_candidate_side_stage_is_a_malformed_export(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    two_exports(driver, monkeypatch, second_works=True)
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("disk")
+
+    if stage == "compare":
+        monkeypatch.setattr(driver.exportcompare, "compare", boom)
+    elif stage == "canonical":
+        monkeypatch.setattr(driver, "_candidate_names", boom)
+    else:
+        original = driver.exportreader.read
+
+        def second(path: str, *args: Any, **kwargs: Any) -> Any:
+            if path.endswith("every.export"):
+                raise KeyError("x")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(driver.exportreader, "read", second)
+    assert driver.verify(60, []) == 0
+    assert verdict_of(driver) == "export=malformed\n"
+
+
+def test_the_names_sent_to_the_trusted_side_keep_every_character_as_utf8(
+    driver: Any, tmp_path: Path
+) -> None:
+    seen: list[str] = []
+
+    def run(argv: list[str], extra: str = "", budget: Any = None, **options: Any) -> Any:
+        seen.append(Path(argv[2]).read_bytes().decode("utf-8"))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    driver._run = run
+    driver._export(tmp_path, "M", [["\U0001d538", "xé", 3]], tmp_path / "out.export")
+    assert json.loads(seen[0]) == [["\U0001d538", "xé", 3]]
+    assert "\\ud835" not in seen[0]
+    assert "\U0001d538" in seen[0]

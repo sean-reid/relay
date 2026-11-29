@@ -123,3 +123,65 @@ class Forge:
         const = self.expr(const={"name": axiom, "us": []})
         body["value"] = self.expr(app={"fn": const, "arg": body["type"]})
         self.append("thm", body)
+
+    def inductive(
+        self,
+        types: list[str],
+        ctors: list[tuple[str, str]],
+        recs: list[tuple[str, list[str]]],
+        shown: int,
+        unsafe: bool = False,
+    ) -> dict[str, Any]:
+        """Append an inductive record of Prop-valued types, each constructor and recursor made
+        up with `shown` as its type, and return it."""
+        prop = self.expr(sort=0)
+        name = self.name
+        body: dict[str, Any] = {
+            "types": [
+                {
+                    "name": name(t),
+                    "levelParams": [],
+                    "type": prop,
+                    "numParams": 0,
+                    "numIndices": 0,
+                    "all": [name(x) for x in types],
+                    "ctors": [name(c) for c, owner in ctors if owner == t],
+                    "numNested": 0,
+                    "isRec": False,
+                    "isReflexive": False,
+                    "isUnsafe": unsafe,
+                }
+                for t in types
+            ],
+            "ctors": [
+                {
+                    "name": name(c),
+                    "levelParams": [],
+                    "type": self.expr(const={"name": name(owner), "us": []}),
+                    "induct": name(owner),
+                    "cidx": 0,
+                    "numParams": 0,
+                    "numFields": 0,
+                    "isUnsafe": unsafe,
+                }
+                for c, owner in ctors
+            ],
+            "recs": [
+                {
+                    "name": name(r),
+                    "levelParams": [],
+                    "type": shown,
+                    "all": [name(x) for x in owners],
+                    "numParams": 0,
+                    "numIndices": 0,
+                    "numMotives": 1,
+                    "numMinors": 1,
+                    "rules": [],
+                    "k": False,
+                    "isUnsafe": unsafe,
+                }
+                for r, owners in recs
+            ],
+        }
+        self.records.append({"inductive": body})
+        return body

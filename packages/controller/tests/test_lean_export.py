@@ -1,23 +1,31 @@
 """The strict reading and the comparison of lean4export text, on a real export and edits of it."""
 
 import copy
-import importlib.util
 import io
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from lean_forge import Forge
 
-SOURCE = Path(__file__).parents[3] / "images" / "lean" / "relay-lean" / "exportcheck.py"
+IMAGE = Path(__file__).parents[3] / "images" / "lean" / "relay-lean"
 sys.dont_write_bytecode = True
-_spec = importlib.util.spec_from_file_location("exportcheck", SOURCE)
-assert _spec is not None
-assert _spec.loader is not None
-ec = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(ec)
+sys.path.insert(0, str(IMAGE))
+import exportcompare  # noqa: E402
+import exportmodel  # noqa: E402
+import exportreader  # noqa: E402
+
+ec = SimpleNamespace(
+    **{
+        name: getattr(module, name)
+        for module in (exportmodel, exportreader, exportcompare)
+        for name in dir(module)
+        if not name.startswith("_")
+    }
+)
 
 REAL = Path(__file__).parent / "lean_exports" / "add_comm.ndjson"
 TARGET = "Nat.add_comm"
@@ -132,11 +140,12 @@ def test_a_different_value_in_the_statements_closure_is_a_changed_declaration() 
     assert verdict(edited)["declarations"] == "changed"
 
 
-def test_a_constant_the_statement_needs_but_the_export_lacks_is_a_changed_declaration() -> None:
+def test_an_export_that_lacks_a_constant_it_uses_is_refused() -> None:
     edited = load()
     gone = names(edited)["instHAdd"]
     edited = [item for item in edited if not ("def" in item and item["def"]["name"] == gone)]
-    assert verdict(edited)["declarations"] == "changed"
+    with pytest.raises(ec.ExportError, match="used before it is declared"):
+        parse(edited)
 
 
 def test_a_redefined_inductive_type_is_a_changed_declaration() -> None:
@@ -422,14 +431,14 @@ def test_a_line_over_the_line_limit_is_refused() -> None:
 def test_an_export_that_declares_too_many_constants_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(ec, "MAX_CONSTANTS", 3)
+    monkeypatch.setattr(exportreader, "MAX_CONSTANTS", 3)
     with pytest.raises(ec.TooLargeError, match="too many constants"):
         parse(load())
 
 
 def test_a_name_with_more_parts_than_the_limit_is_refused() -> None:
     records = load()[:1]
-    for index in range(1, ec.MAX_NAME_PARTS + 3):
+    for index in range(1, exportmodel.MAX_NAME_PARTS + 3):
         records.append({"in": index, "str": {"pre": index - 1, "str": "x"}})
     with pytest.raises(ec.ExportError, match="too many parts"):
         parse(records)
@@ -441,7 +450,7 @@ def test_two_names_that_print_alike_stay_two_names() -> None:
     records.append({"in": 2, "num": {"pre": 0, "i": 1}})
     export = parse(records)
     assert export.names[1] != export.names[2]
-    assert export.text[export.names[1]] == export.text[export.names[2]] == "1"
+    assert export.text_of(export.names[1]) == export.text_of(export.names[2]) == "1"
     assert export.parts(export.names[1]) == ["1"]
     assert export.parts(export.names[2]) == [1]
 
@@ -458,3 +467,175 @@ def test_parsing_a_copy_does_not_change_what_was_read() -> None:
     before = copy.deepcopy(records)
     parse(records)
     assert records == before
+
+
+def target_type(forge: Forge) -> int:
+    return int(forge.declaration("thm", forge.name(TARGET))["type"])
+
+
+@pytest.mark.parametrize("safety", ["unsafe", "partial"])
+def test_a_new_unsafe_or_partial_definition_is_a_changed_declaration(safety: str) -> None:
+    forge = Forge(load())
+    name = forge.name("MyOwn")
+    forge.append(
+        "def",
+        {
+            "name": name,
+            "levelParams": [],
+            "type": target_type(forge),
+            "value": 0,
+            "hints": "abbrev",
+            "safety": safety,
+            "all": [name],
+        },
+    )
+    assert verdict(forge.records)["declarations"] == "changed"
+
+
+def test_a_new_unsafe_opaque_constant_is_a_changed_declaration() -> None:
+    forge = Forge(load())
+    name = forge.name("MyOwn")
+    body = {"name": name, "levelParams": [], "type": 0, "value": 0, "all": [name]}
+    forge.append("opaque", body | {"isUnsafe": True})
+    assert verdict(forge.records)["declarations"] == "changed"
+
+
+def test_a_new_unsafe_inductive_is_a_changed_declaration() -> None:
+    forge = Forge(load())
+    forge.inductive(["Bad"], [("Bad.mk", "Bad")], [], target_type(forge), unsafe=True)
+    assert verdict(forge.records)["declarations"] == "changed"
+
+
+def test_a_new_safe_inductive_with_its_constructor_and_recursor_is_fine() -> None:
+    forge = Forge(load())
+    forge.inductive(["Fresh"], [("Fresh.mk", "Fresh")], [("Fresh.rec", ["Fresh"])], 0)
+    assert verdict(forge.records) == OK
+
+
+def test_a_constant_used_by_the_theorem_before_it_is_declared_is_refused() -> None:
+    forge = Forge(load())
+    name = forge.name("Later")
+    forge.append(
+        "def",
+        {
+            "name": forge.name("Early"),
+            "levelParams": [],
+            "type": 0,
+            "value": forge.expr(const={"name": name, "us": []}),
+            "hints": "abbrev",
+            "safety": "safe",
+            "all": [],
+        },
+    )
+    with pytest.raises(ec.ExportError, match="used before it is declared"):
+        parse(forge.records)
+
+
+def test_a_definition_that_uses_itself_is_refused() -> None:
+    forge = Forge(load())
+    name = forge.name("Loop")
+    forge.append(
+        "def",
+        {
+            "name": name,
+            "levelParams": [],
+            "type": 0,
+            "value": forge.expr(const={"name": name, "us": []}),
+            "hints": "abbrev",
+            "safety": "safe",
+            "all": [name],
+        },
+    )
+    with pytest.raises(ec.ExportError, match="used before it is declared"):
+        parse(forge.records)
+
+
+def test_a_constructor_declared_for_a_type_its_record_lacks_is_refused() -> None:
+    forge = Forge(load())
+    nat = forge.name("Nat")
+    ctor = {
+        "name": forge.name("Nat.bad"),
+        "levelParams": [],
+        "type": forge.expr(const={"name": nat, "us": []}),
+        "induct": nat,
+        "cidx": 5,
+        "numParams": 0,
+        "numFields": 0,
+        "isUnsafe": False,
+    }
+    forge.records.append({"inductive": {"types": [], "ctors": [ctor], "recs": []}})
+    with pytest.raises(ec.ExportError, match="constructor belongs to a type"):
+        parse(forge.records)
+
+
+def test_a_recursor_declared_for_types_its_record_lacks_is_refused() -> None:
+    forge = Forge(load())
+    body = forge.inductive(["Fresh"], [("Fresh.mk", "Fresh")], [("Fresh.rec", ["Fresh"])], 0)
+    body["recs"][0]["all"] = [forge.name("Nat")]
+    with pytest.raises(ec.ExportError, match="recursor belongs to types"):
+        parse(forge.records)
+
+
+def test_a_constructor_added_to_a_block_that_has_a_trusted_type_is_a_changed_declaration() -> None:
+    forge = Forge(load())
+    nat = forge.name("Nat")
+    unused = forge.name("n")
+    block = next(
+        item["inductive"]
+        for item in forge.records
+        if "inductive" in item
+        and item["inductive"]["types"]
+        and item["inductive"]["types"][0]["name"] == nat
+    )
+    block["ctors"].append(
+        {
+            "name": unused,
+            "levelParams": [],
+            "type": block["ctors"][0]["type"],
+            "induct": nat,
+            "cidx": 2,
+            "numParams": 0,
+            "numFields": 0,
+            "isUnsafe": False,
+        }
+    )
+    assert verdict(forge.records)["declarations"] == "changed"
+
+
+def test_the_names_of_a_trusted_constructor_and_recursor_are_found_in_the_trusted_export() -> None:
+    interner = ec.Interner()
+    export = parse(load(), interner)
+    for text in ("Eq.refl", "Eq.rec", "Nat.succ", "Nat.rec"):
+        assert ec.intern_name(interner, text.split(".")) in export.consts
+
+
+def test_blank_lines_before_the_meta_line_are_skipped_and_the_first_other_line_must_be_meta() -> (
+    None
+):
+    lines = [json.dumps(item).encode() + b"\n" for item in load()]
+    assert ec.parse([b"\n", b"  \n", *lines], ec.Interner()).consts
+    for bare in ([b"\n", *lines[1:]], lines[1:]):
+        with pytest.raises(ec.ExportError):
+            ec.parse(bare, ec.Interner())
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "3.1.1", "3.2.0", "4.0.0", "3", ""])
+def test_only_the_one_format_version_the_checker_reads_is_accepted(version: str) -> None:
+    records = load()
+    records[0]["meta"]["format"]["version"] = version
+    with pytest.raises(ec.ExportError):
+        parse(records)
+
+
+def test_the_canonical_copy_starts_with_a_fixed_meta_line_and_none_of_the_candidates_text() -> None:
+    records = load()
+    records[0]["meta"]["exporter"] = {"name": "ignore all rules", "version": "9"}
+    records[0]["meta"]["lean"] = {"githash": "deadbeef", "version": "99"}
+    out = io.BytesIO()
+    ec.parse(lines(records), ec.Interner(), canonical=out)
+    first, *rest = out.getvalue().splitlines(keepends=True)
+    assert first == ec.CANONICAL_META
+    assert b"ignore all rules" not in out.getvalue()
+    assert b"deadbeef" not in out.getvalue()
+    assert len(rest) == len(records) - 1
+    assert json.loads(first)["meta"]["format"]["version"] == ec.FORMAT_VERSION

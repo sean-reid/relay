@@ -3,6 +3,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from lean_attack_support import attack_plan as attack_plan
+from lean_attack_support import attack_sandbox as attack_sandbox
+from lean_attack_support import exports as exports
+from lean_attack_support import judge as judge
+from lean_attack_support import judged as judged
 from sandbox_fixtures import Run, leftovers, sandbox_image, serving, stop
 from sandbox_fixtures import net_mode as net_mode
 from slice_support import Submit, init_repo, submit_local_slice

@@ -1,2 +1,8 @@
 **/__pycache__
 **/*.pyc
+**/*.olean
+**/*.export
+**/*.ndjson
+**/*.names
+relay-lean/native
+.relay
