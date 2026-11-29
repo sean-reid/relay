@@ -1,6 +1,7 @@
 import json
 import shutil
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ def submit_held_out(
     repo: Repo,
     store: LocalStore,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
+    at: datetime = T0,
 ) -> str:
     """Prepare and submit the held-out handoff from a real checkout, optionally altered."""
     directory = repo.root / ".relay" / "handoffs" / "held"
@@ -41,7 +43,7 @@ def submit_held_out(
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     prepared = prepare(directory, repo.root)
     assert prepared.ready, prepared.problems
-    run_id = submit(directory, store, store, OWNER, T0).run.run_id
+    run_id = submit(directory, store, store, OWNER, at).run.run_id
     shutil.rmtree(directory)
     return run_id
 

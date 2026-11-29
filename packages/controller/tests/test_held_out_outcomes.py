@@ -99,9 +99,9 @@ def test_a_timeout_gives_the_fixed_timed_out_line(
 ) -> None:
     candidate = sh(f"sh {HIDDEN}", held_out="heldout", timeout_seconds=1)
     record = check(tree, run_dir, held(tmp_path, "sleep 30\n"), candidate)
-    assert record.outcome is CheckOutcome.INCONCLUSIVE
+    assert record.outcome is CheckOutcome.FAILED
     assert describe((record,)) == "held-out check unit timed out"
-    assert log(run_dir) == "relay: timed out after 1 seconds\n"
+    assert log(run_dir) == "relay: timed out after 1 second\n"
 
 
 def test_a_signal_gives_the_fixed_no_verdict_line(
@@ -109,7 +109,7 @@ def test_a_signal_gives_the_fixed_no_verdict_line(
 ) -> None:
     direct = definition("sh", HIDDEN, held_out="heldout")
     record = check(tree, run_dir, held(tmp_path, "kill -9 $$\n"), direct)
-    assert record.outcome is CheckOutcome.INCONCLUSIVE
+    assert record.outcome is CheckOutcome.FAILED
     assert describe((record,)) == "held-out check unit gave no verdict"
     assert log(run_dir) == "relay: killed by signal 9\n"
 

@@ -11,7 +11,9 @@ from relay_controller import feedback
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.combine import Combining
+from relay_controller.enduring import Enduring
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.notices import Notifier
 from relay_controller.questioning import Questioning
 from relay_controller.questions import heal, workability
 from relay_controller.session import (
@@ -22,6 +24,7 @@ from relay_controller.session import (
     ControllerError,
     run_branch,
 )
+from relay_controller.stopping import Stopping
 from relay_controller.verify import (
     Verdict,
     verify,
@@ -55,6 +58,9 @@ def carry(
     candidate_scan: CandidateScan | None = None,
     scripted: bool = False,
     evidence: EvidenceStore | None = None,
+    enduring: bool = False,
+    notifier: Notifier | None = None,
+    pace: Callable[[RunRecord], bool] | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -63,6 +69,18 @@ def carry(
     left as it is. A run with a
     held-out check is refused unless its worker and checks both run in containers, or
     `scripted` accepts that they do not.
+
+    With `enduring`, an infrastructure failure never fails a task: it returns to ready and
+    waits out a backoff, and `notifier` hears when it keeps failing. A run whose only ready
+    tasks are backing off is returned as it is, still running; `wake` says when to come back.
+
+    `ControllerError` propagates to the caller.
+
+    A running run past its deadline, counted from the questions it holds, has its open tasks
+    cancelled and ends through the usual rules; accepted work is kept.
+
+    `pace` is asked, with the run record, before each attempt after the first of this call.
+    When it returns true the call ends there, with every record settled, and the run as it is.
     """
     records.run(run_id)
     with _exclusive(scratch.controller_lock(run_id), run_id):
@@ -84,6 +102,9 @@ def carry(
             candidate_scan,
             scripted,
             evidence,
+            enduring,
+            notifier,
+            pace,
         ).carry()
 
 
@@ -101,7 +122,7 @@ def _exclusive(path: Path, run_id: str) -> Iterator[None]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
-class _Session(Combining, Questioning):
+class _Session(Stopping, Enduring, Combining, Questioning):
     def carry(self) -> RunRecord:
         self.require_secrecy()
         self._resume()
@@ -125,8 +146,16 @@ class _Session(Combining, Questioning):
         self._warn_if_identity_changed()
         self._prepare()
         self._reconcile()
-        while (task := self._next()) is not None:
+        if self._stopped_for_deadline():
+            return self._stop()
+        stepped = False
+        while (task := self._next()) is not None or self._backing_off():
+            if self._past_deadline():
+                return self._stop()
+            if task is None or (stepped and self._paused()):
+                return self.record
             self._attempt(task)
+            stepped = True
         return self._conclude()
 
     def _warn_if_identity_changed(self) -> None:
@@ -200,12 +229,13 @@ class _Session(Combining, Questioning):
         elif verdict.transient:
             self._retry_infrastructure(record, attempt.detail)
         elif attempt.failure_category is FailureCategory.INFRASTRUCTURE:
-            self._block(record, attempt.detail)
+            self._unfit(record, attempt.detail)
         else:
             self._retry_semantic(record, attempt.detail)
 
     def _next(self) -> TaskRecord | None:
         tasks = self._tasks()
+        now = self.clock()
         for task in self.manifest.tasks:
             record = tasks[task.id]
             if record.state is TaskState.PENDING and all(
@@ -218,7 +248,7 @@ class _Session(Combining, Questioning):
             (
                 tasks[task.id]
                 for task in self.manifest.tasks
-                if tasks[task.id].state is TaskState.READY
+                if self._startable(tasks[task.id], now)
             ),
             None,
         )
@@ -386,7 +416,7 @@ class _Session(Combining, Questioning):
             if verdict.transient:
                 self._retry_infrastructure(record, detail)
             else:
-                self._block(record, detail)
+                self._unfit(record, detail)
             return
         try:
             merged = self._merged(record.task_id, candidate)
@@ -420,6 +450,10 @@ class _Session(Combining, Questioning):
             accepted_commit=candidate,
         )
 
+    def _stop(self) -> RunRecord:
+        self._stop_for_deadline()
+        return self._conclude()
+
     def _conclude(self) -> RunRecord:
         tasks = self._tasks()
         states = [record.state for record in tasks.values()]
@@ -435,4 +469,4 @@ class _Session(Combining, Questioning):
             if record.state in (TaskState.PENDING, TaskState.READY):
                 self._move(record, TaskState.CANCELLED, "a task it depends on failed")
         target = RunState.INCOMPLETE if TaskState.ACCEPTED in states else RunState.FAILED
-        return self._move_run(target, f"failed tasks: {', '.join(failed)}")
+        return self._move_run(target, self._reason_ended(failed))

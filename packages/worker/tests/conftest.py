@@ -87,7 +87,7 @@ def submit_one(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
             if acceptance is not None:
                 acceptance(checks)
 
-        return submit_local_slice(repo, store, first_task, only_its_check)
+        return submit_local_slice(repo, store, first_task, only_its_check, datetime.now(UTC))
 
     return submit
 
