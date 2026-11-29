@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +24,7 @@ from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore
 from relay_store.records import Records
-from repo_fixture import Repo
+from repo_fixture import Repo, isolated_git
 
 Clock = Callable[[], datetime]
 Submit = Callable[..., str]
@@ -33,15 +34,27 @@ OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 GOOD = load_script(SLICE / "script.json")
 
 
+_TEMPLATE: tempfile.TemporaryDirectory[str] | None = None
+
+
+def _template() -> Path:
+    global _TEMPLATE
+    if _TEMPLATE is None:
+        _TEMPLATE = tempfile.TemporaryDirectory(prefix="relay-template-")
+        with isolated_git(Path(_TEMPLATE.name) / "home"):
+            made = Repo(Path(_TEMPLATE.name) / "repo")
+            made.root.mkdir(parents=True)
+            made.git("init", "--quiet")
+            made.write("README.md", "# demo\n")
+            made.write("src/api.txt", "nothing yet\n")
+            made.commit("initial")
+    return Path(_TEMPLATE.name) / "repo"
+
+
 def init_repo(root: Path) -> Repo:
     """A checkout with one commit holding the files the local-slice handoff works on."""
-    root.mkdir()
-    made = Repo(root)
-    made.git("init", "--quiet")
-    made.write("README.md", "# demo\n")
-    made.write("src/api.txt", "nothing yet\n")
-    made.commit("initial")
-    return made
+    shutil.copytree(_template(), root, symlinks=True)
+    return Repo(root)
 
 
 def submit_slice_to(
