@@ -114,7 +114,7 @@ def test_a_compile_that_never_ends_fails_its_check_with_a_fixed_line(
 ) -> None:
     found = verdicts(runner, tmp_path, candidate("infinite_loop"), build_seconds=40)
     assert found == [
-        (F, "the build timed out after 40 seconds"),
+        (F, "proof-builds timed out after 40 seconds"),
         (N, "the build did not pass"),
         (N, "the build did not pass"),
         (N, "the build did not pass"),
@@ -176,7 +176,7 @@ def test_a_candidate_that_floods_its_output_leaves_a_bounded_log_and_a_timeout(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
     found = verdicts(runner, tmp_path, candidate("output_flood"), build_seconds=60)
-    assert found[0] == (F, "the build timed out after 60 seconds")
+    assert found[0] == (F, "proof-builds timed out after 60 seconds")
     assert run_log(tmp_path).stat().st_size < (17 << 20)
 
 
@@ -289,7 +289,7 @@ def test_a_candidate_that_kills_the_driver_is_rejected_and_not_an_environment_er
     proof = shell_at_compile(KILL_PARENT % signal)
     found = verdicts(runner, tmp_path, proof, trusted=trusted)
     assert found == [
-        (F, f"the build stopped with status {128 + signal} while it compiled the proof"),
+        (F, f"proof-builds was stopped by signal {signal}"),
         (N, "the build did not pass"),
         (N, "the build did not pass"),
         (N, "the build did not pass"),
