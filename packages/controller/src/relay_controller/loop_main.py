@@ -36,13 +36,23 @@ def _stopping(stopped: threading.Event) -> Iterator[None]:
             signal.signal(number, handler)
 
 
+def seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds") from None
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError("the interval must be more than zero seconds")
+    return value
+
+
 def add_loop_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--once", action="store_true", help="make one cycle over the live runs, then exit"
     )
     parser.add_argument(
         "--interval",
-        type=float,
+        type=seconds,
         default=DEFAULT_INTERVAL,
         metavar="SECONDS",
         help="the longest pause between cycles (default: %(default)s); it is shorter when "

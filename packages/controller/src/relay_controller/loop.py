@@ -17,9 +17,10 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
+from relay_controller.loop_listing import list_runs
 from relay_controller.loop_state import HEARTBEAT, LoopState, write_atomically
 from relay_controller.loop_steps import Step, choose
-from relay_controller.loop_view import Viewer
+from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
 from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAfter, Stuck
 from relay_controller.session import ControllerError
@@ -32,7 +33,7 @@ from relay_domain.states import RunState, is_terminal
 from relay_store.backend import Backend
 from relay_store.errors import NotPublishingError
 from relay_store.evidence import EvidenceStore
-from relay_store.records import every_run, sort_key
+from relay_store.records import sort_key
 
 __all__ = ["run_loop"]
 
@@ -41,6 +42,7 @@ STEP_REASON = "this run keeps failing in the controller"
 PUBLISH_REASON = "publishing keeps failing for reasons that may pass"
 STUCK_REASON = "publishing cannot go on until the owner or the repository changes"
 PUBLISH_NOTICE_AFTER = 2
+DAMAGED_REASON = "this run's record cannot be read, so the controller leaves it alone"
 
 
 def _log(line: str) -> None:
@@ -96,8 +98,12 @@ def run_loop(
     never stops the loop. Returns 0 after a clean stop; a second loop on the store, or an
     unreadable state file, raises `ControllerError`.
     """
+    if not 0 < interval < float("inf"):
+        raise ControllerError("the interval must be more than zero seconds")
     with _held(backend.scratch.loop_lock()):
-        state = LoopState.open(backend.scratch.root, clock())
+        state = LoopState.open(
+            backend.scratch.root, clock(), lambda: _latest_publishing(backend), say
+        )
         loop = _Loop(
             backend,
             state,
@@ -121,6 +127,18 @@ def run_loop(
                 sleep(pause)
             if stop():
                 return 0
+
+
+def _latest_publishing(backend: Backend) -> datetime | None:
+    """The latest time any run in the store entered publishing, for the first start's cutover."""
+    runs, _ = list_runs(backend)
+    moves = [
+        when
+        for run in runs
+        if run.state is RunState.PUBLISHING
+        and (when := reached_publishing(backend.records, run.run_id)) is not None
+    ]
+    return max(moves, default=None)
 
 
 def _delay(outcome: Outcome) -> Callable[[int], timedelta]:
@@ -171,20 +189,22 @@ class _Loop:
         self.scripted = scripted
         self.say = say
         self.viewer = Viewer(backend, state)
-        self.idle: dict[str, tuple[datetime, datetime]] = {}
+        self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
+        self.damaged: set[str] = set()
         self.cycles = 0
         self.last = "starting"
 
     def cycle(self) -> _Cycle:
         self.cycles += 1
         done = _Cycle(last=self.last)
-        runs = sorted(
-            (run for run in every_run(self.backend.records) if not is_terminal(run.state)),
-            key=sort_key,
-        )
-        live = {run.run_id for run in runs}
-        self.state.keep(live)
-        self.idle = {run_id: held for run_id, held in self.idle.items() if run_id in live}
+        try:
+            runs = self._live(done)
+        except Exception as error:
+            self.say(f"loop: the runs could not be listed ({type(error).__name__})")
+            done.last = "the runs could not be listed"
+            self.last = done.last
+            self._heartbeat(done)
+            return done
         for run in runs:
             if self.stop():
                 break
@@ -192,6 +212,20 @@ class _Loop:
         self.last = done.last
         self._heartbeat(done)
         return done
+
+    def _live(self, done: _Cycle) -> list[RunRecord]:
+        listed, damaged = list_runs(self.backend)
+        runs = sorted((run for run in listed if not is_terminal(run.state)), key=sort_key)
+        live = {run.run_id for run in runs}
+        self.state.retry()
+        self.state.keep(live)
+        self.idle = {run_id: held for run_id, held in self.idle.items() if run_id in live}
+        self.damaged &= set(damaged)
+        for run_id in damaged:
+            if run_id not in self.damaged:
+                self.damaged.add(run_id)
+                self._tell_id(run_id, DAMAGED_REASON, 1, self.clock())
+        return runs
 
     def _visit(self, run: RunRecord, done: _Cycle) -> None:
         try:
@@ -222,14 +256,18 @@ class _Loop:
         return self._publish(run, done)
 
     def _idle_until(self, run_id: str, now: datetime) -> datetime | None:
+        """When an idle run may next be carried; none once it, its tasks, or its questions moved."""
         held = self.idle.get(run_id)
-        return held[1] if held is not None and held[0] <= now else None
+        if held is None or not held[0] <= now or held[2] != self._mark(run_id):
+            return None
+        return held[1]
 
     def _mark(self, run_id: str) -> tuple[object, ...]:
         records = self.backend.records
         return (
             records.run(run_id).version,
             tuple((task.task_id, task.version) for task in records.tasks(run_id)),
+            tuple((q.question_id, q.pending) for q in records.questions(run_id)),
         )
 
     def _carry(self, run: RunRecord, done: _Cycle) -> bool:
@@ -268,7 +306,7 @@ class _Loop:
         expiry = effective_deadline(
             run.submitted_at, manifest.execution.deadline_hours, questions, now
         )
-        self.idle[run.run_id] = (now, min(due, expiry))
+        self.idle[run.run_id] = (now, min(due, expiry), self._mark(run.run_id))
         done.wakes.append(min(due, expiry))
 
     def _request(self, run: RunRecord) -> bool:
@@ -308,24 +346,28 @@ class _Loop:
 
     def _broke(self, run: RunRecord, error: Exception) -> bool:
         """Back the run off after a step raised, and tell the owner at 1, 2, 4, 8 failures."""
-        now = self.clock()
-        failures = self.state.step_failed(run.run_id, now)
-        if isinstance(error, ControllerError):
-            what = f"{STEP_REASON}: {error}"
-        else:
-            what = f"{STEP_REASON} ({type(error).__name__})"
-        self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}")
-        if notice_due(failures.count, 0):
-            self._tell(run, what, failures.count, now)
+        try:
+            now = self.clock()
+            failures = self.state.step_failed(run.run_id, now)
+            if isinstance(error, ControllerError):
+                what = f"{STEP_REASON}: {error}"
+            else:
+                what = f"{STEP_REASON} ({type(error).__name__})"
+            self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}")
+            if notice_due(failures.count, 0):
+                self._tell(run, what, failures.count, now)
+        except Exception as handling:
+            self.say(f"loop: run {run.run_id} could not be backed off ({type(handling).__name__})")
         return False
 
     def _tell(self, run: RunRecord, reason: str, count: int, at: datetime) -> None:
+        self._tell_id(run.run_id, reason, count, at)
+
+    def _tell_id(self, run_id: str, reason: str, count: int, at: datetime) -> None:
         try:
-            self.notifier.notify(Notice(run.run_id, "", reason, count, at))
+            self.notifier.notify(Notice(run_id, "", reason, count, at))
         except Exception as error:
-            self.say(
-                f"loop: the notice for {run.run_id} was not delivered ({type(error).__name__})"
-            )
+            self.say(f"loop: the notice for {run_id} was not delivered ({type(error).__name__})")
 
     def _heartbeat(self, done: _Cycle) -> None:
         text = json.dumps(

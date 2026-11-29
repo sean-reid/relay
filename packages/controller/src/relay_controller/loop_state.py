@@ -86,16 +86,30 @@ class PublishFailed:
 class LoopState:
     """The state file, held in memory and written whenever it changes."""
 
-    def __init__(self, path: Path, data: StateFile) -> None:
+    def __init__(
+        self, path: Path, data: StateFile, say: Callable[[str], None] = lambda line: None
+    ) -> None:
         self._path = path
         self._data = data
+        self._say = say
+        self._dirty = False
+        self._failing = False
 
     @classmethod
-    def open(cls, root: Path, now: datetime) -> "LoopState":
-        """The state under `root`. The first start there sets the cutover to `now`.
+    def open(
+        cls,
+        root: Path,
+        now: datetime,
+        latest_publishing: Callable[[], datetime | None] = lambda: None,
+        say: Callable[[str], None] = lambda line: None,
+    ) -> "LoopState":
+        """The state under `root`. The first start there sets the cutover.
 
+        The cutover is `now`, or one microsecond past the latest time a run in the store entered
+        publishing when the clock is behind that, so every run already waiting is older than it.
         A state file that is there but cannot be read refuses, as does one that is gone where
-        the loop has run before: a new cutover would publish every run already waiting.
+        the loop has run before: a new cutover would publish every run already waiting. Failing to
+        write the first file refuses too; later writes that fail are kept in memory.
         """
         path = root / STATE
         try:
@@ -106,14 +120,16 @@ class LoopState:
                     f"{path} is missing, but the loop has run here before; restore it, "
                     "or the cutover would move and old runs would be published"
                 ) from None
-            state = cls(path, StateFile(cutover_at=now))
-            state._save()
+            latest = latest_publishing()
+            cutover = now if latest is None else max(now, latest + timedelta(microseconds=1))
+            state = cls(path, StateFile(cutover_at=cutover), say)
+            state._save(strict=True)
             return state
         except (OSError, ValueError) as error:
             reason = getattr(error, "strerror", None) or type(error).__name__
             raise StateError(f"{path} cannot be read ({reason}); fix or restore it") from None
         try:
-            return cls(path, StateFile.model_validate_json(text))
+            return cls(path, StateFile.model_validate_json(text), say)
         except (ValidationError, json.JSONDecodeError):
             raise StateError(f"{path} is not a loop state file; fix or restore it") from None
 
@@ -178,5 +194,23 @@ class LoopState:
         self._data = self._data.model_copy(update={"runs": runs})
         self._save()
 
-    def _save(self) -> None:
-        write_atomically(self._path, self._data.model_dump_json(indent=2) + "\n")
+    def retry(self) -> None:
+        """Write again if the last write failed, so the file catches up once writes work."""
+        if self._dirty:
+            self._save()
+
+    def _save(self, strict: bool = False) -> None:
+        try:
+            write_atomically(self._path, self._data.model_dump_json(indent=2) + "\n")
+        except OSError as error:
+            if strict:
+                raise
+            self._dirty = True
+            if not self._failing:
+                self._failing = True
+                self._say(
+                    f"loop: {STATE.name} was not saved ({type(error).__name__}); kept in memory"
+                )
+        else:
+            self._dirty = False
+            self._failing = False

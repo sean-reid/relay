@@ -146,7 +146,7 @@ class Shop:
             stop=stop,
             once=once,
             scripted=options.pop("scripted", True),
-            say=lambda line: None,
+            say=options.pop("say", lambda line: None),
             **options,
         )
 

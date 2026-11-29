@@ -13,6 +13,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_publish.publish import WORKSPACE_REPOSITORY
 from relay_store.backend import Backend
+from relay_store.records import Records
 
 
 class Viewer:
@@ -81,10 +82,14 @@ class Viewer:
         """
         key = (run.run_id, run.version)
         if key not in self._reached:
-            moves = [
-                event.at
-                for event in self._backend.records.events(run.run_id)
-                if event.entity is EntityKind.RUN and event.new_state == RunState.PUBLISHING.value
-            ]
-            self._reached[key] = max(moves, default=None)
+            self._reached[key] = reached_publishing(self._backend.records, run.run_id)
         return self._reached[key]
+
+
+def reached_publishing(records: Records, run_id: str) -> datetime | None:
+    moves = [
+        event.at
+        for event in records.events(run_id)
+        if event.entity is EntityKind.RUN and event.new_state == RunState.PUBLISHING.value
+    ]
+    return max(moves, default=None)
