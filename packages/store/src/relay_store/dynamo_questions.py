@@ -16,9 +16,14 @@ from relay_domain.questions import Question
 from relay_store.dynamo_io import NOT_THERE, UNKNOWN, pause
 from relay_store.dynamo_items import Item, n, run_pk, s
 from relay_store.dynamo_listing import index_page
-from relay_store.errors import InvalidCursorError, StoreError, StoreUnavailableError
+from relay_store.errors import (
+    DamagedQuestionError,
+    InvalidCursorError,
+    StoreUnavailableError,
+)
 from relay_store.question_rules import (
     PENDING_PARTITION,
+    QUESTION_ID,
     answered,
     one_run,
     position,
@@ -45,12 +50,17 @@ def _load(item: Item) -> Question | None:
 
 
 def get(db: "DynamoRecords", run_id: str, question_id: str, deadline: float) -> Question | None:
+    """The question, None when there is none or the id is not one a question can have."""
+    if QUESTION_ID.fullmatch(question_id) is None:
+        return None
     item = db._get(run_pk(run_id), f"{PREFIX}{question_id}", deadline)
     if item is None:
         return None
     found = _load(item)
     if found is None:
-        raise StoreError(f"question {question_id} of run {run_id} is damaged and cannot be read")
+        raise DamagedQuestionError(
+            f"question {question_id} of run {run_id} is damaged and cannot be read"
+        )
     return found
 
 

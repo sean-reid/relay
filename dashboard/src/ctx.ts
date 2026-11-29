@@ -10,4 +10,6 @@ export interface Ctx {
   timers: Timers;
   now: () => number;
   email: string;
+  /** Tells the tab bar how many questions wait, or null when that is not known. */
+  reportWaiting: (count: number | null) => void;
 }

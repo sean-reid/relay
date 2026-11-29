@@ -83,7 +83,15 @@ def test_the_list_shows_the_summary_the_controller_wrote(
     only = listed(api, idp, state="queued")
     assert set(only) == {waiting}
     detail = call(api, idp, "GET", f"/runs/{carried}").json()
-    assert set(detail) == {"run", "tasks", "candidate", "pull_request", "publish_request"}
+    assert set(detail) == {
+        "run",
+        "tasks",
+        "candidate",
+        "pull_request",
+        "publish_request",
+        "questions",
+        "damaged",
+    }
 
 
 def test_a_summary_read_that_cannot_reach_the_table_answers_503_and_names_nothing(

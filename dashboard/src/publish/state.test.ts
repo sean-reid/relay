@@ -28,6 +28,8 @@ function detail(state: RunState, request: Partial<PublishRequest> | null): RunDe
     tasks: [],
     candidate: null,
     pull_request: null,
+    questions: [],
+    damaged: [],
     publish_request:
       request === null
         ? null

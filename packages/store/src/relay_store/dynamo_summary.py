@@ -1,4 +1,4 @@
-"""Run summaries in the DynamoDB table: a put beside the run, and a chunked batch read."""
+"""Run summaries in the DynamoDB table: a put beside the run and a batched read."""
 
 import time
 from collections.abc import Sequence
@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from relay_domain.summary import RunSummary
-from relay_store.dynamo_io import UNKNOWN, exists_write, pause, put_write, read, transact
+from relay_store.dynamo_io import UNKNOWN, batch_get, exists_write, pause, put_write, transact
 from relay_store.dynamo_items import Item, run_pk, s
 from relay_store.errors import StoreError, StoreUnavailableError, UnknownRunError
 
@@ -17,7 +17,6 @@ else:
     DynamoDBClient = Any
 
 SUMMARY_SK = "SUMMARY"
-BATCH_LIMIT = 100
 
 
 def save(client: DynamoDBClient, table: str, summary: RunSummary, deadline: float) -> None:
@@ -52,29 +51,10 @@ def load(
     summary that no longer validates counts as missing.
     """
     found: dict[str, RunSummary] = {}
-    unique = list(dict.fromkeys(run_ids))
-    for start in range(0, len(unique), BATCH_LIMIT):
-        pending: Any = [
-            {"pk": s(run_pk(run_id)), "sk": s(SUMMARY_SK)}
-            for run_id in unique[start : start + BATCH_LIMIT]
-        ]
-        turn = 0
-        while pending:
-            request = {table: {"Keys": pending, "ConsistentRead": True}}
-            response: Any = read(
-                deadline,
-                lambda request=request: client.batch_get_item(RequestItems=request),  # type: ignore[misc]
-            )
-            for item in response.get("Responses", {}).get(table, []):
-                summary = _stored(item)
-                if summary is not None:
-                    found[summary.run_id] = summary
-            pending = response.get("UnprocessedKeys", {}).get(table, {}).get("Keys", [])
-            if pending:
-                if time.monotonic() >= deadline:
-                    raise StoreUnavailableError("the table left summaries unread")
-                pause(turn)
-                turn += 1
+    for item in batch_get(client, table, run_ids, SUMMARY_SK, deadline):
+        summary = _stored(item)
+        if summary is not None:
+            found[summary.run_id] = summary
     return found
 
 

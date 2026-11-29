@@ -39,12 +39,3 @@ export function pill(label: string, tone: Tone): HTMLElement {
     label,
   );
 }
-
-export function unavailable(ctx: Ctx, title: string, message: string): HTMLElement {
-  return h(
-    "div",
-    { class: "screen" },
-    pageHeader(ctx, title, "").el,
-    h("section", { class: "notice" }, h("p", { class: "lead" }, message)),
-  );
-}

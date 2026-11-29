@@ -7,14 +7,14 @@ import pytest
 from botocore.exceptions import ConnectionClosedError
 
 from bundle_fixture import Bundle
-from records_fixture import OWNER, T0, damage, submit_run
+from records_fixture import OWNER, T0, damage, damage_run, submit_run
 from relay_domain.events import StaleVersionError
 from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import (
     AlreadyAnsweredError,
+    DamagedQuestionError,
     InvalidCursorError,
-    StoreError,
     UnknownQuestionError,
     UnknownRunError,
 )
@@ -200,6 +200,49 @@ def test_two_answers_at_once_leave_one_winner(
     assert dynamo.pending_questions().questions == ()
 
 
+def test_one_question_is_read_by_id(records: Records, run_id: str) -> None:
+    first, second = make(run_id), make(run_id, position=2, minutes=1)
+    records.ask([first, second])
+    assert records.question(run_id, second.question_id) == second
+    done = records.answer_question(first, "A", OWNER, T0)
+    assert records.question(run_id, first.question_id) == done
+    assert records.question(run_id, "no-such-question") is None
+
+
+def test_a_question_that_does_not_load_is_an_error_not_a_miss(
+    records: Records, run_id: str
+) -> None:
+    asked = make(run_id)
+    records.ask([asked])
+    damage(records, asked)
+    with pytest.raises(DamagedQuestionError, match="damaged"):
+        records.question(run_id, asked.question_id)
+
+
+@pytest.mark.parametrize(
+    "question_id", ["", "\x00", "a\x00b", "../x", "UPPER-1-1", "a/b", "-a-1-1", "x" * 81, "\u00e9"]
+)
+def test_an_id_no_question_can_have_is_a_miss_not_an_error(
+    records: Records, run_id: str, question_id: str
+) -> None:
+    assert records.question(run_id, question_id) is None
+
+
+def test_runs_are_read_together_by_id(records: Records, bundle: Bundle, run_id: str) -> None:
+    other = submit_run(records, bundle, key="key-2")
+    found = records.runs_by_id([run_id, other, run_id, "0194f5a0-0000-7000-8000-000000000009"])
+    assert found == {run_id: records.run(run_id), other: records.run(other)}
+    assert records.runs_by_id([]) == {}
+
+
+def test_a_run_record_that_does_not_load_is_left_out_of_the_batch(
+    records: Records, bundle: Bundle, run_id: str
+) -> None:
+    other = submit_run(records, bundle, key="key-2")
+    damage_run(records, run_id)
+    assert records.runs_by_id([run_id, other]) == {other: records.run(other)}
+
+
 def test_runs_lists_runs_only_while_questions_are_pending(
     records: Records, bundle: Bundle, run_id: str
 ) -> None:
@@ -336,7 +379,7 @@ def test_a_damaged_question_is_left_out_named_and_cannot_be_answered(
     assert page.questions == (sound,)
     assert page.damaged == ((run_id, broken.question_id),)
     with pytest.raises(
-        StoreError, match=f"question {broken.question_id} of run {run_id} is damaged"
+        DamagedQuestionError, match=f"question {broken.question_id} of run {run_id} is damaged"
     ):
         records.answer_question(broken, "A", OWNER, T0)
     assert records.answer_question(sound, "A", OWNER, T0).answer == "A"

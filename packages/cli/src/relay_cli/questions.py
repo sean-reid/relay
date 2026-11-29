@@ -9,11 +9,11 @@ import typer
 
 from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_domain.events import Actor, ActorKind, StaleVersionError
-from relay_domain.questions import MAX_ANSWER, Question, drops
-from relay_store.backend import open_backend
+from relay_domain.questions import Question
+from relay_store.answering import Answered, BadAnswerError, checked, find, record
+from relay_store.backend import Backend, open_backend
 from relay_store.errors import AlreadyAnsweredError, StoreError, UnknownRunError
 from relay_store.records import LIST_LIMIT_MAX, Records, resolve
-from relay_store.summary import refresh
 
 
 class BadInputError(Exception):
@@ -84,33 +84,23 @@ def chosen_text(question: Question, text: str | None, choice: int | None) -> str
             )
         return question.choices[choice - 1]
     assert text is not None
-    if not text.strip():
-        raise BadInputError("the answer is empty")
-    if len(text) > MAX_ANSWER:
-        raise BadInputError(f"the answer is {len(text)} characters; the limit is {MAX_ANSWER}")
-    return text
+    return checked(text)
 
 
 def give(
-    records: Records,
+    backend: Backend,
     run: str,
     question_id: str,
     text: str | None,
     choice: int | None,
     actor: Actor,
     at: datetime,
-) -> Question:
-    run_id = resolve(records, run)
-    found = next((q for q in records.questions(run_id) if q.question_id == question_id), None)
-    if found is None:
-        if question_id in records.damaged_questions(run_id):
-            raise StoreError(
-                f"question {question_id} of run {run_id} is damaged and cannot be read"
-            )
-        raise BadInputError(f"run {run_id} has no question {question_id}")
-    if not found.pending:
-        raise AlreadyAnsweredError(f"question {question_id} was already answered")
-    return records.answer_question(found, chosen_text(found, text, choice), actor, at)
+) -> Answered:
+    run_id = resolve(backend.records, run)
+    found = find(backend.records, run_id, question_id)
+    return record(
+        backend.records, backend.evidence, found, chosen_text(found, text, choice), actor, at
+    )
 
 
 def questions(
@@ -148,8 +138,8 @@ def answer(
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     try:
         backend = open_backend(store)
-        done = give(backend.records, run, question, text, choice, actor, datetime.now(UTC))
-    except (BadInputError, UnknownRunError) as error:
+        given = give(backend, run, question, text, choice, actor, datetime.now(UTC))
+    except (BadInputError, BadAnswerError, UnknownRunError) as error:
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None
     except AlreadyAnsweredError:
@@ -161,9 +151,8 @@ def answer(
     except (StoreError, OSError, ValueError) as error:
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None
-    typer.echo(f"answered {done.question_id}")
-    if drops(done):
-        typer.echo(f"task {done.task_id} will be failed when the run is next worked")
-    problem = refresh(backend.records, backend.evidence, done.run_id)
-    if problem:
-        typer.echo(f"the run's summary was not refreshed ({problem})", err=True)
+    typer.echo(f"answered {given.question.question_id}")
+    if given.drops:
+        typer.echo(f"task {given.question.task_id} will be failed when the run is next worked")
+    if given.problem:
+        typer.echo(f"the run's summary was not refreshed ({given.problem})", err=True)

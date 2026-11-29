@@ -11,33 +11,10 @@ import type {
   RunSummary,
   TaskState,
 } from "./types.ts";
+import { count, list, MalformedError, obj, page, strings, type Obj } from "./shape.ts";
+import { damagedList, lenientQuestions } from "./validate-questions.ts";
 
-type Obj = Record<string, unknown>;
-
-export class MalformedError extends Error {
-  constructor(what: string) {
-    super(`The API sent ${what} in a shape this page does not understand.`);
-    this.name = "MalformedError";
-  }
-}
-
-function obj(value: unknown, what: string): Obj {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new MalformedError(what);
-  }
-  return value as Obj;
-}
-
-function list(value: unknown, what: string): unknown[] {
-  if (!Array.isArray(value)) throw new MalformedError(what);
-  return value;
-}
-
-function strings(record: Obj, keys: string[], what: string): void {
-  for (const key of keys) {
-    if (typeof record[key] !== "string") throw new MalformedError(what);
-  }
-}
+export { MalformedError };
 
 const RUN_KEYS = [
   "run_id",
@@ -60,14 +37,6 @@ function run(value: unknown): RunRecord {
   const record = obj(value, "a run");
   strings(record, RUN_KEYS, "a run");
   return record as unknown as RunRecord;
-}
-
-function page(value: unknown, what: string): Page<unknown> {
-  const body = obj(value, what);
-  const items = list(body["items"], what);
-  const next = body["next"];
-  if (next !== null && typeof next !== "string") throw new MalformedError(what);
-  return { items, next };
 }
 
 const TASK_STATES: TaskState[] = [
@@ -162,6 +131,8 @@ export function runDetail(value: unknown): RunDetail {
     candidate,
     pull_request: pr,
     publish_request: lenientRequest(request),
+    questions: lenientQuestions(body["questions"]),
+    damaged: damagedList(body["damaged"]),
   } as unknown as RunDetail;
 }
 
@@ -171,13 +142,6 @@ function money(record: Obj, keys: string[], what: string): void {
   for (const key of keys) {
     const value = record[key];
     if (typeof value !== "string" || !USD.test(value)) throw new MalformedError(what);
-  }
-}
-
-function count(record: Obj, key: string, what: string): void {
-  const value = record[key];
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new MalformedError(what);
   }
 }
 

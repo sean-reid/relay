@@ -1,9 +1,11 @@
 import type { Session } from "../auth/session.ts";
 import type {
+  AnswerResult,
   Budget,
   Decision,
   Page,
   PublishAnswer,
+  QuestionPage,
   RunDetail,
   RunEvent,
   RunItem,
@@ -17,6 +19,7 @@ import {
   runDetail,
   runPage,
 } from "./validate.ts";
+import { answerResult, questionPage } from "./validate-questions.ts";
 
 export type ApiErrorKind =
   | "network"
@@ -83,6 +86,7 @@ async function errorFrom(response: Response, now: number): Promise<ApiError> {
 
 export const EVENT_PAGE = 200;
 export const DECISION_RUNS = 20;
+export const QUESTION_PAGE = 50;
 export const REQUEST_TIMEOUT_MS = 20_000;
 
 type SessionLike = Pick<Session, "token" | "refresh" | "state">;
@@ -179,6 +183,25 @@ export class Api {
     return this.call(`/runs/${encodeURIComponent(id)}/publish`, publishAnswer, signal, {
       expected_version: version,
     });
+  }
+
+  /** The questions waiting for an answer, oldest first, across runs. */
+  questions(before: string | null, signal?: AbortSignal): Promise<QuestionPage> {
+    const query = new URLSearchParams({ limit: String(QUESTION_PAGE) });
+    if (before !== null) query.set("before", before);
+    return this.call(`/questions?${query.toString()}`, questionPage, signal);
+  }
+
+  /** Answers a question as seen at `version`. Throws a conflict if it moved or was answered. */
+  answer(
+    runId: string,
+    questionId: string,
+    text: string,
+    version: number,
+    signal?: AbortSignal,
+  ): Promise<AnswerResult> {
+    const path = `/runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/answer`;
+    return this.call(path, answerResult, signal, { answer: text, expected_version: version });
   }
 
   events(id: string, after: string | null, signal?: AbortSignal): Promise<Page<RunEvent>> {

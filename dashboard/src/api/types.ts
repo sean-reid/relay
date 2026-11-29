@@ -106,6 +106,8 @@ export interface RunDetail {
   candidate: Candidate | null;
   pull_request: string | null;
   publish_request: PublishRequest | null;
+  questions: Question[];
+  damaged: DamagedQuestion[];
 }
 
 export interface RunEvent {
@@ -176,4 +178,40 @@ export interface PublishRequest {
 export interface PublishAnswer {
   run: RunRecord;
   publish_request: PublishRequest;
+}
+
+export interface Question {
+  question_id: string;
+  run_id: string;
+  task_id: string;
+  attempt_id: string;
+  kind: string;
+  text: string;
+  choices: string[];
+  asked_by: string;
+  asked_at: string;
+  state: "pending" | "answered";
+  answer: string | null;
+  answered_by: { kind: string; id: string } | null;
+  answered_at: string | null;
+  version: number;
+}
+
+export interface DamagedQuestion {
+  run_id: string;
+  question_id: string;
+}
+
+export interface WaitingQuestion {
+  question: Question;
+  run: { run_id: string; project_id: string; state: string };
+}
+
+export interface QuestionPage extends Page<WaitingQuestion> {
+  damaged: DamagedQuestion[];
+}
+
+export interface AnswerResult {
+  question: Question;
+  drops: boolean;
 }
