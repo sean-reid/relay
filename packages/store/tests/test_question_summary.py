@@ -70,3 +70,18 @@ def test_answered_questions_say_nothing_of_their_own() -> None:
     tasks = [task("api", TaskState.BLOCKED, "needs the owner")]
     said = blocker(RunState.NEEDS_INPUT, tasks, lambda: None, [asked("api", answered=True)])
     assert said == "blocked: api, latest reason: needs the owner"
+
+
+def test_a_run_stopped_with_a_reason_says_the_reason_even_when_a_task_failed() -> None:
+    tasks = [
+        task("api", TaskState.FAILED, "attempt 2 of 2 allowed was turned down"),
+        task("cli", TaskState.CANCELLED, "the run passed its deadline"),
+    ]
+    said = blocker(
+        RunState.INCOMPLETE, tasks, lambda: "the run passed its deadline; failed tasks: api"
+    )
+    assert said == "the run passed its deadline; failed tasks: api"
+    cancelled_by_a_failure = [tasks[0], task("cli", TaskState.CANCELLED)]
+    assert blocker(RunState.INCOMPLETE, cancelled_by_a_failure, lambda: "failed tasks: api") == (
+        "failed: api, latest reason: attempt 2 of 2 allowed was turned down"
+    )

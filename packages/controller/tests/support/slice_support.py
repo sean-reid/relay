@@ -50,6 +50,7 @@ def submit_slice_to(
     inputs: Inputs,
     manifest: Callable[[dict[str, Any]], None] | None = None,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
+    at: datetime = T0,
 ) -> str:
     """Prepare and submit the local-slice handoff from a real checkout, optionally altered."""
     directory = repo.root / ".relay" / "handoffs" / "slice"
@@ -68,7 +69,7 @@ def submit_slice_to(
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     prepared = prepare(directory, repo.root)
     assert prepared.ready, prepared.problems
-    run_id = submit(directory, records, inputs, OWNER, T0).run.run_id
+    run_id = submit(directory, records, inputs, OWNER, at).run.run_id
     shutil.rmtree(directory)
     return run_id
 
@@ -78,8 +79,9 @@ def submit_local_slice(
     store: LocalStore,
     manifest: Callable[[dict[str, Any]], None] | None = None,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
+    at: datetime = T0,
 ) -> str:
-    return submit_slice_to(repo, store, store, manifest, acceptance)
+    return submit_slice_to(repo, store, store, manifest, acceptance, at)
 
 
 def scripted(script: Script = GOOD) -> Callable[[Workspace], Worker]:

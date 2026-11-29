@@ -112,11 +112,13 @@ def blocker(
     """One sentence under 240 characters on what holds the run up, or None."""
     if state in NOTHING_TO_SAY:
         return None
+    held = tuple(tasks)
     waiting = [question for question in questions if question.pending]
     if waiting:
         return _asking(waiting)
-    stuck = [task for task in tasks if task.state in _STUCK]
-    if stuck:
+    stopped = any(task.state is TaskState.CANCELLED and task.blocker for task in held)
+    stuck = [task for task in held if task.state in _STUCK]
+    if stuck and not (stopped and state in RATIONALE):
         return _stuck(stuck)
     if state in RATIONALE:
         return _plain(rationale() or "", SENTENCE_LIMIT) or None

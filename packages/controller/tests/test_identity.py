@@ -186,19 +186,19 @@ def test_a_refused_environment_value_exits_even_with_a_valid_flag(
 
 
 def test_the_flag_wins_over_a_valid_environment_value(
-    store: LocalStore, submit_slice: Submit, monkeypatch: pytest.MonkeyPatch
+    store: LocalStore, submit_now: Submit, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("RELAY_COMMIT_AS", str(PLACEHOLDER))
-    run_id = submit_slice()
+    run_id = submit_now()
     where = ["--store", str(store.root), "--script", str(SLICE / "script.json")]
     assert controller_main(["run", run_id, *where, "--commit-as", BOT]) == 0
     assert head_identity(store, run_id) == f"{BOT}|{BOT}"
 
 
 def test_an_accepted_flag_reaches_the_candidate_commit(
-    store: LocalStore, submit_slice: Submit
+    store: LocalStore, submit_now: Submit
 ) -> None:
-    run_id = submit_slice()
+    run_id = submit_now()
     where = ["--store", str(store.root), "--script", str(SLICE / "script.json")]
     assert controller_main(["run", run_id, *where, "--commit-as", BOT]) == 0
     assert head_identity(store, run_id) == f"{BOT}|{BOT}"
@@ -206,10 +206,10 @@ def test_an_accepted_flag_reaches_the_candidate_commit(
 
 
 def test_the_environment_value_reaches_the_candidate_commit(
-    store: LocalStore, submit_slice: Submit, monkeypatch: pytest.MonkeyPatch
+    store: LocalStore, submit_now: Submit, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("RELAY_COMMIT_AS", BOT)
-    run_id = submit_slice()
+    run_id = submit_now()
     where = ["--store", str(store.root), "--script", str(SLICE / "script.json")]
     assert controller_main(["run", run_id, *where]) == 0
     assert head_identity(store, run_id) == f"{BOT}|{BOT}"
