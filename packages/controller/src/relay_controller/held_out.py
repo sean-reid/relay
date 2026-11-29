@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
-from relay_controller.check_result import Fault
+from relay_controller.check_result import Fault, held_out_sandbox_line
 from relay_controller.sandbox_tree import open_up
 from relay_domain.acceptance import AcceptanceManifest, CheckOutcome
 from relay_domain.bundle import BundleIndex
@@ -151,6 +151,8 @@ def _matches(pattern: str, output: bytes) -> tuple[list[str], int]:
 
 def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> str:
     """What the worker may be told of a held-out check that gave no pass or fail: a fixed line."""
+    if fault is Fault.SANDBOX:
+        return held_out_sandbox_line(check_id)
     if fault is Fault.TIMED_OUT:
         return f"held-out check {check_id} timed out"
     if outcome is CheckOutcome.INCONCLUSIVE:

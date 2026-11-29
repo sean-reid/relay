@@ -12,16 +12,19 @@ class Fault(StrEnum):
     TIMED_OUT = "timed_out"
     SIGNALLED = "signalled"
     UNSTARTABLE = "unstartable"
+    SANDBOX = "sandbox"
 
 
 class Executed(NamedTuple):
-    """The outcome, the exit status, a detail, the fault when one applies, and the signal number."""
+    """The outcome, the exit status, a detail, the fault when one applies, the signal number,
+    and the limit a timeout ran under when it is not the check's own."""
 
     outcome: CheckOutcome
     status: int | None
     detail: str
     fault: Fault | None = None
     signal: int | None = None
+    seconds: float | None = None
 
 
 def limit_line(seconds: float) -> str:
@@ -43,6 +46,16 @@ def sandbox_failed_line(error: object) -> str:
     return f"{SANDBOX_FAILED}: {error}"
 
 
+def held_out_sandbox_line(check_id: str) -> str:
+    """The worker's line for a held-out check the sandbox failed to run: fixed, and still marked."""
+    return f"held-out check {check_id} could not be run: {SANDBOX_FAILED}"
+
+
+def is_sandbox_failure(detail: str) -> bool:
+    """Whether a stored detail says the sandbox, and not the check, failed."""
+    return detail.startswith(SANDBOX_FAILED) or detail.endswith(f": {SANDBOX_FAILED}")
+
+
 def unstartable_line(check_id: str) -> str:
     return f"{check_id} could not be started: its program is missing or not executable"
 
@@ -59,7 +72,7 @@ def blamed(
     program that could not start, and `signals` that a death by signal is the candidate's.
     """
     if executed.fault is Fault.TIMED_OUT:
-        return timed_out_line(check_id, seconds)
+        return timed_out_line(check_id, seconds if executed.seconds is None else executed.seconds)
     if executed.fault is Fault.SIGNALLED and signals and executed.signal is not None:
         return signalled_line(check_id, executed.signal)
     if executed.fault is Fault.UNSTARTABLE and program:

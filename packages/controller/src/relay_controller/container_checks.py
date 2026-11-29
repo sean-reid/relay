@@ -42,7 +42,8 @@ class ContainerRunner:
             return containers.run(plan, definitions, tree, trusted, logs)
         except (SandboxError, ValueError, OSError) as error:
             detail = sandbox_failed_line(error)
-            return dict.fromkeys(logs, Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail))
+            failed = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)
+            return dict.fromkeys(logs, failed)
 
     def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
         try:
@@ -50,7 +51,8 @@ class ContainerRunner:
         except (SandboxError, ValueError, OSError) as error:
             with contextlib.suppress(OSError):
                 log.touch()
-            return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line(error))
+            detail = sandbox_failed_line(error)
+            return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)
 
     def _execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
         sandbox = self._sandboxes.get(definition.environment)

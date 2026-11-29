@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from relay_controller.check_result import SANDBOX_FAILED
+from relay_controller.check_result import is_sandbox_failure
 from relay_controller.notices import Notice
 from relay_controller.session import Session
 from relay_domain.acceptance import CheckOutcome
@@ -44,8 +44,7 @@ def environment_error(attempt: AttemptRecord) -> bool:
     A check that the sandbox itself failed to run is the infrastructure's, so it does not count.
     """
     return attempt.failure_category is FailureCategory.INFRASTRUCTURE and any(
-        check.outcome is CheckOutcome.ENVIRONMENT_ERROR
-        and not check.detail.startswith(SANDBOX_FAILED)
+        check.outcome is CheckOutcome.ENVIRONMENT_ERROR and not is_sandbox_failure(check.detail)
         for check in attempt.checks
     )
 
