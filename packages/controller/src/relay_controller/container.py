@@ -12,7 +12,6 @@ from pathlib import Path
 from relay_controller import sandbox_tree
 from relay_controller.container_start import Finished, start
 from relay_controller.dockerio import (
-    UNMOUNTABLE,
     SandboxError,
     available,
     build_image,
@@ -21,6 +20,7 @@ from relay_controller.dockerio import (
 )
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
+from relay_domain.acceptance import UNMOUNTABLE
 
 __all__ = [
     "DockerSandbox",

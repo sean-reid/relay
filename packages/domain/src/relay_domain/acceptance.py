@@ -101,7 +101,7 @@ class CheckDefinition(Contract):
         return self
 
 
-UNMOUNTABLE = frozenset(',"\n')
+UNMOUNTABLE = frozenset(',"\n\r')
 
 
 class AcceptanceManifest(Contract):
@@ -184,10 +184,15 @@ def _check_problems(acceptance: AcceptanceManifest, known: list[str]) -> list[st
         )
         if found and found not in known and found not in problems:
             problems.append(found)
-        if check.proof_file is not None and UNMOUNTABLE & set(check.proof_file):
-            problems.append(
-                f"check {check.id} names a proof file with a comma, a quote or a newline"
-            )
+        for what, path in (
+            ("proof file", check.proof_file),
+            ("target", check.target),
+            ("held-out directory", check.held_out),
+        ):
+            if path is not None and UNMOUNTABLE & set(path):
+                problems.append(
+                    f"check {check.id} names a {what} with a comma, a quote or a line break"
+                )
     return problems
 
 

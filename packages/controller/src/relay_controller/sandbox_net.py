@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from relay_controller import relay_pipe
-from relay_controller.dockerio import UNMOUNTABLE, SandboxError, docker
+from relay_controller.dockerio import SandboxError, docker
+from relay_domain.acceptance import UNMOUNTABLE
 
 MODE_ENV = "RELAY_SANDBOX_NET"
 MODES = ("socket", "internal")

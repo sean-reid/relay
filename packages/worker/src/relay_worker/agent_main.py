@@ -49,7 +49,8 @@ PROOF_NOTE = (
     "no imports or axioms. Helper lemmas above the theorem are fine. Compile it with "
     "`lean -DautoImplicit=false FILE` from the repository root; Mathlib is installed and lean "
     "already knows where it is, and the proof is complete when lean prints no error and no "
-    "warning about `sorry`."
+    "warning about `sorry`. If the statement cannot be proved as written, stop and ask the "
+    "owner; do not change it."
 )
 
 

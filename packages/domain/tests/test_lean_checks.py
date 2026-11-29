@@ -225,3 +225,23 @@ def test_a_check_two_tasks_both_require_names_its_proof_file_for_both() -> None:
     run, checks = load()
     run["tasks"].append(copy.deepcopy(run["tasks"][0]) | {"id": "again"})
     assert any("same proof file" in p for p in problems(run, checks))
+
+
+@pytest.mark.parametrize(
+    ("check_id", "field", "what"),
+    [
+        ("proof-builds", "proof_file", "proof file"),
+        ("proof-statement", "target", "target"),
+        ("proof-statement", "held_out", "held-out directory"),
+    ],
+)
+@pytest.mark.parametrize("bad", [",", '"'])
+def test_a_path_a_container_mount_cannot_carry_is_a_problem(
+    check_id: str, field: str, what: str, bad: str
+) -> None:
+    run, checks = load()
+    current = check(checks, check_id)[field]
+    check(checks, check_id)[field] = current.replace("/", f"/a{bad}b", 1)
+    assert (f"check {check_id} names a {what} with a comma, a quote or a line break") in problems(
+        run, checks
+    )

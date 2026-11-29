@@ -6,7 +6,6 @@ import shlex
 import subprocess
 from pathlib import Path
 
-UNMOUNTABLE = frozenset(',"\n\r')
 IMAGES = Path(__file__).resolve().parents[4] / "images"
 DOCKERFILE = IMAGES / "python" / "Dockerfile"
 IMAGE_NAME = "relay-python"

@@ -166,3 +166,12 @@ def load_run() -> tuple[RunManifest, AcceptanceManifest]:
         json.loads((handoff / "acceptance.json").read_text())
     )
     return run, checks
+
+
+def test_the_one_set_of_unmountable_characters_is_the_domains() -> None:
+    from relay_controller import container, sandbox_net
+    from relay_domain import acceptance
+
+    assert frozenset(',"\n\r') == acceptance.UNMOUNTABLE
+    assert vars(container)["UNMOUNTABLE"] is acceptance.UNMOUNTABLE
+    assert vars(sandbox_net)["UNMOUNTABLE"] is acceptance.UNMOUNTABLE
