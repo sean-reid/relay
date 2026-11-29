@@ -53,3 +53,7 @@ class AlreadyAnsweredError(StoreError):
 
 class DamagedQuestionError(StoreError):
     pass
+
+
+class DamagedStackRecordError(StoreError):
+    pass

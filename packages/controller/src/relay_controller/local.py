@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from relay_controller import feedback
+from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.combine import Combining
@@ -115,7 +116,7 @@ def _exclusive(path: Path, run_id: str) -> Iterator[None]:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ControllerError(f"run {run_id} is already being carried") from None
+            raise RunBusyError(f"run {run_id} is already being carried") from None
         try:
             yield
         finally:
