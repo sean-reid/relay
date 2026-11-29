@@ -146,4 +146,4 @@ def test_a_git_failure_and_a_git_timeout_are_errors(made: Workspace) -> None:
     with pytest.raises(GitError, match="failed with status"):
         made._stream(("rev-parse", "--verify", "absent"), 1000, 10)
     with pytest.raises(GitError, match="timed out"):
-        made._stream(("-c", "alias.slow=!sleep 20", "slow"), 1000, 0.5)
+        made._stream(("-c", "alias.slow=!sleep 5", "slow"), 1000, 0.5)
