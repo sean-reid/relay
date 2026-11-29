@@ -1,6 +1,7 @@
 """Publish the runs whose owner asked for it from the dashboard."""
 
-from collections.abc import Callable
+import math
+from collections.abc import Callable, MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -8,10 +9,11 @@ from relay_domain.events import Actor, StaleVersionError
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
-from relay_publish.github_app import AppConfig, AppSession, configuration
+from relay_publish.github_app import ApiError, AppConfig, AppSession, configuration
 from relay_publish.publish import WORKSPACE_REPOSITORY, Published, PublishError
 from relay_publish.publish import publish as publish_run
 from relay_publish.scrub import sentence
+from relay_publish.tokens import RepositoryUnavailableError
 from relay_store.backend import Backend
 from relay_store.records import every_run
 
@@ -32,9 +34,16 @@ def publish_as_app(
     remote: str | None = None,
     note: str = "",
     config: AppConfig | None = None,
+    session: AppSession | None = None,
 ) -> Published:
-    """Publish `record` through the GitHub App, which pushes with its own short-lived token."""
-    session = AppSession(record.repository, config or configuration())
+    """Publish `record` through the GitHub App, which pushes with its own short-lived token.
+
+    A `session` the caller keeps is used as it is and left open, so its token and what it has read
+    carry over to the next call; without one, a session lives for this call alone.
+    """
+    owned = session is None
+    if session is None:
+        session = AppSession(record.repository, config or configuration())
     try:
         return publish_run(
             backend.records,
@@ -50,7 +59,36 @@ def publish_as_app(
             note=note,
         )
     finally:
-        session.close()
+        if owned:
+            session.close()
+
+
+def _count(number: int, unit: str, about: bool) -> str:
+    if number == 1:
+        return f"1 {unit}"
+    return f"{'about ' if about else ''}{number} {unit}s"
+
+
+def _wait_in_words(seconds: float) -> str:
+    if seconds > 24 * 3600:
+        return "about a day"
+    if seconds < 60:
+        return _count(max(math.ceil(seconds), 1), "second", False)
+    if seconds < 3600:
+        return _count(math.ceil(seconds / 60), "minute", True)
+    return _count(math.ceil(seconds / 3600), "hour", True)
+
+
+def _problem(error: PublishError, hidden: tuple[tuple[str, str], ...]) -> str:
+    """The sentence to record for a failed publish; a rate limit says when to try again."""
+    if isinstance(error, ApiError) and error.rate_limited:
+        when = (
+            f"in {_wait_in_words(error.retry_after)}"
+            if error.retry_after is not None
+            else "later, as GitHub gave no time"
+        )
+        error = PublishError(f"GitHub is limiting how often relay can publish; try again {when}")
+    return sentence(error, hidden)
 
 
 def _waiting(backend: Backend, run: RunRecord) -> PublishRequest | None:
@@ -70,13 +108,16 @@ def publish_requested(
     say: Callable[[str], None],
     warn: Callable[[str], None],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    sessions: MutableMapping[str, AppSession] | None = None,
 ) -> bool:
     """Publish each publishing run that holds a pending request and whose repository is here.
 
     Each outcome is passed to `say` as it happens. A run that cannot be published has the reason
     recorded on its request, and the rest go on. Returns True if any run failed. The App's
     configuration is read once, and only if there is something to publish; if it is missing
-    nothing is recorded.
+    nothing is recorded. Sessions are kept by repository in `sessions`, which a long-running caller
+    passes in to keep tokens and reads across passes and closes itself; without it they are closed
+    when the pass ends.
     """
     records = backend.records
     publishing = [run for run in every_run(records) if run.state is RunState.PUBLISHING]
@@ -94,23 +135,38 @@ def publish_requested(
         (str(Path.home()), "the home directory"),
     )
     failed = False
-    for run, request in work:
-        try:
-            done = publish_as_app(backend, run, actor, clock(), remote, NOTE, config)
-        except Exception as error:
-            if isinstance(error, StaleVersionError):
-                problem = MOVED
-            elif isinstance(error, PublishError):
-                problem = sentence(error, hidden)
-            else:
-                problem = UNEXPECTED
-                warn(f"{run.run_id}  {type(error).__name__}: {sentence(error, hidden)}")
-            say(f"{run.run_id}  failed: {problem}")
-            failed = True
+    held: MutableMapping[str, AppSession] = {} if sessions is None else sessions
+    try:
+        for run, request in work:
+            session = held.get(run.repository)
+            if session is None:
+                session = held[run.repository] = AppSession(run.repository, config)
             try:
-                records.fail_publish(request, problem, clock())
-            except Exception as recording:
-                warn(f"{run.run_id}  could not record the failure ({type(recording).__name__})")
-        else:
-            say(f"{run.run_id}  {done.branch}  {done.url}")
+                done = publish_as_app(
+                    backend, run, actor, clock(), remote, NOTE, config, session=session
+                )
+            except Exception as error:
+                if isinstance(error, StaleVersionError):
+                    problem = MOVED
+                elif isinstance(error, PublishError):
+                    problem = _problem(error, hidden)
+                    if isinstance(error, RepositoryUnavailableError) and (
+                        dead := held.pop(run.repository, None)
+                    ):
+                        dead.close()
+                else:
+                    problem = UNEXPECTED
+                    warn(f"{run.run_id}  {type(error).__name__}: {sentence(error, hidden)}")
+                say(f"{run.run_id}  failed: {problem}")
+                failed = True
+                try:
+                    records.fail_publish(request, problem, clock())
+                except Exception as recording:
+                    warn(f"{run.run_id}  could not record the failure ({type(recording).__name__})")
+            else:
+                say(f"{run.run_id}  {done.branch}  {done.url}")
+    finally:
+        if sessions is None:
+            for session in held.values():
+                session.close()
     return failed
