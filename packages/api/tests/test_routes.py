@@ -108,7 +108,15 @@ def test_a_run_reads_as_detail_events_and_both_report_forms(
     run = queue_upload(api, idp, "readable", bundle).json()["run"]
     path = f"/runs/{run['run_id']}"
     detail = call(api, idp, "GET", path).json()
-    assert set(detail) == {"run", "tasks", "candidate", "pull_request", "publish_request"}
+    assert set(detail) == {
+        "run",
+        "tasks",
+        "candidate",
+        "pull_request",
+        "publish_request",
+        "questions",
+        "damaged",
+    }
     assert detail["run"] == run
     assert detail["tasks"]
     assert detail["candidate"] is None

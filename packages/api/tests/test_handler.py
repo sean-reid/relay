@@ -6,7 +6,9 @@ import pytest
 
 import relay_api.handler as lambda_entry
 from bundle_fixture import Bundle
-from records_fixture import move, submit_run
+from records_fixture import T0, move, submit_run
+from relay_domain.events import Actor, ActorKind
+from relay_domain.questions import AskedQuestion, Asker, QuestionKind, raised
 from relay_domain.states import RunState
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
@@ -130,6 +132,42 @@ def test_a_publish_request_event_is_recorded_for_the_caller(
     )
     assert stale["statusCode"] == 409
     assert json.loads(stale["body"])["error"]["code"] == "stale_version"
+
+
+def test_a_question_is_listed_and_answered_through_the_handler(
+    lambda_environment: None, cloud: Backend
+) -> None:
+    run_id = submit_run(cloud.records, Bundle())
+    asked = raised(
+        AskedQuestion(kind=QuestionKind.SCOPE, text="Go on?", choices=("Yes", "No")),
+        run_id=run_id,
+        task_id="rust-implementation",
+        attempt_id="rust-implementation-1",
+        number=1,
+        position=1,
+        asked_by=Asker.WORKER,
+        at=T0,
+    )
+    cloud.records.ask([asked])
+    listed = json.loads(lambda_entry.handler(event("GET", "/questions"), None)["body"])
+    assert [item["question"]["question_id"] for item in listed["items"]] == [asked.question_id]
+    assert listed["items"][0]["run"]["run_id"] == run_id
+
+    path = f"/runs/{run_id}/questions/{asked.question_id}/answer"
+    response = lambda_entry.handler(
+        event("POST", path, body={"answer": "Yes", "expected_version": 0}), None
+    )
+    assert response["statusCode"] == 200
+    stored = cloud.records.questions(run_id)[0]
+    assert (stored.answer, stored.answered_by) == (
+        "Yes",
+        Actor(kind=ActorKind.OWNER, id=CLAIMS["sub"]),
+    )
+    again = lambda_entry.handler(
+        event("POST", path, body={"answer": "No", "expected_version": 0}), None
+    )
+    assert again["statusCode"] == 409
+    assert json.loads(again["body"])["error"]["code"] == "already_answered"
 
 
 def test_an_event_without_claims_is_a_500(

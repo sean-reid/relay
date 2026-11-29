@@ -15,7 +15,8 @@ MAX_ANSWER = 2000
 Choice = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 TRY_AGAIN = "Try again"
 DROP = "Drop the task"
-QuestionId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,79}$")]
+QUESTION_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,79}$"
+QuestionId = Annotated[str, StringConstraints(pattern=QUESTION_ID_PATTERN)]
 
 
 class QuestionKind(StrEnum):

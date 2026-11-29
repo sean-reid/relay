@@ -78,7 +78,7 @@ function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
   return lines;
 }
 
-export function taskCard(task: RunTask): HTMLElement {
+export function taskCard(task: RunTask, asked: Child = null): HTMLElement {
   const state = task.record?.state ?? "not started";
   const latest = task.attempts.at(-1);
   const passed = latest?.checks.filter((check) => check.outcome === "passed").length ?? 0;
@@ -120,6 +120,7 @@ export function taskCard(task: RunTask): HTMLElement {
         h("span", { class: "count" }, `${passed} of ${task.checks.length}`),
       ),
     task.attempts.length === 0 && h("p", { class: "m" }, "No attempt has started."),
+    asked,
   );
 }
 

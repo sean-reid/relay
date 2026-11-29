@@ -64,6 +64,18 @@ def move[R: (RunRecord, TaskRecord, AttemptRecord)](
     )
 
 
+def damage_run(records: Records, run_id: str, text: str = "{not json") -> None:
+    """Overwrite the stored run record with `text`, which by default does not load."""
+    if isinstance(records, LocalStore):
+        (records._run_directory(run_id) / "run.json").write_text(text)
+        return
+    assert isinstance(records, DynamoRecords)
+    item = records._get(f"RUN#{run_id}", "RUN", 1e12)
+    assert item is not None
+    item["record"] = {"S": text}
+    records.client.put_item(TableName=records.table_name, Item=item)
+
+
 def damage(records: Records, question: Question, text: str = "{not json") -> None:
     """Overwrite the stored question with `text`, which by default does not load."""
     if isinstance(records, LocalStore):
