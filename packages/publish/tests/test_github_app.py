@@ -1,6 +1,5 @@
 import os
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,26 +28,10 @@ from relay_publish.github_app import (
     read_key,
 )
 from relay_publish.publish import Found, PublishError, PullState
+from relay_publish.transport import Api
 
 REPOSITORY = "sean-reid/relay"
 BRANCH = "relay/run-abcd1234"
-
-
-@pytest.fixture
-def github() -> Iterator[FakeGitHub]:
-    fake = FakeGitHub()
-    fake.installed.add(REPOSITORY)
-    fake.start()
-    yield fake
-    fake.stop()
-
-
-@pytest.fixture
-def config(github: FakeGitHub, tmp_path: Path) -> AppConfig:
-    key = tmp_path / "app.pem"
-    key.write_bytes(private_pem(github.key))
-    key.chmod(0o600)
-    return AppConfig(APP_ID, key, github.url)
 
 
 def _no_secret_in(text: str, github: FakeGitHub) -> None:
@@ -250,7 +233,6 @@ def test_a_second_rate_limit_is_an_error_and_is_not_retried_again(github: FakeGi
         Reply(403, "Resource not accessible by integration"),
         Reply(500, "boom", {"Retry-After": "1"}),
         Reply(429, "slow down", {"Retry-After": "3600"}),
-        Reply(403, "Resource not accessible by integration", {"Retry-After": "1"}),
     ],
 )
 def test_nothing_but_a_rate_limit_with_a_short_retry_after_is_retried(
@@ -268,7 +250,7 @@ def test_nothing_but_a_rate_limit_with_a_short_retry_after_is_retried(
 
 
 def test_an_unreachable_api_is_an_error_without_the_token() -> None:
-    pulls = GitHubApp(TOKEN, "http://127.0.0.1:1")
+    pulls = GitHubApp(TOKEN, "http://127.0.0.1:1", sleep=lambda _: None)
     with pytest.raises(PublishError, match="could not be reached") as refused:
         pulls.find(REPOSITORY, BRANCH, "main")
     assert TOKEN not in str(refused.value)
@@ -449,7 +431,7 @@ def test_a_malformed_api_base_is_refused_by_name(base: str) -> None:
 
 @pytest.mark.parametrize("base", ["http://[::1", "http://exa mple.com", "http://127.0.0.1:99999"])
 def test_an_api_base_the_http_client_rejects_is_a_fixed_message(base: str) -> None:
-    pulls = GitHubApp(TOKEN, base)
+    pulls = GitHubApp(TOKEN, base, sleep=lambda _: None)
     with pytest.raises(PublishError, match=r"could not be reached \(\w+\)") as refused:
         pulls.find(REPOSITORY, BRANCH, "main")
     assert TOKEN not in str(refused.value)
@@ -487,3 +469,85 @@ def test_a_fifo_at_the_key_path_is_refused_without_hanging(tmp_path: Path) -> No
     os.mkfifo(fifo, 0o600)
     with pytest.raises(PublishError, match="not a regular file"):
         read_key(fifo)
+
+
+def _hostile(base: str) -> dict[str, str]:
+    host = base.removeprefix("http://")
+    port = int(host.rpartition(":")[2])
+    return {
+        "userinfo": f"http://{host}@evil.example/x",
+        "host prefix": f"http://{host.partition(':')[0]}.evil.example:{port}/x",
+        "port suffix": f"{base}.evil.example/x",
+        "other port": f"http://127.0.0.1:{port + 1}/x",
+        "uppercase scheme, other host": "HTTP://EVIL.EXAMPLE/x",
+        "dot segments": f"{base}/api/../../evil",
+        "encoded slash in userinfo": f"http://{host}%2f@evil.example/x",
+        "encoded slash before host": f"http://evil.example%2f{host}/x",
+        "encoded slash after host": f"{base}%2fapi/x",
+        "encoded dots": f"{base}/api/%2e%2e/evil",
+        "encoded slash after dots": f"{base}/api/..%2fevil",
+        "uppercase encoded dots": f"{base}/api/%2E%2E/evil",
+        "encoded backslash": f"{base}/api/x%5cevil",
+        "literal backslash": f"{base}/api/x\\evil",
+        "double encoded dots": f"{base}/api/%252e%252e/evil",
+        "double encoded slash": f"{base}/api/x%252fevil",
+        "double encoded backslash": f"{base}/api/x%255cevil",
+        "single dot segment": f"{base}/api/./x",
+        "sibling path": f"{base}/apix/x",
+        "base path itself": f"{base}/api",
+    }
+
+
+@pytest.mark.parametrize("name", list(_hostile("http://127.0.0.1:1")))
+def test_an_absolute_url_outside_the_api_is_refused_before_anything_is_sent(
+    github: FakeGitHub, name: str
+) -> None:
+    api = Api(f"{github.url}/api", TOKEN, sleep=lambda _: None)
+    with pytest.raises(PublishError, match="outside its API; nothing was sent"):
+        api.send("GET", _hostile(github.url)[name])
+    assert github.requests == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/../evil",
+        "/x/../../evil",
+        "/%2e%2e/evil",
+        "/..%2fevil",
+        "/%2E%2E/evil",
+        "/x%5cevil",
+        "/x\\evil",
+        "/%252e%252e/evil",
+        "/x%252fevil",
+        "/./x",
+        "/x/..",
+    ],
+)
+def test_a_relative_path_that_climbs_out_or_hides_a_dot_is_refused_before_anything_is_sent(
+    github: FakeGitHub, path: str
+) -> None:
+    api = Api(f"{github.url}/api", TOKEN, sleep=lambda _: None)
+    with pytest.raises(PublishError, match="outside its API; nothing was sent"):
+        api.send("GET", path)
+    assert github.requests == []
+
+
+def test_every_path_the_client_builds_passes_the_check_with_or_without_a_base_path(
+    github: FakeGitHub, config: AppConfig
+) -> None:
+    github.page_size = 2
+    for number in range(5):
+        github.plant(REPOSITORY, BRANCH, "main", "open", f"{number:040d}")
+    session = AppSession(REPOSITORY, config, sleep=lambda _: None)
+    session.find(REPOSITORY, BRANCH, "main")
+    session.pull(REPOSITORY, 1)
+    session.open(REPOSITORY, "relay/another-branch", "main", "A title", "")
+    paths = {seen.path for seen in github.requests}
+    assert len(paths) >= 6
+    assert any("/installation" in path for path in paths)
+    assert any("access_tokens" in path for path in paths)
+    for base in (github.url, f"{github.url}/api"):
+        api = Api(base, TOKEN)
+        for path in paths:
+            assert api._target(path) == f"{base}{path}"

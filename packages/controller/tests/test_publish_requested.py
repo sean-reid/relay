@@ -1,13 +1,14 @@
 """The pass `agentctl publish --requested` makes, over a store, with the GitHub edge stood in."""
 
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
-from fake_github import APP_ID, FakeGitHub, private_pem
+from fake_github import APP_ID, FakeGitHub, Reply, private_pem
 from slice_support import scripted, submit_local_slice
 from typer.testing import CliRunner
 
@@ -18,6 +19,7 @@ from relay_controller.local import carry
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
+from relay_publish.github_app import AppSession, configuration
 from relay_publish.publish import WORKSPACE_REPOSITORY, branch_name
 from relay_store.backend import file_backend
 from relay_store.gitio import GitError
@@ -99,7 +101,9 @@ def tick() -> Callable[[], datetime]:
     return lambda: START + timedelta(days=1, minutes=next(ticks))
 
 
-def go(machine: Machine, remote: str | None = None) -> tuple[bool, list[str], list[str]]:
+def go(
+    machine: Machine, remote: str | None = None, sessions: dict[str, AppSession] | None = None
+) -> tuple[bool, list[str], list[str]]:
     said: list[str] = []
     warned: list[str] = []
     failed = requested.publish_requested(
@@ -109,6 +113,7 @@ def go(machine: Machine, remote: str | None = None) -> tuple[bool, list[str], li
         say=said.append,
         warn=warned.append,
         clock=tick(),
+        sessions=sessions,
     )
     return failed, said, warned
 
@@ -277,3 +282,114 @@ def test_a_failure_that_cannot_be_recorded_does_not_stop_the_pass(
     pending = store.publish_request(broken.run_id)
     assert pending is not None
     assert pending.problem is None
+
+
+def test_a_rate_limit_is_recorded_with_when_to_try_again(machine: Machine) -> None:
+    machine.github.script(Reply(429, "slow down", {"Retry-After": "1500"}))
+    ask(machine, machine.store.run(machine.carried))
+    failed, said, _ = go(machine)
+    assert failed
+    request = machine.store.publish_request(machine.carried)
+    assert request is not None
+    assert request.problem == (
+        "GitHub is limiting how often relay can publish; try again in about 25 minutes."
+    )
+    assert said == [f"{machine.carried}  failed: {request.problem}"]
+    assert machine.store.run(machine.carried).state is RunState.PUBLISHING
+    assert len(machine.github.requests) == 1
+
+
+def test_a_rate_limit_without_a_time_says_so(machine: Machine) -> None:
+    machine.github.script(Reply(403, "You have exceeded a secondary rate limit."))
+    ask(machine, machine.store.run(machine.carried))
+    go(machine)
+    request = machine.store.publish_request(machine.carried)
+    assert request is not None
+    assert request.problem == (
+        "GitHub is limiting how often relay can publish; try again later, as GitHub gave no time."
+    )
+
+
+def test_sessions_the_caller_keeps_share_one_token_across_runs_and_passes(
+    machine: Machine,
+) -> None:
+    second = another(machine, "second", workspace=True)
+    ask(machine, machine.store.run(machine.carried))
+    ask(machine, second)
+    kept: dict[str, AppSession] = {}
+    go(machine, sessions=kept)
+    assert list(kept) == ["OWNER/REPO"]
+    assert len(machine.github.minted) == 1
+    go(machine, sessions=kept)
+    assert len(machine.github.minted) == 1
+
+
+def test_a_pull_request_opened_before_the_connection_dropped_is_found_not_opened_again(
+    machine: Machine,
+) -> None:
+    machine.github.drop_after_create = 1
+    run = machine.store.run(machine.carried)
+    ask(machine, run)
+    failed, said, _ = go(machine)
+    assert failed
+    assert "could not be reached" in said[0]
+    assert len(machine.github.pulls) == 1
+    pushed = subprocess.run(
+        ["git", "-C", str(machine.remote), "rev-parse", f"refs/heads/{branch_name(run.run_id)}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    machine.github.pulls[0]["head"]["sha"] = pushed
+    ask(machine, machine.store.run(machine.carried))
+    failed, said, _ = go(machine)
+    assert not failed, said
+    assert said[0].endswith(machine.github.pulls[0]["html_url"])
+    posts = [seen for seen in machine.github.requests if seen.method == "POST"]
+    assert [seen.path for seen in posts].count(f"/repos/{run.repository}/pulls") == 1
+    assert machine.store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
+
+
+def test_a_session_for_a_repository_the_app_left_is_dropped_from_the_kept_mapping(
+    machine: Machine,
+) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    machine.github.installed.clear()
+    kept: dict[str, AppSession] = {}
+    failed, said, _ = go(machine, sessions=kept)
+    assert failed
+    assert "not installed" in said[0]
+    assert kept == {}
+
+
+def test_a_fake_that_has_stood_for_a_minute_still_publishes_after_a_taken_branch(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 60)
+    run = machine.store.run(machine.carried)
+    branch = f"refs/heads/{branch_name(run.run_id)}"
+    machine.repo.git("push", "--quiet", str(machine.remote), f"HEAD:{branch}")
+
+    def harness_pass() -> tuple[bool, list[str]]:
+        said: list[str] = []
+        failed = requested.publish_requested(
+            file_backend(machine.store.root),
+            OWNER,
+            str(machine.remote),
+            say=said.append,
+            warn=lambda line: None,
+            sessions={run.repository: AppSession(run.repository, configuration(), wall=time.time)},
+        )
+        return failed, said
+
+    ask(machine, run)
+    failed, said = harness_pass()
+    assert failed
+    assert "already has" in said[0]
+    subprocess.run(["git", "-C", str(machine.remote), "update-ref", "-d", branch], check=True)
+    ask(machine, machine.store.run(machine.carried))
+    failed, said = harness_pass()
+    assert not failed, said
+    assert said[0].split()[-1] == machine.github.pulls[0]["html_url"]
+    assert machine.store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
