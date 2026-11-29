@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "PullRequestRef": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "minimum": 1,
+          "title": "Number",
+          "type": "integer"
+        },
+        "url": {
+          "maxLength": 500,
+          "pattern": "^https://\\S+$",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "url"
+      ],
+      "title": "PullRequestRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A run's integration branch. `integration_head` is the commit relay last advanced it to.\n\n`index_body_sha256` is the hash of the index pull request's body as last sent.",
+  "properties": {
+    "index_body_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Index Body Sha256"
+    },
+    "index_pull_request": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "integration_branch": {
+      "title": "Integration Branch",
+      "type": "string"
+    },
+    "integration_head": {
+      "anyOf": [
+        {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Integration Head"
+    },
+    "problem": {
+      "anyOf": [
+        {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "One sentence in the controller's own words about the step that failed. It is bounded and never carries worker output.",
+      "title": "Problem"
+    },
+    "run_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "version",
+    "updated_at",
+    "integration_branch"
+  ],
+  "title": "StackRecord",
+  "type": "object"
+}
