@@ -12,6 +12,7 @@ authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
 dependencies = [
   "relay-domain",
   "relay-store",
+  "relay-publish",
   "pydantic>=2.14.4",
 ]
 
@@ -21,6 +22,7 @@ relay-controller = "relay_controller.main:main"
 [tool.uv.sources]
 relay-domain = { workspace = true }
 relay-store = { workspace = true }
+relay-publish = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/relay_controller"]

@@ -6,6 +6,7 @@ Under the root:
                      directory also holds the run's records
     work/<run id>/   the controller's git repository and working trees for the run
     worker.lock      held by the one relay-worker invocation working this root
+    loop.lock        held by the one controller loop working this root
 """
 
 import contextlib
@@ -58,6 +59,11 @@ class Scratch:
         """The lock excludes workers on this machine only."""
         self.root.mkdir(parents=True, exist_ok=True)
         return self.root / "worker.lock"
+
+    def loop_lock(self) -> Path:
+        """The lock excludes controller loops on this machine only."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        return self.root / "loop.lock"
 
     def recover(self, run_id: str) -> None:
         """Finish any move an interrupted controller left half written in the file journal."""

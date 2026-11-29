@@ -14,7 +14,7 @@ from relay_publish.appconfig import (
     read_key,
 )
 from relay_publish.pacing import Pacer
-from relay_publish.publish import PublishError
+from relay_publish.publish import PublishError, RefusedError
 from relay_publish.transport import Api, ApiError
 
 PERMISSIONS = {"contents": "write", "pull_requests": "write"}
@@ -29,7 +29,7 @@ class _Minted:
     expires_at: float
 
 
-class RepositoryUnavailableError(PublishError):
+class RepositoryUnavailableError(RefusedError):
     """The App is not installed on the repository, or the repository has moved."""
 
 
