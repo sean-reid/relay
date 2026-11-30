@@ -7,6 +7,7 @@ from fastapi import Depends, Request
 
 from relay_api.auth import Authenticate, Principal
 from relay_api.guard import PRINCIPAL
+from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
@@ -17,6 +18,7 @@ class Services:
     records: Records
     inputs: S3Inputs
     evidence: EvidenceStore
+    control: ControlRecords
     authenticate: Authenticate
     version: str
     month_limit_usd: str | None = None

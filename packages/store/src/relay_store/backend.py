@@ -12,6 +12,7 @@ from relay_store.clients import Limits, dynamodb_client, s3_client, s3_evidence_
 from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
+from relay_store.dynamo_outbox import DynamoOutbox
 from relay_store.dynamo_stack import DynamoStack
 from relay_store.errors import StoreError
 from relay_store.evidence import EvidenceStore, FileEvidence
@@ -19,7 +20,9 @@ from relay_store.evidence_s3 import S3Evidence
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore, default_root
 from relay_store.local_control import LocalControl
+from relay_store.local_outbox import LocalOutbox
 from relay_store.local_stack import LocalStack
+from relay_store.outbox import OutboxRecords
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
 from relay_store.scratch import Scratch
@@ -42,6 +45,7 @@ class Backend:
     evidence: EvidenceStore
     stack: StackRecords
     control: ControlRecords
+    outbox: OutboxRecords
 
 
 def file_backend(root: Path) -> Backend:
@@ -54,6 +58,7 @@ def file_backend(root: Path) -> Backend:
         FileEvidence(store.scratch),
         LocalStack(store),
         LocalControl(store),
+        LocalOutbox(store),
     )
 
 
@@ -74,7 +79,13 @@ def cloud_backend(
     inputs = S3Inputs(bucket, s3_client(s3_endpoint, limits), work / "inputs")
     evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint, limits))
     return Backend(
-        records, inputs, Scratch(work), evidence, DynamoStack(records), DynamoControl(records)
+        records,
+        inputs,
+        Scratch(work),
+        evidence,
+        DynamoStack(records),
+        DynamoControl(records),
+        DynamoOutbox(records),
     )
 
 

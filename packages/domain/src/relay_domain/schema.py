@@ -16,6 +16,7 @@ from relay_domain.hashing import manifest_hash
 from relay_domain.leases import Lease
 from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest
+from relay_domain.outbox import Delivery
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.results import SubmittedResult, TaskResult
@@ -46,6 +47,7 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "stack-record": StackRecord,
     "run-control": RunControl,
     "store-control": StoreControl,
+    "delivery": Delivery,
 }
 
 

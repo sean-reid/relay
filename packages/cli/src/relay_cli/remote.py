@@ -65,11 +65,16 @@ class ApiClient:
         body: Any = None,
         headers: Mapping[str, str] | None = None,
         accept: str = "application/json",
+        tries: int = TRIES,
+        timeout: float = TIMEOUT_SECONDS,
     ) -> Reply:
-        """Send a request, repeating after Retry-After on 429 and 503, and return a 2xx reply."""
+        """Send a request, repeating after Retry-After on 429 and 503, and return a 2xx reply.
+
+        `tries` and `timeout` bound a read that must not hold up its caller.
+        """
         url = self._base + path + (f"?{urlencode(params, doseq=True)}" if params else "")
         payload = None if body is None else json.dumps(body, separators=(",", ":")).encode()
-        for attempt in range(1, TRIES + 1):
+        for attempt in range(1, tries + 1):
             sent = {
                 "Authorization": f"Bearer {self._token()}",
                 "Accept": accept,
@@ -83,14 +88,14 @@ class ApiClient:
                     content=payload,
                     headers=sent,
                     limit=MAX_BODY_BYTES,
-                    deadline=DEADLINE_SECONDS,
-                    timeout=TIMEOUT_SECONDS,
+                    deadline=min(DEADLINE_SECONDS, timeout * tries),
+                    timeout=timeout,
                 )
             except TooLargeError as error:
                 raise RemoteError(0, "too_large", str(error)) from None
             except ConnectionError as error:
                 raise RemoteError(0, "unreachable", f"could not reach the API: {error}") from None
-            if reply.status in (429, 503) and attempt < TRIES:
+            if reply.status in (429, 503) and attempt < tries:
                 self._sleep(wait_seconds(reply))
                 continue
             if 200 <= reply.status < 300:
@@ -167,4 +172,11 @@ def report(client: ApiClient, reference: str) -> dict[str, Any]:
     data = client.json("GET", f"/runs/{resolve(client, reference)}/report")
     if not isinstance(data, dict):
         raise RemoteError(200, "bad_reply", "the API answered with something other than a report")
+    return data
+
+
+def detail(client: ApiClient, reference: str) -> dict[str, Any]:
+    data = client.json("GET", f"/runs/{resolve(client, reference)}")
+    if not isinstance(data, dict):
+        raise RemoteError(200, "bad_reply", "the API answered with something other than a run")
     return data
