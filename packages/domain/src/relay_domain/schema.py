@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from relay_domain.acceptance import AcceptanceManifest, bundle_problems
 from relay_domain.bundle import BundleIndex, ContextManifest, Decision, SourceRecord
+from relay_domain.control import RunControl, StoreControl
 from relay_domain.events import Event
 from relay_domain.hashing import manifest_hash
 from relay_domain.leases import Lease
@@ -43,6 +44,8 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "run-summary": RunSummary,
     "milestone-record": MilestoneRecord,
     "stack-record": StackRecord,
+    "run-control": RunControl,
+    "store-control": StoreControl,
 }
 
 

@@ -9,13 +9,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from relay_store.clients import Limits, dynamodb_client, s3_client, s3_evidence_client
+from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
+from relay_store.dynamo_control import DynamoControl
 from relay_store.dynamo_stack import DynamoStack
 from relay_store.errors import StoreError
 from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.evidence_s3 import S3Evidence
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore, default_root
+from relay_store.local_control import LocalControl
 from relay_store.local_stack import LocalStack
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
@@ -38,12 +41,20 @@ class Backend:
     scratch: Scratch
     evidence: EvidenceStore
     stack: StackRecords
+    control: ControlRecords
 
 
 def file_backend(root: Path) -> Backend:
     """The file store: records, inputs, scratch, and evidence all under `root`."""
     store = LocalStore(root)
-    return Backend(store, store, store.scratch, FileEvidence(store.scratch), LocalStack(store))
+    return Backend(
+        store,
+        store,
+        store.scratch,
+        FileEvidence(store.scratch),
+        LocalStack(store),
+        LocalControl(store),
+    )
 
 
 def cloud_backend(
@@ -62,7 +73,9 @@ def cloud_backend(
     records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint, limits))
     inputs = S3Inputs(bucket, s3_client(s3_endpoint, limits), work / "inputs")
     evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint, limits))
-    return Backend(records, inputs, Scratch(work), evidence, DynamoStack(records))
+    return Backend(
+        records, inputs, Scratch(work), evidence, DynamoStack(records), DynamoControl(records)
+    )
 
 
 def _private(directory: Path) -> None:

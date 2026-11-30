@@ -87,6 +87,20 @@ def test_publishing_can_stop_without_merging() -> None:
     )
 
 
+def test_a_run_waiting_on_the_owner_can_be_paused_and_a_paused_one_cannot_wait() -> None:
+    assert RunState.PAUSED in RUN_TRANSITIONS[RunState.NEEDS_INPUT]
+    assert RunState.NEEDS_INPUT not in RUN_TRANSITIONS[RunState.PAUSED]
+    entering = {state for state, targets in RUN_TRANSITIONS.items() if RunState.PAUSED in targets}
+    assert entering == {
+        RunState.QUEUED,
+        RunState.RUNNING,
+        RunState.VERIFYING,
+        RunState.PUBLISHING,
+        RunState.NEEDS_INPUT,
+    }
+    assert RUN_TRANSITIONS[RunState.PAUSED] == {RunState.QUEUED, RunState.CANCELLED}
+
+
 def test_every_live_run_state_can_be_cancelled() -> None:
     for state in RunState:
         if not is_terminal(state):

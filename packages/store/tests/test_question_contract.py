@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from botocore.exceptions import ConnectionClosedError
+from reply_fixture import LosesTheReply
 
 from bundle_fixture import Bundle
 from records_fixture import OWNER, T0, damage, damage_run, submit_run
@@ -320,24 +320,6 @@ def test_two_answers_at_once_leave_one_winner_on_the_file_store(
     assert len(winners) == 1
     assert sum(isinstance(item, AlreadyAnsweredError) for item in outcomes) == 1
     assert store.questions(run_id) == (winners[0],)
-
-
-class LosesTheReply:
-    """A client whose first transaction lands and then reports a dropped connection."""
-
-    def __init__(self, client: Any) -> None:
-        self.client = client
-        self.lost = False
-
-    def transact_write_items(self, **request: Any) -> Any:
-        done = self.client.transact_write_items(**request)
-        if not self.lost:
-            self.lost = True
-            raise ConnectionClosedError(endpoint_url="http://localhost:8000")
-        return done
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.client, name)
 
 
 def test_an_ask_whose_reply_was_lost_is_a_success_and_writes_once(
