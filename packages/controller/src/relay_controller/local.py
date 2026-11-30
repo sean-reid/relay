@@ -8,6 +8,7 @@ from relay_controller import feedback
 from relay_controller.busy import exclusive
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.closing import VERIFIER
 from relay_controller.combine import Combining
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.enduring import Enduring
@@ -21,7 +22,6 @@ from relay_controller.session import (
     CARRIED,
     HELD,
     HOLDER,
-    VERIFIER,
     ControllerError,
     run_branch,
 )
