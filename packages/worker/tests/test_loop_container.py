@@ -26,6 +26,7 @@ from kill_support import (
     evidence_files,
     own_temp,
     quiet,
+    relay_directories,
     sandbox_objects,
     snapshot,
     wait_until,
@@ -210,6 +211,7 @@ def test_a_killed_loop_is_swept_recovered_and_finished_by_the_next_start_and_not
     store: LocalStore,
     submit_one: Callable[..., str],
     tmp_path: Path,
+    net_mode: str,
 ) -> None:
     fake, api_base = provider
     fake.message_at = 1
@@ -230,7 +232,12 @@ def test_a_killed_loop_is_swept_recovered_and_finished_by_the_next_start_and_not
             containers, networks = sandbox_objects()
             dead_containers, dead_networks = containers - before[0], networks - before[1]
             assert dead_containers
-            assert dead_networks
+            if net_mode == "internal":
+                assert dead_networks
+            else:
+                assert not dead_networks
+                folders = temp.glob("relay-sock-*") if temp else relay_directories() - before[2]
+                assert list(folders)
             (killed,) = evidence_files(store, run_id)
             assert (killed["outcome"], killed["held_nanos"]) == ("crashed", 10**9)
 
