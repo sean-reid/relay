@@ -2,8 +2,7 @@
 
 import signal
 import threading
-import warnings
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 
 import pytest
@@ -49,14 +48,21 @@ def _no_signal_handlers_left_by_a_module() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _no_leaked_signal_handlers(request: pytest.FixtureRequest) -> Iterator[None]:
+def _no_leaked_signal_handlers() -> Iterator[None]:
     before = _handlers()
-    threads = set(threading.enumerate())
     yield
-    new = [t.name for t in threading.enumerate() if t not in threads]
-    if new:
-        line = f"{threading.active_count()} active threads, left running: {', '.join(new)}"
-        request.node.add_report_section("teardown", "threads", line)
-        warnings.warn(f"{request.node.nodeid}: {line}", stacklevel=1)
     if leaks := _leaked(before):
         pytest.fail("; ".join(leaks), pytrace=False)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    report = yield
+    if call.when == "call" and report.failed:
+        names = ", ".join(t.name for t in threading.enumerate())
+        state = [f"{sig.name} handler: {handler!r}" for sig, handler in _handlers().items()]
+        state.append(f"{threading.active_count()} live threads: {names}")
+        report.sections.append(("Process state at the failure", "\n".join(state)))
+    return report
