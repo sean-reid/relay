@@ -148,9 +148,8 @@ def test_a_taker_that_read_an_expired_lock_is_refused_when_it_was_released_and_t
         plain.release(first)
         assert plain.take(third, late + timedelta(seconds=1), TTL).version == 0
 
-    slow = DynamoLoopLock(
-        DynamoRecords(dynamo.table_name, Interleaves(dynamodb, release_then_take))
-    )  # type: ignore[arg-type]
+    client: Any = Interleaves(dynamodb, release_then_take)
+    slow = DynamoLoopLock(DynamoRecords(dynamo.table_name, client))
     with pytest.raises(LoopLockHeldError) as refused:
         slow.take(B, late, TTL)
     assert refused.value.host == third.host

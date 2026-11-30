@@ -13,8 +13,8 @@ from relay_store.errors import (
     StoreUnavailableError,
 )
 from relay_store.loop_lock import Held, Holder, LoopLock
-from relay_store.records import Records
 from relay_store.loop_lock_hold import EXPIRED, TAKEN_OVER, TTL, LoopLockHold, holding
+from relay_store.records import Records
 
 
 class Clock:
