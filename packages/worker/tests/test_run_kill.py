@@ -56,17 +56,25 @@ def sandbox_objects() -> tuple[set[str], set[str]]:
     return set(containers), set(networks)
 
 
-def own_temp() -> Path:
-    """A temporary directory for the worker alone, short enough for a unix socket under it."""
-    directory = Path(tempfile.mkdtemp(prefix="u2c2-")).resolve()
-    assert len(str(directory)) + len("/relay-sock-xxxxxxxx/gateway.sock") < SOCKET_LIMIT
-    return directory
+def relay_directories() -> set[Path]:
+    return set(Path(tempfile.gettempdir()).glob("relay-sock-*"))
 
 
-def clean_up(before: tuple[set[str], set[str]], temp: Path) -> None:
+def own_temp() -> Path | None:
+    """A temporary directory for the worker alone, or None when a unix socket under it would pass
+    the path length limit, in which case the worker keeps the system one."""
+    directory = Path(tempfile.mkdtemp(prefix="u2c2-"))
+    if len(str(directory)) + len("/relay-sock-xxxxxxxx/gateway.sock") < SOCKET_LIMIT:
+        return directory
+    directory.rmdir()
+    return None
+
+
+def clean_up(before: tuple[set[str], set[str], set[Path]], temp: Path | None) -> None:
     """Remove what a killed worker left: every labelled container and network that is new since
     `before` (containers first, then networks), until a few quiet seconds show it is creating no
-    more, then the worker's own temporary directory, which holds every directory it made."""
+    more, then its directories: its own temporary directory, or with the system one, the
+    `relay-sock-*` directories that are new since `before`."""
     quiet = 0
     while quiet < 3:
         containers, networks = sandbox_objects()
@@ -77,7 +85,13 @@ def clean_up(before: tuple[set[str], set[str]], temp: Path) -> None:
             docker("network", "rm", name, check=False)
         quiet = 0 if new_containers or new_networks else quiet + 1
         time.sleep(1)
-    shutil.rmtree(temp, ignore_errors=True)
+    for path in [temp] if temp else relay_directories() - before[2]:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def snapshot() -> tuple[set[str], set[str], set[Path]]:
+    containers, networks = sandbox_objects()
+    return containers, networks, relay_directories()
 
 
 @pytest.fixture
@@ -112,7 +126,7 @@ def start_worker(
     run_id: str,
     api_base: str,
     log: Path,
-    temp: Path,
+    temp: Path | None,
 ) -> subprocess.Popen[bytes]:
     with log.open("wb") as sink:
         process = subprocess.Popen(
@@ -131,7 +145,7 @@ def start_worker(
             ],
             stdout=sink,
             stderr=subprocess.STDOUT,
-            env={**os.environ, "TMPDIR": str(temp)},
+            env={**os.environ, **({"TMPDIR": str(temp)} if temp else {})},
         )
     started.append(process)
     return process
@@ -205,7 +219,7 @@ def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
     fake.script = agent_answers(command, REPORT)
     fake.count_at, fake.message_at = hold.get("count_at"), hold.get("message_at")
     run_id = submit_one()
-    before, temp = sandbox_objects(), own_temp()
+    before, temp = snapshot(), own_temp()
     try:
         child = start_worker(workers, store, run_id, api_base, tmp_path / "worker.log", temp)
         if hold:
