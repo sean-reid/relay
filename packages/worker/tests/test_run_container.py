@@ -23,6 +23,8 @@ from relay_cli.main import app
 from relay_controller.container import DockerSandbox
 from relay_controller.container_start import start
 from relay_controller.dockerio import docker
+from relay_domain.control import Wanted
+from relay_domain.events import Actor, ActorKind
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.states import AttemptState, RunState
 from relay_gateway.catalog import load_catalog
@@ -31,6 +33,7 @@ from relay_gateway.fake_provider import USAGE, FakeUpstream
 from relay_gateway.serve import run_app
 from relay_gateway.usage import normalize
 from relay_store.local import LocalStore
+from relay_store.local_control import LocalControl
 from relay_worker.main import main
 from relay_worker.run import Overrides, work_run
 
@@ -56,6 +59,7 @@ ONE_REQUEST = (
 )
 SMALL = Overrides(max_output_tokens=1000).apply()
 SECRET = "sk-ant-provider-secret-for-tests"
+OWNER = Actor(kind=ActorKind.OWNER, id="owner-1")
 
 
 @pytest.fixture
@@ -604,3 +608,27 @@ def test_a_run_that_is_already_being_carried_is_refused(
     assert f"run {run_id} is already being carried" in capsys.readouterr().err
     assert provider[0].sent() == []
     assert store.run(run_id).state is RunState.QUEUED
+
+
+@pytest.mark.parametrize(
+    ("wanted", "state"),
+    [(Wanted.PAUSED, RunState.PAUSED), (Wanted.CANCELLED, RunState.CANCELLED)],
+)
+def test_a_request_asked_before_the_command_is_applied_and_nothing_is_worked(
+    provider: tuple[FakeUpstream, str],
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    container_calls: dict[str, Any],
+    wanted: Wanted,
+    state: RunState,
+) -> None:
+    fake, api_base = provider
+    run_id = submit_one()
+    LocalControl(store).request(run_id, wanted, OWNER, store.run(run_id).submitted_at)
+
+    assert command(store, run_id, api_base) == 0
+
+    assert store.run(run_id).state is state
+    assert container_calls["agent"] == 0
+    assert store.attempts(run_id, "api") == ()
+    assert fake.requests == []

@@ -12,6 +12,7 @@ from pathlib import Path
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_controller.loop_main import add_loop_options
+from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
 from relay_domain.states import RunState
 from relay_store.backend import open_backend
@@ -156,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
                 ignore_damaged_evidence=args.ignore_damaged_evidence,
                 identity=args.commit_as,
                 candidate_scan=parse_command(args.candidate_scan),
+                control=backend.control,
             )
         lines = attempt_lines(backend.records, backend.evidence, record.run_id)
     except KeyboardInterrupt:
@@ -172,4 +174,4 @@ def main(argv: list[str] | None = None) -> int:
         lines = [*waiting_lines(workability(backend.records, record), record.run_id), *lines]
     for line in lines:
         print(line)
-    return 0 if record.state is RunState.PUBLISHING else 1
+    return 0 if record.state in ASKED_FOR else 1
