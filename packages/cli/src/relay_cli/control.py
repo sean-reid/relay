@@ -1,0 +1,287 @@
+"""Ask for a run to be paused, resumed, or cancelled, or for the whole store to be paused.
+
+These record a request. The CLI never moves a run; the controller applies the request later.
+"""
+
+import getpass
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any, NamedTuple, NoReturn
+
+import typer
+
+from relay_cli.login_commands import AuthDirOption
+from relay_cli.options import RunArgument, StoreOption
+from relay_cli.remote import ApiClient, RemoteError, load
+from relay_cli.remote import resolve as remote_resolve
+from relay_cli.remote_commands import ApiUrlOption, client_for, refused
+from relay_domain.control import RunControl, Wanted, pending
+from relay_domain.events import Actor, ActorKind
+from relay_store.backend import Backend, file_backend
+from relay_store.errors import (
+    CancellingError,
+    ControlTimeError,
+    DamagedControlError,
+    NotLiveError,
+    NotPausedError,
+    StoreError,
+)
+from relay_store.local import default_root
+from relay_store.records import resolve
+from relay_store.report import OWNER_ZONE
+
+VERBS = {Wanted.PAUSED: "pause", Wanted.RUNNING: "resume", Wanted.CANCELLED: "cancel"}
+STAYS = {
+    Wanted.PAUSED: "until then the run goes on",
+    Wanted.RUNNING: "until then the run stays as it is",
+    Wanted.CANCELLED: "until then the run goes on",
+}
+REFUSALS = {
+    "run_finished": "the run has ended; nothing can be asked of it",
+    "cancelling": "a cancel is already asked for this run, so it cannot be paused or resumed",
+    "not_paused": "the run is not paused and has no pause waiting, so there is nothing to resume",
+    "clock": "the store's last change is dated after now; check this machine's clock",
+    "damaged_control": "the stored control cannot be read; nothing was changed",
+}
+LOCAL_REFUSALS: dict[type[StoreError], str] = {
+    NotLiveError: "run_finished",
+    CancellingError: "cancelling",
+    NotPausedError: "not_paused",
+    ControlTimeError: "clock",
+    DamagedControlError: "damaged_control",
+}
+ALL = typer.Option("--all", help="Every run in the store, not one run.")
+
+
+class Asked(NamedTuple):
+    view: dict[str, Any]
+    changed: bool
+
+
+def interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def when(stamp: str) -> str:
+    return datetime.fromisoformat(stamp).astimezone(OWNER_ZONE).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def run_view(backend: Backend, control: RunControl) -> dict[str, Any]:
+    state = backend.records.run(control.run_id).state
+    return {**control.model_dump(mode="json"), "pending": pending(control, state)}
+
+
+def _refuse(code: str) -> NoReturn:
+    typer.echo(REFUSALS[code], err=True)
+    raise typer.Exit(1)
+
+
+def _attempt(client: ApiClient | None, action: Callable[[], Asked]) -> Asked:
+    try:
+        if client is None:
+            return action()
+        with refused():
+            try:
+                return action()
+            except RemoteError as error:
+                if error.code in REFUSALS:
+                    _refuse(error.code)
+                raise
+    except tuple(LOCAL_REFUSALS) as error:
+        _refuse(LOCAL_REFUSALS[type(error)])
+    except (StoreError, OSError, ValueError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
+
+
+def _confirm(run_id: str) -> None:
+    if not interactive():
+        typer.echo("cancel asks for confirmation and there is no terminal; pass --yes", err=True)
+        raise typer.Exit(2)
+    if not typer.confirm(f"ask for run {run_id} to be cancelled?"):
+        typer.echo("nothing was recorded")
+        raise typer.Exit(1)
+
+
+def _post(client: ApiClient, path: str) -> Asked:
+    reply = client.call("POST", path)
+    return Asked(load(reply), reply.status == 202)
+
+
+def _record(
+    context: typer.Context,
+    wanted: Wanted,
+    run: str,
+    store: Path | None,
+    api_url: str | None,
+    auth_dir: Path | None,
+    confirmed: bool,
+) -> None:
+    client = client_for(context, store, api_url, auth_dir)
+    backend = None if client is not None else file_backend(store or default_root())
+    actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
+
+    def action() -> Asked:
+        if client is not None:
+            run_id = remote_resolve(client, run)
+        else:
+            assert backend is not None
+            run_id = resolve(backend.records, run)
+        if wanted is Wanted.CANCELLED and not confirmed:
+            _confirm(run_id)
+        if client is not None:
+            return _post(client, f"/runs/{run_id}/{VERBS[wanted]}")
+        assert backend is not None
+        decided = backend.control.request(run_id, wanted, actor, datetime.now(UTC))
+        return Asked(run_view(backend, decided.control), decided.changed)
+
+    asked = _attempt(client, action)
+    view = asked.view
+    verb = VERBS[wanted]
+    if not asked.changed:
+        later = ", not applied yet" if view["pending"] else ""
+        asked_at = when(view["requested_at"])
+        typer.echo(f"{verb} was already asked for run {view['run_id']} {asked_at}{later}")
+        return
+    typer.echo(f"{verb} recorded for run {view['run_id']}")
+    if not view["pending"]:
+        typer.echo("the run needs no change, so the controller has nothing to apply")
+        return
+    after = "; the attempt in progress, if any, finishes first" if wanted is Wanted.PAUSED else ""
+    typer.echo(f"the controller applies it at its next step{after}; {STAYS[wanted]}")
+
+
+def _hold(
+    context: typer.Context,
+    paused: bool,
+    store: Path | None,
+    api_url: str | None,
+    auth_dir: Path | None,
+) -> None:
+    client = client_for(context, store, api_url, auth_dir)
+    actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
+
+    def action() -> Asked:
+        if client is not None:
+            return _post(client, f"/control/{'pause' if paused else 'resume'}")
+        decided = file_backend(store or default_root()).control.set_store(
+            paused, actor, datetime.now(UTC)
+        )
+        return Asked(decided.control.model_dump(mode="json"), decided.changed)
+
+    asked = _attempt(client, action)
+    verb = "pause" if paused else "resume"
+    if not asked.changed:
+        typer.echo(f"the store was already {'paused' if paused else 'not paused'}")
+        return
+    typer.echo(f"{verb} recorded for the whole store")
+    typer.echo("the controller applies it at its next step; until then runs go on")
+
+
+def pause(
+    context: typer.Context,
+    run: Annotated[str | None, typer.Argument(help="Run id, or the start of one.")] = None,
+    every: Annotated[bool, ALL] = False,
+    store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
+) -> None:
+    """Ask for a run, or with --all the whole store, to be paused. Only records the request."""
+    _one_or_all(context, Wanted.PAUSED, run, every, store, api_url, auth_dir)
+
+
+def resume(
+    context: typer.Context,
+    run: Annotated[str | None, typer.Argument(help="Run id, or the start of one.")] = None,
+    every: Annotated[bool, ALL] = False,
+    store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
+) -> None:
+    """Ask for a paused run, or with --all the whole store, to go on. Only records the request."""
+    _one_or_all(context, Wanted.RUNNING, run, every, store, api_url, auth_dir)
+
+
+def cancel(
+    context: typer.Context,
+    run: RunArgument,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
+    store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
+) -> None:
+    """Ask for a run to be cancelled. Only records the request."""
+    _record(context, Wanted.CANCELLED, run, store, api_url, auth_dir, yes)
+
+
+def _one_or_all(
+    context: typer.Context,
+    wanted: Wanted,
+    run: str | None,
+    every: bool,
+    store: Path | None,
+    api_url: str | None,
+    auth_dir: Path | None,
+) -> None:
+    if (run is not None) == every:
+        typer.echo("give a run, or --all and no run", err=True)
+        raise typer.Exit(2)
+    if run is None:
+        _hold(context, wanted is Wanted.PAUSED, store, api_url, auth_dir)
+    else:
+        _record(context, wanted, run, store, api_url, auth_dir, True)
+
+
+def _read(client: ApiClient, path: str) -> dict[str, Any]:
+    data = client.json("GET", path)
+    if not isinstance(data, dict):
+        raise RemoteError(200, "bad_reply", "the API answered with something other than a record")
+    return data
+
+
+def store_pause(client: ApiClient | None, backend: Backend | None) -> str | None:
+    """'pause asked' and when, while the store is paused, else None."""
+    try:
+        if client is not None:
+            held = _read(client, "/control")
+        else:
+            assert backend is not None
+            held = backend.control.store_control().model_dump(mode="json")
+    except (StoreError, RemoteError, OSError) as error:
+        if not isinstance(error, RemoteError) or error.status != 404:
+            typer.echo(f"the store's pause was not read: {error}", err=True)
+        return None
+    return f"pause asked {when(held['changed_at'])}" if held["paused"] else None
+
+
+def run_pending(client: ApiClient | None, backend: Backend | None, run_id: str) -> str | None:
+    """A line for the run's stored request while the controller has still to apply it."""
+    try:
+        if client is not None:
+            held = _read(client, f"/runs/{run_id}").get("control")
+        else:
+            assert backend is not None
+            control = backend.control.control(run_id)
+            held = None if control is None else run_view(backend, control)
+    except (StoreError, RemoteError, OSError) as error:
+        if not isinstance(error, RemoteError) or error.status != 404:
+            typer.echo(f"the run's control was not read: {error}", err=True)
+        return None
+    if not isinstance(held, dict) or not held.get("pending"):
+        return None
+    return f"{VERBS[Wanted(held['wanted'])]} asked {when(held['requested_at'])}, not applied yet"
+
+
+def status_notes(client: ApiClient | None, backend: Backend | None, run_id: str) -> str:
+    """The lines `status` adds under the report: a request still to be applied, a paused store."""
+    notes = [
+        f"{label}{line}"
+        for label, line in (
+            ("control    ", run_pending(client, backend, run_id)),
+            ("store      ", store_pause(client, backend)),
+        )
+        if line
+    ]
+    return "".join(f"{note}\n" for note in notes)

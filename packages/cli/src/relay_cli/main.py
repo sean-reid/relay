@@ -11,6 +11,7 @@ from typing import Annotated, Any
 import typer
 
 from relay_cli.config import ENV_FILE_META_KEY
+from relay_cli.control import cancel, pause, resume, status_notes, store_pause
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
 from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_cli.prepare import prepare as prepare_bundle
@@ -66,6 +67,9 @@ app.command()(logout)
 app.command()(whoami)
 app.command()(questions)
 app.command()(answer)
+app.command()(pause)
+app.command()(resume)
+app.command()(cancel)
 
 
 @app.command()
@@ -164,7 +168,11 @@ def status(
     auth_dir: AuthDirOption = None,
 ) -> None:
     """Show where a run stands."""
-    typer.echo(reports.status(_report(context, run, store, api_url, auth_dir)), nl=False)
+    data = _report(context, run, store, api_url, auth_dir)
+    client = client_for(context, store, api_url, auth_dir)
+    backend = None if client is not None else _open(store)
+    notes = status_notes(client, backend, data["run"]["run_id"])
+    typer.echo(reports.status(data) + notes, nl=False)
 
 
 @app.command()
@@ -330,6 +338,10 @@ def runs(
     try:
         client = client_for(context, store, api_url, auth_dir)
         backend = None if client is not None else _open(store)
+        with refused():
+            banner = store_pause(client, backend)
+        if banner is not None:
+            typer.echo(f"store {banner}")
         cursor = before
         while True:
             if client is not None:
