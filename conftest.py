@@ -4,6 +4,7 @@ import signal
 import threading
 from collections.abc import Generator, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,12 +28,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.xdist_group(group))
 
 
-def _leaked(before: dict[signal.Signals, object]) -> list[str]:
-    return [
-        f"{sig.name} handler left behind: {signal.getsignal(sig)!r} (was {old!r})"
-        for sig, old in before.items()
-        if signal.getsignal(sig) != old
-    ]
+def _leaked(before: dict[signal.Signals, Any]) -> list[str]:
+    leaks = []
+    for sig, old in before.items():
+        now = signal.getsignal(sig)
+        if now == old:
+            continue
+        leaks.append(f"{sig.name} handler left behind: {now!r} (was {old!r})")
+        restorable = callable(old) or old in (signal.SIG_DFL, signal.SIG_IGN)
+        if restorable and threading.current_thread() is threading.main_thread():
+            signal.signal(sig, old)
+    return leaks
 
 
 def _handlers() -> dict[signal.Signals, object]:
@@ -40,11 +46,14 @@ def _handlers() -> dict[signal.Signals, object]:
 
 
 @pytest.fixture(autouse=True, scope="module")
-def _no_signal_handlers_left_by_a_module() -> Iterator[None]:
+def _no_signal_handlers_left_by_a_module(request: pytest.FixtureRequest) -> Iterator[None]:
     before = _handlers()
     yield
     if leaks := _leaked(before):
-        pytest.fail("; ".join(leaks), pytrace=False)
+        pytest.fail(
+            f"module- or fixture-scope leak in {request.module.__name__}: " + "; ".join(leaks),
+            pytrace=False,
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -61,8 +70,11 @@ def pytest_runtest_makereport(
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
     report = yield
     if call.when == "call" and report.failed:
-        names = ", ".join(t.name for t in threading.enumerate())
-        state = [f"{sig.name} handler: {handler!r}" for sig, handler in _handlers().items()]
-        state.append(f"{threading.active_count()} live threads: {names}")
-        report.sections.append(("Process state at the failure", "\n".join(state)))
+        try:
+            names = ", ".join(t.name for t in threading.enumerate())
+            state = [f"{sig.name} handler: {handler!r}" for sig, handler in _handlers().items()]
+            state.append(f"{threading.active_count()} live threads: {names}")
+            report.sections.append(("Process state at the failure", "\n".join(state)))
+        except Exception:
+            pass
     return report
