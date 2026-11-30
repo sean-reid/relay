@@ -13,7 +13,7 @@ RUN = "0194f5a0-0000-7000-8000-000000000001"
 LATER = Actor(kind=ActorKind.OWNER, id="phone")
 
 NEW, SAME = "new", "same"
-LIVE, PAUSED, ENDED = "live", "paused", "ended"
+LIVE, PAUSED, ENDED, CANCELLED_RUN = "live", "paused", "ended", "cancelled run"
 ERRORS = {
     "not live": NotLiveError,
     "cancelling": CancellingError,
@@ -58,11 +58,22 @@ TABLE = {
     (Wanted.CANCELLED, Wanted.RUNNING, ENDED): "not live",
     (Wanted.CANCELLED, Wanted.CANCELLED, LIVE): SAME,
     (Wanted.CANCELLED, Wanted.CANCELLED, PAUSED): SAME,
-    (Wanted.CANCELLED, Wanted.CANCELLED, ENDED): SAME,
+    (Wanted.CANCELLED, Wanted.CANCELLED, ENDED): "not live",
+}
+
+
+TABLE |= {
+    (wanted, held, CANCELLED_RUN): (
+        SAME if wanted is held is Wanted.CANCELLED else TABLE[(wanted, held, ENDED)]
+    )
+    for wanted in Wanted
+    for held in HELD
 }
 
 
 def kind(state: RunState) -> str:
+    if state is RunState.CANCELLED:
+        return CANCELLED_RUN
     if is_terminal(state):
         return ENDED
     return PAUSED if state is RunState.PAUSED else LIVE

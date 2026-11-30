@@ -125,8 +125,9 @@ def _item(pk: str, record: RunControl | StoreControl, version: int, token: str) 
 
 def _run_control(item: Item) -> RunControl:
     try:
+        _require_stamps(item)
         record = RunControl.model_validate_json(item["record"]["S"])
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, TypeError):
         raise _damaged(item) from None
     if item["pk"]["S"] != run_pk(record.run_id):
         raise _damaged(item)
@@ -135,9 +136,16 @@ def _run_control(item: Item) -> RunControl:
 
 def _store_control(item: Item) -> StoreControl:
     try:
+        _require_stamps(item)
         return StoreControl.model_validate_json(item["record"]["S"])
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, TypeError):
         raise _damaged(item) from None
+
+
+def _require_stamps(item: Item) -> None:
+    """Raise unless the item carries a numeric `version` and a `token`."""
+    int(item["version"]["N"])
+    item["token"]["S"]
 
 
 def _damaged(item: Item) -> DamagedControlError:

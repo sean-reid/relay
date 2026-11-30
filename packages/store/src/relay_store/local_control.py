@@ -60,13 +60,13 @@ class LocalControl:
 
 def _read_run(path: Path) -> RunControl | None:
     try:
-        text = path.read_text("utf-8")
+        data = path.read_bytes()
     except FileNotFoundError:
         return None
     except OSError as error:
         raise _damaged(path) from error
     try:
-        record = RunControl.model_validate_json(text)
+        record = RunControl.model_validate_json(data.decode("utf-8"))
     except ValueError as error:
         raise _damaged(path) from error
     if record.run_id != path.parent.name:
@@ -76,13 +76,13 @@ def _read_run(path: Path) -> RunControl | None:
 
 def _read_store(path: Path) -> StoreControl:
     try:
-        text = path.read_text("utf-8")
+        data = path.read_bytes()
     except FileNotFoundError:
         return NEVER_PAUSED
     except OSError as error:
         raise _damaged(path) from error
     try:
-        return StoreControl.model_validate_json(text)
+        return StoreControl.model_validate_json(data.decode("utf-8"))
     except ValueError as error:
         raise _damaged(path) from error
 

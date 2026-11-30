@@ -175,7 +175,20 @@ def test_nothing_is_asked_of_an_ended_run_but_a_repeated_cancel(
     assert not pending(control.control(run_id), RunState.CANCELLED)
 
 
-def test_a_run_that_ended_on_its_own_takes_no_request(
+@pytest.mark.parametrize("ending", [RunState.FAILED, RunState.INCOMPLETE])
+def test_a_run_that_ended_on_its_own_takes_no_request_even_a_second_cancel(
+    records: Records, control: ControlRecords, bundle: Bundle, ending: RunState
+) -> None:
+    run = submit_run(records, bundle, key="ended")
+    go(records, run, RunState.RUNNING)
+    control.request(run, CANCELLED, PHONE, at(1))
+    go(records, run, ending, 2)
+    for wanted in Wanted:
+        with pytest.raises(NotLiveError):
+            control.request(run, wanted, PHONE, at(3))
+
+
+def test_a_run_that_ended_without_a_control_takes_no_request(
     records: Records, control: ControlRecords, bundle: Bundle
 ) -> None:
     run = submit_run(records, bundle, key="ended")

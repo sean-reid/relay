@@ -293,3 +293,25 @@ def test_the_spans_of_a_run_feed_its_deadline() -> None:
     assert effective_deadline(T0, HOURS, [], at(200), holds) == T0 + timedelta(
         hours=HOURS, minutes=60
     )
+
+
+def test_a_closed_hold_blocks_expiry_only_until_it_ends() -> None:
+    edge = HOURS * 60
+    holds = [hold(edge - 10, edge + 30)]
+    assert not expired(T0, HOURS, [], at(edge), holds)
+    assert not expired(T0, HOURS, [], at(edge + 29), holds)
+    assert not expired(T0, HOURS, [], at(edge + 39), holds)
+    assert expired(T0, HOURS, [], at(edge + 40), holds)
+
+
+def test_a_leave_from_paused_with_no_entry_event_opens_nothing() -> None:
+    log = run_events((RunState.RUNNING, 1), (RunState.PAUSED, 10), (RunState.QUEUED, 25))
+    assert pause_spans(log[2:]) == ()
+
+
+def test_two_events_of_one_version_make_one_span_per_pair_in_the_order_given() -> None:
+    log = run_events((RunState.RUNNING, 1), (RunState.PAUSED, 10), (RunState.QUEUED, 25))
+    same = log[1].model_copy(update={"new_version": log[2].new_version})
+    spans = pause_spans([log[0], same, log[2]])
+    assert spans == ((at(10), at(25)),)
+    assert pause_spans([log[0], log[2], same]) == ((at(10), None),)

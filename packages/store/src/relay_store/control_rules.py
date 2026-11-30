@@ -21,12 +21,17 @@ def decide_run(
 
     The run's version plays no part: it changes with every move, and the rule is idempotent
     instead. An unknown run is the store's to refuse before it calls this. Asking for what is
-    held changes nothing, except a resume, which also needs the run to be paused, and nothing
-    is asked of an ended run but a repeated cancel. A pause of a run that is paused with nothing
-    held is recorded, since there is no control to return.
+    held changes nothing, except a resume, which also needs the run to be paused. Nothing is
+    asked of an ended run but a repeated cancel of one that ended cancelled. A pause of a run
+    that is paused with nothing held is recorded, since there is no control to return.
     """
     wanting = None if held is None else held.wanted
-    if wanted is Wanted.CANCELLED and held is not None and wanting is Wanted.CANCELLED:
+    if (
+        wanted is Wanted.CANCELLED
+        and held is not None
+        and wanting is wanted
+        and (state is RunState.CANCELLED or not is_terminal(state))
+    ):
         return Decided(held, False)
     if is_terminal(state):
         raise NotLiveError(f"run {run_id} is {state.value}")
