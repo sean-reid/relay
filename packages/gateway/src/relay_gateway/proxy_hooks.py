@@ -1,6 +1,5 @@
 """LiteLLM callbacks that admit each request against the ledger and settle it afterward."""
 
-import asyncio
 import json
 import re
 from collections.abc import AsyncGenerator, Mapping
@@ -83,7 +82,7 @@ class RelayHooks(CustomLogger):
 
         self._admitted[request_id] = binding
         try:
-            await asyncio.to_thread(gateway.ledger.mark_sent, request_id)
+            gateway.ledger.mark_sent(request_id)
             self._audit(
                 "admitted",
                 binding,
