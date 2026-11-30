@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Sends one Pushover message saying which unit failed and which release the box is on; never fails.
+set -uo pipefail
+
+LIB=${RELAY_LIB:-/usr/local/lib/relay}
+# shellcheck source=relay-host-lib.sh
+. "$LIB/relay-host-lib.sh"
+
+main() {
+  local unit=${1:-} release
+  [[ $unit =~ ^[A-Za-z0-9@._-]+$ ]] || {
+    log "no unit name, nothing to send"
+    return 0
+  }
+  release=$(current_release)
+  pushover "relay host update failed" "The unit $unit failed. The worker starts on release ${release:-none}."
+}
+
+main "$@" || true
+exit 0

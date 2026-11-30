@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Applies security updates and the container runtime's own, rebooting at most once per boot when needed.
+set -euo pipefail
+
+LIB=${RELAY_LIB:-/usr/local/lib/relay}
+# shellcheck source=relay-host-lib.sh
+. "$LIB/relay-host-lib.sh"
+
+OS_RELEASE=/relay/host/os_release
+MAX_AGE=${RELAY_OS_MAX_AGE:-72000}
+PACKAGES=(docker containerd runc amazon-ssm-agent)
+BOOT_ID_FILE=${RELAY_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}
+REBOOT_WAIT=${RELAY_REBOOT_WAIT:-120}
+STAMP=$RELAY_STATE_DIR/os-update.stamp
+REBOOT_MARK=$RELAY_STATE_DIR/os-update.reboot-boot-id
+
+fresh() {
+  local last now
+  [[ -f $STAMP ]] || return 1
+  last=$(<"$STAMP")
+  [[ $last =~ ^[0-9]+$ ]] || return 1
+  now=$(date +%s)
+  ((now - last < MAX_AGE))
+}
+
+release() {
+  local value rc=0
+  value=$(ssm_get "$OS_RELEASE") || rc=$?
+  case $rc in
+    0) printf '%s\n' "$value" ;;
+    3) echo latest ;;
+    *) die "cannot read $OS_RELEASE" ;;
+  esac
+}
+
+reboot_needed() {
+  local rc=0
+  dnf needs-restarting -r >/dev/null 2>&1 || rc=$?
+  ((rc == 1))
+}
+
+main() {
+  mkdir -p "$RELAY_STATE_DIR"
+  take_lock "$RELAY_STATE_DIR/os-update.lock"
+  if fresh; then
+    log "last update is under $((MAX_AGE / 3600)) hours old, skipping"
+    return 0
+  fi
+  local rel boot
+  rel=$(release)
+  [[ $rel =~ ^[A-Za-z0-9._-]+$ ]] || die "$OS_RELEASE is not a release name"
+  log "upgrading against release $rel"
+  dnf upgrade --security -y --releasever="$rel"
+  dnf upgrade -y --releasever="$rel" "${PACKAGES[@]}"
+  date +%s >"$STAMP.new"
+  mv -f "$STAMP.new" "$STAMP"
+  boot=$(<"$BOOT_ID_FILE")
+  if reboot_needed; then
+    if [[ -f $REBOOT_MARK && $(<"$REBOOT_MARK") == "$boot" ]]; then
+      log "a reboot is needed but this boot already asked for one"
+      return 0
+    fi
+    printf '%s\n' "$boot" >"$REBOOT_MARK"
+    log "rebooting to finish the update"
+    systemctl reboot --no-block
+    sleep "$REBOOT_WAIT"
+  fi
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"

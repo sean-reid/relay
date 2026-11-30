@@ -1,0 +1,19 @@
+# Moves relay to the release named in SSM at each start, building any changed images first.
+[Unit]
+Description=relay code update
+After=network-online.target relay-fetch-secrets.service relay-update-os.service docker.service
+Wants=network-online.target relay-fetch-secrets.service relay-update-os.service docker.service
+Before=relay-worker.service
+RequiresMountsFor=/data
+OnFailure=relay-notify@%n.service
+
+[Service]
+Type=oneshot
+User=relay
+Group=relay
+Environment=HOME=/data/relay/home
+ExecStart=/usr/local/sbin/relay-update-code
+TimeoutStartSec=15000
+
+[Install]
+WantedBy=multi-user.target

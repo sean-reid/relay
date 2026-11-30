@@ -1,0 +1,9 @@
+# Sends the owner a phone notice that the unit named by the instance failed.
+[Unit]
+Description=relay failure notice for %i
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/run/relay/env
+ExecStart=/usr/local/sbin/relay-notify %i
+TimeoutStartSec=15
