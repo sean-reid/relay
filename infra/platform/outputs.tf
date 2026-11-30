@@ -8,6 +8,11 @@ output "dashboard_domain" {
   value       = aws_cloudfront_distribution.dashboard.domain_name
 }
 
+output "dashboard_url" {
+  description = "HTTPS address of the dashboard, for RELAY_DASHBOARD_URL."
+  value       = "https://${aws_cloudfront_distribution.dashboard.domain_name}/"
+}
+
 output "dashboard_bucket" {
   description = "Bucket the dashboard assets are uploaded to."
   value       = aws_s3_bucket.dashboard.id
