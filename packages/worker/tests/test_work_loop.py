@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from journal_support import leave_killed, sent, settled
+from loop_cycles import SMALL_ROUTES
 from loop_harness import ANSWERED, RESERVED, Machine, states
 from loop_harness import machine as machine
 from loop_harness import submit as submit
@@ -68,7 +69,7 @@ def test_an_attempt_after_the_clock_enters_the_next_month_is_charged_there(
     machine: Machine, two_runs: tuple[str, str]
 ) -> None:
     machine.after_post = lambda call: machine.clock.jump(timedelta(minutes=20))
-    machine.run(month_limit_usd=Decimal("0.03"))
+    machine.run(month_limit_usd=Decimal("0.03"), routes=SMALL_ROUTES)
     first, second = machine.worked()
     assert machine.evidence(first)[0]["month"] == "2026-11"
     assert machine.evidence(second)[0]["month"] == "2026-12"
@@ -84,7 +85,7 @@ def test_a_spent_month_refuses_the_next_request_in_it(
 ) -> None:
     limit = Decimal("0.03")
     assert limit * 10**9 < ANSWERED + RESERVED
-    machine.run(month_limit_usd=limit)
+    machine.run(month_limit_usd=limit, routes=SMALL_ROUTES)
     first, second = machine.worked()
     refused = machine.evidence(second)[0]
     assert (refused["refusal_reason"], refused["refusal_scope"]) == ("funds", "month:2026-11")
@@ -96,10 +97,10 @@ def test_a_restart_counts_what_the_first_process_spent_once(
 ) -> None:
     limit = Decimal("0.03")
     first = submit("one")
-    machine.run(month_limit_usd=limit)
+    machine.run(month_limit_usd=limit, routes=SMALL_ROUTES)
     assert machine.evidence(first)[0]["ledger_nanos"] == ANSWERED
     second = submit("two")
-    machine.run(month_limit_usd=limit)
+    machine.run(month_limit_usd=limit, routes=SMALL_ROUTES)
     gateway = machine.gateways[1]
     assert gateway.ledger.allowance(month_scope("2026-11")).settled == ANSWERED
     refused = machine.evidence(second)[0]

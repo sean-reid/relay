@@ -11,6 +11,8 @@ from slice_support import OWNER, T0
 from bundle_fixture import seam
 from relay_controller.busy import exclusive
 from relay_controller.control import DAMAGED, DAMAGED_STORE
+from relay_controller.held import MONTH_ACTOR
+from relay_controller.holds import Hold
 from relay_controller.local import carry
 from relay_controller.loop_control import Owner, control_key
 from relay_controller.scripted import ScriptedWorker
@@ -201,6 +203,50 @@ def test_nothing_is_requested_or_published_while_the_store_is_paused(shop: Shop)
     hold_store(shop, False)
     shop.until(lambda: shop.state(asked) is RunState.COMPLETED_WITH_PR)
     assert len(shop.pulls(asked)) == 1
+
+
+def test_a_store_paused_for_the_month_limit_publishes_but_starts_nothing(shop: Shop) -> None:
+    shop.loop()
+    finished, waiting = submit_in_order(shop, "one", "two")
+    shop.wall.jump(timedelta(seconds=5))
+    carry(
+        *seam(shop.records),
+        finished,
+        shop.worker,
+        shop.wall,
+        scripted=True,
+        control=shop.backend.control,
+    )
+    assert shop.state(finished) is RunState.PUBLISHING
+    shop.backend.control.set_store(True, MONTH_ACTOR, shop.wall())
+    attempts = count_attempts(shop)
+
+    def hold(run: RunRecord, now: Any) -> Hold | None:
+        return Hold("the month is spent", now + HOUR) if run.run_id == waiting else None
+
+    shop.until(lambda: shop.state(finished) is RunState.COMPLETED_WITH_PR, before_carry=hold)
+    assert attempts == []
+    assert shop.state(waiting) is RunState.QUEUED
+    assert len(shop.pulls(finished)) == 1
+
+
+def test_an_owner_pause_on_top_of_the_month_limit_stops_publishing_again(shop: Shop) -> None:
+    shop.loop()
+    (finished,) = submit_in_order(shop, "one")
+    carry(
+        *seam(shop.records),
+        finished,
+        shop.worker,
+        shop.wall,
+        scripted=True,
+        control=shop.backend.control,
+    )
+    shop.backend.control.set_store(True, MONTH_ACTOR, shop.wall())
+    hold_store(shop, True)
+    assert shop.backend.control.store_control().changed_by == OWNER
+    shop.cycles(10)
+    assert shop.records.publish_request(finished) is None
+    assert shop.pulls() == []
 
 
 def test_a_pause_that_starts_during_a_carry_stops_the_publish_request_in_the_same_cycle(

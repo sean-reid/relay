@@ -39,11 +39,13 @@ class FakeUpstream:
         self.requests: list[dict[str, Any]] = []
         self.disconnects = 0
         self.responder: Responder | None = None
+        self.failing: tuple[int, str] | None = None
         self._serial = 0
         self.app = Starlette(
             routes=[
                 Route("/v1/messages", self._messages, methods=["POST"]),
                 Route("/v1/messages/count_tokens", self._count, methods=["POST"]),
+                Route("/v1/models", self._models, methods=["GET"]),
             ]
         )
 
@@ -62,14 +64,32 @@ class FakeUpstream:
     def sent(self, path: str = "/v1/messages") -> list[dict[str, Any]]:
         return [entry for entry in self.requests if entry["path"] == path]
 
+    def _failure(self) -> Response | None:
+        """The error answer every route gives while `failing` holds a status and error type."""
+        if self.failing is None:
+            return None
+        status, kind = self.failing
+        error = {"type": "error", "error": {"type": kind, "message": "failing"}}
+        return JSONResponse(error, status_code=status)
+
+    async def _models(self, request: Request) -> Response:
+        self._record(request, {})
+        if (failure := self._failure()) is not None:
+            return failure
+        return JSONResponse({"data": [], "has_more": False, "first_id": None, "last_id": None})
+
     async def _count(self, request: Request) -> Response:
         self._record(request, await request.json())
+        if (failure := self._failure()) is not None:
+            return failure
         return JSONResponse({"input_tokens": COUNTED_TOKENS})
 
     async def _messages(self, request: Request) -> Response:
         body = await request.json()
         serial = self._record(request, body)
         headers = {"request-id": f"req_fake{serial}"}
+        if (failure := self._failure()) is not None:
+            return failure
         scripted = self.responder(body) if self.responder else None
         scenario = "script" if scripted is not None else _scenario(body)
 

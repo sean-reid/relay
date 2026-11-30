@@ -173,6 +173,28 @@ def test_setting_the_state_it_is_in_changes_nothing(paused: bool) -> None:
     assert (unwritten.changed, unwritten.control) == (False, NEVER_PAUSED)
 
 
+MONTH = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
+
+
+def test_an_owners_pause_takes_over_a_pause_a_controller_made() -> None:
+    held = store(True, (0, None)).model_copy(update={"changed_by": MONTH})
+    at = T0 + timedelta(minutes=30)
+    decided = decide_store(held, True, LATER, at)
+    assert decided.changed
+    assert decided.control.spans == held.spans
+    assert (decided.control.changed_by, decided.control.changed_at) == (LATER, at)
+    assert decided.control.version == held.version + 1
+    again = decide_store(decided.control, True, LATER, at + timedelta(minutes=1))
+    assert (again.changed, again.control) == (False, decided.control)
+
+
+def test_a_controller_never_takes_over_an_owners_pause_or_its_own() -> None:
+    owned = store(True, (0, None))
+    assert not decide_store(owned, True, MONTH, T0 + timedelta(minutes=5)).changed
+    held = owned.model_copy(update={"changed_by": MONTH})
+    assert not decide_store(held, True, MONTH, T0 + timedelta(minutes=5)).changed
+
+
 def test_a_resume_dated_before_the_pause_is_refused() -> None:
     with pytest.raises(ControlTimeError):
         decide_store(store(True, (10, None)), False, LATER, T0 + timedelta(minutes=9))
