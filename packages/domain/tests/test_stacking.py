@@ -161,7 +161,7 @@ def _failed(**changes: Any) -> dict[str, Any]:
 
 FAILED_ACCEPTED = [
     _failed(problem="the merge conflicted"),
-    _failed(problem="the push was refused", **PUSHED),
+    _failed(problem="the push was refused", **FACTS),
     _failed(checks=[], problem="x", **FACTS),
     _failed(checks=[check(CheckOutcome.FAILED)], **FACTS),
     _failed(checks=[check(CheckOutcome.NOT_RUN)], **FACTS),
@@ -189,6 +189,8 @@ FAILED_REFUSED = [
     _failed(problem="x", checks=[check(commit=HEAD)], **FACTS),
     _failed(problem="x", branch="relay/core"),
     _failed(problem="x", pull_request=PULL),
+    _failed(problem="the push was refused", **PUSHED),
+    _failed(problem="x", **PUSHED, head=HEAD, base=BASE),
     _failed(problem="x", merged_at=T0),
 ]
 

@@ -55,6 +55,18 @@ def stale(expected_version: int | None, actual: int | None) -> StaleVersionError
     )
 
 
+IDENTITY = ("run_id", "milestone_id", "version", "state", "updated_at", "schema_version")
+CLEARED_ON_PENDING: dict[str, Any] = {
+    "head": None,
+    "base": None,
+    "merged_head": None,
+    "checks": (),
+    "branch": None,
+    "pull_request": None,
+    "problem": None,
+}
+
+
 def move_milestone(
     stack: StackRecords,
     record: MilestoneRecord,
@@ -66,8 +78,19 @@ def move_milestone(
 
     The move must be in the table and the result must validate, or nothing is written. The save
     compares `record.version`, so a record another writer moved first raises `StaleVersionError`.
+    `changes` never carries the identity, version, state, or time of the record. A move to
+    pending clears every build fact, check, branch, pull request, and problem, and takes no
+    changes to them.
     """
+    for key in IDENTITY:
+        if key in changes:
+            raise ValueError(f"a move cannot set {key}")
     validate_move(record.state, target)
+    if target is MilestoneState.PENDING:
+        for key in CLEARED_ON_PENDING:
+            if key in changes:
+                raise ValueError(f"a move to pending clears {key} and cannot set it")
+        changes = CLEARED_ON_PENDING
     moved = MilestoneRecord.model_validate(
         record.model_dump() | changes | {"state": target, "updated_at": at}
     )

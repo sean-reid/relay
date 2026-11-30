@@ -160,6 +160,10 @@ class MilestoneRecord(Contract):
                 (self.branch is None) == (self.pull_request is None),
                 "records its branch and pull request together",
             )
+            self._require(
+                self.branch is None or all(built),
+                "records a pull request only with head, base, and merged_head",
+            )
         else:
             pushed = state in (MilestoneState.PUBLISHED, MilestoneState.MERGED)
             self._require(

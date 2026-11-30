@@ -146,29 +146,73 @@ def test_published_fails_keeping_its_branch_and_pull_request(
     assert stack.milestone(run_id, "core") == failed
 
 
-def test_published_returns_to_pending_and_drops_everything_it_recorded(
-    stack: StackRecords, run_id: str
+def _to_state(stack: StackRecords, run_id: str, state: MilestoneState) -> MilestoneRecord:
+    if state is S.PUBLISHED:
+        return publish(stack, run_id)
+    record = create(stack, run_id)
+    if state is S.FAILED:
+        return move_milestone(stack, record, S.FAILED, at(1), problem="the merge conflicted")
+    record = move_milestone(stack, record, S.BUILT, at(1), **FACTS)
+    if state is S.CHECKED:
+        record = move_milestone(stack, record, S.CHECKED, at(2), checks=(check_record(),))
+    return record
+
+
+@pytest.mark.parametrize("state", [S.BUILT, S.CHECKED, S.PUBLISHED, S.FAILED])
+def test_a_move_to_pending_leaves_a_clean_record(
+    stack: StackRecords, run_id: str, state: MilestoneState
 ) -> None:
-    published = publish(stack, run_id)
-    blank: dict[str, Any] = {
-        "head": None,
-        "base": None,
-        "merged_head": None,
-        "checks": (),
-        "branch": None,
-        "pull_request": None,
-    }
-    pending = move_milestone(stack, published, S.PENDING, at(4), **blank)
-    assert (pending.state, pending.pull_request, pending.branch) == (S.PENDING, None, None)
+    before = _to_state(stack, run_id, state)
+    pending = move_milestone(stack, before, S.PENDING, at(9))
+    assert pending.state is S.PENDING
+    assert (pending.head, pending.base, pending.merged_head) == (None, None, None)
+    assert (pending.checks, pending.branch, pending.pull_request, pending.problem) == (
+        (),
+        None,
+        None,
+        None,
+    )
+    assert (pending.version, pending.updated_at) == (before.version + 1, at(9))
     assert stack.milestone(run_id, "core") == pending
-    rebuilt = move_milestone(stack, pending, S.BUILT, at(5), **FACTS)
+    rebuilt = move_milestone(stack, pending, S.BUILT, at(10), **FACTS)
     assert rebuilt.pull_request is None
 
 
-def test_returning_to_pending_with_a_pull_request_left_on_is_refused(
+def test_a_failed_milestone_with_a_problem_returns_to_pending_without_it(
     stack: StackRecords, run_id: str
 ) -> None:
+    before = _to_state(stack, run_id, S.FAILED)
+    assert before.problem
+    assert move_milestone(stack, before, S.PENDING, at(2)).problem is None
+
+
+@pytest.mark.parametrize("key", ["head", "checks", "branch", "pull_request", "problem"])
+def test_a_move_to_pending_refuses_the_fields_it_clears(
+    stack: StackRecords, run_id: str, key: str
+) -> None:
     published = publish(stack, run_id)
-    with pytest.raises(ValueError, match="pending and has no build facts"):
-        move_milestone(stack, published, S.PENDING, at(4))
+    with pytest.raises(ValueError, match=f"clears {key}"):
+        move_milestone(stack, published, S.PENDING, at(4), **{key: None})
     assert stack.milestone(run_id, "core") == published
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("run_id", "other"),
+        ("milestone_id", "elsewhere"),
+        ("version", 7),
+        ("state", S.MERGED),
+        ("updated_at", LATER),
+        ("schema_version", "1.0"),
+    ],
+)
+def test_a_move_cannot_set_identity_version_state_or_time(
+    stack: StackRecords, run_id: str, key: str, value: Any
+) -> None:
+    stack.save_milestone(milestone(run_id, "elsewhere"), None)
+    pending = create(stack, run_id)
+    with pytest.raises(ValueError, match=f"cannot set {key}"):
+        move_milestone(stack, pending, S.BUILT, at(1), **FACTS, **{key: value})
+    assert stack.milestone(run_id, "core") == pending
+    assert stack.milestone(run_id, "elsewhere") == milestone(run_id, "elsewhere")
