@@ -1,0 +1,29 @@
+# The relay worker loop, run as the relay user until it has no work and exits idle.
+[Unit]
+Description=relay worker loop
+After=network-online.target relay-fetch-secrets.service relay-update-os.service relay-update-code.service relay-disk-prune.service docker.service
+Wants=network-online.target relay-update-os.service relay-update-code.service relay-disk-prune.service docker.service
+Requires=relay-fetch-secrets.service
+RequiresMountsFor=/data
+StartLimitIntervalSec=3600
+StartLimitBurst=10
+
+[Service]
+User=relay
+Group=relay
+EnvironmentFile=/run/relay/env
+WorkingDirectory=/data/relay/work
+ExecStartPre=+/usr/bin/chronyc waitsync 60 0.1 0 2
+ExecStart=/data/relay/current/.venv/bin/relay-worker loop --month-limit-usd ${RELAY_MONTH_LIMIT_USD} --exit-when-idle 600 --min-uptime 900
+ExecStopPost=/usr/local/sbin/relay-after-stop
+Restart=on-failure
+RestartSec=20
+SuccessExitStatus=10
+RestartPreventExitStatus=2 10
+RestartForceExitStatus=3 11
+KillSignal=SIGINT
+TimeoutStartSec=300
+TimeoutStopSec=600
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Runs after relay-worker.service stops: powers the machine off when the loop exited idle (status 10).
+set -euo pipefail
+
+LIB=${RELAY_LIB:-/usr/local/lib/relay}
+# shellcheck source=relay-host-lib.sh
+. "$LIB/relay-host-lib.sh"
+
+KEEP_AWAKE=/relay/lifecycle/keep_awake
+HOLD_SECONDS=${RELAY_HOLD_SECONDS:-300}
+UNIT=relay-worker.service
+RESUME=relay-worker-resume
+
+session_open() { pgrep -f ssm-session-worker >/dev/null 2>&1; }
+
+# Status 0 holds the box awake, 1 lets it sleep. A parameter that cannot be read holds it.
+kept_awake() {
+  local value rc=0
+  value=$(ssm_get "$KEEP_AWAKE") || rc=$?
+  case $rc in
+    0) [[ $(printf %s "$value" | tr "[:upper:]" "[:lower:]") == true ]] ;;
+    3) return 1 ;;
+    *)
+      log "cannot read $KEEP_AWAKE, holding"
+      return 0
+      ;;
+  esac
+}
+
+hold() {
+  if systemctl is-active --quiet "$RESUME.timer"; then
+    log "already waiting to restart $UNIT"
+    return 0
+  fi
+  systemd-run --quiet --unit="$RESUME" --on-active="$HOLD_SECONDS" systemctl restart "$UNIT"
+}
+
+main() {
+  if [[ ${EXIT_CODE:-} != exited || ${EXIT_STATUS:-} != 10 ]]; then
+    log "the loop did not exit idle, nothing to do"
+    return 0
+  fi
+  if session_open; then
+    log "a session is open, holding"
+    hold
+  elif kept_awake; then
+    log "keep_awake is set, holding"
+    hold
+  else
+    log "idle, powering off"
+    systemctl poweroff --no-block
+  fi
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"
