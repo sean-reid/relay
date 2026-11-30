@@ -70,7 +70,7 @@ def test_nothing_is_asked_while_attempts_work(run: RunRecord) -> None:
 def test_after_a_failed_attempt_the_wait_doubles_to_five_minutes_and_the_owner_hears_once(
     run: RunRecord,
 ) -> None:
-    provider, heard, said = Provider(), Heard(), []
+    provider, heard, said = Provider(), Heard(), list[str]()
     hold = ProviderHold(heard, provider, said.append)
     hold.failed()
     now, waits = T0, []
@@ -93,7 +93,7 @@ def test_after_a_failed_attempt_the_wait_doubles_to_five_minutes_and_the_owner_h
 def test_a_probe_that_succeeds_ends_the_hold_and_a_second_outage_is_a_new_notice(
     run: RunRecord,
 ) -> None:
-    provider, heard, said = Provider(), Heard(), []
+    provider, heard, said = Provider(), Heard(), list[str]()
     hold = ProviderHold(heard, provider, said.append)
     hold.failed()
     first = hold(run, T0)

@@ -33,6 +33,7 @@ from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import Behind, upload_missing
 from relay_worker.loop_holds import DockerHold, first_hold
+from relay_worker.loop_sweep import PeriodicSweep
 from relay_worker.loop_worker import LoopWorker
 from relay_worker.models import Route
 from relay_worker.month_hold import MonthHold, least_request
@@ -108,6 +109,10 @@ class _Gateway:
         return self._up[1].month_spent(month)
 
     @property
+    def started(self) -> bool:
+        return self._up is not None
+
+    @property
     def died(self) -> bool:
         if self.failure is not None:
             return True
@@ -173,6 +178,11 @@ def work_loop(
     leftover containers and networks; recovery of killed attempts' spend and the upload of local
     evidence; the evidence tallied, with damaged evidence refusing the start; the gateway,
     seeded, as soon as Docker answers; then the loop.
+
+    Runs wait, with a notice, while Docker is away, while the provider is away or refuses the
+    key, and while the month's limit is reached, which pauses the store until the next month.
+    Between cycles, at most every ten minutes, containers and networks left by dead attempts
+    are swept.
     """
     refuse_option_like(remote)
     refuse_unless_configured(routes, api_base)
@@ -230,6 +240,12 @@ def work_loop(
             if available():
                 gateway.get()
             month_hold.start(clock())
+            sweeper = PeriodicSweep(
+                lambda: sweep(labels[STORE], labels[INSTANCE], all_states=False),
+                lambda: swept or gateway.started,
+                warn,
+                clock(),
+            )
 
             def make_worker(workspace: Workspace) -> LoopWorker:
                 return LoopWorker(
@@ -248,7 +264,9 @@ def work_loop(
                 )
 
             def stop() -> bool:
-                month_hold.tick(clock())
+                now = clock()
+                month_hold.tick(now)
+                sweeper(now)
                 if gateway.died:
                     stopped.set()
                 return stopped.is_set()
