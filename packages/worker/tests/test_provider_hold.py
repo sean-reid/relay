@@ -2,6 +2,7 @@
 
 import logging
 import socket
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -220,6 +221,37 @@ def test_a_refused_connection_is_away_and_a_silent_provider_ends_at_five_seconds
         started = time.monotonic()
         assert provider_probe(f"http://127.0.0.1:{silent.getsockname()[1]}")() == AWAY
         assert PROBE_SECONDS <= time.monotonic() - started < PROBE_SECONDS + 3
+
+
+def test_a_provider_that_drips_its_answer_is_cut_off_at_five_seconds_in_all(key: str) -> None:
+    stop = threading.Event()
+
+    def serve(listener: socket.socket) -> None:
+        connection, _ = listener.accept()
+        with connection:
+            connection.recv(65536)
+            head = (
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9999\r\n\r\n"
+            )
+            connection.sendall(head)
+            while not stop.is_set():
+                try:
+                    connection.sendall(b" ")
+                except OSError:
+                    return
+                stop.wait(1)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        thread = threading.Thread(target=serve, args=(listener,), daemon=True)
+        thread.start()
+        started = time.monotonic()
+        found = provider_probe(f"http://127.0.0.1:{listener.getsockname()[1]}")()
+        elapsed = time.monotonic() - started
+        stop.set()
+    assert found == AWAY
+    assert PROBE_SECONDS <= elapsed < PROBE_SECONDS + 2
 
 
 @pytest.fixture

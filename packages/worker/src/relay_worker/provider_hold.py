@@ -1,6 +1,7 @@
 """Holding every run while the provider cannot be reached or refuses the key."""
 
 import os
+import threading
 from collections.abc import Callable
 from datetime import datetime
 
@@ -25,10 +26,12 @@ Probe = Callable[[], str | None]
 def provider_probe(api_base: str | None) -> Probe:
     """A probe that asks the provider to list one model, which is not billed and carries no
     completion. It goes to the base URL the gateway sends requests to, with the key the gateway
-    reads, waits at most five seconds, and does not retry. It returns `refused` for a 401 or 403,
-    `away` for no answer, a 429 or a 5xx, and None when the provider answers otherwise."""
+    reads, and does not retry. The whole probe, name lookup and reading the answer included,
+    ends after five seconds, and one that runs out of time is `away`. It returns `refused` for a
+    401 or 403, `away` for no answer, a 429 or a 5xx, and None when the provider answers
+    otherwise."""
 
-    def probe() -> str | None:
+    def ask() -> str | None:
         base = api_base or load_catalog().provider_endpoint
         client = anthropic.Anthropic(
             api_key=os.environ.get(PROVIDER_KEY_ENV, ""),
@@ -46,6 +49,13 @@ def provider_probe(api_base: str | None) -> Probe:
         except anthropic.APIStatusError as error:
             return AWAY if error.status_code >= 500 or error.status_code == 429 else None
         return None
+
+    def probe() -> str | None:
+        found: list[str | None] = []
+        worker = threading.Thread(target=lambda: found.append(ask()), daemon=True)
+        worker.start()
+        worker.join(PROBE_SECONDS)
+        return found[0] if found else AWAY
 
     return probe
 
