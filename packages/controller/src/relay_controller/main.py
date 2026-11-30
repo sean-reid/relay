@@ -12,6 +12,7 @@ from relay_controller.local import ControllerError, carry
 from relay_controller.loop_main import add_loop_options, loop
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
+from relay_controller.watch_main import add_watch_options, watch
 from relay_domain.states import RunState
 from relay_publish.publish import PublishError
 from relay_store.backend import open_backend
@@ -64,6 +65,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     _scripted_options(looping)
     add_loop_options(looping)
+    watching = commands.add_parser(
+        "watch",
+        help="tell the owner's phone when the loop's heartbeat shows it stopped or hung",
+    )
+    _store_option(watching)
+    add_watch_options(watching)
     summarise = commands.add_parser(
         "summarise",
         help="write the summary each run's card shows, for runs that have none",
@@ -80,6 +87,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return 1 if backfill(open_backend(args.store), args.all) else 0
         except (StoreError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 2
+    if args.command == "watch":
+        try:
+            return watch(args)
+        except (StoreError, OSError, ValueError) as error:
             print(error, file=sys.stderr)
             return 2
     if args.command == "loop":
