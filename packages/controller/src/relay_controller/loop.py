@@ -16,6 +16,7 @@ from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
 from relay_controller.heartbeat import Beacon
+from relay_controller.heartbeat_limits import CarryLimits
 from relay_controller.held import deadline_with, hold_spans
 from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
@@ -133,13 +134,17 @@ def run_loop(
         )
         while True:
             cycle = loop.cycle()
-            if once or stop():
-                return 0
-            if (pause := _pause(cycle, clock(), interval)) > 0:
-                loop.beacon.idle(loop.cycles, loop.last, pause)
+            ending = once or stop()
+            pause = 0.0 if ending else _pause(cycle, clock(), interval)
+            loop.rest(pause)
+            if ending:
+                break
+            if pause > 0:
                 sleep(pause)
             if stop():
-                return 0
+                break
+        loop.beacon.stopped(loop.cycles, loop.last)
+        return 0
 
 
 def _latest_publishing(backend: Backend) -> datetime | None:
@@ -221,6 +226,7 @@ class _Loop:
         self.cycles = 0
         self.last = "starting"
         self.beacon = Beacon(backend.scratch.root, clock, say, os.getpid())
+        self.carry_limits = CarryLimits(backend.inputs)
 
     def cycle(self) -> _Cycle:
         self.cycles += 1
@@ -232,7 +238,6 @@ class _Loop:
             self.say(f"loop: the runs could not be listed ({type(error).__name__})")
             done.last = "the runs could not be listed"
             self.last = done.last
-            self._heartbeat(done)
             return done
         for run in runs:
             if self.stop():
@@ -241,7 +246,6 @@ class _Loop:
             self.telling.visited(run.run_id)
         self.telling.send()
         self.last = done.last
-        self._heartbeat(done)
         return done
 
     def _live(self, done: _Cycle) -> list[RunRecord]:
@@ -279,7 +283,7 @@ class _Loop:
             done.last = f"{choice.step.value} {run.run_id}"
             self.say(f"loop: {done.last}")
             self.beacon.step(
-                self.cycles, done.last, choice.step, run.run_id, self._attempt_hours(run)
+                self.cycles, done.last, choice.step, run.run_id, lambda: self.carry_limits.of(run)
             )
             done.progress |= self._step(choice.step, run, done)
         except RunBusyError:
@@ -291,6 +295,7 @@ class _Loop:
         """Whether the caller's hook keeps this run from being carried this cycle."""
         if self.before_carry is None or stop_pending(self.backend, run, now, self.owner.store):
             return False
+        self.beacon.hold(self.cycles, done.last, run.run_id)
         hold = self.before_carry(run, now)
         if hold is None or hold.until <= now:
             return False
@@ -428,8 +433,9 @@ class _Loop:
         except Exception as error:
             self.say(f"loop: the notice for {run_id} was not delivered ({type(error).__name__})")
 
-    def _heartbeat(self, done: _Cycle) -> None:
-        self.beacon.between(self.cycles, done.last)
-
-    def _attempt_hours(self, run: RunRecord) -> Callable[[], int]:
-        return lambda: self.backend.inputs.manifest(run.input_revision).execution.max_attempt_hours
+    def rest(self, pause: float) -> None:
+        """After a cycle: say the loop sleeps for `pause`, or if it does not, that it is between steps."""
+        if pause > 0:
+            self.beacon.idle(self.cycles, self.last, pause)
+        else:
+            self.beacon.between(self.cycles, self.last)

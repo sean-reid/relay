@@ -349,7 +349,7 @@ def test_the_heartbeat_and_the_state_file_say_what_the_loop_did(shop: Shop) -> N
     run = shop.submit("one")
     shop.loop(once=False, stop=lambda: attempts(shop, run) >= 2)
     beat = json.loads((shop.root / "loop" / "heartbeat.json").read_text())
-    assert set(beat) == {"at", "pid", "host", "cycle", "last", "limit_seconds"}
+    assert set(beat) == {"at", "pid", "host", "cycle", "last", "limit_seconds", "stopped"}
     assert beat["pid"] == os.getpid()
     assert beat["cycle"] == 2
     assert beat["last"] == f"carry {run}"
