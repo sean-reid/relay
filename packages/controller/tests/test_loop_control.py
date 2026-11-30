@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from loop_support import START, Shop
-from slice_support import OWNER
+from slice_support import OWNER, T0
 
 from bundle_fixture import seam
 from relay_controller.busy import exclusive
@@ -20,6 +20,11 @@ from relay_domain.states import RunState, TaskState
 from relay_store.local_control import FILE
 
 HOUR = timedelta(hours=1)
+
+
+def submit_in_order(shop: Shop, *names: str) -> list[str]:
+    """Submit one run per name, each a second after the last, so the loop visits them in order."""
+    return [shop.submit(name, at=T0 + timedelta(seconds=index)) for index, name in enumerate(names)]
 
 
 def request(shop: Shop, run_id: str, wanted: Wanted) -> None:
@@ -61,7 +66,7 @@ def test_a_restarted_loop_applies_a_request_made_while_it_was_down(shop: Shop) -
 
 
 def test_a_cancel_ends_one_run_and_the_other_is_published(shop: Shop) -> None:
-    gone, other = shop.submit("one"), shop.submit("two")
+    gone, other = submit_in_order(shop, "one", "two")
     request(shop, gone, Wanted.CANCELLED)
     shop.until(lambda: shop.state(other) is RunState.COMPLETED_WITH_PR)
     assert shop.state(gone) is RunState.CANCELLED
@@ -70,7 +75,7 @@ def test_a_cancel_ends_one_run_and_the_other_is_published(shop: Shop) -> None:
 
 
 def test_a_run_a_manual_controller_holds_is_skipped_until_it_lets_go(shop: Shop) -> None:
-    held, other = shop.submit("one"), shop.submit("two")
+    other, held = submit_in_order(shop, "one", "two")
     request(shop, held, Wanted.PAUSED)
     with exclusive(shop.backend.scratch.controller_lock(held), held):
         shop.until(lambda: shop.state(other) is RunState.COMPLETED_WITH_PR)
@@ -81,7 +86,7 @@ def test_a_run_a_manual_controller_holds_is_skipped_until_it_lets_go(shop: Shop)
 
 
 def test_a_damaged_request_is_said_once_the_run_waits_and_the_others_finish(shop: Shop) -> None:
-    damaged, other = shop.submit("one"), shop.submit("two")
+    damaged, other = submit_in_order(shop, "one", "two")
     (shop.root / "runs" / damaged / FILE).write_text("{not json")
     shop.cycles(12)
     assert shop.state(other) is RunState.COMPLETED_WITH_PR
@@ -94,8 +99,7 @@ def test_a_damaged_request_is_said_once_the_run_waits_and_the_others_finish(shop
 def test_a_failing_control_step_backs_off_and_is_told_with_a_fixed_sentence(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_id = shop.submit("one")
-    other = shop.submit("two")
+    run_id, other = submit_in_order(shop, "one", "two")
     request(shop, run_id, Wanted.PAUSED)
     calls: list[str] = []
 
@@ -124,7 +128,7 @@ def test_a_paused_store_makes_no_attempts_and_publishes_nothing_for_ten_cycles(
     shop: Shop,
 ) -> None:
     seen = count_attempts(shop)
-    one, two, three = (shop.submit(name) for name in ("one", "two", "three"))
+    one, two, three = submit_in_order(shop, "one", "two", "three")
     hold_store(shop, True)
     shop.cycles(10)
     assert seen == []
@@ -135,7 +139,7 @@ def test_a_paused_store_makes_no_attempts_and_publishes_nothing_for_ten_cycles(
 
 def test_a_paused_store_still_applies_a_cancel_and_records_a_pause(shop: Shop) -> None:
     seen = count_attempts(shop)
-    one, two, three = (shop.submit(name) for name in ("one", "two", "three"))
+    one, two, three = submit_in_order(shop, "one", "two", "three")
     hold_store(shop, True)
     request(shop, one, Wanted.CANCELLED)
     request(shop, two, Wanted.PAUSED)
@@ -149,7 +153,7 @@ def test_a_paused_store_still_applies_a_cancel_and_records_a_pause(shop: Shop) -
 
 
 def test_resuming_the_store_leaves_a_run_paused_on_its_own_paused(shop: Shop) -> None:
-    one, two, three = (shop.submit(name) for name in ("one", "two", "three"))
+    one, two, three = submit_in_order(shop, "one", "two", "three")
     request(shop, two, Wanted.PAUSED)
     hold_store(shop, True)
     request(shop, three, Wanted.CANCELLED)
@@ -176,7 +180,7 @@ def test_a_resume_for_one_run_is_applied_while_the_store_is_paused(shop: Shop) -
 
 def test_nothing_is_requested_or_published_while_the_store_is_paused(shop: Shop) -> None:
     shop.loop()
-    automatic, asked = shop.submit("one"), shop.submit("two")
+    automatic, asked = submit_in_order(shop, "one", "two")
     for run_id in (automatic, asked):
         shop.wall.jump(timedelta(seconds=5))
         carry(
