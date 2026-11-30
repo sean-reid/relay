@@ -3,6 +3,7 @@ child process started through its console script; this process holds the fake pr
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -22,6 +23,7 @@ from relay_store.local import LocalStore
 from relay_worker.main import main
 from relay_worker.recovery import RECOVERED_DETAIL
 from relay_worker.request_journal import SUFFIX
+from relay_worker.sdk_worker import AGENT_MAIN
 
 pytestmark = pytest.mark.docker
 
@@ -39,28 +41,37 @@ WRITE_REACH = "printf 'reach lists every state reachable from start\\n' > src/ap
 ANSWERED = 11_722_000
 # 4524 counted prompt tokens at 2.50 per million plus 1000 output tokens at 10.00.
 RESERVED = 21_310_000
-SANDBOX = ("--filter", "label=relay.sandbox=1")
 CONSOLE_SCRIPT = Path(sys.executable).parent / "relay-worker"
 
 
-def sandboxes() -> set[str]:
-    containers = docker("ps", "--all", "--quiet", *SANDBOX).split()
-    networks = docker("network", "ls", "--quiet", *SANDBOX).split()
-    return {*containers, *networks}
-
-
-def remove(before: set[str]) -> None:
-    """Remove what a killed worker left, until a few quiet seconds show it is not still creating
-    more. The provider fixture has checked that no sandbox existed when the test began."""
+def remove() -> None:
+    """Remove the sandboxes a killed worker of this checkout left, until a few quiet seconds show
+    it is creating no more. Only a run container that mounts this checkout's agent script, the
+    forwarder on its network, and that network are touched; another run's sandboxes are not."""
     quiet = 0
     while quiet < 3:
-        found = sandboxes() - before
-        for name in found:
-            if docker("ps", "--all", "--quiet", "--filter", f"id={name}"):
+        removed = False
+        for name in docker(
+            "ps", "--all", "--filter", "label=relay.sandbox=1", "--format", "{{.Names}}"
+        ).split():
+            if not name.startswith("relay-run-"):
+                continue
+            inspected = docker(
+                "inspect",
+                "--format",
+                "{{json .Mounts}} {{json .NetworkSettings.Networks}}",
+                name,
+                check=False,
+            )
+            if str(AGENT_MAIN) not in inspected:
+                continue
+            for network in re.findall(r"relay-net-([0-9a-f]+)", inspected):
+                docker("rm", "--force", "--volumes", f"relay-fwd-{network}", check=False)
                 docker("rm", "--force", "--volumes", name, check=False)
-            else:
-                docker("network", "rm", name, check=False)
-        quiet = 0 if found else quiet + 1
+                docker("network", "rm", f"relay-net-{network}", check=False)
+            docker("rm", "--force", "--volumes", name, check=False)
+            removed = True
+        quiet = 0 if removed else quiet + 1
         time.sleep(1)
 
 
@@ -74,13 +85,12 @@ def provider(
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", KEY)
     fake = Holding()
     fake.script = agent_answers(WRITE_REACH, REPORT)
-    before = sandboxes()
     try:
         with run_app(fake.app) as port:
             yield fake, f"http://127.0.0.1:{port}"
     finally:
         fake.release.set()
-        remove(before)
+        remove()
 
 
 @pytest.fixture
@@ -186,7 +196,6 @@ def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
     fake.script = agent_answers(command, REPORT)
     fake.count_at, fake.message_at = hold.get("count_at"), hold.get("message_at")
     run_id = submit_one()
-    before = sandboxes()
     child = start_worker(workers, store, run_id, api_base, tmp_path / "worker.log")
     if hold:
         assert fake.arrived.wait(WAIT_SECONDS * 3), "the worker never reached the provider"
@@ -204,7 +213,7 @@ def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
     (killed,) = evidence_files(store, run_id)
     assert (killed["outcome"], killed["held_nanos"]) == ("crashed", 10**9)
     assert killed["attempt_id"] == "api-1"
-    remove(before)
+    remove()
 
     fake.release.clear()
     fake.script = agent_answers(WRITE_REACH, REPORT)
