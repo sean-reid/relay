@@ -5,7 +5,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from relay_controller.closing import accept_integrated, cancel_tasks, close_questions
-from relay_controller.held import deadline_with, hold_spans, read_store
+from relay_controller.held import MONTH_ACTOR, deadline_with, hold_spans, read_store
 from relay_controller.notices import Notice, Notifier
 from relay_domain.control import RunControl, Wanted, pending
 from relay_domain.events import Actor, ActorKind
@@ -85,12 +85,13 @@ class Wishes:
 
     def blocked(self, run: RunRecord) -> bool:
         """Whether no attempt may start now: the store is paused, the run is asked to pause or
-        cancel, or a control cannot be read."""
+        cancel, or a control cannot be read. A store paused for the month limit is not: the loop's
+        hook holds those carries, so checks that use no model go on."""
         store = read_store(self.control)
         if store is None:
             self.tell_store()
             return True
-        if store.paused:
+        if store.paused and store.changed_by != MONTH_ACTOR:
             return True
         try:
             wanted = self._read(run.run_id)
