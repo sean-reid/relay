@@ -110,6 +110,8 @@ LOOP_LINK = "/"
 
 def join_link(base: str, link: str) -> str:
     """`link`, a path from this module, on the dashboard at `base`. Only https, or http on this machine."""
+    if any(ord(char) < 33 or ord(char) == 127 for char in base):
+        raise ValueError(_BASE)
     try:
         parts = urlsplit(base)
         host, port = parts.hostname, parts.port
@@ -260,6 +262,8 @@ def compose(
         "state": state,
         "month": month,
     }
+    if not isinstance(key, Key):
+        raise TypeError("key is not a Key")
     for name, value in values.items():
         _check(name, value)
     if at.tzinfo is None or at.utcoffset() is None:
@@ -270,6 +274,8 @@ def compose(
         raise ValueError("only a question message takes a question id")
     if kind is Kind.QUESTION and not count:
         raise ValueError("a question message counts at least one question")
+    if not _names(key, run_id, task_id, question_id, count, state, month):
+        raise ValueError("the key names other values than the message carries")
     shown = {
         "project": _short(project, SHORT_ID),
         "run": _short(run_id, SHORT_RUN),
@@ -299,6 +305,39 @@ def _form(kind: Kind, key: Key, given: set[str]) -> Form:
         if (form.kind, form.prefix) == (kind, prefix) and _fields(form) == given:
             return form
     raise ValueError(f"{kind.value} does not take a {prefix} key with these values")
+
+
+def _names(
+    key: Key,
+    run_id: Ident | None,
+    task_id: Ident | None,
+    question_id: Ident | None,
+    count: int | None,
+    state: RunState | None,
+    month: date | None,
+) -> bool:
+    """True when each id the key names is the one the message carries."""
+    prefix, *parts = key.split("/")
+    match prefix, parts:
+        case "question", [run, attempt]:
+            return (
+                run == run_id and question_id is not None and question_id.startswith(f"{attempt}-")
+            )
+        case "publishing" | "publish", [run, _]:
+            return run == run_id
+        case "run", [run, word]:
+            return run == run_id and state is not None and word == state.value.replace("_", "-")
+        case "task", [run, task, number]:
+            return run == run_id and task == task_id and number == str(count)
+        case "month", [word]:
+            return month is not None and word == f"{month:%Y-%m}"
+        case "step", [run, number]:
+            return run == run_id and number == str(count)
+        case "damaged", [run]:
+            return run == run_id
+        case "loop", [_]:
+            return True
+    return False
 
 
 def _fields(form: Form) -> set[str]:

@@ -308,6 +308,7 @@ def test_the_longest_ids_leave_the_title_and_body_inside_their_limits() -> None:
             values["project"] = project
         if "task_id" in values:
             values["task_id"] = task
+            key = task_key(RUN, task, 3)
         message = compose(kind, key, at=WHEN, **values)
         assert len(message.title) <= 60
         assert len(message.body) <= 240
@@ -419,10 +420,7 @@ def test_nothing_stored_nearby_reaches_a_title_body_key_or_link(tmp_path: Path) 
     ]
     assert all(secret in repr(stored) for secret in SECRETS)
     project = Ident(store.run(run).project_id)
-    found = [
-        compose(case[0], case[1], at=T0, **_ids(case[2], project, run, task.task_id, question))
-        for case in CASES
-    ]
+    found = [compose(case[0], case[1], at=T0, **_ids(case[2], project)) for case in CASES]
     for message in found:
         shown = " ".join(
             [message.title, message.body, message.key, message.link or "", repr(message)]
@@ -431,16 +429,8 @@ def test_nothing_stored_nearby_reaches_a_title_body_key_or_link(tmp_path: Path) 
         assert set(message.key) <= set(string.ascii_letters + string.digits + "-/")
 
 
-def _ids(
-    values: dict[str, Any], project: Ident, run: Ident, task: str, question: Any
-) -> dict[str, Any]:
-    out = dict(values)
-    for name, value in (("project", project), ("run_id", run), ("task_id", Ident(task))):
-        if name in out:
-            out[name] = value
-    if "question_id" in out:
-        out["question_id"] = Ident(question.question_id)
-    return out
+def _ids(values: dict[str, Any], project: Ident) -> dict[str, Any]:
+    return values | ({"project": project} if "project" in values else {})
 
 
 def test_compose_takes_no_free_text_parameter() -> None:
@@ -476,3 +466,58 @@ def test_the_module_imports_nothing_from_the_records_that_hold_text() -> None:
         "relay_domain.outbox",
         "relay_domain.states",
     }
+
+
+def test_a_plain_string_is_not_a_key() -> None:
+    values = {"project": PROJECT, "run_id": RUN, "state": RunState.FAILED}
+    with pytest.raises(TypeError, match="Key"):
+        loose(Kind.RUN_FAILED, "run/some free text", at=WHEN, **values)
+    with pytest.raises(TypeError, match="Key"):
+        loose(Kind.RUN_FAILED, f"run/{RUN}/failed", at=WHEN, **values)
+
+
+OTHER_RUN = Ident("0194f5a0-0000-7000-8000-000000000002")
+ASKED = {"question_id": QUESTION, "count": 1}
+TASKED = {"task_id": TASK, "count": 3}
+
+
+@pytest.mark.parametrize(
+    ("kind", "key", "values"),
+    [
+        (Kind.RUN_FAILED, run_key(OTHER_RUN, RunState.FAILED), {"state": RunState.FAILED}),
+        (Kind.RUN_FAILED, run_key(RUN, RunState.MERGED), {"state": RunState.FAILED}),
+        (Kind.READY_TO_PUBLISH, publishing_key(OTHER_RUN, 1), {}),
+        (Kind.PUBLISH_STUCK, publish_key(OTHER_RUN, WHEN), {}),
+        (Kind.TASK_INFRASTRUCTURE, task_key(RUN, Ident("other"), 3), TASKED),
+        (Kind.TASK_INFRASTRUCTURE, task_key(RUN, TASK, 4), TASKED),
+        (Kind.TASK_INFRASTRUCTURE, task_key(OTHER_RUN, TASK, 3), TASKED),
+        (Kind.MONTH_LIMIT, month_key(date(2026, 10, 1)), {"month": MONTH}),
+        (Kind.LOOP_TROUBLE, step_key(RUN, 4), {"count": 5}),
+        (Kind.LOOP_TROUBLE, step_key(OTHER_RUN, 5), {"count": 5}),
+        (Kind.LOOP_TROUBLE, damaged_key(OTHER_RUN), {}),
+        (Kind.QUESTION, question_key(OTHER_RUN, ATTEMPT), ASKED),
+        (Kind.QUESTION, question_key(RUN, Ident("rust-port-3")), ASKED),
+    ],
+)
+def test_a_key_that_names_other_values_than_the_message_carries_is_refused(
+    kind: Kind, key: Key, values: dict[str, Any]
+) -> None:
+    wanted = {} if kind is Kind.MONTH_LIMIT else {"project": PROJECT, "run_id": RUN}
+    with pytest.raises(ValueError, match="key names"):
+        compose(kind, key, at=WHEN, **(wanted | values))
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "https://x.example\n/a",
+        "https://x.example\t",
+        "\thttps://x.example",
+        " https://x.example",
+        "https://x.exa\x7fmple",
+        "https://x.example\r",
+    ],
+)
+def test_a_base_with_a_control_or_space_character_is_refused(base: str) -> None:
+    with pytest.raises(ValueError, match="https"):
+        join_link(base, "/a")
