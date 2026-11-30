@@ -22,7 +22,7 @@ WAITING: dict[RunState, str] = {
     RunState.PAUSED: "Paused; it waits for you to resume it.",
     RunState.NEEDS_INPUT: "It waits for an answer from you.",
 }
-NOTHING_TO_SAY = (RunState.COMPLETED_WITH_PR, RunState.MERGED, RunState.CANCELLED)
+NOTHING_TO_SAY = (RunState.COMPLETED_WITH_PR, RunState.MERGED)
 RATIONALE = (RunState.FAILED, RunState.INCOMPLETE)
 _STUCK = (TaskState.BLOCKED, TaskState.FAILED)
 
@@ -113,6 +113,8 @@ def blocker(
     if state in NOTHING_TO_SAY:
         return None
     held = tuple(tasks)
+    if state is RunState.CANCELLED:
+        return _cancelled(held)
     waiting = [question for question in questions if question.pending]
     if waiting:
         return _asking(waiting)
@@ -132,6 +134,14 @@ def last_rationale(records: Records, run_id: str, state: RunState) -> str | None
         if event.entity is EntityKind.RUN and event.new_state == state.value
     ]
     return moves[-1].rationale if moves else None
+
+
+def _cancelled(tasks: tuple[TaskRecord, ...]) -> str:
+    kept = sum(task.state is TaskState.ACCEPTED for task in tasks)
+    if not kept:
+        return "Cancelled."
+    noun = "task stays" if kept == 1 else "tasks stay"
+    return f"Cancelled; {kept} accepted {noun} on its branch."
 
 
 def _asking(waiting: list[Question]) -> str:

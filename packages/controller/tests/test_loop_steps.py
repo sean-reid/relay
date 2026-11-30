@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from relay_controller.loop_steps import Asked, Choice, RunView, Step, choose
+from relay_domain.control import Wanted
 from relay_domain.states import RunState
 
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -53,6 +54,81 @@ CASES = [
         Choice(Step.WAIT, SOON),
     ),
     ("paused waits", view(RunState.PAUSED), Choice(Step.WAIT)),
+    (
+        "a pending pause is applied to a running run",
+        view(RunState.RUNNING, wanted=Wanted.PAUSED, control_pending=True),
+        Choice(Step.CONTROL),
+    ),
+    (
+        "a pending resume is applied to a paused run",
+        view(RunState.PAUSED, wanted=Wanted.RUNNING, control_pending=True),
+        Choice(Step.CONTROL),
+    ),
+    (
+        "a pending cancel is applied to a waiting run",
+        view(RunState.NEEDS_INPUT, wanted=Wanted.CANCELLED, control_pending=True),
+        Choice(Step.CONTROL),
+    ),
+    (
+        "a pending request goes ahead of the run's step backoff",
+        view(RunState.RUNNING, control_pending=True, step_not_before=SOON),
+        Choice(Step.CONTROL),
+    ),
+    (
+        "a pending request whose last try failed waits for its own backoff",
+        view(RunState.RUNNING, control_pending=True, control_not_before=SOON),
+        Choice(Step.WAIT, SOON),
+    ),
+    (
+        "a pending request whose own backoff has passed is applied",
+        view(RunState.RUNNING, control_pending=True, control_not_before=PAST),
+        Choice(Step.CONTROL),
+    ),
+    (
+        "a request already applied is not applied again",
+        view(RunState.PAUSED, wanted=Wanted.PAUSED),
+        Choice(Step.WAIT),
+    ),
+    (
+        "a run in a paused store is not carried",
+        view(RunState.RUNNING, store_paused=True),
+        Choice(Step.WAIT),
+    ),
+    (
+        "a queued run in a paused store waits",
+        view(RunState.QUEUED, store_paused=True),
+        Choice(Step.WAIT),
+    ),
+    (
+        "a workable needs_input run in a paused store waits",
+        view(RunState.NEEDS_INPUT, workable=True, store_paused=True),
+        Choice(Step.WAIT),
+    ),
+    (
+        "no request is filed in a paused store",
+        view(RunState.PUBLISHING, automatic=True, reached_publishing=AFTER, store_paused=True),
+        Choice(Step.WAIT),
+    ),
+    (
+        "nothing is published in a paused store",
+        view(RunState.PUBLISHING, asked=Asked.PENDING, store_paused=True),
+        Choice(Step.WAIT),
+    ),
+    (
+        "a pending cancel is applied in a paused store",
+        view(RunState.RUNNING, wanted=Wanted.CANCELLED, control_pending=True, store_paused=True),
+        Choice(Step.CONTROL),
+    ),
+    (
+        "a pending pause is applied in a paused store",
+        view(RunState.QUEUED, wanted=Wanted.PAUSED, control_pending=True, store_paused=True),
+        Choice(Step.CONTROL),
+    ),
+    (
+        "a run whose request cannot be read waits",
+        view(RunState.RUNNING, control_damaged=True),
+        Choice(Step.WAIT),
+    ),
     ("ready waits", view(RunState.READY), Choice(Step.WAIT)),
     (
         "automatic, after the cutover, no request: ask",

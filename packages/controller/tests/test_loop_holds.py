@@ -9,6 +9,7 @@ from loop_support import START, Shop
 
 import relay_controller.loop as loop_module
 from bundle_fixture import seam
+from relay_controller.held import NOT_HELD
 from relay_controller.holds import Hold
 from relay_controller.local import _Session, carry
 from relay_controller.stopping import stop_due
@@ -197,6 +198,6 @@ def test_a_stop_that_was_interrupted_is_finished_whatever_the_hook_says(
     assert run.state is RunState.RUNNING
     assert any(task.state is TaskState.CANCELLED for task in tasks)
     before_deadline = run.submitted_at
-    assert stop_due(run, 2, tasks, (), before_deadline)
+    assert stop_due(run, 2, tasks, (), before_deadline, NOT_HELD)
     shop.loop(before_carry=holding(run_id, until=START + FAR))
     assert shop.state(run_id) is RunState.FAILED

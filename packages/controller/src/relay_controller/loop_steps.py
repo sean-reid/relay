@@ -5,10 +5,12 @@ from datetime import datetime
 from enum import StrEnum
 
 from relay_controller.session import CARRIED
+from relay_domain.control import Wanted
 from relay_domain.states import RunState
 
 
 class Step(StrEnum):
+    CONTROL = "control"
     CARRY = "carry"
     REQUEST = "request"
     PUBLISH = "publish"
@@ -36,6 +38,11 @@ class RunView:
     step_not_before: datetime | None = None
     publish_not_before: datetime | None = None
     idle_until: datetime | None = None
+    wanted: Wanted | None = None
+    control_pending: bool = False
+    control_not_before: datetime | None = None
+    control_damaged: bool = False
+    store_paused: bool = False
 
 
 @dataclass(frozen=True)
@@ -53,11 +60,20 @@ def _later(when: datetime | None, now: datetime) -> bool:
 def choose(run: RunView, cutover: datetime, now: datetime) -> Choice:
     """The step for `run` at `now`.
 
-    A run whose steps keep failing waits for its own backoff, whatever it needs. A running run
+    A request the owner made that the run does not yet reflect is applied first, whatever else
+    the run needs; a request whose last application failed waits for its own backoff. A run
+    whose request cannot be read, a run in a paused store, and a paused run wait. Otherwise a
+    run whose steps keep failing waits for its own backoff, whatever it needs. A running run
     is carried every time unless its tasks are all backing off and its deadline is not due.
     A publishing run is asked for only if its policy publishes automatically and it reached
     publishing at or after `cutover`; a request already there is published whoever made it.
     """
+    if run.control_pending:
+        if _later(run.control_not_before, now):
+            return Choice(Step.WAIT, run.control_not_before)
+        return Choice(Step.CONTROL)
+    if run.control_damaged or run.store_paused or run.state is RunState.PAUSED:
+        return Choice(Step.WAIT)
     if _later(run.step_not_before, now):
         return Choice(Step.WAIT, run.step_not_before)
     if run.state in CARRIED:

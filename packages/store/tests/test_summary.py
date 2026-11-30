@@ -66,9 +66,19 @@ def test_a_sentence_stays_under_240_characters() -> None:
     assert len(say(RunState.FAILED, [], long) or "") < 240
 
 
-@pytest.mark.parametrize("state", [RunState.COMPLETED_WITH_PR, RunState.MERGED, RunState.CANCELLED])
+@pytest.mark.parametrize("state", [RunState.COMPLETED_WITH_PR, RunState.MERGED])
 def test_a_run_that_is_over_has_nothing_to_wait_for(state: RunState) -> None:
     assert say(state, [task("api", TaskState.FAILED, "old trouble")], "it failed once") is None
+
+
+def test_a_cancelled_run_says_how_much_of_its_work_stays() -> None:
+    cancelled = task("cli", TaskState.CANCELLED, "the owner cancelled the run")
+    one = [task("api", TaskState.ACCEPTED), cancelled]
+    two = [task("api", TaskState.ACCEPTED), task("docs", TaskState.ACCEPTED), cancelled]
+    assert say(RunState.CANCELLED, one) == "Cancelled; 1 accepted task stays on its branch."
+    assert say(RunState.CANCELLED, two) == "Cancelled; 2 accepted tasks stay on its branch."
+    assert say(RunState.CANCELLED, [cancelled]) == "Cancelled."
+    assert say(RunState.CANCELLED, [task("api", TaskState.FAILED, "old trouble")]) == "Cancelled."
 
 
 def test_a_failed_run_with_no_stuck_task_gives_its_last_rationale() -> None:
