@@ -11,6 +11,8 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.combine import Combining
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.enduring import Enduring
+from relay_controller.held import read_store
+from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.questioning import Questioning
@@ -23,7 +25,7 @@ from relay_controller.session import (
     ControllerError,
     run_branch,
 )
-from relay_controller.stopping import Stopping
+from relay_controller.stopping import EXPIRING, Stopping
 from relay_controller.verify import (
     Verdict,
     verify,
@@ -101,7 +103,10 @@ def carry(
             clock,
         )
         record = wishes.settle(run_id)
-        if wishes.blocked(record):
+        if wishes.blocked(record) and not (
+            record.state in EXPIRING
+            and owes_stop(records, inputs, record, clock(), read_store(control))
+        ):
             return record
         if record.state is RunState.NEEDS_INPUT:
             heal(records, record, clock())
@@ -156,10 +161,10 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             return self._stop()
         stepped = False
         while (task := self._next()) is not None or self._backing_off():
-            if self.wishes.blocked(self.record):
-                return self.record
             if self._past_deadline():
                 return self._stop()
+            if self.wishes.blocked(self.record):
+                return self.record
             if task is None or (stepped and self._paused()):
                 return self.record
             self._attempt(task)

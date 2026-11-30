@@ -8,8 +8,10 @@ from relay_controller.stopping import EXPIRING, stop_due
 from relay_domain.control import StoreControl
 from relay_domain.runs import RunRecord
 from relay_store.backend import Backend
+from relay_store.inputs import Inputs
+from relay_store.records import Records
 
-__all__ = ["Hold", "deferred_until", "stop_pending"]
+__all__ = ["Hold", "deferred_until", "owes_stop", "stop_pending"]
 
 
 @dataclass(frozen=True)
@@ -25,22 +27,29 @@ class Hold:
     until: datetime
 
 
-def stop_pending(
-    backend: Backend, run: RunRecord, now: datetime, store: StoreControl | None
+def owes_stop(
+    records: Records, inputs: Inputs, run: RunRecord, now: datetime, store: StoreControl | None
 ) -> bool:
     """Whether a carry would stop the run for its deadline, which no hold may delay.
 
     `store` is the store's control as the caller read it, None when it is damaged.
     """
-    hours = backend.inputs.manifest(run.input_revision).execution.deadline_hours
+    hours = inputs.manifest(run.input_revision).execution.deadline_hours
     return stop_due(
         run,
         hours,
-        backend.records.tasks(run.run_id),
-        backend.records.questions(run.run_id),
+        records.tasks(run.run_id),
+        records.questions(run.run_id),
         now,
-        hold_spans(backend.records, run.run_id, store, now),
+        hold_spans(records, run.run_id, store, now),
     )
+
+
+def stop_pending(
+    backend: Backend, run: RunRecord, now: datetime, store: StoreControl | None
+) -> bool:
+    """Whether a carry of the run would stop it for its deadline."""
+    return owes_stop(backend.records, backend.inputs, run, now, store)
 
 
 def deferred_until(

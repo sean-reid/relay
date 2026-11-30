@@ -64,5 +64,20 @@ def passed(
     now: datetime,
     held: Held,
 ) -> bool:
-    """Whether the deadline has passed. A run is never past it while it is held."""
-    return expired(submitted_at, hours, questions, now, held.spans)
+    """Whether the deadline has passed.
+
+    A run is not held at `now` when no span covers it, and then the deadline is judged at `now`.
+    While a span covers `now`, only the time before the earliest such span began counts: the
+    deadline is judged at that moment, with the closed spans before it excused. A run past its
+    deadline when the hold began is still past it, and one whose deadline would only pass during
+    the hold is not.
+    """
+    asked = tuple(questions)
+    begun = [start for start, end in held.spans if start <= now and (end is None or end > now)]
+    if not begun:
+        return expired(submitted_at, hours, asked, now, held.spans)
+    at = min(begun)
+    if any(q.asked_at <= at and (q.answered_at is None or q.answered_at > at) for q in asked):
+        return False
+    before = tuple(span for span in held.spans if span[0] < at)
+    return at >= effective_deadline(submitted_at, hours, asked, at, before)
