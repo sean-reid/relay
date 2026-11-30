@@ -7,25 +7,28 @@ from typing import NamedTuple
 
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.closing import let_go
+from relay_controller.held import Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
-from relay_controller.notices import FileNotifier, Notifier
+from relay_controller.notices import FileNotifier, Notice, Notifier
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.events import Actor, ActorKind
-from relay_domain.leases import Lease
 from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
+from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_store.tally import Tally
 
+DAMAGED_STORE = "the store's pause switch cannot be read, so the controller holds every run"
 HOLDER = "local-worker"
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
 VERIFIER = Actor(kind=ActorKind.VERIFIER, id="local")
@@ -51,11 +54,6 @@ def run_branch(run_id: str) -> str:
     return f"refs/heads/relay/run/{run_id}"
 
 
-def _let_go(lease: Lease, now: datetime) -> Lease:
-    """End a lease when its attempt ends. The record stays, so the next token is higher."""
-    return lease if not lease.live(now) else lease.model_copy(update={"expires_at": now})
-
-
 class Session:
     def __init__(
         self,
@@ -73,12 +71,15 @@ class Session:
         enduring: bool = False,
         notifier: Notifier | None = None,
         pace: Callable[[RunRecord], bool] | None = None,
+        control: ControlRecords | None = None,
     ) -> None:
         self.scripted = scripted
         self.enduring = enduring
         self.notifier = notifier or FileNotifier(scratch.root)
         self.pace = pace
         self.evidence = evidence or FileEvidence(scratch)
+        self.control = control
+        self.told_damaged = False
         self.tally = Tally(records, self.evidence, record)
         self.runner = runner
         self.candidate_scan = candidate_scan
@@ -153,7 +154,7 @@ class Session:
     ) -> R:
         now = self.clock()
         if isinstance(record, TaskRecord) and target not in HELD and record.lease is not None:
-            changes["lease"] = _let_go(record.lease, now)
+            changes["lease"] = let_go(record.lease, now)
         changed = record.model_copy(update=changes) if changes else record
         moved = self.records.advance(
             changed, target, actor=actor, at=now, rationale=rationale, evidence=evidence
@@ -186,6 +187,20 @@ class Session:
             self.records.save_summary(self.tally.summary())
         except Exception as error:
             self._say(f"the summary was not saved ({type(error).__name__})")
+
+    def _holds(self, now: datetime) -> Held:
+        """The spans this run was held, its own pauses and the store's."""
+        held = hold_spans(self.records, self.run_id, read_store(self.control), now)
+        if held.damaged and not self.told_damaged:
+            self.told_damaged = True
+            self._tell_owner(DAMAGED_STORE)
+        return held
+
+    def _tell_owner(self, reason: str) -> None:
+        try:
+            self.notifier.notify(Notice(self.run_id, "", reason, 1, self.clock()))
+        except Exception as error:
+            self._say(f"the notice was not delivered ({type(error).__name__})")
 
     def _say(self, message: str) -> None:
         print(f"run {self.run_id}: {message}", file=sys.stderr)

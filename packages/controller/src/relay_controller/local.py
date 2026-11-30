@@ -38,6 +38,7 @@ from relay_domain.results import ResultStatus, SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState, is_terminal
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.gitio import GitError
 from relay_store.inputs import Inputs
@@ -62,6 +63,7 @@ def carry(
     enduring: bool = False,
     notifier: Notifier | None = None,
     pace: Callable[[RunRecord], bool] | None = None,
+    control: ControlRecords | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -107,6 +109,7 @@ def carry(
             enduring,
             notifier,
             pace,
+            control,
         ).carry()
 
 

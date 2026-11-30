@@ -3,12 +3,13 @@
 from collections.abc import Iterable
 from datetime import datetime
 
-from relay_controller.session import Session
-from relay_domain.deadlines import expired
+from relay_controller.closing import cancel_tasks, close_questions
+from relay_controller.held import Held, passed
+from relay_controller.session import CONTROLLER, Session
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
-from relay_domain.states import RunState, TaskState, is_terminal
+from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import TaskRecord
 
 DEADLINE = "the run passed its deadline"
@@ -25,9 +26,12 @@ def stop_begun(tasks: Iterable[TaskRecord]) -> bool:
     return any(task.state is TaskState.CANCELLED and task.blocker == DEADLINE for task in tasks)
 
 
-def past_deadline(run: RunRecord, hours: int, questions: Iterable[Question], now: datetime) -> bool:
-    """Whether a queued or running run is past its deadline, counted from the questions it holds."""
-    return run.state in EXPIRING and expired(run.submitted_at, hours, questions, now)
+def past_deadline(
+    run: RunRecord, hours: int, questions: Iterable[Question], now: datetime, held: Held
+) -> bool:
+    """Whether a queued or running run is past its deadline, counted from the questions it
+    holds and the time it was held."""
+    return run.state in EXPIRING and passed(run.submitted_at, hours, questions, now, held)
 
 
 def stop_due(
@@ -36,9 +40,10 @@ def stop_due(
     tasks: Iterable[TaskRecord],
     questions: Iterable[Question],
     now: datetime,
+    held: Held,
 ) -> bool:
     """Whether a carry of the run would stop it for its deadline."""
-    return stop_begun(tasks) or past_deadline(run, hours, questions, now)
+    return stop_begun(tasks) or past_deadline(run, hours, questions, now, held)
 
 
 class Stopping(Session):
@@ -51,30 +56,26 @@ class Stopping(Session):
         return stop_begun(self._tasks().values())
 
     def _past_deadline(self) -> bool:
+        now = self.clock()
         return past_deadline(
             self.record,
             self.manifest.execution.deadline_hours,
             self.records.questions(self.run_id),
-            self.clock(),
+            now,
+            self._holds(now),
         )
 
     def _stop_for_deadline(self) -> None:
         """Cancel every task that is not accepted or finished, and close the questions they held."""
-        for record in self._tasks().values():
-            if record.state is not TaskState.ACCEPTED and not is_terminal(record.state):
-                self._move(record, TaskState.CANCELLED, DEADLINE, blocker=DEADLINE)
+        cancel_tasks(self.records, self.run_id, DEADLINE, CONTROLLER, self.clock, self._task_moved)
         self._close_questions()
 
+    def _task_moved(self, record: TaskRecord) -> None:
+        self.tally.moved_task(record)
+        self._summarise()
+
     def _close_questions(self) -> None:
-        """A damaged question neither holds the clock nor is closed by the stop."""
-        cancelled = {
-            task.task_id
-            for task in self._tasks().values()
-            if task.state is TaskState.CANCELLED and task.blocker == DEADLINE
-        }
-        for question in self.records.questions(self.run_id):
-            if question.pending and question.task_id in cancelled:
-                self.records.answer_question(question, CLOSED, CLOSER, self.clock())
+        close_questions(self.records, self.run_id, DEADLINE, CLOSED, CLOSER, self.clock)
 
     def _reason_ended(self, failed: list[str]) -> str:
         reason = f"failed tasks: {', '.join(failed)}"

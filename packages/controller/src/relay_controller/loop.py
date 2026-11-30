@@ -15,6 +15,7 @@ from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
+from relay_controller.held import deadline_with, hold_spans, read_store
 from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
@@ -27,7 +28,7 @@ from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAft
 from relay_controller.session import ControllerError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
-from relay_domain.deadlines import effective_deadline
+from relay_domain.control import StoreControl
 from relay_domain.events import StaleVersionError
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
@@ -198,12 +199,14 @@ class _Loop:
         self.viewer = Viewer(backend, state)
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()
+        self.store: StoreControl | None = None
         self.cycles = 0
         self.last = "starting"
 
     def cycle(self) -> _Cycle:
         self.cycles += 1
         done = _Cycle(last=self.last)
+        self.store = read_store(self.backend.control)
         try:
             runs = self._live(done)
         except Exception as error:
@@ -259,12 +262,12 @@ class _Loop:
 
     def _held(self, run: RunRecord, now: datetime, done: _Cycle) -> bool:
         """Whether the caller's hook keeps this run from being carried this cycle."""
-        if self.before_carry is None or stop_pending(self.backend, run, now):
+        if self.before_carry is None or stop_pending(self.backend, run, now, self.store):
             return False
         hold = self.before_carry(run, now)
         if hold is None or hold.until <= now:
             return False
-        done.wakes.append(deferred_until(hold, self.backend, run, now))
+        done.wakes.append(deferred_until(hold, self.backend, run, now, self.store))
         done.last = f"held {run.run_id}: {hold.reason}"
         return True
 
@@ -307,6 +310,7 @@ class _Loop:
             enduring=True,
             notifier=self.notifier,
             pace=lambda _: True,
+            control=self.backend.control,
         )
         self.state.step_ok(run.run_id)
         moved = self._mark(run.run_id) != before
@@ -323,8 +327,9 @@ class _Loop:
             return
         manifest = self.backend.inputs.manifest(run.input_revision)
         questions = self.backend.records.questions(run.run_id)
-        expiry = effective_deadline(
-            run.submitted_at, manifest.execution.deadline_hours, questions, now
+        held = hold_spans(self.backend.records, run.run_id, self.store, now)
+        expiry = deadline_with(
+            run.submitted_at, manifest.execution.deadline_hours, questions, now, held
         )
         self.idle[run.run_id] = (now, min(due, expiry), self._mark(run.run_id))
         done.wakes.append(min(due, expiry))
