@@ -187,3 +187,22 @@ def test_end_of_input_at_the_cancel_confirmation_records_nothing_through_the_api
     result = runner.invoke(app, ["cancel", identifier], input="")
     assert result.exit_code == 1
     assert cloud.control.control(identifier) is None
+
+
+def test_the_months_hold_is_named_and_resume_all_says_it_holds_again_through_the_api(
+    configured: str, prepared: Path, cloud: Backend
+) -> None:
+    identifier = run_id(cli("submit", str(prepared)))
+    month = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
+    cloud.control.set_store(True, month, datetime(2026, 11, 1, 3, 0, tzinfo=UTC))
+    held = "held: the month's spending limit is reached (2026-11)"
+
+    assert cli("runs").output.splitlines()[0] == f"store {held}"
+    assert cli("status", identifier).output.splitlines()[-1] == f"store      {held}"
+
+    resumed = cli("resume", "--all")
+    assert resumed.exit_code == 0, resumed.output
+    assert resumed.output.splitlines()[-1] == (
+        "the loop holds again while the month's limit is reached"
+    )
+    assert not cloud.control.store_control().paused

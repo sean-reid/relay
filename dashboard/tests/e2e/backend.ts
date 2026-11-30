@@ -80,6 +80,11 @@ export interface Controlled extends Seeded {
  * for every test because the tests here ask to pause, resume and cancel them. */
 export const seedControl = (): Promise<Controlled> => seeded<Controlled>("control");
 
+/** The worker loop's month limit pauses the store: the real control record, set by controller/month-limit. */
+export async function holdMonth(): Promise<void> {
+  await control("/hold-month");
+}
+
 export interface Pass {
   lines: string[];
   failed: boolean;
