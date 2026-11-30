@@ -18,6 +18,7 @@ from typing import Protocol
 from relay_domain.events import Actor
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.runs import RunRecord
+from relay_domain.stacking import run_prefix
 from relay_domain.states import RunState
 from relay_publish import pulltext
 from relay_store import report as reports
@@ -137,7 +138,7 @@ def parse_pulls(listing: str) -> tuple[Found, ...]:
 def branch_name(run_id: str) -> str:
     if not re.fullmatch(RUN_ID_PATTERN, run_id):
         raise PublishError(f"{run_id!r} is not a run id, so it names no branch")
-    return f"relay/run-{run_id[:8]}"
+    return run_prefix(run_id)
 
 
 GITHUB_URL = "https://github.com/"

@@ -18,6 +18,8 @@ from cloud_fixtures import table as table
 from relay_store.dynamo import DynamoRecords
 from relay_store.local import LocalStore
 from relay_store.records import Records
+from stack_fixture import run_id as run_id
+from stack_fixture import stack as stack
 
 
 @pytest.fixture
