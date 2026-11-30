@@ -2,7 +2,6 @@
 
 import contextlib
 import fcntl
-import json
 import os
 import sys
 from collections.abc import Callable, Iterator
@@ -16,13 +15,14 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
+from relay_controller.heartbeat import Beacon
 from relay_controller.held import deadline_with, hold_spans
 from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
 from relay_controller.loop_control import Owner, control_key
 from relay_controller.loop_listing import list_runs
-from relay_controller.loop_state import HEARTBEAT, LoopState, write_atomically
+from relay_controller.loop_state import LoopState
 from relay_controller.loop_steps import Step, choose
 from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
@@ -136,6 +136,7 @@ def run_loop(
             if once or stop():
                 return 0
             if (pause := _pause(cycle, clock(), interval)) > 0:
+                loop.beacon.idle(loop.cycles, loop.last, pause)
                 sleep(pause)
             if stop():
                 return 0
@@ -219,6 +220,7 @@ class _Loop:
         self.damaged: set[str] = set()
         self.cycles = 0
         self.last = "starting"
+        self.beacon = Beacon(backend.scratch.root, clock, say, os.getpid())
 
     def cycle(self) -> _Cycle:
         self.cycles += 1
@@ -276,6 +278,9 @@ class _Loop:
             controlling = choice.step is Step.CONTROL
             done.last = f"{choice.step.value} {run.run_id}"
             self.say(f"loop: {done.last}")
+            self.beacon.step(
+                self.cycles, done.last, choice.step, run.run_id, self._attempt_hours(run)
+            )
             done.progress |= self._step(choice.step, run, done)
         except RunBusyError:
             done.last = f"skipped {run.run_id}, held by another controller"
@@ -424,16 +429,7 @@ class _Loop:
             self.say(f"loop: the notice for {run_id} was not delivered ({type(error).__name__})")
 
     def _heartbeat(self, done: _Cycle) -> None:
-        text = json.dumps(
-            {
-                "at": self.clock().isoformat(),
-                "pid": os.getpid(),
-                "cycle": self.cycles,
-                "last": done.last,
-            },
-            sort_keys=True,
-        )
-        try:
-            write_atomically(self.backend.scratch.root / HEARTBEAT, text + "\n")
-        except OSError as error:
-            self.say(f"loop: the heartbeat was not written ({type(error).__name__})")
+        self.beacon.between(self.cycles, done.last)
+
+    def _attempt_hours(self, run: RunRecord) -> Callable[[], int]:
+        return lambda: self.backend.inputs.manifest(run.input_revision).execution.max_attempt_hours
