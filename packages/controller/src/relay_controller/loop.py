@@ -2,7 +2,6 @@
 
 import contextlib
 import fcntl
-import json
 import os
 import sys
 from collections.abc import Callable, Iterator
@@ -16,13 +15,15 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
+from relay_controller.heartbeat import Beacon
+from relay_controller.heartbeat_limits import CarryLimits
 from relay_controller.held import deadline_with, hold_spans
 from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
 from relay_controller.loop_control import Owner, control_key
 from relay_controller.loop_listing import list_runs
-from relay_controller.loop_state import HEARTBEAT, LoopState, write_atomically
+from relay_controller.loop_state import LoopState
 from relay_controller.loop_steps import Step, choose
 from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
@@ -133,12 +134,16 @@ def run_loop(
         )
         while True:
             cycle = loop.cycle()
+            pause = 0.0 if once else _pause(cycle, clock(), interval)
+            loop.rest(pause)
             if once or stop():
-                return 0
-            if (pause := _pause(cycle, clock(), interval)) > 0:
+                break
+            if pause > 0:
                 sleep(pause)
             if stop():
-                return 0
+                break
+        loop.beacon.stopped(loop.cycles, loop.last)
+        return 0
 
 
 def _latest_publishing(backend: Backend) -> datetime | None:
@@ -219,6 +224,8 @@ class _Loop:
         self.damaged: set[str] = set()
         self.cycles = 0
         self.last = "starting"
+        self.beacon = Beacon(backend.scratch.root, clock, say, os.getpid())
+        self.carry_limits = CarryLimits(backend.inputs)
 
     def cycle(self) -> _Cycle:
         self.cycles += 1
@@ -230,7 +237,6 @@ class _Loop:
             self.say(f"loop: the runs could not be listed ({type(error).__name__})")
             done.last = "the runs could not be listed"
             self.last = done.last
-            self._heartbeat(done)
             return done
         for run in runs:
             if self.stop():
@@ -239,7 +245,6 @@ class _Loop:
             self.telling.visited(run.run_id)
         self.telling.send()
         self.last = done.last
-        self._heartbeat(done)
         return done
 
     def _live(self, done: _Cycle) -> list[RunRecord]:
@@ -276,6 +281,9 @@ class _Loop:
             controlling = choice.step is Step.CONTROL
             done.last = f"{choice.step.value} {run.run_id}"
             self.say(f"loop: {done.last}")
+            self.beacon.step(
+                self.cycles, done.last, choice.step, run.run_id, lambda: self.carry_limits.of(run)
+            )
             done.progress |= self._step(choice.step, run, done)
         except RunBusyError:
             done.last = f"skipped {run.run_id}, held by another controller"
@@ -286,6 +294,7 @@ class _Loop:
         """Whether the caller's hook keeps this run from being carried this cycle."""
         if self.before_carry is None or stop_pending(self.backend, run, now, self.owner.store):
             return False
+        self.beacon.hold(self.cycles, done.last, run.run_id)
         hold = self.before_carry(run, now)
         if hold is None or hold.until <= now:
             return False
@@ -423,17 +432,9 @@ class _Loop:
         except Exception as error:
             self.say(f"loop: the notice for {run_id} was not delivered ({type(error).__name__})")
 
-    def _heartbeat(self, done: _Cycle) -> None:
-        text = json.dumps(
-            {
-                "at": self.clock().isoformat(),
-                "pid": os.getpid(),
-                "cycle": self.cycles,
-                "last": done.last,
-            },
-            sort_keys=True,
-        )
-        try:
-            write_atomically(self.backend.scratch.root / HEARTBEAT, text + "\n")
-        except OSError as error:
-            self.say(f"loop: the heartbeat was not written ({type(error).__name__})")
+    def rest(self, pause: float) -> None:
+        """After a cycle: say the loop sleeps for `pause`, or if it does not, that it is between steps."""
+        if pause > 0:
+            self.beacon.idle(self.cycles, self.last, pause)
+        else:
+            self.beacon.between(self.cycles, self.last)
