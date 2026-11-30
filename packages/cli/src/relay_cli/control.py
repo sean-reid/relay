@@ -187,11 +187,11 @@ def _hold(
 ) -> None:
     client = client_for(context, store, api_url, auth_dir)
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
-    backend = None if client is not None else file_backend(store or default_root())
     month = False
 
     def action() -> Asked:
         nonlocal month
+        backend = None if client is not None else file_backend(store or default_root())
         if not paused:
             try:
                 month = month_held(_store_record(client, backend))
