@@ -1,0 +1,16 @@
+# Refreshes the installed scripts and units from the release the code update switched to.
+[Unit]
+Description=relay host files refresh
+After=relay-update-code.service
+Wants=relay-update-code.service
+Before=relay-worker.service
+RequiresMountsFor=/data
+OnFailure=relay-notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/relay-sync-host
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

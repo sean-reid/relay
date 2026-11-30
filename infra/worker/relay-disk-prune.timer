@@ -1,0 +1,10 @@
+# Runs relay-disk-prune.service daily; the script skips the run while the worker or an update is active.
+[Unit]
+Description=relay build cache prune daily
+
+[Timer]
+OnBootSec=30min
+OnUnitActiveSec=1d
+
+[Install]
+WantedBy=timers.target

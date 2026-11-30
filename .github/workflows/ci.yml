@@ -111,6 +111,22 @@ jobs:
       - run: tofu fmt -check -recursive
       - run: tofu init -backend=false
       - run: tofu validate
+      - name: install shellcheck
+        if: matrix.dir == 'infra/bootstrap'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
+        working-directory: .
+      - name: check the worker host scripts
+        if: matrix.dir == 'infra/bootstrap'
+        run: infra/worker/tests/check-scripts.sh
+        working-directory: .
+      - name: test the worker host scripts
+        if: matrix.dir == 'infra/bootstrap'
+        run: infra/worker/tests/run.sh
+        working-directory: .
+      - name: verify the worker host units
+        if: matrix.dir == 'infra/bootstrap'
+        run: docker run --rm -v "$PWD/infra/worker:/work:ro" amazonlinux:2023 bash /work/tests/verify-units.sh
+        working-directory: .
 
   dynamodb:
     needs: changes
