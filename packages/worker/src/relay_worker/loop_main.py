@@ -209,22 +209,25 @@ def work_loop(
                     stopped.set()
                 return stopped.is_set()
 
-            run_loop(
-                backend,
-                make_worker,
-                publisher=publisher,
-                clock=clock,
-                sleep=sleep or pause,
-                notifier=FileNotifier(scratch.root),
-                stop=stop,
-                runner=ContainerRunner(sandboxes) if runner is None else runner,
-                candidate_scan=candidate_scan,
-                evidence=evidence,
-                identity=identity,
-                once=once,
-                interval=interval,
-                before_carry=hold,
-            )
+            try:
+                run_loop(
+                    backend,
+                    make_worker,
+                    publisher=publisher,
+                    clock=clock,
+                    sleep=sleep or pause,
+                    notifier=FileNotifier(scratch.root),
+                    stop=stop,
+                    runner=ContainerRunner(sandboxes) if runner is None else runner,
+                    candidate_scan=candidate_scan,
+                    evidence=evidence,
+                    identity=identity,
+                    once=once,
+                    interval=interval,
+                    before_carry=hold,
+                )
+            finally:
+                publisher.close()
             if gateway.died:
                 warn("the gateway stopped serving; start the loop again")
                 return GATEWAY_DIED
@@ -232,5 +235,3 @@ def work_loop(
     except KeyboardInterrupt:
         warn("interrupted; start the loop again to resume")
         return INTERRUPTED
-    finally:
-        publisher.close()
