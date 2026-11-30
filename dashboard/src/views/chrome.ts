@@ -8,7 +8,13 @@ export interface Header {
   title: HTMLElement;
 }
 
-export function pageHeader(ctx: Ctx, title: string, sub: string, back = false): Header {
+export function pageHeader(
+  ctx: Ctx,
+  title: string,
+  sub: string,
+  back = false,
+  beside: Node | null = null,
+): Header {
   const titleEl = h("h1", {}, title);
   const subEl = h("p", { class: "sub" }, sub);
   const el = h(
@@ -23,9 +29,14 @@ export function pageHeader(ctx: Ctx, title: string, sub: string, back = false): 
     ),
     !back &&
       h(
-        "button",
-        { class: "btn quiet", type: "button", onclick: () => void ctx.session.signOut() },
-        "Sign out",
+        "div",
+        { class: "page-actions" },
+        beside,
+        h(
+          "button",
+          { class: "btn quiet", type: "button", onclick: () => void ctx.session.signOut() },
+          "Sign out",
+        ),
       ),
   );
   return { el, sub: subEl, title: titleEl };

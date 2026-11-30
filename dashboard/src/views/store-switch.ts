@@ -3,7 +3,7 @@ import type { StoreControl } from "../api/types.ts";
 import { heldLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
 import { h, type Child } from "../dom.ts";
 import { actionButton } from "./action-button.ts";
-import { errorNotice } from "./states.ts";
+import { controlNotice, failureWords, recorded } from "./control-notice.ts";
 
 export interface StoreSwitchDeps {
   api: Api;
@@ -17,10 +17,12 @@ export interface StoreSwitchDeps {
 export interface StoreSwitch {
   /** Marks the start of a read of the switch, and returns what to pass to `read` with its answer. */
   begin: () => number;
-  /** Takes what a read found, unless a request answered after that read began. */
-  read: (token: number, control: StoreControl | null) => void;
-  /** The button or the banner, any error beside it, and the words for assistive technology. */
-  area: (now: number) => { children: Child[]; said: string | null };
+  /** Takes what a read found, unless a request answered after that read began. A read that failed
+   * is undefined and leaves the last good value in place. */
+  read: (token: number, control: StoreControl | undefined) => void;
+  /** Pause all, which the screen places by its width, the banner and any error beside it, and the
+   * words for assistive technology. */
+  area: (now: number) => { action: HTMLElement | null; rest: Child[]; said: string | null };
 }
 
 /** Pause all and Resume all for the Runs screen: one switch, one request at a time. */
@@ -47,7 +49,10 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
       floor = started;
       held = answer;
     } catch (caught) {
-      failure = caught;
+      if (recorded(caught)) {
+        floor = started;
+        held = await deps.api.storeControl(deps.signal).catch(() => held);
+      } else failure = caught;
     }
     if (deps.signal.aborted) return;
     sending = false;
@@ -55,7 +60,8 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
       deps.focus(pause ? "resume-all" : "pause-all");
     } else {
       error = failure;
-      deps.say(`The request failed. ${failure instanceof Error ? failure.message : ""}`.trim());
+      const words = failureWords(controlNotice(failure, { retry, signIn: deps.signIn }), failure);
+      if (words !== null) deps.say(words);
       deps.focus("switch-error");
     }
     deps.render();
@@ -72,21 +78,22 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
       return started;
     },
     read(token, control) {
-      if (token > floor) held = control;
+      if (control !== undefined && token > floor) held = control;
     },
     area(now) {
       const view = storeView(held);
       if (lastView !== null && lastView.kind !== view.kind) error = null;
       const said = storeAnnouncement(lastView, view);
       lastView = view;
-      const children: Child[] = [];
+      const rest: Child[] = [];
+      let action: HTMLElement | null = null;
       if (view.kind === "open") {
-        children.push(actionButton("Pause all", "pause-all", () => void act(true), sending, {}));
+        action = actionButton("Pause all", "pause-all", () => void act(true), sending);
       } else if (view.kind === "held") {
-        children.push(
+        rest.push(
           h(
             "div",
-            { class: "banner hold", role: "status", "data-key": "hold" },
+            { class: "banner hold", "data-key": "hold" },
             h("p", {}, heldLine(view.since, now)),
             actionButton("Resume all", "resume-all", () => void act(false), sending, {
               primary: true,
@@ -95,12 +102,12 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
         );
       }
       if (error !== null) {
-        const notice = errorNotice(error, { retry, signIn: deps.signIn });
+        const notice = controlNotice(error, { retry, signIn: deps.signIn });
         notice.tabIndex = -1;
         notice.dataset["key"] = "switch-error";
-        children.push(notice);
+        rest.push(notice);
       }
-      return { children, said };
+      return { action, rest, said };
     },
   };
 }

@@ -8,7 +8,7 @@ import {
 } from "../control/state.ts";
 import { h, type Child } from "../dom.ts";
 import { controlPanel } from "./control-panel.ts";
-import { errorNotice } from "./states.ts";
+import { controlNotice, failureWords, recorded } from "./control-notice.ts";
 
 type Action = "pause" | "resume" | "cancel";
 
@@ -75,25 +75,28 @@ export function runControls(deps: RunControlsDeps): RunControls {
     error = null;
     deps.render();
     let failure: unknown = null;
+    let reload = false;
     try {
       const answer = await call(action);
       deps.fence();
       if (stopped()) return;
       const held = deps.detail();
-      if (held !== null) deps.apply({ ...held, control: answer });
+      if (answer.pending && held !== null) deps.apply({ ...held, control: answer });
+      else reload = true;
     } catch (caught) {
       deps.fence();
       if (stopped()) return;
-      failure = caught;
+      if (controlMoved(caught) || recorded(caught)) reload = true;
+      else failure = caught;
     }
-    const moved = failure !== null && controlMoved(failure);
-    if (moved) await deps.reload().catch(() => undefined);
+    if (reload) await deps.reload().catch(() => undefined);
     if (stopped()) return;
     sending = false;
     confirming = false;
-    if (failure !== null && !moved) {
+    if (failure !== null) {
       error = failure;
-      deps.say(`The request failed. ${failure instanceof Error ? failure.message : ""}`.trim());
+      const words = failureWords(controlNotice(failure, { retry, signIn: deps.signIn }), failure);
+      if (words !== null) deps.say(words);
       deps.focus("control-error");
     } else {
       const detail = deps.detail();
@@ -147,7 +150,7 @@ export function runControls(deps: RunControlsDeps): RunControls {
       lastView = view;
       let notice: HTMLElement | null = null;
       if (error !== null) {
-        notice = errorNotice(error, { retry, signIn: deps.signIn });
+        notice = controlNotice(error, { retry, signIn: deps.signIn });
         notice.tabIndex = -1;
         notice.dataset["key"] = "control-error";
       }

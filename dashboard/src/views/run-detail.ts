@@ -215,11 +215,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             : "The API did not answer. Showing the last copy of this run. Retrying.",
         ),
       held.kind === "held" &&
-        h(
-          "p",
-          { class: "banner hold", role: "status", "data-key": "hold" },
-          heldLine(held.since, now),
-        ),
+        h("p", { class: "banner hold", "data-key": "hold" }, heldLine(held.since, now)),
       h(
         "section",
         { class: "card", "aria-label": "State", tabindex: "-1", "data-key": "state" },
@@ -322,12 +318,12 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     try {
       const [fresh, switched] = await Promise.all([
         ctx.api.run(id, abort.signal),
-        ctx.api.storeControl(abort.signal).catch(() => null),
+        ctx.api.storeControl(abort.signal).catch(() => undefined),
         fetchEvents(),
       ]);
       if (disposed || mine <= floor) return;
       detail = fresh;
-      store = switched;
+      if (switched !== undefined) store = switched;
       error = null;
       publishError = null;
       controls.settle();

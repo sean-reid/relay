@@ -399,6 +399,23 @@ a.card:hover {
   margin-top: 8px;
 }
 
+.page-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.header-slot:empty {
+  display: none;
+}
+
+.header-slot .btn {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
 .hold-area {
   display: flex;
   flex-direction: column;

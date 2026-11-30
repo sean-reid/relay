@@ -70,7 +70,9 @@ export function runsScreen(ctx: Ctx): Screen {
   let disposed = false;
   const abort = new AbortController();
 
-  const header = pageHeader(ctx, "Runs", ctx.email);
+  const slot = h("div", { class: "header-slot" });
+  const header = pageHeader(ctx, "Runs", ctx.email, false, slot);
+  const wide = window.matchMedia("(min-width: 768px)");
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Show runs" });
   const body = h("div", { class: "list" });
   const hold = h("div", { class: "hold-area" });
@@ -125,11 +127,12 @@ export function runsScreen(ctx: Ctx): Screen {
   };
 
   const renderHold = (): void => {
-    const { children, said } = everything.area(ctx.now());
-    swap(hold, ...children);
+    const { action, rest, said } = everything.area(ctx.now());
+    swap(slot, wide.matches && action);
+    swap(hold, !wide.matches && action, ...rest);
     if (said !== null) live.textContent = said;
     if (focusKey !== null) {
-      hold.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
+      el.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
       focusKey = null;
     }
   };
@@ -232,7 +235,7 @@ export function runsScreen(ctx: Ctx): Screen {
       const token = everything.begin();
       const [page, switched] = await Promise.all([
         ctx.api.runs(null, abort.signal),
-        ctx.api.storeControl(abort.signal).catch(() => null),
+        ctx.api.storeControl(abort.signal).catch(() => undefined),
       ]);
       if (disposed) return;
       everything.read(token, switched);
@@ -284,6 +287,10 @@ export function runsScreen(ctx: Ctx): Screen {
     now: ctx.now,
   });
 
+  const onWidth = (): void => {
+    render();
+  };
+  wide.addEventListener("change", onWidth);
   render();
   poller.start();
   let handle: unknown = null;
@@ -299,6 +306,7 @@ export function runsScreen(ctx: Ctx): Screen {
       disposed = true;
       abort.abort();
       poller.stop();
+      wide.removeEventListener("change", onWidth);
       ctx.timers.clearTimeout(handle);
     },
   };
