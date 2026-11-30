@@ -20,7 +20,7 @@ from relay_domain.conventional import choose
 from relay_domain.manifest import Budget, Execution, Task
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
-from relay_gateway.admission import AttemptBinding
+from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
@@ -55,6 +55,12 @@ LOG = logging.getLogger("relay_worker")
 
 class RouteError(Exception):
     pass
+
+
+class MonthClosedError(Exception):
+    """The month's limit refused a request of an attempt that `month_ends_attempt` covers. Only
+    the month turning, or a larger limit, ends that, so the attempt is the infrastructure's and
+    the owner is not asked."""
 
 
 def check_route(catalog: PriceCatalog, policy: str, route: Route) -> None:
@@ -95,8 +101,10 @@ class SdkWorker:
         routes: Mapping[str, Route] = DEFAULT_ROUTES,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         month: str | None = None,
+        month_ends_attempt: bool = False,
     ) -> None:
         self._month = month
+        self._month_ends_attempt = month_ends_attempt
         self._sandbox = sandbox
         self._gateway = gateway
         self._commit = commit
@@ -193,6 +201,15 @@ class SdkWorker:
             raise error from failure
         refusal = self._settle(binding, facts)
         result: TaskResult | None = None
+        if (
+            self._month_ends_attempt
+            and refusal is not None
+            and refusal.scope == month_scope(binding.month)
+        ):
+            closed = MonthClosedError(f"the limit for {binding.month} is reached")
+            facts |= {"outcome": "month_closed", "detail": str(closed), "commit": None}
+            self._record(assignment, route, stem, facts)
+            raise closed from failure
         if refusal is not None:
             result = _out_of_funds(refusal)
             earlier = f"; the attempt had also failed: {facts['detail']}" if failure else ""

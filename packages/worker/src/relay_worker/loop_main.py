@@ -24,6 +24,7 @@ from relay_controller.sandbox_labels import INSTANCE, STORE, sandbox_labels
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
+from relay_domain.money import to_nanos
 from relay_domain.runs import RunRecord
 from relay_gateway.serve import Serving, serving
 from relay_publish.publish import refuse_option_like
@@ -31,9 +32,10 @@ from relay_store.backend import Backend
 from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import Behind, upload_missing
-from relay_worker.loop_holds import DockerHold
+from relay_worker.loop_holds import DockerHold, first_hold
 from relay_worker.loop_worker import LoopWorker
 from relay_worker.models import Route
+from relay_worker.month_hold import MonthHold, least_request
 from relay_worker.recovery import recover_attempts
 from relay_worker.request_journal import AttemptJournals
 from relay_worker.run import _one_invocation, refuse_unless_configured
@@ -97,6 +99,12 @@ class _Gateway:
                     self.failure = error
                 raise
         return self._up
+
+    def month_spent(self, month: str, before_start: int) -> int:
+        """The spend counted for `month`: the ledger's once the gateway is up, else `before_start`."""
+        if self._up is None:
+            return before_start
+        return self._up[1].month_spent(month)
 
     @property
     def died(self) -> bool:
@@ -204,11 +212,22 @@ def work_loop(
                 ),
                 None if swept else lambda: _sweep(labels, warn),
             )
-            hold = DockerHold(
-                FileNotifier(scratch.root), available, _Readiness(backend, gateway, sandboxes), warn
+            notifier = FileNotifier(scratch.root)
+            docker_hold = DockerHold(
+                notifier, available, _Readiness(backend, gateway, sandboxes), warn
+            )
+            month_hold = MonthHold(
+                backend.control,
+                notifier,
+                notifier.path,
+                to_nanos(month_limit_usd),
+                least_request(routes),
+                lambda stamp: gateway.month_spent(stamp, totals.months.get(stamp, 0)),
+                warn,
             )
             if available():
                 gateway.get()
+            month_hold.start(clock())
 
             def make_worker(workspace: Workspace) -> LoopWorker:
                 return LoopWorker(
@@ -222,9 +241,11 @@ def work_loop(
                     evidence=evidence,
                     routes=routes,
                     clock=clock,
+                    month_closed=month_hold.refused,
                 )
 
             def stop() -> bool:
+                month_hold.tick(clock())
                 if gateway.died:
                     stopped.set()
                 return stopped.is_set()
@@ -244,7 +265,7 @@ def work_loop(
                     identity=identity,
                     once=once,
                     interval=interval,
-                    before_carry=hold,
+                    before_carry=first_hold(month_hold, docker_hold),
                 )
             finally:
                 publisher.close()

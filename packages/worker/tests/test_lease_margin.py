@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from bundle_fixture import file_evidence, seam
 from loop_harness import Machine
 from loop_harness import machine as machine
 from loop_harness import submit as submit
 from scripted import ScriptedSandbox
 
+from bundle_fixture import file_evidence, seam
 from relay_domain.states import AttemptState
 from relay_store.local import LocalStore
 from relay_worker import run as run_module
