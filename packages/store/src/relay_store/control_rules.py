@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from relay_domain.control import RunControl, StoreControl, Wanted
-from relay_domain.events import Actor
+from relay_domain.events import Actor, ActorKind
 from relay_domain.states import RunState, is_terminal
 from relay_store.control import Decided
 from relay_store.errors import CancellingError, ControlTimeError, NotLiveError, NotPausedError
@@ -64,8 +64,21 @@ def decide_store(
     """The store control after the switch is set to `paused`, given the control `held`.
 
     A store that was never written is held as `NEVER_PAUSED`, so its first pause is version 1.
+    Setting the state it is in changes nothing, except that an owner's pause of a store a
+    controller paused takes the pause over: same spans, the owner as `changed_by`.
     """
     if held.paused == paused:
+        if (
+            paused
+            and actor.kind is ActorKind.OWNER
+            and held.changed_by.kind is ActorKind.CONTROLLER
+        ):
+            return Decided(
+                held.model_copy(
+                    update={"changed_by": actor, "changed_at": at, "version": held.version + 1}
+                ),
+                True,
+            )
         return Decided(held, False)
     if paused:
         ended = held.spans[-1][1] if held.spans else None

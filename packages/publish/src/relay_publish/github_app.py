@@ -1,8 +1,7 @@
 """Publish as a GitHub App: a short-lived installation token narrowed to one repository."""
 
 import time
-from collections.abc import Callable, Mapping
-from typing import Any
+from collections.abc import Callable
 
 from relay_publish.appconfig import (
     API_VARIABLE,
@@ -16,7 +15,16 @@ from relay_publish.appconfig import (
 )
 from relay_publish.conditional import ConditionalCache
 from relay_publish.pacing import Pacer
-from relay_publish.publish import Found, PublishError, PullRequests, PullState, ranked
+from relay_publish.publish import Found, PublishError, PullRequests, ranked
+from relay_publish.stack_pulls import (
+    Bodies,
+    rest_comment,
+    rest_edit_body,
+    rest_open,
+    rest_opened,
+    rest_opened_url,
+    rest_pull,
+)
 from relay_publish.tokens import PERMISSIONS, InstallationTokens
 from relay_publish.transport import (
     MAX_RETRY_AFTER_SECONDS,
@@ -67,6 +75,7 @@ class GitHubApp:
         cache: ConditionalCache | None = None,
     ) -> None:
         self._api = Api(api, token, sleep, wall=wall, pacer=pacer, cache=cache)
+        self._bodies = Bodies()
 
     def find(self, repository: str, head: str, base: str) -> tuple[Found, ...]:
         owner = repository.partition("/")[0]
@@ -81,7 +90,9 @@ class GitHubApp:
         for _ in range(MAX_PAGES):
             response = self._api.send("GET", path, params=params)
             try:
-                found.extend(_found(item) for item in response.json())
+                found.extend(
+                    self._bodies.note(repository, rest_pull(item)) for item in response.json()
+                )
             except (ValueError, KeyError, TypeError):
                 raise PublishError("GitHub's pull request list was not what was expected") from None
             following = response.links.get("next", {}).get("url")
@@ -94,31 +105,29 @@ class GitHubApp:
         """The current state of one pull request."""
         response = self._api.send("GET", f"/repos/{repository}/pulls/{number}")
         try:
-            return _found(response.json())
+            return self._bodies.note(repository, rest_pull(response.json()))
         except (ValueError, KeyError, TypeError):
             raise PublishError("GitHub's pull request was not what was expected") from None
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
-        response = self._api.send(
-            "POST",
-            f"/repos/{repository}/pulls",
-            {"title": title, "head": head, "base": base, "body": body},
-        )
-        try:
-            return str(response.json()["html_url"])
-        except (ValueError, KeyError, TypeError):
-            raise PublishError("GitHub did not return the new pull request's URL") from None
+        return rest_opened_url(rest_open(self._api, repository, head, base, title, body))
+
+    def open_pull(self, repository: str, head: str, base: str, title: str, body: str) -> Found:
+        opened = rest_opened(rest_open(self._api, repository, head, base, title, body))
+        return self._bodies.note(repository, opened)
+
+    def edit_body(self, repository: str, number: int, body: str) -> bool:
+        if self._bodies.same(repository, number, body):
+            return False
+        rest_edit_body(self._api, repository, number, body)
+        self._bodies.set(repository, number, body)
+        return True
+
+    def comment(self, repository: str, number: int, body: str) -> str:
+        return rest_comment(self._api, repository, number, body)
 
     def close(self) -> None:
         self._api.close()
-
-
-def _found(item: Mapping[str, Any]) -> Found:
-    if item["merged_at"]:
-        state = PullState.MERGED
-    else:
-        state = PullState.OPEN if item["state"] == "open" else PullState.CLOSED
-    return Found(str(item["html_url"]), state, str(item["head"]["sha"]))
 
 
 class AppSession(PullRequests):
@@ -168,6 +177,15 @@ class AppSession(PullRequests):
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
         return self._pulls().open(repository, head, base, title, body)
+
+    def open_pull(self, repository: str, head: str, base: str, title: str, body: str) -> Found:
+        return self._pulls().open_pull(repository, head, base, title, body)
+
+    def edit_body(self, repository: str, number: int, body: str) -> bool:
+        return self._pulls().edit_body(repository, number, body)
+
+    def comment(self, repository: str, number: int, body: str) -> str:
+        return self._pulls().comment(repository, number, body)
 
     def close(self) -> None:
         if self._client is not None:

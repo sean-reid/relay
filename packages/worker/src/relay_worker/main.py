@@ -112,8 +112,9 @@ def _parser() -> argparse.ArgumentParser:
         "finished runs are published. Needs RELAY_PROVIDER_API_KEY. Runs wait while Docker is "
         "away. SIGTERM interrupts the attempt in progress and exits 130; the first Ctrl-C lets "
         "it finish and then stops, a second interrupts it. Exits 3 when the gateway stops serving, "
-        "2 when it refuses to start. Raise the month limit by starting "
-        "again with a larger --month-limit-usd.",
+        "2 when it refuses to start. When the month's limit is reached the whole store is "
+        "paused until the next UTC month, or until you start again with a larger "
+        "--month-limit-usd.",
     )
     _options(loop)
     add_loop_options(loop)

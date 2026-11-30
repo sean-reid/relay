@@ -132,6 +132,11 @@ class Serving:
             return None
         return FundsRefusal(scope=scope, limit=self.ledger.allowance(scope).limit)
 
+    def provider_fault(self, attempt_scope: str) -> str | None:
+        """The worst fault the provider caused the attempt, from the gateway's record: `refused`
+        for a 401 or 403, `away` for no answer or a 5xx, None for neither."""
+        return self.gateway.provider_faults.get(attempt_scope)
+
     def spent(self, binding: AttemptBinding) -> Spent:
         scope = binding.attempt_scope
         allowance = self.ledger.allowance(scope)

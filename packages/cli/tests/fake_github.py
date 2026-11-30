@@ -4,11 +4,13 @@ import base64
 import hashlib
 import json
 import socket
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, parse_qs, urlsplit
 
@@ -30,6 +32,7 @@ class Reply:
     status: int
     message: str = "refused"
     headers: dict[str, str] = field(default_factory=dict)
+    errors: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -91,6 +94,8 @@ class FakeGitHub:
         self.key = key or rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.installed: set[str] = set()
         self.pulls: list[dict[str, Any]] = []
+        self.repos: dict[str, Path] = {}
+        self.comments: dict[tuple[str, int], list[str]] = {}
         self.page_size = 100
         self.endless = False
         self.refusals: dict[str, Reply] = {}
@@ -166,10 +171,61 @@ class FakeGitHub:
                 "html_url": url,
                 "state": state,
                 "merged_at": "2026-11-25T12:00:00Z" if merged else None,
-                "head": {"sha": sha},
+                "merge_commit_sha": sha if merged else None,
+                "head": {"sha": sha, "ref": branch},
+                "number": number,
+                "title": "",
+                "body": None,
             }
         )
         return url
+
+    def attach(self, repository: str, bare: Path) -> None:
+        """Back `repository` with a bare git repository, as GitHub's own is.
+
+        Pull requests of an attached repository follow its branches: a head is the branch's
+        commit, a pull request is merged once a push to its base contains its head, and one
+        whose head adds nothing to its base is refused with a 422. The repository refuses
+        pushes that are not fast-forwards, as GitHub does for a protected branch.
+        """
+        self.repos[repository] = bare
+        self._git(repository, "config", "receive.denyNonFastForwards", "true")
+
+    def _git(self, repository: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(self.repos[repository]), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _tip(self, repository: str, branch: str) -> str | None:
+        done = self._git(repository, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    def _ahead(self, repository: str, head: str, base: str) -> int:
+        done = self._git(repository, "rev-list", "--count", f"{base}..{head}")
+        return int(done.stdout.strip() or 0)
+
+    def _sync(self, pull: dict[str, Any]) -> None:
+        """Bring an attached pull request up to what its repository holds now."""
+        repository = pull["repository"]
+        if repository not in self.repos or pull["merged_at"] or pull["state"] != "open":
+            return
+        tip = self._tip(repository, pull["branch"])
+        base = self._tip(repository, pull["base"])
+        if tip is None or base is None:
+            return
+        pull["head"]["sha"] = tip
+        pull["merge_commit_sha"] = hashlib.sha1(f"test merge {tip} {base}".encode()).hexdigest()
+        if self._git(repository, "merge-base", "--is-ancestor", tip, base).returncode != 0:
+            return
+        found = self._git(
+            repository, "rev-list", "--first-parent", "--ancestry-path", f"{tip}..{base}"
+        ).stdout.split()
+        pull["merge_commit_sha"] = found[-1] if found else tip
+        pull["merged_at"] = "2026-11-26T09:30:00Z"
+        pull["state"] = "closed"
 
     def start(self) -> None:
         self._thread.start()
@@ -212,7 +268,13 @@ class FakeGitHub:
             return
         if scripted is not None:
             message = f"{scripted.message} {seen.authorization}"
-            self._send(handler, scripted.status, {"message": message}, scripted.headers)
+            payload: dict[str, Any] = {"message": message}
+            if scripted.errors:
+                payload["errors"] = [
+                    entry | {"message": f"{entry.get('message', '')} {seen.authorization}"}
+                    for entry in scripted.errors
+                ]
+            self._send(handler, scripted.status, payload, scripted.headers)
             return
         for suffix, refusal in self.refusals.items():
             if split.path.endswith(suffix):
@@ -247,11 +309,19 @@ class FakeGitHub:
             if held is None or held["repository"] != repository:
                 self._send(handler, 404, {"message": "Not Found"})
                 return
+            self._sync(held)
             if handler.command == "PATCH":
-                held["state"] = body["state"]
+                for key in ("state", "title", "body"):
+                    if key in body:
+                        held[key] = body[key]
+                if "base" in body:
+                    held["base"] = body["base"]
             if handler.command in ("GET", "PATCH"):
                 self._send(handler, 200, self._item(held))
                 return
+        if parts[0] == "repos" and len(parts) == 6 and parts[3] == "issues":
+            self._comment(handler, "/".join(parts[1:3]), parts[4], parts[5], body)
+            return
         self._send(handler, 404, {"message": "Not Found"})
 
     def verify(self, authorization: str) -> str:
@@ -296,9 +366,40 @@ class FakeGitHub:
             return
         self._send(handler, 404, {"message": "Not Found"})
 
+    def _comment(
+        self, handler: BaseHTTPRequestHandler, repository: str, number: str, tail: str, body: Any
+    ) -> None:
+        index = int(number)
+        held = self.pulls[index - 1] if 0 < index <= len(self.pulls) else None
+        if tail != "comments" or handler.command != "POST" or held is None:
+            self._send(handler, 404, {"message": "Not Found"})
+            return
+        if held["repository"] != repository:
+            self._send(handler, 404, {"message": "Not Found"})
+            return
+        said = self.comments.setdefault((repository, index), [])
+        said.append(body["body"])
+        url = f"https://github.test/{repository}/pull/{index}#issuecomment-{len(said)}"
+        self._send(handler, 201, {"id": len(said), "body": body["body"], "html_url": url})
+
     def _create(self, handler: BaseHTTPRequestHandler, repository: str, body: Any) -> None:
         number = len(self.pulls) + 1
-        self.plant(repository, body["head"], body["base"], "open", HEAD_SHA)
+        sha = HEAD_SHA
+        if repository in self.repos:
+            tip = self._tip(repository, body["head"])
+            if tip is None or self._tip(repository, body["base"]) is None:
+                invalid = {"resource": "PullRequest", "code": "invalid", "field": "head"}
+                self._send(handler, 422, {"message": "Validation Failed", "errors": [invalid]})
+                return
+            if self._ahead(repository, body["head"], body["base"]) == 0:
+                text = f"No commits between {body['base']} and {body['head']}"
+                none = {"resource": "PullRequest", "code": "custom", "message": text}
+                self._send(handler, 422, {"message": "Validation Failed", "errors": [none]})
+                return
+            sha = tip
+        self.plant(repository, body["head"], body["base"], "open", sha)
+        self.pulls[-1]["title"] = body.get("title", "")
+        self.pulls[-1]["body"] = body.get("body")
         self.pulls[-1]["html_url"] = f"https://github.test/{repository}/pull/{number}"
         if self.drop_after_create:
             self.drop_after_create -= 1
@@ -311,10 +412,23 @@ class FakeGitHub:
         handler.close_connection = True
         handler.connection.shutdown(socket.SHUT_RDWR)
 
-    @staticmethod
-    def _item(pull: dict[str, Any]) -> dict[str, Any]:
-        keys = ("html_url", "state", "merged_at", "head")
-        return {key: pull[key] for key in keys} | {"url": "https://api.invalid/never-used"}
+    def _item(self, pull: dict[str, Any]) -> dict[str, Any]:
+        self._sync(pull)
+        keys = (
+            "html_url",
+            "state",
+            "merged_at",
+            "merge_commit_sha",
+            "head",
+            "number",
+            "title",
+            "body",
+        )
+        return (
+            {key: pull[key] for key in keys}
+            | {"base": {"ref": pull["base"]}, "merged": bool(pull["merged_at"])}
+            | {"url": "https://api.invalid/never-used"}
+        )
 
     def _list(
         self, handler: BaseHTTPRequestHandler, repository: str, query: dict[str, str]
