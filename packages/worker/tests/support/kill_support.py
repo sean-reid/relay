@@ -39,6 +39,7 @@ RESERVED = 21_310_000
 CONSOLE_SCRIPT = Path(sys.executable).parent / "relay-worker"
 
 LABEL = ("--filter", "label=relay.sandbox=1")
+SANDBOX_NAMES = "^relay-(run|hold|fwd|net)-"
 SOCKET_LIMIT = 100
 
 
@@ -91,8 +92,8 @@ def snapshot() -> tuple[set[str], set[str], set[Path]]:
 def provider(
     docker_image: str, net_mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[tuple[Holding, str]]:
-    assert docker("ps", "--all", "--quiet", "--filter", "name=relay-") == "", (
-        "relay containers exist"
+    assert docker("ps", "--all", "--quiet", "--filter", f"name={SANDBOX_NAMES}") == "", (
+        "sandbox containers exist"
     )
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", KEY)
     fake = Holding()
