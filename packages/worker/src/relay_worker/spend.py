@@ -174,7 +174,6 @@ class Seeding:
         self._seed_month(month)
         if run_id in self._runs:
             return
-        self._runs.add(run_id)
         found = tally(
             self._evidence.read_all(run_id), self._month, self._warn, self._ignore_damaged
         )
@@ -182,11 +181,12 @@ class Seeding:
             self._gateway.seed(run_scope(owner), nanos)
         for (owner, task_id), nanos in found.tasks.items():
             self._gateway.seed(task_scope(owner, task_id), nanos)
+        self._runs.add(run_id)
 
     def _seed_month(self, month: str) -> None:
         if month not in self._months:
-            self._months.add(month)
             self._gateway.seed(month_scope(month), self._totals.months.get(month, 0))
+            self._months.add(month)
 
 
 def seed_store(

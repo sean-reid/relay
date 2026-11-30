@@ -1,17 +1,18 @@
 """One gateway for many runs and months: each scope is seeded once, before it is first drawn on."""
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from spend_support import fresh_month, leave
 
 from relay_gateway.admission import AttemptBinding, month_scope, run_scope, task_scope
 from relay_gateway.serve import Limits, Serving
-from relay_store.evidence import FileEvidence
+from relay_store.evidence import EvidenceStore, FileEvidence, Found
 from relay_store.local import LocalStore
-from relay_worker.spend import Seeding, tally
+from relay_worker.spend import DamagedEvidenceError, Seeding, tally
 
 USD = 10**9
 TTL = timedelta(minutes=5)
@@ -139,3 +140,54 @@ def test_a_scope_with_a_live_reservation_is_never_seeded_again(
     for scope in binding.scopes[:3]:
         allowance = gateway.ledger.allowance(scope)
         assert (allowance.settled, allowance.reserved) == (0, USD // 4)
+
+
+class Flaky:
+    """Evidence whose per-run read fails the first `failures` times it is walked."""
+
+    def __init__(self, inner: EvidenceStore, failures: int) -> None:
+        self._inner, self.failures = inner, failures
+
+    def read_all(self, run_id: str) -> Iterator[Found]:
+        if self.failures:
+            self.failures -= 1
+            raise OSError("the store did not answer")
+        return self._inner.read_all(run_id)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def test_a_run_whose_evidence_could_not_be_read_is_seeded_on_the_retry(
+    store: LocalStore, gateway: Serving, month: str, ids: Callable[[str], str]
+) -> None:
+    new = ids("new")
+    files = FileEvidence(store.scratch)
+    seeding = Seeding(
+        gateway,
+        Flaky(files, 1),
+        tally(files.read_every(), month, lambda line: None),
+        month,
+        lambda line: None,
+        False,
+    )
+    leave(store, new, "api", 1, settled=60, month=month)
+    with pytest.raises(OSError, match="did not answer"):
+        seeding.before_attempt(new, month)
+    assert settled(gateway, run_scope(new)) is None
+    seeding.before_attempt(new, month)
+    assert settled(gateway, run_scope(new)) == 60
+    assert settled(gateway, task_scope(new, "api")) == 60
+
+
+def test_damaged_evidence_refuses_every_time_and_a_run_is_not_marked_seeded(
+    store: LocalStore, gateway: Serving, month: str, ids: Callable[[str], str]
+) -> None:
+    new = ids("new")
+    seeding = start(store, gateway, month, [])
+    path = leave(store, new, "api", 1, settled=60, month=month)
+    path.write_text("{")
+    for _ in range(2):
+        with pytest.raises(DamagedEvidenceError):
+            seeding.before_attempt(new, month)
+    assert settled(gateway, run_scope(new)) is None
