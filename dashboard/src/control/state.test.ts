@@ -6,6 +6,9 @@ import {
   controlMoved,
   controlView,
   heldLine,
+  holdLine,
+  monthLine,
+  monthName,
   storeAnnouncement,
   storeView,
   type ControlView,
@@ -179,20 +182,51 @@ describe("controlMoved", () => {
 });
 
 describe("the store switch", () => {
-  function held(paused: boolean): StoreControl {
-    return {
-      paused,
-      changed_by: { kind: "owner", id: "o" },
-      changed_at: ASKED,
-      spans: [],
-      version: 1,
-    };
+  function held(paused: boolean, by = { kind: "owner", id: "o" }, at = ASKED): StoreControl {
+    return { paused, changed_by: by, changed_at: at, spans: [], version: 1 };
   }
+  const MONTH = { kind: "controller", id: "month-limit" };
 
-  it("is held, open, or unknown", () => {
+  it("is held, held by the month, open, or unknown", () => {
     expect(storeView(held(true))).toEqual({ kind: "held", since: ASKED });
     expect(storeView(held(false))).toEqual({ kind: "open" });
+    expect(storeView(held(true, MONTH))).toEqual({ kind: "month", since: ASKED });
     expect(storeView(null)).toEqual({ kind: "none" });
+  });
+
+  it("keeps the way out for any other controller actor or a month-limit id from another kind", () => {
+    const other = { kind: "controller", id: "something-else" };
+    expect(storeView(held(true, other)).kind).toBe("held");
+    expect(storeView(held(true, { kind: "owner", id: "month-limit" })).kind).toBe("held");
+  });
+
+  it("an open store reads as open whoever last changed it", () => {
+    expect(storeView(held(false, MONTH))).toEqual({ kind: "open" });
+  });
+
+  it("words the month banner with the UTC month of the hold", () => {
+    expect(monthLine("2026-11-15T10:00:00Z")).toBe(
+      "The model spending limit for November 2026 is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.",
+    );
+    expect(holdLine({ kind: "month", since: "2026-11-15T10:00:00Z" }, 0)).toBe(
+      monthLine("2026-11-15T10:00:00Z"),
+    );
+    expect(holdLine({ kind: "open" }, 0)).toBeNull();
+    expect(holdLine({ kind: "none" }, 0)).toBeNull();
+  });
+
+  it("drops the month from the banner when the time does not parse", () => {
+    const words =
+      "The model spending limit is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.";
+    expect(monthName("not a time")).toBeNull();
+    expect(monthLine("not a time")).toBe(words);
+    expect(monthLine("")).toBe(words);
+  });
+
+  it("writes the month in UTC across a year boundary", () => {
+    expect(monthName("2026-12-31T23:59:59Z")).toBe("December 2026");
+    expect(monthName("2027-01-01T00:00:00Z")).toBe("January 2027");
+    expect(monthName("2026-12-31T23:30:00-05:00")).toBe("January 2027");
   });
 
   it("words the banner with the time since the pause", () => {
@@ -212,6 +246,20 @@ describe("the store switch", () => {
     [{ kind: "none" }, { kind: "held", since: ASKED }, null],
     [{ kind: "held", since: ASKED }, { kind: "none" }, null],
     [{ kind: "open" }, { kind: "open" }, null],
+    [
+      { kind: "open" },
+      { kind: "month", since: ASKED },
+      "The spending limit for the month is reached.",
+    ],
+    [
+      { kind: "held", since: ASKED },
+      { kind: "month", since: ASKED },
+      "The spending limit for the month is reached.",
+    ],
+    [{ kind: "month", since: ASKED }, { kind: "open" }, "Runs may work again."],
+    [{ kind: "month", since: ASKED }, { kind: "held", since: ASKED }, "Everything is paused."],
+    [{ kind: "month", since: ASKED }, { kind: "month", since: ASKED }, null],
+    [{ kind: "none" }, { kind: "month", since: ASKED }, null],
   ] as const)("announces %j then %j as %j", (before, after, words) => {
     expect(storeAnnouncement(before, after)).toBe(words);
   });

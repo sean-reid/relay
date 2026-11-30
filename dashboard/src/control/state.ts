@@ -71,21 +71,69 @@ export function controlMoved(error: unknown): boolean {
   );
 }
 
-export type StoreView = { kind: "none" } | { kind: "open" } | { kind: "held"; since: string };
+export type StoreView =
+  | { kind: "none" }
+  | { kind: "open" }
+  | { kind: "held"; since: string }
+  | { kind: "month"; since: string };
 
-/** Whether every run is held. A switch the page could not read shows nothing. */
+/** Whether every run is held, and by whom. A switch the page could not read shows nothing. Only
+ * the month-limit actor reads as the month's hold: any other pause keeps its way out. */
 export function storeView(control: StoreControl | null): StoreView {
   if (control === null) return { kind: "none" };
-  return control.paused ? { kind: "held", since: control.changed_at } : { kind: "open" };
+  if (!control.paused) return { kind: "open" };
+  const { kind, id } = control.changed_by;
+  const month = kind === "controller" && id === "month-limit";
+  return { kind: month ? "month" : "held", since: control.changed_at };
 }
 
 export function heldLine(since: string, now: number): string {
   return `Everything was paused ${relativeTime(since, now)}. No run starts new work until you resume.`;
 }
 
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+/** The UTC month of a timestamp, written out, such as "November 2026". */
+export function monthName(stamp: string): string | null {
+  const at = new Date(stamp);
+  const month = MONTHS[at.getUTCMonth()];
+  return month === undefined ? null : `${month} ${at.getUTCFullYear()}`;
+}
+
+export function monthLine(since: string): string {
+  const month = monthName(since);
+  return `The model spending limit${month === null ? "" : ` for ${month}`} is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.`;
+}
+
+/** The banner sentence for a held store, or null when nothing is held. */
+export function holdLine(view: StoreView, now: number): string | null {
+  if (view.kind === "held") return heldLine(view.since, now);
+  return view.kind === "month" ? monthLine(view.since) : null;
+}
+
 export function storeAnnouncement(before: StoreView | null, after: StoreView): string | null {
-  if (before === null || before.kind === after.kind) return null;
-  if (after.kind === "held" && before.kind === "open") return "Everything is paused.";
-  if (after.kind === "open" && before.kind === "held") return "Runs may work again.";
-  return null;
+  if (before === null || before.kind === "none" || before.kind === after.kind) return null;
+  switch (after.kind) {
+    case "held":
+      return "Everything is paused.";
+    case "month":
+      return "The spending limit for the month is reached.";
+    case "open":
+      return "Runs may work again.";
+    case "none":
+      return null;
+  }
 }

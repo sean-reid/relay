@@ -286,3 +286,79 @@ def test_a_damaged_run_record_is_one_plain_line_on_a_request(
     assert result.exit_code == 2
     assert len(result.output.strip().splitlines()) == 1
     assert "SECRET-SNIPPET" not in result.output
+
+
+MONTH = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
+HELD = "held: the month's spending limit is reached (2026-11)"
+AGAIN = "the loop holds again while the month's limit is reached"
+
+
+def test_status_and_runs_name_the_months_limit_when_it_holds_the_store(
+    backend: Backend, prepared: Path
+) -> None:
+    run_id = queued(backend, prepared)
+    before = cli(backend, "runs").output
+    backend.control.set_store(True, MONTH, datetime(2026, 11, 1, 3, 0, tzinfo=UTC))
+
+    banner, *rest = cli(backend, "runs").output.splitlines()
+    assert banner == f"store {HELD}"
+    assert "\n".join(rest) + "\n" == before
+    assert cli(backend, "status", run_id).output.splitlines()[-1] == f"store      {HELD}"
+
+
+def test_another_controller_pause_still_reads_as_asked(backend: Backend) -> None:
+    other = Actor(kind=ActorKind.CONTROLLER, id="something-else")
+    backend.control.set_store(True, other, datetime.now(UTC))
+    assert cli(backend, "runs").output.startswith("store pause asked 20")
+
+
+def test_resume_all_during_the_months_hold_records_and_says_it_holds_again(
+    backend: Backend,
+) -> None:
+    backend.control.set_store(True, MONTH, datetime.now(UTC))
+    resumed = cli(backend, "resume", "--all")
+    assert resumed.exit_code == 0, resumed.output
+    assert resumed.output.splitlines() == [
+        "resume recorded for the whole store",
+        f"{LATER}; until then runs go on",
+        AGAIN,
+    ]
+    assert not backend.control.store_control().paused
+
+
+def test_resume_all_is_unchanged_when_the_read_before_it_fails(
+    backend: Backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*_: object) -> dict[str, object]:
+        raise OSError("unreadable")
+
+    backend.control.set_store(True, MONTH, datetime.now(UTC))
+    monkeypatch.setattr(control_commands, "_store_record", unreadable)
+    resumed = cli(backend, "resume", "--all")
+    assert resumed.exit_code == 0
+    assert (
+        resumed.output == f"resume recorded for the whole store\n{LATER}; until then runs go on\n"
+    )
+    assert not backend.control.store_control().paused
+
+
+def test_pause_all_under_the_months_hold_takes_it_over(backend: Backend, prepared: Path) -> None:
+    run_id = queued(backend, prepared)
+    backend.control.set_store(True, MONTH, datetime.now(UTC))
+    paused = cli(backend, "pause", "--all")
+    assert paused.exit_code == 0, paused.output
+    assert paused.output.splitlines() == [
+        "pause recorded for the whole store",
+        f"{LATER}; until then runs go on",
+    ]
+    assert (
+        cli(backend, "status", run_id)
+        .output.splitlines()[-1]
+        .startswith("store      pause asked 20")
+    )
+    assert cli(backend, "runs").output.startswith("store pause asked 20")
+
+
+def test_resume_all_after_an_owner_pause_adds_no_line(backend: Backend) -> None:
+    assert cli(backend, "pause", "--all").exit_code == 0
+    assert AGAIN not in cli(backend, "resume", "--all").output

@@ -1,6 +1,6 @@
 import { ApiError, EVENT_PAGE } from "../api/client.ts";
 import type { RunDetail, RunEvent, StoreControl } from "../api/types.ts";
-import { heldLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
+import { holdLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatMoney, relativeTime, shortId } from "../format.ts";
@@ -195,6 +195,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const view = publishView(detail);
     const asked = detail.questions;
     const held = storeView(store);
+    const holding = holdLine(held, now);
     const control = controls.render(detail, now);
     if (view.kind !== "ready") confirming = false;
     if (lastView !== null && lastView.kind !== view.kind) publishError = null;
@@ -214,8 +215,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             ? "Cannot reach the API. Showing the last copy of this run. Retrying."
             : "The API did not answer. Showing the last copy of this run. Retrying.",
         ),
-      held.kind === "held" &&
-        h("p", { class: "banner hold", "data-key": "hold" }, heldLine(held.since, now)),
+      holding !== null && h("p", { class: "banner hold", "data-key": "hold" }, holding),
       h(
         "section",
         { class: "card", "aria-label": "State", tabindex: "-1", "data-key": "state" },
