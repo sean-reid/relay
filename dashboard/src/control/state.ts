@@ -48,7 +48,8 @@ export function controlAnnouncement(
     case "paused":
       return before.kind === "pause-asked" ? "The run is paused." : null;
     case "live":
-      return before.kind === "resume-asked" ? "The run resumed." : null;
+      if (before.kind === "resume-asked") return "The run resumed.";
+      return before.kind === "pause-asked" ? "Resume requested." : null;
     case "none":
       return before.kind === "cancel-asked" && runState === "cancelled"
         ? "The run is cancelled."

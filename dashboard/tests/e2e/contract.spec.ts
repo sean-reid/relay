@@ -1,4 +1,4 @@
-import { seedDefault, seedLong, urls } from "./backend.ts";
+import { seedControl, seedDefault, seedLong, urls } from "./backend.ts";
 import { bearerOf, expect, signIn, test } from "./helpers.ts";
 
 // The API's answers checked against the contract, with the token the page itself holds.
@@ -162,4 +162,96 @@ test("a preflight from the dashboard needs no token, and any other request still
   });
   expect(stranger.status()).toBe(401);
   expect(stranger.headers()["access-control-allow-origin"]).toBeUndefined();
+});
+
+test("the control routes answer in the contract's shapes and refuse with its codes", async ({
+  page,
+  request,
+}) => {
+  const ids = await seedControl();
+  const bearer = bearerOf(page, urls.api);
+  await signIn(page);
+  const headers = { Authorization: await bearer };
+  const post = (path: string) => request.post(`${urls.api}${path}`, { headers });
+  const codeOf = async (response: Awaited<ReturnType<typeof post>>) =>
+    ((await response.json()) as { error: { code: string } }).error.code;
+
+  const STORE = ["changed_at", "changed_by", "paused", "schema_version", "spans", "version"];
+  const read = await request.get(`${urls.api}/control`, { headers });
+  expect(read.status()).toBe(200);
+  const open = (await read.json()) as Record<string, unknown>;
+  expect(Object.keys(open).sort()).toEqual(STORE);
+  expect(open["paused"]).toBe(false);
+  expect(open["spans"]).toEqual([]);
+
+  const held = await post("/control/pause");
+  expect(held.status()).toBe(202);
+  const paused = (await held.json()) as { paused: boolean; spans: [string, string | null][] };
+  expect(Object.keys(paused).sort()).toEqual(STORE);
+  expect(paused.paused).toBe(true);
+  expect(paused.spans).toHaveLength(1);
+  expect(paused.spans[0]?.[1]).toBeNull();
+  expect((await post("/control/pause")).status()).toBe(200);
+  const lifted = (await (await post("/control/resume")).json()) as typeof paused;
+  expect(lifted.paused).toBe(false);
+  expect(typeof lifted.spans[0]?.[1]).toBe("string");
+
+  const RUN = [
+    "pending",
+    "requested_at",
+    "requested_by",
+    "run_id",
+    "schema_version",
+    "version",
+    "wanted",
+  ];
+  const asked = await post(`/runs/${ids.running}/pause`);
+  expect(asked.status()).toBe(202);
+  const pause = (await asked.json()) as Record<string, unknown>;
+  expect(Object.keys(pause).sort()).toEqual(RUN);
+  expect(pause["wanted"]).toBe("paused");
+  expect(pause["pending"]).toBe(true);
+  expect(Object.keys(pause["requested_by"] as object).sort()).toEqual(["id", "kind"]);
+  const again = await post(`/runs/${ids.running}/pause`);
+  expect(again.status()).toBe(200);
+  expect(((await again.json()) as { version: number }).version).toBe(pause["version"]);
+
+  const detail = (await (
+    await request.get(`${urls.api}/runs/${ids.running}`, { headers })
+  ).json()) as {
+    control: Record<string, unknown>;
+    control_damaged: boolean;
+  };
+  expect(Object.keys(detail.control).sort()).toEqual(RUN);
+  expect(detail.control["pending"]).toBe(true);
+  expect(detail.control_damaged).toBe(false);
+  const damaged = (await (
+    await request.get(`${urls.api}/runs/${ids.damaged}`, { headers })
+  ).json()) as {
+    control: unknown;
+    control_damaged: boolean;
+  };
+  expect(damaged.control).toBeNull();
+  expect(damaged.control_damaged).toBe(true);
+
+  const resumed = (await (await post(`/runs/${ids.running}/resume`)).json()) as {
+    wanted: string;
+    pending: boolean;
+  };
+  expect(resumed.wanted).toBe("running");
+  expect(resumed.pending).toBe(false);
+  expect((await post(`/runs/${ids.running}/cancel`)).status()).toBe(202);
+  const blocked = await post(`/runs/${ids.running}/pause`);
+  expect(blocked.status()).toBe(409);
+  expect(await codeOf(blocked)).toBe("cancelling");
+
+  const ended = await post(`/runs/${ids.failed}/pause`);
+  expect(ended.status()).toBe(409);
+  expect(await codeOf(ended)).toBe("run_finished");
+  const idle = await post(`/runs/${ids.question}/resume`);
+  expect(idle.status()).toBe(409);
+  expect(await codeOf(idle)).toBe("not_paused");
+  const broken = await post(`/runs/${ids.damaged}/pause`);
+  expect(broken.status()).toBe(409);
+  expect(await codeOf(broken)).toBe("damaged_control");
 });

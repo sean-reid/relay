@@ -27,6 +27,7 @@ from typing import Any
 
 import yaml
 from asking import MANY, STUCK, WORKER_ASKS, WORKER_ASKS_LONG, WORKER_ASKS_PLAIN
+from control_fixture import damage_run_control
 from slice_support import GOOD, SLICE, init_repo, scripted
 
 from records_fixture import damage
@@ -34,6 +35,7 @@ from relay_cli.prepare import prepare
 from relay_cli.submit import submit
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
+from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, to_nanos
@@ -335,6 +337,22 @@ class Seeder:
         ids["cancelled"] = cancelled.run_id
         self.state_ids = ids
         return ids
+
+    def controlled(self) -> dict[str, str]:
+        """A paused run, and a running one whose stored pause request does not load."""
+        now = datetime.now(UTC)
+        paused = self.move(
+            self.submit("store-paused", now - 5 * MINUTE),
+            RunState.RUNNING,
+            RunState.PAUSED,
+            at=now - 4 * MINUTE,
+        )
+        damaged = self.move(
+            self.submit("store-damaged", now - 6 * MINUTE), RunState.RUNNING, at=now - 5 * MINUTE
+        )
+        self.backend.control.request(damaged.run_id, Wanted.PAUSED, OWNER, now)
+        damage_run_control(self.backend.records, damaged.run_id)
+        return {"paused": paused.run_id, "damaged": damaged.run_id}
 
     def wide(self) -> str:
         """A run whose project name and blocker are long and unbroken, whose only failing task a real carry gave up on."""

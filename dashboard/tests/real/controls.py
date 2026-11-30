@@ -74,6 +74,9 @@ def control_handler(stack: Any, ready: dict[str, str]) -> type[BaseHTTPRequestHa
                 assert stack.publisher is not None
                 stack.publisher.move(str(body["run"]), str(body["state"]))
                 return {}
+            if path == "/publisher/apply":
+                assert stack.publisher is not None
+                return {"state": stack.publisher.apply(str(body["run"]))}
             if path == "/publisher/reverify":
                 assert stack.publisher is not None
                 stack.publisher.reverify(str(body["run"]))

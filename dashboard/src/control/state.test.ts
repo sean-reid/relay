@@ -136,6 +136,7 @@ describe("controlAnnouncement", () => {
     ["a cancel is asked", live, cancelAsked, "running", "Cancel requested."],
     ["the controller pauses the run", pauseAsked, paused, "paused", "The run is paused."],
     ["the controller resumes the run", resumeAsked, live, "queued", "The run resumed."],
+    ["a pause still waiting is taken back", pauseAsked, live, "running", "Resume requested."],
     ["the controller cancels the run", cancelAsked, none, "cancelled", "The run is cancelled."],
   ])("says so when %s", (_name, before, after, state, words) => {
     expect(controlAnnouncement(before, after, state)).toBe(words);

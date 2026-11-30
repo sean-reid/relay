@@ -300,8 +300,10 @@ class Stack:
             assert self.publisher is not None
             self.publisher.reset()
             ids: dict[str, Any] = {}
-            if name in ("default", "paged", "spend", "decisions", "unusable", "publish"):
+            if name in ("default", "paged", "spend", "decisions", "unusable", "publish", "control"):
                 ids = seeder.default()
+            if name == "control":
+                ids |= seeder.controlled()
             if name == "paged":
                 ids["archive"] = seeder.finished(60)
             if name in ("spend", "decisions", "unusable"):
