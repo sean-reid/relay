@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
-from relay_controller.closing import let_go
+from relay_controller.closing import VERIFIER, let_go
 from relay_controller.control import CONTROLLER, Wishes
 from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
@@ -17,7 +17,7 @@ from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.events import Actor, ActorKind
+from relay_domain.events import Actor
 from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
@@ -30,7 +30,6 @@ from relay_store.scratch import Scratch
 from relay_store.tally import Tally
 
 HOLDER = "local-worker"
-VERIFIER = Actor(kind=ActorKind.VERIFIER, id="local")
 HELD = (TaskState.RUNNING, TaskState.VERIFYING)
 CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
 

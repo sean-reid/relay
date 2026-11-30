@@ -19,7 +19,7 @@ from control_support import (
     task_states,
 )
 from question_support import Ticking, asking
-from slice_support import GOOD, OWNER, Metered, Submit, scripted
+from slice_support import GOOD, OWNER, Metered, Submit, scripted, stop_at
 
 from relay_controller.check_result import Executed, Fault, sandbox_failed_line
 from relay_controller.checks import LOCAL
@@ -264,3 +264,34 @@ def test_a_cancel_wins_over_a_deadline_that_has_passed(
     clock.now = clock.now.replace(year=2027)
     ask(store, run_id, Wanted.CANCELLED, clock)
     assert go(store, run_id, clock, broken).state is RunState.CANCELLED
+
+
+def test_a_cancel_after_an_attempt_was_integrated_keeps_its_task_accepted(
+    store: LocalStore, submit_slice: Submit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id, clock = submit_slice(), Ticking()
+    with monkeypatch.context() as patched:
+        stop_at(patched, "_accept_task")
+        with pytest.raises(KeyboardInterrupt):
+            once(store, run_id, clock)
+    assert task_states(store, run_id)["api"] is TaskState.VERIFYING
+    assert attempt_states(store, run_id) == [AttemptState.ACCEPTED]
+    candidate = store.candidate(run_id)
+    assert candidate is not None
+    (step,) = candidate.integrated
+    ask(store, run_id, Wanted.CANCELLED, clock)
+
+    run = go(store, run_id, clock, broken)
+
+    assert run.state is RunState.CANCELLED
+    (api,) = (task for task in store.tasks(run_id) if task.task_id == "api")
+    assert api.state is TaskState.ACCEPTED
+    assert api.accepted_commit == step.candidate_commit
+    assert api.lease is None or not api.lease.live(run.updated_at)
+    assert store.candidate(run_id) == candidate
+    summary = store.summaries([run_id])[run_id]
+    assert summary.tasks[TaskState.ACCEPTED] == 1
+    assert (summary.blocker or "").startswith("Cancelled; 1 accepted")
+    events = store.events(run_id)
+    assert go(store, run_id, clock, broken) == run
+    assert store.events(run_id) == events

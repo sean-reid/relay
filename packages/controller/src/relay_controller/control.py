@@ -4,7 +4,7 @@ import contextlib
 from collections.abc import Callable
 from datetime import datetime
 
-from relay_controller.closing import cancel_tasks, close_questions
+from relay_controller.closing import accept_integrated, cancel_tasks, close_questions
 from relay_controller.held import deadline_with, hold_spans, read_store
 from relay_controller.notices import Notice, Notifier
 from relay_domain.control import RunControl, Wanted, pending
@@ -169,6 +169,7 @@ class Wishes:
                         at=self.clock(),
                         rationale=CANCEL_ATTEMPT,
                     )
+        accept_integrated(self.records, run_id, CONTROLLER, self.clock)
         cancel_tasks(self.records, run_id, CANCEL_BLOCKER, CONTROLLER, self.clock)
         close_questions(self.records, run_id, CANCEL_BLOCKER, CANCEL_CLOSED, CLOSER, self.clock)
         moved = self.records.advance(

@@ -3,11 +3,14 @@
 from collections.abc import Callable
 from datetime import datetime
 
-from relay_domain.events import Actor
+from relay_domain.events import Actor, ActorKind
 from relay_domain.leases import Lease
-from relay_domain.states import TaskState, is_terminal
+from relay_domain.states import AttemptState, TaskState, is_terminal
 from relay_domain.tasks import TaskRecord
 from relay_store.records import Records
+
+VERIFIER = Actor(kind=ActorKind.VERIFIER, id="local")
+OPEN = (TaskState.RUNNING, TaskState.VERIFYING)
 
 
 def let_go(lease: Lease, now: datetime) -> Lease:
@@ -66,3 +69,47 @@ def close_questions(
     for question in records.questions(run_id):
         if question.pending and question.task_id in cancelled:
             records.answer_question(question, answer, closer, clock())
+
+
+def accept_integrated(
+    records: Records, run_id: str, mover: Actor, clock: Callable[[], datetime]
+) -> None:
+    """Move to accepted each open task whose latest attempt was accepted and is on the branch.
+
+    That is where a controller that died between integrating an attempt and accepting its task
+    left the task. `mover` makes the move to verifying, as the session does.
+    """
+    candidate = records.candidate(run_id)
+    integrated = set() if candidate is None else {step.attempt_id for step in candidate.integrated}
+    for record in records.tasks(run_id):
+        if record.state not in OPEN:
+            continue
+        attempts = records.attempts(run_id, record.task_id)
+        last = attempts[-1] if attempts and attempts[-1].number == record.attempts else None
+        if last is None or last.state is not AttemptState.ACCEPTED:
+            continue
+        if last.attempt_id not in integrated or last.result is None:
+            continue
+        commit = last.result.candidate_commit
+        if commit is None:
+            continue
+        if record.state is TaskState.RUNNING:
+            record = records.advance(
+                record,
+                TaskState.VERIFYING,
+                actor=mover,
+                at=clock(),
+                rationale="a candidate was produced",
+            )
+        now = clock()
+        lease = record.lease
+        changes: dict[str, object] = {"accepted_commit": commit}
+        if lease is not None:
+            changes["lease"] = let_go(lease, now)
+        records.advance(
+            record.model_copy(update=changes),
+            TaskState.ACCEPTED,
+            actor=VERIFIER,
+            at=now,
+            rationale="its attempt was accepted",
+        )
