@@ -123,8 +123,9 @@ def test_a_store_control_that_is_not_utf8_is_damaged_and_its_bytes_are_kept(
 @pytest.mark.parametrize("attribute", ["version", "token"])
 @pytest.mark.parametrize("store_wide", [False, True])
 def test_an_item_missing_its_version_or_token_is_damaged(
-    dynamo: DynamoRecords, run_id: str, attribute: str, store_wide: bool
+    dynamo: DynamoRecords, bundle: Bundle, attribute: str, store_wide: bool
 ) -> None:
+    run_id = submit_run(dynamo, bundle)
     control = DynamoControl(dynamo)
     if store_wide:
         control.set_store(True, PHONE, at(1))
@@ -145,13 +146,14 @@ def test_an_item_missing_its_version_or_token_is_damaged(
 
 
 def test_an_item_with_a_version_that_is_not_a_number_is_damaged(
-    dynamo: DynamoRecords, run_id: str
+    dynamo: DynamoRecords, bundle: Bundle
 ) -> None:
+    run_id = submit_run(dynamo, bundle)
     control = DynamoControl(dynamo)
     control.request(run_id, PAUSED, PHONE, at(1))
     item = dynamo._get(f"RUN#{run_id}", "CONTROL", 1e12)
     assert item is not None
-    item["version"] = {"N": "1e"}
+    item["version"] = {"S": "1"}
     dynamo.client.put_item(TableName=dynamo.table_name, Item=item)
     with pytest.raises(DamagedControlError):
         control.control(run_id)
