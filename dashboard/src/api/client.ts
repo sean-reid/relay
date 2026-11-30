@@ -6,9 +6,11 @@ import type {
   Page,
   PublishAnswer,
   QuestionPage,
+  RunControl,
   RunDetail,
   RunEvent,
   RunItem,
+  StoreControl,
 } from "./types.ts";
 import {
   budget,
@@ -16,8 +18,10 @@ import {
   eventPage,
   MalformedError,
   publishAnswer,
+  runControl,
   runDetail,
   runPage,
+  storeControl,
 } from "./validate.ts";
 import { answerResult, questionPage } from "./validate-questions.ts";
 
@@ -123,9 +127,9 @@ export class Api {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "application/json",
-          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(body === undefined || body === null ? {} : { "Content-Type": "application/json" }),
         },
-        body: body === undefined ? null : JSON.stringify(body),
+        body: body === undefined || body === null ? null : JSON.stringify(body),
         cache: "no-store",
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
@@ -183,6 +187,31 @@ export class Api {
     return this.call(`/runs/${encodeURIComponent(id)}/publish`, publishAnswer, signal, {
       expected_version: version,
     });
+  }
+
+  /** Asks for the run to pause. The controller applies it at its next step. */
+  pauseRun(id: string, signal?: AbortSignal): Promise<RunControl> {
+    return this.call(`/runs/${encodeURIComponent(id)}/pause`, runControl, signal, null);
+  }
+
+  resumeRun(id: string, signal?: AbortSignal): Promise<RunControl> {
+    return this.call(`/runs/${encodeURIComponent(id)}/resume`, runControl, signal, null);
+  }
+
+  cancelRun(id: string, signal?: AbortSignal): Promise<RunControl> {
+    return this.call(`/runs/${encodeURIComponent(id)}/cancel`, runControl, signal, null);
+  }
+
+  storeControl(signal?: AbortSignal): Promise<StoreControl> {
+    return this.call("/control", storeControl, signal);
+  }
+
+  pauseStore(signal?: AbortSignal): Promise<StoreControl> {
+    return this.call("/control/pause", storeControl, signal, null);
+  }
+
+  resumeStore(signal?: AbortSignal): Promise<StoreControl> {
+    return this.call("/control/resume", storeControl, signal, null);
   }
 
   /** The questions waiting for an answer, oldest first, across runs. */

@@ -30,6 +30,8 @@ function detail(state: RunState, request: Partial<PublishRequest> | null): RunDe
     pull_request: null,
     questions: [],
     damaged: [],
+    control: null,
+    control_damaged: false,
     publish_request:
       request === null
         ? null

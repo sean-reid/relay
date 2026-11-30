@@ -4,11 +4,13 @@ import type {
   Page,
   PublishAnswer,
   PublishRequest,
+  RunControl,
   RunDetail,
   RunEvent,
   RunItem,
   RunRecord,
   RunSummary,
+  StoreControl,
   TaskState,
 } from "./types.ts";
 import { count, list, MalformedError, obj, page, strings, type Obj } from "./shape.ts";
@@ -131,6 +133,8 @@ export function runDetail(value: unknown): RunDetail {
     candidate,
     pull_request: pr,
     publish_request: lenientRequest(request),
+    control: lenientControl(body["control"] ?? null),
+    control_damaged: damagedFlag(body["control_damaged"]),
     questions: lenientQuestions(body["questions"]),
     damaged: damagedList(body["damaged"]),
   } as unknown as RunDetail;
@@ -224,4 +228,54 @@ export function publishRequest(value: unknown): PublishRequest {
 export function publishAnswer(value: unknown): PublishAnswer {
   const body = obj(value, "a publish answer");
   return { run: run(body["run"]), publish_request: publishRequest(body["publish_request"]) };
+}
+
+const WANTED = new Set(["paused", "running", "cancelled"]);
+
+function actor(value: unknown, what: string): void {
+  strings(obj(value, what), ["kind", "id"], what);
+}
+
+export function runControl(value: unknown): RunControl {
+  const control = obj(value, "a run's control");
+  strings(control, ["run_id", "wanted", "requested_at"], "a run's control");
+  if (!WANTED.has(control["wanted"] as string)) throw new MalformedError("a run's control");
+  actor(control["requested_by"], "a run's control");
+  count(control, "version", "a run's control");
+  if (typeof control["pending"] !== "boolean") throw new MalformedError("a run's control");
+  return control as unknown as RunControl;
+}
+
+function lenientControl(value: unknown): RunControl | null {
+  if (value === null) return null;
+  try {
+    return runControl(value);
+  } catch (error) {
+    if (!(error instanceof MalformedError)) throw error;
+    console.warn("ignoring a run control the API sent in an unknown shape");
+    return null;
+  }
+}
+
+function damagedFlag(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw new MalformedError("a run");
+  return value;
+}
+
+export function storeControl(value: unknown): StoreControl {
+  const control = obj(value, "the store's control");
+  strings(control, ["changed_at"], "the store's control");
+  if (typeof control["paused"] !== "boolean") throw new MalformedError("the store's control");
+  actor(control["changed_by"], "the store's control");
+  count(control, "version", "the store's control");
+  for (const span of list(control["spans"], "the store's control")) {
+    const ends = list(span, "the store's control");
+    const [start, end] = ends;
+    const closed = end === null || typeof end === "string";
+    if (ends.length !== 2 || typeof start !== "string" || !closed) {
+      throw new MalformedError("the store's control");
+    }
+  }
+  return control as unknown as StoreControl;
 }
