@@ -16,6 +16,8 @@ from relay_cli.login_commands import AuthDirOption, login, logout, whoami
 from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.questions import answer, questions
+from relay_cli.remote import ApiClient
+from relay_cli.remote import detail as remote_detail
 from relay_cli.remote import report as remote_report
 from relay_cli.remote import runs as remote_runs
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
@@ -168,11 +170,10 @@ def status(
     auth_dir: AuthDirOption = None,
 ) -> None:
     """Show where a run stands."""
-    data = _report(context, run, store, api_url, auth_dir)
     client = client_for(context, store, api_url, auth_dir)
+    data = _report(client, run, store, detail=True)
     backend = None if client is not None else _open(store)
-    notes = status_notes(client, backend, data["run"]["run_id"])
-    typer.echo(reports.status(data) + notes, nl=False)
+    typer.echo(reports.status(data) + status_notes(client, backend, data), nl=False)
 
 
 @app.command()
@@ -185,7 +186,7 @@ def report(
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON, not Markdown.")] = False,
 ) -> None:
     """Print a run's report: its inputs, tasks, and history."""
-    data = _report(context, run, store, api_url, auth_dir)
+    data = _report(client_for(context, store, api_url, auth_dir), run, store)
     if as_json:
         typer.echo(json.dumps(data, indent=2, sort_keys=True))
     else:
@@ -291,17 +292,13 @@ def _open(store: Path | None) -> Backend:
 
 
 def _report(
-    context: typer.Context,
-    run: str,
-    store: Path | None,
-    api_url: str | None,
-    auth_dir: Path | None,
+    client: ApiClient | None, run: str, store: Path | None, detail: bool = False
 ) -> dict[str, Any]:
+    """The run's report. With `detail`, the API's run detail, which has what `status` reads."""
     try:
-        client = client_for(context, store, api_url, auth_dir)
         if client is not None:
             with refused():
-                return remote_report(client, run)
+                return remote_detail(client, run) if detail else remote_report(client, run)
         backend = _open(store)
         return reports.build(
             backend.records, backend.inputs, backend.evidence, resolve(backend.records, run)
@@ -338,8 +335,7 @@ def runs(
     try:
         client = client_for(context, store, api_url, auth_dir)
         backend = None if client is not None else _open(store)
-        with refused():
-            banner = store_pause(client, backend)
+        banner = store_pause(client, backend)
         if banner is not None:
             typer.echo(f"store {banner}")
         cursor = before

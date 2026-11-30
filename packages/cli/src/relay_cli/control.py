@@ -12,6 +12,7 @@ from typing import Annotated, Any, NamedTuple, NoReturn
 
 import typer
 
+from relay_cli.auth import AuthError, LoginRequiredError
 from relay_cli.login_commands import AuthDirOption
 from relay_cli.options import RunArgument, StoreOption
 from relay_cli.remote import ApiClient, RemoteError, load
@@ -19,6 +20,7 @@ from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
 from relay_domain.control import RunControl, Wanted, pending
 from relay_domain.events import Actor, ActorKind
+from relay_domain.loading import explain
 from relay_store.backend import Backend, file_backend
 from relay_store.errors import (
     CancellingError,
@@ -42,7 +44,7 @@ REFUSALS = {
     "run_finished": "the run has ended; nothing can be asked of it",
     "cancelling": "a cancel is already asked for this run, so it cannot be paused or resumed",
     "not_paused": "the run is not paused and has no pause waiting, so there is nothing to resume",
-    "clock": "the store's last change is dated after now; check this machine's clock",
+    "clock": "the store's last pause or resume is dated after now; a clock is out of step",
     "damaged_control": "the stored control cannot be read; nothing was changed",
 }
 LOCAL_REFUSALS: dict[type[StoreError], str] = {
@@ -52,6 +54,8 @@ LOCAL_REFUSALS: dict[type[StoreError], str] = {
     ControlTimeError: "clock",
     DamagedControlError: "damaged_control",
 }
+DAMAGED = "stored in a form that cannot be read"
+READ_SECONDS = 5
 ALL = typer.Option("--all", help="Every run in the store, not one run.")
 
 
@@ -91,7 +95,10 @@ def _attempt(client: ApiClient | None, action: Callable[[], Asked]) -> Asked:
                 raise
     except tuple(LOCAL_REFUSALS) as error:
         _refuse(LOCAL_REFUSALS[type(error)])
-    except (StoreError, OSError, ValueError) as error:
+    except ValueError as error:
+        typer.echo(explain(error), err=True)
+        raise typer.Exit(2) from None
+    except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
 
@@ -235,53 +242,68 @@ def _one_or_all(
 
 
 def _read(client: ApiClient, path: str) -> dict[str, Any]:
-    data = client.json("GET", path)
+    data = client.json("GET", path, tries=1, timeout=READ_SECONDS)
     if not isinstance(data, dict):
         raise RemoteError(200, "bad_reply", "the API answered with something other than a record")
     return data
 
 
+def _unread(what: str, error: Exception) -> None:
+    """The one stderr line a failed note leaves; a missing route on an older API leaves none."""
+    if isinstance(error, RemoteError) and error.status == 404:
+        return
+    known = (RemoteError, StoreError, AuthError, LoginRequiredError, OSError)
+    reason = " ".join(str(error).split()) if isinstance(error, known) else type(error).__name__
+    typer.echo(f"{what} was not read: {reason}", err=True)
+
+
 def store_pause(client: ApiClient | None, backend: Backend | None) -> str | None:
-    """'pause asked' and when, while the store is paused, else None."""
+    """'pause asked' and when while the store is paused. None otherwise, and when it is unread."""
     try:
         if client is not None:
             held = _read(client, "/control")
         else:
             assert backend is not None
             held = backend.control.store_control().model_dump(mode="json")
-    except (StoreError, RemoteError, OSError) as error:
-        if not isinstance(error, RemoteError) or error.status != 404:
-            typer.echo(f"the store's pause was not read: {error}", err=True)
+        return f"pause asked {when(held['changed_at'])}" if held["paused"] is True else None
+    except Exception as error:
+        _unread("the store's pause", error)
         return None
-    return f"pause asked {when(held['changed_at'])}" if held["paused"] else None
 
 
-def run_pending(client: ApiClient | None, backend: Backend | None, run_id: str) -> str | None:
-    """A line for the run's stored request while the controller has still to apply it."""
+def run_note(client: ApiClient | None, backend: Backend | None, data: dict[str, Any]) -> str | None:
+    """A line for the run's stored request: damaged, or asked and not yet applied."""
     try:
         if client is not None:
-            held = _read(client, f"/runs/{run_id}").get("control")
+            held, damaged = data.get("control"), data.get("control_damaged") is True
         else:
             assert backend is not None
-            control = backend.control.control(run_id)
+            try:
+                control = backend.control.control(data["run"]["run_id"])
+            except DamagedControlError:
+                return DAMAGED
             held = None if control is None else run_view(backend, control)
-    except (StoreError, RemoteError, OSError) as error:
-        if not isinstance(error, RemoteError) or error.status != 404:
-            typer.echo(f"the run's control was not read: {error}", err=True)
+            damaged = False
+        if damaged:
+            return DAMAGED
+        if not isinstance(held, dict) or held.get("pending") is not True:
+            return None
+        return (
+            f"{VERBS[Wanted(held['wanted'])]} asked {when(held['requested_at'])}, not applied yet"
+        )
+    except Exception as error:
+        _unread("the run's control", error)
         return None
-    if not isinstance(held, dict) or not held.get("pending"):
-        return None
-    return f"{VERBS[Wanted(held['wanted'])]} asked {when(held['requested_at'])}, not applied yet"
 
 
-def status_notes(client: ApiClient | None, backend: Backend | None, run_id: str) -> str:
-    """The lines `status` adds under the report: a request still to be applied, a paused store."""
+def status_notes(client: ApiClient | None, backend: Backend | None, data: dict[str, Any]) -> str:
+    """The lines `status` adds under the report. A failure here never changes the command."""
     notes = [
-        f"{label}{line}"
+        f"{label}{line}\n"
         for label, line in (
-            ("control    ", run_pending(client, backend, run_id)),
+            ("control    ", run_note(client, backend, data)),
             ("store      ", store_pause(client, backend)),
         )
         if line
     ]
-    return "".join(f"{note}\n" for note in notes)
+    return "".join(notes)

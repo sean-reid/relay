@@ -163,3 +163,27 @@ def test_status_and_runs_show_a_waiting_request_and_a_paused_store_through_the_a
 
     go(cloud.records, identifier, RunState.PAUSED)
     assert "control    " not in cli("status", identifier).output
+
+
+def test_status_names_a_control_that_cannot_be_read_through_the_api(
+    configured: str, prepared: Path, cloud: Backend
+) -> None:
+    identifier = run_id(cli("submit", str(prepared)))
+    assert cli("pause", identifier).exit_code == 0
+    damage_run_control(cloud.records, identifier)
+    data = reports.build(cloud.records, cloud.inputs, cloud.evidence, identifier)
+    result = cli("status", identifier)
+    assert result.exit_code == 0
+    assert (
+        result.output == reports.status(data) + "control    stored in a form that cannot be read\n"
+    )
+
+
+def test_end_of_input_at_the_cancel_confirmation_records_nothing_through_the_api(
+    configured: str, prepared: Path, cloud: Backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identifier = run_id(cli("submit", str(prepared)))
+    monkeypatch.setattr(control_commands, "interactive", lambda: True)
+    result = runner.invoke(app, ["cancel", identifier], input="")
+    assert result.exit_code == 1
+    assert cloud.control.control(identifier) is None

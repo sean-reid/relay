@@ -6,7 +6,7 @@ from control_fixture import damage_run_control, stored_text
 from typer.testing import CliRunner, Result
 
 import relay_cli.control as control_commands
-from records_fixture import move
+from records_fixture import damage_run, move
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_domain.control import Wanted
@@ -251,3 +251,38 @@ def test_status_and_runs_say_when_the_store_is_paused(backend: Backend, prepared
     assert status.splitlines()[-1].startswith("store      pause asked 20")
     assert cli(backend, "resume", "--all").exit_code == 0
     assert cli(backend, "runs").output == before
+
+
+def test_status_names_a_control_that_cannot_be_read_and_still_shows_the_run(
+    backend: Backend, prepared: Path
+) -> None:
+    run_id = queued(backend, prepared)
+    assert cli(backend, "pause", run_id).exit_code == 0
+    damage_run_control(backend.records, run_id)
+    data = reports.build(backend.records, backend.inputs, backend.evidence, run_id)
+    result = cli(backend, "status", run_id)
+    assert result.exit_code == 0
+    assert (
+        result.output == reports.status(data) + "control    stored in a form that cannot be read\n"
+    )
+
+
+def test_end_of_input_at_the_cancel_confirmation_records_nothing(
+    backend: Backend, prepared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(control_commands, "interactive", lambda: True)
+    run_id = queued(backend, prepared)
+    result = cli(backend, "cancel", run_id, input="")
+    assert result.exit_code == 1
+    assert backend.control.control(run_id) is None
+
+
+def test_a_damaged_run_record_is_one_plain_line_on_a_request(
+    backend: Backend, prepared: Path
+) -> None:
+    run_id = queued(backend, prepared)
+    damage_run(backend.records, run_id, '{"run_id": "SECRET-SNIPPET"}')
+    result = cli(backend, "pause", run_id)
+    assert result.exit_code == 2
+    assert len(result.output.strip().splitlines()) == 1
+    assert "SECRET-SNIPPET" not in result.output
