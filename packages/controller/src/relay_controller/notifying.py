@@ -11,6 +11,7 @@ from functools import partial
 
 from relay_controller import detecting
 from relay_controller.channels import Channel
+from relay_controller.held import month_hold_began, read_store
 from relay_controller.loop_state import LoopState
 from relay_controller.loop_steps import Step, choose
 from relay_controller.loop_view import Viewer, reached_publishing
@@ -74,6 +75,7 @@ class Telling:
         for run in runs:
             if is_terminal(run.state):
                 self._ended(run)
+        self._add("month", "store", self._month)
         gone = set(damaged)
         self._damaged = {run_id: held for run_id, held in self._damaged.items() if run_id in gone}
         for run_id in sorted(gone):
@@ -108,6 +110,11 @@ class Telling:
 
     def _ended(self, run: RunRecord) -> None:
         self._add("run", run.run_id, partial(detecting.ended, run, run.project_id, self._at()))
+
+    def _month(self) -> Iterable[Message]:
+        control = read_store(self._backend.control)
+        began = None if control is None else month_hold_began(control)
+        return detecting.month_limit(began, self._at())
 
     def _looking(self) -> bool:
         return self._sender is not None and self._cutover is not None and not self._paused()

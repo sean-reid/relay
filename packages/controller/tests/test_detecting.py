@@ -189,3 +189,22 @@ def test_a_message_whose_id_does_not_fit_is_left_out_and_counted_and_the_rest_st
     kept = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, pending, CUTOVER)
     assert [m.key.rsplit("/", 1)[1] for m in kept] == ["api-1", "web-1"]
     assert kept.skipped == 1
+
+
+def test_a_month_hold_is_told_by_the_month_it_began_in_at_the_time_it_began() -> None:
+    late = datetime(2026, 11, 30, 23, 59, tzinfo=UTC)
+    (message,) = detecting.month_limit(late, CUTOVER)
+    assert (message.kind, message.key, message.link, message.urgent, message.at) == (
+        Kind.MONTH_LIMIT,
+        "month/2026-11",
+        "/budget",
+        True,
+        late,
+    )
+    (next_month,) = detecting.month_limit(late + timedelta(minutes=2), CUTOVER)
+    assert next_month.key == "month/2026-12"
+
+
+def test_a_month_hold_is_silent_when_there_is_none_or_it_began_before_the_cutover() -> None:
+    assert detecting.month_limit(None, CUTOVER) == []
+    assert detecting.month_limit(BEFORE, CUTOVER) == []
