@@ -82,6 +82,7 @@ def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
         build_report(stores, known),
         stores.records.publish_request(known),
         run_questions(stores, known),
+        stores.control.control(known),
     )
 
 

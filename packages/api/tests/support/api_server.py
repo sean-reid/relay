@@ -39,6 +39,7 @@ def make_app(
         cloud.records,
         cloud.inputs,
         cloud.evidence,
+        cloud.control,
         auth,
         "test",
         request_seconds=request_seconds,

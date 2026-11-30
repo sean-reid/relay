@@ -17,9 +17,14 @@ from starlette.responses import Response
 from relay_domain.events import StaleVersionError
 from relay_store.errors import (
     AlreadyAnsweredError,
+    CancellingError,
+    ControlTimeError,
+    DamagedControlError,
     DamagedQuestionError,
     IdempotencyConflictError,
     InvalidCursorError,
+    NotLiveError,
+    NotPausedError,
     NotPublishingError,
     StoreError,
     StoreUnavailableError,
@@ -88,6 +93,18 @@ def from_store(error: Exception) -> ApiError:
     if isinstance(error, DamagedQuestionError):
         return ApiError(
             409, "damaged_question", "That question is stored in a form the API cannot read."
+        )
+    if isinstance(error, NotLiveError):
+        return ApiError(409, "run_finished", "The run has ended, so nothing can be asked of it.")
+    if isinstance(error, CancellingError):
+        return ApiError(409, "cancelling", "The run is already being cancelled.")
+    if isinstance(error, NotPausedError):
+        return ApiError(409, "not_paused", "The run is not paused and has no pause waiting.")
+    if isinstance(error, ControlTimeError):
+        return ApiError(409, "clock", "The change is dated before the pause it follows.")
+    if isinstance(error, DamagedControlError):
+        return ApiError(
+            409, "damaged_control", "That control is stored in a form the API cannot read."
         )
     if isinstance(error, UploadError):
         return ApiError(
