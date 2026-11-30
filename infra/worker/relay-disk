@@ -15,15 +15,6 @@ STAMP=$RELAY_STATE_DIR/disk-notice.stamp
 
 used_percent() { df -P "$DATA_MOUNT" | awk 'NR == 2 { sub("%", "", $5); print $5 }'; }
 
-busy() {
-  local unit state
-  for unit in "${BUSY_UNITS[@]}"; do
-    state=$(systemctl is-active "$unit" 2>/dev/null || true)
-    case $state in active | activating | reloading | deactivating) return 0 ;; esac
-  done
-  return 1
-}
-
 check() {
   local used now last=0
   used=$(used_percent)
@@ -41,7 +32,7 @@ check() {
 # The cache is only trimmed while neither the worker nor an image build is running: both are
 # the only users of the build cache, so nothing can be using what is removed.
 prune() {
-  if busy; then
+  if any_active "${BUSY_UNITS[@]}"; then
     log "the worker or an update is running, not pruning"
     return 0
   fi

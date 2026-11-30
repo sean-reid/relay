@@ -11,6 +11,9 @@ MAX_AGE=${RELAY_OS_MAX_AGE:-72000}
 PACKAGES=(docker containerd runc amazon-ssm-agent)
 BOOT_ID_FILE=${RELAY_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}
 REBOOT_WAIT=${RELAY_REBOOT_WAIT:-120}
+DNF_BUDGET=${RELAY_DNF_BUDGET:-400}
+DNF_OPTS=(--setopt=timeout=30 --setopt=retries=2)
+DEADLINE=0
 STAMP=$RELAY_STATE_DIR/os-update.stamp
 REBOOT_MARK=$RELAY_STATE_DIR/os-update.reboot-boot-id
 
@@ -33,6 +36,14 @@ release() {
   esac
 }
 
+# Runs a dnf command with whatever is left of the budget, so dnf is asked to stop well before the
+# unit's ceiling; rpm blocks the signal while a transaction runs, so it ends between steps.
+run_dnf() {
+  local left=$((DEADLINE - $(date +%s)))
+  ((left > 30)) || die "out of time for dnf"
+  bounded "$left" dnf "$@"
+}
+
 reboot_needed() {
   local rc=0
   dnf needs-restarting -r >/dev/null 2>&1 || rc=$?
@@ -50,8 +61,9 @@ main() {
   rel=$(release)
   [[ $rel =~ ^[A-Za-z0-9._-]+$ ]] || die "$OS_RELEASE is not a release name"
   log "upgrading against release $rel"
-  dnf upgrade --security -y --releasever="$rel"
-  dnf upgrade -y --releasever="$rel" "${PACKAGES[@]}"
+  DEADLINE=$(($(date +%s) + DNF_BUDGET))
+  run_dnf upgrade --security -y --releasever="$rel" "${DNF_OPTS[@]}"
+  run_dnf upgrade -y --releasever="$rel" "${DNF_OPTS[@]}" "${PACKAGES[@]}"
   date +%s >"$STAMP.new"
   mv -f "$STAMP.new" "$STAMP"
   boot=$(<"$BOOT_ID_FILE")

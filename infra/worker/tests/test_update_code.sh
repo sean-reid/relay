@@ -39,10 +39,23 @@ cat >.venv/bin/relay-worker <<'STUB'
 #!/bin/bash
 here=$(cd "$(dirname "$0")/../.." && pwd)
 case $1 in
-  loop) [[ ! -f $here/BROKEN ]] ;;
+  loop)
+    [[ ! -f $here/BROKEN ]] || exit 1
+    line="usage: relay-worker loop"
+    [[ -f $here/NO_IDLE ]] || line="$line [--exit-when-idle SECONDS]"
+    [[ -f $here/NO_UPTIME ]] || line="$line [--min-uptime SECONDS]"
+    echo "$line"
+    ;;
   images)
+    if [[ $3 == --help ]]; then
+      [[ ! -f $here/NO_IMAGES_CMD ]]
+      exit
+    fi
     echo "images-build cwd=$(pwd) current=$(readlink "$RELAY_DATA/current")" >>"$CALLS"
     [[ ! -f $here/IMAGES_FAIL ]]
+    ;;
+  lifecycle)
+    [[ ! -f $here/NO_LIFECYCLE ]]
     ;;
 esac
 STUB
@@ -111,6 +124,18 @@ check "a failed smoke check leaves current alone" test "$(target)" = "$RELEASES/
 check "a failed smoke check removes the tree" test ! -e "$RELEASES/$(sha v1.3.0)"
 check "a failed smoke check builds no images" test "$(count images-build)" -eq 0
 
+for missing in NO_IDLE NO_UPTIME NO_IMAGES_CMD NO_LIFECYCLE; do
+  touch "$SRC/$missing"
+  printf 'x\n' >>"$SRC/code.txt"
+  release "no-$missing"
+  rm "$SRC/$missing"
+  param /relay/host/release "no-$missing"
+  run
+  check "a release without $missing is refused" test $? -ne 0
+  check "a release without $missing leaves current alone" test "$(target)" = "$RELEASES/$(sha v1.2.0)"
+  check "a release without $missing leaves no tree" test ! -e "$RELEASES/$(sha "no-$missing")"
+done
+
 printf 'v5\n' >"$SRC/code.txt"
 release v1.4.0
 param /relay/host/release v1.4.0
@@ -134,6 +159,12 @@ check "a rollback is remembered" test "$(cat "$RELEASES/.requested")" = "$(sha v
 trees=$(find "$RELEASES" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 check "no more than three trees are kept" test "$trees" -le 3
 check "the live tree is among them" test -f "$(target)/.ready"
+
+param /relay/host/release '-upload-pack=evil'
+run
+check "a release name that starts with a dash fails" test $? -ne 0
+# shellcheck disable=SC2016
+check "the fetch separates options from the release" grep -q -- '-- "$REPO_URL" "$1"' "$WORKER_DIR/relay-update-code"
 
 param /relay/host/release 'v1;rm -rf'
 run

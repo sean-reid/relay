@@ -17,6 +17,9 @@ REQUESTED=$RELEASES/.requested
 export UV_CACHE_DIR=${UV_CACHE_DIR:-$RELAY_DATA/cache/uv}
 export UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-$RELAY_DATA/python}
 
+FETCH_SECONDS=${RELAY_FETCH_SECONDS:-600}
+SYNC_SECONDS=${RELAY_SYNC_SECONDS:-600}
+
 repo() { git --git-dir="$GIT_DIR_PATH" "$@"; }
 
 current_tree() { readlink -f "$CURRENT" 2>/dev/null || true; }
@@ -31,8 +34,19 @@ remember() { printf '%s\n' "$1" >"$REQUESTED.new" && mv -f "$REQUESTED.new" "$RE
 
 fetch() {
   [[ -d $GIT_DIR_PATH ]] || git init --quiet --bare "$GIT_DIR_PATH"
-  repo fetch --quiet --depth 1 "$REPO_URL" "$1"
+  bounded "$FETCH_SECONDS" git --git-dir="$GIT_DIR_PATH" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+    fetch --quiet --depth 1 -- "$REPO_URL" "$1"
   repo rev-parse --verify --quiet 'FETCH_HEAD^{commit}'
+}
+
+# The release must carry every command and option the units pass it.
+smoke() {
+  local bin=$1 help
+  help=$("$bin" loop --help 2>&1) || return 1
+  grep -q -- '--exit-when-idle' <<<"$help" || return 1
+  grep -q -- '--min-uptime' <<<"$help" || return 1
+  "$bin" images build --help >/dev/null 2>&1 || return 1
+  "$bin" lifecycle beat --help >/dev/null 2>&1
 }
 
 build_tree() {
@@ -41,8 +55,8 @@ build_tree() {
   mkdir -p "$tree"
   repo archive "$sha" | tar -x -C "$tree"
   repo rev-parse "$sha:images" >"$tree/.images-tree" 2>/dev/null || : >"$tree/.images-tree"
-  (cd "$tree" && uv sync --frozen --no-dev)
-  if ! "$tree/.venv/bin/relay-worker" loop --help >/dev/null 2>&1; then
+  (cd "$tree" && bounded "$SYNC_SECONDS" uv sync --frozen --no-dev)
+  if ! smoke "$tree/.venv/bin/relay-worker"; then
     rm -rf "$tree"
     die "the smoke check failed for $sha, leaving ${CURRENT##*/} alone"
   fi
