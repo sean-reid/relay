@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import re
 import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -25,6 +26,10 @@ from relay_store.gitio import git
 
 DIVERGED = "the remote branch holds commits the pushed head does not contain; nothing was pushed"
 NO_COMMITS = "No commits between"
+OPENED_UNREAD = (
+    "the pull request was opened and could not be read back; look it up before opening another"
+)
+COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 CLI_FIELDS = "number,url,state,title,body,baseRefName,headRefName,headRefOid,mergedAt,mergeCommit"
 
 
@@ -33,16 +38,21 @@ class NothingToMergeError(RefusedError):
 
 
 class StackPulls(PullRequests, Protocol):
+    """Give the landing code `StackCli` or the App client; `GitHubCli` has none of these calls.
+
+    `find`, `pull` and `open_pull` refresh the body that `edit_body` compares against.
+    """
+
     def pull(self, repository: str, number: int) -> Found:
-        """The pull request as GitHub holds it now."""
+        """The pull request as GitHub holds it now; this refreshes the body `edit_body` compares."""
         ...
 
     def open_pull(self, repository: str, head: str, base: str, title: str, body: str) -> Found:
-        """Open a pull request and return it; `NothingToMergeError` when head adds nothing."""
+        """Open a pull request and return it, noting its body; `NothingToMergeError` if empty."""
         ...
 
     def edit_body(self, repository: str, number: int, body: str) -> bool:
-        """Change the body and nothing else; False, with no request, when it already matches."""
+        """Skipped (False) when the body equals what this client last read or wrote."""
         ...
 
     def comment(self, repository: str, number: int, body: str) -> str:
@@ -68,25 +78,38 @@ class Bodies:
         self._seen[(repository, number)] = body
 
 
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _inside(item: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    value = item.get(key)
+    return value if isinstance(value, Mapping) else {}
+
+
 def rest_pull(item: Mapping[str, Any]) -> Found:
-    """A pull request as the REST API describes it."""
+    """A pull request as the REST API describes it.
+
+    The url, state, `merged_at` and head sha are required; the rest read as empty when absent.
+    """
     merged_at = item["merged_at"]
     if merged_at:
         state = PullState.MERGED
     else:
         state = PullState.OPEN if item["state"] == "open" else PullState.CLOSED
+    number = item.get("number")
     return Found(
         str(item["html_url"]),
         state,
         str(item["head"]["sha"]),
-        number=int(item.get("number") or 0),
-        base=str(item.get("base", {}).get("ref", "")),
-        head_ref=str(item["head"].get("ref", "")),
-        title=str(item.get("title") or ""),
-        body=str(item.get("body") or ""),
+        number=number if isinstance(number, int) else 0,
+        base=_text(_inside(item, "base").get("ref")),
+        head_ref=_text(_inside(item, "head").get("ref")),
+        title=_text(item.get("title")),
+        body=_text(item.get("body")),
         merged=bool(merged_at),
         merged_at=str(merged_at) if merged_at else None,
-        merge_commit_sha=item.get("merge_commit_sha") or None,
+        merge_commit_sha=_text(item.get("merge_commit_sha")) or None if merged_at else None,
     )
 
 
@@ -98,7 +121,10 @@ def nothing_to_merge(error: ApiError) -> bool:
     )
 
 
-def rest_open(api: Api, repository: str, head: str, base: str, title: str, body: str) -> Found:
+def rest_open(
+    api: Api, repository: str, head: str, base: str, title: str, body: str
+) -> Mapping[str, Any]:
+    """The new pull request as GitHub returned it; `NothingToMergeError` when head adds nothing."""
     try:
         response = api.send(
             "POST",
@@ -112,8 +138,25 @@ def rest_open(api: Api, repository: str, head: str, base: str, title: str, body:
             ) from None
         raise
     try:
-        return rest_pull(response.json())
-    except (ValueError, KeyError, TypeError, AttributeError):
+        item = response.json()
+    except ValueError:
+        raise PublishError("GitHub did not return the new pull request") from None
+    if not isinstance(item, Mapping):
+        raise PublishError("GitHub did not return the new pull request")
+    return item
+
+
+def rest_opened_url(item: Mapping[str, Any]) -> str:
+    try:
+        return str(item["html_url"])
+    except KeyError:
+        raise PublishError("GitHub did not return the new pull request's URL") from None
+
+
+def rest_opened(item: Mapping[str, Any]) -> Found:
+    try:
+        return rest_pull(item)
+    except (KeyError, TypeError):
         raise PublishError("GitHub did not return the new pull request") from None
 
 
@@ -145,8 +188,14 @@ def cli_pull(item: Mapping[str, Any]) -> Found:
         body=str(item.get("body") or ""),
         merged=state is PullState.MERGED,
         merged_at=item.get("mergedAt") or None,
-        merge_commit_sha=merge.get("oid") or None,
+        merge_commit_sha=merge.get("oid") or None if state is PullState.MERGED else None,
     )
+
+
+def _no_commits(message: str) -> bool:
+    """True when a line of gh's error output opens with the no-commits phrase."""
+    lines = message.partition(" failed: ")[2].splitlines()
+    return any(line.strip().removeprefix("GraphQL: ").startswith(NO_COMMITS) for line in lines)
 
 
 @contextlib.contextmanager
@@ -203,12 +252,18 @@ class StackCli(GitHubCli):
         try:
             url = super().open(repository, head, base, title, body)
         except PublishError as error:
-            if NO_COMMITS in str(error):
+            if _no_commits(str(error)):
                 raise NothingToMergeError(
                     f"{head} has no commits that {base} lacks, so no pull request was opened"
                 ) from None
             raise
-        return self.pull(repository, int(url.rstrip("/").rpartition("/")[2]))
+        tail = url.rstrip("/").rpartition("/")[2]
+        if not tail.isdigit():
+            raise PublishError(f"gh pr create printed a URL without a number: {url[:200]}")
+        try:
+            return self.pull(repository, int(tail))
+        except PublishError:
+            raise PublishError(OPENED_UNREAD) from None
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
         return self.open_pull(repository, head, base, title, body).url
@@ -231,6 +286,8 @@ def push_plain(
     repo: Path, remote: str, head: str, branch: str, env: Mapping[str, str] | None
 ) -> None:
     """Push `head` to `branch` without force; a branch that holds more than `head` is refused."""
+    if not COMMIT_ID.fullmatch(head):
+        raise PublishError("push_plain takes a full commit id, so nothing was pushed")
     refuse_option_like(remote)
     ref = f"refs/heads/{branch}"
     existing = _remote_head(repo, remote, ref, env)

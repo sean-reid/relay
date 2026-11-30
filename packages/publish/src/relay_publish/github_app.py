@@ -21,6 +21,8 @@ from relay_publish.stack_pulls import (
     rest_comment,
     rest_edit_body,
     rest_open,
+    rest_opened,
+    rest_opened_url,
     rest_pull,
 )
 from relay_publish.tokens import PERMISSIONS, InstallationTokens
@@ -108,10 +110,10 @@ class GitHubApp:
             raise PublishError("GitHub's pull request was not what was expected") from None
 
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
-        return self.open_pull(repository, head, base, title, body).url
+        return rest_opened_url(rest_open(self._api, repository, head, base, title, body))
 
     def open_pull(self, repository: str, head: str, base: str, title: str, body: str) -> Found:
-        opened = rest_open(self._api, repository, head, base, title, body)
+        opened = rest_opened(rest_open(self._api, repository, head, base, title, body))
         return self._bodies.note(repository, opened)
 
     def edit_body(self, repository: str, number: int, body: str) -> bool:
