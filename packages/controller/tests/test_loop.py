@@ -18,7 +18,7 @@ from slice_support import GOOD, OWNER, SLICE, T0, altered, scripted, submit_loca
 import relay_controller.loop as loop_module
 from bundle_fixture import seam
 from relay_controller.local import carry
-from relay_controller.loop_main import STOPS, _stopping
+from relay_controller.loop_main import STOPS, stopping
 from relay_controller.main import main
 from relay_controller.scripted import Script, ScriptedWorker, Step
 from relay_controller.session import ControllerError
@@ -410,7 +410,7 @@ def test_the_loop_command_works_a_store_one_cycle_at_a_time(
 def test_the_first_signal_asks_the_loop_to_stop_and_the_second_raises_through() -> None:
     stopped = threading.Event()
     before = {number: signal.getsignal(number) for number in STOPS}
-    with _stopping(stopped):
+    with stopping(stopped):
         os.kill(os.getpid(), signal.SIGTERM)
         assert stopped.is_set()
         with pytest.raises(KeyboardInterrupt):

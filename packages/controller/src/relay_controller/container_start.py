@@ -78,6 +78,7 @@ def start(name: str, timeout_seconds: float, log: Path, max_log_bytes: int) -> F
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
         except OSError as error:
             raise SandboxError(f"docker start failed: {error}") from error

@@ -383,6 +383,68 @@ a.card:hover {
   margin-top: 0;
 }
 
+.btn.danger {
+  background: var(--badge-bg);
+  border-color: var(--badge-bg);
+  color: var(--badge-ink);
+}
+
+.control {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.control > * + * {
+  margin-top: 8px;
+}
+
+.page-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.header-slot:empty {
+  display: none;
+}
+
+.header-slot .btn {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.hold-area {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.hold-area > .btn {
+  width: auto;
+  min-width: 120px;
+  margin-bottom: 4px;
+}
+
+.hold-area > .notice {
+  align-self: stretch;
+}
+
+.banner.hold {
+  align-self: stretch;
+  display: grid;
+  gap: 10px;
+  background: color-mix(in srgb, var(--warn) 16%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--surface));
+  font-size: 14px;
+}
+
+.banner.hold .btn {
+  width: 100%;
+}
+
 .banner {
   background: var(--chip);
   border-radius: 10px;

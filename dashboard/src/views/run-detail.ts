@@ -1,5 +1,6 @@
 import { ApiError, EVENT_PAGE } from "../api/client.ts";
-import type { RunDetail, RunEvent } from "../api/types.ts";
+import type { RunDetail, RunEvent, StoreControl } from "../api/types.ts";
+import { heldLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatMoney, relativeTime, shortId } from "../format.ts";
@@ -14,6 +15,7 @@ import {
 import { pillFor } from "../runs/group.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
+import { runControls } from "./run-controls.ts";
 import { damagedLine } from "../questions/state.ts";
 import { taskQuestions } from "./question-history.ts";
 import { candidateCard, history, safeHttpsUrl, taskCard } from "./run-parts.ts";
@@ -48,6 +50,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   let sending = false;
   let publishError: unknown = null;
   let lastView: PublishView | null = null;
+  let store: StoreControl | null = null;
+  let lastStore: StoreView | null = null;
   let focusKey: string | null = null;
   let started = 0;
   let floor = 0;
@@ -132,6 +136,29 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     else void send();
   };
 
+  const controls = runControls({
+    api: ctx.api,
+    id,
+    signal: abort.signal,
+    detail: () => detail,
+    apply: (next) => {
+      floor = started;
+      detail = next;
+    },
+    fence: () => {
+      floor = started;
+    },
+    reload: () => tick(),
+    render: () => {
+      safeRender();
+    },
+    focus: (key) => {
+      focusKey = key;
+    },
+    say,
+    signIn,
+  });
+
   const lostFocus = (): void => {
     for (const key of ["publish", "retry", "publish-status", "state"]) {
       const next = body.querySelector<HTMLElement>(`[data-key="${key}"]`);
@@ -167,13 +194,15 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const pr = safeHttpsUrl(detail.pull_request);
     const view = publishView(detail);
     const asked = detail.questions;
+    const held = storeView(store);
+    const control = controls.render(detail, now);
     if (view.kind !== "ready") confirming = false;
     if (lastView !== null && lastView.kind !== view.kind) publishError = null;
     header.title.textContent = run.project_id;
     header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
     header.sub.className = "sub mono";
     const active = document.activeElement;
-    const held =
+    const focused =
       active instanceof HTMLElement && body.contains(active)
         ? (active.closest<HTMLElement>("[data-key]")?.dataset["key"] ?? null)
         : null;
@@ -185,6 +214,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             ? "Cannot reach the API. Showing the last copy of this run. Retrying."
             : "The API did not answer. Showing the last copy of this run. Retrying.",
         ),
+      held.kind === "held" &&
+        h("p", { class: "banner hold", "data-key": "hold" }, heldLine(held.since, now)),
       h(
         "section",
         { class: "card", "aria-label": "State", tabindex: "-1", "data-key": "state" },
@@ -207,6 +238,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
           cancel,
           retry: () => void send(),
         }),
+        ...control.section,
         pr !== null &&
           h(
             "a",
@@ -220,6 +252,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             "View pull request",
           ),
       ),
+      control.notice,
       publishError !== null && keyed(errorNotice(publishError, { retry: retryPublish, signIn })),
       damagedLine(detail.damaged) !== null &&
         h("p", { class: "banner", "data-key": "damaged" }, damagedLine(detail.damaged)),
@@ -242,13 +275,18 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       h("h2", { class: "sec" }, "History"),
       events.length > 0 ? history(events, now) : h("p", { class: "muted pad" }, "No events yet."),
     );
-    const said = announcement(lastView, view, pr !== null);
-    if (said !== null) live.textContent = said;
+    const said = [
+      announcement(lastView, view, pr !== null),
+      control.said,
+      storeAnnouncement(lastStore, held),
+    ].filter((words) => words !== null);
+    if (said.length > 0) live.textContent = said.join(" ");
     lastView = view;
+    lastStore = held;
     if (focusKey !== null) {
       body.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
       focusKey = null;
-    } else if (held !== null && !body.contains(document.activeElement)) {
+    } else if (focused !== null && !body.contains(document.activeElement)) {
       lostFocus();
     }
   };
@@ -278,11 +316,17 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     started += 1;
     const mine = started;
     try {
-      const [fresh] = await Promise.all([ctx.api.run(id, abort.signal), fetchEvents()]);
+      const [fresh, switched] = await Promise.all([
+        ctx.api.run(id, abort.signal),
+        ctx.api.storeControl(abort.signal).catch(() => undefined),
+        fetchEvents(),
+      ]);
       if (disposed || mine <= floor) return;
       detail = fresh;
+      if (switched !== undefined) store = switched;
       error = null;
       publishError = null;
+      controls.settle();
     } catch (failure) {
       if (disposed || mine <= floor) return;
       if (failure instanceof ApiError && failure.kind === "not_found") {

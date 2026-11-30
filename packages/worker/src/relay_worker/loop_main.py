@@ -1,0 +1,258 @@
+"""`relay-worker loop`: one process per store that works every live run until it is stopped."""
+
+import contextlib
+import signal
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from relay_controller.autopublish import AutoPublisher
+from relay_controller.candidate_scan import CandidateScan
+from relay_controller.checks import CheckRunner
+from relay_controller.container import SandboxError, available, bind_address, build_image
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.environments import Sandboxes, names_in
+from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.loop import DEFAULT_INTERVAL, run_loop
+from relay_controller.loop_main import stopping
+from relay_controller.notices import FileNotifier
+from relay_controller.orphans import sweep
+from relay_controller.sandbox_labels import INSTANCE, STORE, sandbox_labels
+from relay_controller.workspace import Workspace
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.loading import load_json
+from relay_domain.runs import RunRecord
+from relay_gateway.serve import Serving, serving
+from relay_publish.publish import refuse_option_like
+from relay_store.backend import Backend
+from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
+from relay_store.scratch import Scratch
+from relay_worker.evidence_sync import Behind, upload_missing
+from relay_worker.loop_holds import DockerHold
+from relay_worker.loop_worker import LoopWorker
+from relay_worker.models import Route
+from relay_worker.recovery import recover_attempts
+from relay_worker.request_journal import AttemptJournals
+from relay_worker.run import _one_invocation, refuse_unless_configured
+from relay_worker.sdk_worker import DEFAULT_ROUTES
+from relay_worker.spend import Seeding, tally
+
+GATEWAY_DIED = 3
+INTERRUPTED = 130
+
+
+def _say(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def make_sandboxes(labels: dict[str, str]) -> Sandboxes:
+    """Sandboxes whose containers and networks carry `labels`; images build when first needed."""
+    return Sandboxes(labels=labels, build=build_image)
+
+
+class _Gateway:
+    """The loop's one gateway, started the first time Docker answers: its address comes from
+    Docker, and it then serves until the process ends."""
+
+    def __init__(
+        self,
+        stack: contextlib.ExitStack,
+        scratch: Scratch,
+        api_base: str | None,
+        start: Callable[[Serving], Seeding],
+        before_start: Callable[[], None] | None = None,
+    ) -> None:
+        self._stack = stack
+        self._journals = AttemptJournals(
+            lambda run_id: scratch.run_directory(run_id) / EVIDENCE_DIRECTORY
+        )
+        self._api_base = api_base
+        self._seed = start
+        self._before_start = before_start
+        self._up: tuple[Serving, Seeding] | None = None
+        self._handle: Serving | None = None
+        self.failure: Exception | None = None
+
+    def get(self) -> tuple[Serving, Seeding]:
+        if self.failure is not None:
+            raise self.failure
+        if self._up is None:
+            if self._before_start is not None:
+                self._before_start()
+                self._before_start = None
+            try:
+                self._handle = self._stack.enter_context(
+                    serving(host=bind_address(), api_base=self._api_base, journal=self._journals)
+                )
+                self._up = (self._handle, self._seed(self._handle))
+            except Exception as error:
+                if self._handle is not None:
+                    self.failure = error
+                raise
+        return self._up
+
+    @property
+    def died(self) -> bool:
+        if self.failure is not None:
+            return True
+        return self._up is not None and not self._up[0].alive()
+
+
+class _Readiness:
+    """What a run needs before an attempt can claim its lease: the gateway, and the images its
+    environments name."""
+
+    def __init__(self, backend: Backend, gateway: _Gateway, sandboxes: Sandboxes) -> None:
+        self._backend = backend
+        self._gateway = gateway
+        self._sandboxes = sandboxes
+        self._built: set[str] = set()
+
+    def __call__(self, run: RunRecord) -> None:
+        self._gateway.get()
+        if run.input_revision in self._built:
+            return
+        inputs = self._backend.inputs
+        manifest = inputs.manifest(run.input_revision)
+        checks = inputs.input_file(run.input_revision, manifest.acceptance.checks_manifest)
+        acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+        self._sandboxes.ready(names_in(manifest, acceptance))
+        self._built.add(run.input_revision)
+
+
+def _sweep(labels: dict[str, str], warn: Callable[[str], None]) -> None:
+    """Remove this store's containers and networks of every state; raises when Docker fails."""
+    swept = sweep(labels[STORE], labels[INSTANCE], all_states=True)
+    if swept.containers or swept.networks:
+        warn(
+            f"swept {swept.containers} containers and {swept.networks} networks "
+            "left by an earlier process"
+        )
+
+
+def work_loop(
+    backend: Backend,
+    *,
+    month_limit_usd: Decimal,
+    routes: Mapping[str, Route] = DEFAULT_ROUTES,
+    api_base: str | None = None,
+    ignore_damaged_evidence: bool = False,
+    identity: CommitIdentity = PLACEHOLDER,
+    candidate_scan: CandidateScan | None = None,
+    remote: str | None = None,
+    once: bool = False,
+    interval: float = DEFAULT_INTERVAL,
+    clock: Callable[[], datetime] = _now,
+    sleep: Callable[[float], None] | None = None,
+    sandboxes: Sandboxes | None = None,
+    runner: CheckRunner | None = None,
+    warn: Callable[[str], None] = _say,
+) -> int:
+    """Work the store's live runs until stopped; returns the exit status.
+
+    Zero after a clean stop (the first Ctrl-C finishes the attempt in progress), 130 after an
+    interrupt (SIGTERM, or a second Ctrl-C, interrupts the attempt in progress), and 2 when the
+    gateway stopped serving. A second worker on the store, or anything that makes the start
+    unsafe, raises. Starting, in order: the store's worker lock; a sweep of this store's
+    leftover containers and networks; recovery of killed attempts' spend and the upload of local
+    evidence; the evidence tallied, with damaged evidence refusing the start; the gateway,
+    seeded, as soon as Docker answers; then the loop.
+    """
+    refuse_option_like(remote)
+    refuse_unless_configured(routes, api_base)
+    if api_base is not None:
+        warn(f"the provider key will be sent to {api_base}")
+    scratch, evidence = backend.scratch, backend.evidence
+    evidence.ready()
+    stopped = threading.Event()
+
+    def pause(seconds: float) -> None:
+        stopped.wait(seconds)
+
+    publisher = AutoPublisher(backend, clock, sleep or time.sleep, remote)
+    try:
+        with (
+            _one_invocation(scratch) as held,
+            contextlib.ExitStack() as stack,
+            stopping(stopped, (signal.SIGINT,)),
+        ):
+            labels = sandbox_labels(scratch.root)
+            swept = True
+            try:
+                _sweep(labels, warn)
+            except SandboxError as error:
+                swept = False
+                warn(f"Docker is not answering, so leftover containers were not swept: {error}")
+            recover_attempts(scratch, warn, held)
+            behind: Behind = upload_missing(FileEvidence(scratch), evidence)
+            month = clock().strftime("%Y-%m")
+            totals = tally(evidence.read_every(), month, warn, ignore_damaged_evidence, behind)
+            sandboxes = make_sandboxes(labels) if sandboxes is None else sandboxes
+            gateway = _Gateway(
+                stack,
+                scratch,
+                api_base,
+                lambda handle: Seeding(
+                    handle, evidence, totals, month, warn, ignore_damaged_evidence
+                ),
+                None if swept else lambda: _sweep(labels, warn),
+            )
+            hold = DockerHold(
+                FileNotifier(scratch.root), available, _Readiness(backend, gateway, sandboxes), warn
+            )
+            if available():
+                gateway.get()
+
+            def make_worker(workspace: Workspace) -> LoopWorker:
+                return LoopWorker(
+                    backend.records,
+                    backend.inputs,
+                    scratch,
+                    sandboxes,
+                    gateway.get,
+                    workspace.commit_all,
+                    month_limit_usd=month_limit_usd,
+                    evidence=evidence,
+                    routes=routes,
+                    clock=clock,
+                )
+
+            def stop() -> bool:
+                if gateway.died:
+                    stopped.set()
+                return stopped.is_set()
+
+            try:
+                run_loop(
+                    backend,
+                    make_worker,
+                    publisher=publisher,
+                    clock=clock,
+                    sleep=sleep or pause,
+                    notifier=FileNotifier(scratch.root),
+                    stop=stop,
+                    runner=ContainerRunner(sandboxes) if runner is None else runner,
+                    candidate_scan=candidate_scan,
+                    evidence=evidence,
+                    identity=identity,
+                    once=once,
+                    interval=interval,
+                    before_carry=hold,
+                )
+            finally:
+                publisher.close()
+            if gateway.died:
+                reason = f": {gateway.failure}" if gateway.failure else ""
+                warn(f"the gateway stopped serving{reason}; start the loop again")
+                return GATEWAY_DIED
+            return 0
+    except KeyboardInterrupt:
+        warn("interrupted; start the loop again to resume")
+        return INTERRUPTED
