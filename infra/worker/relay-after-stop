@@ -1,42 +1,62 @@
 #!/usr/bin/env bash
-# Runs after relay-worker.service stops: powers the machine off when the loop exited idle (status 10).
+# Runs as root after relay-worker.service stops: powers the machine off when the loop exited idle (status 10).
 set -euo pipefail
 
 LIB=${RELAY_LIB:-/usr/local/lib/relay}
 # shellcheck source=relay-host-lib.sh
 . "$LIB/relay-host-lib.sh"
 
-KEEP_AWAKE=/relay/lifecycle/keep_awake
 HOLD_SECONDS=${RELAY_HOLD_SECONDS:-300}
 UNIT=relay-worker.service
 RESUME=relay-worker-resume
+MAX_UNREADABLE=6
+NOTICE_GAP=${RELAY_NOTICE_GAP:-86400}
+UNREADABLE=$RELAY_STATE_DIR/keep-awake-unreadable.count
+NOTICED=$RELAY_STATE_DIR/keep-awake-unreadable.notice
 
-session_open() { pgrep -f ssm-session-worker >/dev/null 2>&1; }
-
-# Status 0 holds the box awake, 1 lets it sleep. A parameter that cannot be read holds it.
+# Status 0 holds the box awake, 1 lets it sleep. A parameter that cannot be read holds it,
+# with a daily notice, until it has failed MAX_UNREADABLE times in a row.
 kept_awake() {
-  local value rc=0
-  value=$(ssm_get "$KEEP_AWAKE") || rc=$?
+  local rc=0 count=0 now last=0
+  mkdir -p "$RELAY_STATE_DIR"
+  keep_awake_read || rc=$?
   case $rc in
-    0) [[ $(printf %s "$value" | tr "[:upper:]" "[:lower:]") == true ]] ;;
-    3) return 1 ;;
-    *)
-      log "cannot read $KEEP_AWAKE, holding"
+    0)
+      rm -f "$UNREADABLE"
       return 0
       ;;
+    1)
+      rm -f "$UNREADABLE"
+      return 1
+      ;;
   esac
+  [[ -f $UNREADABLE ]] && count=$(<"$UNREADABLE")
+  count=$((count + 1))
+  echo "$count" >"$UNREADABLE"
+  log "cannot read $KEEP_AWAKE_PARAMETER ($KEEP_AWAKE_KIND), unreadable $count of $MAX_UNREADABLE times"
+  now=$(date +%s)
+  [[ -f $NOTICED ]] && last=$(<"$NOTICED")
+  if ((now - last >= NOTICE_GAP)); then
+    pushover "relay is holding awake" "The keep_awake setting cannot be read ($KEEP_AWAKE_KIND), so the box is staying on."
+    echo "$now" >"$NOTICED"
+  fi
+  ((count < MAX_UNREADABLE))
 }
 
 hold() {
   if systemctl is-active --quiet "$RESUME.timer"; then
-    log "already waiting to restart $UNIT"
+    log "already waiting to start $UNIT"
     return 0
   fi
-  systemd-run --quiet --unit="$RESUME" --on-active="$HOLD_SECONDS" systemctl restart "$UNIT"
+  systemctl reset-failed "$RESUME.service" "$RESUME.timer" 2>/dev/null || true
+  systemd-run --collect --quiet --unit="$RESUME" --on-active="$HOLD_SECONDS" systemctl start "$UNIT" || {
+    log "cannot schedule a start, starting $UNIT now"
+    systemctl start --no-block "$UNIT"
+  }
 }
 
 main() {
-  if [[ ${EXIT_CODE:-} != exited || ${EXIT_STATUS:-} != 10 ]]; then
+  if [[ ${SERVICE_RESULT:-} != success || ${EXIT_CODE:-} != exited || ${EXIT_STATUS:-} != 10 ]]; then
     log "the loop did not exit idle, nothing to do"
     return 0
   fi
@@ -44,7 +64,7 @@ main() {
     log "a session is open, holding"
     hold
   elif kept_awake; then
-    log "keep_awake is set, holding"
+    log "holding awake"
     hold
   else
     log "idle, powering off"

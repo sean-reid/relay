@@ -41,9 +41,13 @@ echo "aws $*" >>"$CALLS"
 [[ $1 == ssm && $2 == get-parameter ]] || exit 2
 name=$4
 file=$SSM/$(printf %s "$name" | tr / _)
-if [[ -f $SSM/.broken ]]; then
+if [[ -f $SSM/.broken || -f $file.error ]]; then
   echo "Could not connect to the endpoint URL" >&2
   exit 255
+fi
+if [[ -f $SSM/.denied ]]; then
+  echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2
+  exit 254
 fi
 if [[ -f $file ]]; then
   cat "$file"

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 scripts=()
 for file in * tests/*; do
   [[ -f $file ]] || continue
-  case $file in *.service | *.timer | *.conf) continue ;; esac
+  case $file in *.service | *.timer | *.conf | *.py) continue ;; esac
   scripts+=("$file")
 done
 

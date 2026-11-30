@@ -1,4 +1,4 @@
-# Records that the worker box is up, in the store, once per run of the timer.
+# Records that the worker is running, in the store, once per run of the timer.
 [Unit]
 Description=relay heartbeat
 After=relay-fetch-secrets.service
@@ -10,5 +10,6 @@ Type=oneshot
 User=relay
 Group=relay
 EnvironmentFile=/run/relay/env
+ExecCondition=/usr/bin/systemctl is-active --quiet relay-worker.service
 ExecStart=/data/relay/current/.venv/bin/relay-worker lifecycle beat
 TimeoutStartSec=50

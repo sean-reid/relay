@@ -30,14 +30,21 @@ aws_region() {
   export AWS_REGION AWS_DEFAULT_REGION=$AWS_REGION
 }
 
-# Prints the parameter's value. Status 3 when it does not exist, 1 on any other failure.
+# Prints the parameter's value. Status 3 when it does not exist, 4 when access is denied,
+# 1 on any other failure.
 ssm_get() {
   local value errors rc=0
   aws_region || return 1
   errors=$(mktemp)
   value=$(aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text 2>"$errors") || rc=$?
   if ((rc != 0)); then
-    if grep -q ParameterNotFound "$errors"; then rc=3; else rc=1; fi
+    if grep -q ParameterNotFound "$errors"; then
+      rc=3
+    elif grep -qE 'AccessDenied|UnauthorizedOperation' "$errors"; then
+      rc=4
+    else
+      rc=1
+    fi
     rm -f "$errors"
     return "$rc"
   fi
@@ -54,7 +61,7 @@ pushover() {
   }
   printf 'form-string = "token=%s"\nform-string = "user=%s"\nform-string = "title=%s"\nform-string = "message=%s"\n' \
     "$PUSHOVER_API_TOKEN" "$PUSHOVER_USER_KEY" "$title" "$message" |
-    curl -sS --max-time 5 -o /dev/null -K - "$PUSHOVER_URL" || log "notice not sent"
+    curl -fsS --max-time 5 -o /dev/null -K - "$PUSHOVER_URL" || log "notice not sent"
   return 0
 }
 
@@ -62,4 +69,48 @@ current_release() {
   local target
   target=$(readlink "$RELAY_DATA/current" 2>/dev/null) || return 0
   printf '%s\n' "${target##*/}"
+}
+
+# Runs the command under timeout when it exists, killing it 30 s after the TERM.
+bounded() {
+  local seconds=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 30 "$seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
+# Status 0 when any named unit is active, starting, reloading or stopping.
+any_active() {
+  local unit state
+  for unit in "$@"; do
+    state=$(systemctl is-active "$unit" 2>/dev/null || true)
+    case $state in active | activating | reloading | deactivating) return 0 ;; esac
+  done
+  return 1
+}
+
+session_open() { pgrep -f ssm-session-worker >/dev/null 2>&1; }
+
+KEEP_AWAKE_PARAMETER=/relay/lifecycle/keep_awake
+KEEP_AWAKE_KIND=
+
+# Status 0 when keep_awake is true, 1 when it is not or does not exist, 2 when it cannot be read
+# (KEEP_AWAKE_KIND then says whether access was denied or the service was unreachable).
+# shellcheck disable=SC2034
+keep_awake_read() {
+  local value rc=0
+  value=$(ssm_get "$KEEP_AWAKE_PARAMETER") || rc=$?
+  case $rc in
+    0)
+      if [[ $(printf %s "$value" | tr "[:upper:]" "[:lower:]") == true ]]; then return 0; fi
+      return 1
+      ;;
+    3) return 1 ;;
+    4) KEEP_AWAKE_KIND="access denied" ;;
+    *) KEEP_AWAKE_KIND="service unreachable" ;;
+  esac
+  return 2
 }

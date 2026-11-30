@@ -39,6 +39,14 @@ for secret in "$PUSHOVER_API_TOKEN" "$PUSHOVER_USER_KEY"; do
   check "the credentials travel on stdin" grep -q "$secret" "$T/curl-stdin"
 done
 
+: >"$T/curl-stdin"
+"$WORKER_DIR/relay-notify" relay-worker.service
+check "a worker failure says the worker is not running" grep -q 'so the worker is not running on release abc123' "$T/curl-stdin"
+check "a worker failure does not claim the worker starts" not grep -q 'starts on' "$T/curl-stdin"
+: >"$T/curl-stdin"
+"$WORKER_DIR/relay-notify" relay-fetch-secrets.service
+check "a secrets failure names its unit" grep -q 'relay-fetch-secrets.service failed' "$T/curl-stdin"
+
 : >"$CALLS"
 touch "$T/curl-fails"
 "$WORKER_DIR/relay-notify" relay-update-os.service
