@@ -2,11 +2,16 @@
 
 import json
 import sys
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import urlsplit
 
 import question_controls
+
+from relay_domain.events import Actor, ActorKind
+
+MONTH_LIMIT = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
 
 
 def control_handler(stack: Any, ready: dict[str, str]) -> type[BaseHTTPRequestHandler]:
@@ -54,6 +59,10 @@ def control_handler(stack: Any, ready: dict[str, str]) -> type[BaseHTTPRequestHa
                 return stack.seed(str(body["scenario"]))
             if path == "/add-finished":
                 return stack.add_finished(int(body["count"]))
+            if path == "/hold-month":
+                assert stack.seeder is not None
+                stack.seeder.backend.control.set_store(True, MONTH_LIMIT, datetime.now(UTC))
+                return {}
             if path == "/extend-long":
                 return stack.extend_long(int(body["events"]))
             asked = question_controls.route(stack.seeder, path, body)
