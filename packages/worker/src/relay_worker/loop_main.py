@@ -39,7 +39,7 @@ from relay_worker.run import _one_invocation, refuse_unless_configured
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.spend import Seeding, tally
 
-GATEWAY_DIED = 2
+GATEWAY_DIED = 3
 INTERRUPTED = 130
 
 
@@ -66,6 +66,7 @@ class _Gateway:
         scratch: Scratch,
         api_base: str | None,
         start: Callable[[Serving], Seeding],
+        before_start: Callable[[], None] | None = None,
     ) -> None:
         self._stack = stack
         self._journals = AttemptJournals(
@@ -73,18 +74,33 @@ class _Gateway:
         )
         self._api_base = api_base
         self._seed = start
+        self._before_start = before_start
         self._up: tuple[Serving, Seeding] | None = None
+        self._handle: Serving | None = None
+        self.failure: Exception | None = None
 
     def get(self) -> tuple[Serving, Seeding]:
+        if self.failure is not None:
+            raise self.failure
         if self._up is None:
-            handle = self._stack.enter_context(
-                serving(host=bind_address(), api_base=self._api_base, journal=self._journals)
-            )
-            self._up = (handle, self._seed(handle))
+            if self._before_start is not None:
+                self._before_start()
+                self._before_start = None
+            try:
+                self._handle = self._stack.enter_context(
+                    serving(host=bind_address(), api_base=self._api_base, journal=self._journals)
+                )
+                self._up = (self._handle, self._seed(self._handle))
+            except Exception as error:
+                if self._handle is not None:
+                    self.failure = error
+                raise
         return self._up
 
     @property
     def died(self) -> bool:
+        if self.failure is not None:
+            return True
         return self._up is not None and not self._up[0].alive()
 
 
@@ -111,11 +127,8 @@ class _Readiness:
 
 
 def _sweep(labels: dict[str, str], warn: Callable[[str], None]) -> None:
-    try:
-        swept = sweep(labels[STORE], labels[INSTANCE], all_states=True)
-    except SandboxError as error:
-        warn(f"Docker is not answering, so leftover containers were not swept: {error}")
-        return
+    """Remove this store's containers and networks of every state; raises when Docker fails."""
+    swept = sweep(labels[STORE], labels[INSTANCE], all_states=True)
     if swept.containers or swept.networks:
         warn(
             f"swept {swept.containers} containers and {swept.networks} networks "
@@ -170,7 +183,12 @@ def work_loop(
             stopping(stopped, (signal.SIGINT,)),
         ):
             labels = sandbox_labels(scratch.root)
-            _sweep(labels, warn)
+            swept = True
+            try:
+                _sweep(labels, warn)
+            except SandboxError as error:
+                swept = False
+                warn(f"Docker is not answering, so leftover containers were not swept: {error}")
             recover_attempts(scratch, warn, held)
             behind: Behind = upload_missing(FileEvidence(scratch), evidence)
             month = clock().strftime("%Y-%m")
@@ -183,6 +201,7 @@ def work_loop(
                 lambda handle: Seeding(
                     handle, evidence, totals, month, warn, ignore_damaged_evidence
                 ),
+                None if swept else lambda: _sweep(labels, warn),
             )
             hold = DockerHold(
                 FileNotifier(scratch.root), available, _Readiness(backend, gateway, sandboxes), warn
@@ -229,7 +248,8 @@ def work_loop(
             finally:
                 publisher.close()
             if gateway.died:
-                warn("the gateway stopped serving; start the loop again")
+                reason = f": {gateway.failure}" if gateway.failure else ""
+                warn(f"the gateway stopped serving{reason}; start the loop again")
                 return GATEWAY_DIED
             return 0
     except KeyboardInterrupt:

@@ -18,6 +18,7 @@ from slice_support import init_repo, submit_local_slice
 
 from relay_controller.checks import LOCAL
 from relay_controller.environments import Sandboxes
+from relay_controller.orphans import Swept
 from relay_domain.states import RunState
 from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.serve import Serving
@@ -137,6 +138,10 @@ def watch(machine: Machine, patch: pytest.MonkeyPatch) -> None:
 
     def spied(name: str) -> Callable[..., Any]:
         real = getattr(loop_main, name)
+        if name == "sweep":
+
+            def real(*args: Any, **named: Any) -> Swept:
+                return Swept(0, 0, 0)
 
         def call(*args: Any, **named: Any) -> Any:
             machine.order.append(name)

@@ -30,7 +30,7 @@ def test_the_start_takes_the_lock_sweeps_recovers_uploads_serves_and_then_loops(
         "serving",
         "run_loop",
     ]
-    assert any("leftover containers were not swept" in line for line in machine.said)
+    assert not any("not swept" in line for line in machine.said)
     assert RECOVERED_DETAIL in killed.read_text()
 
 

@@ -73,7 +73,7 @@ def test_a_dead_gateway_ends_the_loop_with_one_line_and_a_nonzero_status(
     machine: Machine, two_runs: tuple[str, str]
 ) -> None:
     machine.after_post = lambda call: machine.stop_gateway()
-    assert machine.run(once=False) == 2
+    assert machine.run(once=False) == 3
     assert machine.said[-1] == "the gateway stopped serving; start the loop again"
     (first,) = machine.worked()
     assert machine.evidence(first)[0]["outcome"] == "candidate"
@@ -172,3 +172,12 @@ def test_a_loop_without_the_provider_key_is_refused_before_the_lock(
     with pytest.raises(RefusedError, match="RELAY_PROVIDER_API_KEY is not set"):
         machine.run()
     assert machine.order == []
+
+
+def test_the_help_of_loop_gives_the_gateway_its_own_status(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        worker_main.main(["loop", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "Exits 3 when the gateway stops serving" in text

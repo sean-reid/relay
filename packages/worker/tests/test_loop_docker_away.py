@@ -1,5 +1,6 @@
 """relay-worker loop while Docker is away, and the labels it puts on what it starts."""
 
+import contextlib
 import itertools
 import json
 import os
@@ -12,6 +13,7 @@ import pytest
 from loop_harness import Machine, states
 from loop_harness import machine as machine
 from loop_harness import submit as submit
+from spend_support import leave
 
 from relay_controller import container
 from relay_controller.dockerio import SandboxError, available
@@ -19,6 +21,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.orphans import Swept
 from relay_controller.sandbox_labels import INSTANCE, SANDBOX, STORE, sandbox_labels
 from relay_domain.states import RunState
+from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_worker import loop_main
 from relay_worker.loop_holds import DOCKER_REASON
 from relay_worker.loop_main import make_sandboxes
@@ -50,9 +53,30 @@ def test_runs_wait_through_an_outage_with_one_notice_and_go_on_when_docker_is_ba
 ) -> None:
     daemon = {"up": False}
     monkeypatch.setattr(loop_main, "available", lambda: daemon["up"])
+    swept: list[bool] = []
+
+    def sweep(store: str, instance: str, *, all_states: bool) -> Swept:
+        if not daemon["up"]:
+            raise SandboxError("Docker is away")
+        swept.append(all_states)
+        machine.order.append("swept")
+        return Swept(0, 0, 0)
+
+    monkeypatch.setattr(loop_main, "sweep", sweep)
     run_id = submit("one")
+    month = machine.clock.now.strftime("%Y-%m")
+    leave(machine.store, run_id, "api", 9, settled=700, month=month)
     naps: list[float] = []
     seen: dict[str, Any] = {}
+    before: dict[str, int] = {}
+
+    def first_attempt(call: dict[str, Any]) -> None:
+        ledger = machine.gateways[0].ledger
+        before["month"] = ledger.allowance(month_scope(month)).settled
+        before["run"] = ledger.allowance(run_scope(run_id)).settled
+        before["task"] = ledger.allowance(task_scope(run_id, "api")).settled
+
+    machine.before_post = first_attempt
 
     def sleep(seconds: float) -> None:
         machine.clock.sleep(seconds)
@@ -64,6 +88,9 @@ def test_runs_wait_through_an_outage_with_one_notice_and_go_on_when_docker_is_ba
             os.kill(os.getpid(), signal.SIGINT)
 
     assert machine.run(once=False, sleep=sleep, interval=600) == 0
+    assert before == {"month": 700, "run": 700, "task": 700}
+    assert swept == [True]
+    assert machine.order.index("swept") < machine.order.index("serving")
     assert naps[:3] == [15, 30, 60]
     assert seen == {"calls": 0, "notices": 1}
     assert [n["reason"] for n in notices(machine)].count(DOCKER_REASON) == 1
@@ -148,3 +175,65 @@ def test_a_container_the_loop_creates_carries_the_labels(
     pairs = list(itertools.pairwise(create))
     for label in (f"{STORE}={labels[STORE]}", f"{INSTANCE}=instance-1", f"{SANDBOX}=1"):
         assert ("--label", label) in pairs
+
+
+def broken_seeding(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any) -> None:
+        raise OSError("the store did not answer")
+
+    monkeypatch.setattr(loop_main, "Seeding", broken)
+
+
+def test_a_failure_while_seeding_at_the_start_ends_the_process_before_any_attempt(
+    machine: Machine, submit: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken_seeding(monkeypatch)
+    run_id = submit("one")
+    with pytest.raises(OSError, match="did not answer"):
+        machine.run(once=False)
+    assert len(machine.gateways) == 1
+    assert machine.sandbox.calls == []
+    assert machine.store.attempts(run_id, "api") == ()
+
+
+def test_a_failure_while_seeding_once_docker_is_back_ends_the_loop_with_the_gateway_status(
+    machine: Machine, submit: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = {"up": False}
+    monkeypatch.setattr(loop_main, "available", lambda: daemon["up"])
+    broken_seeding(monkeypatch)
+    run_id = submit("one")
+
+    def sleep(seconds: float) -> None:
+        machine.clock.sleep(seconds)
+        daemon["up"] = True
+
+    assert machine.run(once=False, sleep=sleep, interval=600) == loop_main.GATEWAY_DIED
+    assert len(machine.gateways) == 1
+    assert machine.sandbox.calls == []
+    assert machine.store.attempts(run_id, "api") == ()
+    assert "the store did not answer" in machine.said[-1]
+
+
+def test_a_gateway_whose_seeding_failed_is_never_started_again(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[int] = []
+    real = loop_main.serving  # type: ignore[attr-defined]
+
+    def counted(**options: Any) -> Any:
+        started.append(1)
+        return real(**options)
+
+    def broken(handle: Any) -> Any:
+        raise OSError("the store did not answer")
+
+    monkeypatch.setattr(loop_main, "serving", counted)
+    monkeypatch.setattr(loop_main, "bind_address", lambda: "127.0.0.1")
+    with contextlib.ExitStack() as stack:
+        gateway = loop_main._Gateway(stack, machine.store.scratch, None, broken)
+        for _ in range(2):
+            with pytest.raises(OSError, match="did not answer"):
+                gateway.get()
+        assert started == [1]
+        assert gateway.died
