@@ -389,8 +389,8 @@ def _signals_held(*, redeliver: bool) -> Iterator[None]:
     """Hold Ctrl-C and SIGTERM while an attempt's record is written.
 
     With `redeliver`, each signal that arrived is handed to the handler the process had, once
-    the block has finished without an error of its own; a default disposition raises
-    KeyboardInterrupt. Handlers can only be changed from the main thread; elsewhere nothing is
+    the block has finished without an error of its own; a default disposition, or one
+    installed outside Python, raises KeyboardInterrupt. Handlers can only be changed from the main thread; elsewhere nothing is
     held.
     """
     if threading.current_thread() is not threading.main_thread():
@@ -406,14 +406,14 @@ def _signals_held(*, redeliver: bool) -> Iterator[None]:
         yield
     finally:
         for name, handler in saved:
-            signal.signal(name, handler)
+            signal.signal(name, signal.SIG_DFL if handler is None else handler)
     if redeliver:
         handlers: dict[int, Any] = dict(saved)
         for signum in arrived:
             handler = handlers[signum]
             if callable(handler):
                 handler(signum, None)
-            elif handler is signal.SIG_DFL:
+            elif handler is None or handler is signal.SIG_DFL:
                 raise KeyboardInterrupt
 
 

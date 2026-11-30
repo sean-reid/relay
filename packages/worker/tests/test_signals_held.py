@@ -56,6 +56,20 @@ def test_a_default_disposition_raises_as_the_interrupt_does() -> None:
         deliver(signal.SIGTERM)
 
 
+def test_a_handler_installed_outside_python_is_a_default_and_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = signal.signal
+
+    def outside(number: int, handler: object) -> object:
+        previous = real(number, handler)  # type: ignore[arg-type]
+        return None if callable(handler) else previous
+
+    monkeypatch.setattr("relay_worker.sdk_worker.signal.signal", outside)
+    with pytest.raises(KeyboardInterrupt), _signals_held(redeliver=True):
+        deliver(signal.SIGTERM)
+
+
 def test_an_ignored_signal_stays_ignored() -> None:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     with _signals_held(redeliver=True):
