@@ -1,6 +1,5 @@
 """A worker that runs each attempt as an agent session in a sandbox behind the metering gateway."""
 
-import json
 import logging
 import os
 import signal
@@ -26,7 +25,15 @@ from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
 from relay_worker.agent_files import _report, _session
-from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route
+from relay_worker.models import (
+    EFFORTS,
+    AssignmentFile,
+    Evidence,
+    Report,
+    Route,
+    encode_evidence,
+)
+from relay_worker.request_journal import AttemptJournals, full_sync
 from relay_worker.sandbox import IN_DIR, Sandbox
 
 STANDARD_MODEL = "claude-sonnet-5-5"
@@ -130,6 +137,8 @@ class SdkWorker:
         stem.parent.mkdir(parents=True, exist_ok=True)
         for directory in (stem.parent, stem.parent.parent, stem.parent.parent.parent):
             _sync_directory(directory)
+        if isinstance(self._gateway.journal, AttemptJournals):
+            self._gateway.journal.open(binding.run_id, task.id, binding.attempt_id, limits.attempt)
         facts: dict[str, Any] = {
             "outcome": "crashed",
             "detail": PROVISIONAL_DETAIL,
@@ -316,15 +325,14 @@ class SdkWorker:
             max_turns=route.max_turns,
             **{**facts, "log": self._logged(facts)},
         )
-        text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
-        data = text.encode()
+        data = encode_evidence(evidence)
         target = _beside(stem, ".json")
         scratch = _beside(stem, ".json.tmp")
         try:
-            with scratch.open("w", encoding="utf-8") as file:
-                file.write(text)
+            with scratch.open("wb") as file:
+                file.write(data)
                 file.flush()
-                os.fsync(file.fileno())
+                full_sync(file.fileno())
             os.replace(scratch, target)
             _sync_directory(target.parent)
         except BaseException:
@@ -405,7 +413,7 @@ def _signals_held(*, redeliver: bool) -> Iterator[None]:
 def _sync_directory(path: Path) -> None:
     descriptor = os.open(path, os.O_RDONLY)
     try:
-        os.fsync(descriptor)
+        full_sync(descriptor)
     finally:
         os.close(descriptor)
 

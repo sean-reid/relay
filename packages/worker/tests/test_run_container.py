@@ -349,13 +349,14 @@ def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservati
     assert "the model budget ran out: month:" in last.detail
 
 
-def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_why(
-    provider: tuple[FakeUpstream, str],
+def leave_a_killed_attempt(
+    api_base: str,
     store: LocalStore,
     submit_one: Callable[..., str],
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fake, api_base = provider
+) -> tuple[str, str]:
+    """Run until the agent would start, with the evidence swap failing from the second write on,
+    as if the process had been killed there. Returns the run and the first evidence file."""
     swaps: list[str] = []
     swap = os.replace
 
@@ -389,6 +390,19 @@ def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_wh
         0,
         1_000_000_000,
     )
+    return run_id, swaps[0]
+
+
+def test_a_provisional_file_with_no_journal_blocks_its_task_and_says_why(
+    provider: tuple[FakeUpstream, str],
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, api_base = provider
+    run_id, first = leave_a_killed_attempt(api_base, store, submit_one, monkeypatch)
+    for journal in store.scratch.run_directory(run_id).rglob("*.requests.jsonl"):
+        journal.unlink()
 
     warnings: list[str] = []
     record = work_run(
@@ -404,7 +418,8 @@ def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_wh
     assert provisional.endswith(
         "attempt api-1 of task api did not finish, so its whole limit of $1.00 is counted"
     )
-    assert provisional.startswith(swaps[0])
+    assert provisional.startswith(first)
+    assert any("has no request journal" in w for w in warnings)
     assert record.state is RunState.NEEDS_INPUT
     assert fake.sent() == []
     *_, last = store.attempts(run_id, "api")
@@ -413,6 +428,38 @@ def test_a_provisional_file_left_by_a_killed_attempt_blocks_its_task_and_says_wh
     )
     newest = evidence_files(store, run_id)[-1]
     assert (newest["outcome"], newest["refusal_reason"]) == ("blocked", "funds")
+    assert left_behind() == []
+
+
+def test_a_provisional_file_with_a_journal_is_recovered_and_its_task_goes_on(
+    provider: tuple[FakeUpstream, str],
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, api_base = provider
+    run_id, first = leave_a_killed_attempt(api_base, store, submit_one, monkeypatch)
+
+    warnings: list[str] = []
+    record = work_run(
+        *seam(store),
+        run_id,
+        evidence=file_evidence(store),
+        month_limit_usd=Decimal("50"),
+        routes=SMALL,
+        api_base=api_base,
+        warn=warnings.append,
+    )
+    assert [w for w in warnings if "did not finish" in w] == []
+    (recovered,) = [w for w in warnings if w.startswith("recovered ")]
+    assert first in recovered
+    assert record.state is RunState.PUBLISHING
+    assert len(fake.sent()) == 2
+    killed, *later = sorted(evidence_files(store, run_id), key=lambda item: item["number"])
+    assert (killed["attempt_id"], killed["outcome"]) == ("api-1", "crashed")
+    assert (killed["ledger_nanos"], killed["held_nanos"], killed["requests"]) == (0, 0, 0)
+    assert killed["drained"] is True
+    assert [item["outcome"] for item in later] == ["candidate"]
     assert left_behind() == []
 
 

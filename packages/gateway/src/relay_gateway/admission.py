@@ -26,6 +26,23 @@ def task_scope(run_id: str, task_id: str) -> str:
     return f"task:{run_id}/{task_id}"
 
 
+ATTEMPT_PREFIX = "attempt:"
+
+
+def attempt_scope(run_id: str, task_id: str, attempt_id: str) -> str:
+    return f"{ATTEMPT_PREFIX}{run_id}/{task_id}/{attempt_id}"
+
+
+def attempt_ids(scope: str) -> tuple[str, str, str]:
+    """The run, task, and attempt ids an attempt scope was built from."""
+    if not scope.startswith(ATTEMPT_PREFIX):
+        raise ValueError(f"{scope!r} is not an attempt scope")
+    parts = scope.removeprefix(ATTEMPT_PREFIX).rsplit("/", 2)
+    if len(parts) != 3 or not all(parts):
+        raise ValueError(f"{scope!r} is not an attempt scope")
+    return parts[0], parts[1], parts[2]
+
+
 class AttemptBinding(Contract):
     """What an attempt credential is good for. Comes from the trusted launch record."""
 
@@ -38,7 +55,7 @@ class AttemptBinding(Contract):
 
     @property
     def attempt_scope(self) -> str:
-        return f"attempt:{self.run_id}/{self.task_id}/{self.attempt_id}"
+        return attempt_scope(self.run_id, self.task_id, self.attempt_id)
 
     @property
     def scopes(self) -> tuple[str, ...]:

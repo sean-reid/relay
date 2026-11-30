@@ -19,6 +19,7 @@ import yaml
 from relay_domain.base import Contract
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.catalog import load_catalog
+from relay_gateway.journal import Journal, JournaledLedger
 from relay_gateway.ledger import MemoryLedger
 from relay_gateway.pricing import PriceCatalog
 from relay_gateway.provider_count import provider_counter
@@ -82,6 +83,7 @@ class Serving:
     ledger: MemoryLedger
     host: str
     port: int
+    journal: Journal | None = None
 
     @property
     def base_url(self) -> str:
@@ -181,11 +183,14 @@ def serving(
     api_base: str | None = None,
     count_tokens: TokenCounter | None = None,
     catalog: PriceCatalog | None = None,
+    journal: Journal | None = None,
 ) -> Iterator[Serving]:
     """Run the metering proxy in this process on a free port.
 
     The provider key is read from `RELAY_PROVIDER_API_KEY` here and by the proxy, never passed on.
-    Without `count_tokens`, prompt tokens are counted by the provider at `api_base`.
+    Without `count_tokens`, prompt tokens are counted by the provider at `api_base`. With a
+    `journal`, every request is appended to it before it is sent; without one, the ledger
+    lives in memory only.
     """
     if not _serving.acquire(blocking=False):
         raise AlreadyServingError("a gateway is already serving in this process")
@@ -193,7 +198,7 @@ def serving(
     try:
         with (
             expected_startup_silenced(),
-            _started(host, api_base, count_tokens, catalog or load_catalog()) as handle,
+            _started(host, api_base, count_tokens, catalog or load_catalog(), journal) as handle,
         ):
             yield handle
     finally:
@@ -207,7 +212,11 @@ def serving(
 
 @contextmanager
 def _started(
-    host: str, api_base: str | None, count_tokens: TokenCounter | None, catalog: PriceCatalog
+    host: str,
+    api_base: str | None,
+    count_tokens: TokenCounter | None,
+    catalog: PriceCatalog,
+    journal: Journal | None,
 ) -> Iterator[Serving]:
     key = os.environ.get(PROVIDER_KEY_ENV)
     if not key:
@@ -224,7 +233,7 @@ def _started(
             LITELLM_TELEMETRY="False",
         )
         os.environ.pop("DATABASE_URL", None)
-        ledger = MemoryLedger({})
+        ledger = MemoryLedger({}) if journal is None else JournaledLedger({}, journal)
         gateway = Gateway(catalog=catalog, ledger=ledger, count_tokens=count_tokens)
         configure(gateway)
         import litellm
@@ -235,6 +244,6 @@ def _started(
             with run_app(proxy_server.app, host) as port:
                 if not registered():
                     raise RuntimeError("the metering hook is not installed after startup")
-                yield Serving(gateway=gateway, ledger=ledger, host=host, port=port)
+                yield Serving(gateway, ledger, host, port, journal)
         finally:
             litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
