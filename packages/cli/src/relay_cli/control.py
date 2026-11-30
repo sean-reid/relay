@@ -54,6 +54,8 @@ LOCAL_REFUSALS: dict[type[StoreError], str] = {
     ControlTimeError: "clock",
     DamagedControlError: "damaged_control",
 }
+MONTH_HOLD = ("controller", "month-limit")
+AGAIN = "the loop holds again while the month's limit is reached"
 DAMAGED = "stored in a form that cannot be read"
 READ_SECONDS = 5
 ALL = typer.Option("--all", help="Every run in the store, not one run.")
@@ -70,6 +72,22 @@ def interactive() -> bool:
 
 def when(stamp: str) -> str:
     return datetime.fromisoformat(stamp).astimezone(OWNER_ZONE).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def month_held(held: dict[str, Any]) -> bool:
+    by = held.get("changed_by")
+    return (
+        held.get("paused") is True
+        and isinstance(by, dict)
+        and (by.get("kind"), by.get("id")) == MONTH_HOLD
+    )
+
+
+def _store_record(client: ApiClient | None, backend: Backend | None) -> dict[str, Any]:
+    if client is not None:
+        return _read(client, "/control")
+    assert backend is not None
+    return backend.control.store_control().model_dump(mode="json")
 
 
 def run_view(backend: Backend, control: RunControl) -> dict[str, Any]:
@@ -169,13 +187,20 @@ def _hold(
 ) -> None:
     client = client_for(context, store, api_url, auth_dir)
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
+    backend = None if client is not None else file_backend(store or default_root())
+    month = False
 
     def action() -> Asked:
+        nonlocal month
+        if not paused:
+            try:
+                month = month_held(_store_record(client, backend))
+            except Exception:
+                month = False
         if client is not None:
             return _post(client, f"/control/{'pause' if paused else 'resume'}")
-        decided = file_backend(store or default_root()).control.set_store(
-            paused, actor, datetime.now(UTC)
-        )
+        assert backend is not None
+        decided = backend.control.set_store(paused, actor, datetime.now(UTC))
         return Asked(decided.control.model_dump(mode="json"), decided.changed)
 
     asked = _attempt(client, action)
@@ -185,6 +210,8 @@ def _hold(
         return
     typer.echo(f"{verb} recorded for the whole store")
     typer.echo("the controller applies it at its next step; until then runs go on")
+    if month:
+        typer.echo(AGAIN)
 
 
 def pause(
@@ -260,12 +287,13 @@ def _unread(what: str, error: Exception) -> None:
 def store_pause(client: ApiClient | None, backend: Backend | None) -> str | None:
     """'pause asked' and when while the store is paused. None otherwise, and when it is unread."""
     try:
-        if client is not None:
-            held = _read(client, "/control")
-        else:
-            assert backend is not None
-            held = backend.control.store_control().model_dump(mode="json")
-        return f"pause asked {when(held['changed_at'])}" if held["paused"] is True else None
+        held = _store_record(client, backend)
+        if held["paused"] is not True:
+            return None
+        if month_held(held):
+            month = datetime.fromisoformat(held["changed_at"]).astimezone(UTC).strftime("%Y-%m")
+            return f"held: the month's spending limit is reached ({month})"
+        return f"pause asked {when(held['changed_at'])}"
     except Exception as error:
         _unread("the store's pause", error)
         return None
