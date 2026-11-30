@@ -13,6 +13,7 @@ from pathlib import Path
 from relay_controller.autopublish import AUTOMATIC
 from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
+from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
 from relay_controller.held import deadline_with, hold_spans
@@ -25,6 +26,7 @@ from relay_controller.loop_state import HEARTBEAT, LoopState, write_atomically
 from relay_controller.loop_steps import Step, choose
 from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
+from relay_controller.notifying import Telling
 from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAfter, Stuck
 from relay_controller.session import ControllerError
 from relay_controller.worker import Worker
@@ -93,6 +95,7 @@ def run_loop(
     interval: float = DEFAULT_INTERVAL,
     say: Callable[[str], None] = _log,
     before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
+    channel: Channel | None = None,
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
@@ -101,8 +104,9 @@ def run_loop(
     the next thing is due, at most `interval` seconds. A step that raises backs its run off and
     never stops the loop. `before_carry` may hold a run back from its next carry until a time;
     a run a carry would stop for its deadline is carried regardless, and a hook that
-    raises fails that run's step. Returns 0 after a clean stop; a second loop on the store, or an
-    unreadable state file, raises `ControllerError`.
+    raises fails that run's step. With a `channel` the loop tells the owner's phone what needs
+    him, once each, at most two messages a cycle. Returns 0 after a clean stop; a second loop
+    on the store, or an unreadable state file, raises `ControllerError`.
     """
     if not 0 < interval < float("inf"):
         raise ControllerError("the interval must be more than zero seconds")
@@ -125,6 +129,7 @@ def run_loop(
             scripted,
             say,
             before_carry,
+            channel,
         )
         while True:
             cycle = loop.cycle()
@@ -182,6 +187,7 @@ class _Loop:
         scripted: bool,
         say: Callable[[str], None],
         before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
+        channel: Channel | None = None,
     ) -> None:
         self.backend = backend
         self.state = state
@@ -206,6 +212,9 @@ class _Loop:
             clock,
             lambda run_id, reason: self._tell_id(run_id, reason, 1, clock()),
         )
+        self.telling = Telling(
+            backend, channel, state, notifier, clock, say, lambda: self.owner.paused, self.viewer
+        )
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()
         self.cycles = 0
@@ -214,6 +223,7 @@ class _Loop:
     def cycle(self) -> _Cycle:
         self.cycles += 1
         done = _Cycle(last=self.last)
+        self.telling.begin()
         try:
             runs = self._live(done)
         except Exception as error:
@@ -226,6 +236,8 @@ class _Loop:
             if self.stop():
                 break
             self._visit(run, done)
+            self.telling.visited(run.run_id)
+        self.telling.send()
         self.last = done.last
         self._heartbeat(done)
         return done
@@ -243,6 +255,7 @@ class _Loop:
             if run_id not in self.damaged:
                 self.damaged.add(run_id)
                 self._tell_id(run_id, DAMAGED_REASON, 1, self.clock())
+        self.telling.listed(listed, damaged)
         return runs
 
     def _visit(self, run: RunRecord, done: _Cycle) -> None:
@@ -384,20 +397,17 @@ class _Loop:
         """Back the run off after a step raised, and tell the owner at 1, 2, 4, 8 failures.
 
         Applying the owner's request backs off apart from the run's other steps, and its notice
-        is a fixed sentence.
+        is a fixed sentence. A notice carries the error's type name, never its text; the text goes
+        to `say` for a `ControllerError` only.
         """
         try:
             now = self.clock()
             failures = self.state.step_failed(
                 control_key(run.run_id) if controlling else run.run_id, now
             )
-            if controlling:
-                what = CONTROL_REASON
-            elif isinstance(error, ControllerError):
-                what = f"{STEP_REASON}: {error}"
-            else:
-                what = f"{STEP_REASON} ({type(error).__name__})"
-            self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}")
+            what = CONTROL_REASON if controlling else f"{STEP_REASON} ({type(error).__name__})"
+            text = f": {error}" if isinstance(error, ControllerError) else ""
+            self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}{text}")
             if notice_due(failures.count, 0):
                 self._tell(run, what, failures.count, now)
         except Exception as handling:
