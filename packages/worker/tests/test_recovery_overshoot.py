@@ -18,9 +18,9 @@ from relay_worker.run import _one_invocation
 
 RUN = "run-0001"
 # What the fake provider's answer costs, and a prompt count of 10 tokens that leaves the reservation
-# (10 prompt tokens at 2.50 per million plus 1000 output tokens at 10.00) below it.
+# (10 prompt tokens at 2.50 per million plus 1000 output tokens at 10.00 USD) below it.
 ANSWERED = 11_722_000
-RESERVED = 10_000_025
+RESERVED = 10_025_000
 
 
 def test_a_kill_before_the_settled_line_counts_the_reservation_and_after_it_the_cost(
@@ -62,4 +62,4 @@ def test_a_kill_before_the_settled_line_counts_the_reservation_and_after_it_the_
     before = json.loads(evidence[2].read_text())
     assert (after["ledger_nanos"], after["held_nanos"]) == (ANSWERED, 0)
     assert (before["ledger_nanos"], before["held_nanos"]) == (0, RESERVED)
-    assert ANSWERED - RESERVED == 1_721_975
+    assert ANSWERED - RESERVED == 1_697_000
