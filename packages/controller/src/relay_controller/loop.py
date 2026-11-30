@@ -384,20 +384,17 @@ class _Loop:
         """Back the run off after a step raised, and tell the owner at 1, 2, 4, 8 failures.
 
         Applying the owner's request backs off apart from the run's other steps, and its notice
-        is a fixed sentence.
+        is a fixed sentence. A notice carries the error's type name, never its text; the text goes
+        to `say` for a `ControllerError` only.
         """
         try:
             now = self.clock()
             failures = self.state.step_failed(
                 control_key(run.run_id) if controlling else run.run_id, now
             )
-            if controlling:
-                what = CONTROL_REASON
-            elif isinstance(error, ControllerError):
-                what = f"{STEP_REASON}: {error}"
-            else:
-                what = f"{STEP_REASON} ({type(error).__name__})"
-            self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}")
+            what = CONTROL_REASON if controlling else f"{STEP_REASON} ({type(error).__name__})"
+            text = f": {error}" if isinstance(error, ControllerError) else ""
+            self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}{text}")
             if notice_due(failures.count, 0):
                 self._tell(run, what, failures.count, now)
         except Exception as handling:
