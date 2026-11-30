@@ -9,6 +9,7 @@ from question_support import ASK
 from recording_channel import RecordingChannel
 from slice_support import GOOD, altered
 
+from relay_controller.channels import Channel
 from relay_controller.messages import Kind, Message
 from relay_controller.scripted import Step
 from relay_domain.states import RunState
@@ -45,7 +46,7 @@ def about(channel: RecordingChannel, kind: Kind) -> list[Message]:
     return [message for message in channel.sent if message.kind is kind]
 
 
-def start(shop: Shop, channel: RecordingChannel) -> None:
+def start(shop: Shop, channel: Channel) -> None:
     """The loop's first start with a channel, on a store with nothing in it yet."""
     shop.loop(channel=channel)
 
