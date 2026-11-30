@@ -134,10 +134,9 @@ def run_loop(
         )
         while True:
             cycle = loop.cycle()
-            ending = once or stop()
-            pause = 0.0 if ending else _pause(cycle, clock(), interval)
+            pause = 0.0 if once else _pause(cycle, clock(), interval)
             loop.rest(pause)
-            if ending:
+            if once or stop():
                 break
             if pause > 0:
                 sleep(pause)
