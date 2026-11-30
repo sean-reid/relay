@@ -5,6 +5,7 @@ import fcntl
 import ipaddress
 import os
 import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,6 +18,7 @@ from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes, UnknownEnvironmentError, names_in
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
+from relay_controller.notices import FileNotifier, Notice
 from relay_controller.questions import heal, workability
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
@@ -28,6 +30,8 @@ from relay_gateway.serve import serving
 from relay_store.control import ControlRecords
 from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
+from relay_store.loop_lock import LoopLock
+from relay_store.loop_lock_hold import LoopLockHold, holding
 from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import upload_missing
@@ -153,6 +157,28 @@ def _one_invocation(scratch: Scratch) -> Iterator[Invocation]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@contextlib.contextmanager
+def hold_store(
+    lock: LoopLock,
+    scratch: Scratch,
+    clock: Callable[[], datetime],
+    stopped: threading.Event,
+    warn: Callable[[str], None],
+) -> Iterator[LoopLockHold]:
+    """Hold the store's loop lock for the block; raises `RefusedError` when another loop has it."""
+    notifier = FileNotifier(scratch.root)
+
+    def notify(sentence: str, at: datetime) -> None:
+        notifier.notify(Notice("", "", sentence, 1, at))
+
+    with holding(lock, clock, stopped, warn, notify, RefusedError) as hold:
+        yield hold
+
+
 def work_run(
     records: Records,
     inputs: Inputs,
@@ -168,6 +194,7 @@ def work_run(
     candidate_scan: CandidateScan | None = None,
     warn: Callable[[str], None] = _stderr,
     control: ControlRecords | None = None,
+    loop_lock: LoopLock | None = None,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
 
@@ -178,7 +205,8 @@ def work_run(
     invocation works a store at a time. `control` holds what the owner asked: a pause or a
     cancel is applied as `carry` applies it, and without it nothing is asked. `api_base` points
     the gateway at another provider endpoint; None means the real one. The containers, the
-    network, and the gateway are gone when this returns or raises.
+    network, and the gateway are gone when this returns or raises. With a `loop_lock` the run
+    also holds the store-wide loop lock, so no loop on another machine works the store meanwhile.
     """
     record = refuse_unless_ready(records, run_id, routes, api_base)
     if api_base is not None:
@@ -187,7 +215,12 @@ def work_run(
     manifest = inputs.manifest(record.input_revision)
     evidence.ready()
     local = scratch.run_directory(record.run_id) / EVIDENCE_DIRECTORY
-    with _one_invocation(scratch) as held:
+    with _one_invocation(scratch) as held, contextlib.ExitStack() as locks:
+        hold = None
+        if loop_lock is not None:
+            hold = locks.enter_context(
+                hold_store(loop_lock, scratch, _now, threading.Event(), warn)
+            )
         recover_attempts(scratch, warn, held)
         behind = upload_missing(FileEvidence(scratch), evidence)
         spend = prior_spend(
@@ -210,7 +243,7 @@ def work_run(
             host=bind_address(), api_base=api_base, journal=AttemptJournals(local)
         ) as gateway:
             spend.seed(gateway)
-            return carry(
+            result = carry(
                 records,
                 inputs,
                 scratch,
@@ -233,3 +266,6 @@ def work_run(
                 evidence=evidence,
                 control=control,
             )
+        if hold is not None:
+            hold.check(_now())
+        return result
