@@ -30,6 +30,9 @@ from relay_store.scratch import Scratch
 from relay_store.summary import refresh
 
 WORKSPACE_REPOSITORY = "repo.git"
+MILESTONES_REFUSED = (
+    "this run has milestones and lands in steps; publishing it as one pull request is refused"
+)
 
 
 class PublishError(Exception):
@@ -245,6 +248,8 @@ def publish(
     if run.state is not RunState.PUBLISHING:
         raise PublishError(f"run {run.run_id} is {run.state.value}; only a publishing run can go")
 
+    if inputs.manifest(run.input_revision).milestones:
+        raise RefusedError(MILESTONES_REFUSED)
     candidate = records.candidate(run.run_id)
     if candidate is None:
         raise RefusedError(f"run {run.run_id} has no candidate")
