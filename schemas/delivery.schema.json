@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "DeliveryState": {
+      "enum": [
+        "sent",
+        "failed",
+        "given_up"
+      ],
+      "title": "DeliveryState",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What happened to one message. `error` is the type name of the last failure, never its text.\n\n`version` counts changes, starting at 0. A sent delivery carries when it was sent and no\nerror; a failed or given up one carries an error and no send time.",
+  "properties": {
+    "error": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "first_tried_at": {
+      "format": "date-time",
+      "title": "First Tried At",
+      "type": "string"
+    },
+    "key": {
+      "maxLength": 300,
+      "pattern": "^[a-z]+(/[A-Za-z0-9][A-Za-z0-9-]*)+$",
+      "title": "Key",
+      "type": "string"
+    },
+    "kind": {
+      "pattern": "^[a-z][a-z_]{0,39}$",
+      "title": "Kind",
+      "type": "string"
+    },
+    "last_tried_at": {
+      "format": "date-time",
+      "title": "Last Tried At",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sent_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sent At"
+    },
+    "state": {
+      "$ref": "#/$defs/DeliveryState"
+    },
+    "tries": {
+      "minimum": 1,
+      "title": "Tries",
+      "type": "integer"
+    },
+    "version": {
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "key",
+    "kind",
+    "first_tried_at",
+    "last_tried_at",
+    "tries",
+    "state",
+    "version"
+  ],
+  "title": "Delivery",
+  "type": "object"
+}

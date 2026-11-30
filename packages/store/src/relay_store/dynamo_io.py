@@ -147,10 +147,17 @@ def batch_get(
     client: DynamoDBClient, table: str, run_ids: Sequence[str], sk: str, deadline: float
 ) -> Iterator[Item]:
     """The items at `sk` of each run, read in batches of at most 100 keys."""
-    unique = list(dict.fromkeys(run_ids))
+    return batch_get_keys(client, table, [(run_pk(run_id), sk) for run_id in run_ids], deadline)
+
+
+def batch_get_keys(
+    client: DynamoDBClient, table: str, keys: Sequence[tuple[str, str]], deadline: float
+) -> Iterator[Item]:
+    """The items at each `pk`, `sk` pair that exist, read in batches of at most 100 keys."""
+    unique = list(dict.fromkeys(keys))
     for start in range(0, len(unique), BATCH_LIMIT):
         pending: Any = [
-            {"pk": s(run_pk(run_id)), "sk": s(sk)} for run_id in unique[start : start + BATCH_LIMIT]
+            {"pk": s(pk), "sk": s(sk)} for pk, sk in unique[start : start + BATCH_LIMIT]
         ]
         turn = 0
         while pending:
