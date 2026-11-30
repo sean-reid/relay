@@ -106,6 +106,8 @@ export interface RunDetail {
   candidate: Candidate | null;
   pull_request: string | null;
   publish_request: PublishRequest | null;
+  control: RunControl | null;
+  control_damaged: boolean;
   questions: Question[];
   damaged: DamagedQuestion[];
 }
@@ -178,6 +180,25 @@ export interface PublishRequest {
 export interface PublishAnswer {
   run: RunRecord;
   publish_request: PublishRequest;
+}
+
+export type Wanted = "paused" | "running" | "cancelled";
+
+export interface RunControl {
+  run_id: string;
+  wanted: Wanted;
+  requested_by: { kind: string; id: string };
+  requested_at: string;
+  version: number;
+  pending: boolean;
+}
+
+export interface StoreControl {
+  paused: boolean;
+  changed_by: { kind: string; id: string };
+  changed_at: string;
+  spans: [string, string | null][];
+  version: number;
 }
 
 export interface Question {
