@@ -1,17 +1,25 @@
 """Sending what is due: two a cycle, capped, backed off after a failure, and recorded.
 
-A crash between a send and its record repeats that one message after a restart.
+A crash, or a process that ends before a send's record succeeds, repeats that one message.
 """
 
 from collections import deque
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
-from relay_controller.channels import TIMEOUT_SECONDS, Channel, ChannelError, error_word
+from relay_controller.channels import (
+    REFUSED,
+    TIMEOUT_SECONDS,
+    Channel,
+    ChannelError,
+    error_word,
+)
 from relay_controller.messages import Message
 from relay_controller.notices import Notice, Notifier
 from relay_domain.outbox import Delivery, DeliveryState, Failed, Sent
-from relay_store.errors import DamagedOutboxError
+from relay_store.budget import request_budget
+from relay_store.errors import DamagedOutboxError, StoreUnavailableError
 from relay_store.outbox import OutboxRecords
 
 PER_CYCLE = 2
@@ -21,7 +29,11 @@ PER_DAY = 30
 DAY = timedelta(days=1)
 FIRST_WAIT = 60
 LONGEST_WAIT = 900
-REFUSED_REASON = "notifications are refused by the service; check the token and user key"
+STORE_SECONDS = 3.0
+REFUSALS_IN_A_ROW = 3
+REFUSED_REASON = (
+    "the notification service refused three messages in a row; check the token and user key"
+)
 
 
 def wait_after(failures: int) -> timedelta:
@@ -33,10 +45,13 @@ class Sender:
     """Sends the messages due this cycle through one channel and records each outcome.
 
     At most `PER_CYCLE` sends a cycle, urgent first and then oldest. A failure that may pass backs
-    every send off in memory, for the service's `retry_after` or a doubling wait; a refusal stops
-    sending for the process and writes one notice. At most `PER_WINDOW` messages in ten minutes
-    and `PER_DAY` in a day go out, counted from this process's sends alone since the outbox lists
-    no deliveries by time; an urgent message goes up to twice that. Nothing here raises.
+    every send off in memory, for the service's `retry_after` or a doubling wait. A refusal closes
+    that one message for good; `REFUSALS_IN_A_ROW` with no send accepted between them stop sending
+    for the process and write one notice. At most `PER_WINDOW` messages in ten minutes and
+    `PER_DAY` in a day go out, counted from this process's sends alone since the outbox lists no
+    deliveries by time; an urgent message goes up to twice that. The outbox calls of a cycle share
+    `STORE_SECONDS`, spent as they are made. A send whose record failed is recorded again at the
+    start of the next cycle. Nothing here raises.
     """
 
     def __init__(
@@ -53,39 +68,73 @@ class Sender:
         self._clock = clock
         self._say = say
         self._closed: set[str] = set()
+        self._unrecorded: dict[str, tuple[str, datetime]] = {}
         self._sends: deque[datetime] = deque()
         self._failures = 0
+        self._refusals = 0
         self._not_before: datetime | None = None
-        self._refused = False
+        self._stopped = False
+        self._used = 0.0
 
     def send(self, due: Collection[Message]) -> None:
-        if not due or self._refused:
-            return
-        now = self._clock()
-        if self._not_before is not None and now < self._not_before:
-            return
+        self._used = 0.0
         try:
+            if not self._flush() or not due or self._stopped:
+                return
+            now = self._clock()
+            if self._not_before is not None and now < self._not_before:
+                return
             self._send(due)
         except Exception as error:
             self._say(
                 f"loop: sending notifications stopped for this cycle ({type(error).__name__})"
             )
 
+    @contextmanager
+    def _store(self) -> Iterator[None]:
+        """Outbox calls made inside share what is left of `STORE_SECONDS` for this cycle."""
+        left = STORE_SECONDS - self._used
+        if left <= 0:
+            raise StoreUnavailableError("the outbox took the cycle's time")
+        started = self._clock()
+        try:
+            with request_budget(left):
+                yield
+        finally:
+            self._used += (self._clock() - started).total_seconds()
+
     def _send(self, due: Collection[Message]) -> None:
         open_ = [message for message in due if message.key not in self._closed]
-        known = self._known([message.key for message in open_])
+        with self._store():
+            known = self._known([message.key for message in open_])
         now = self._clock()
         waiting = [message for message in open_ if self._open(message, known, now)]
         waiting.sort(key=lambda message: (not message.urgent, message.at))
         sent = 0
         for message in waiting:
-            if sent == PER_CYCLE or self._refused:
+            if sent == PER_CYCLE or self._stopped:
                 return
             if not self._allowed(message, self._clock()):
                 continue
             sent += 1
             if not self._deliver(message):
                 return
+
+    def _flush(self) -> bool:
+        """Record the sends whose record failed; False if one still fails."""
+        for key, (kind, at) in list(self._unrecorded.items()):
+            try:
+                with self._store():
+                    self._outbox.record(key, kind, Sent(), at)
+            except DamagedOutboxError:
+                self._skip(key)
+            except Exception as error:
+                self._say(
+                    f"loop: a sent notification could not be recorded ({type(error).__name__})"
+                )
+                return False
+            del self._unrecorded[key]
+        return True
 
     def _known(self, keys: list[str]) -> dict[str, Delivery]:
         try:
@@ -101,6 +150,7 @@ class Sender:
         return found
 
     def _skip(self, key: str) -> None:
+        self._unrecorded.pop(key, None)
         if key not in self._closed:
             self._closed.add(key)
             self._say("loop: a delivery record is damaged, so its message is not sent")
@@ -111,7 +161,7 @@ class Sender:
         delivery = known.get(message.key)
         if delivery is None:
             return True
-        if delivery.state is not DeliveryState.FAILED:
+        if delivery.state is not DeliveryState.FAILED or delivery.error == REFUSED:
             self._closed.add(message.key)
             return False
         return delivery.last_tried_at + wait_after(delivery.tries) <= now
@@ -129,38 +179,41 @@ class Sender:
         try:
             self._channel.send(message)
         except ChannelError as error:
-            self._failed(message, error_word(error), error)
-            return False
+            return self._failed(message, error_word(error), error)
         except Exception as error:
-            self._failed(message, type(error).__name__, None)
-            return False
+            return self._failed(message, type(error).__name__, None)
         finished = self._clock()
         self._failures = 0
+        self._refusals = 0
         self._not_before = None
         self._sends.append(finished)
         self._closed.add(message.key)
-        self._record(message, Sent(), finished)
-        return finished - started < timedelta(seconds=TIMEOUT_SECONDS)
+        self._unrecorded[message.key] = (message.kind.value, finished)
+        recorded = self._flush()
+        return recorded and finished - started < timedelta(seconds=TIMEOUT_SECONDS)
 
-    def _failed(self, message: Message, word: str, error: ChannelError | None) -> None:
+    def _failed(self, message: Message, word: str, error: ChannelError | None) -> bool:
         now = self._clock()
-        if error is not None and error.permanent:
-            self._refused = True
-            self._say(f"loop: {REFUSED_REASON}; no more will be sent")
-            self._tell(now)
+        refused = error is not None and error.permanent
+        if refused:
+            self._closed.add(message.key)
+            self._refusals += 1
+            if self._refusals >= REFUSALS_IN_A_ROW:
+                self._stopped = True
+                self._say(f"loop: {REFUSED_REASON}; no more will be sent")
+                self._tell(now)
         else:
             self._failures += 1
             retry = None if error is None else error.retry_after
             wait = timedelta(seconds=retry) if retry is not None else wait_after(self._failures)
             self._not_before = now + wait
             self._say(f"loop: a notification was not sent ({word}); next try in {wait}")
-        self._record(message, Failed(word), now)
-
-    def _record(self, message: Message, outcome: Sent | Failed, at: datetime) -> None:
         try:
-            self._outbox.record(message.key, message.kind.value, outcome, at)
+            with self._store():
+                self._outbox.record(message.key, message.kind.value, Failed(word), now)
         except DamagedOutboxError:
             self._skip(message.key)
+        return refused and not self._stopped
 
     def _tell(self, now: datetime) -> None:
         try:

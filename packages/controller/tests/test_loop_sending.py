@@ -82,11 +82,12 @@ def test_waits_double_after_each_failure_and_are_never_less_than_a_minute(shop: 
     assert len(channel.sent) == 1
 
 
-def test_a_refusal_writes_one_notice_and_nothing_more_is_sent_by_the_process(shop: Shop) -> None:
-    channel = RecordingChannel([ChannelError("the token is not valid", permanent=True)])
-    first = ask_one(shop, channel, "one")
-    second = shop.submit("two", at=shop.wall())
-    shop.until(lambda: waiting(shop, second))
+def test_three_refusals_in_a_row_stop_the_process_with_one_notice(shop: Shop) -> None:
+    channel = RecordingChannel([ChannelError("the token is not valid", permanent=True)] * 3)
+    runs = [ask_one(shop, channel, "one")]
+    for name in ("two", "three", "four"):
+        runs.append(shop.submit(name, at=shop.wall()))
+        shop.until(lambda: waiting(shop, runs[-1]))
     said: list[str] = []
     shop.cycles(30, channel=channel, say=said.append)
     assert channel.sent == []
@@ -94,9 +95,18 @@ def test_a_refusal_writes_one_notice_and_nothing_more_is_sent_by_the_process(sho
     assert len(refusals) == 1
     assert len([line for line in said if "refused" in line]) == 1
     assert not any("token is not valid" in line for line in said)
-    stored = [shop.backend.outbox.get(question_key(shop, run)) for run in (first, second)]
-    errors = [d.error for d in stored if d is not None]
-    assert errors == ["ChannelRefused"]
+    stored = [shop.backend.outbox.get(question_key(shop, run)) for run in runs]
+    assert sorted((d.error or "") if d else "" for d in stored) == ["", *["ChannelRefused"] * 3]
+
+
+def test_one_refused_message_does_not_stop_the_others(shop: Shop) -> None:
+    channel = RecordingChannel([ChannelError("too long", permanent=True)])
+    runs = [ask_one(shop, channel, "one")]
+    runs.append(shop.submit("two", at=shop.wall()))
+    shop.until(lambda: waiting(shop, runs[1]))
+    shop.cycles(10, channel=channel)
+    assert len(channel.sent) == 1
+    assert shop.heard.notices == []
 
 
 class Boom:
