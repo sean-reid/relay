@@ -1,5 +1,6 @@
 """The files the host and the sandboxed agent exchange, and what the worker keeps as evidence."""
 
+import json
 from typing import Any
 
 from pydantic import Field
@@ -11,6 +12,11 @@ from relay_domain.questions import MAX_QUESTIONS, AskedQuestion
 from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def encode_evidence(evidence: Evidence) -> bytes:
+    """The bytes an evidence file holds."""
+    return (json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n").encode()
 
 
 class Report(Contract):

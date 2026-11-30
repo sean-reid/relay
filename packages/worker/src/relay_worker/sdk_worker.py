@@ -1,6 +1,5 @@
 """A worker that runs each attempt as an agent session in a sandbox behind the metering gateway."""
 
-import json
 import logging
 import os
 import signal
@@ -26,7 +25,14 @@ from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
 from relay_worker.agent_files import _report, _session
-from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route
+from relay_worker.models import (
+    EFFORTS,
+    AssignmentFile,
+    Evidence,
+    Report,
+    Route,
+    encode_evidence,
+)
 from relay_worker.sandbox import IN_DIR, Sandbox
 
 STANDARD_MODEL = "claude-sonnet-5-5"
@@ -316,13 +322,12 @@ class SdkWorker:
             max_turns=route.max_turns,
             **{**facts, "log": self._logged(facts)},
         )
-        text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
-        data = text.encode()
+        data = encode_evidence(evidence)
         target = _beside(stem, ".json")
         scratch = _beside(stem, ".json.tmp")
         try:
-            with scratch.open("w", encoding="utf-8") as file:
-                file.write(text)
+            with scratch.open("wb") as file:
+                file.write(data)
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(scratch, target)

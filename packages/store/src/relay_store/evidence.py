@@ -189,7 +189,7 @@ class FileEvidence:
         target = self._target(run_id, task_id, attempt_id)
         if not os.path.lexists(target):
             return None
-        raw = _read_bytes(target)
+        raw = read_bytes(target)
         return Stored(_UNREADABLE if raw is None else hashlib.sha256(raw).hexdigest(), raw)
 
     def replace(
@@ -274,14 +274,15 @@ def walk(directory: Path) -> Iterator[tuple[Path, bytes | None]]:
             yield path, None
             continue
         if path.suffix == ".json":
-            yield path, _read_bytes(path) if regular else None
+            yield path, read_bytes(path) if regular else None
         elif plain_directory:
             yield from walk(path)
         elif not regular:
             yield path, None
 
 
-def _read_bytes(path: Path) -> bytes | None:
+def read_bytes(path: Path) -> bytes | None:
+    """A regular file's bytes, or None when it is not one, is over the evidence cap, or cannot be read."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
