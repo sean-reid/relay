@@ -107,13 +107,15 @@ const MONTHS = [
 ];
 
 /** The UTC month of a timestamp, written out, such as "November 2026". */
-export function monthName(stamp: string): string {
+export function monthName(stamp: string): string | null {
   const at = new Date(stamp);
-  return `${MONTHS[at.getUTCMonth()] ?? ""} ${at.getUTCFullYear()}`;
+  const month = MONTHS[at.getUTCMonth()];
+  return month === undefined ? null : `${month} ${at.getUTCFullYear()}`;
 }
 
 export function monthLine(since: string): string {
-  return `The model spending limit for ${monthName(since)} is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.`;
+  const month = monthName(since);
+  return `The model spending limit${month === null ? "" : ` for ${month}`} is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.`;
 }
 
 /** The banner sentence for a held store, or null when nothing is held. */

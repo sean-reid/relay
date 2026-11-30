@@ -195,6 +195,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const view = publishView(detail);
     const asked = detail.questions;
     const held = storeView(store);
+    const holding = holdLine(held, now);
     const control = controls.render(detail, now);
     if (view.kind !== "ready") confirming = false;
     if (lastView !== null && lastView.kind !== view.kind) publishError = null;
@@ -214,8 +215,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             ? "Cannot reach the API. Showing the last copy of this run. Retrying."
             : "The API did not answer. Showing the last copy of this run. Retrying.",
         ),
-      holdLine(held, now) !== null &&
-        h("p", { class: "banner hold", "data-key": "hold" }, holdLine(held, now)),
+      holding !== null && h("p", { class: "banner hold", "data-key": "hold" }, holding),
       h(
         "section",
         { class: "card", "aria-label": "State", tabindex: "-1", "data-key": "state" },

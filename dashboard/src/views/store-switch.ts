@@ -63,7 +63,7 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
     if (deps.signal.aborted) return;
     sending = false;
     if (failure === null) {
-      deps.focus(pause ? "resume-all" : "pause-all");
+      deps.focus(pause && storeView(held).kind === "held" ? "resume-all" : "pause-all");
     } else {
       error = failure;
       const words = failureWords(controlNotice(failure, { retry, signIn: deps.signIn }), failure);

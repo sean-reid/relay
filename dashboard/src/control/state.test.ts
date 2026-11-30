@@ -215,6 +215,14 @@ describe("the store switch", () => {
     expect(holdLine({ kind: "none" }, 0)).toBeNull();
   });
 
+  it("drops the month from the banner when the time does not parse", () => {
+    const words =
+      "The model spending limit is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.";
+    expect(monthName("not a time")).toBeNull();
+    expect(monthLine("not a time")).toBe(words);
+    expect(monthLine("")).toBe(words);
+  });
+
   it("writes the month in UTC across a year boundary", () => {
     expect(monthName("2026-12-31T23:59:59Z")).toBe("December 2026");
     expect(monthName("2027-01-01T00:00:00Z")).toBe("January 2027");

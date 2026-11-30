@@ -9,7 +9,16 @@ import {
   monthHeld,
   state,
 } from "./control-parts.ts";
-import { advanceUntil, bearerOf, expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
+import {
+  advanceUntil,
+  bearerOf,
+  expect,
+  expectAccessible,
+  injectApi,
+  shot,
+  signIn,
+  test,
+} from "./helpers.ts";
 
 let ids: Controlled;
 
@@ -66,9 +75,7 @@ test("Runs follows the hold when the owner has taken it over", async ({ page }) 
   await expect(live(page)).toHaveText("Everything is paused.");
 });
 
-test.fixme("the owner's pause on top of a month hold becomes the owner's hold", async ({
-  page,
-}) => {
+test("the owner's pause on top of a month hold becomes the owner's hold", async ({ page }) => {
   await signIn(page);
   await expect(hold(page).locator("p")).toHaveText(monthHeld());
   await pauseAll(page).click();
@@ -81,6 +88,22 @@ test.fixme("the owner's pause on top of a month hold becomes the owner's hold", 
   await cards(page).first().click();
   await expect(state(page)).toBeVisible();
   await expect(hold(page)).toHaveText(HELD);
+});
+
+test("a Pause answered without taking the hold over keeps focus on Pause all", async ({ page }) => {
+  await injectApi(page, "**/control/pause", 202, {
+    paused: true,
+    changed_by: { kind: "controller", id: "month-limit" },
+    changed_at: new Date().toISOString(),
+    spans: [],
+    version: 1,
+  });
+  await signIn(page);
+  await expect(hold(page).locator("p")).toHaveText(monthHeld());
+  await pauseAll(page).click();
+  await expect(pauseAll(page)).toBeFocused();
+  await expect(hold(page).locator("p")).toHaveText(monthHeld());
+  await expect(resumeAll(page)).toHaveCount(0);
 });
 
 test.describe("dark", () => {
