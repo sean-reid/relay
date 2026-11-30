@@ -313,3 +313,57 @@ def test_the_journal_and_the_final_record_agree_on_what_was_spent(
     assert done["held_nanos"] == folded.held_nanos
     assert done["detail"] != PROVISIONAL_DETAIL
     assert evidence_name(RUN) in str(path)
+
+
+def test_a_journal_over_the_evidence_cap_still_recovers(
+    scratch: Scratch, recover: Callable[[], Recovered]
+) -> None:
+    path = leave_killed(scratch, RUN, 1)
+    journal = journal_beside(path.with_suffix(""))
+    lines = []
+    for n in range(12_000):
+        lines.append(json.dumps(sent(f"q{n}", 5), separators=(",", ":")))
+        lines.append(json.dumps(settled(f"q{n}", 3), separators=(",", ":")))
+    journal.write_bytes(journal.read_bytes() + ("\n".join(lines) + "\n").encode())
+    assert journal.stat().st_size > 1 << 20
+    assert recover().finalised == (str(path),)
+    done = figures(path)
+    assert (done["ledger_nanos"], done["held_nanos"], done["requests"]) == (36_000, 0, 12_000)
+
+
+def test_a_journal_over_its_cap_is_named_as_too_big_and_not_as_damaged(
+    scratch: Scratch,
+    recover: Callable[[], Recovered],
+    said: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = leave_killed(scratch, RUN, 1, (sent("q1", 5),))
+    before = path.read_bytes()
+    monkeypatch.setattr(recovery, "JOURNAL_CAP", 20)
+    assert recover() == Recovered(damaged=(str(path),))
+    assert path.read_bytes() == before
+    (message,) = said
+    assert "is over 20 bytes" in message
+    assert "damaged" not in message
+
+
+def test_a_damaged_journal_is_not_named_as_too_big(
+    scratch: Scratch, recover: Callable[[], Recovered], said: list[str]
+) -> None:
+    path = leave_killed(scratch, RUN, 1, (sent("q1", 5),))
+    journal = journal_beside(path.with_suffix(""))
+    journal.write_bytes(journal.read_bytes() + b"garbage\n" + b"{}\n")
+    recover()
+    (message,) = said
+    assert "damaged" in message
+    assert "is over" not in message
+
+
+def test_a_journal_whose_limit_is_not_the_records_is_not_this_attempts(
+    scratch: Scratch, recover: Callable[[], Recovered], said: list[str]
+) -> None:
+    path = leave_killed(scratch, RUN, 1, (sent("q1", 5),), journal_limit=USD // 2)
+    before = path.read_bytes()
+    assert recover() == Recovered(damaged=(str(path),))
+    assert path.read_bytes() == before
+    assert "not this attempt's" in said[0]

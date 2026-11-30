@@ -33,7 +33,7 @@ from relay_worker.models import (
     Route,
     encode_evidence,
 )
-from relay_worker.request_journal import AttemptJournals
+from relay_worker.request_journal import AttemptJournals, full_sync
 from relay_worker.sandbox import IN_DIR, Sandbox
 
 STANDARD_MODEL = "claude-sonnet-5-5"
@@ -332,7 +332,7 @@ class SdkWorker:
             with scratch.open("wb") as file:
                 file.write(data)
                 file.flush()
-                os.fsync(file.fileno())
+                full_sync(file.fileno())
             os.replace(scratch, target)
             _sync_directory(target.parent)
         except BaseException:
@@ -413,7 +413,7 @@ def _signals_held(*, redeliver: bool) -> Iterator[None]:
 def _sync_directory(path: Path) -> None:
     descriptor = os.open(path, os.O_RDONLY)
     try:
-        os.fsync(descriptor)
+        full_sync(descriptor)
     finally:
         os.close(descriptor)
 

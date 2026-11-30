@@ -23,6 +23,7 @@ from relay_store.scratch import Scratch
 from relay_worker.models import Evidence, encode_evidence
 from relay_worker.request_journal import journal_beside
 
+JOURNAL_CAP = 64 << 20
 RECOVERED_DETAIL = "the attempt was killed; its spend was recovered from its request journal"
 
 
@@ -98,10 +99,23 @@ def _recover(
     if not os.path.lexists(journal):
         say(f"{where} has no request journal, so its whole limit stays counted")
         return "left"
-    raw = read_bytes(journal)
-    folded = None if raw is None else fold(raw.splitlines(keepends=True))
-    if folded is None or folded.scope != attempt_scope(run_id, task, attempt):
+    try:
+        size = journal.stat().st_size
+    except OSError:
+        size = 0
+    if size > JOURNAL_CAP:
+        say(f"{journal} is over {JOURNAL_CAP} bytes, so the whole limit in {where} stays counted")
+        return "damaged"
+    raw = read_bytes(journal, JOURNAL_CAP)
+    if raw is None:
         say(f"{journal} cannot be read, so the whole limit in {where} stays counted")
+        return "damaged"
+    folded = fold(raw.splitlines(keepends=True))
+    mine = folded is not None and folded.scope == attempt_scope(run_id, task, attempt)
+    if folded is None or not mine or folded.limit != evidence.held_nanos:
+        say(
+            f"{journal} is damaged or is not this attempt's, so the whole limit in {where} stays counted"
+        )
         return "damaged"
     try:
         stored = files.read_one(run_id, task, attempt)

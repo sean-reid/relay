@@ -314,3 +314,21 @@ def test_a_settle_above_its_reservation_is_synced() -> None:
         entry["request"]: sync for _, entry, sync in journal.entries if entry["event"] == "settled"
     }
     assert durable == {"q1": False, "q2": True}
+
+
+@pytest.mark.parametrize(("cost", "level"), [(900, "WARNING"), (1_500, "ERROR")])
+def test_a_settle_line_that_is_lost_is_logged_and_an_overshoot_loudly(
+    cost: int, level: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    journal = Lines(refuse=("settled",))
+    ledger = JournaledLedger(dict.fromkeys(SCOPES, 10000), journal)
+    ledger.reserve("q1", SCOPES, 1_000)
+    ledger.mark_sent("q1")
+    with caplog.at_level("WARNING", logger="relay_gateway"):
+        ledger.settle("q1", cost, "req-1")
+    (record,) = caplog.records
+    assert record.levelname == level
+    assert "q1" in record.getMessage()
+    if level == "ERROR":
+        assert "1500" in record.getMessage()
+        assert "1000" in record.getMessage()

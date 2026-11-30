@@ -96,13 +96,22 @@ class Journaled:
 
 @contextmanager
 def journaling(
-    scratch: Scratch, fake: FakeUpstream, api_base: str, *, run_id: str = "run-0001"
+    scratch: Scratch,
+    fake: FakeUpstream,
+    api_base: str,
+    *,
+    run_id: str = "run-0001",
+    counted: int | None = None,
 ) -> Iterator[Journaled]:
     """A gateway against `fake` whose journals sit beside `scratch`'s evidence for `run_id`.
-    The provider key must be in the environment."""
+    The provider key must be in the environment. `counted` replaces the provider's token count."""
+
+    async def counter(body: Any, betas: tuple[str, ...]) -> int:
+        return COUNTED_TOKENS if counted is None else counted
+
     directory = scratch.run_directory(run_id) / "evidence"
     journals = AttemptJournals(directory)
-    with serving(api_base=api_base, count_tokens=count, journal=journals) as handle:
+    with serving(api_base=api_base, count_tokens=counter, journal=journals) as handle:
         yield Journaled(handle, journals, scratch, directory, fake)
 
 
@@ -138,6 +147,7 @@ def leave_killed(
     *,
     journal: bool = True,
     limit: int = 10**9,
+    journal_limit: int | None = None,
     task: str = "api",
 ) -> Path:
     """What a worker killed mid-attempt leaves: the provisional evidence file the worker writes,
@@ -165,7 +175,7 @@ def leave_killed(
     FileEvidence(scratch).write(run_id, task, attempt, encode_evidence(evidence))
     journals = AttemptJournals(directory)
     if journal:
-        journals.open(run_id, task, attempt, limit)
+        journals.open(run_id, task, attempt, limit if journal_limit is None else journal_limit)
         for entry in entries:
             journals.append(attempt_scope(run_id, task, attempt), entry)
     journal_path = journals.path(run_id, task, attempt)

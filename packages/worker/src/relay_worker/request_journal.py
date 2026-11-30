@@ -1,8 +1,10 @@
 """The request journals an attempt's gateway writes, one file beside each evidence file."""
 
+import contextlib
 import fcntl
 import json
 import os
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,7 @@ class AttemptJournals:
 
     def __init__(self, evidence_dir: Path) -> None:
         self._directory = evidence_dir
+        self._lock = threading.Lock()
 
     def path(self, run_id: str, task_id: str, attempt_id: str) -> Path:
         return journal_beside(evidence_stem(self._directory, run_id, task_id, attempt_id))
@@ -61,20 +64,27 @@ class AttemptJournals:
     def append(
         self, attempt_scope: str, entry: Mapping[str, Any], *, durable: bool = False
     ) -> None:
-        """Add a line to an opened journal. Only a `durable` line is synced before returning."""
+        """Add a line to an opened journal. Only a `durable` line is synced before returning.
+
+        A failed write or sync cuts the file back to its size before the line, under the lock
+        that serialises every append, so no other writer's line is cut with it.
+        """
         path = self.path(*attempt_ids(attempt_scope))
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
-        try:
-            size = os.fstat(descriptor).st_size
+        line = _line(entry)
+        with self._lock:
+            descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
             try:
-                _write(descriptor, _line(entry))
-            except OSError:
-                os.ftruncate(descriptor, size)
-                raise
-            if durable:
-                full_sync(descriptor)
-        finally:
-            os.close(descriptor)
+                size = os.fstat(descriptor).st_size
+                try:
+                    _write(descriptor, line)
+                    if durable:
+                        full_sync(descriptor)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.ftruncate(descriptor, size)
+                    raise
+            finally:
+                os.close(descriptor)
 
 
 def _line(entry: Mapping[str, Any]) -> bytes:

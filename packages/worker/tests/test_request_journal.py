@@ -191,6 +191,7 @@ def test_a_request_of_an_attempt_with_no_journal_is_stopped_before_the_provider(
     assert ask(journaled.handle.base_url, token).status_code >= 500
     assert journaled.fake.sent() == []
     assert journaled.handle.spent(binding).held == 0
+    assert journaled.handle.spent(binding).nanos == 0
 
 
 def test_a_partial_write_is_cut_back_so_the_next_line_stands_alone(
@@ -214,3 +215,77 @@ def test_a_partial_write_is_cut_back_so_the_next_line_stands_alone(
     folded = fold(path.read_bytes().splitlines(keepends=True))
     assert folded is not None
     assert (folded.requests, folded.held_nanos) == (1, 6)
+
+
+def test_a_sync_that_fails_after_a_complete_write_leaves_the_file_as_it_was(
+    journaled: Journaled, assignment: Assignment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, task, attempt = assignment.run_id, assignment.task.id, assignment.attempt_id
+    path = journaled.journals.path(run, task, attempt)
+    path.parent.mkdir(parents=True)
+    journaled.journals.open(run, task, attempt, 10**9)
+    before = path.read_bytes()
+
+    def refuse(descriptor: int) -> None:
+        raise OSError("the drive went away")
+
+    monkeypatch.setattr(request_journal, "full_sync", refuse)
+    binding = AttemptBinding(
+        run_id=run, task_id=task, attempt_id=attempt, month=MONTH,
+        model="claude-sonnet-5-5", max_output_tokens=1000,
+    )  # fmt: skip
+    limits = Limits(attempt=10**9, task=10**9, run=10**9, month=10**9)
+    token = journaled.handle.issue(binding, limits, timedelta(minutes=5))
+    assert ask(journaled.handle.base_url, token).status_code >= 500
+    assert path.read_bytes() == before
+    assert journaled.fake.sent() == []
+    assert journaled.handle.spent(binding).held == 0
+    folded = fold(path.read_bytes().splitlines(keepends=True))
+    assert folded is not None
+    assert (folded.requests, folded.held_nanos) == (0, 0)
+
+
+def test_a_failed_append_never_cuts_another_writers_line(
+    journaled: Journaled, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    path = journaled.journals.path("run-0001", "api", "api-1")
+    path.parent.mkdir(parents=True)
+    journaled.journals.open("run-0001", "api", "api-1", 10)
+    scope = "attempt:run-0001/api/api-1"
+    real = request_journal.full_sync
+
+    def flaky(descriptor: int) -> None:
+        real(descriptor)
+        if b'"bad' in path.read_bytes().splitlines(keepends=True)[-1]:
+            raise OSError("sync failed")
+
+    monkeypatch.setattr(request_journal, "full_sync", flaky)
+    failures: list[int] = []
+
+    def bad() -> None:
+        for n in range(40):
+            try:
+                journaled.journals.append(
+                    scope, {"event": "sent", "request": f"bad{n}", "reserved": 1}, durable=True
+                )
+            except OSError:
+                failures.append(n)
+
+    def good() -> None:
+        for n in range(40):
+            journaled.journals.append(
+                scope, {"event": "sent", "request": f"good{n}", "reserved": 2}, durable=True
+            )
+
+    threads = [threading.Thread(target=bad), threading.Thread(target=good)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(failures) == 40
+    folded = fold(path.read_bytes().splitlines(keepends=True))
+    assert folded is not None
+    assert (folded.requests, folded.held_nanos) == (40, 80)
+    assert b'"bad' not in path.read_bytes()

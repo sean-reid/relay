@@ -281,20 +281,20 @@ def walk(directory: Path) -> Iterator[tuple[Path, bytes | None]]:
             yield path, None
 
 
-def read_bytes(path: Path) -> bytes | None:
-    """A regular file's bytes, or None when it is not one, is over the evidence cap, or cannot be read."""
+def read_bytes(path: Path, limit: int = MAX_EVIDENCE_BYTES) -> bytes | None:
+    """A regular file's bytes, or None when it is not one, is over `limit`, or cannot be read."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVIDENCE_BYTES:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return None
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+            raw = handle.read(limit + 1)
     except OSError:
         return None
     finally:
         os.close(descriptor)
-    return raw if len(raw) <= MAX_EVIDENCE_BYTES else None
+    return raw if len(raw) <= limit else None

@@ -11,6 +11,10 @@ The sent line is durable before the request leaves. The settled and unknown line
 in-memory change and are best effort: a missing one makes `fold` hold that request's
 reservation. That is never less than the cost unless the cost overshot its reservation, so a
 settled line whose cost is above the reservation is synced too.
+
+Recovery can still under-count by the overshoot (the cost above the reservation) when the process
+dies while such a request is in flight, or after its settle in memory and before its synced line
+reached disk: it then holds only the reservation.
 """
 
 import json
@@ -85,7 +89,17 @@ class JournaledLedger(MemoryLedger):
         try:
             self._journal.append(_attempt(record), entry, durable=durable)
         except Exception as error:
-            LOG.warning("request %s: journal line not written: %s", record.request_id, error)
+            if durable:
+                LOG.error(
+                    "request %s settled at %s nanos above its reservation of %s and the journal "
+                    "line was not written: %s",
+                    record.request_id,
+                    entry.get("nanos"),
+                    record.reserved,
+                    error,
+                )
+            else:
+                LOG.warning("request %s: journal line not written: %s", record.request_id, error)
 
 
 def _attempt(record: RequestRecord) -> str:
