@@ -151,7 +151,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "One milestone of a run, from nothing done to merged into the integration branch.\n\n`head` is the commit that is the milestone's tasks merged together. `base` is the\nintegration branch's commit it is merged onto. `merged_head` is the merge of `head` onto\n`base`, written before anything is pushed. `checks` ran on `merged_head`. `version` counts\nsaves, starting at 0, and is what a save compares.",
+  "description": "One milestone of a run, from nothing done to merged into the integration branch.\n\n`head` is the commit that is the milestone's tasks merged together. `base` is the\nintegration branch's commit it is merged onto. `merged_head` is the merge of `head` onto\n`base`, written before anything is pushed. `checks` ran on `merged_head`. `version` counts\nsaves, starting at 0, and is what a save compares.\n\nA milestone fails on the integration branch after its tasks were accepted. It is recorded\nfailed with the reason, the milestones that depend on it are cancelled, and the run ends\nincomplete. The reason is `problem`, a check that did not pass, or both. A merge conflict\nor a refused push leaves no merged commit, so a failed milestone may carry no build facts.\nOne that failed after it was published keeps its branch and pull request. Moving back to\npending drops every build fact, check, branch, and pull request reference, so a rebuild\nstarts from nothing and opens a new pull request.",
   "properties": {
     "base": {
       "anyOf": [
