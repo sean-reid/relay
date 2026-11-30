@@ -258,6 +258,8 @@ class _Loop:
                 choice.step is Step.CARRY and self._held(run, now, done)
             ):
                 return
+            if choice.step in (Step.REQUEST, Step.PUBLISH) and self.owner.holding():
+                return
             controlling = choice.step is Step.CONTROL
             done.last = f"{choice.step.value} {run.run_id}"
             self.say(f"loop: {done.last}")

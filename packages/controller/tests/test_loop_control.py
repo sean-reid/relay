@@ -199,6 +199,36 @@ def test_nothing_is_requested_or_published_while_the_store_is_paused(shop: Shop)
     assert len(shop.pulls(asked)) == 1
 
 
+def test_a_pause_that_starts_during_a_carry_stops_the_publish_request_in_the_same_cycle(
+    shop: Shop,
+) -> None:
+    shop.loop()
+    first = shop.submit("one", at=START - HOUR)
+    second = shop.submit("two", at=START - HOUR + timedelta(seconds=1))
+    carry(
+        *seam(shop.records),
+        second,
+        shop.worker,
+        shop.wall,
+        scripted=True,
+        control=shop.backend.control,
+    )
+    assert shop.state(second) is RunState.PUBLISHING
+
+    class Pausing(ScriptedWorker):
+        def work(self, assignment: Any) -> Any:
+            hold_store(shop, True)
+            return super().work(assignment)
+
+    shop.loop(make_worker=lambda workspace: Pausing(shop.script, workspace.commit_all))
+    assert shop.state(first) is RunState.RUNNING
+    assert shop.state(second) is RunState.PUBLISHING
+    assert shop.records.publish_request(second) is None
+    assert shop.pulls() == []
+    hold_store(shop, False)
+    shop.until(lambda: shop.state(second) is RunState.COMPLETED_WITH_PR)
+
+
 def test_a_deadline_does_not_run_while_the_store_is_paused_and_moves_by_the_pause(
     shop: Shop,
 ) -> None:

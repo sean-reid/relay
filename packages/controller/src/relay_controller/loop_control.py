@@ -54,9 +54,15 @@ class Owner:
 
     def begin(self, live: Collection[str]) -> None:
         """Read the store's switch for this cycle, and forget runs that are no longer live."""
-        self.store = read_store(self.backend.control)
         self._told &= {STORE_KEY, *live}
+        self.holding()
+
+    def holding(self) -> bool:
+        """Read the store's switch again, for a step that must not run during a pause, and say
+        whether every run is held."""
+        self.store = read_store(self.backend.control)
         self._said(STORE_KEY, self.store is None, DAMAGED_STORE)
+        return self.paused
 
     def view(self, view: RunView, run: RunRecord) -> RunView:
         """`view` with what the owner asked of the run and of the store."""
