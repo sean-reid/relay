@@ -71,7 +71,7 @@ class Station:
     alive: set[int] = field(default_factory=lambda: {4242})
     said: list[str] = field(default_factory=list)
 
-    def watcher(self, channel: bool = True) -> Watcher:
+    def watcher(self, channel: bool = True, settle: bool = False) -> Watcher:
         """A new watcher, as a restarted process would have; `False` for none."""
         chosen = self.channel if channel else None
         return Watcher(
@@ -84,6 +84,7 @@ class Station:
             say=self.said.append,
             host=HOST,
             is_alive=self.is_alive,
+            settle=settle,
         )
 
     @property

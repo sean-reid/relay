@@ -134,12 +134,47 @@ def test_a_loop_that_starts_and_stops_again_is_announced_again(post: Station) ->
     assert [message.key for message in post.channel.sent] == [loop_key(NOW), loop_key(started)]
 
 
-def test_the_machines_own_sleep_defers_the_verdict_by_one_interval(post: Station) -> None:
-    write_beat(post.root, limit_seconds=600)
-    post.clocks.advance(30)
+def test_a_carry_through_the_machines_sleep_is_running_and_silent_past_its_limit_awake_is_stopped(
+    post: Station,
+) -> None:
+    write_beat(post.root, limit_seconds=3 * HOUR, step="carry")
+    post.clocks.advance(HOUR)
     watcher = post.watcher()
     assert watcher.check().verdict is Verdict.RUNNING
-    post.clocks.suspend(3 * HOUR)
+    post.clocks.suspend(5 * HOUR)
+    assert watcher.check().verdict is Verdict.RUNNING
+    post.clocks.advance(HOUR)
+    assert watcher.check().verdict is Verdict.RUNNING
+    assert post.channel.sent == []
+    post.clocks.advance(HOUR + 1)
+    assert watcher.check().verdict is Verdict.STOPPED
+    assert len(post.channel.sent) == 1
+
+
+def test_a_sleep_before_the_heartbeat_was_written_is_not_taken_off_its_age(post: Station) -> None:
+    watcher = post.watcher()
+    watcher.check()
+    post.clocks.suspend(5 * HOUR)
+    watcher.check()
+    write_beat(post.root, at=post.clocks.now.isoformat(), limit_seconds=600)
+    post.clocks.advance(601)
+    assert watcher.check().verdict is Verdict.STOPPED
+
+
+def test_a_dead_pid_is_stopped_at_once_after_the_machine_slept(post: Station) -> None:
+    write_beat(post.root, limit_seconds=3 * HOUR)
+    watcher = post.watcher()
+    watcher.check()
+    post.clocks.suspend(5 * HOUR)
+    post.alive.clear()
+    assert watcher.check().verdict is Verdict.STOPPED
+    assert len(post.channel.sent) == 1
+
+
+def test_a_new_watcher_holds_its_first_verdict_by_age_for_one_interval(post: Station) -> None:
+    write_beat(post.root)
+    post.clocks.advance(601)
+    watcher = post.watcher(settle=True)
     assert watcher.check().verdict is Verdict.DEFERRED
     assert post.channel.sent == []
     post.clocks.advance(INTERVAL)
@@ -147,19 +182,10 @@ def test_the_machines_own_sleep_defers_the_verdict_by_one_interval(post: Station
     assert len(post.channel.sent) == 1
 
 
-def test_a_loop_that_beats_again_after_the_machines_sleep_is_never_announced(
-    post: Station,
-) -> None:
-    write_beat(post.root, limit_seconds=600)
-    watcher = post.watcher()
-    assert watcher.check().verdict is Verdict.RUNNING
-    post.clocks.suspend(3 * HOUR)
-    assert watcher.check().verdict is Verdict.DEFERRED
-    post.clocks.advance(10)
-    write_beat(post.root, at=post.clocks.now.isoformat())
-    post.clocks.advance(INTERVAL - 10)
-    assert watcher.check().verdict is Verdict.RUNNING
-    assert post.channel.sent == []
+def test_a_new_watcher_does_not_hold_the_verdict_of_a_dead_pid(post: Station) -> None:
+    write_beat(post.root, pid=31337)
+    assert post.watcher(settle=True).check().verdict is Verdict.STOPPED
+    assert len(post.channel.sent) == 1
 
 
 def test_a_long_pass_that_the_monotonic_clock_saw_too_is_not_a_sleep(post: Station) -> None:

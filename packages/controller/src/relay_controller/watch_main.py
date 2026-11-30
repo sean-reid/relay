@@ -14,9 +14,11 @@ from relay_controller.watching import Finding, Verdict, Watcher
 from relay_store.backend import open_backend
 
 DEFAULT_INTERVAL = 60.0
+INTERRUPTED = 130
 EXIT_CODES = {
     Verdict.RUNNING: 0,
     Verdict.NEVER_STARTED: 0,
+    Verdict.STOPPED_ON_REQUEST: 0,
     Verdict.STOPPED: 1,
     Verdict.UNREADABLE: 2,
     Verdict.DEFERRED: 0,
@@ -25,11 +27,12 @@ EXIT_CODES = {
 
 def add_watch_options(parser: argparse.ArgumentParser) -> None:
     parser.epilog = (
-        "Tells the owner's phone through Pushover, once, when the loop's heartbeat shows it "
-        "stopped; PUSHOVER_API_TOKEN and PUSHOVER_USER_KEY select the channel and "
+        "Tells the owner's phone through Pushover, once per stopped loop, when the loop's "
+        "heartbeat shows it died or hung; a loop stopped on request is not announced. "
+        "PUSHOVER_API_TOKEN and PUSHOVER_USER_KEY select the channel and "
         "RELAY_DASHBOARD_URL is the address its link opens. Without a channel it only says so. "
-        "With --once the exit status is 0 for running or never started, 1 for stopped, 2 for "
-        "unreadable."
+        "With --once the exit status is 0 for running, stopped on request or never started, "
+        "1 for stopped, 2 for unreadable; an interrupt exits 130."
     )
     parser.add_argument("--once", action="store_true", help="judge the heartbeat once, then exit")
     parser.add_argument(
@@ -46,7 +49,17 @@ def _say(line: str) -> None:
 
 
 def watch(args: argparse.Namespace) -> int:
-    """Judge the heartbeat once, or on every interval until stopped; returns the exit code."""
+    """Judge the heartbeat once, or on every interval until stopped; returns the exit code.
+
+    An interrupt that gets past the first signal ends it with 130 and no traceback.
+    """
+    try:
+        return _watch(args)
+    except KeyboardInterrupt:
+        return INTERRUPTED
+
+
+def _watch(args: argparse.Namespace) -> int:
     dashboard = os.environ.get(DASHBOARD_VARIABLE)
     if dashboard:
         join_link(dashboard, "/")
@@ -61,6 +74,7 @@ def watch(args: argparse.Namespace) -> int:
         monotonic=time.monotonic,
         interval=args.interval,
         say=_say,
+        settle=not args.once,
     )
     if args.once:
         found = watcher.check()

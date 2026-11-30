@@ -156,9 +156,52 @@ def test_an_interrupt_through_a_pass_still_restores_the_handlers(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(Watcher, "check", interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        watch(store, "--interval", "30")
+    assert watch(store, "--interval", "30") == 130
     assert {number: signal.getsignal(number) for number in STOPS} == before
+
+
+def test_an_interrupt_under_once_exits_130_without_a_traceback(
+    store: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def interrupt(self: Watcher) -> Finding:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Watcher, "check", interrupt)
+    assert watch(store, "--once") == 130
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_a_second_signal_ends_the_watcher_with_130_and_the_handlers_are_restored(
+    store: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = {number: signal.getsignal(number) for number in STOPS}
+
+    def twice(self: Watcher) -> Finding:
+        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGINT)
+        raise AssertionError("the second signal raises through before this")
+
+    monkeypatch.setattr(Watcher, "check", twice)
+    assert watch(store, "--interval", "30") == 130
+    assert "Traceback" not in capsys.readouterr().err
+    assert {number: signal.getsignal(number) for number in STOPS} == before
+
+
+def test_a_loop_stopped_on_request_exits_zero_with_one_line_and_sends_nothing(
+    store: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_beat(store, at=LONG_AGO.isoformat(), host="other-mac", stopped=True)
+    assert watch(store, "--once") == 0
+    assert capsys.readouterr().err.strip() == "loop stopped on request"
+    assert not (store / "outbox").exists()
+
+
+def test_a_pid_too_large_for_the_system_is_unreadable_not_stopped(
+    store: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_beat(store, pid=2**40)
+    assert watch(store, "--once") == 2
+    assert "Traceback" not in capsys.readouterr().err
 
 
 def test_the_loop_keeps_judging_until_signalled(

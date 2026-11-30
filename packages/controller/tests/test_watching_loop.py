@@ -1,8 +1,10 @@
 """A real loop and a real watcher over one store."""
 
+import json
 import socket
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+import pytest
 from loop_support import START, Shop
 from recording_channel import RecordingChannel
 
@@ -10,9 +12,25 @@ from relay_controller.messages import loop_key
 from relay_controller.watching import Verdict, Watcher
 
 
-def test_the_watcher_announces_a_loop_that_stopped_and_not_one_that_started_again(
-    shop: Shop,
-) -> None:
+def cycle_of(shop: Shop) -> int:
+    path = shop.root / "loop" / "heartbeat.json"
+    return int(json.loads(path.read_text())["cycle"]) if path.exists() else 0
+
+
+def crash_after(shop: Shop, cycles: int) -> None:
+    """Run the loop until its third cycle, then let it die by an exception, as a crash does."""
+
+    def stop() -> bool:
+        if cycle_of(shop) >= cycles:
+            raise RuntimeError("the loop died")
+        return False
+
+    (shop.root / "loop" / "heartbeat.json").unlink(missing_ok=True)
+    with pytest.raises(RuntimeError):
+        shop.loop(stop=stop, once=False)
+
+
+def test_the_watcher_announces_a_loop_that_died_and_not_one_the_owner_stopped(shop: Shop) -> None:
     channel = RecordingChannel()
     process_is_up = [True]
     watcher = Watcher(
@@ -25,11 +43,12 @@ def test_the_watcher_announces_a_loop_that_stopped_and_not_one_that_started_agai
         say=lambda line: None,
         host=socket.gethostname(),
         is_alive=lambda pid: process_is_up[0],
+        settle=False,
     )
     shop.submit("one")
     assert watcher.check().verdict is Verdict.NEVER_STARTED
 
-    shop.cycles(3)
+    crash_after(shop, 3)
     assert watcher.check().verdict is Verdict.RUNNING
 
     process_is_up[0] = False
@@ -40,12 +59,19 @@ def test_the_watcher_announces_a_loop_that_stopped_and_not_one_that_started_agai
 
     process_is_up[0] = True
     shop.cycles(2)
-    assert watcher.check().verdict is Verdict.RUNNING
+    assert watcher.check().verdict is Verdict.STOPPED_ON_REQUEST
+    process_is_up[0] = False
+    shop.wall.jump(timedelta(hours=3))
+    assert watcher.check().verdict is Verdict.STOPPED_ON_REQUEST
     assert len(channel.sent) == 1
 
-    shop.wall.jump(timedelta(minutes=11))
+    process_is_up[0] = True
+    crash_after(shop, 2)
+    assert watcher.check().verdict is Verdict.RUNNING
+    shop.wall.jump(timedelta(hours=3))
     assert watcher.check().verdict is Verdict.STOPPED
     assert len(channel.sent) == 2
     assert channel.sent[0] is first
-    assert channel.sent[1].key == loop_key(shop.wall.now - timedelta(minutes=11))
+    written = json.loads((shop.root / "loop" / "heartbeat.json").read_text())["at"]
+    assert channel.sent[1].key == loop_key(datetime.fromisoformat(written))
     assert channel.sent[1].key != first.key
