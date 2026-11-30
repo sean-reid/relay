@@ -26,9 +26,7 @@ class LocalLoopLock:
     def __init__(self, store: "LocalStore") -> None:
         self._store = store
 
-    def take(
-        self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False
-    ) -> Held:
+    def take(self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False) -> Held:
         return self._write(holder, at, ttl, renewing=False, exclusive=exclusive)
 
     def renew(self, held: Held, at: datetime, ttl: timedelta) -> Held:

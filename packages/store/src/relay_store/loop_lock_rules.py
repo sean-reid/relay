@@ -31,8 +31,11 @@ def decide(
         raise LoopLockTimeError(
             f"the store lock was written at {stored.written_at.isoformat()}, after {at.isoformat()}"
         )
-    if stored is not None and not mine and at < stored.expires_at and not _gone(
-        stored.holder, holder, exclusive
+    if (
+        stored is not None
+        and not mine
+        and at < stored.expires_at
+        and not _gone(stored.holder, holder, exclusive)
     ):
         raise LoopLockHeldError(stored.holder.host, stored.holder.started_at, stored.expires_at)
     return Held(

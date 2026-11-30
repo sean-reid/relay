@@ -2,7 +2,14 @@ import pytest
 from loop_lock_fixture import TTL, at, damage, holder, stored_text
 
 from relay_store.errors import LoopLockHeldError
-from relay_store.loop_lock import BOOT_VARIABLE, MACHINE_VARIABLE, Held, Holder, LoopLock, new_holder
+from relay_store.loop_lock import (
+    BOOT_VARIABLE,
+    MACHINE_VARIABLE,
+    Held,
+    Holder,
+    LoopLock,
+    new_holder,
+)
 from relay_store.local import LocalStore
 from relay_store.records import Records
 

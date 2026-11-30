@@ -47,9 +47,7 @@ class Spy:
         self.renewed = threading.Event()
         self.at: datetime | None = None
 
-    def take(
-        self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False
-    ) -> Held:
+    def take(self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False) -> Held:
         return self.lock.take(holder, at, ttl, exclusive)
 
     def renew(self, held: Held, at: datetime, ttl: timedelta) -> Held:

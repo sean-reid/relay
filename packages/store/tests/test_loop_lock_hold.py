@@ -3,11 +3,17 @@ import threading
 from datetime import datetime, timedelta
 
 import pytest
-from loop_lock_fixture import at, holder
+from loop_lock_fixture import at, damage, holder
 
 from relay_store import loop_lock_hold
-from relay_store.errors import LoopLockHeldError, StoreUnavailableError
+from relay_store.errors import (
+    DamagedLoopLockError,
+    LoopLockHeldError,
+    LoopLockTimeError,
+    StoreUnavailableError,
+)
 from relay_store.loop_lock import Held, Holder, LoopLock
+from relay_store.records import Records
 from relay_store.loop_lock_hold import EXPIRED, TAKEN_OVER, TTL, LoopLockHold, holding
 
 
@@ -28,13 +34,20 @@ class Watched:
     def __init__(self, lock: LoopLock) -> None:
         self.lock = lock
         self.renewals = 0
+        self.attempts = 0
         self.away = False
+        self.error: Exception | None = None
+        self.tried = threading.Event()
         self.renewed = threading.Event()
 
-    def take(self, holder: Holder, at: datetime, ttl: timedelta) -> Held:
-        return self.lock.take(holder, at, ttl)
+    def take(self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False) -> Held:
+        return self.lock.take(holder, at, ttl, exclusive)
 
     def renew(self, held: Held, at: datetime, ttl: timedelta) -> Held:
+        self.attempts += 1
+        self.tried.set()
+        if self.error is not None:
+            raise self.error
         if self.away:
             raise StoreUnavailableError("the table could not be read")
         renewed = self.lock.renew(held, at, ttl)
@@ -51,16 +64,21 @@ class Hold:
         self.clock = Clock()
         self.stopped = threading.Event()
         self.said: list[str] = []
+        self.speakers: list[threading.Thread] = []
         self.notices: list[tuple[str, datetime]] = []
         self.lock = Watched(lock)
         self.every = every
+
+    def speak(self, line: str) -> None:
+        self.said.append(line)
+        self.speakers.append(threading.current_thread())
 
     def holding(self) -> "contextlib.AbstractContextManager[LoopLockHold]":
         return holding(
             self.lock,
             self.clock,
             self.stopped,
-            self.said.append,
+            self.speak,
             lambda sentence, when: self.notices.append((sentence, when)),
             RuntimeError,
             self.every,
@@ -177,8 +195,11 @@ def test_a_store_that_is_away_is_retried_and_the_loop_stops_only_once_the_lock_m
         assert held.check(hold.clock())
         assert held.status == EXPIRED
         assert hold.stopped.is_set()
-    assert len(hold.said) == 1
-    assert "was not renewed before it expired at" in hold.said[0]
+    assert hold.said == [
+        "loop: renewing the store lock failed (StoreUnavailableError); it is tried again",
+        hold.said[1],
+    ]
+    assert "was not renewed before it expired at" in hold.said[1]
     assert len(hold.notices) == 1
 
 
@@ -189,7 +210,68 @@ def test_a_store_that_comes_back_before_the_expiry_costs_nothing(lock: LoopLock)
         hold.clock.jump(timedelta(seconds=200))
         assert not held.check(hold.clock())
         hold.lock.away = False
-        hold.clock.jump(timedelta(seconds=10))
+        hold.clock.jump(timedelta(seconds=loop_lock_hold.RETRY_SECONDS))
         assert not held.check(hold.clock())
         assert hold.lock.renewals == 1
-    assert hold.said == []
+    assert [line.split("(")[1].split(")")[0] for line in hold.said] == ["StoreUnavailableError"]
+
+
+def test_a_store_that_is_away_is_not_asked_again_inside_the_retry_gap(lock: LoopLock) -> None:
+    hold = Hold(lock, every=100)
+    with hold.holding() as held:
+        hold.lock.away = True
+        hold.clock.jump(timedelta(seconds=101))
+        for _ in range(5):
+            held.check(hold.clock())
+            hold.clock.jump(timedelta(seconds=1))
+        assert hold.lock.attempts == 1
+        hold.clock.jump(timedelta(seconds=loop_lock_hold.RETRY_SECONDS))
+        held.check(hold.clock())
+        assert hold.lock.attempts == 2
+
+
+def test_each_kind_of_renewal_failure_is_warned_about_once_by_type_name_alone(
+    lock: LoopLock,
+) -> None:
+    hold = Hold(lock, every=100)
+    with hold.holding() as held:
+        hold.clock.jump(timedelta(seconds=101))
+        for error in (
+            LoopLockTimeError("secret detail one"),
+            LoopLockTimeError("secret detail one"),
+            DamagedLoopLockError("secret detail two"),
+            LoopLockTimeError("secret detail one"),
+        ):
+            hold.lock.error = error
+            held.check(hold.clock())
+            hold.clock.jump(timedelta(seconds=loop_lock_hold.RETRY_SECONDS + 1))
+    assert hold.said == [
+        "loop: renewing the store lock failed (LoopLockTimeError); it is tried again",
+        "loop: renewing the store lock failed (DamagedLoopLockError); it is tried again",
+    ]
+    assert hold.speakers == [threading.main_thread()] * 2
+
+
+def test_a_failure_the_timer_meets_is_warned_about_from_the_loops_own_thread(
+    lock: LoopLock,
+) -> None:
+    hold = Hold(lock, every=0.01)
+    with hold.holding() as held:
+        hold.lock.error = LoopLockTimeError("detail")
+        assert hold.lock.tried.wait(10)
+        assert hold.said == []
+        hold.clock.jump(timedelta(seconds=1))
+        held.check(hold.clock())
+    assert len(hold.said) == 1
+    assert hold.speakers == [threading.main_thread()]
+
+
+def test_a_damaged_record_is_warned_about_not_hidden(records: Records, lock: LoopLock) -> None:
+    hold = Hold(lock, every=100)
+    with hold.holding() as held:
+        damage(records)
+        hold.clock.jump(timedelta(seconds=101))
+        held.check(hold.clock())
+        assert hold.said == [
+            "loop: renewing the store lock failed (DamagedLoopLockError); it is tried again"
+        ]

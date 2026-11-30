@@ -36,9 +36,7 @@ class DynamoLoopLock:
     def __init__(self, records: "DynamoRecords") -> None:
         self._db = records
 
-    def take(
-        self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False
-    ) -> Held:
+    def take(self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False) -> Held:
         return self._write(lambda stored: decide(stored, holder, at, ttl, False))
 
     def renew(self, held: Held, at: datetime, ttl: timedelta) -> Held:
