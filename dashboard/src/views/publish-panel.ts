@@ -1,6 +1,7 @@
 import { h, type Child } from "../dom.ts";
 import { relativeTime } from "../format.ts";
-import { swallowRepeat, type PublishView } from "../publish/state.ts";
+import type { PublishView } from "../publish/state.ts";
+import { actionButton } from "./action-button.ts";
 
 export interface PublishPanel {
   view: PublishView;
@@ -13,33 +14,6 @@ export interface PublishPanel {
   confirm: () => void;
   cancel: () => void;
   retry: () => void;
-}
-
-function button(
-  label: string,
-  key: string,
-  onclick: () => void,
-  primary: boolean,
-  busy: boolean,
-  wide = false,
-) {
-  return h(
-    "button",
-    {
-      class: ["btn", primary ? "primary" : "", wide ? "wide" : ""].filter(Boolean).join(" "),
-      type: "button",
-      "data-key": key,
-      "aria-disabled": busy ? "true" : undefined,
-      "aria-busy": busy ? "true" : undefined,
-      onclick: () => {
-        if (!busy) onclick();
-      },
-      onkeydown: (event) => {
-        swallowRepeat(event as KeyboardEvent);
-      },
-    },
-    label,
-  );
 }
 
 function note(branch: string): HTMLElement {
@@ -74,13 +48,19 @@ export function publishPanel(panel: PublishPanel): Child[] {
               h(
                 "div",
                 { class: "actions" },
-                button("Confirm", "confirm", panel.confirm, true, panel.sending),
-                button("Cancel", "cancel", panel.cancel, false, panel.sending),
+                actionButton("Confirm", "confirm", panel.confirm, panel.sending, { primary: true }),
+                actionButton("Cancel", "cancel", panel.cancel, panel.sending),
               ),
             ),
             note(panel.branch),
           ]
-        : [button("Publish", "publish", panel.ask, true, panel.sending, true), note(panel.branch)];
+        : [
+            actionButton("Publish", "publish", panel.ask, panel.sending, {
+              primary: true,
+              wide: true,
+            }),
+            note(panel.branch),
+          ];
     case "pending":
       return [
         h(
@@ -95,7 +75,10 @@ export function publishPanel(panel: PublishPanel): Child[] {
         h("p", { class: "blocker", "data-key": "publish-problem" }, view.problem),
         view.attemptedAt !== null &&
           h("p", { class: "m" }, `Tried ${relativeTime(view.attemptedAt, panel.now)}`),
-        button("Try again", "retry", panel.retry, true, panel.sending, true),
+        actionButton("Try again", "retry", panel.retry, panel.sending, {
+          primary: true,
+          wide: true,
+        }),
       ];
   }
 }

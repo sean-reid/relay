@@ -70,6 +70,16 @@ export const seedUnusable = (): Promise<Seeded & Spent> => seeded<Seeded & Spent
 /** The default runs, rebuilt for every test because the tests here ask to publish them. */
 export const seedPublish = (): Promise<Seeded> => seeded<Seeded>("publish");
 
+export interface Controlled extends Seeded {
+  paused: string;
+  ready: string;
+  damaged: string;
+}
+
+/** The default runs, a paused run, a ready one, and a running one whose stored request does not load. Rebuilt
+ * for every test because the tests here ask to pause, resume and cancel them. */
+export const seedControl = (): Promise<Controlled> => seeded<Controlled>("control");
+
 export interface Pass {
   lines: string[];
   failed: boolean;
@@ -87,6 +97,11 @@ export async function publisherTakesBranch(run: string): Promise<void> {
 
 export async function publisherReleasesBranch(run: string): Promise<void> {
   await control("/publisher/release", { run });
+}
+
+/** The controller carries out the run's pending request, and says the state the run is now in. */
+export async function requestApplied(run: string): Promise<string> {
+  return (await control<{ state: string }>("/publisher/apply", { run })).state;
 }
 
 /** The controller moves the run to `state`, a move publishing allows, such as "paused". */
