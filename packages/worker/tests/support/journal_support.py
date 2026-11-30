@@ -1,6 +1,7 @@
 """A gateway that journals, a worker over it, and attempts that post through the gateway."""
 
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -85,7 +86,19 @@ class Journaled:
 
     def attempt_files(self, assignment: Assignment) -> tuple[Path, Path]:
         journal = self.journals.path(assignment.run_id, assignment.task.id, assignment.attempt_id)
-        return journal.with_name(journal.name.removesuffix(".requests.jsonl") + ".json"), journal
+        return journal.with_name(journal.name.removesuffix(SUFFIX) + ".json"), journal
+
+
+@contextmanager
+def journaling(
+    scratch: Scratch, fake: FakeUpstream, api_base: str, *, run_id: str = "run-0001"
+) -> Iterator[Journaled]:
+    """A gateway against `fake` whose journals sit beside `scratch`'s evidence for `run_id`.
+    The provider key must be in the environment."""
+    directory = scratch.run_directory(run_id) / "evidence"
+    journals = AttemptJournals(directory)
+    with serving(api_base=api_base, count_tokens=count, journal=journals) as handle:
+        yield Journaled(handle, journals, scratch, directory, fake)
 
 
 @pytest.fixture
@@ -93,14 +106,11 @@ def journaled(
     tmp_path: Path, upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Journaled]:
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", KEY)
-    scratch = Scratch(tmp_path / "store")
-    directory = scratch.run_directory("run-0001") / "evidence"
-    journals = AttemptJournals(directory)
     fake, api_base = upstream
     fake.requests.clear()
     fake.responder = None
-    with serving(api_base=api_base, count_tokens=count, journal=journals) as handle:
-        yield Journaled(handle, journals, scratch, directory, fake)
+    with journaling(Scratch(tmp_path / "store"), fake, api_base) as handle:
+        yield handle
 
 
 def sent(request: str, reserved: int) -> dict[str, Any]:
