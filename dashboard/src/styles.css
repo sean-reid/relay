@@ -419,7 +419,8 @@ a.card:hover {
   align-self: stretch;
   display: grid;
   gap: 10px;
-  border-left: 4px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 16%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--surface));
   font-size: 14px;
 }
 

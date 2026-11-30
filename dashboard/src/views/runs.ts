@@ -16,6 +16,7 @@ import { runPath } from "../router.ts";
 import { cardText } from "../runs/card.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { banner, errorNotice, notice } from "./states.ts";
+import { storeSwitch } from "./store-switch.ts";
 
 type Filter = "all" | GroupId;
 
@@ -72,7 +73,26 @@ export function runsScreen(ctx: Ctx): Screen {
   const header = pageHeader(ctx, "Runs", ctx.email);
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Show runs" });
   const body = h("div", { class: "list" });
-  const el = h("div", { class: "screen" }, header.el, chips, body);
+  const hold = h("div", { class: "hold-area" });
+  const live = h("div", { class: "sr-only", role: "status", "aria-live": "polite" });
+  const el = h("div", { class: "screen" }, header.el, hold, chips, body, live);
+  let focusKey: string | null = null;
+  const everything = storeSwitch({
+    api: ctx.api,
+    signal: abort.signal,
+    render: () => {
+      render();
+    },
+    focus: (key) => {
+      focusKey = key;
+    },
+    say: (text) => {
+      live.textContent = text;
+    },
+    signIn: () => {
+      void ctx.session.signIn(location.pathname);
+    },
+  });
 
   const refreshSub = (): void => {
     const age =
@@ -102,6 +122,16 @@ export function runsScreen(ctx: Ctx): Screen {
         ),
       ),
     );
+  };
+
+  const renderHold = (): void => {
+    const { children, said } = everything.area(ctx.now());
+    swap(hold, ...children);
+    if (said !== null) live.textContent = said;
+    if (focusKey !== null) {
+      hold.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
+      focusKey = null;
+    }
   };
 
   const retry = (): void => {
@@ -188,6 +218,7 @@ export function runsScreen(ctx: Ctx): Screen {
   const render = (): void => {
     if (disposed) return;
     try {
+      renderHold();
       renderChips();
       renderBody();
     } catch (failure) {
@@ -198,8 +229,13 @@ export function runsScreen(ctx: Ctx): Screen {
 
   const tick = async (): Promise<void> => {
     try {
-      const page = await ctx.api.runs(null, abort.signal);
+      const token = everything.begin();
+      const [page, switched] = await Promise.all([
+        ctx.api.runs(null, abort.signal),
+        ctx.api.storeControl(abort.signal).catch(() => null),
+      ]);
       if (disposed) return;
+      everything.read(token, switched);
       runs = mergeRuns(page.items, runs ?? []);
       if (!loadedMore) next = page.next;
       error = null;
