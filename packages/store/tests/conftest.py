@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from control_fixture import control as control
 from control_fixture import rival as rival
+from outbox_fixture import outbox as outbox
+from outbox_fixture import rival_outbox as rival_outbox
 
 from bundle_fixture import Bundle
 from cloud_fixtures import cloud as cloud
