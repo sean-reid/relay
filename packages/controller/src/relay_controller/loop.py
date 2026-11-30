@@ -15,6 +15,7 @@ from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
+from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
 from relay_controller.loop_listing import list_runs
@@ -89,13 +90,16 @@ def run_loop(
     once: bool = False,
     interval: float = DEFAULT_INTERVAL,
     say: Callable[[str], None] = _log,
+    before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
     Each cycle gives every run that is not finished at most one step, in submission order:
     one attempt, or filing or making a publish request. The loop sleeps through `sleep` until
     the next thing is due, at most `interval` seconds. A step that raises backs its run off and
-    never stops the loop. Returns 0 after a clean stop; a second loop on the store, or an
+    never stops the loop. `before_carry` may hold a run back from its next carry until a time;
+    a run a carry would stop for its deadline is carried regardless, and a hook that
+    raises fails that run's step. Returns 0 after a clean stop; a second loop on the store, or an
     unreadable state file, raises `ControllerError`.
     """
     if not 0 < interval < float("inf"):
@@ -118,6 +122,7 @@ def run_loop(
             identity,
             scripted,
             say,
+            before_carry,
         )
         while True:
             cycle = loop.cycle()
@@ -174,6 +179,7 @@ class _Loop:
         identity: CommitIdentity,
         scripted: bool,
         say: Callable[[str], None],
+        before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
     ) -> None:
         self.backend = backend
         self.state = state
@@ -188,6 +194,7 @@ class _Loop:
         self.identity = identity
         self.scripted = scripted
         self.say = say
+        self.before_carry = before_carry
         self.viewer = Viewer(backend, state)
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()
@@ -238,7 +245,9 @@ class _Loop:
             )
             if choice.wake is not None:
                 done.wakes.append(choice.wake)
-            if choice.step is Step.WAIT:
+            if choice.step is Step.WAIT or (
+                choice.step is Step.CARRY and self._held(run, now, done)
+            ):
                 return
             done.last = f"{choice.step.value} {run.run_id}"
             self.say(f"loop: {done.last}")
@@ -247,6 +256,17 @@ class _Loop:
             done.last = f"skipped {run.run_id}, held by another controller"
         except Exception as error:
             done.progress |= self._broke(run, error)
+
+    def _held(self, run: RunRecord, now: datetime, done: _Cycle) -> bool:
+        """Whether the caller's hook keeps this run from being carried this cycle."""
+        if self.before_carry is None or stop_pending(self.backend, run, now):
+            return False
+        hold = self.before_carry(run, now)
+        if hold is None or hold.until <= now:
+            return False
+        done.wakes.append(deferred_until(hold, self.backend, run, now))
+        done.last = f"held {run.run_id}: {hold.reason}"
+        return True
 
     def _step(self, step: Step, run: RunRecord, done: _Cycle) -> bool:
         if step is Step.CARRY:
