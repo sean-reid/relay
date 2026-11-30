@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from loop_cycles import FUNDS_ONE_ATTEMPT, cycles, mid_machine, mid_submitter
+from loop_cycles import FUNDS_ONE_ATTEMPT, SMALL_ROUTES, cycles, mid_machine, mid_submitter
 from loop_harness import Machine
 from recording_channel import RecordingChannel
 
@@ -32,3 +32,14 @@ def test_the_month_hold_the_worker_sets_reaches_the_channel_once(
     cycles(machine, 20, month_limit_usd=limit, channel=channel)
     month = [m for m in channel.sent if m.kind is Kind.MONTH_LIMIT]
     assert [(m.key, m.link, m.urgent) for m in month] == [("month/2026-11", "/budget", True)]
+
+
+def test_a_single_cycle_that_sets_the_hold_tells_the_phone_in_that_cycle(
+    machine: Machine, tmp_path: Path, store: LocalStore
+) -> None:
+    mid_submitter(tmp_path, store)("one")
+    channel = RecordingChannel()
+    assert machine.run(month_limit_usd=Decimal("0.005"), routes=SMALL_ROUTES, channel=channel) == 0
+    assert [m.key for m in channel.sent if m.kind is Kind.MONTH_LIMIT] == ["month/2026-11"]
+    cycles(machine, 20, month_limit_usd=Decimal("0.005"), channel=channel)
+    assert [m.key for m in channel.sent if m.kind is Kind.MONTH_LIMIT] == ["month/2026-11"]

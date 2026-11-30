@@ -75,7 +75,6 @@ class Telling:
         for run in runs:
             if is_terminal(run.state):
                 self._ended(run)
-        self._add("month", "store", self._month)
         gone = set(damaged)
         self._damaged = {run_id: held for run_id, held in self._damaged.items() if run_id in gone}
         for run_id in sorted(gone):
@@ -104,7 +103,12 @@ class Telling:
             self._add("step", run_id, lambda: self._steps(run, cutover))
 
     def send(self) -> None:
-        """Send what this cycle found."""
+        """Send what this cycle found, and the month's hold as it stands now.
+
+        The hold is read here because the worker sets it during a visit, after the listing.
+        """
+        if self._looking():
+            self._add("month", "store", self._month)
         if self._sender is not None and self._cutover is not None:
             self._sender.send(list(self._due.values()))
 
