@@ -256,6 +256,19 @@ def test_a_client_that_sends_one_byte_and_stalls_does_not_block_the_redirect() -
                 client.close()
 
 
+def served_once_a_slot_is_free(port: int, target: str) -> int:
+    """The status of the first request the listener answers. A connection past the cap is
+    reset, and a slot frees a moment after its stalled connection is closed."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return request(port, target)[0]
+        except (ConnectionError, urllib.error.URLError):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
+
+
 def test_stalled_connections_are_closed_at_the_deadline_and_the_cap_frees_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -266,7 +279,7 @@ def test_stalled_connections_are_closed_at_the_deadline_and_the_cap_frees_up(
         try:
             closed_by_server(held)
             assert time.monotonic() - started < 10 * callback.CONNECTION_SECONDS
-            assert request(listener.port, "/callback?state=s&code=ok")[0] == 200
+            assert served_once_a_slot_is_free(listener.port, "/callback?state=s&code=ok") == 200
             assert listener.wait(1) == {"state": "s", "code": "ok"}
         finally:
             for client in held:
