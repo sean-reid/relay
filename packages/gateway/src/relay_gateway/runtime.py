@@ -11,6 +11,8 @@ from relay_gateway.credentials import CredentialStore
 from relay_gateway.ledger import Ledger
 from relay_gateway.pricing import PriceCatalog
 
+REFUSED = "refused"
+AWAY = "away"
 TokenCounter = Callable[[Mapping[str, Any], tuple[str, ...]], Awaitable[int]]
 
 
@@ -25,6 +27,7 @@ class Gateway:
     audit: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=10_000))
     tally: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     funds_refusals: dict[str, str] = field(default_factory=dict)
+    provider_faults: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
@@ -47,6 +50,11 @@ class Gateway:
         counts["output_tokens"] += int(fields.get("output_tokens", 0))
         if event == "refused" and fields.get("reason") == "funds":
             self.funds_refusals.setdefault(attempt, str(fields["scope"]))
+
+    def fault(self, attempt: str, kind: str) -> None:
+        """Keep the worst provider fault an attempt met: a refused key outranks an absent provider."""
+        if kind == REFUSED or attempt not in self.provider_faults:
+            self.provider_faults[attempt] = kind
 
     def revoke(self, attempt_scope: str) -> None:
         """Cancel or fence an attempt: no new admissions and no valid credential."""

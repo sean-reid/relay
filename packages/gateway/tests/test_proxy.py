@@ -42,6 +42,7 @@ class Harness:
 
     def reset(self) -> None:
         self.upstream.requests.clear()
+        self.upstream.failing = None
         self.count_failures = False
         self.ledger = MemoryLedger({})
 
@@ -386,6 +387,56 @@ def test_a_provider_error_is_sent_once_and_settles_at_zero(
     assert settled["settled"] == 0
     assert settled["provider_error"].endswith("_error")
     assert proxy.ledger.allowance(binding.attempt_scope).available == 5 * 10**9
+
+
+@pytest.mark.parametrize(
+    ("failing", "fault"),
+    [
+        ((500, "api_error"), "away"),
+        ((529, "overloaded_error"), "away"),
+        ((400, "invalid_request_error"), None),
+        ((401, "authentication_error"), "refused"),
+    ],
+)
+def test_the_gateway_records_when_the_provider_refused_the_key_or_was_away(
+    proxy: Harness, failing: tuple[int, str], fault: str | None
+) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = failing
+    assert proxy.post(token).status_code == failing[0]
+    proxy.events("settled")
+    assert proxy.gateway.provider_faults.get(binding.attempt_scope) == fault
+    if fault == "refused":
+        time.sleep(5.5)  # the router keeps the deployment out for five seconds after a 401
+
+
+def test_a_connection_failure_is_away_and_a_refused_key_outranks_it() -> None:
+    import litellm
+
+    from relay_gateway.proxy_hooks import _provider_fault
+
+    refused = litellm.exceptions.APIConnectionError(
+        message="refused", llm_provider="anthropic", model=MODEL
+    )
+    assert _provider_fault(refused) == "away"
+    assert _provider_fault(litellm.exceptions.Timeout("slow", MODEL, "anthropic")) == "away"
+    assert _provider_fault(RuntimeError("boom")) is None
+    assert (
+        _provider_fault(
+            litellm.exceptions.PermissionDeniedError(
+                "no",
+                "anthropic",
+                MODEL,
+                httpx.Response(403, request=httpx.Request("POST", "http://x")),
+            )
+        )
+        == "refused"
+    )
+    gateway = Gateway(catalog=load_catalog(), ledger=MemoryLedger({}), count_tokens=None)  # type: ignore[arg-type]
+    gateway.fault("a", "away")
+    gateway.fault("a", "refused")
+    gateway.fault("a", "away")
+    assert gateway.provider_faults == {"a": "refused"}
 
 
 def test_a_stream_that_ends_without_final_usage_keeps_its_reservation(proxy: Harness) -> None:
