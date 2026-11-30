@@ -20,15 +20,15 @@ STOPS = (signal.SIGTERM, signal.SIGINT)
 
 
 @contextlib.contextmanager
-def _stopping(stopped: threading.Event) -> Iterator[None]:
-    """The first signal asks the loop to stop after its step; a second one raises through."""
+def stopping(stopped: threading.Event, numbers: tuple[int, ...] = STOPS) -> Iterator[None]:
+    """The first of `numbers` asks the loop to stop after its step; a second one raises through."""
 
     def handle(number: int, frame: FrameType | None) -> None:
         if stopped.is_set():
             raise KeyboardInterrupt
         stopped.set()
 
-    before = {number: signal.signal(number, handle) for number in STOPS}
+    before = {number: signal.signal(number, handle) for number in numbers}
     try:
         yield
     finally:
@@ -80,7 +80,7 @@ def loop(args: argparse.Namespace) -> int:
 
     publisher = AutoPublisher(backend, clock, pause, args.remote)
     try:
-        with _stopping(stopped):
+        with stopping(stopped):
             return run_loop(
                 backend,
                 lambda workspace: ScriptedWorker(script, workspace.commit_all),

@@ -5,9 +5,9 @@ import socket
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -84,6 +84,7 @@ class Serving:
     host: str
     port: int
     journal: Journal | None = None
+    alive: Callable[[], bool] = field(default=lambda: True)
 
     @property
     def base_url(self) -> str:
@@ -153,10 +154,9 @@ def free_port(host: str = "127.0.0.1") -> int:
 
 
 @contextmanager
-def run_app(
-    app: Any, host: str = "127.0.0.1", lifespan: Literal["auto", "on", "off"] = "auto"
-) -> Iterator[int]:
-    """Serve an ASGI app on a free port in a thread, and stop it on exit."""
+def _running(
+    app: Any, host: str, lifespan: Literal["auto", "on", "off"]
+) -> Iterator[tuple[int, threading.Thread]]:
     port = free_port(host)
     server = uvicorn.Server(
         uvicorn.Config(app, host=host, port=port, log_level="error", lifespan=lifespan)
@@ -170,10 +170,19 @@ def run_app(
             raise RuntimeError(f"the server on {host}:{port} did not start")
         time.sleep(0.02)
     try:
-        yield port
+        yield port, thread
     finally:
         server.should_exit = True
         thread.join(timeout=_STOP_SECONDS)
+
+
+@contextmanager
+def run_app(
+    app: Any, host: str = "127.0.0.1", lifespan: Literal["auto", "on", "off"] = "auto"
+) -> Iterator[int]:
+    """Serve an ASGI app on a free port in a thread, and stop it on exit."""
+    with _running(app, host, lifespan) as (port, _):
+        yield port
 
 
 @contextmanager
@@ -241,9 +250,9 @@ def _started(
 
         litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
         try:
-            with run_app(proxy_server.app, host) as port:
+            with _running(proxy_server.app, host, "auto") as (port, thread):
                 if not registered():
                     raise RuntimeError("the metering hook is not installed after startup")
-                yield Serving(gateway, ledger, host, port, journal)
+                yield Serving(gateway, ledger, host, port, journal, thread.is_alive)
         finally:
             litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
