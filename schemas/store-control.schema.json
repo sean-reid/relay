@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "Actor": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ActorKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "Actor",
+      "type": "object"
+    },
+    "ActorKind": {
+      "enum": [
+        "owner",
+        "api",
+        "controller",
+        "router",
+        "worker",
+        "verifier",
+        "broker",
+        "lifecycle"
+      ],
+      "title": "ActorKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Whether every run in the store is held, and every span the store was held for.\n\n`spans` pairs when a pause started with when it ended, null while it lasts. They are in\norder and never overlap. The last one is open exactly when `paused` is true.",
+  "properties": {
+    "changed_at": {
+      "format": "date-time",
+      "title": "Changed At",
+      "type": "string"
+    },
+    "changed_by": {
+      "$ref": "#/$defs/Actor"
+    },
+    "paused": {
+      "title": "Paused",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "spans": {
+      "default": [],
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        ],
+        "type": "array"
+      },
+      "title": "Spans",
+      "type": "array"
+    },
+    "version": {
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "paused",
+    "changed_by",
+    "changed_at",
+    "version"
+  ],
+  "title": "StoreControl",
+  "type": "object"
+}
