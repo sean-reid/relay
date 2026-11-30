@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import os
 import signal
 import threading
 from collections.abc import Iterator
@@ -10,7 +11,9 @@ from types import FrameType
 
 from relay_controller.autopublish import AutoPublisher
 from relay_controller.candidate_scan import parse_command
+from relay_controller.channels import DASHBOARD_VARIABLE, pushover_from_environment
 from relay_controller.loop import DEFAULT_INTERVAL, run_loop
+from relay_controller.messages import join_link
 from relay_controller.notices import FileNotifier
 from relay_controller.scripted import ScriptedWorker, load_script
 from relay_publish.publish import refuse_option_like
@@ -47,6 +50,10 @@ def seconds(text: str) -> float:
 
 
 def add_loop_options(parser: argparse.ArgumentParser) -> None:
+    parser.epilog = (
+        "The owner's phone is told through Pushover when PUSHOVER_API_TOKEN and "
+        "PUSHOVER_USER_KEY are set; RELAY_DASHBOARD_URL is the address its links open."
+    )
     parser.add_argument(
         "--once", action="store_true", help="make one cycle over the live runs, then exit"
     )
@@ -69,6 +76,10 @@ def loop(args: argparse.Namespace) -> int:
     """Run the loop with the scripted worker for every run; returns the exit code."""
     script = load_script(args.script)
     refuse_option_like(args.remote)
+    dashboard = os.environ.get(DASHBOARD_VARIABLE)
+    if dashboard:
+        join_link(dashboard, "/")
+    channel = pushover_from_environment(os.environ)
     backend = open_backend(args.store)
     stopped = threading.Event()
 
@@ -94,6 +105,7 @@ def loop(args: argparse.Namespace) -> int:
                 scripted=True,
                 once=args.once,
                 interval=args.interval,
+                channel=channel,
             )
     finally:
         publisher.close()
