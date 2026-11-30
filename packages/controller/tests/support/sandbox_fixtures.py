@@ -1,21 +1,70 @@
 """Fixtures and probes shared by the tests that run real sandboxes."""
 
+import atexit
 import os
+import shutil
 import stat
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
-from relay_controller import sandbox_net
+from relay_controller import container, sandbox_labels, sandbox_net
 from relay_controller.dockerio import available, build_image, docker
 
 Run = Callable[..., tuple[int | None, str]]
+
+SESSION_LABEL = "relay.test-session"
+SESSION = uuid.uuid4().hex
+OWN = ("--filter", f"label={SESSION_LABEL}={SESSION}")
+SANDBOX_NAMES = "^relay-(run|hold|fwd|net)-"
+SOCKET_LIMIT = 100
+SHIM = Path(__file__).parent / "session_shim"
+_temp: list[Path | None] = []
+
+
+def session_temp() -> Path | None:
+    """The temporary directory this session's sandboxes put their `relay-sock-*` directories in,
+    or None when a unix socket under it would pass the path length limit."""
+    if not _temp:
+        directory = Path(tempfile.mkdtemp(prefix="rs-"))
+        if len(str(directory)) + len("/relay-sock-xxxxxxxx/gateway.sock") < SOCKET_LIMIT:
+            atexit.register(shutil.rmtree, directory, ignore_errors=True)
+            _temp.append(directory)
+        else:
+            directory.rmdir()
+            _temp.append(None)
+    return _temp[0]
+
+
+def session_env() -> dict[str, str]:
+    """What a child process needs to label what its sandboxes create with this session."""
+    path = os.pathsep.join([str(SHIM), *filter(None, [os.environ.get("PYTHONPATH")])])
+    env = {"PYTHONPATH": path, "RELAY_TEST_LABEL": f"{SESSION_LABEL}={SESSION}"}
+    if temp := session_temp():
+        env["TMPDIR"] = str(temp)
+    return env
+
+
+def labelled(labels: Mapping[str, str] | None = None) -> list[str]:
+    return sandbox_labels.label_options({**(labels or {}), SESSION_LABEL: SESSION})
+
+
+@pytest.fixture(autouse=True)
+def own_session(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a docker test, label what the sandbox creates with this session and put its socket
+    directories under the session's temporary directory."""
+    if request.node.get_closest_marker("docker") is not None:
+        monkeypatch.setattr(container, "label_options", labelled)
+        monkeypatch.setattr(sandbox_net, "label_options", labelled)
+        if temp := session_temp():
+            monkeypatch.setattr(tempfile, "tempdir", str(temp))
 
 
 def sandbox_image() -> str:
@@ -54,11 +103,31 @@ def net_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
     return mode
 
 
+def socket_directories() -> set[Path]:
+    """The `relay-sock-*` directories of this session, or of the machine when it has none."""
+    return set((session_temp() or Path(tempfile.gettempdir())).rglob("relay-sock-*"))
+
+
 def leftovers() -> list[str]:
-    containers = docker("ps", "--all", "--quiet", "--filter", "label=relay.sandbox=1")
-    networks = docker("network", "ls", "--quiet", "--filter", "label=relay.sandbox=1")
-    sockets = Path(tempfile.gettempdir()).glob("relay-sock-*")
-    return [*containers.split(), *networks.split(), *map(str, sockets)]
+    containers = docker("ps", "--all", "--quiet", *OWN)
+    networks = docker("network", "ls", "--quiet", *OWN)
+    return [*containers.split(), *networks.split(), *map(str, socket_directories())]
+
+
+def named_leftovers() -> list[str]:
+    """Sandbox containers and networks by name that this session owns or that carry no session
+    label; another session's are not listed."""
+    label = f' {{{{.Label "{SESSION_LABEL}"}}}}'
+    listings = (
+        docker(
+            "ps", "--all", "--filter", f"name={SANDBOX_NAMES}", "--format", "{{.Names}}" + label
+        ),
+        docker(
+            "network", "ls", "--filter", f"name={SANDBOX_NAMES}", "--format", "{{.Name}}" + label
+        ),
+    )
+    rows = [line.partition(" ") for listing in listings for line in listing.splitlines()]
+    return [name for name, _, owner in rows if owner in ("", SESSION)]
 
 
 def snapshot(root: Path) -> dict[str, str]:
@@ -105,7 +174,7 @@ def first(*filters: str, kind: str = "ps") -> str:
         if kind == "network"
         else ("ps", "--format", "{{.Names}}")
     )
-    names = docker(*command, *filters).split()
+    names = docker(*command, *OWN, *filters).split()
     return names[0] if names else ""
 
 

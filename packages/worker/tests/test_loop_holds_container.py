@@ -27,7 +27,7 @@ from kill_support import (
 )
 from kill_support import provider as provider
 from kill_support import workers as workers
-from sandbox_fixtures import leftovers
+from sandbox_fixtures import OWN, leftovers
 from sandbox_fixtures import net_mode as net_mode
 
 from relay_controller.dockerio import docker
@@ -150,7 +150,7 @@ def exists(name: str) -> bool:
 def test_the_periodic_sweep_removes_this_stores_orphans_and_keeps_everything_else(
     docker_image: str, tmp_path: Path
 ) -> None:
-    assert docker("ps", "--all", "--quiet", "--filter", f"label={SANDBOX}=1") == ""
+    assert docker("ps", "--all", "--quiet", *OWN) == ""
     mine = store_label(tmp_path / "store")
     now = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
     said: list[str] = []
@@ -176,4 +176,4 @@ def test_the_periodic_sweep_removes_this_stores_orphans_and_keeps_everything_els
     finally:
         for name in made:
             docker("rm", "--force", "--volumes", name, check=False)
-    assert docker("ps", "--all", "--quiet", "--filter", f"label={SANDBOX}=1") == ""
+    assert docker("ps", "--all", "--quiet", *OWN) == ""

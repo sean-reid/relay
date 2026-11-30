@@ -14,6 +14,14 @@ from typing import Any
 
 import pytest
 from journal_support import KEY, WAIT_SECONDS, Holding
+from sandbox_fixtures import (
+    OWN,
+    SOCKET_LIMIT,
+    named_leftovers,
+    session_env,
+    session_temp,
+    socket_directories,
+)
 from scripted import agent_answers
 
 from relay_controller.dockerio import docker
@@ -38,26 +46,25 @@ ANSWERED = 11_722_000
 RESERVED = 21_310_000
 CONSOLE_SCRIPT = Path(sys.executable).parent / "relay-worker"
 
-LABEL = ("--filter", "label=relay.sandbox=1")
-SANDBOX_NAMES = "^relay-(run|hold|fwd|net)-"
-SOCKET_LIMIT = 100
-
 
 def sandbox_objects() -> tuple[set[str], set[str]]:
-    """The ids of every container and network the sandbox labels."""
-    containers = docker("ps", "--all", "--quiet", *LABEL).split()
-    networks = docker("network", "ls", "--quiet", *LABEL).split()
+    """The ids of every container and network of this session's sandboxes."""
+    containers = docker("ps", "--all", "--quiet", *OWN).split()
+    networks = docker("network", "ls", "--quiet", *OWN).split()
     return set(containers), set(networks)
 
 
 def relay_directories() -> set[Path]:
-    return set(Path(tempfile.gettempdir()).glob("relay-sock-*"))
+    return socket_directories()
 
 
 def own_temp() -> Path | None:
-    """A temporary directory for the worker alone, or None when a unix socket under it would pass
-    the path length limit, in which case the worker keeps the system one."""
-    directory = Path(tempfile.mkdtemp(prefix="relay-worker-test-"))
+    """A temporary directory for the worker alone inside the session's, or None when a unix socket
+    under it would pass the path length limit, in which case the worker uses the session's."""
+    parent = session_temp()
+    if parent is None:
+        return None
+    directory = Path(tempfile.mkdtemp(prefix="w-", dir=parent))
     if len(str(directory)) + len("/relay-sock-xxxxxxxx/gateway.sock") < SOCKET_LIMIT:
         return directory
     directory.rmdir()
@@ -92,9 +99,7 @@ def snapshot() -> tuple[set[str], set[str], set[Path]]:
 def provider(
     docker_image: str, net_mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[tuple[Holding, str]]:
-    assert docker("ps", "--all", "--quiet", "--filter", f"name={SANDBOX_NAMES}") == "", (
-        "sandbox containers exist"
-    )
+    assert named_leftovers() == [], "sandbox containers exist"
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", KEY)
     fake = Holding()
     fake.script = agent_answers(WRITE_REACH, REPORT)
@@ -148,4 +153,4 @@ def wait_until(condition: Callable[[], object], what: str, seconds: float | None
 
 
 def child_env(temp: Path | None) -> dict[str, str]:
-    return {**os.environ, **({"TMPDIR": str(temp)} if temp else {})}
+    return {**os.environ, **session_env(), **({"TMPDIR": str(temp)} if temp else {})}
