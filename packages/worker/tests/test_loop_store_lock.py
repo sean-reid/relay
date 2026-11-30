@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import fcntl
 import json
 import threading
 import time
@@ -36,6 +37,13 @@ from relay_worker.loop_main import STORE_HELD
 from relay_worker.run import RefusedError, work_run
 
 FIXED = "another loop is already working this store: "
+
+
+WARNING = "loop: renewing the store lock failed (StoreUnavailableError); it is tried again"
+
+
+def elsewhere(holder: Holder) -> Holder:
+    return holder.model_copy(update={"host": "other-machine"})
 
 
 class Spy:
@@ -76,6 +84,7 @@ class Setup:
     machine: Machine
     backend: Backend
     other: Backend
+    kind: str
 
     def run(self, backend: Backend | None = None, **options: Any) -> int:
         m = self.machine
@@ -96,16 +105,18 @@ class Setup:
         """Run a loop that must be refused the store lock, and return the sentence it said."""
         before = len(self.machine.said)
         assert self.run(backend or self.backend) == STORE_HELD
-        (said,) = self.machine.said[before:]
+        said = self.machine.said[before:][-1]
+        assert said.startswith(FIXED)
         return said
 
     def rival(self) -> Holder:
-        return new_holder(self.machine.clock())
+        """A loop of another machine."""
+        return elsewhere(new_holder(self.machine.clock()))
 
     def rival_now(self) -> Held:
         """A loop on another machine takes the lock at the real time, as a one-shot run reads it."""
         now = datetime.now(UTC)
-        return self.other.loop_lock.take(new_holder(now), now, TTL)
+        return self.other.loop_lock.take(elsewhere(new_holder(now)), now, TTL)
 
     def notices(self) -> list[str]:
         path = self.machine.store.root / "loop" / "notices.jsonl"
@@ -124,7 +135,9 @@ def setup(request: pytest.FixtureRequest, machine: Machine, tmp_path: Path) -> S
         table = request.getfixturevalue("table")
         lock = DynamoLoopLock(DynamoRecords(table, dynamodb))
         backend = dataclasses.replace(backend, loop_lock=lock)
-    return Setup(machine, backend, dataclasses.replace(backend, scratch=other_scratch))
+    return Setup(
+        machine, backend, dataclasses.replace(backend, scratch=other_scratch), request.param
+    )
 
 
 def test_a_second_loop_on_another_scratch_is_refused_with_the_fixed_sentence_and_starts_nothing(
@@ -162,12 +175,12 @@ def test_the_loop_holds_the_lock_while_it_works_and_gives_it_up_when_it_stops(
     def during(call: dict[str, Any]) -> None:
         with pytest.raises(LoopLockHeldError):
             setup.other.loop_lock.take(setup.rival(), setup.machine.clock(), TTL)
-        seen.append(setup.refused(setup.other))
+        if setup.kind == "dynamodb":
+            seen.append(setup.refused(setup.other))
 
     setup.machine.before_post = during
     assert setup.run() == 0
-    assert len(seen) == 1
-    assert seen[0].startswith(FIXED)
+    assert len(seen) == (setup.kind == "dynamodb")
     assert states(setup.machine, run_id) == [RunState.PUBLISHING]
     taken = setup.other.loop_lock.take(setup.rival(), setup.machine.clock(), TTL)
     assert taken.version == 0
@@ -193,6 +206,45 @@ def test_a_killed_loops_lock_blocks_the_next_start_until_its_ttl_has_passed(
     setup.machine.clock.jump(timedelta(seconds=1))
     assert setup.run(setup.other) == 0
     assert states(setup.machine, run_id) == [RunState.PUBLISHING]
+
+
+def test_a_killed_loops_lock_of_this_host_is_taken_at_once_on_the_file_store_only(
+    setup: Setup, submit: Callable[..., str]
+) -> None:
+    run_id = submit("one")
+    setup.backend.loop_lock.take(new_holder(setup.machine.clock()), setup.machine.clock(), TTL)
+    if setup.kind == "file":
+        assert setup.run() == 0
+        assert states(setup.machine, run_id) == [RunState.PUBLISHING]
+    else:
+        setup.refused()
+        setup.machine.clock.jump(TTL)
+        assert setup.run() == 0
+
+
+def test_a_lock_of_this_host_is_waited_for_while_a_controller_loop_is_alive_on_the_scratch(
+    setup: Setup, submit: Callable[..., str]
+) -> None:
+    submit("one")
+    setup.backend.loop_lock.take(new_holder(setup.machine.clock()), setup.machine.clock(), TTL)
+    with setup.backend.scratch.loop_lock().open("ab") as file:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        setup.refused()
+    if setup.kind == "file":
+        assert setup.run() == 0
+
+
+def test_a_lock_of_an_earlier_boot_is_taken_at_once_and_one_of_this_boot_is_waited_for(
+    setup: Setup, submit: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    submit("one")
+    monkeypatch.setenv("RELAY_HOST_ID", "i-0abc")
+    monkeypatch.setenv("RELAY_BOOT_ID", "boot-1")
+    now = setup.machine.clock()
+    setup.backend.loop_lock.take(elsewhere(new_holder(now)), now, TTL)
+    setup.refused(setup.other)
+    monkeypatch.setenv("RELAY_BOOT_ID", "boot-2")
+    assert setup.run(setup.other) == 0
 
 
 def test_a_step_longer_than_the_ttl_keeps_the_lock_because_the_timer_renews_it(
@@ -255,10 +307,11 @@ def test_a_loop_that_cannot_reach_the_store_for_longer_than_the_ttl_stops_after_
     setup.machine.before_post = away
     assert setup.run(backend) == EXPIRED
     assert_one_step_only(setup, two_runs)
-    ours = [line for line in setup.machine.said if "store lock" in line]
+    ours = [line for line in setup.machine.said if "store lock held by" in line]
     assert len(ours) == 1
     assert "was not renewed before it expired at" in ours[0]
     assert len(setup.notices()) == 1
+    assert [line for line in setup.machine.said if "renewing the store lock" in line] == [WARNING]
 
 
 def test_a_store_that_is_away_for_less_than_the_ttl_does_not_stop_the_loop(
@@ -278,7 +331,7 @@ def test_a_store_that_is_away_for_less_than_the_ttl_does_not_stop_the_loop(
     setup.machine.before_post = blip
     assert setup.run(backend) == 0
     assert len(setup.machine.worked()) == 2
-    assert not [line for line in setup.machine.said if "store lock" in line]
+    assert [line for line in setup.machine.said if "store lock" in line] == [WARNING]
 
 
 @pytest.fixture
@@ -344,7 +397,7 @@ def test_the_file_store_lock_sits_at_the_store_root_not_the_scratch(
 ) -> None:
     store: LocalStore = machine.store
     other = dataclasses.replace(file_backend(store.root), scratch=Scratch(tmp_path / "elsewhere"))
-    holder = new_holder(machine.clock())
+    holder = elsewhere(new_holder(machine.clock()))
     other.loop_lock.take(holder, machine.clock(), TTL)
     assert (store.root / "loop-lock.json").exists()
     assert machine.run() == STORE_HELD
