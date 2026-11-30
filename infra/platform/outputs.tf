@@ -10,7 +10,21 @@ output "dashboard_domain" {
 
 output "dashboard_url" {
   description = "HTTPS address of the dashboard, for RELAY_DASHBOARD_URL."
-  value       = "https://${aws_cloudfront_distribution.dashboard.domain_name}/"
+  value       = "${local.dashboard_origin}/"
+}
+
+output "dashboard_cname_target" {
+  description = "Where the dashboard_domain CNAME record points."
+  value       = aws_cloudfront_distribution.dashboard.domain_name
+}
+
+output "dashboard_certificate_validation" {
+  description = "DNS record that validates the dashboard certificate; empty without dashboard_domain."
+  value = local.dashboard_custom ? tomap({
+    name  = tolist(aws_acm_certificate.dashboard[0].domain_validation_options)[0].resource_record_name
+    type  = tolist(aws_acm_certificate.dashboard[0].domain_validation_options)[0].resource_record_type
+    value = tolist(aws_acm_certificate.dashboard[0].domain_validation_options)[0].resource_record_value
+  }) : tomap({})
 }
 
 output "dashboard_bucket" {

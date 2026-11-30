@@ -1,5 +1,5 @@
 locals {
-  dashboard_origin = "https://${aws_cloudfront_distribution.dashboard.domain_name}"
+  dashboard_origin = "https://${local.dashboard_live ? var.dashboard_domain : aws_cloudfront_distribution.dashboard.domain_name}"
 
   api_scopes = {
     read  = "runs:read"

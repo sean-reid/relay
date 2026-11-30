@@ -120,6 +120,28 @@ variable "cli_callback_url" {
   }
 }
 
+variable "dashboard_domain" {
+  description = "Host name to serve the dashboard on, such as dashboard.example.com. Empty keeps the CloudFront address."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.dashboard_domain == "" || (length(var.dashboard_domain) <= 64 && can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.dashboard_domain)))
+    error_message = "dashboard_domain must be a host name of at least two lowercase labels, up to 64 characters, with no scheme and no trailing dot."
+  }
+}
+
+variable "dashboard_domain_live" {
+  description = "Serve the dashboard on dashboard_domain. Set it once the certificate's validation record is in DNS and the certificate is issued."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.dashboard_domain_live || var.dashboard_domain != ""
+    error_message = "dashboard_domain_live needs dashboard_domain."
+  }
+}
+
 variable "log_retention_days" {
   description = "Retention for every CloudWatch log group, in days."
   type        = number
