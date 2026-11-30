@@ -1,59 +1,18 @@
 """Limits that hold across invocations: earlier spend in the store counts against a new gateway."""
 
-import itertools
 import os
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from spend_support import fresh_month, leave
 
 from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
-from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence, evidence_name
+from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence
 from relay_store.local import LocalStore
-from relay_worker.models import Evidence
 from relay_worker.spend import DamagedEvidenceError, prior_spend
-
-_MONTHS = itertools.count()
-
-
-def leave(
-    store: LocalStore,
-    owner: str,
-    task: str,
-    attempt: int,
-    *,
-    settled: int,
-    month: str | None,
-    held: int = 0,
-) -> Path:
-    """Write an evidence file the way a worker does, under a run directory of the store."""
-    directory = store.root / "runs" / owner / "evidence" / evidence_name(owner)
-    directory.mkdir(parents=True, exist_ok=True)
-    evidence = Evidence(
-        run_id=owner,
-        task_id=task,
-        attempt_id=f"{task}-{attempt}",
-        number=attempt,
-        model="claude-sonnet-5-5",
-        effort="medium",
-        max_output_tokens=1,
-        max_turns=1,
-        outcome="candidate",
-        month=month,
-        ledger_nanos=settled,
-        held_nanos=held,
-    )
-    path = directory / f"{evidence_name(f'{task}-{attempt}')}.json"
-    path.write_text(evidence.model_dump_json())
-    return path
-
-
-def fresh_month() -> str:
-    """A month no other test in this module's shared ledger has used."""
-    n = next(_MONTHS)
-    return f"{2040 + n // 12}-{n % 12 + 1:02d}"
 
 
 @pytest.fixture
