@@ -39,6 +39,12 @@ from relay_publish.publish import (
 from relay_publish.stack_pulls import NothingToMergeError, StackPulls, _contains, push_plain
 
 S = MilestoneState
+REMOVED = "the integration branch was removed from the remote; nothing was pushed"
+CLOSED_MILESTONE = "the milestone's pull request was closed without merging; nothing was pushed"
+MERGED_BY_HAND = (
+    "the milestone's pull request was merged by hand, so the integration branch does not hold "
+    "the commit relay built; nothing was pushed"
+)
 
 
 @dataclass(frozen=True)
@@ -78,7 +84,7 @@ def land_step(
     landing = _Landing(repo, remote, run, stack, text, pulls, env, now)
     head = landing.head(stack.integration_branch)
     if head is None:
-        return landing.restore_integration()
+        return landing.without_integration(milestones)
     if stack.integration_head is None:
         return landing.adopt_integration(head)
     failed = tuple(m.milestone_id for m in milestones if m.state is S.FAILED)
@@ -100,13 +106,11 @@ def land_step(
                 text,
                 milestones,
                 frozenset(empty),
+                settled=front is None,
             )
             if isinstance(index, Stepped):
                 return index
-            if index.empty - empty:
-                empty |= index.empty
-                continue
-            url = index.url
+            url = index
         if front is None:
             if url:
                 return Published(url, failed, tuple(sorted(empty)))
@@ -156,10 +160,23 @@ class _Landing:
     def holds(self, head: str, commit: str) -> bool:
         return head == commit or _contains(self.repo, head, commit)
 
-    def restore_integration(self) -> Stepped:
-        commit = self.local(self.stack.integration_head or self.run.source_commit, "the commit")
-        push_plain(self.repo, self.remote, commit, self.stack.integration_branch, self.env)
-        return Stepped(Action.INTEGRATION_PUSHED, {"integration_head": commit})
+    def without_integration(self, milestones: Sequence[MilestoneRecord]) -> Step:
+        """The integration branch is not on the remote. It is pushed only before relay has
+        recorded advancing it; later, a branch the owner removed after merging the index ends
+        the run from its records, and any other removal is refused."""
+        if self.stack.integration_head is None:
+            commit = self.local(self.run.source_commit, "the source commit")
+            push_plain(self.repo, self.remote, commit, self.stack.integration_branch, self.env)
+            return Stepped(Action.INTEGRATION_PUSHED, {"integration_head": commit})
+        failed = tuple(m.milestone_id for m in milestones if m.state is S.FAILED)
+        if all(m.state in (S.MERGED, S.FAILED) for m in milestones):
+            merged = any(m.state is S.MERGED for m in milestones)
+            index = self.stack.index_pull_request
+            if not merged:
+                return NothingLanded(failed)
+            if index is not None:
+                return Published(index.url, failed)
+        raise RefusedError(REMOVED)
 
     def adopt_integration(self, head: str) -> Stepped:
         if head != self.run.source_commit:
@@ -184,13 +201,16 @@ class _Landing:
 
     def start(self, record: MilestoneRecord) -> Stepped | _Added:
         assert record.head is not None
+        milestone = _named(self.text, record.milestone_id)
         branch = milestone_branch(self.run.run_id, record.milestone_id)
         commit = self.local(record.head, "the milestone head")
         if self.head(branch) != commit:
             push_plain(self.repo, self.remote, commit, branch, self.env)
-        return self.open_milestone(record, branch)
+        return self.open_milestone(record, branch, milestone)
 
-    def open_milestone(self, record: MilestoneRecord, branch: str) -> Stepped | _Added:
+    def open_milestone(
+        self, record: MilestoneRecord, branch: str, milestone: stacktext.MilestoneText
+    ) -> Stepped | _Added:
         integration = self.stack.integration_branch
         found = self.pulls.find(self.run.repository, branch, integration)
         taken = next(
@@ -205,7 +225,6 @@ class _Landing:
         if mine is not None and mine.state is PullState.CLOSED:
             raise RefusedError(f"{mine.url} was closed without merging; nothing was opened")
         if mine is None:
-            milestone = _named(self.text, record.milestone_id)
             try:
                 mine = self.pulls.open_pull(
                     self.run.repository,
@@ -233,24 +252,27 @@ class _Landing:
         assert record.pull_request is not None
         merged = self.local(record.merged_head, "the merged commit")
         integration = self.stack.integration_branch
-        if self.stack.integration_head != merged:
-            if not self.holds(head, merged):
-                push_plain(self.repo, self.remote, merged, integration, self.env)
-            return Stepped(Action.INTEGRATION_ADVANCED, {"integration_head": merged})
-        if not self.holds(head, merged):
-            raise RefusedError(f"{integration} no longer holds {merged}; nothing was pushed")
         number = record.pull_request.number
         pull = self.pulls.pull(self.run.repository, number)
-        if pull.merged or pull.state is PullState.MERGED:
-            when = _moment(pull.merged_at) or self.now()
+        holds = self.holds(head, merged)
+        shown = pull.merged or pull.state is PullState.MERGED
+        if shown and not holds:
+            raise RefusedError(MERGED_BY_HAND)
+        if pull.state is PullState.CLOSED and not shown:
+            raise RefusedError(CLOSED_MILESTONE)
+        if self.stack.integration_head != merged:
+            if not holds:
+                push_plain(self.repo, self.remote, merged, integration, self.env)
+            return Stepped(Action.INTEGRATION_ADVANCED, {"integration_head": merged})
+        if shown:
             return Stepped(
                 Action.MILESTONE_MERGED,
                 milestone_id=record.milestone_id,
-                milestone_changes={"merged_at": when},
+                milestone_changes={"merged_at": _moment(pull.merged_at) or self.now()},
                 target_state=S.MERGED,
             )
-        if pull.state is PullState.CLOSED:
-            raise RefusedError(f"{pull.url} was closed without merging")
+        if not holds:
+            raise RefusedError(f"{integration} no longer holds {merged}; nothing was pushed")
         return Waiting(
             WaitKind.UNMERGED,
             f"{pull.url} is not shown merged though {integration} holds {merged}",

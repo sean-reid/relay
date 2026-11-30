@@ -92,14 +92,27 @@ def test_a_milestone_with_no_record_reads_as_waiting() -> None:
     assert "- `m1`: Add m1, waiting\n" in stacktext.index_body(RUN_ID, text("m1"), [])
 
 
-def test_an_empty_milestone_says_so_and_is_read_back_from_the_body() -> None:
-    names = text("m1", "m2")
+def test_an_empty_milestone_says_so() -> None:
     records = [record("m1", S.MERGED), record("m2", S.CHECKED)]
-    body = stacktext.index_body(RUN_ID, names, records, frozenset({"m2"}))
+    body = stacktext.index_body(RUN_ID, text("m1", "m2"), records, frozenset({"m2"}))
     assert "- `m2`: Add m2, adds nothing, already in the branch\n" in body
-    assert stacktext.carried_empty(body, names) == {"m2"}
-    assert stacktext.carried_empty(body.replace("\n", "\r\n"), names) == {"m2"}
-    assert stacktext.carried_empty(stacktext.index_body(RUN_ID, names, records), names) == set()
+
+
+def test_bodies_match_across_line_endings_and_trailing_whitespace() -> None:
+    body = stacktext.index_body(RUN_ID, text("m1"), [record("m1", S.CHECKED)])
+    assert stacktext.same_body(body.rstrip().replace("\n", "\r\n"), body)
+    assert stacktext.same_body(body.replace("waiting", "waiting  ").replace("next", "next "), body)
+    assert not stacktext.same_body(body.replace("next", "merged"), body)
+
+
+def test_ignored_milestones_are_left_out_of_the_comparison() -> None:
+    both = text("m1", "m2")
+    records = [record("m1", S.CHECKED), record("m2", S.CHECKED)]
+    plain = stacktext.index_body(RUN_ID, both, records)
+    marked = stacktext.index_body(RUN_ID, both, records, frozenset({"m2"}))
+    assert not stacktext.same_body(plain, marked)
+    assert stacktext.same_body(plain, marked, ["m2"])
+    assert not stacktext.same_body(plain, marked, ["m1"])
 
 
 def test_a_follow_up_names_the_index_it_follows() -> None:

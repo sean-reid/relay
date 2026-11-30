@@ -99,12 +99,18 @@ def index_body(
     return "\n".join(lines)
 
 
-def carried_empty(body: str, text: LandingText) -> frozenset[str]:
-    """The milestones an earlier body already reported as adding nothing."""
-    lines = set(body.replace("\r\n", "\n").splitlines())
-    return frozenset(
-        milestone.id for milestone in text.milestones if _line(milestone, None, True) in lines
-    )
+def same_body(live: str, wanted: str, ignore: Sequence[str] = ()) -> bool:
+    """Whether two bodies match with line endings and trailing whitespace set aside.
+
+    The lines of the milestones in `ignore` are left out of the comparison.
+    """
+    marks = tuple(f"- `{name}`: " for name in ignore)
+
+    def lines(body: str) -> list[str]:
+        kept = body.replace("\r\n", "\n").rstrip().splitlines()
+        return [line.rstrip() for line in kept if not (marks and line.startswith(marks))]
+
+    return lines(live) == lines(wanted)
 
 
 def _line(milestone: MilestoneText, record: MilestoneRecord | None, empty: bool) -> str:

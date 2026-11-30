@@ -1,218 +1,27 @@
-import subprocess
-from collections.abc import Iterator
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_github import TOKEN, FakeGitHub
+from fake_github import FakeGitHub
 
-from relay_domain.acceptance import CheckAdapter, CheckOutcome
-from relay_domain.stacking import MilestoneRecord, MilestoneState, StackRecord
-from relay_domain.tasks import CheckRecord
-from relay_publish.github_app import GitHubApp
-from relay_publish.landing import LandingRun, land_step
+from relay_domain.stacking import MilestoneState
 from relay_publish.landing_index import sha256
 from relay_publish.landing_result import (
     Action,
     NothingLanded,
     Published,
-    Step,
     Stepped,
     Waiting,
     WaitKind,
-    stack_after,
 )
 from relay_publish.publish import RefusedError
-from relay_publish.stacktext import LandingText, MilestoneText
-from relay_store.stack import move_milestone, next_version
+from relay_store.stack import move_milestone
 
-REPOSITORY = "sean-reid/relay"
 RUN_ID = "abcd1234-0001"
 AT = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
 INTEGRATION = f"relay/run-{RUN_ID[:8]}/integration"
 A = Action
-
-
-def _git(directory: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-C", str(directory), *args], capture_output=True, text=True, check=True
-    )
-    return done.stdout.strip()
-
-
-class MemoryStack:
-    """Milestone records saved the way the real stores save them: compare, then bump."""
-
-    def __init__(self) -> None:
-        self.records: dict[str, MilestoneRecord] = {}
-
-    def save_milestone(
-        self, record: MilestoneRecord, expected_version: int | None
-    ) -> MilestoneRecord:
-        held = self.records[record.milestone_id]
-        assert held.version == expected_version
-        saved = record.model_copy(update={"version": next_version(expected_version)})
-        self.records[record.milestone_id] = saved
-        return saved
-
-
-class LandingWorld:
-    """A bare repository behind the fake GitHub, a clone that builds commits, and the records."""
-
-    def __init__(self, root: Path, github: FakeGitHub) -> None:
-        self.github = github
-        self.bare = root / "remote.git"
-        self.work = root / "work"
-        subprocess.run(["git", "init", "--quiet", "--bare", str(self.bare)], check=True)
-        subprocess.run(["git", "init", "--quiet", str(self.work)], check=True)
-        self.git("remote", "add", "origin", str(self.bare))
-        self.source = self.commit("base")
-        self.push(self.source, "main")
-        github.attach(REPOSITORY, self.bare)
-        self.pulls = GitHubApp(TOKEN, github.url, github.clock.sleep)
-        self.run = LandingRun(RUN_ID, REPOSITORY, "main", self.source)
-        self.stack = StackRecord(
-            schema_version="1.0",
-            run_id=RUN_ID,
-            version=0,
-            updated_at=AT,
-            integration_branch=INTEGRATION,
-        )
-        self.store = MemoryStack()
-        self.text = LandingText("add the parser and the printer", ())
-        self.tip = self.source
-
-    def git(self, *args: str) -> str:
-        return _git(self.work, *args)
-
-    def commit(self, name: str, parent: str | None = None) -> str:
-        if parent:
-            self.git("checkout", "--quiet", "--detach", parent)
-        (self.work / name).write_text(name)
-        self.git("add", name)
-        self.git("commit", "--quiet", "--message", name)
-        return self.git("rev-parse", "HEAD")
-
-    def name(self, milestone_id: str) -> None:
-        text = MilestoneText(milestone_id, f"Add {milestone_id}")
-        self.text = LandingText(self.text.summary, (*self.text.milestones, text))
-
-    def milestone(self, name: str, head: str | None = None) -> MilestoneRecord:
-        """A checked milestone built on the integration tip so far, with its merged commit."""
-        head = head or self.commit(f"{name}.txt", self.source)
-        merged = head
-        if self.tip != self.source:
-            self.git("checkout", "--quiet", "--detach", self.tip)
-            self.git("merge", "--quiet", "--no-ff", "--message", f"merge {name}", head)
-            merged = self.git("rev-parse", "HEAD")
-        base, self.tip = self.tip, merged
-        self.name(name)
-        passed = CheckRecord(
-            check_id="tests",
-            version=1,
-            adapter=CheckAdapter.COMMAND,
-            outcome=CheckOutcome.PASSED,
-            commit=merged,
-        )
-        return MilestoneRecord(
-            schema_version="1.0",
-            run_id=RUN_ID,
-            milestone_id=name,
-            state=MilestoneState.CHECKED,
-            version=0,
-            updated_at=AT,
-            head=head,
-            base=base,
-            merged_head=merged,
-            checks=(passed,),
-        )
-
-    def failed(self, name: str) -> MilestoneRecord:
-        self.name(name)
-        return MilestoneRecord(
-            schema_version="1.0",
-            run_id=RUN_ID,
-            milestone_id=name,
-            state=MilestoneState.FAILED,
-            version=0,
-            updated_at=AT,
-            problem="the build broke on a secret detail",
-        )
-
-    def records(self, *milestones: MilestoneRecord) -> None:
-        self.store.records = {record.milestone_id: record for record in milestones}
-
-    def step(self) -> Step:
-        return land_step(
-            repo=self.work,
-            remote=str(self.bare),
-            run=self.run,
-            stack=self.stack,
-            milestones=tuple(self.store.records.values()),
-            text=self.text,
-            pulls=self.pulls,
-            env=None,
-            now=lambda: AT,
-        )
-
-    def apply(self, step: Stepped) -> None:
-        if step.stack_changes:
-            saved = stack_after(self.stack, step, AT)
-            self.stack = saved.model_copy(update={"version": self.stack.version + 1})
-        if step.target_state is not None:
-            assert step.milestone_id is not None
-            move_milestone(
-                self.store,  # type: ignore[arg-type]
-                self.store.records[step.milestone_id],
-                step.target_state,
-                AT,
-                **step.milestone_changes,
-            )
-
-    def drive(self, limit: int = 60) -> list[Step]:
-        """Step and store until a result that is not `Stepped`; every step, the last included."""
-        seen: list[Step] = []
-        for _ in range(limit):
-            step = self.step()
-            seen.append(step)
-            if not isinstance(step, Stepped):
-                return seen
-            self.apply(step)
-        raise AssertionError("landing did not settle")
-
-    def state(self, name: str) -> MilestoneState:
-        return self.store.records[name].state
-
-    def branches(self) -> dict[str, str]:
-        listing = _git(self.bare, "for-each-ref", "--format=%(refname:short) %(objectname)")
-        return {line.split()[0]: line.split()[1] for line in listing.splitlines()}
-
-    def pull_list(self) -> list[tuple[int, str, str, str]]:
-        return [
-            (p["number"], p["branch"], p["base"], "merged" if p["merged_at"] else p["state"])
-            for p in self.github.pulls
-        ]
-
-    def snapshot(self) -> tuple[Any, ...]:
-        bodies = [(p["number"], p["body"], p["title"]) for p in self.github.pulls]
-        return (self.branches(), self.pull_list(), bodies, dict(self.github.comments))
-
-    def sync(self) -> None:
-        self.pulls.find(REPOSITORY, INTEGRATION, "main")
-
-    def push(self, commit: str, branch: str) -> None:
-        self.git("push", "--quiet", "origin", f"{commit}:refs/heads/{branch}")
-
-    def patches(self) -> int:
-        return len([seen for seen in self.github.requests if seen.method == "PATCH"])
-
-
-@pytest.fixture
-def world(tmp_path: Path, github: FakeGitHub) -> Iterator[LandingWorld]:
-    made = LandingWorld(tmp_path, github)
-    yield made
-    made.pulls.close()
+LandingWorld = Any
 
 
 def milestone_branch(name: str) -> str:
@@ -284,10 +93,8 @@ def test_three_milestones_land_one_step_at_a_time(world: LandingWorld) -> None:
     assert "merge commit" in index["body"]
 
 
-def test_a_repeated_step_returns_the_same_change_and_sends_nothing_again(
-    world: LandingWorld,
-) -> None:
-    three(world)
+def settle(world: LandingWorld) -> Any:
+    """Step to the end, calling every step twice with the same records."""
     for _ in range(60):
         first = world.step()
         before = world.snapshot()
@@ -295,7 +102,7 @@ def test_a_repeated_step_returns_the_same_change_and_sends_nothing_again(
         again = world.step()
         if not isinstance(first, Stepped):
             assert again == first
-            break
+            return first
         assert isinstance(again, Stepped)
         assert (again.stack_changes, again.milestone_id, again.milestone_changes) == (
             first.stack_changes,
@@ -306,10 +113,58 @@ def test_a_repeated_step_returns_the_same_change_and_sends_nothing_again(
         assert world.snapshot() == before
         assert not [s for s in world.github.requests[sent:] if s.method in ("POST", "PATCH")]
         world.apply(first)
-    else:
-        raise AssertionError("landing did not settle")
+    raise AssertionError("landing did not settle")
+
+
+def test_a_repeated_step_returns_the_same_change_and_sends_nothing_again(
+    world: LandingWorld,
+) -> None:
+    three(world)
+    assert isinstance(settle(world), Published)
     assert len(world.github.pulls) == 4
     assert world.patches() == 2
+
+
+def test_a_repeat_on_the_empty_milestone_path(world: LandingWorld) -> None:
+    first = world.milestone("m1")
+    world.records(first, world.milestone("m2", head=first.head))
+    last = settle(world)
+    assert last == Published(world.github.pulls[1]["html_url"], (), ("m2",))
+    assert len(world.github.pulls) == 2
+
+
+def test_a_repeat_on_the_follow_up_index(world: LandingWorld) -> None:
+    world.records(world.milestone("m1"), world.milestone("m2"))
+    landed(world, "m1")
+    world.push(world.stack.integration_head, "main")
+    world.sync()
+    last = settle(world)
+    assert last == Published(world.github.pulls[3]["html_url"])
+    assert len(world.github.pulls) == 4
+
+
+def test_a_repeat_after_the_stack_change_was_stored_and_the_milestone_move_was_not(
+    world: LandingWorld,
+) -> None:
+    world.records(world.milestone("m1"), world.milestone("m2"))
+    for _ in range(3):
+        world.apply(world.step())
+    assert world.stack.integration_head == world.store.records["m1"].merged_head
+    assert world.state("m1") is MilestoneState.PUBLISHED
+    assert isinstance(settle(world), Published)
+
+
+def test_a_repeat_after_the_milestone_move_was_stored_and_the_stack_change_was_not(
+    world: LandingWorld,
+) -> None:
+    world.records(world.milestone("m1"), world.milestone("m2"))
+    world.apply(world.step())
+    world.apply(world.step())
+    record = world.store.records["m1"]
+    world.push(record.merged_head, INTEGRATION)
+    move_milestone(world.store, record, MilestoneState.MERGED, AT, merged_at=AT)
+    assert world.stack.integration_head == world.source
+    assert isinstance(settle(world), Published)
 
 
 def test_a_diverged_integration_branch_is_refused_and_nothing_moves(world: LandingWorld) -> None:
