@@ -105,8 +105,8 @@ def run_loop(
     never stops the loop. `before_carry` may hold a run back from its next carry until a time;
     a run a carry would stop for its deadline is carried regardless, and a hook that
     raises fails that run's step. With a `channel` the loop tells the owner's phone what needs
-    him, once each, at most two messages a cycle. Returns 0 after a clean stop; a second loop on the store, or an
-    unreadable state file, raises `ControllerError`.
+    him, once each, at most two messages a cycle. Returns 0 after a clean stop; a second loop
+    on the store, or an unreadable state file, raises `ControllerError`.
     """
     if not 0 < interval < float("inf"):
         raise ControllerError("the interval must be more than zero seconds")
@@ -213,7 +213,7 @@ class _Loop:
             lambda run_id, reason: self._tell_id(run_id, reason, 1, clock()),
         )
         self.telling = Telling(
-            backend, channel, state, notifier, clock, say, lambda: self.owner.paused
+            backend, channel, state, notifier, clock, say, lambda: self.owner.paused, self.viewer
         )
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()

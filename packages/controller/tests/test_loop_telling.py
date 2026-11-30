@@ -1,5 +1,7 @@
 """What the loop tells the owner's phone, and when: each kind once, nothing from before the cutover."""
 
+import shutil
+from collections import Counter
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
@@ -8,7 +10,7 @@ import pytest
 from held_out_support import submit_held_out
 from loop_support import Shop
 from recording_channel import RecordingChannel
-from slice_support import GOOD, OWNER, altered
+from slice_support import GOOD, OWNER, altered, scripted
 from telling_support import (
     CRASH,
     about,
@@ -25,10 +27,16 @@ from telling_support import (
     waiting,
 )
 
+import relay_controller.loop as loop_module
+from relay_controller import detecting
+from relay_controller.channels import ChannelError
+from relay_controller.detecting import Found
+from relay_controller.local import carry
 from relay_controller.messages import Kind
 from relay_domain.control import Wanted
 from relay_domain.outbox import DeliveryState
 from relay_domain.states import RunState
+from relay_publish.publish import WORKSPACE_REPOSITORY
 from relay_store.local import RUN_RECORD_FILE
 
 
@@ -273,3 +281,107 @@ def test_a_question_asked_while_the_store_is_paused_is_told_when_it_resumes(shop
     shop.backend.control.set_store(False, OWNER, shop.wall())
     shop.loop(channel=channel)
     assert about(channel, Kind.QUESTION) != []
+
+
+def test_a_task_message_that_failed_to_send_still_goes_after_the_task_retries_on(
+    shop: Shop,
+) -> None:
+    channel = RecordingChannel([ChannelError("down")])
+    start(shop, channel)
+    shop.script = altered(api=(CRASH, CRASH, CRASH, CRASH, *GOOD.tasks["api"]))
+    run = shop.submit("flaky", patient, at=shop.wall())
+    counts: list[int] = []
+    for _ in range(4):
+        shop.loop(channel=channel)
+        (api,) = [t for t in shop.records.tasks(run) if t.task_id == "api"]
+        counts.append(api.infrastructure_retries)
+        shop.wall.jump(timedelta(hours=1))
+    assert counts == [1, 2, 3, 4]
+    (message,) = about(channel, Kind.TASK_INFRASTRUCTURE)
+    assert message.key == f"task/{run}/api/3"
+    settle(shop, channel)
+    assert len(about(channel, Kind.TASK_INFRASTRUCTURE)) == 1
+
+
+def test_an_automatic_run_the_loop_cannot_publish_here_is_told_as_ready(shop: Shop) -> None:
+    channel = RecordingChannel()
+    start(shop, channel)
+    run = shop.submit("elsewhere", at=shop.wall())
+    carry(shop.records, shop.records, shop.backend.scratch, run, scripted(), shop.wall)
+    assert shop.state(run) is RunState.PUBLISHING
+    shutil.rmtree(shop.backend.scratch.workspace(run) / WORKSPACE_REPOSITORY)
+    shop.cycles(5, channel=channel)
+    (ready,) = channel.sent
+    assert (ready.kind, ready.key) == (
+        Kind.READY_TO_PUBLISH,
+        f"publishing/{run}/{shop.records.run(run).version}",
+    )
+    assert shop.pulls() == []
+
+
+def test_a_skipped_message_is_said_once_for_the_process(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def skipped(*args: Any) -> Found:
+        found = Found()
+        found.skipped = 1
+        return found
+
+    monkeypatch.setattr(detecting, "ended", skipped)
+    channel = RecordingChannel()
+    start(shop, channel)
+    run = shop.submit("one", at=shop.wall())
+    shop.until(lambda: shop.state(run) is RunState.COMPLETED_WITH_PR)
+    said: list[str] = []
+    shop.cycles(6, channel=channel, say=said.append)
+    assert len([line for line in said if "not an id" in line]) == 1
+    assert not any(run in line for line in said)
+
+
+class Silent:
+    """Takes the place of `Telling` and does nothing, as it did before notifications."""
+
+    def __init__(self, *args: Any) -> None:
+        pass
+
+    def begin(self) -> None:
+        pass
+
+    def listed(self, *args: Any) -> None:
+        pass
+
+    def visited(self, *args: Any) -> None:
+        pass
+
+    def send(self) -> None:
+        pass
+
+
+class Reads:
+    """Counts every call the loop makes on the run records."""
+
+    def __init__(self, real: Any) -> None:
+        self.real = real
+        self.calls: Counter[str] = Counter()
+
+    def __getattr__(self, name: str) -> Any:
+        self.calls[name] += 1
+        return getattr(self.real, name)
+
+
+def test_with_no_channel_the_loop_reads_no_more_records_than_without_telling(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asking(shop)
+    run = shop.submit("asks")
+    shop.until(lambda: waiting(shop, run))
+    reads = Reads(shop.backend.records)
+    object.__setattr__(shop.backend, "records", reads)
+    monkeypatch.setattr(loop_module, "Telling", Silent)
+    shop.cycles(5)
+    without = reads.calls.copy()
+    reads.calls.clear()
+    monkeypatch.undo()
+    shop.cycles(5)
+    assert sum(without.values()) > 0
+    assert reads.calls == without

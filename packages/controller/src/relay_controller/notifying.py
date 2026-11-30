@@ -5,21 +5,24 @@ paused nothing is looked for; what is still true when it resumes is announced th
 """
 
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 
 from relay_controller import detecting
 from relay_controller.channels import Channel
 from relay_controller.loop_state import LoopState
-from relay_controller.loop_view import reached_publishing
+from relay_controller.loop_steps import Step, choose
+from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.messages import Key, Message
 from relay_controller.notices import Notifier
-from relay_controller.sending import Sender
+from relay_controller.sending import STORE_SECONDS, Sender
 from relay_domain.manifest import publishes_automatically
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
 from relay_store.backend import Backend
+from relay_store.budget import request_budget
 
 
 class Telling:
@@ -32,17 +35,19 @@ class Telling:
         clock: Callable[[], datetime],
         say: Callable[[str], None],
         paused: Callable[[], bool],
+        viewer: Viewer,
     ) -> None:
         self._backend = backend
         self._state = state
         self._clock = clock
         self._say = say
         self._paused = paused
+        self._viewer = viewer
         self._sender = (
             None if channel is None else Sender(backend.outbox, channel, notifier, clock, say)
         )
         self._cutover: datetime | None = None
-        self._said_cutover = False
+        self._said: set[str] = set()
         self._due: dict[str, Message] = {}
         self._reached: dict[tuple[str, int], datetime | None] = {}
         self._limits: dict[str, tuple[bool, int]] = {}
@@ -54,13 +59,13 @@ class Telling:
         if self._sender is None or self._cutover is not None:
             return
         try:
-            self._cutover = self._backend.outbox.set_cutover(self._clock())
+            with request_budget(STORE_SECONDS):
+                self._cutover = self._backend.outbox.set_cutover(self._clock())
         except Exception as error:
-            if not self._said_cutover:
-                self._said_cutover = True
-                self._say(
-                    f"loop: the notification cutover could not be stored ({type(error).__name__})"
-                )
+            self._say_once(
+                "cutover",
+                f"loop: the notification cutover could not be stored ({type(error).__name__})",
+            )
 
     def listed(self, runs: Iterable[RunRecord], damaged: Iterable[str]) -> None:
         """Find what the listing alone shows: runs that ended, and runs whose record is damaged."""
@@ -72,7 +77,7 @@ class Telling:
         gone = set(damaged)
         self._damaged = {run_id: held for run_id, held in self._damaged.items() if run_id in gone}
         for run_id in sorted(gone):
-            self._add("damaged", partial(self._damage, run_id))
+            self._add("damaged", run_id, partial(self._damage, run_id))
 
     def visited(self, run_id: str) -> None:
         """Find what is due for a run after the loop's step on it."""
@@ -87,14 +92,14 @@ class Telling:
             return
         cutover = self._at()
         project = run.project_id
-        self._add("run", lambda: detecting.ended(run, project, cutover))
+        self._add("run", run_id, lambda: detecting.ended(run, project, cutover))
         if run.state is RunState.NEEDS_INPUT:
-            self._add("question", lambda: self._questions(run, cutover))
+            self._add("question", run_id, lambda: self._questions(run, cutover))
         if run.state is RunState.PUBLISHING:
-            self._add("publishing", lambda: self._publishing(run, cutover))
+            self._add("publishing", run_id, lambda: self._publishing(run, cutover))
         if not is_terminal(run.state):
-            self._add("task", lambda: self._tasks(run, cutover))
-            self._add("step", lambda: self._steps(run, cutover))
+            self._add("task", run_id, lambda: self._tasks(run, cutover))
+            self._add("step", run_id, lambda: self._steps(run, cutover))
 
     def send(self) -> None:
         """Send what this cycle found."""
@@ -102,7 +107,7 @@ class Telling:
             self._sender.send(list(self._due.values()))
 
     def _ended(self, run: RunRecord) -> None:
-        self._add("run", partial(detecting.ended, run, run.project_id, self._at()))
+        self._add("run", run.run_id, partial(detecting.ended, run, run.project_id, self._at()))
 
     def _looking(self) -> bool:
         return self._sender is not None and self._cutover is not None and not self._paused()
@@ -111,16 +116,28 @@ class Telling:
         assert self._cutover is not None
         return self._cutover
 
-    def _add(self, what: str, find: Callable[[], Iterable[Message]]) -> None:
-        try:
-            for message in find():
-                self._due.setdefault(Key(message.key), message)
-        except ValueError:
-            self._say(f"loop: a {what} message was skipped because a value is not an id")
-        except Exception as error:
-            self._say(f"loop: {what} messages could not be looked for ({type(error).__name__})")
+    def _say_once(self, key: str, line: str) -> None:
+        if key not in self._said:
+            self._said.add(key)
+            self._say(line)
 
-    def _questions(self, run: RunRecord, cutover: datetime) -> list[Message]:
+    def _add(self, what: str, who: str, find: Callable[[], Iterable[Message]]) -> None:
+        try:
+            found = find()
+            for message in found:
+                self._due.setdefault(Key(message.key), message)
+            if getattr(found, "skipped", 0):
+                self._say_once(
+                    f"{what}/{who}",
+                    f"loop: a {what} message was skipped because a value is not an id",
+                )
+        except Exception as error:
+            self._say_once(
+                f"{what}/{who}/{type(error).__name__}",
+                f"loop: {what} messages could not be looked for ({type(error).__name__})",
+            )
+
+    def _questions(self, run: RunRecord, cutover: datetime) -> Iterable[Message]:
         pending = [q for q in self._backend.records.questions(run.run_id) if q.pending]
         return detecting.questions(run, run.project_id, pending, cutover)
 
@@ -128,9 +145,11 @@ class Telling:
         request = self._backend.records.publish_request(run.run_id)
         return request if request is not None and request.run_version == run.version else None
 
-    def _publishing(self, run: RunRecord, cutover: datetime) -> list[Message]:
+    def _publishing(self, run: RunRecord, cutover: datetime) -> Iterable[Message]:
         request = self._request(run)
-        automatic, _ = self._manifest(run)
+        now = self._clock()
+        view = replace(self._viewer.view(run, now, None), step_not_before=None)
+        loop_files = choose(view, self._state.cutover_at, now).step is Step.REQUEST
         key = (run.run_id, run.version)
         if key not in self._reached:
             self._reached[key] = reached_publishing(self._backend.records, run.run_id)
@@ -141,22 +160,21 @@ class Telling:
                 run,
                 run.project_id,
                 request,
-                automatic,
+                loop_files,
                 self._reached[key],
-                self._state.cutover_at,
                 cutover,
             ),
             *detecting.publish_stuck(run, run.project_id, request, stuck, cutover),
         ]
 
-    def _tasks(self, run: RunRecord, cutover: datetime) -> list[Message]:
+    def _tasks(self, run: RunRecord, cutover: datetime) -> Iterable[Message]:
         tasks = self._backend.records.tasks(run.run_id)
         if not any(task.infrastructure_retries for task in tasks):
             return []
         _, limit = self._manifest(run)
         return detecting.task_infrastructure(run, run.project_id, tasks, limit, cutover)
 
-    def _steps(self, run: RunRecord, cutover: datetime) -> list[Message]:
+    def _steps(self, run: RunRecord, cutover: datetime) -> Iterable[Message]:
         failing = self._state.step(run.run_id)
         if failing is None:
             return []

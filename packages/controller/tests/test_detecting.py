@@ -93,20 +93,18 @@ def test_a_question_asked_before_the_cutover_or_in_another_state_is_silent() -> 
 
 def ready(
     request: PublishRequest | None = None,
-    automatic: bool = False,
+    loop_files: bool = False,
     reached: datetime | None = AFTER,
-    loop_cutover: datetime = CUTOVER,
 ) -> list[str]:
     found = detecting.ready_to_publish(
-        run(RunState.PUBLISHING), PROJECT, request, automatic, reached, loop_cutover, CUTOVER
+        run(RunState.PUBLISHING), PROJECT, request, loop_files, reached, CUTOVER
     )
     return [message.key for message in found]
 
 
 def test_ready_to_publish_is_silent_when_the_loop_publishes_or_a_request_exists() -> None:
     assert ready() == [f"publishing/{RUN_ID}/4"]
-    assert ready(automatic=True) == []
-    assert ready(automatic=True, loop_cutover=AFTER + timedelta(hours=1)) != []
+    assert ready(loop_files=True) == []
     assert ready(request=request(AFTER)) == []
     assert ready(reached=BEFORE) == []
     assert ready(reached=None) == []
@@ -142,22 +140,16 @@ def test_a_stuck_request_is_announced_once_by_when_it_was_made() -> None:
     assert detecting.publish_stuck(publishing, PROJECT, request(BEFORE), BEFORE, CUTOVER) == []
 
 
-def test_a_task_is_announced_at_its_thresholds_only() -> None:
+def test_a_task_is_announced_at_the_highest_threshold_its_failures_have_reached() -> None:
     def told(record: TaskRecord) -> list[str]:
         found = detecting.task_infrastructure(run(RunState.RUNNING), PROJECT, [record], 2, CUTOVER)
         return [message.key for message in found]
 
-    assert [told(task(n)) for n in range(8)] == [
-        [],
-        [],
-        [],
-        [f"task/{RUN_ID}/api/3"],
-        [],
-        [],
-        [f"task/{RUN_ID}/api/6"],
-        [],
-    ]
-    assert told(task(3, TaskState.RUNNING)) == []
+    three, six = [f"task/{RUN_ID}/api/3"], [f"task/{RUN_ID}/api/6"]
+    assert [told(task(n)) for n in range(8)] == [[], [], [], three, three, three, six, six]
+    assert told(task(12)) == [f"task/{RUN_ID}/api/12"]
+    assert told(task(4, TaskState.RUNNING)) == three
+    assert told(task(4, TaskState.FAILED)) == []
     assert told(task(3, at=BEFORE)) == []
 
 
@@ -183,7 +175,17 @@ def test_a_damaged_run_is_announced_by_the_time_of_its_last_event() -> None:
     assert detecting.damaged(RUN_ID, PROJECT, BEFORE, CUTOVER) == []
 
 
-def test_a_value_that_is_not_an_id_is_refused_and_never_shown() -> None:
+def test_a_message_whose_id_does_not_fit_is_left_out_and_counted_and_the_rest_stay() -> None:
     odd = run(RunState.FAILED).model_copy(update={"project_id": "has a space and sk-live-123"})
-    with pytest.raises(ValueError, match="an id is letters, digits, and hyphens"):
-        detecting.ended(odd, odd.project_id, CUTOVER)
+    found = detecting.ended(odd, odd.project_id, CUTOVER)
+    assert found == []
+    assert found.skipped == 1
+
+    pending = [
+        question(1, AFTER, "api-1"),
+        question(1, AFTER, "odd-1").model_copy(update={"attempt_id": "odd attempt"}),
+        question(1, AFTER, "web-1"),
+    ]
+    kept = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, pending, CUTOVER)
+    assert [m.key.rsplit("/", 1)[1] for m in kept] == ["api-1", "web-1"]
+    assert kept.skipped == 1
