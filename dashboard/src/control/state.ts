@@ -11,12 +11,12 @@ export type ControlView =
   | { kind: "resume-asked"; requestedAt: string }
   | { kind: "cancel-asked"; requestedAt: string };
 
-const LIVE = new Set(["queued", "running", "verifying", "publishing", "needs_input"]);
+const ENDED = new Set(["merged", "completed_with_pr", "incomplete", "failed", "cancelled"]);
 
 /** What the State card offers for a run: its buttons, or the request that has not been applied yet. */
 export function controlView(detail: RunDetail): ControlView {
   const { state } = detail.run;
-  if (state !== "paused" && !LIVE.has(state)) return { kind: "none" };
+  if (ENDED.has(state)) return { kind: "none" };
   if (detail.control_damaged) return { kind: "damaged" };
   const asked = detail.control;
   const settled: ControlView = state === "paused" ? { kind: "paused" } : { kind: "live" };
@@ -80,7 +80,7 @@ export function storeView(control: StoreControl | null): StoreView {
 }
 
 export function heldLine(since: string, now: number): string {
-  return `Everything is paused ${relativeTime(since, now)}. No run starts new work until you resume.`;
+  return `Everything was paused ${relativeTime(since, now)}. No run starts new work until you resume.`;
 }
 
 export function storeAnnouncement(before: StoreView | null, after: StoreView): string | null {

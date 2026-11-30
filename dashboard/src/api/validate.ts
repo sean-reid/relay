@@ -133,8 +133,7 @@ export function runDetail(value: unknown): RunDetail {
     candidate,
     pull_request: pr,
     publish_request: lenientRequest(request),
-    control: lenientControl(body["control"] ?? null),
-    control_damaged: damagedFlag(body["control_damaged"]),
+    ...heldControl(body["control"] ?? null, body["control_damaged"]),
     questions: lenientQuestions(body["questions"]),
     damaged: damagedList(body["damaged"]),
   } as unknown as RunDetail;
@@ -246,14 +245,19 @@ export function runControl(value: unknown): RunControl {
   return control as unknown as RunControl;
 }
 
-function lenientControl(value: unknown): RunControl | null {
-  if (value === null) return null;
+/** A control the page cannot read is a damaged one: no buttons, and the damaged line says so. */
+function heldControl(
+  value: unknown,
+  flag: unknown,
+): { control: RunControl | null; control_damaged: boolean } {
+  const damaged = damagedFlag(flag);
+  if (value === null) return { control: null, control_damaged: damaged };
   try {
-    return runControl(value);
+    return { control: runControl(value), control_damaged: damaged };
   } catch (error) {
     if (!(error instanceof MalformedError)) throw error;
-    console.warn("ignoring a run control the API sent in an unknown shape");
-    return null;
+    console.warn("a run control the API sent was not understood and is shown as damaged");
+    return { control: null, control_damaged: true };
   }
 }
 

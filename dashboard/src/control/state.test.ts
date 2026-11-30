@@ -51,12 +51,18 @@ function detail(state: RunState, asked: RunControl | null = null, damaged = fals
 }
 
 describe("controlView", () => {
-  it.each(["queued", "running", "verifying", "publishing", "needs_input"] as const)(
-    "a %s run with no request offers Pause and Cancel run",
-    (state) => {
-      expect(controlView(detail(state))).toEqual({ kind: "live" });
-    },
-  );
+  it.each([
+    "draft",
+    "preflight",
+    "ready",
+    "queued",
+    "running",
+    "verifying",
+    "publishing",
+    "needs_input",
+  ] as const)("a %s run with no request offers Pause and Cancel run", (state) => {
+    expect(controlView(detail(state))).toEqual({ kind: "live" });
+  });
 
   it("a pause waiting for the controller says so, and says the attempt finishes first only while running", () => {
     const asked = control("paused", true);
@@ -65,7 +71,7 @@ describe("controlView", () => {
       requestedAt: ASKED,
       running: true,
     });
-    for (const state of ["queued", "verifying", "publishing", "needs_input"] as const) {
+    for (const state of ["ready", "queued", "verifying", "publishing", "needs_input"] as const) {
       expect(controlView(detail(state, asked))).toEqual({
         kind: "pause-asked",
         requestedAt: ASKED,
@@ -100,19 +106,15 @@ describe("controlView", () => {
     },
   );
 
-  it.each([
-    "draft",
-    "preflight",
-    "ready",
-    "merged",
-    "completed_with_pr",
-    "incomplete",
-    "failed",
-    "cancelled",
-  ] as const)("a %s run offers nothing", (state) => {
-    expect(controlView(detail(state))).toEqual({ kind: "none" });
-    expect(controlView(detail(state, control("cancelled", false), true))).toEqual({ kind: "none" });
-  });
+  it.each(["merged", "completed_with_pr", "incomplete", "failed", "cancelled"] as const)(
+    "a %s run offers nothing",
+    (state) => {
+      expect(controlView(detail(state))).toEqual({ kind: "none" });
+      expect(controlView(detail(state, control("cancelled", false), true))).toEqual({
+        kind: "none",
+      });
+    },
+  );
 
   it("a control that cannot be read shows the damaged line over any request", () => {
     expect(controlView(detail("running", null, true))).toEqual({ kind: "damaged" });
@@ -196,10 +198,10 @@ describe("the store switch", () => {
   it("words the banner with the time since the pause", () => {
     const now = Date.parse(ASKED) + 3 * 60_000;
     expect(heldLine(ASKED, now)).toBe(
-      "Everything is paused 3 min ago. No run starts new work until you resume.",
+      "Everything was paused 3 min ago. No run starts new work until you resume.",
     );
     expect(heldLine(ASKED, Date.parse(ASKED))).toBe(
-      "Everything is paused just now. No run starts new work until you resume.",
+      "Everything was paused just now. No run starts new work until you resume.",
     );
   });
 

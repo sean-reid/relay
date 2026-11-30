@@ -169,12 +169,13 @@ describe("run detail with a control", () => {
     expect((failure as ApiError).kind).toBe("malformed");
   });
 
-  it("drops a control with the wrong shape, warns once, and keeps the rest", async () => {
+  it("shows a control with the wrong shape as damaged, warns once, and keeps the rest", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     for (const bad of [{ ...control, wanted: "stopped" }, { ...control, pending: 1 }, "x", []]) {
       warn.mockClear();
       const detail = await read({ ...base, control: bad });
       expect(detail.control, JSON.stringify(bad)).toBeNull();
+      expect(detail.control_damaged, JSON.stringify(bad)).toBe(true);
       expect(detail.run.run_id).toBe("r-1");
       expect(warn).toHaveBeenCalledTimes(1);
     }
