@@ -57,7 +57,9 @@ def s3_client(endpoint: str | None = None, limits: Limits | None = None) -> "S3C
                 retries={"max_attempts": limits.attempts - 1, "mode": "standard"},
             )
         )
-    config = base.merge(Config(s3={"addressing_style": "path"})) if endpoint else base
+    # Virtual addressing makes a presigned URL name the region's host; the global host
+    # answers 307 for a bucket outside us-east-1 and a presigned PUT cannot follow it.
+    config = base.merge(Config(s3={"addressing_style": "path" if endpoint else "virtual"}))
     return boto3.session.Session().client("s3", config=config, **options)
 
 
