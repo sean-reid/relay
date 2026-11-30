@@ -15,7 +15,7 @@ from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
-from relay_controller.holds import Hold, deferred_until, past_deadline
+from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
 from relay_controller.loop_listing import list_runs
@@ -98,7 +98,7 @@ def run_loop(
     one attempt, or filing or making a publish request. The loop sleeps through `sleep` until
     the next thing is due, at most `interval` seconds. A step that raises backs its run off and
     never stops the loop. `before_carry` may hold a run back from its next carry until a time;
-    a run past its deadline is carried regardless, since only a carry stops it, and a hook that
+    a run a carry would stop for its deadline is carried regardless, and a hook that
     raises fails that run's step. Returns 0 after a clean stop; a second loop on the store, or an
     unreadable state file, raises `ControllerError`.
     """
@@ -259,7 +259,7 @@ class _Loop:
 
     def _held(self, run: RunRecord, now: datetime, done: _Cycle) -> bool:
         """Whether the caller's hook keeps this run from being carried this cycle."""
-        if self.before_carry is None or past_deadline(self.backend, run, now):
+        if self.before_carry is None or stop_pending(self.backend, run, now):
             return False
         hold = self.before_carry(run, now)
         if hold is None or hold.until <= now:

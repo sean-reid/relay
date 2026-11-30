@@ -78,7 +78,8 @@ def carry(
     `ControllerError` propagates to the caller.
 
     A running run past its deadline, counted from the questions it holds, has its open tasks
-    cancelled and ends through the usual rules; accepted work is kept.
+    cancelled and ends through the usual rules; accepted work is kept. A run in verifying or
+    publishing has no deadline: its combined check retries without limit in the enduring mode.
 
     `pace` is asked, with the run record, before each attempt after the first of this call.
     When it returns true the call ends there, with every record settled, and the run as it is.
