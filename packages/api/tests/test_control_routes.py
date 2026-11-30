@@ -1,15 +1,18 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from control_fixture import damage_run_control, damage_store_control, go, stored_text
 from idp_fixture import SUB, FakeIdp
 
-from api_server import READ_ONLY, access_token, call, queue_upload
+from api_server import READ_ONLY, access_token, call, make_app, queue_upload, serve
 from bundle_fixture import Bundle
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import RunState
 from relay_store.backend import Backend
+from relay_store.errors import StoreUnavailableError
+from relay_store.records import Records
 from relay_store.summary import refresh
 
 pytestmark = pytest.mark.docker
@@ -147,7 +150,8 @@ def test_run_detail_has_a_null_control_until_one_is_written(
 ) -> None:
     run_id = make_run(api, idp, bundle)
     path = f"/runs/{run_id}"
-    assert call(api, idp, "GET", path).json()["control"] is None
+    shown = call(api, idp, "GET", path).json()
+    assert (shown["control"], shown["control_damaged"]) == (None, False)
     asked = post(api, idp, f"{path}/pause").json()
     assert call(api, idp, "GET", path).json()["control"] == asked
 
@@ -195,8 +199,13 @@ def test_a_damaged_run_control_is_a_409_and_the_file_is_left_alone(
         refused = post(api, idp, f"/runs/{run_id}/{verb}")
         error_of(refused, 409, "damaged_control")
         assert "secret" not in refused.text
-    error_of(call(api, idp, "GET", f"/runs/{run_id}"), 409, "damaged_control")
     assert stored_text(cloud.records, run_id) == stored
+    shown = call(api, idp, "GET", f"/runs/{run_id}")
+    assert shown.status_code == 200, shown.text
+    body = shown.json()
+    assert (body["control"], body["control_damaged"], body["damaged"]) == (None, True, [])
+    assert body["run"]["run_id"] == run_id
+    assert "secret" not in shown.text
 
 
 def test_a_damaged_store_control_is_a_409_and_the_file_is_left_alone(
@@ -230,3 +239,78 @@ def test_writing_controls_changes_nothing_else_about_the_run(
     assert post(api, idp, f"/runs/{run_id}/cancel").status_code == 202
     assert post(api, idp, "/control/pause").status_code == 202
     assert snapshot() == before
+
+
+def test_a_repeated_cancel_on_a_run_that_ended_cancelled_answers_200(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run_id = make_run(api, idp, bundle)
+    first = post(api, idp, f"/runs/{run_id}/cancel")
+    assert first.status_code == 202
+    go(cloud.records, run_id, RunState.CANCELLED)
+    again = post(api, idp, f"/runs/{run_id}/cancel")
+    assert (again.status_code, again.json()["version"]) == (200, first.json()["version"])
+    assert again.json()["pending"] is False
+
+
+def test_a_body_and_a_query_naming_a_time_a_state_and_an_actor_are_ignored(
+    api: str, idp: FakeIdp, bundle: Bundle
+) -> None:
+    forged = {
+        "at": "2001-01-01T00:00:00Z",
+        "wanted": "cancelled",
+        "requested_by": {"kind": "controller", "id": "someone"},
+        "actor": "someone",
+        "paused": False,
+    }
+    for verb, wanted in (("pause", "paused"), ("cancel", "cancelled")):
+        run_id = make_run(api, idp, bundle, verb)
+        sent = post(api, idp, f"/runs/{run_id}/{verb}", json=forged, params=forged)
+        assert sent.status_code == 202, sent.text
+        body = sent.json()
+        assert (body["wanted"], body["requested_by"]) == (wanted, {"kind": "owner", "id": SUB})
+        assert body["requested_at"].startswith(str(datetime.now(UTC).year))
+    resume_id = make_run(api, idp, bundle, "resume")
+    assert post(api, idp, f"/runs/{resume_id}/pause").status_code == 202
+    sent = post(api, idp, f"/runs/{resume_id}/resume", json=forged, params=forged)
+    assert (sent.status_code, sent.json()["wanted"]) == (202, "running")
+
+    held = post(api, idp, "/control/pause", json=forged, params=forged)
+    assert held.status_code == 202
+    assert held.json()["paused"] is True
+    assert held.json()["changed_by"] == {"kind": "owner", "id": SUB}
+    assert held.json()["spans"][0][0] != forged["at"]
+    freed = post(api, idp, "/control/resume", json=forged, params=forged)
+    assert (freed.status_code, freed.json()["paused"]) == (202, False)
+
+
+class OneRead:
+    """Records whose second `run` read fails, as a throttled store would."""
+
+    def __init__(self, inner: Records) -> None:
+        self.inner = inner
+        self.reads = 0
+
+    def run(self, run_id: str) -> Any:
+        self.reads += 1
+        if self.reads > 1:
+            raise StoreUnavailableError("throttled")
+        return self.inner.run(run_id)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+
+def test_a_request_reads_the_run_once_so_a_failed_second_read_cannot_fail_the_write(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run_id = make_run(api, idp, bundle)
+    flaky = OneRead(cloud.records)
+    with serve(make_app(replace(cloud, records=cast(Records, flaky)), idp)) as url:
+        sent = call(url, idp, "POST", f"/runs/{run_id}/pause")
+    assert sent.status_code == 202, sent.text
+    assert (sent.json()["wanted"], sent.json()["pending"]) == ("paused", True)
+    assert flaky.reads == 1
+    stored = cloud.control.control(run_id)
+    assert stored is not None
+    assert stored.version == 0

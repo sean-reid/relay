@@ -7,10 +7,10 @@ from fastapi import APIRouter, Header, Query, Response
 
 from relay_api.deps import Stores
 from relay_api.errors import ApiError
-from relay_api.reports import build_report, detail, render_report, run_questions
+from relay_api.reports import build_report, detail, held_control, render_report, run_questions
 from relay_domain.events import Event
 from relay_domain.identifiers import RUN_ID_PATTERN, Sha256
-from relay_domain.runs import IdempotencyKey
+from relay_domain.runs import IdempotencyKey, RunRecord
 from relay_domain.states import RunState
 from relay_store.errors import UnknownRunError
 from relay_store.records import LIST_LIMIT_MAX
@@ -22,10 +22,14 @@ _RUN_ID = re.compile(RUN_ID_PATTERN)
 Limit = Annotated[int, Query(ge=1, le=LIST_LIMIT_MAX)]
 
 
-def known_run(stores: Stores, run_id: str) -> str:
+def known_record(stores: Stores, run_id: str) -> RunRecord:
     if not _RUN_ID.fullmatch(run_id):
         raise UnknownRunError(run_id)
-    return stores.records.run(run_id).run_id
+    return stores.records.run(run_id)
+
+
+def known_run(stores: Stores, run_id: str) -> str:
+    return known_record(stores, run_id).run_id
 
 
 @router.get("/health")
@@ -82,7 +86,7 @@ def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
         build_report(stores, known),
         stores.records.publish_request(known),
         run_questions(stores, known),
-        stores.control.control(known),
+        *held_control(stores, known),
     )
 
 

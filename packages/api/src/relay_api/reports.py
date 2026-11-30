@@ -8,6 +8,7 @@ from relay_domain.control import RunControl, pending
 from relay_domain.publishing import PublishRequest
 from relay_domain.states import RunState
 from relay_store import report
+from relay_store.errors import DamagedControlError
 
 
 def build_report(stores: Services, run_id: str) -> dict[str, Any]:
@@ -33,6 +34,14 @@ def run_questions(stores: Services, run_id: str) -> dict[str, Any]:
     }
 
 
+def held_control(stores: Services, run_id: str) -> tuple[RunControl | None, bool]:
+    """The run's control, and whether it is stored in a form that cannot be read."""
+    try:
+        return stores.control.control(run_id), False
+    except DamagedControlError:
+        return None, True
+
+
 def control_view(control: RunControl, state: RunState) -> dict[str, Any]:
     """The stored control and whether the controller still has to move the run to carry it out."""
     return {**control.model_dump(mode="json"), "pending": pending(control, state)}
@@ -43,8 +52,13 @@ def detail(
     request: PublishRequest | None,
     asked: dict[str, Any],
     control: RunControl | None,
+    control_damaged: bool,
 ) -> dict[str, Any]:
-    """Run detail: the report's parts, the publish request, the control, and the questions."""
+    """Run detail: the report's parts, the publish request, the control, and the questions.
+
+    A control that cannot be read is null and flagged in `control_damaged`; `damaged` names
+    questions only.
+    """
     found = {key: data[key] for key in ("run", "tasks", "candidate", "pull_request")}
     return {
         **found,
@@ -52,6 +66,7 @@ def detail(
         "control": None
         if control is None
         else control_view(control, RunState(data["run"]["state"])),
+        "control_damaged": control_damaged,
         "questions": asked["items"],
         "damaged": asked["damaged"],
     }

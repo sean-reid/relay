@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from relay_api.deps import Owner, Stores
 from relay_api.reports import control_view
-from relay_api.runs import known_run
+from relay_api.runs import known_record
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 
@@ -23,10 +23,9 @@ def _actor(owner: Owner) -> Actor:
 
 
 def _ask(run_id: str, wanted: Wanted, stores: Stores, owner: Owner) -> JSONResponse:
-    known = known_run(stores, run_id)
-    decided = stores.control.request(known, wanted, _actor(owner), datetime.now(UTC))
-    state = stores.records.run(known).state
-    return JSONResponse(control_view(decided.control, state), 202 if decided.changed else 200)
+    run = known_record(stores, run_id)
+    decided = stores.control.request(run.run_id, wanted, _actor(owner), datetime.now(UTC))
+    return JSONResponse(control_view(decided.control, run.state), 202 if decided.changed else 200)
 
 
 def _hold(paused: bool, stores: Stores, owner: Owner) -> JSONResponse:

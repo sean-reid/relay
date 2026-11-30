@@ -101,7 +101,11 @@ def from_store(error: Exception) -> ApiError:
     if isinstance(error, NotPausedError):
         return ApiError(409, "not_paused", "The run is not paused and has no pause waiting.")
     if isinstance(error, ControlTimeError):
-        return ApiError(409, "clock", "The change is dated before the pause it follows.")
+        return ApiError(
+            409,
+            "clock",
+            "The store's last pause or resume is dated after now; a clock is out of step.",
+        )
     if isinstance(error, DamagedControlError):
         return ApiError(
             409, "damaged_control", "That control is stored in a form the API cannot read."

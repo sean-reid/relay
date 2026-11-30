@@ -40,6 +40,7 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
   expect(Object.keys(body).sort()).toEqual([
     "candidate",
     "control",
+    "control_damaged",
     "damaged",
     "publish_request",
     "pull_request",

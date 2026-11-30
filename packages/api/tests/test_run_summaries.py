@@ -90,6 +90,7 @@ def test_the_list_shows_the_summary_the_controller_wrote(
         "pull_request",
         "publish_request",
         "control",
+        "control_damaged",
         "questions",
         "damaged",
     }
