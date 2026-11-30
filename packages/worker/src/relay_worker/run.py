@@ -31,6 +31,7 @@ from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import upload_missing
 from relay_worker.models import Route
+from relay_worker.recovery import Invocation, recover_attempts
 from relay_worker.request_journal import AttemptJournals
 from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
 from relay_worker.spend import prior_spend
@@ -126,9 +127,9 @@ def refuse_unless_ready(
 
 
 @contextlib.contextmanager
-def _one_invocation(scratch: Scratch) -> Iterator[None]:
+def _one_invocation(scratch: Scratch) -> Iterator[Invocation]:
     """One relay-worker per store: a second one fails at once, because each seeds its limits
-    from the evidence the other is still writing."""
+    from the evidence the other is still writing. What it yields proves the lock is held."""
     with scratch.worker_lock().open("ab") as file:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -136,9 +137,11 @@ def _one_invocation(scratch: Scratch) -> Iterator[None]:
             raise RefusedError(
                 f"another relay-worker is already working in {scratch.root}"
             ) from None
+        held = Invocation(scratch.root)
         try:
-            yield
+            yield held
         finally:
+            held.held = False
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
@@ -160,7 +163,8 @@ def work_run(
     """Work the run to a stop with every attempt and every check in a container.
 
     The task, run, and month limits count what the store's evidence says was already spent,
-    so they hold across invocations. Local evidence the store lacks is uploaded first. Evidence
+    so they hold across invocations. The evidence of attempts that were killed is finalised from
+    their request journals, and local evidence the store lacks is uploaded, first. Evidence
     that cannot be read or uploaded refuses the run unless `ignore_damaged_evidence`. Only one
     invocation works a store at a time. `api_base` points
     the gateway at another provider endpoint; None means the real one. The containers, the
@@ -173,7 +177,8 @@ def work_run(
     manifest = inputs.manifest(record.input_revision)
     evidence.ready()
     local = scratch.run_directory(record.run_id) / EVIDENCE_DIRECTORY
-    with _one_invocation(scratch):
+    with _one_invocation(scratch) as held:
+        recover_attempts(scratch, warn, held)
         behind = upload_missing(FileEvidence(scratch), evidence)
         spend = prior_spend(
             evidence,
