@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import pytest
+from control_fixture import control as control
+from control_fixture import rival as rival
 
 from bundle_fixture import Bundle
 from cloud_fixtures import cloud as cloud
