@@ -20,6 +20,7 @@ from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.events import Actor
 from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
+from relay_domain.states import CARRIED as CARRIED
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
 from relay_store.control import ControlRecords
@@ -31,7 +32,6 @@ from relay_store.tally import Tally
 
 HOLDER = "local-worker"
 HELD = (TaskState.RUNNING, TaskState.VERIFYING)
-CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
 
 
 class ControllerError(Exception):
