@@ -13,6 +13,7 @@ dependencies = [
   "relay-domain",
   "relay-store",
   "relay-publish",
+  "httpx2==2.16.2",
   "pydantic>=2.14.4",
 ]
 
