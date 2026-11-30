@@ -21,6 +21,7 @@ from relay_controller.heartbeat import (
     REQUEST_LIMIT,
     Beacon,
 )
+from relay_controller.loop_state import write_atomically
 from relay_controller.loop_steps import Step
 from relay_domain.control import Wanted
 from relay_domain.states import RunState
@@ -30,7 +31,7 @@ from relay_domain.states import RunState
 def writes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Every heartbeat the loop writes, in order; the writes still reach the file."""
     seen: list[dict[str, Any]] = []
-    real = heartbeat.write_atomically
+    real = write_atomically
 
     def record(path: Path, text: str) -> None:
         real(path, text)
