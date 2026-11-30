@@ -226,7 +226,7 @@ test("with the API stopped the error shows beside the buttons, and they work onc
   await control(page, "Pause").click();
   await expect(page.getByRole("heading", { name: "Cannot reach the API" })).toBeVisible();
   await expect(page.locator("[data-key='control-error']")).toBeFocused();
-  await expect(live(page)).toContainText("The request failed.");
+  await expect(live(page)).toHaveText("");
   await expect(control(page, "Pause")).toBeVisible();
   await expect(control(page, "Pause")).not.toHaveAttribute("aria-disabled", "true");
   await expect(control(page, "Cancel run")).toBeVisible();
@@ -310,6 +310,25 @@ test("the keyboard alone reaches Pause, Cancel run and the prompt, and pauses", 
   await expect(control(page, "Resume")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(control(page, "Cancel run")).toBeFocused();
+});
+
+test("a ready run is cancelled from its page", async ({ page }, info) => {
+  await page.clock.install();
+  await open(page, ids.ready);
+  await expect(state(page)).toContainText("ready");
+  await expect(control(page, "Pause")).toBeVisible();
+  await expect(control(page, "Cancel run")).toBeVisible();
+  await expectTouchable(state(page));
+  await shot(page, info, "control-10-ready");
+  await expectAccessible(page);
+
+  await control(page, "Cancel run").click();
+  await confirmGroup(page).getByRole("button", { name: "Cancel run" }).click();
+  await expect(status(page)).toContainText("Cancel requested");
+  expect(await requestApplied(ids.ready)).toBe("cancelled");
+  await advanceUntil(page, async () => (await status(page).count()) === 0);
+  await expect(state(page)).toContainText("cancelled");
+  await expect(state(page).getByRole("button")).toHaveCount(0);
 });
 
 test("a run waiting on a question and a queued run offer the same controls", async ({ page }) => {

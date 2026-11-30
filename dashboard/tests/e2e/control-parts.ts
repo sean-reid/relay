@@ -16,7 +16,7 @@ export const confirmGroup = (page: Page): Locator =>
 export const hold = (page: Page): Locator => page.locator("[data-key='hold']");
 
 export const HELD =
-  /^Everything is paused (just now|\d+ (s|min|h) ago)\. No run starts new work until you resume\.$/;
+  /^Everything was paused (just now|\d+ (s|min|h) ago)\. No run starts new work until you resume\.$/;
 export const DAMAGED =
   "This run's last request cannot be read. The controller holds the run until it can.";
 
@@ -67,6 +67,52 @@ export async function expectNoSideScroll(page: Page): Promise<void> {
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   expect(overflow).toBeLessThanOrEqual(0);
+}
+
+/** Rewrites the body of the run's detail read, so the page gets what the API will not send. */
+export async function rewriteRun(
+  page: Page,
+  id: string,
+  change: (body: Record<string, unknown>) => Record<string, unknown>,
+): Promise<void> {
+  await page.route(`${urls.api}/runs/${id}`, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const real = await route.fetch();
+    const body = (await real.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response: real,
+      headers: { ...real.headers(), "Access-Control-Allow-Origin": "*" },
+      json: change(body),
+    });
+  });
+}
+
+/** Answers GET /control with a 500 while `failing()` is true, and counts those answers. */
+export async function failStoreReads(page: Page, failing: () => boolean): Promise<() => number> {
+  let failed = 0;
+  const cors = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "authorization, content-type",
+  };
+  await page.route(`${urls.api}/control`, async (route) => {
+    const method = route.request().method();
+    if (method === "OPTIONS") {
+      await route.fulfill({ status: 204, headers: cors });
+    } else if (method === "GET" && failing()) {
+      failed += 1;
+      await route.fulfill({
+        status: 500,
+        headers: cors,
+        json: { error: { code: "store_unavailable", message: "The store did not answer." } },
+      });
+    } else {
+      await route.continue();
+    }
+  });
+  return () => failed;
 }
 
 /** Asks the API for something as the owner, so the page's copy of it goes stale. */

@@ -1,22 +1,25 @@
 import type { Page } from "@playwright/test";
-import { requestApplied, seedControl, urls, type Controlled } from "./backend.ts";
+import { requestApplied, runMoved, seedControl, urls, type Controlled } from "./backend.ts";
 import {
   asOwner,
   control,
   confirmGroup,
   DAMAGED,
   expectNoSideScroll,
+  failStoreReads,
   expectOneLine,
   expectTouchable,
   HELD,
   hold,
   live,
   posts,
+  rewriteRun,
   state,
   status,
 } from "./control-parts.ts";
 import {
   advanceUntil,
+  advanceUntilRequest,
   bearerOf,
   expect,
   expectAccessible,
@@ -48,6 +51,13 @@ test("Pause all holds the Runs screen behind a banner, and Resume all lifts it",
   await expect(hold(page)).toHaveCount(0);
   const before = await pauseAll(page).boundingBox();
   expect(before?.height ?? 0).toBeGreaterThanOrEqual(44);
+  const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
+  if ((page.viewportSize()?.width ?? 0) >= 768) {
+    expect(Math.abs((before?.y ?? 0) - (signOut?.y ?? 0))).toBeLessThan(12);
+    expect((before?.x ?? 0) + (before?.width ?? 0)).toBeLessThanOrEqual(signOut?.x ?? 0);
+  } else {
+    expect(before?.y ?? 0).toBeGreaterThanOrEqual((signOut?.y ?? 0) + (signOut?.height ?? 0));
+  }
   await expectNoSideScroll(page);
   await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
   await shot(page, info, "control-8-runs");
@@ -57,6 +67,7 @@ test("Pause all holds the Runs screen behind a banner, and Resume all lifts it",
   await expect(hold(page).locator("p")).toHaveText(HELD);
   await expect(resumeAll(page)).toBeVisible();
   await expect(resumeAll(page)).toBeFocused();
+  await expect(hold(page)).not.toHaveAttribute("role", /.*/);
   await expect(pauseAll(page)).toHaveCount(0);
   await expect(live(page)).toHaveText("Everything is paused.");
   expect(sent).toHaveLength(1);
@@ -158,7 +169,7 @@ test("a failed Pause all shows the notice beside the button, which still works",
   await pauseAll(page).click();
   await expect(page.getByRole("heading", { name: "The API had an error" })).toBeVisible();
   await expect(page.locator("[data-key='switch-error']")).toBeFocused();
-  await expect(live(page)).toContainText("The request failed.");
+  await expect(live(page)).toHaveText("");
   await expect(pauseAll(page)).toBeVisible();
   await expect(pauseAll(page)).not.toHaveAttribute("aria-disabled", "true");
   await expect(cards(page).first()).toBeVisible();
@@ -278,4 +289,105 @@ test.describe("dark", () => {
     await shot(page, info, "control-6-publishing-dark");
     await expectAccessible(page);
   });
+});
+
+test("a control the page cannot read shows the damaged line, not live buttons", async ({
+  page,
+}) => {
+  await rewriteRun(page, ids.running, (body) => ({
+    ...body,
+    control: { wanted: "nonsense" },
+    control_damaged: false,
+  }));
+  await signIn(page, `/runs/${ids.running}`);
+  await expect(state(page)).toContainText(DAMAGED);
+  await expect(state(page).getByRole("button")).toHaveCount(0);
+});
+
+test("a failed read of the store switch keeps the banner on both pages", async ({ page }) => {
+  await page.clock.install();
+  let failing = false;
+  const failed = await failStoreReads(page, () => failing);
+  await signIn(page);
+  await pauseAll(page).click();
+  await expect(hold(page)).toBeVisible();
+
+  failing = true;
+  await advanceUntilRequest(page, (url) => url.pathname === "/control");
+  await expect.poll(failed).toBeGreaterThan(0);
+  await quiesce(page);
+  await expect(hold(page)).toBeVisible();
+  await expect(resumeAll(page)).toBeVisible();
+  await expect(pauseAll(page)).toHaveCount(0);
+
+  failing = false;
+  await cards(page).first().click();
+  await expect(state(page)).toBeVisible();
+  await expect(hold(page)).toBeVisible();
+  failing = true;
+  const before = failed();
+  await advanceUntil(page, () => Promise.resolve(failed() > before));
+  await quiesce(page);
+  await expect(hold(page)).toBeVisible();
+});
+
+test("a Pause answered for a run that had already paused shows the run as it is", async ({
+  page,
+}) => {
+  await signIn(page, `/runs/${ids.running}`);
+  await expect(control(page, "Pause")).toBeVisible();
+  await runMoved(ids.running, "paused");
+  await control(page, "Pause").click();
+  await expect(state(page)).toContainText("paused");
+  await expect(control(page, "Resume")).toBeVisible();
+  await expect(control(page, "Pause")).toHaveCount(0);
+  await expect(page.locator(".notice")).toHaveCount(0);
+});
+
+test("the control writes say what was not recorded, in their own words", async ({ page }) => {
+  await injectApi(page, "**/runs/*/pause", 403, {
+    error: { code: "forbidden", message: "Not for you." },
+  });
+  await signIn(page, `/runs/${ids.running}`);
+  await control(page, "Pause").click();
+  await expect(page.locator(".notice")).toContainText("This account cannot change runs.");
+  await expect(page.locator(".notice")).not.toContainText("read runs");
+  await page.unroute("**/runs/*/pause");
+
+  await injectApi(page, "**/runs/*/pause", 409, {
+    error: { code: "clock", message: "a clock" },
+  });
+  await control(page, "Pause").click();
+  const sentence = page.locator("[data-key='control-error']");
+  await expect(sentence).toContainText(
+    "The request was not recorded because a clock is out of step with the last change.",
+  );
+  await expect(live(page)).toContainText("The request failed.");
+  await expect(control(page, "Pause")).toBeVisible();
+  await page.unroute("**/runs/*/pause");
+
+  await injectApi(page, "**/control/pause", 409, {
+    error: { code: "damaged_control", message: "damaged" },
+  });
+  await page.goto("/");
+  await pauseAll(page).click();
+  await expect(page.locator("[data-key='switch-error']")).toContainText(
+    "The request was not recorded because the stored request cannot be read.",
+  );
+  await expect(page.locator(".notice")).not.toContainText("That run changed");
+});
+
+test("an answer the page cannot read is a recorded request: it reloads and never posts again", async ({
+  page,
+}) => {
+  const sent = posts(page, "/pause");
+  await injectApi(page, "**/runs/*/pause", 202, { nonsense: true });
+  await signIn(page, `/runs/${ids.running}`);
+  await control(page, "Pause").click();
+  await expect.poll(() => sent.length).toBe(1);
+  await expect(control(page, "Pause")).toBeVisible();
+  await quiesce(page);
+  await expect(page.locator(".notice")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  expect(sent).toHaveLength(1);
 });

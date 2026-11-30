@@ -339,7 +339,7 @@ class Seeder:
         return ids
 
     def controlled(self) -> dict[str, str]:
-        """A paused run, and a running one whose stored pause request does not load."""
+        """A paused run, a ready one, and a running one whose stored pause request does not load."""
         now = datetime.now(UTC)
         paused = self.move(
             self.submit("store-paused", now - 5 * MINUTE),
@@ -347,12 +347,20 @@ class Seeder:
             RunState.PAUSED,
             at=now - 4 * MINUTE,
         )
+        ready = self.move(
+            self.submit("store-ready", now - 7 * MINUTE),
+            RunState.RUNNING,
+            RunState.NEEDS_INPUT,
+            RunState.PREFLIGHT,
+            RunState.READY,
+            at=now - 6 * MINUTE,
+        )
         damaged = self.move(
             self.submit("store-damaged", now - 6 * MINUTE), RunState.RUNNING, at=now - 5 * MINUTE
         )
         self.backend.control.request(damaged.run_id, Wanted.PAUSED, OWNER, now)
         damage_run_control(self.backend.records, damaged.run_id)
-        return {"paused": paused.run_id, "damaged": damaged.run_id}
+        return {"paused": paused.run_id, "ready": ready.run_id, "damaged": damaged.run_id}
 
     def wide(self) -> str:
         """A run whose project name and blocker are long and unbroken, whose only failing task a real carry gave up on."""

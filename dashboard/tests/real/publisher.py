@@ -15,7 +15,7 @@ from typing import Any
 
 from fake_github import APP_ID, FakeGitHub, private_pem
 
-from relay_domain.control import Wanted
+from relay_domain.control import Wanted, pending
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import RunState
 from relay_publish.publish import branch_name
@@ -105,13 +105,14 @@ class Publisher:
     def apply(self, run_id: str) -> str:
         """The controller carries out the run's pending request, as the owner who asked."""
         asked = self.backend.control.control(run_id)
+        records = self.backend.records
         assert asked is not None, f"run {run_id} has no request"
+        assert pending(asked, records.run(run_id).state), f"run {run_id} has nothing to apply"
         target = {
             Wanted.PAUSED: RunState.PAUSED,
             Wanted.RUNNING: RunState.QUEUED,
             Wanted.CANCELLED: RunState.CANCELLED,
         }[asked.wanted]
-        records = self.backend.records
         moved = records.advance(
             records.run(run_id),
             target,
