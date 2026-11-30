@@ -55,7 +55,9 @@ RUN_TRANSITIONS: dict[RunState, frozenset[RunState]] = {
     RunState.DRAFT: frozenset({RunState.PREFLIGHT, RunState.CANCELLED}),
     RunState.PREFLIGHT: frozenset({RunState.READY, RunState.NEEDS_INPUT, RunState.CANCELLED}),
     RunState.READY: frozenset({RunState.QUEUED, RunState.PREFLIGHT, RunState.CANCELLED}),
-    RunState.NEEDS_INPUT: frozenset({RunState.QUEUED, RunState.PREFLIGHT, RunState.CANCELLED}),
+    RunState.NEEDS_INPUT: frozenset(
+        {RunState.QUEUED, RunState.PREFLIGHT, RunState.PAUSED, RunState.CANCELLED}
+    ),
     RunState.QUEUED: frozenset({RunState.RUNNING, RunState.PAUSED, RunState.CANCELLED}),
     RunState.RUNNING: frozenset(
         {
