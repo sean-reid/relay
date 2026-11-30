@@ -48,20 +48,52 @@ def test_the_sweep_lists_by_label_and_removes_by_id(monkeypatch: pytest.MonkeyPa
     assert not any("c2" in call for call in engine.calls if call[0] == "rm")
 
 
-def test_a_failed_removal_is_not_counted_and_does_not_stop_the_sweep(
+def test_a_removal_that_raises_is_not_counted_and_the_rest_are_still_removed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine = Engine(
-        [row("c1", "exited", MINE, ELSEWHERE), row("c2", "exited", MINE, ELSEWHERE)], []
+        [row("c1", "exited", MINE, ELSEWHERE), row("c2", "exited", MINE, ELSEWHERE)],
+        [row("n1", "", MINE, ELSEWHERE)],
     )
 
-    def flaky(*args: str, **options: object) -> str:
-        if args[:2] == ("rm", "--force") and args[-1] == "c1":
-            return ""
-        return engine(*args, **options)  # type: ignore[arg-type]
+    def wedged(*args: str, check: bool = True, timeout: float | None = 120) -> str:
+        if args[:3] == ("rm", "--force", "--volumes") and args[-1] == "c1":
+            raise SandboxError("docker rm failed: timed out")
+        return engine(*args, check=check, timeout=timeout)
 
-    monkeypatch.setattr(orphans, "docker", flaky)
-    assert sweep(MINE, HERE, all_states=True) == Swept(1, 0, 0)
+    monkeypatch.setattr(orphans, "docker", wedged)
+    assert sweep(MINE, HERE, all_states=True) == Swept(1, 1, 0)
+    assert ("rm", "--force", "--volumes", "c2") in engine.calls
+    assert ("network", "rm", "n1") in engine.calls
+
+
+@pytest.mark.parametrize(
+    ("store", "instance"),
+    [("", HERE), ("abc", HERE), ("A" * 16, HERE), ("g" * 16, HERE), (MINE + "0", HERE), (MINE, "")],
+)
+def test_a_sweep_without_a_proper_store_or_instance_is_refused_before_docker_is_asked(
+    monkeypatch: pytest.MonkeyPatch, store: str, instance: str
+) -> None:
+    engine = Engine([], [])
+    monkeypatch.setattr(orphans, "docker", engine)
+    for everything in (False, True):
+        with pytest.raises(ValueError, match="store label"):
+            sweep(store, instance, all_states=everything)
+    assert engine.calls == []
+
+
+@pytest.mark.parametrize("everything", [False, True])
+@pytest.mark.parametrize("store", [MINE, OTHER])
+def test_an_unlabelled_object_is_never_removed(
+    monkeypatch: pytest.MonkeyPatch, store: str, everything: bool
+) -> None:
+    engine = Engine(
+        [row("bare", "exited", "", ""), row("half", "exited", "", ELSEWHERE)],
+        [row("net", "", "", "")],
+    )
+    monkeypatch.setattr(orphans, "docker", engine)
+    assert sweep(store, HERE, all_states=everything) == Swept(0, 0, 3)
+    assert not any(call[0] == "rm" or call[:2] == ("network", "rm") for call in engine.calls)
 
 
 def test_a_listing_that_fails_raises(monkeypatch: pytest.MonkeyPatch) -> None:
