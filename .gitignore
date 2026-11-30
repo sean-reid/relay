@@ -13,6 +13,8 @@ node_modules/
 *.tfstate
 *.tfstate.*
 *.tfplan
+tfplan
+plan.out
 *.tfvars
 *.tfvars.json
 crash.log
