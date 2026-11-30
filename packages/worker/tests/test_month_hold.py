@@ -15,7 +15,7 @@ from loop_cycles import (
     cycles,
     mid_machine,
     mid_submitter,
-    notices,
+    month_notices,
     questions,
 )
 from loop_harness import ANSWERED, Machine, ask, states
@@ -61,7 +61,7 @@ def test_the_limit_reached_after_one_attempt_holds_every_run_for_twenty_cycles(
     assert held_for_month(held) == NOVEMBER
     assert questions(machine, *three) == []
     assert states(machine, second, third) == [RunState.QUEUED, RunState.QUEUED]
-    assert [n["reason"] for n in notices(machine)] == [month_reason(NOVEMBER)]
+    assert [n["reason"] for n in month_notices(machine)] == [month_reason(NOVEMBER)]
     assert [line for line in machine.said if "spending limit" in line] == [
         f"loop: {month_reason(NOVEMBER)}"
     ]
@@ -74,7 +74,7 @@ def test_a_restart_with_the_same_limit_stays_held_and_says_nothing_more(
     cycles(machine, 3, month_limit_usd=Decimal(FUNDS_ONE_ATTEMPT))
     assert len(machine.worked()) == 1
     assert held_for_month(control(machine)) == NOVEMBER
-    assert len(notices(machine)) == 1
+    assert len(month_notices(machine)) == 1
 
 
 def test_a_restart_with_a_larger_limit_resumes_the_store_and_the_waiting_runs(
@@ -87,7 +87,7 @@ def test_a_restart_with_a_larger_limit_resumes_the_store_and_the_waiting_runs(
     assert not control(machine).paused
     assert sorted(machine.worked()[1:]) == sorted(set(three) - {first})
     assert any("the month has room again" in line for line in machine.said)
-    assert len(notices(machine)) == 1
+    assert len(month_notices(machine)) == 1
 
 
 def test_the_hold_is_not_counted_against_any_runs_deadline(
@@ -123,7 +123,7 @@ def test_the_next_month_resumes_the_store_and_nothing_is_asked_of_the_owner(
     assert machine.evidence(second)[0]["month"] == DECEMBER
     assert questions(machine, *three) == []
     assert machine.store.attempts(second, "api")[0].state is AttemptState.ACCEPTED
-    assert [n["reason"] for n in notices(machine)] == [
+    assert [n["reason"] for n in month_notices(machine)] == [
         month_reason(NOVEMBER),
         month_reason(DECEMBER),
     ]
@@ -145,7 +145,7 @@ def test_an_owners_pause_is_never_lifted_by_the_loop(
     paused = control(machine)
     assert (paused.paused, paused.changed_by) == (True, OWNER)
     assert machine.worked() == []
-    assert notices(machine) == []
+    assert month_notices(machine) == []
 
 
 def test_an_owner_resuming_by_hand_while_the_limit_is_reached_is_held_again_with_no_second_notice(
@@ -160,7 +160,7 @@ def test_an_owner_resuming_by_hand_while_the_limit_is_reached_is_held_again_with
     assert (held.paused, held.changed_by) == (True, MONTH_ACTOR)
     assert len(held.spans) == 2
     assert len(machine.worked()) == 1
-    assert len(notices(machine)) == 1
+    assert len(month_notices(machine)) == 1
     assert len([line for line in machine.said if "spending limit" in line]) == 2
 
 
@@ -187,7 +187,7 @@ def test_an_attempt_in_flight_at_the_limit_ends_without_a_question_and_without_u
     assert questions(machine, *three) == []
     assert [machine.store.attempts(run_id, "api") for run_id in others] == [(), ()]
     assert held_for_month(control(machine)) == NOVEMBER
-    assert [n["reason"] for n in notices(machine)] == [month_reason(NOVEMBER)]
+    assert [n["reason"] for n in month_notices(machine)] == [month_reason(NOVEMBER)]
 
 
 def test_the_retry_after_the_hold_is_an_ordinary_attempt_and_spend_is_counted_once(
@@ -224,4 +224,4 @@ def test_a_task_scope_refusal_is_still_a_question_for_the_owner(
     assert states(machine, run_id) == [RunState.NEEDS_INPUT]
     assert len(questions(machine, run_id)) == 1
     assert not control(machine).paused
-    assert notices(machine) == []
+    assert month_notices(machine) == []

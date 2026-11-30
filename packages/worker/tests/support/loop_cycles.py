@@ -88,5 +88,10 @@ def notices(machine: Machine) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
+def month_notices(machine: Machine) -> list[dict[str, Any]]:
+    """The notices about the month's limit; publishing may have noticed things of its own."""
+    return [n for n in notices(machine) if n["reason"].startswith("the model spending limit")]
+
+
 def questions(machine: Machine, *run_ids: str) -> list[Any]:
     return [q for run_id in run_ids for q in machine.store.questions(run_id)]
