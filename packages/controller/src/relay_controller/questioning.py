@@ -1,6 +1,7 @@
 """The steps of a session that put questions to the owner and carry their answers back."""
 
 from relay_controller import feedback
+from relay_controller.held import deadline_with
 from relay_controller.questions import (
     blocked_question,
     owner_questions,
@@ -9,7 +10,6 @@ from relay_controller.questions import (
 )
 from relay_controller.session import Session
 from relay_controller.worker import Answered
-from relay_domain.deadlines import effective_deadline
 from relay_domain.questions import Question, drops
 from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -79,11 +79,13 @@ class Questioning(Session):
         run is in.
         """
         if self.record.state is RunState.NEEDS_INPUT:
-            deadline = effective_deadline(
+            now = self.clock()
+            deadline = deadline_with(
                 self.record.submitted_at,
                 self.manifest.execution.deadline_hours,
                 self._held(),
-                self.clock(),
+                now,
+                self._holds(now),
             )
             self._move_run(
                 RunState.QUEUED,

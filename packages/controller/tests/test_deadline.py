@@ -197,13 +197,11 @@ def test_a_stop_interrupted_at_any_step_is_finished_by_the_next_call_without_a_r
     go(store, run_id, clock, pace=lambda run: True)
     clock.wait(DAY)
     with monkeypatch.context() as patched:
-        real_move, real_run = _Session._move, _Session._move_run
+        real_run = _Session._move_run
 
-        def move(self: _Session, record: Any, target: Any, *args: Any, **kw: Any) -> Any:
-            moved = real_move(self, record, target, *args, **kw)
-            if where == "after a task is cancelled" and target is TaskState.CANCELLED:
+        def moved(self: _Session, record: Any) -> None:
+            if where == "after a task is cancelled":
                 raise KeyboardInterrupt
-            return moved
 
         def move_run(self: _Session, target: Any, *args: Any, **kw: Any) -> Any:
             if where == "before the run moves" and target is RunState.INCOMPLETE:
@@ -213,7 +211,7 @@ def test_a_stop_interrupted_at_any_step_is_finished_by_the_next_call_without_a_r
         def close(self: _Session) -> None:
             raise KeyboardInterrupt
 
-        patched.setattr(_Session, "_move", move)
+        patched.setattr(_Session, "_task_moved", moved)
         patched.setattr(_Session, "_move_run", move_run)
         if where == "before the questions close":
             patched.setattr(_Session, "_close_questions", close)

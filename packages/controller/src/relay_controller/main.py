@@ -19,6 +19,8 @@ from relay_store.errors import StoreError
 from relay_store.gitio import GitError
 from relay_store.records import resolve
 
+ASKED_FOR = (RunState.PUBLISHING, RunState.PAUSED, RunState.CANCELLED)
+
 
 def _store_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
@@ -107,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
             candidate_scan=parse_command(args.candidate_scan),
             scripted=True,
             evidence=backend.evidence,
+            control=backend.control,
         )
     except (ScriptError, StoreError, ControllerError, GitError, OSError, ValueError) as error:
         print(error, file=sys.stderr)
@@ -115,4 +118,4 @@ def main(argv: list[str] | None = None) -> int:
     if record.state is RunState.NEEDS_INPUT:
         for line in waiting_lines(workability(backend.records, record), record.run_id):
             print(line)
-    return 0 if record.state is RunState.PUBLISHING else 1
+    return 0 if record.state in ASKED_FOR else 1
