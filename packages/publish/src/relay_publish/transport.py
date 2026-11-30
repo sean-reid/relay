@@ -33,7 +33,8 @@ _HEADERS = {
 class ApiError(PublishError):
     """GitHub refused a request, or could not be reached (`unreachable`, with status 0).
 
-    `retry_after` is the wait in seconds a rate limit asked for.
+    `retry_after` is the wait in seconds a rate limit asked for. `errors` are the entries of
+    the response's own `errors` list, each as resource, code and message, credentials removed.
     """
 
     def __init__(
@@ -43,8 +44,10 @@ class ApiError(PublishError):
         rate_limited: bool = False,
         retry_after: float | None = None,
         unreachable: bool = False,
+        errors: tuple[tuple[str, str, str], ...] = (),
     ) -> None:
         super().__init__(message)
+        self.errors = errors
         self.status = status
         self.rate_limited = rate_limited
         self.retry_after = retry_after
@@ -88,6 +91,23 @@ def _message(response: httpx2.Response) -> str:
         return ""
 
 
+def _errors(response: httpx2.Response, secrets: set[str]) -> tuple[tuple[str, str, str], ...]:
+    try:
+        payload = response.json()
+        entries = payload["errors"] if isinstance(payload, dict) else []
+        return tuple(
+            (
+                _redacted(str(e.get("resource", "")), secrets),
+                _redacted(str(e.get("code", "")), secrets),
+                _redacted(str(e.get("message", "")), secrets),
+            )
+            for e in entries
+            if isinstance(e, dict)
+        )
+    except (ValueError, KeyError, TypeError):
+        return ()
+
+
 def _rate_limited(response: httpx2.Response) -> bool:
     if response.status_code == 429:
         return True
@@ -98,6 +118,12 @@ def _rate_limited(response: httpx2.Response) -> bool:
         or response.headers.get("X-RateLimit-Remaining") == "0"
         or "rate limit" in _message(response).lower()
     )
+
+
+def _redacted(text: str, secrets: set[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, "[redacted]")
+    return text
 
 
 def _normal(url: str) -> str:
@@ -299,7 +325,13 @@ class Api:
             message = message.replace(token, "[redacted]")
         route = url.removeprefix(self._base).partition("?")[0]
         text = f"GitHub refused {method} {route} with {response.status_code}: {message}"
-        return ApiError(text.rstrip(": "), response.status_code, _rate_limited(response), wait)
+        return ApiError(
+            text.rstrip(": "),
+            response.status_code,
+            _rate_limited(response),
+            wait,
+            errors=_errors(response, self._used),
+        )
 
     def close(self) -> None:
         self._client.close()
