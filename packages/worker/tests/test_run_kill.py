@@ -3,9 +3,10 @@ child process started through its console script; this process holds the fake pr
 
 import json
 import os
-import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any
 
 import pytest
 from journal_support import KEY, WAIT_SECONDS, Holding
+from sandbox_fixtures import leftovers
 from sandbox_fixtures import net_mode as net_mode
 from scripted import agent_answers
 
@@ -23,7 +25,6 @@ from relay_store.local import LocalStore
 from relay_worker.main import main
 from relay_worker.recovery import RECOVERED_DETAIL
 from relay_worker.request_journal import SUFFIX
-from relay_worker.sdk_worker import AGENT_MAIN
 
 pytestmark = pytest.mark.docker
 
@@ -44,35 +45,39 @@ RESERVED = 21_310_000
 CONSOLE_SCRIPT = Path(sys.executable).parent / "relay-worker"
 
 
-def remove() -> None:
-    """Remove the sandboxes a killed worker of this checkout left, until a few quiet seconds show
-    it is creating no more. Only a run container that mounts this checkout's agent script, the
-    forwarder on its network, and that network are touched; another run's sandboxes are not."""
+LABEL = ("--filter", "label=relay.sandbox=1")
+SOCKET_LIMIT = 100
+
+
+def sandbox_objects() -> tuple[set[str], set[str]]:
+    """The ids of every container and network the sandbox labels."""
+    containers = docker("ps", "--all", "--quiet", *LABEL).split()
+    networks = docker("network", "ls", "--quiet", *LABEL).split()
+    return set(containers), set(networks)
+
+
+def own_temp() -> Path:
+    """A temporary directory for the worker alone, short enough for a unix socket under it."""
+    directory = Path(tempfile.mkdtemp(prefix="u2c2-")).resolve()
+    assert len(str(directory)) + len("/relay-sock-xxxxxxxx/gateway.sock") < SOCKET_LIMIT
+    return directory
+
+
+def clean_up(before: tuple[set[str], set[str]], temp: Path) -> None:
+    """Remove what a killed worker left: every labelled container and network that is new since
+    `before` (containers first, then networks), until a few quiet seconds show it is creating no
+    more, then the worker's own temporary directory, which holds every directory it made."""
     quiet = 0
     while quiet < 3:
-        removed = False
-        for name in docker(
-            "ps", "--all", "--filter", "label=relay.sandbox=1", "--format", "{{.Names}}"
-        ).split():
-            if not name.startswith("relay-run-"):
-                continue
-            inspected = docker(
-                "inspect",
-                "--format",
-                "{{json .Mounts}} {{json .NetworkSettings.Networks}}",
-                name,
-                check=False,
-            )
-            if str(AGENT_MAIN) not in inspected:
-                continue
-            for network in re.findall(r"relay-net-([0-9a-f]+)", inspected):
-                docker("rm", "--force", "--volumes", f"relay-fwd-{network}", check=False)
-                docker("rm", "--force", "--volumes", name, check=False)
-                docker("network", "rm", f"relay-net-{network}", check=False)
+        containers, networks = sandbox_objects()
+        new_containers, new_networks = containers - before[0], networks - before[1]
+        for name in new_containers:
             docker("rm", "--force", "--volumes", name, check=False)
-            removed = True
-        quiet = 0 if removed else quiet + 1
+        for name in new_networks:
+            docker("network", "rm", name, check=False)
+        quiet = 0 if new_containers or new_networks else quiet + 1
         time.sleep(1)
+    shutil.rmtree(temp, ignore_errors=True)
 
 
 @pytest.fixture
@@ -90,7 +95,6 @@ def provider(
             yield fake, f"http://127.0.0.1:{port}"
     finally:
         fake.release.set()
-        remove()
 
 
 @pytest.fixture
@@ -103,7 +107,12 @@ def workers() -> Iterator[list[subprocess.Popen[bytes]]]:
 
 
 def start_worker(
-    started: list[subprocess.Popen[bytes]], store: LocalStore, run_id: str, api_base: str, log: Path
+    started: list[subprocess.Popen[bytes]],
+    store: LocalStore,
+    run_id: str,
+    api_base: str,
+    log: Path,
+    temp: Path,
 ) -> subprocess.Popen[bytes]:
     with log.open("wb") as sink:
         process = subprocess.Popen(
@@ -122,7 +131,7 @@ def start_worker(
             ],
             stdout=sink,
             stderr=subprocess.STDOUT,
-            env=os.environ.copy(),
+            env={**os.environ, "TMPDIR": str(temp)},
         )
     started.append(process)
     return process
@@ -196,24 +205,32 @@ def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
     fake.script = agent_answers(command, REPORT)
     fake.count_at, fake.message_at = hold.get("count_at"), hold.get("message_at")
     run_id = submit_one()
-    child = start_worker(workers, store, run_id, api_base, tmp_path / "worker.log")
-    if hold:
-        assert fake.arrived.wait(WAIT_SECONDS * 3), "the worker never reached the provider"
-    else:
-        wait_until(lambda: quiet(store, run_id), "every request to settle")
-    child.kill()
-    child.wait(30)
-    assert child.returncode == -9
-    fake.release.set()
-    if reached is None:
-        reached = answered = requests = len(fake.sent())
-    assert len(fake.sent()) == reached
-    assert answered is not None
-    assert requests is not None
-    (killed,) = evidence_files(store, run_id)
-    assert (killed["outcome"], killed["held_nanos"]) == ("crashed", 10**9)
-    assert killed["attempt_id"] == "api-1"
-    remove()
+    before, temp = sandbox_objects(), own_temp()
+    try:
+        child = start_worker(workers, store, run_id, api_base, tmp_path / "worker.log", temp)
+        if hold:
+            assert fake.arrived.wait(WAIT_SECONDS * 3), "the worker never reached the provider"
+        else:
+            wait_until(lambda: quiet(store, run_id), "every request to settle")
+        child.kill()
+        child.wait(30)
+        assert child.returncode == -9
+        fake.release.set()
+        if reached is None:
+            reached = answered = requests = len(fake.sent())
+        assert len(fake.sent()) == reached
+        assert answered is not None
+        assert requests is not None
+        (killed,) = evidence_files(store, run_id)
+        assert (killed["outcome"], killed["held_nanos"]) == ("crashed", 10**9)
+        assert killed["attempt_id"] == "api-1"
+    finally:
+        fake.release.set()
+        for process in workers:
+            process.kill()
+            process.wait(30)
+        clean_up(before, temp)
+    assert leftovers() == []
 
     fake.release.clear()
     fake.script = agent_answers(WRITE_REACH, REPORT)
@@ -232,3 +249,4 @@ def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
     *_, last = store.attempts(run_id, "api")
     assert last.state is AttemptState.ACCEPTED
     assert len(fake.sent()) > reached
+    assert leftovers() == []
