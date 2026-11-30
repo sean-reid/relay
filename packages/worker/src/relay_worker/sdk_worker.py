@@ -25,6 +25,7 @@ from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
 from relay_worker.agent_files import _report, _session
+from relay_worker.attempt_time import attempt_seconds
 from relay_worker.models import (
     EFFORTS,
     AssignmentFile,
@@ -100,7 +101,7 @@ class SdkWorker:
         self._gateway = gateway
         self._commit = commit
         self._budget = budget
-        self._timeout = execution.max_attempt_hours * 3600
+        self._timeout = attempt_seconds(execution.max_attempt_hours * 3600)
         self._month_nanos = to_nanos(month_limit_usd)
         self._evidence = evidence_dir
         self._store = evidence
