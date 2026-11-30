@@ -86,6 +86,19 @@ def _loopback(host: str) -> bool:
         return host == "localhost"
 
 
+def refuse_unless_configured(
+    routes: Mapping[str, Route] = DEFAULT_ROUTES, api_base: str | None = None
+) -> None:
+    """Refuse unless the provider key is set and the endpoint and every route are acceptable."""
+    if not os.environ.get(PROVIDER_KEY_ENV):
+        raise RefusedError(f"{PROVIDER_KEY_ENV} is not set")
+    if api_base is not None:
+        check_provider_base(api_base)
+    catalog = load_catalog()
+    for policy, route in routes.items():
+        check_route(catalog, policy, route)
+
+
 def refuse_unless_ready(
     records: Records,
     run_id: str,
@@ -96,13 +109,7 @@ def refuse_unless_ready(
     are all in order. Nothing has been built or changed by then."""
     if not available():
         raise RefusedError("Docker is not available")
-    if not os.environ.get(PROVIDER_KEY_ENV):
-        raise RefusedError(f"{PROVIDER_KEY_ENV} is not set")
-    if api_base is not None:
-        check_provider_base(api_base)
-    catalog = load_catalog()
-    for policy, route in routes.items():
-        check_route(catalog, policy, route)
+    refuse_unless_configured(routes, api_base)
     record = records.run(run_id)
     if record.state is RunState.NEEDS_INPUT:
         heal(records, record, datetime.now(UTC))

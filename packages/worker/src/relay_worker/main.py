@@ -11,10 +11,12 @@ from pathlib import Path
 
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
+from relay_controller.loop_main import add_loop_options
 from relay_controller.questions import waiting_lines, workability
 from relay_domain.states import RunState
 from relay_store.backend import open_backend
 from relay_store.records import resolve
+from relay_worker.loop_main import work_loop
 from relay_worker.run import Overrides, work_run
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.summary import attempt_lines
@@ -36,6 +38,59 @@ def _count(text: str) -> int:
     return int(text)
 
 
+def _options(parser: argparse.ArgumentParser) -> None:
+    standard = DEFAULT_ROUTES["standard-code@1"]
+    parser.add_argument(
+        "--store",
+        type=Path,
+        default=None,
+        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store); "
+        "without it and RELAY_STORE, RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and "
+        "RELAY_EVIDENCE_BUCKET select DynamoDB and S3",
+    )
+    parser.add_argument(
+        "--month-limit-usd",
+        type=_usd,
+        required=True,
+        help="most the gateway may spend this UTC calendar month, in USD; spend already "
+        "recorded in the store's evidence, for every run, counts against it",
+    )
+    parser.add_argument("--model", help=f"model for every task (default: {standard.model})")
+    parser.add_argument("--effort", help=f"effort for every task (default: {standard.effort})")
+    parser.add_argument(
+        "--max-turns",
+        type=_count,
+        help=f"turns an attempt may take (default: {standard.max_turns})",
+    )
+    parser.add_argument(
+        "--max-output-tokens",
+        type=_count,
+        help=f"output tokens a request may ask for (default: {standard.max_output_tokens})",
+    )
+    parser.add_argument(
+        "--ignore-damaged-evidence",
+        action="store_true",
+        help="start although evidence in the store cannot be read or local evidence cannot be "
+        "uploaded; the spend recorded there is not counted",
+    )
+    parser.add_argument(
+        "--provider-base",
+        metavar="URL",
+        help="send the gateway's requests here instead of the provider's API, and the provider "
+        "key with them, so only https or http to this machine is accepted; "
+        "for tests and dry runs against relay_gateway.fake_provider",
+    )
+    add_commit_as(parser)
+    parser.add_argument(
+        "--candidate-scan",
+        metavar="COMMAND",
+        default=os.environ.get("RELAY_CANDIDATE_SCAN"),
+        help="run COMMAND COMMIT_SUBJECT PATH... on the lines each candidate adds before its "
+        "checks; COMMIT_SUBJECT holds the commit subject and is always the first path "
+        "(default: $RELAY_CANDIDATE_SCAN); a nonzero exit refuses the candidate",
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="relay-worker", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -47,56 +102,19 @@ def _parser() -> argparse.ArgumentParser:
         "and RELAY_PROVIDER_API_KEY. A run that was interrupted can be carried again.",
     )
     run.add_argument("run", help="run id, or the start of one")
-    run.add_argument(
-        "--store",
-        type=Path,
-        default=None,
-        help="directory holding submitted inputs and runs (default: $RELAY_STORE or ~/.relay/store); "
-        "without it and RELAY_STORE, RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and "
-        "RELAY_EVIDENCE_BUCKET select DynamoDB and S3",
+    _options(run)
+    loop = commands.add_parser(
+        "loop",
+        help="work every live run with agent sessions in containers until stopped",
+        description="Work the store's live runs, one attempt at a time, for as long as it is "
+        "left running: attempts and checks run in containers behind one metering gateway, and "
+        "finished runs are published. Needs RELAY_PROVIDER_API_KEY. Runs wait while Docker is "
+        "away. SIGTERM interrupts the attempt in progress and exits 130; the first Ctrl-C lets "
+        "it finish and then stops, a second interrupts it. Raise the month limit by starting "
+        "again with a larger --month-limit-usd.",
     )
-    run.add_argument(
-        "--month-limit-usd",
-        type=_usd,
-        required=True,
-        help="most the gateway may spend this UTC calendar month, in USD; spend already "
-        "recorded in the store's evidence, for every run, counts against it",
-    )
-    standard = DEFAULT_ROUTES["standard-code@1"]
-    run.add_argument("--model", help=f"model for every task (default: {standard.model})")
-    run.add_argument("--effort", help=f"effort for every task (default: {standard.effort})")
-    run.add_argument(
-        "--max-turns",
-        type=_count,
-        help=f"turns an attempt may take (default: {standard.max_turns})",
-    )
-    run.add_argument(
-        "--max-output-tokens",
-        type=_count,
-        help=f"output tokens a request may ask for (default: {standard.max_output_tokens})",
-    )
-    run.add_argument(
-        "--ignore-damaged-evidence",
-        action="store_true",
-        help="start although evidence in the store cannot be read or local evidence cannot be "
-        "uploaded; the spend recorded there is not counted",
-    )
-    run.add_argument(
-        "--provider-base",
-        metavar="URL",
-        help="send the gateway's requests here instead of the provider's API, and the provider "
-        "key with them, so only https or http to this machine is accepted; "
-        "for tests and dry runs against relay_gateway.fake_provider",
-    )
-    add_commit_as(run)
-    run.add_argument(
-        "--candidate-scan",
-        metavar="COMMAND",
-        default=os.environ.get("RELAY_CANDIDATE_SCAN"),
-        help="run COMMAND COMMIT_SUBJECT PATH... on the lines each candidate adds before its "
-        "checks; COMMIT_SUBJECT holds the commit subject and is always the first path "
-        "(default: $RELAY_CANDIDATE_SCAN); a nonzero exit refuses the candidate",
-    )
+    _options(loop)
+    add_loop_options(loop)
     return parser
 
 
@@ -111,6 +129,19 @@ def main(argv: list[str] | None = None) -> int:
     previous = signal.signal(signal.SIGTERM, _terminate) if on_main else signal.SIG_DFL
     try:
         backend = open_backend(args.store)
+        if args.command == "loop":
+            return work_loop(
+                backend,
+                month_limit_usd=args.month_limit_usd,
+                routes=overrides.apply(),
+                api_base=args.provider_base,
+                ignore_damaged_evidence=args.ignore_damaged_evidence,
+                identity=args.commit_as,
+                candidate_scan=parse_command(args.candidate_scan),
+                remote=args.remote,
+                once=args.once,
+                interval=args.interval,
+            )
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(
                 backend.records,
