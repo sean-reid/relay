@@ -189,7 +189,7 @@ class FileEvidence:
         target = self._target(run_id, task_id, attempt_id)
         if not os.path.lexists(target):
             return None
-        raw = _read_bytes(target)
+        raw = read_bytes(target)
         return Stored(_UNREADABLE if raw is None else hashlib.sha256(raw).hexdigest(), raw)
 
     def replace(
@@ -274,26 +274,27 @@ def walk(directory: Path) -> Iterator[tuple[Path, bytes | None]]:
             yield path, None
             continue
         if path.suffix == ".json":
-            yield path, _read_bytes(path) if regular else None
+            yield path, read_bytes(path) if regular else None
         elif plain_directory:
             yield from walk(path)
         elif not regular:
             yield path, None
 
 
-def _read_bytes(path: Path) -> bytes | None:
+def read_bytes(path: Path, limit: int = MAX_EVIDENCE_BYTES) -> bytes | None:
+    """A regular file's bytes, or None when it is not one, is over `limit`, or cannot be read."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVIDENCE_BYTES:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return None
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+            raw = handle.read(limit + 1)
     except OSError:
         return None
     finally:
         os.close(descriptor)
-    return raw if len(raw) <= MAX_EVIDENCE_BYTES else None
+    return raw if len(raw) <= limit else None

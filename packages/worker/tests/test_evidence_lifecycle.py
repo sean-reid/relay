@@ -16,7 +16,7 @@ from relay_controller.worker import Assignment
 from relay_domain.money import to_nanos
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.serve import Serving, Spent
-from relay_worker import SdkWorker
+from relay_worker import SdkWorker, request_journal
 from relay_worker.sdk_worker import _signals_held
 
 Make = Callable[..., SdkWorker]
@@ -224,17 +224,17 @@ def test_every_replacement_is_synced_in_its_directory_after_the_swap(
     make_worker: Make, assignment: Assignment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events: list[str] = []
-    fsync, replace = os.fsync, os.replace
+    synced, replace = request_journal.full_sync, os.replace
 
     def watched_fsync(descriptor: int) -> None:
         events.append("sync directory" if stat.S_ISDIR(os.fstat(descriptor).st_mode) else "sync")
-        fsync(descriptor)
+        synced(descriptor)
 
     def watched_replace(source: Any, target: Any) -> None:
         events.append("replace")
         replace(source, target)
 
-    monkeypatch.setattr("relay_worker.sdk_worker.os.fsync", watched_fsync)
+    monkeypatch.setattr("relay_worker.sdk_worker.full_sync", watched_fsync)
     monkeypatch.setattr("relay_worker.sdk_worker.os.replace", watched_replace)
     make_worker(ScriptedSandbox(writes())).work(assignment)
     swaps = [index for index, event in enumerate(events) if event == "replace"]
