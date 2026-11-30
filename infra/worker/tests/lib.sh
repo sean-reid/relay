@@ -41,13 +41,13 @@ echo "aws $*" >>"$CALLS"
 [[ $1 == ssm && $2 == get-parameter ]] || exit 2
 name=$4
 file=$SSM/$(printf %s "$name" | tr / _)
-if [[ -f $file ]]; then
-  cat "$file"
-  exit 0
-fi
 if [[ -f $SSM/.broken ]]; then
   echo "Could not connect to the endpoint URL" >&2
   exit 255
+fi
+if [[ -f $file ]]; then
+  cat "$file"
+  exit 0
 fi
 echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: $name" >&2
 exit 254
