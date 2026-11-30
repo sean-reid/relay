@@ -1,7 +1,10 @@
 """Where a message goes: a channel sends it, or says why it could not."""
 
 import ipaddress
+import threading
+import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -20,8 +23,12 @@ MAX_TITLE = 250
 MAX_BODY = 1024
 MAX_URL = 512
 MAX_REPLY = 65536
+MIN_RETRY_AFTER = 1
+MAX_RETRY_AFTER = 3600
+REFUSED = "ChannelRefused"
+FAILED = "ChannelError"
 
-type Post = Callable[[str, Mapping[str, str], float], httpx2.Response]
+type Post = Callable[[str, Mapping[str, str], float, threading.Event], httpx2.Response]
 
 
 class ChannelError(Exception):
@@ -45,9 +52,35 @@ class Channel(Protocol):
         ...
 
 
-def _post(url: str, data: Mapping[str, str], timeout: float) -> httpx2.Response:
-    with httpx2.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-        return client.post(url, data=data)
+def error_word(error: ChannelError) -> str:
+    """The word a delivery stores for `error`: one for a refusal, another for what may pass."""
+    return REFUSED if error.permanent else FAILED
+
+
+class _StoppedError(Exception):
+    pass
+
+
+def _post(
+    url: str, data: Mapping[str, str], timeout: float, stop: threading.Event
+) -> httpx2.Response:
+    """The reply, read in pieces so that a stop or MAX_REPLY ends the read at once."""
+    client = httpx2.Client(timeout=timeout, follow_redirects=False, trust_env=False)
+    with client, client.stream("POST", url, data=data) as response:
+        body = bytearray()
+        for chunk in response.iter_bytes():
+            if stop.is_set():
+                raise _StoppedError
+            body += chunk
+            if len(body) > MAX_REPLY:
+                break
+        return httpx2.Response(response.status_code, headers=response.headers, content=bytes(body))
+
+
+@dataclass
+class _Result:
+    response: httpx2.Response | None = None
+    failure: str | None = None
 
 
 def _loopback(base_url: str) -> bool:
@@ -97,16 +130,47 @@ class PushoverChannel:
         return "PushoverChannel()"
 
     def send(self, message: Message) -> None:
+        result = self._exchange(message)
+        if result.response is not None:
+            _judge(result.response)
+        elif result.failure == "late":
+            raise ChannelError("Pushover did not answer in time")
+        else:
+            raise ChannelError("Pushover could not be reached")
+
+    def _exchange(self, message: Message) -> _Result:
+        """One post, ended at the deadline wherever it is, name lookup included."""
         form = self._form(message)
-        try:
-            response = self._post(self._url, form, self._timeout)
-        except httpx2.TimeoutException:
-            raise ChannelError("Pushover did not answer in time") from None
-        except (httpx2.HTTPError, httpx2.InvalidURL):
-            raise ChannelError("Pushover could not be reached") from None
-        _judge(response)
+        result, stop = _Result(), threading.Event()
+
+        def work() -> None:
+            try:
+                result.response = self._post(self._url, form, self._timeout, stop)
+            except httpx2.TimeoutException:
+                result.failure = "late"
+            except Exception:
+                result.failure = "down"
+
+        worker = threading.Thread(target=work, daemon=True)
+        deadline = time.monotonic() + self._timeout
+        worker.start()
+        worker.join(max(0.0, deadline - time.monotonic()))
+        if worker.is_alive():
+            stop.set()
+            return _Result(failure="late")
+        return result
 
     def _form(self, message: Message) -> dict[str, str]:
+        link = None
+        if message.link is not None and self._dashboard is not None:
+            link = join_link(self._dashboard, message.link)
+        if (
+            not message.body
+            or len(message.title) > MAX_TITLE
+            or len(message.body) > MAX_BODY
+            or len(link or "") > MAX_URL
+        ):
+            raise ChannelError("the message is outside Pushover's limits", permanent=True)
         form = {
             "token": self._token,
             "user": self._user,
@@ -114,16 +178,9 @@ class PushoverChannel:
             "message": message.body,
             "priority": "1" if message.urgent else "0",
         }
-        if message.link is not None and self._dashboard is not None:
-            form["url"] = join_link(self._dashboard, message.link)
+        if link is not None:
+            form["url"] = link
             form["url_title"] = LINK_TITLE
-        if (
-            not message.body
-            or len(message.title) > MAX_TITLE
-            or len(message.body) > MAX_BODY
-            or len(form.get("url", "")) > MAX_URL
-        ):
-            raise ChannelError("the message is outside Pushover's limits", permanent=True)
         return form
 
 
@@ -154,10 +211,12 @@ def _accepted(response: httpx2.Response) -> bool:
 
 
 def _retry_after(response: httpx2.Response) -> float | None:
-    """The wait in seconds the header asks for; a date or anything else is no hint."""
+    """The wait in seconds the header asks for, 1 to 3600; anything else is no hint."""
     raw = response.headers.get("Retry-After", "").strip()
-    if raw.isascii() and raw.isdigit() and len(raw) <= 10:
-        return float(int(raw))
+    if raw.isascii() and raw.isdigit() and len(raw) <= 4:
+        seconds = int(raw)
+        if MIN_RETRY_AFTER <= seconds <= MAX_RETRY_AFTER:
+            return float(seconds)
     return None
 
 

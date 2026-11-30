@@ -22,6 +22,7 @@ class Reply:
     body: str = '{"status":1,"request":"abc"}'
     headers: dict[str, str] = field(default_factory=dict)
     delay: float = 0.0
+    drip: float = 0.0
 
 
 @dataclass
@@ -45,6 +46,9 @@ def pushover() -> Iterator[Server]:
             reply = server.reply
             time.sleep(reply.delay)
             body = reply.body.encode()
+            if reply.drip:
+                self.drip(reply)
+                return
             try:
                 self.send_response(reply.status)
                 for name, value in reply.headers.items():
@@ -52,6 +56,19 @@ def pushover() -> Iterator[Server]:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            except OSError:
+                pass
+
+        def drip(self, reply: Reply) -> None:
+            """Promise a long body and send it one byte at a time."""
+            try:
+                self.send_response(reply.status)
+                self.send_header("Content-Length", "100000")
+                self.end_headers()
+                for _ in range(100000):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(reply.drip)
             except OSError:
                 pass
 

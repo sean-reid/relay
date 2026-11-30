@@ -1,7 +1,10 @@
 import logging
 import socket
+import threading
 import time
+import types
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -14,6 +17,7 @@ from relay_controller.channels import (
     Channel,
     ChannelError,
     PushoverChannel,
+    error_word,
     pushover_from_environment,
 )
 from relay_controller.messages import (
@@ -24,7 +28,12 @@ from relay_controller.messages import (
     loop_key,
     run_key,
 )
+from relay_domain.outbox import Failed
 from relay_domain.states import RunState
+from relay_store.dynamo_outbox import DynamoOutbox
+from relay_store.local import LocalStore
+from relay_store.local_outbox import LocalOutbox
+from relay_store.outbox import OutboxRecords
 
 TOKEN = "azGDORePK8gMaC0QOYAMyEEuzJnyUi"
 USER = "uQiRzpo4DXghDmr9QzzfQu27cmVRsG"
@@ -80,7 +89,7 @@ def test_a_message_is_one_form_post_to_the_messages_endpoint(pushover: Server) -
 def test_the_host_is_pushovers_unless_a_loopback_address_is_given() -> None:
     sent: list[str] = []
 
-    def post(url: str, data: object, timeout: float) -> httpx2.Response:
+    def post(url: str, data: object, timeout: float, stop: threading.Event) -> httpx2.Response:
         sent.append(url)
         return httpx2.Response(200, json={"status": 1})
 
@@ -161,6 +170,11 @@ def test_a_rate_limit_is_retryable_and_honours_retry_after(pushover: Server) -> 
         (429, {}, None),
         (429, {"Retry-After": "Fri, 01 Jan 2027 00:00:00 GMT"}, None),
         (429, {"Retry-After": "-5"}, None),
+        (429, {"Retry-After": "0"}, None),
+        (429, {"Retry-After": "1"}, 1.0),
+        (429, {"Retry-After": "3600"}, 3600.0),
+        (429, {"Retry-After": "3601"}, None),
+        (429, {"Retry-After": "9999999999"}, None),
         (429, {"Retry-After": "99999999999"}, None),
         (500, {}, None),
         (502, {"Retry-After": "7"}, 7.0),
@@ -192,6 +206,35 @@ def test_a_redirect_is_not_followed_and_is_permanent(pushover: Server) -> None:
         channel(pushover).send(failed_run())
     assert raised.value.permanent
     assert [seen.path for seen in pushover.seen] == ["/1/messages.json"]
+
+
+def test_a_server_that_drips_a_byte_at_a_time_is_cut_off_at_the_timeout(
+    pushover: Server,
+) -> None:
+    pushover.reply = Reply(drip=0.2)
+    started = time.monotonic()
+    with pytest.raises(ChannelError, match="in time") as raised:
+        channel(pushover, timeout=0.5).send(failed_run())
+    assert time.monotonic() - started < 0.5 + 0.4
+    assert (raised.value.permanent, raised.value.retry_after) == (False, None)
+
+
+def test_a_post_stuck_before_any_byte_such_as_a_name_lookup_is_cut_off_too() -> None:
+    def stuck(url: str, data: object, timeout: float, stop: threading.Event) -> httpx2.Response:
+        stop.wait(3)
+        raise httpx2.ConnectError("lookup")
+
+    started = time.monotonic()
+    with pytest.raises(ChannelError, match="in time"):
+        PushoverChannel(TOKEN, USER, post=stuck, timeout=0.3).send(failed_run())
+    assert time.monotonic() - started < 0.7
+
+
+def test_a_reply_that_never_ends_is_cut_off_at_the_size_limit(pushover: Server) -> None:
+    pushover.reply = Reply(body="x" * 200000)
+    with pytest.raises(ChannelError) as raised:
+        channel(pushover).send(failed_run())
+    assert (raised.value.permanent, raised.value.retry_after) == (False, None)
 
 
 def test_a_slow_server_hits_the_timeout_and_is_retryable(pushover: Server) -> None:
@@ -238,33 +281,92 @@ def test_a_message_over_the_limits_is_refused_before_anything_is_sent(
     assert pushover.seen == []
 
 
-def test_neither_credential_is_in_a_repr_an_error_or_a_log_line(
+def frames(error: BaseException) -> list[str]:
+    """The locals of each frame the channel's code left on the error's trace."""
+    shown: list[str] = []
+    trace: types.TracebackType | None = error.__traceback__
+    while trace is not None:
+        frame = trace.tb_frame
+        if frame.f_globals["__name__"].startswith("relay_controller"):
+            shown += [f"{name}={value!r}" for name, value in frame.f_locals.items()]
+        trace = trace.tb_next
+    return shown
+
+
+def drive(pushover: Server, caplog: pytest.LogCaptureFixture) -> list[ChannelError]:
+    """Every way a send fails, each raised for real."""
+    errors: list[ChannelError] = []
+    sender = channel(pushover, timeout=0.3)
+    for reply in (
+        Reply(400, TOKEN + USER),
+        Reply(429, "{}", {"Retry-After": "5"}),
+        Reply(503),
+        Reply(200, "x"),
+        Reply(302, "", {"Location": "/x"}),
+        Reply(delay=1.0),
+        Reply(drip=0.1),
+    ):
+        pushover.reply = reply
+        with pytest.raises(ChannelError) as raised:
+            sender.send(failed_run())
+        errors.append(raised.value)
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+    with pytest.raises(ChannelError) as raised:
+        PushoverChannel(TOKEN, USER, base_url=f"http://127.0.0.1:{port}").send(failed_run())
+    errors.append(raised.value)
+    with pytest.raises(ChannelError) as raised:
+        sender.send(
+            Message(
+                kind=Kind.RUN_FAILED,
+                key=run_key(RUN, RunState.FAILED),
+                title="t" * 251,
+                body="b",
+                link=None,
+                at=WHEN,
+                urgent=False,
+            )
+        )
+    errors.append(raised.value)
+    return errors
+
+
+def test_no_error_chains_to_another_and_no_frame_in_its_trace_holds_a_credential(
     pushover: Server, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    sender = channel(pushover)
-    shown = [repr(sender), str(sender)]
-    causes: list[BaseException | None] = []
-    for reply in (Reply(), Reply(400, TOKEN + USER), Reply(429), Reply(503), Reply(200, "x")):
-        pushover.reply = reply
-        try:
-            sender.send(failed_run())
-        except ChannelError as error:
-            shown += [repr(error), str(error), repr(error.args)]
-            causes.append(error.__cause__)
-            shown.append(repr(error.__context__))
-    slow = channel(pushover, timeout=0.2)
-    pushover.reply = Reply(delay=0.6)
-    with pytest.raises(ChannelError) as timed_out:
-        slow.send(failed_run())
-    shown += [repr(timed_out.value), str(timed_out.value)]
-    causes.append(timed_out.value.__cause__)
-    shown.append(repr(timed_out.value.__context__))
-    assert causes == [None] * len(causes)
-    shown += [record.getMessage() for record in caplog.records]
-    shown += [str(vars(sender)).replace(TOKEN, "").replace(USER, "")]
-    text = "\n".join(shown)
-    hidden(text)
+    errors = drive(pushover, caplog)
+    assert len(errors) == 9
+    assert all(frames(error) for error in errors)
+    for error in errors:
+        assert error.__cause__ is None
+        assert error.__context__ is None
+        hidden([repr(error), str(error), repr(error.args), *frames(error)])
+    hidden([record.getMessage() for record in caplog.records])
+    hidden([repr(channel(pushover)), str(channel(pushover))])
+
+
+@pytest.mark.parametrize("store", ["local", "dynamo"])
+def test_a_refusal_and_a_failure_that_may_pass_are_stored_with_different_words(
+    pushover: Server, tmp_path: Path, request: pytest.FixtureRequest, store: str
+) -> None:
+    outbox: OutboxRecords
+    if store == "local":
+        outbox = LocalOutbox(LocalStore(tmp_path / "store"))
+    else:
+        outbox = DynamoOutbox(request.getfixturevalue("dynamo"))
+    words = {}
+    for status in (401, 503):
+        pushover.reply = Reply(status)
+        with pytest.raises(ChannelError) as raised:
+            channel(pushover).send(failed_run())
+        message = failed_run()
+        key = run_key(RUN, RunState.MERGED if status == 401 else RunState.FAILED)
+        stored = outbox.record(key, message.kind.value, Failed(error_word(raised.value)), WHEN)
+        words[status] = stored.error
+        assert getattr(outbox.get(key), "error", None) == stored.error
+    assert words == {401: "ChannelRefused", 503: "ChannelError"}
 
 
 def test_the_environment_builds_a_channel_only_when_both_values_are_there() -> None:
