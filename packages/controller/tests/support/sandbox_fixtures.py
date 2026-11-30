@@ -4,6 +4,7 @@ import atexit
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,33 +23,52 @@ Run = Callable[..., tuple[int | None, str]]
 
 SESSION_LABEL = "relay.test-session"
 SESSION = uuid.uuid4().hex
-OWN = ("--filter", f"label={SESSION_LABEL}={SESSION}")
+OWN_LABEL = f"{SESSION_LABEL}={SESSION}"
+OWN = ("--filter", f"label={OWN_LABEL}")
 SANDBOX_NAMES = "^relay-(run|hold|fwd|net)-"
 SOCKET_LIMIT = 100
+SOCKET_TAIL = "/relay-sock-xxxxxxxx/gateway.sock"
 SHIM = Path(__file__).parent / "session_shim"
-_temp: list[Path | None] = []
+_temp: list[Path] = []
+_shim_loads: list[bool] = []
 
 
-def session_temp() -> Path | None:
-    """The temporary directory this session's sandboxes put their `relay-sock-*` directories in,
-    or None when a unix socket under it would pass the path length limit."""
+def session_temp() -> Path:
+    """The temporary directory this session's sandboxes put their `relay-sock-*` directories in.
+    It is under the system temporary directory, or under /tmp when that is too long for a unix
+    socket path; a test fails when neither fits."""
     if not _temp:
-        directory = Path(tempfile.mkdtemp(prefix="rs-"))
-        if len(str(directory)) + len("/relay-sock-xxxxxxxx/gateway.sock") < SOCKET_LIMIT:
-            atexit.register(shutil.rmtree, directory, ignore_errors=True)
-            _temp.append(directory)
+        for base in (tempfile.gettempdir(), "/tmp"):
+            if len(base) + len("/rs-xxxxxxxx") + len(SOCKET_TAIL) < SOCKET_LIMIT:
+                directory = Path(tempfile.mkdtemp(prefix="rs-", dir=base))
+                atexit.register(shutil.rmtree, directory, ignore_errors=True)
+                _temp.append(directory)
+                break
         else:
-            directory.rmdir()
-            _temp.append(None)
+            pytest.fail(
+                f"no temporary directory is short enough for a gateway socket: "
+                f"{tempfile.gettempdir()} and /tmp pass {SOCKET_LIMIT} characters"
+            )
     return _temp[0]
 
 
 def session_env() -> dict[str, str]:
-    """What a child process needs to label what its sandboxes create with this session."""
+    """What a child process needs to label what its sandboxes create with this session. A child
+    that does not run the shim fails the test that asks for this."""
     path = os.pathsep.join([str(SHIM), *filter(None, [os.environ.get("PYTHONPATH")])])
-    env = {"PYTHONPATH": path, "RELAY_TEST_LABEL": f"{SESSION_LABEL}={SESSION}"}
-    if temp := session_temp():
-        env["TMPDIR"] = str(temp)
+    env = {
+        "PYTHONPATH": path,
+        "RELAY_TEST_LABEL": OWN_LABEL,
+        "TMPDIR": str(session_temp()),
+    }
+    if not _shim_loads:
+        code = "import sitecustomize; print(sitecustomize.__file__)"
+        found = subprocess.run(
+            [sys.executable, "-c", code], env={**os.environ, **env}, capture_output=True, text=True
+        )
+        if found.stdout.strip() != str(SHIM / "sitecustomize.py"):
+            pytest.fail(f"a child does not run the session shim: {found.stdout} {found.stderr}")
+        _shim_loads.append(True)
     return env
 
 
@@ -63,8 +83,7 @@ def own_session(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     if request.node.get_closest_marker("docker") is not None:
         monkeypatch.setattr(container, "label_options", labelled)
         monkeypatch.setattr(sandbox_net, "label_options", labelled)
-        if temp := session_temp():
-            monkeypatch.setattr(tempfile, "tempdir", str(temp))
+        monkeypatch.setattr(tempfile, "tempdir", str(session_temp()))
 
 
 def sandbox_image() -> str:
@@ -104,27 +123,36 @@ def net_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def socket_directories() -> set[Path]:
-    """The `relay-sock-*` directories of this session, or of the machine when it has none."""
-    return set((session_temp() or Path(tempfile.gettempdir())).rglob("relay-sock-*"))
+    """The `relay-sock-*` directories of this session."""
+    return set(session_temp().rglob("relay-sock-*"))
+
+
+def sandbox_ids() -> tuple[set[str], set[str]]:
+    """The ids of the sandbox containers and networks that this session owns or that carry no
+    session label; another session's are left out."""
+    label = f' {{{{.Label "{SESSION_LABEL}"}}}}'
+    found = []
+    for command in (("ps", "--all"), ("network", "ls")):
+        listing = docker(
+            *command, "--filter", "label=relay.sandbox=1", "--format", "{{.ID}}" + label
+        )
+        rows = [line.partition(" ") for line in listing.splitlines()]
+        found.append({name for name, _, owner in rows if owner in ("", SESSION)})
+    return found[0], found[1]
 
 
 def leftovers() -> list[str]:
-    containers = docker("ps", "--all", "--quiet", *OWN)
-    networks = docker("network", "ls", "--quiet", *OWN)
-    return [*containers.split(), *networks.split(), *map(str, socket_directories())]
+    containers, networks = sandbox_ids()
+    return [*sorted(containers), *sorted(networks), *map(str, socket_directories())]
 
 
-def named_leftovers() -> list[str]:
-    """Sandbox containers and networks by name that this session owns or that carry no session
-    label; another session's are not listed."""
+def named_leftovers(pattern: str = SANDBOX_NAMES) -> list[str]:
+    """Containers and networks whose names match `pattern` that this session owns or that carry no
+    session label; another session's are not listed."""
     label = f' {{{{.Label "{SESSION_LABEL}"}}}}'
     listings = (
-        docker(
-            "ps", "--all", "--filter", f"name={SANDBOX_NAMES}", "--format", "{{.Names}}" + label
-        ),
-        docker(
-            "network", "ls", "--filter", f"name={SANDBOX_NAMES}", "--format", "{{.Name}}" + label
-        ),
+        docker("ps", "--all", "--filter", f"name={pattern}", "--format", "{{.Names}}" + label),
+        docker("network", "ls", "--filter", f"name={pattern}", "--format", "{{.Name}}" + label),
     )
     rows = [line.partition(" ") for listing in listings for line in listing.splitlines()]
     return [name for name, _, owner in rows if owner in ("", SESSION)]

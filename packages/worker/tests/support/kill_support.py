@@ -15,9 +15,10 @@ from typing import Any
 import pytest
 from journal_support import KEY, WAIT_SECONDS, Holding
 from sandbox_fixtures import (
-    OWN,
     SOCKET_LIMIT,
+    SOCKET_TAIL,
     named_leftovers,
+    sandbox_ids,
     session_env,
     session_temp,
     socket_directories,
@@ -49,9 +50,7 @@ CONSOLE_SCRIPT = Path(sys.executable).parent / "relay-worker"
 
 def sandbox_objects() -> tuple[set[str], set[str]]:
     """The ids of every container and network of this session's sandboxes."""
-    containers = docker("ps", "--all", "--quiet", *OWN).split()
-    networks = docker("network", "ls", "--quiet", *OWN).split()
-    return set(containers), set(networks)
+    return sandbox_ids()
 
 
 def relay_directories() -> set[Path]:
@@ -61,11 +60,8 @@ def relay_directories() -> set[Path]:
 def own_temp() -> Path | None:
     """A temporary directory for the worker alone inside the session's, or None when a unix socket
     under it would pass the path length limit, in which case the worker uses the session's."""
-    parent = session_temp()
-    if parent is None:
-        return None
-    directory = Path(tempfile.mkdtemp(prefix="w-", dir=parent))
-    if len(str(directory)) + len("/relay-sock-xxxxxxxx/gateway.sock") < SOCKET_LIMIT:
+    directory = Path(tempfile.mkdtemp(prefix="w-", dir=session_temp()))
+    if len(str(directory)) + len(SOCKET_TAIL) < SOCKET_LIMIT:
         return directory
     directory.rmdir()
     return None
@@ -74,7 +70,7 @@ def own_temp() -> Path | None:
 def clean_up(before: tuple[set[str], set[str], set[Path]], temp: Path | None) -> None:
     """Remove what a killed worker left: every labelled container and network that is new since
     `before` (containers first, then networks), until a few quiet seconds show it is creating no
-    more, then its directories: its own temporary directory, or with the system one, the
+    more, then its directories: its own temporary directory, or with the session's, the
     `relay-sock-*` directories that are new since `before`."""
     quiet = 0
     while quiet < 3:

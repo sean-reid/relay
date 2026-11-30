@@ -33,7 +33,7 @@ from kill_support import (
 )
 from kill_support import provider as provider
 from kill_support import workers as workers
-from sandbox_fixtures import leftovers
+from sandbox_fixtures import OWN_LABEL, leftovers
 from sandbox_fixtures import net_mode as net_mode
 from scripted import agent_answers
 
@@ -195,7 +195,7 @@ def test_the_first_interrupt_lets_the_attempt_finish_and_the_loop_stops_without_
 
 def decoy(image: str, *labels: str) -> str:
     name = f"decoy-{uuid.uuid4().hex[:12]}"
-    options = [item for label in labels for item in ("--label", label)]
+    options = [item for label in (*labels, OWN_LABEL) for item in ("--label", label)]
     docker("create", "--name", name, *options, "--entrypoint", "sleep", image, "300")
     return name
 
@@ -270,10 +270,23 @@ def test_a_killed_loop_is_swept_recovered_and_finished_by_the_next_start_and_not
 
 
 def docker_clients() -> set[str]:
-    done = subprocess.run(
+    """The docker clients attached to sandbox containers that were started from this session's
+    children, which carry the session label in their environment."""
+    found = subprocess.run(
         ["pgrep", "-f", "docker start --attach relay-run-"], capture_output=True, text=True
     )
-    return set(done.stdout.split())
+    if not found.stdout.split():
+        return set()
+    listing = subprocess.run(
+        ["ps", "eww", "-o", "pid=,command=", "-p", ",".join(found.stdout.split())],
+        capture_output=True,
+        text=True,
+    )
+    return {
+        line.split()[0]
+        for line in listing.stdout.splitlines()
+        if f"RELAY_TEST_LABEL={OWN_LABEL}" in line
+    }
 
 
 def start_in_own_group(

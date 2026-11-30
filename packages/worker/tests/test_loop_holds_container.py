@@ -27,7 +27,7 @@ from kill_support import (
 )
 from kill_support import provider as provider
 from kill_support import workers as workers
-from sandbox_fixtures import OWN, leftovers
+from sandbox_fixtures import OWN, OWN_LABEL, leftovers
 from sandbox_fixtures import net_mode as net_mode
 
 from relay_controller.dockerio import docker
@@ -136,7 +136,7 @@ def test_a_month_that_funds_one_attempt_starts_no_container_for_the_second_run(
 
 def decoy(image: str, *labels: str, running: bool = False) -> str:
     name = f"decoy-{uuid.uuid4().hex[:12]}"
-    options = [item for label in labels for item in ("--label", label)]
+    options = [item for label in (*labels, OWN_LABEL) for item in ("--label", label)]
     docker("create", "--name", name, *options, "--entrypoint", "sleep", image, "300")
     if running:
         docker("start", name)
