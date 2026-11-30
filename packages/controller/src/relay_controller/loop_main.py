@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import os
 import signal
+import sys
 import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -14,10 +15,12 @@ from relay_controller.candidate_scan import parse_command
 from relay_controller.channels import DASHBOARD_VARIABLE, pushover_from_environment
 from relay_controller.loop import DEFAULT_INTERVAL, run_loop
 from relay_controller.messages import join_link
-from relay_controller.notices import FileNotifier
+from relay_controller.notices import FileNotifier, Notice
 from relay_controller.scripted import ScriptedWorker, load_script
+from relay_controller.session import ControllerError
 from relay_publish.publish import refuse_option_like
 from relay_store.backend import open_backend
+from relay_store.loop_lock_hold import holding
 
 STOPS = (signal.SIGTERM, signal.SIGINT)
 
@@ -90,16 +93,27 @@ def loop(args: argparse.Namespace) -> int:
         stopped.wait(seconds)
 
     publisher = AutoPublisher(backend, clock, pause, args.remote)
+    notifier = FileNotifier(backend.scratch.root)
     try:
-        with stopping(stopped):
-            return run_loop(
+        with (
+            stopping(stopped),
+            holding(
+                backend.loop_lock,
+                clock,
+                stopped,
+                lambda line: print(line, file=sys.stderr, flush=True),
+                lambda sentence, at: notifier.notify(Notice("", "", sentence, 1, at)),
+                ControllerError,
+            ) as store_lock,
+        ):
+            status = run_loop(
                 backend,
                 lambda workspace: ScriptedWorker(script, workspace.commit_all),
                 publisher=publisher,
                 clock=clock,
                 sleep=pause,
-                notifier=FileNotifier(backend.scratch.root),
-                stop=stopped.is_set,
+                notifier=notifier,
+                stop=lambda: store_lock.check(clock()) or stopped.is_set(),
                 candidate_scan=parse_command(args.candidate_scan),
                 identity=args.commit_as,
                 scripted=True,
@@ -107,5 +121,7 @@ def loop(args: argparse.Namespace) -> int:
                 interval=args.interval,
                 channel=channel,
             )
+            store_lock.check(clock())
+            return store_lock.status or status
     finally:
         publisher.close()
