@@ -32,6 +32,7 @@ class Reply:
     status: int
     message: str = "refused"
     headers: dict[str, str] = field(default_factory=dict)
+    errors: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -216,6 +217,7 @@ class FakeGitHub:
         if tip is None or base is None:
             return
         pull["head"]["sha"] = tip
+        pull["merge_commit_sha"] = hashlib.sha1(f"test merge {tip} {base}".encode()).hexdigest()
         if self._git(repository, "merge-base", "--is-ancestor", tip, base).returncode != 0:
             return
         found = self._git(
@@ -266,7 +268,13 @@ class FakeGitHub:
             return
         if scripted is not None:
             message = f"{scripted.message} {seen.authorization}"
-            self._send(handler, scripted.status, {"message": message}, scripted.headers)
+            payload: dict[str, Any] = {"message": message}
+            if scripted.errors:
+                payload["errors"] = [
+                    entry | {"message": f"{entry.get('message', '')} {seen.authorization}"}
+                    for entry in scripted.errors
+                ]
+            self._send(handler, scripted.status, payload, scripted.headers)
             return
         for suffix, refusal in self.refusals.items():
             if split.path.endswith(suffix):

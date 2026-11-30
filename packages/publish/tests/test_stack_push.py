@@ -8,6 +8,7 @@ import pytest
 from relay_publish import stack_pulls
 from relay_publish.publish import PublishError, RefusedError, push_environment
 from relay_publish.publish import _plain_git as real_git
+from relay_publish.publish import _remote_head as remote_head
 from relay_publish.stack_pulls import DIVERGED, push_plain
 
 TOKEN = "ghs_installation_token_for_tests"
@@ -19,6 +20,10 @@ class Pair:
         self.work = root / "work"
         subprocess.run(["git", "init", "--quiet", "--bare", str(self.bare)], check=True)
         subprocess.run(["git", "init", "--quiet", str(self.work)], check=True)
+        subprocess.run(
+            ["git", "-C", str(self.bare), "config", "receive.denyNonFastForwards", "true"],
+            check=True,
+        )
         self.git("remote", "add", "origin", str(self.bare))
         self.commit("base")
 
@@ -153,3 +158,43 @@ def test_a_remote_that_echoes_the_credential_never_leaks_it(pair: Pair, tmp_path
 def test_a_remote_that_starts_with_a_dash_is_refused(pair: Pair) -> None:
     with pytest.raises(PublishError):
         push_plain(pair.work, "--upload-pack=x", pair.git("rev-parse", "HEAD"), "m1", None)
+
+
+@pytest.mark.parametrize("bad", ["+{sha}", "", "main", "HEAD", "{sha}x", "A" * 40])
+def test_a_head_that_is_not_a_full_commit_id_is_refused_before_anything_runs(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    sha = pair.git("rev-parse", "HEAD")
+    push(pair, sha)
+    sent = recorded(monkeypatch)
+    remote = pair.remote("relay/run-abcd1234/m1")
+    with pytest.raises(PublishError):
+        push(pair, bad.format(sha=sha))
+    assert sent == []
+    assert pair.remote("relay/run-abcd1234/m1") == remote
+
+
+def test_a_branch_that_moves_between_the_read_and_the_push_is_refused_by_git(
+    pair: Pair, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = pair.git("rev-parse", "HEAD")
+    push(pair, base)
+    pair.git("switch", "--quiet", "--create", "mine", base)
+    mine = pair.commit("mine")
+    pair.git("switch", "--quiet", "--create", "theirs", base)
+    theirs = pair.commit("theirs")
+    pair.git("push", "--quiet", "origin", "theirs:refs/heads/relay/run-abcd1234/m1")
+    reads = iter([base])
+    real = remote_head
+    monkeypatch.setattr(
+        stack_pulls,
+        "_remote_head",
+        lambda repo, remote, ref, env: next(reads, None) or real(repo, remote, ref, env),
+    )
+    env = push_environment(TOKEN, tmp_path)
+    with pytest.raises(PublishError) as raised:
+        push_plain(pair.work, str(pair.bare), mine, "relay/run-abcd1234/m1", env)
+    assert not isinstance(raised.value, RefusedError)
+    assert pair.remote("relay/run-abcd1234/m1") == theirs
+    assert TOKEN not in str(raised.value)
+    assert env["GIT_CONFIG_VALUE_1"] not in str(raised.value)

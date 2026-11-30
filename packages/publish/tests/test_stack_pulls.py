@@ -217,6 +217,18 @@ def test_open_still_returns_the_url_and_find_returns_the_same_facts(
         )
 
 
+def test_an_open_pull_request_reports_no_merge_commit_though_github_holds_a_test_one(
+    pulls: StackPulls, world: World, github: FakeGitHub
+) -> None:
+    opened, tip = open_feature(pulls, world)
+    assert github._item(github.pulls[0])["merge_commit_sha"]
+    (listed,) = pulls.find(REPOSITORY, FEATURE, "main")
+    for found in (opened, listed, pulls.pull(REPOSITORY, 1)):
+        assert (found.merged, found.merged_at, found.merge_commit_sha) == (False, None, None)
+    assert world.push("feature", "main").returncode == 0
+    assert pulls.pull(REPOSITORY, 1).merge_commit_sha == tip
+
+
 def test_a_milestone_pull_request_is_told_from_the_index_one_by_its_base(
     pulls: StackPulls, world: World, github: FakeGitHub
 ) -> None:
@@ -350,10 +362,32 @@ def test_the_bare_repository_refuses_a_push_that_is_not_a_fast_forward(world: Wo
     assert world.remote("main") == before
 
 
+def test_the_bare_repository_refuses_a_forced_push(world: World) -> None:
+    world.git("switch", "--quiet", "--create", "other", "main")
+    world.commit("diverged")
+    assert world.push("other", "main").returncode == 0
+    before = world.remote("main")
+    world.git("switch", "--quiet", "--create", "rewrite", "main")
+    world.commit("rewrite")
+    forced = subprocess.run(
+        ["git", "-C", str(world.work), "push", "--force", "origin", "rewrite:refs/heads/main"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert forced.returncode != 0
+    assert world.remote("main") == before
+
+
 def test_no_credential_reaches_an_error_or_a_log_line(
     world: World, github: FakeGitHub, capfd: pytest.CaptureFixture[str]
 ) -> None:
     app = GitHubApp(TOKEN, github.url, github.clock.sleep)
+    leaking = Reply(
+        422,
+        f"Validation Failed {TOKEN}",
+        errors=[{"resource": "PullRequest", "code": "custom", "message": f"bad {TOKEN}"}],
+    )
     attempts: list[Callable[[], Any]] = [
         lambda: app.open_pull(REPOSITORY, "relay/missing", "main", "t", "b"),
         lambda: app.pull(REPOSITORY, 99),
@@ -361,12 +395,15 @@ def test_no_credential_reaches_an_error_or_a_log_line(
         lambda: app.edit_body(REPOSITORY, 99, "text"),
     ]
     for attempt in attempts:
-        github.script(Reply(422, "Validation Failed"))
+        github.script(leaking)
         with pytest.raises(PublishError) as raised:
             attempt()
-        shown = [str(raised.value), repr(raised.value)]
-        shown += [part for entry in getattr(raised.value, "errors", ()) for part in entry]
-        for text in shown:
+        error = raised.value
+        message = [str(error), repr(error)]
+        assert "[redacted]" in str(error)
+        entries = [part for entry in getattr(error, "errors", ()) for part in entry]
+        assert any("[redacted]" in part for part in entries)
+        for text in message + entries:
             assert TOKEN not in text
     seen = capfd.readouterr()
     assert TOKEN not in seen.out + seen.err
