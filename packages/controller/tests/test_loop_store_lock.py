@@ -70,3 +70,22 @@ def test_a_loop_that_fails_still_gives_the_store_lock_up(
     with pytest.raises(RuntimeError, match="the loop failed"):
         main([*ARGV, "--store", str(shop.root)])
     assert take_as_another(file_backend(shop.root).loop_lock).version == 0
+
+
+def test_a_second_loop_on_the_same_machine_gets_the_store_lock_sentence_and_status_two(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.submit("one")
+    second: list[int] = []
+
+    def nested(*args: Any, **named: Any) -> int:
+        second.append(main([*ARGV, "--store", str(shop.root)]))
+        return run_loop(*args, **named)
+
+    monkeypatch.setattr("relay_controller.loop_main.run_loop", nested)
+    assert main([*ARGV, "--store", str(shop.root)]) == 0
+    assert second == [2]
+    sentence = capsys.readouterr().err.strip()
+    assert sentence.startswith("another loop is already working this store: ")
+    assert " started " in sentence
+    assert "another controller loop" not in sentence
