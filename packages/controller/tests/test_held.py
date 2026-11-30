@@ -86,5 +86,6 @@ def test_a_damaged_store_control_holds_the_run_from_now_and_is_said_once(
     assert held.damaged
     assert held.spans == ((now, None),)
     heard = Heard()
-    assert go(store, run_id, clock, notifier=heard).state is RunState.PUBLISHING
-    assert [notice.run_id for notice in heard.notices] == [run_id]
+    assert go(store, run_id, clock, notifier=heard).state is RunState.QUEUED
+    assert not store.tasks(run_id)
+    assert [notice.run_id for notice in heard.notices] == [""]

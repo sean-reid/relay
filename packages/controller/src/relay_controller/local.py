@@ -1,20 +1,18 @@
 """Carry one queued run through its tasks on this machine, one attempt at a time."""
 
-import contextlib
-import fcntl
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 from relay_controller import feedback
-from relay_controller.busy import RunBusyError
+from relay_controller.busy import exclusive
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.combine import Combining
+from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.enduring import Enduring
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
-from relay_controller.notices import Notifier
+from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.questioning import Questioning
 from relay_controller.questions import heal, workability
 from relay_controller.session import (
@@ -39,7 +37,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState, is_terminal
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.control import ControlRecords
-from relay_store.evidence import EvidenceStore
+from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.gitio import GitError
 from relay_store.inputs import Inputs
 from relay_store.records import Records
@@ -85,16 +83,31 @@ def carry(
 
     `pace` is asked, with the run record, before each attempt after the first of this call.
     When it returns true the call ends there, with every record settled, and the run as it is.
+
+    `control` holds what the owner asked. A pause or cancel is applied before anything starts,
+    before each attempt, and as the call ends; a pause that arrives during an attempt lets the
+    attempt finish, a cancel discards its result. While the store is paused the call applies
+    what the owner asked of this run and does no work. Without `control` nothing is asked.
     """
     records.run(run_id)
-    with _exclusive(scratch.controller_lock(run_id), run_id):
+    with exclusive(scratch.controller_lock(run_id), run_id):
         scratch.recover(run_id)
-        record = records.run(run_id)
+        wishes = Wishes(
+            records,
+            inputs,
+            control,
+            evidence or FileEvidence(scratch),
+            notifier or FileNotifier(scratch.root),
+            clock,
+        )
+        record = wishes.settle(run_id)
+        if wishes.blocked(record):
+            return record
         if record.state is RunState.NEEDS_INPUT:
             heal(records, record, clock())
         if not workability(records, record).workable:
             return record
-        return _Session(
+        _Session(
             records,
             inputs,
             scratch,
@@ -110,21 +123,9 @@ def carry(
             notifier,
             pace,
             control,
+            wishes,
         ).carry()
-
-
-@contextlib.contextmanager
-def _exclusive(path: Path, run_id: str) -> Iterator[None]:
-    """One controller per run: a second one fails at once instead of waiting."""
-    with path.open("ab") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RunBusyError(f"run {run_id} is already being carried") from None
-        try:
-            yield
-        finally:
-            fcntl.flock(file, fcntl.LOCK_UN)
+        return wishes.settle(run_id)
 
 
 class _Session(Stopping, Enduring, Combining, Questioning):
@@ -155,12 +156,16 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             return self._stop()
         stepped = False
         while (task := self._next()) is not None or self._backing_off():
+            if self.wishes.blocked(self.record):
+                return self.record
             if self._past_deadline():
                 return self._stop()
             if task is None or (stepped and self._paused()):
                 return self.record
             self._attempt(task)
             stepped = True
+        if self.wishes.blocked(self.record):
+            return self.record
         return self._conclude()
 
     def _warn_if_identity_changed(self) -> None:
@@ -334,6 +339,9 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             return
         finally:
             self.workspace.remove(tree)
+        if self.wishes.cancelling(self.run_id):
+            self._move(attempt, AttemptState.CANCELLED, CANCEL_ATTEMPT)
+            return
         self._receive(task, record, attempt, result)
 
     def _receive(

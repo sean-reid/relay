@@ -4,8 +4,9 @@ from collections.abc import Iterable
 from datetime import datetime
 
 from relay_controller.closing import cancel_tasks, close_questions
+from relay_controller.control import CONTROLLER
 from relay_controller.held import Held, passed
-from relay_controller.session import CONTROLLER, Session
+from relay_controller.session import Session
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
