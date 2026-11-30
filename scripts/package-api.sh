@@ -43,5 +43,11 @@ find "$stage" -exec touch -t 202001010000 {} +
 
 (cd "$stage" && find . -type f | LC_ALL=C sort | zip -q -X -@ "$zip_path")
 
+limit=$((45 * 1024 * 1024))
+bytes="$(wc -c <"$zip_path" | tr -d ' ')"
 echo "$zip_path"
-du -h "$zip_path" | cut -f1
+awk -v b="$bytes" 'BEGIN { printf "%d bytes, %.1f MB\n", b, b / 1048576 }'
+if [ "$bytes" -gt "$limit" ]; then
+  echo "relay-api.zip is over the 45 MB limit (Lambda's direct upload cap is 50 MB)" >&2
+  exit 1
+fi
