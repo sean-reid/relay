@@ -2,6 +2,7 @@
 
 import signal
 import threading
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -27,19 +28,35 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.xdist_group(group))
 
 
+def _leaked(before: dict[signal.Signals, object]) -> list[str]:
+    return [
+        f"{sig.name} handler left behind: {signal.getsignal(sig)!r} (was {old!r})"
+        for sig, old in before.items()
+        if signal.getsignal(sig) != old
+    ]
+
+
+def _handlers() -> dict[signal.Signals, object]:
+    return {sig: signal.getsignal(sig) for sig in _WATCHED_SIGNALS}
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_signal_handlers_left_by_a_module() -> Iterator[None]:
+    before = _handlers()
+    yield
+    if leaks := _leaked(before):
+        pytest.fail("; ".join(leaks), pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _no_leaked_signal_handlers(request: pytest.FixtureRequest) -> Iterator[None]:
-    handlers = {sig: signal.getsignal(sig) for sig in _WATCHED_SIGNALS}
+    before = _handlers()
     threads = set(threading.enumerate())
     yield
     new = [t.name for t in threading.enumerate() if t not in threads]
     if new:
-        request.node.add_report_section(
-            "teardown", "threads", f"{threading.active_count()} active, new: {', '.join(new)}"
-        )
-    for sig, before in handlers.items():
-        after = signal.getsignal(sig)
-        if after != before:
-            pytest.fail(
-                f"{sig.name} handler left behind: {after!r} (was {before!r})", pytrace=False
-            )
+        line = f"{threading.active_count()} active threads, left running: {', '.join(new)}"
+        request.node.add_report_section("teardown", "threads", line)
+        warnings.warn(f"{request.node.nodeid}: {line}", stacklevel=1)
+    if leaks := _leaked(before):
+        pytest.fail("; ".join(leaks), pytrace=False)
