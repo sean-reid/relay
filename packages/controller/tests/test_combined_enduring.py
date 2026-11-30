@@ -18,6 +18,7 @@ from relay_controller.check_result import Executed, Fault, sandbox_failed_line
 from relay_controller.checks import LOCAL
 from relay_controller.combine import UNJUDGED
 from relay_controller.local import carry
+from relay_controller.loop import STEP_REASON
 from relay_controller.scripted import Script as Scripted
 from relay_controller.scripted import ScriptedWorker, Step
 from relay_controller.session import ControllerError
@@ -177,7 +178,7 @@ def test_the_loop_backs_a_run_off_for_a_combined_sandbox_failure_and_goes_on(sho
     (notice,) = shop.heard.notices
     other = next(run_id for run_id in ids if run_id != notice.run_id)
     assert seen[0][notice.run_id] is RunState.VERIFYING
-    assert notice.reason.endswith(UNJUDGED)
+    assert notice.reason == f"{STEP_REASON} (ControllerError)"
     before = head(shop.records, notice.run_id)
     shop.until(lambda: shop.states()[other] is RunState.COMPLETED_WITH_PR, runner=runner)
     shop.wall.jump(timedelta(minutes=2))
