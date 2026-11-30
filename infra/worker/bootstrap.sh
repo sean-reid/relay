@@ -7,16 +7,17 @@ UV_SHA256_AARCH64=71279f8d3c67241e807b9d8db872d1bf541579fb9f08b7d1eb1682196d1e57
 UV_SHA256_X86_64=c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83
 REPO_URL=${RELAY_REPO_URL:-https://github.com/sean-reid/relay.git}
 PACKAGES=(docker git chrony dnf-plugins-core)
-DATA_DEVICE=${RELAY_DATA_DEVICE:-/dev/sdf}
+BY_ID_DIR=${RELAY_BY_ID_DIR:-/dev/disk/by-id}
+DATA_DEVICE=
+DOCKER_CONFIG=${RELAY_DOCKER_CONFIG:-/etc/docker/daemon.json}
 DATA_LABEL='relay-data'
 DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
 DEVICE_WAIT=${RELAY_DEVICE_WAIT:-60}
 FSTAB=${RELAY_FSTAB:-/etc/fstab}
 SERVICE_USER=relay
-SCRIPTS=(relay-after-stop relay-fetch-secrets relay-update-os relay-update-code relay-notify relay-disk)
 ENABLED=(docker.service chronyd.service amazon-ssm-agent.service relay-fetch-secrets.service
-  relay-update-os.service relay-update-code.service relay-beat.timer relay-disk-check.timer
-  relay-disk-prune.timer)
+  relay-update-os.service relay-update-code.service relay-sync-host.service relay-beat.timer
+  relay-disk-check.timer relay-disk-prune.timer relay-failsafe.timer)
 SRC=
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -50,23 +51,50 @@ install_uv() {
   rm -rf "$dir"
 }
 
-# Formats the data volume only when it holds no filesystem at all; one that is already
-# ours is left alone, and any other is refused.
-prepare_volume() {
-  local waited=0 type label
+# The data volume's device, from its EBS volume id (RELAY_DATA_VOLUME_ID, for example vol-0abc123).
+find_device() {
+  local id=${RELAY_DATA_VOLUME_ID:-} waited=0
+  [[ $id =~ ^vol-[0-9a-f]+$ ]] || die "set RELAY_DATA_VOLUME_ID to the data volume's id (vol-...)"
+  DATA_DEVICE=$BY_ID_DIR/nvme-Amazon_Elastic_Block_Store_${id/-/}
   while [[ ! -e $DATA_DEVICE ]]; do
-    ((waited < DEVICE_WAIT)) || die "the data volume $DATA_DEVICE did not appear"
+    ((waited < DEVICE_WAIT)) || die "the data volume $id did not appear at $DATA_DEVICE"
     sleep 1
     waited=$((waited + 1))
   done
-  type=$(blkid -p -o value -s TYPE "$DATA_DEVICE" 2>/dev/null || true)
-  label=$(blkid -p -o value -s LABEL "$DATA_DEVICE" 2>/dev/null || true)
-  if [[ -z $type ]]; then
-    log "formatting $DATA_DEVICE"
-    mkfs.ext4 -q -L "$DATA_LABEL" "$DATA_DEVICE"
-  elif [[ $label != "$DATA_LABEL" ]]; then
-    die "refusing to touch $DATA_DEVICE: it holds a $type filesystem labelled '${label}'"
+}
+
+# Formats the data volume only when every probe finds nothing on it. A filesystem that is
+# already ours is adopted; a partition table, a child partition, a signature, a mount, the
+# root disk, or a probe that fails is a refusal.
+prepare_volume() {
+  local real type label rc=0 names mounts signatures
+  real=$(readlink -f "$DATA_DEVICE")
+  names=$(lsblk -nr -o NAME "$real") || die "cannot list $real"
+  mounts=$(lsblk -nr -o MOUNTPOINT "$real") || die "cannot list the mounts of $real"
+  if grep -qx / <<<"$mounts"; then
+    die "refusing to touch $DATA_DEVICE: it holds the root filesystem"
   fi
+  type=$(blkid -p -o value -s TYPE "$real" 2>/dev/null) || rc=$?
+  label=$(blkid -p -o value -s LABEL "$real" 2>/dev/null || true)
+  ((rc == 0 || rc == 2)) || die "refusing to touch $DATA_DEVICE: blkid failed with status $rc"
+  if [[ $(wc -l <<<"$names") -eq 1 && $type == ext4 && $label == "$DATA_LABEL" ]]; then
+    return 0
+  fi
+  if [[ -n $type ]]; then
+    die "refusing to touch $DATA_DEVICE: it holds a $type filesystem labelled '$label'"
+  fi
+  if grep -q . <<<"$mounts"; then
+    die "refusing to touch $DATA_DEVICE: it or a partition on it is mounted"
+  fi
+  if [[ $(wc -l <<<"$names") -ne 1 ]]; then
+    die "refusing to touch $DATA_DEVICE: it has partitions"
+  fi
+  signatures=$(wipefs -n "$real") || die "refusing to touch $DATA_DEVICE: wipefs failed"
+  if [[ -n $signatures ]]; then
+    die "refusing to touch $DATA_DEVICE: it already holds a signature or partition table"
+  fi
+  log "formatting $DATA_DEVICE"
+  mkfs.ext4 -q -L "$DATA_LABEL" "$real"
 }
 
 mount_volume() {
@@ -92,11 +120,24 @@ make_directories() {
   install -d -m 0755 /var/lib/relay /usr/local/lib/relay
 }
 
-configure_docker() {
-  install -d -m 0755 /etc/docker
-  printf '{\n  "data-root": "%s/docker"\n}\n' "$DATA_MOUNT" >/etc/docker/daemon.json
-  install -d -m 0755 /etc/systemd/system/docker.service.d
-  install -m 0644 "$SRC/docker-relay.conf" /etc/systemd/system/docker.service.d/relay.conf
+# Sets data-root in daemon.json, keeping any other keys already there.
+write_daemon_json() {
+  install -d -m 0755 "$(dirname "$DOCKER_CONFIG")"
+  python3 -I -c '
+import json, os, sys
+path, root = sys.argv[1], sys.argv[2]
+config = {}
+if os.path.exists(path):
+    with open(path) as handle:
+        config = json.load(handle)
+    if not isinstance(config, dict):
+        sys.exit("daemon.json is not an object")
+config["data-root"] = root
+with open(path + ".new", "w") as handle:
+    json.dump(config, handle, indent=2)
+    handle.write("\n")
+os.replace(path + ".new", path)
+' "$DOCKER_CONFIG" "$DATA_MOUNT/docker"
 }
 
 # Uses this checkout when the script sits beside the unit files, else clones the repository.
@@ -112,15 +153,7 @@ find_source() {
 }
 
 install_files() {
-  local file
-  for file in "${SCRIPTS[@]}"; do
-    install -m 0755 "$SRC/$file" "/usr/local/sbin/$file"
-  done
-  install -m 0755 "$SRC/bootstrap.sh" /usr/local/sbin/relay-bootstrap
-  install -m 0644 "$SRC/relay-host-lib.sh" /usr/local/lib/relay/relay-host-lib.sh
-  for file in "$SRC"/relay-*.service "$SRC"/relay-*.timer; do
-    install -m 0644 "$file" /etc/systemd/system/
-  done
+  "$SRC/relay-sync-host" "$SRC"
 }
 
 enable_units() {
@@ -136,12 +169,13 @@ main() {
   [[ $EUID -eq 0 ]] || die "run as root"
   install_packages
   install_uv
+  find_device
   prepare_volume
   mount_volume
   create_user
   make_directories
   find_source "$@"
-  configure_docker
+  write_daemon_json
   install_files
   enable_units
   log "done"
