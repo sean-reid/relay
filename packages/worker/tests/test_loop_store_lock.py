@@ -32,6 +32,7 @@ from relay_store.loop_lock import Held, Holder, LoopLock, new_holder
 from relay_store.loop_lock_hold import EXPIRED, TAKEN_OVER, TTL
 from relay_store.scratch import Scratch
 from relay_worker import loop_main
+from relay_worker.loop_main import STORE_HELD
 from relay_worker.run import RefusedError, work_run
 
 FIXED = "another loop is already working this store: "
@@ -46,8 +47,10 @@ class Spy:
         self.renewed = threading.Event()
         self.at: datetime | None = None
 
-    def take(self, holder: Holder, at: datetime, ttl: timedelta) -> Held:
-        return self.lock.take(holder, at, ttl)
+    def take(
+        self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False
+    ) -> Held:
+        return self.lock.take(holder, at, ttl, exclusive)
 
     def renew(self, held: Held, at: datetime, ttl: timedelta) -> Held:
         if self.away:
@@ -91,6 +94,13 @@ class Setup:
         }
         return loop_main.work_loop(backend or self.backend, **settings)
 
+    def refused(self, backend: Backend | None = None) -> str:
+        """Run a loop that must be refused the store lock, and return the sentence it said."""
+        before = len(self.machine.said)
+        assert self.run(backend or self.backend) == STORE_HELD
+        (said,) = self.machine.said[before:]
+        return said
+
     def rival(self) -> Holder:
         return new_holder(self.machine.clock())
 
@@ -126,10 +136,8 @@ def test_a_second_loop_on_another_scratch_is_refused_with_the_fixed_sentence_and
     version = setup.machine.store.run(run_id).version
     holder = setup.rival()
     setup.backend.loop_lock.take(holder, setup.machine.clock(), TTL)
-    with pytest.raises(RefusedError) as refused:
-        setup.run(setup.other)
     started = loop_lock_hold.when(holder.started_at)
-    assert str(refused.value) == f"{FIXED}{holder.host}, started {started}"
+    assert setup.refused(setup.other) == f"{FIXED}{holder.host}, started {started}"
     assert "sweep" not in setup.machine.order
     assert setup.machine.gateways == []
     assert setup.machine.sandbox.calls == []
@@ -143,8 +151,7 @@ def test_a_loop_refused_the_lock_still_leaves_the_holder_in_place(
     submit("one")
     holder = setup.rival()
     held = setup.backend.loop_lock.take(holder, setup.machine.clock(), TTL)
-    with pytest.raises(RefusedError):
-        setup.run()
+    setup.refused()
     assert setup.backend.loop_lock.renew(held, setup.machine.clock(), TTL).holder == holder
 
 
@@ -157,9 +164,7 @@ def test_the_loop_holds_the_lock_while_it_works_and_gives_it_up_when_it_stops(
     def during(call: dict[str, Any]) -> None:
         with pytest.raises(LoopLockHeldError):
             setup.other.loop_lock.take(setup.rival(), setup.machine.clock(), TTL)
-        with pytest.raises(RefusedError) as refused:
-            setup.run(setup.other)
-        seen.append(str(refused.value))
+        seen.append(setup.refused(setup.other))
 
     setup.machine.before_post = during
     assert setup.run() == 0
@@ -186,8 +191,7 @@ def test_a_killed_loops_lock_blocks_the_next_start_until_its_ttl_has_passed(
     dead = setup.rival()
     setup.backend.loop_lock.take(dead, setup.machine.clock(), TTL)
     setup.machine.clock.jump(TTL - timedelta(seconds=1))
-    with pytest.raises(RefusedError):
-        setup.run(setup.other)
+    setup.refused(setup.other)
     setup.machine.clock.jump(timedelta(seconds=1))
     assert setup.run(setup.other) == 0
     assert states(setup.machine, run_id) == [RunState.PUBLISHING]
@@ -345,5 +349,5 @@ def test_the_file_store_lock_sits_at_the_store_root_not_the_scratch(
     holder = new_holder(machine.clock())
     other.loop_lock.take(holder, machine.clock(), TTL)
     assert (store.root / "loop-lock.json").exists()
-    with pytest.raises(RefusedError, match=holder.host):
-        machine.run()
+    assert machine.run() == STORE_HELD
+    assert holder.host in machine.said[-1]

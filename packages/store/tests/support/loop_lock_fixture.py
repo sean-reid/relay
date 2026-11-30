@@ -18,10 +18,21 @@ def at(seconds: float) -> datetime:
     return T0 + timedelta(seconds=seconds)
 
 
-def holder(name: str, started: float = 0) -> Holder:
+def holder(
+    name: str,
+    started: float = 0,
+    *,
+    host: str | None = None,
+    machine: str | None = None,
+    boot: str | None = None,
+) -> Holder:
     """A holder whose id is `name` in hex, so tests read as who holds what."""
     return Holder(
-        id=name.encode().hex().ljust(32, "0"), host=f"host-{name}", started_at=at(started)
+        id=name.encode().hex().ljust(32, "0"),
+        host=host or f"host-{name}",
+        started_at=at(started),
+        machine=machine,
+        boot=boot,
     )
 
 

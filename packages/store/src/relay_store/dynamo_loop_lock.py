@@ -3,8 +3,9 @@
 The lock is the item `LOOP_LOCK` under the partition key `STORE`. It carries no index
 attribute, and no query reads it, so run listing and every run's own queries never see it. The
 item holds the record as JSON beside its `version` and the `token` of the write that stored
-it. A change is one transaction, compare-and-set on the item's version or on its absence; a
-reply lost on the way is told from a conflict by the token. Expiry is the record's
+it. A change is one transaction, compare-and-set on the token of the write it replaces or on
+the item's absence, because the version restarts after a release; a reply lost on the way is
+told from a conflict by the token. Expiry is the record's
 `expires_at` against the caller's clock. The item carries no TTL attribute, because the table
 has none configured.
 """
@@ -28,14 +29,16 @@ if TYPE_CHECKING:
 
 PARTITION = "STORE"
 SORT_KEY = "LOOP_LOCK"
-HELD = "#version = :version"
+HELD = "#token = :token"
 
 
 class DynamoLoopLock:
     def __init__(self, records: "DynamoRecords") -> None:
         self._db = records
 
-    def take(self, holder: Holder, at: datetime, ttl: timedelta) -> Held:
+    def take(
+        self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False
+    ) -> Held:
         return self._write(lambda stored: decide(stored, holder, at, ttl, False))
 
     def renew(self, held: Held, at: datetime, ttl: timedelta) -> Held:
@@ -72,7 +75,7 @@ class DynamoLoopLock:
     def _replacing(self, item: Item, held: Item | None) -> "TransactWriteItemTypeDef":
         if held is None:
             return self._db._put(item, NOT_THERE)
-        return self._db._put(item, HELD, {":version": held["version"]})
+        return self._db._put(item, HELD, {":token": held["token"]})
 
     def _delete(self, held: Item) -> "TransactWriteItemTypeDef":
         delete: dict[str, Any] = {
@@ -80,7 +83,7 @@ class DynamoLoopLock:
             "Key": {"pk": s(PARTITION), "sk": s(SORT_KEY)},
             "ConditionExpression": HELD,
             "ExpressionAttributeNames": names(HELD),
-            "ExpressionAttributeValues": {":version": held["version"]},
+            "ExpressionAttributeValues": {":token": held["token"]},
         }
         return {"Delete": delete}  # type: ignore[typeddict-item]
 

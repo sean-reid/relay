@@ -26,8 +26,10 @@ class LocalLoopLock:
     def __init__(self, store: "LocalStore") -> None:
         self._store = store
 
-    def take(self, holder: Holder, at: datetime, ttl: timedelta) -> Held:
-        return self._write(holder, at, ttl, renewing=False)
+    def take(
+        self, holder: Holder, at: datetime, ttl: timedelta, exclusive: bool = False
+    ) -> Held:
+        return self._write(holder, at, ttl, renewing=False, exclusive=exclusive)
 
     def renew(self, held: Held, at: datetime, ttl: timedelta) -> Held:
         return self._write(held.holder, at, ttl, renewing=True)
@@ -41,12 +43,20 @@ class LocalLoopLock:
             if stored is not None and stored.holder.id == held.holder.id:
                 (root / FILE).unlink()
 
-    def _write(self, holder: Holder, at: datetime, ttl: timedelta, *, renewing: bool) -> Held:
+    def _write(
+        self,
+        holder: Holder,
+        at: datetime,
+        ttl: timedelta,
+        *,
+        renewing: bool,
+        exclusive: bool = False,
+    ) -> Held:
         root = self._store.root
         root.mkdir(parents=True, exist_ok=True)
         path = root / FILE
         with run_lock(root, LOCK):
-            decided = decide(_read(path), holder, at, ttl, renewing)
+            decided = decide(_read(path), holder, at, ttl, renewing, exclusive)
             replace(path, (decided.model_dump_json(indent=2) + "\n").encode())
         return decided
 

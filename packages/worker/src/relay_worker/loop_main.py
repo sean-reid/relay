@@ -40,11 +40,17 @@ from relay_worker.month_hold import MonthHold, least_request
 from relay_worker.provider_hold import ProviderHold, provider_probe
 from relay_worker.recovery import recover_attempts
 from relay_worker.request_journal import AttemptJournals
-from relay_worker.run import _one_invocation, hold_store, refuse_unless_configured
+from relay_worker.run import (
+    StoreHeldError,
+    _one_invocation,
+    hold_store,
+    refuse_unless_configured,
+)
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.spend import Seeding, tally
 
 GATEWAY_DIED = 3
+STORE_HELD = 11
 INTERRUPTED = 130
 
 
@@ -173,9 +179,10 @@ def work_loop(
 
     Zero after a clean stop (the first Ctrl-C finishes the attempt in progress), 130 after an
     interrupt (SIGTERM, or a second Ctrl-C, interrupts the attempt in progress), and 2 when the
-    gateway stopped serving, 4 after another loop took over the store's loop lock, and 5 after
-    that lock expired without a confirmed renewal. A second worker on the store, a second loop
-    on the store from any machine, or anything that makes the start unsafe, raises. Starting,
+    gateway stopped serving, 4 after another loop took over the store's loop lock, 5 after
+    that lock expired without a confirmed renewal, and 11 when another loop already holds it at
+    the start. A second worker on this scratch directory, or anything else that makes the start
+    unsafe, raises. Starting,
     in order: the store's worker lock; the store-wide loop lock; a sweep of this store's
     leftover containers and networks; recovery of killed attempts' spend and the upload of local
     evidence; the evidence tallied, with damaged evidence refusing the start; the gateway,
@@ -201,7 +208,7 @@ def work_loop(
     try:
         with (
             _one_invocation(scratch) as held,
-            hold_store(backend.loop_lock, scratch, clock, stopped, warn) as store_lock,
+            hold_store(backend.loop_lock, scratch, clock, stopped, warn, held) as store_lock,
             contextlib.ExitStack() as stack,
             stopping(stopped, (signal.SIGINT,)),
         ):
@@ -302,6 +309,9 @@ def work_loop(
                 warn(f"the gateway stopped serving{reason}; start the loop again")
                 return GATEWAY_DIED
             return 0
+    except StoreHeldError as error:
+        warn(str(error))
+        return STORE_HELD
     except KeyboardInterrupt:
         warn("interrupted; start the loop again to resume")
         return INTERRUPTED

@@ -50,6 +50,10 @@ class RefusedError(Exception):
     """The run was not started, and nothing about it changed."""
 
 
+class StoreHeldError(RefusedError):
+    """Another loop holds the store-wide loop lock."""
+
+
 @dataclass(frozen=True)
 class Overrides:
     """Fields that replace those of every route in a run. None keeps the route's own."""
@@ -161,6 +165,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _no_loop_here(scratch: Scratch) -> bool:
+    """Whether no controller loop holds `loop.lock` on this scratch directory right now."""
+    with scratch.loop_lock().open("ab") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(file, fcntl.LOCK_UN)
+    return True
+
+
 @contextlib.contextmanager
 def hold_store(
     lock: LoopLock,
@@ -168,14 +183,21 @@ def hold_store(
     clock: Callable[[], datetime],
     stopped: threading.Event,
     warn: Callable[[str], None],
+    invocation: Invocation,
 ) -> Iterator[LoopLockHold]:
-    """Hold the store's loop lock for the block; raises `RefusedError` when another loop has it."""
+    """Hold the store's loop lock for the block; raises `StoreHeldError` when another loop has it.
+
+    `invocation` proves the worker lock is held, which with no controller loop on `loop.lock`
+    means no loop process is alive on this scratch directory, so a lock left by this host is
+    taken at once.
+    """
     notifier = FileNotifier(scratch.root)
 
     def notify(sentence: str, at: datetime) -> None:
         notifier.notify(Notice("", "", sentence, 1, at))
 
-    with holding(lock, clock, stopped, warn, notify, RefusedError) as hold:
+    exclusive = invocation.held and _no_loop_here(scratch)
+    with holding(lock, clock, stopped, warn, notify, StoreHeldError, exclusive=exclusive) as hold:
         yield hold
 
 
@@ -219,7 +241,7 @@ def work_run(
         hold = None
         if loop_lock is not None:
             hold = locks.enter_context(
-                hold_store(loop_lock, scratch, _now, threading.Event(), warn)
+                hold_store(loop_lock, scratch, _now, threading.Event(), warn, held)
             )
         recover_attempts(scratch, warn, held)
         behind = upload_missing(FileEvidence(scratch), evidence)

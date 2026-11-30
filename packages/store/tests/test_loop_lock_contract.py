@@ -58,6 +58,16 @@ def test_an_expired_lock_is_taken_over_and_the_old_holder_cannot_renew(lock: Loo
         lock.renew(first, first.expires_at + timedelta(seconds=1), TTL)
 
 
+def test_a_holder_that_lost_the_lock_is_told_so_even_when_the_taker_clock_is_ahead(
+    lock: LoopLock,
+) -> None:
+    first = lock.take(A, at(100), TTL)
+    ahead = first.expires_at + timedelta(minutes=10)
+    lock.take(B, ahead, TTL)
+    with pytest.raises(LoopLockLostError):
+        lock.renew(first, at(200), TTL)
+
+
 def test_a_lock_one_second_short_of_expiry_is_still_held(lock: LoopLock) -> None:
     first = lock.take(A, at(100), TTL)
     with pytest.raises(LoopLockHeldError):

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import timedelta
 from functools import partial
 from typing import Any
@@ -116,3 +117,40 @@ def test_a_take_that_cannot_be_confirmed_says_so_and_is_not_stored(
     with pytest.raises(StoreUnavailableError):
         never.take(A, at(1), TTL)
     assert DynamoLoopLock(dynamo).take(B, at(2), TTL).version == 0
+
+
+class Interleaves:
+    """A client that runs `between` once, just before its first transaction."""
+
+    def __init__(self, client: Any, between: Callable[[], None]) -> None:
+        self.client = client
+        self.between: Callable[[], None] | None = between
+
+    def transact_write_items(self, **request: Any) -> Any:
+        if self.between is not None:
+            between, self.between = self.between, None
+            between()
+        return self.client.transact_write_items(**request)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.client, name)
+
+
+def test_a_taker_that_read_an_expired_lock_is_refused_when_it_was_released_and_taken_again(
+    dynamo: DynamoRecords, dynamodb: Any
+) -> None:
+    plain = DynamoLoopLock(dynamo)
+    first = plain.take(A, at(0), TTL)
+    late = first.expires_at + timedelta(seconds=1)
+    third = holder("c")
+
+    def release_then_take() -> None:
+        plain.release(first)
+        assert plain.take(third, late + timedelta(seconds=1), TTL).version == 0
+
+    slow = DynamoLoopLock(DynamoRecords(dynamo.table_name, Interleaves(dynamodb, release_then_take)))  # type: ignore[arg-type]
+    with pytest.raises(LoopLockHeldError) as refused:
+        slow.take(B, late, TTL)
+    assert refused.value.host == third.host
+    with pytest.raises(LoopLockLostError):
+        plain.renew(first.model_copy(update={"holder": B}), late, TTL)
