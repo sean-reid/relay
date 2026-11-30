@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -48,9 +48,19 @@ class PullState(StrEnum):
 
 @dataclass(frozen=True)
 class Found:
+    """A pull request. Only the url, state and head commit take part in comparisons."""
+
     url: str
     state: PullState
     head: str
+    number: int = field(default=0, compare=False)
+    base: str = field(default="", compare=False)
+    head_ref: str = field(default="", compare=False)
+    title: str = field(default="", compare=False)
+    body: str = field(default="", compare=False)
+    merged: bool = field(default=False, compare=False)
+    merged_at: str | None = field(default=None, compare=False)
+    merge_commit_sha: str | None = field(default=None, compare=False)
 
 
 _RANK = {PullState.OPEN: 0, PullState.MERGED: 1, PullState.CLOSED: 2}
