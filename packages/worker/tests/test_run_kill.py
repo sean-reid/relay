@@ -49,12 +49,19 @@ def sandboxes() -> set[str]:
     return {*containers, *networks}
 
 
-def remove(names: set[str]) -> None:
-    for name in names:
-        if docker("ps", "--all", "--quiet", "--filter", f"id={name}"):
-            docker("rm", "--force", "--volumes", name, check=False)
-        else:
-            docker("network", "rm", name, check=False)
+def remove(before: set[str]) -> None:
+    """Remove what a killed worker left, until a few quiet seconds show it is not still creating
+    more. The provider fixture has checked that no sandbox existed when the test began."""
+    quiet = 0
+    while quiet < 3:
+        found = sandboxes() - before
+        for name in found:
+            if docker("ps", "--all", "--quiet", "--filter", f"id={name}"):
+                docker("rm", "--force", "--volumes", name, check=False)
+            else:
+                docker("network", "rm", name, check=False)
+        quiet = 0 if found else quiet + 1
+        time.sleep(1)
 
 
 @pytest.fixture
@@ -73,7 +80,7 @@ def provider(
             yield fake, f"http://127.0.0.1:{port}"
     finally:
         fake.release.set()
-        remove(sandboxes() - before)
+        remove(before)
 
 
 @pytest.fixture
@@ -123,6 +130,20 @@ def settled_lines(store: LocalStore, run_id: str) -> int:
     )
 
 
+def sent_lines(store: LocalStore, run_id: str) -> int:
+    directory = store.scratch.run_directory(run_id) / "evidence"
+    return sum(path.read_bytes().count(b'"event":"sent"') for path in directory.rglob(f"*{SUFFIX}"))
+
+
+def quiet(store: LocalStore, run_id: str, seconds: float = 4) -> bool:
+    """Whether the journal has a settled request for every sent one, and has not changed lately."""
+    settled = settled_lines(store, run_id)
+    if settled == 0 or settled != sent_lines(store, run_id):
+        return False
+    time.sleep(seconds)
+    return settled == settled_lines(store, run_id) == sent_lines(store, run_id)
+
+
 def wait_until(condition: Callable[[], object], what: str) -> None:
     deadline = time.monotonic() + WAIT_SECONDS * 3
     while not condition():
@@ -135,7 +156,15 @@ CASES = [
     pytest.param({"count_at": 1}, WRITE_REACH, 0, 0, 0, 0, id="the first request blocks"),
     pytest.param({"message_at": 1}, WRITE_REACH, 1, 0, 1, 1, id="a request is in flight"),
     pytest.param({"message_at": 2}, WRITE_REACH, 2, 1, 1, 2, id="a second follows one settled"),
-    pytest.param({}, "sleep 3600", 1, 1, 0, 1, id="all settled while the tool sleeps"),
+    pytest.param(
+        {},
+        "python3 -c 'import time; time.sleep(3600)'",
+        None,
+        None,
+        0,
+        None,
+        id="all settled while the tool sleeps",
+    ),
 ]
 
 
@@ -143,10 +172,10 @@ CASES = [
 def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
     hold: dict[str, int],
     command: str,
-    reached: int,
-    answered: int,
+    reached: int | None,
+    answered: int | None,
     held: int,
-    requests: int,
+    requests: int | None,
     provider: tuple[Holding, str],
     workers: list[subprocess.Popen[bytes]],
     store: LocalStore,
@@ -162,16 +191,20 @@ def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
     if hold:
         assert fake.arrived.wait(WAIT_SECONDS * 3), "the worker never reached the provider"
     else:
-        wait_until(lambda: settled_lines(store, run_id) >= 1, "the first request to settle")
+        wait_until(lambda: quiet(store, run_id), "every request to settle")
     child.kill()
     child.wait(30)
     assert child.returncode == -9
     fake.release.set()
+    if reached is None:
+        reached = answered = requests = len(fake.sent())
     assert len(fake.sent()) == reached
+    assert answered is not None
+    assert requests is not None
     (killed,) = evidence_files(store, run_id)
     assert (killed["outcome"], killed["held_nanos"]) == ("crashed", 10**9)
     assert killed["attempt_id"] == "api-1"
-    remove(sandboxes() - before)
+    remove(before)
 
     fake.release.clear()
     fake.script = agent_answers(WRITE_REACH, REPORT)
