@@ -1,0 +1,361 @@
+"""What the owner's phone is told, built from ids, counts, and names alone.
+
+Every title and body is a fixed sentence per kind. `compose` takes no free text: its strings are
+`Ident` and `Key`, which refuse anything but ids at construction, and the rest are an enum, an
+int, and dates. The question text, a blocker, a rationale, an attempt's detail, a publish
+problem, an exception's text, and a path are not parameters, so none can reach a message.
+"""
+
+import ipaddress
+import re
+import string
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from enum import StrEnum
+from typing import Self
+from urllib.parse import urlsplit
+
+from relay_domain.outbox import KEY_PATTERN
+from relay_domain.states import RunState
+
+MAX_TITLE = 60
+MAX_BODY = 240
+SHORT_RUN = 8
+SHORT_ID = 40
+_IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
+_KEY = re.compile(KEY_PATTERN)
+
+
+class Kind(StrEnum):
+    QUESTION = "question"
+    READY_TO_PUBLISH = "ready_to_publish"
+    RUN_FINISHED = "run_finished"
+    RUN_FAILED = "run_failed"
+    PUBLISH_STUCK = "publish_stuck"
+    TASK_INFRASTRUCTURE = "task_infrastructure"
+    MONTH_LIMIT = "month_limit"
+    LOOP_TROUBLE = "loop_trouble"
+    LOOP_STOPPED = "loop_stopped"
+
+
+class Ident(str):
+    """A project, run, task, attempt, or question id. A sentence or a secret does not pass."""
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> Self:
+        if _IDENT.fullmatch(value) is None:
+            raise ValueError("an id is letters, digits, and hyphens")
+        return super().__new__(cls, value)
+
+
+class Key(str):
+    """The name a message is sent under once: a prefix and ids. Built by the functions below."""
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> Self:
+        if _KEY.fullmatch(value) is None or len(value) > 300:
+            raise ValueError("a key is a prefix and ids")
+        return super().__new__(cls, value)
+
+
+def question_key(run_id: Ident, attempt_id: Ident) -> Key:
+    return Key(f"question/{run_id}/{attempt_id}")
+
+
+def publishing_key(run_id: Ident, version: int) -> Key:
+    return Key(f"publishing/{run_id}/{_count(version)}")
+
+
+def run_key(run_id: Ident, state: RunState) -> Key:
+    return Key(f"run/{run_id}/{state.value.replace('_', '-')}")
+
+
+def publish_key(run_id: Ident, requested_at: datetime) -> Key:
+    return Key(f"publish/{run_id}/{_seconds(requested_at)}")
+
+
+def task_key(run_id: Ident, task_id: Ident, threshold: int) -> Key:
+    return Key(f"task/{run_id}/{task_id}/{_count(threshold)}")
+
+
+def month_key(month: date) -> Key:
+    return Key(f"month/{month:%Y-%m}")
+
+
+def step_key(run_id: Ident, count: int) -> Key:
+    return Key(f"step/{run_id}/{_count(count)}")
+
+
+def damaged_key(run_id: Ident) -> Key:
+    return Key(f"damaged/{run_id}")
+
+
+def loop_key(heartbeat: datetime) -> Key:
+    return Key(f"loop/{_seconds(heartbeat)}")
+
+
+def question_link(run_id: Ident, question_id: Ident) -> str:
+    return f"/questions#question-{run_id}-{question_id}"
+
+
+def run_link(run_id: Ident) -> str:
+    return f"/runs/{run_id}"
+
+
+BUDGET_LINK = "/budget"
+LOOP_LINK = "/"
+
+
+def join_link(base: str, link: str) -> str:
+    """`link`, a path from this module, on the dashboard at `base`. Only https, or http on this machine."""
+    try:
+        parts = urlsplit(base)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise ValueError(_BASE) from None
+    secure = parts.scheme == "https" or (parts.scheme == "http" and _local(host))
+    plain = not (parts.username or parts.password or parts.query or parts.fragment)
+    if host is None or not secure or not plain or port == 0:
+        raise ValueError(_BASE)
+    if not link.startswith("/"):
+        raise ValueError("a link is a path")
+    return f"{base.rstrip('/')}{link}"
+
+
+def _local(host: str | None) -> bool:
+    if host is None:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+_BASE = "the dashboard address is https, or http on this machine"
+
+
+@dataclass(frozen=True)
+class Form:
+    """One sentence pair and the key prefix it is sent under. `{...}` names the values it takes."""
+
+    kind: Kind
+    prefix: str
+    title: str
+    body: str
+    urgent: bool
+
+
+FORMS = (
+    Form(
+        Kind.QUESTION,
+        "question",
+        "A run needs an answer",
+        "{waiting} on run {run} in {project}.",
+        True,
+    ),
+    Form(
+        Kind.READY_TO_PUBLISH,
+        "publishing",
+        "A run is ready to publish",
+        "Run {run} in {project} passed its checks and is ready to publish.",
+        False,
+    ),
+    Form(
+        Kind.RUN_FINISHED,
+        "run",
+        "A run finished",
+        "Run {run} in {project} finished as {state}.",
+        False,
+    ),
+    Form(
+        Kind.RUN_FAILED,
+        "run",
+        "A run failed",
+        "Run {run} in {project} ended as {state}.",
+        True,
+    ),
+    Form(
+        Kind.PUBLISH_STUCK,
+        "publish",
+        "Publishing a run is stuck",
+        "Publishing run {run} in {project} did not go through. Open the run to try again.",
+        True,
+    ),
+    Form(
+        Kind.TASK_INFRASTRUCTURE,
+        "task",
+        "A task keeps failing",
+        "Task {task} of run {run} in {project} failed {count} times for reasons outside the task.",
+        False,
+    ),
+    Form(
+        Kind.MONTH_LIMIT,
+        "month",
+        "The monthly budget is used up",
+        "The budget for {month} is used up. Runs wait until it resets or you raise it.",
+        True,
+    ),
+    Form(
+        Kind.LOOP_TROUBLE,
+        "step",
+        "The loop is in trouble",
+        "Run {run} in {project} failed {count} steps in a row. Waiting will not fix it.",
+        False,
+    ),
+    Form(
+        Kind.LOOP_TROUBLE,
+        "damaged",
+        "The loop is in trouble",
+        "A record of run {run} in {project} is damaged, so the loop skips it.",
+        False,
+    ),
+    Form(
+        Kind.LOOP_STOPPED,
+        "loop",
+        "The loop stopped",
+        "The loop is not running. Runs wait until it is started again.",
+        True,
+    ),
+)
+URGENT = {form.kind: form.urgent for form in FORMS}
+
+
+@dataclass(frozen=True)
+class Message:
+    kind: Kind
+    key: Key
+    title: str
+    body: str
+    link: str | None
+    at: datetime
+    urgent: bool
+
+
+def compose(
+    kind: Kind,
+    key: Key,
+    *,
+    project: Ident | None = None,
+    run_id: Ident | None = None,
+    task_id: Ident | None = None,
+    question_id: Ident | None = None,
+    count: int | None = None,
+    state: RunState | None = None,
+    month: date | None = None,
+    at: datetime,
+    urgent: bool | None = None,
+) -> Message:
+    """The message of `kind` sent under `key`, from exactly the values its sentence takes.
+
+    The values given must be the ones the kind's form names, no more and no fewer. A question
+    also takes the id of the question its link opens, and `urgent` overrides the kind's default.
+    """
+    values = {
+        "project": project,
+        "run": run_id,
+        "task": task_id,
+        "count": count,
+        "state": state,
+        "month": month,
+    }
+    for name, value in values.items():
+        _check(name, value)
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise ValueError("a message is stamped with an aware time")
+    given = {name for name, value in values.items() if value is not None}
+    form = _form(kind, key, given)
+    if (question_id is not None) != (kind is Kind.QUESTION):
+        raise ValueError("only a question message takes a question id")
+    if kind is Kind.QUESTION and not count:
+        raise ValueError("a question message counts at least one question")
+    shown = {
+        "project": _short(project, SHORT_ID),
+        "run": _short(run_id, SHORT_RUN),
+        "task": _short(task_id, SHORT_ID),
+        "count": "" if count is None else str(_count(count)),
+        "state": "" if state is None else state.value.replace("_", " "),
+        "month": "" if month is None else f"{month:%Y-%m}",
+        "waiting": "" if count is None else _waiting(count),
+    }
+    title, body = form.title.format_map(shown), form.body.format_map(shown)
+    if len(title) > MAX_TITLE or len(body) > MAX_BODY:
+        raise ValueError("a message is at most 60 characters of title and 240 of body")
+    return Message(
+        kind=kind,
+        key=key,
+        title=title,
+        body=body,
+        link=_link(kind, run_id, question_id),
+        at=at.astimezone(UTC),
+        urgent=URGENT[kind] if urgent is None else urgent,
+    )
+
+
+def _form(kind: Kind, key: Key, given: set[str]) -> Form:
+    prefix = key.partition("/")[0]
+    for form in FORMS:
+        if (form.kind, form.prefix) == (kind, prefix) and _fields(form) == given:
+            return form
+    raise ValueError(f"{kind.value} does not take a {prefix} key with these values")
+
+
+def _fields(form: Form) -> set[str]:
+    names = {
+        name
+        for text in (form.title, form.body)
+        for _, name, _, _ in string.Formatter().parse(text)
+        if name
+    }
+    return names - {"waiting"} | {"count"} if "waiting" in names else names
+
+
+def _check(name: str, value: object) -> None:
+    allowed = {
+        "project": Ident,
+        "run": Ident,
+        "task": Ident,
+        "count": int,
+        "state": RunState,
+        "month": date,
+    }[name]
+    if value is not None and (
+        not isinstance(value, allowed)
+        or isinstance(value, bool)
+        or (isinstance(value, datetime) and name == "month")
+    ):
+        raise TypeError(f"{name} is not a {allowed.__name__}")
+
+
+def _link(kind: Kind, run_id: Ident | None, question_id: Ident | None) -> str | None:
+    match kind:
+        case Kind.QUESTION if run_id is not None and question_id is not None:
+            return question_link(run_id, question_id)
+        case Kind.MONTH_LIMIT:
+            return BUDGET_LINK
+        case Kind.LOOP_STOPPED:
+            return LOOP_LINK
+        case _ if run_id is not None:
+            return run_link(run_id)
+    return None
+
+
+def _short(ident: Ident | None, width: int) -> str:
+    return "" if ident is None else ident[:width]
+
+
+def _count(number: int) -> int:
+    if isinstance(number, bool) or not 0 <= number <= 999_999:
+        raise ValueError("a count is 0 to 999999")
+    return number
+
+
+def _waiting(count: int) -> str:
+    return "1 question waits" if count == 1 else f"{_count(count)} questions wait"
+
+
+def _seconds(moment: datetime) -> int:
+    if moment.tzinfo is None:
+        raise ValueError("a time is aware")
+    return int(moment.timestamp())
