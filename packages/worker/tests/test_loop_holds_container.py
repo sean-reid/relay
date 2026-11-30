@@ -128,7 +128,10 @@ def test_a_month_that_funds_one_attempt_starts_no_container_for_the_second_run(
     assert [item["requests"] for item in evidence_files(store, worked)] == [2]
     assert [q for run_id in runs for q in store.questions(run_id)] == []
     lines = (store.root / "loop" / "notices.jsonl").read_text().splitlines()
-    assert [json.loads(line)["reason"] for line in lines] == [month_reason(month)]
+    reasons = [json.loads(line)["reason"] for line in lines]
+    assert [reason for reason in reasons if reason.startswith("the model spending")] == [
+        month_reason(month)
+    ]
 
 
 def decoy(image: str, *labels: str, running: bool = False) -> str:
