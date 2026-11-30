@@ -1,10 +1,11 @@
 """The milestone and stack records of a run, and what both stores decide the same way."""
 
 import re
-from typing import Protocol
+from datetime import datetime
+from typing import Any, Protocol
 
 from relay_domain.events import StaleVersionError
-from relay_domain.stacking import MilestoneRecord, StackRecord
+from relay_domain.stacking import MilestoneRecord, MilestoneState, StackRecord, validate_move
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 ABSENT = -1
@@ -52,3 +53,22 @@ def stale(expected_version: int | None, actual: int | None) -> StaleVersionError
         ABSENT if expected_version is None else expected_version,
         ABSENT if actual is None else actual,
     )
+
+
+def move_milestone(
+    stack: StackRecords,
+    record: MilestoneRecord,
+    target: MilestoneState,
+    at: datetime,
+    **changes: Any,
+) -> MilestoneRecord:
+    """Save `record` moved to `target` with `changes` applied, and return what was saved.
+
+    The move must be in the table and the result must validate, or nothing is written. The save
+    compares `record.version`, so a record another writer moved first raises `StaleVersionError`.
+    """
+    validate_move(record.state, target)
+    moved = MilestoneRecord.model_validate(
+        record.model_dump() | changes | {"state": target, "updated_at": at}
+    )
+    return stack.save_milestone(moved, expected_version=record.version)

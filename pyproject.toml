@@ -80,6 +80,7 @@ known-first-party = [
   "records_fixture",
   "repo_fixture",
   "s3_server",
+  "stack_fixture",
   "fake_jev",
   "deploy_dashboard",
   "ci_changes",
