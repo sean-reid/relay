@@ -114,6 +114,7 @@ def test_a_run_reads_as_detail_events_and_both_report_forms(
         "candidate",
         "pull_request",
         "publish_request",
+        "control",
         "questions",
         "damaged",
     }
