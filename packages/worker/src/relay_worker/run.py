@@ -31,6 +31,7 @@ from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import upload_missing
 from relay_worker.models import Route
+from relay_worker.request_journal import AttemptJournals
 from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
 from relay_worker.spend import prior_spend
 
@@ -190,7 +191,9 @@ def work_run(
             sandboxes.ready(names_in(manifest, acceptance))
         except UnknownEnvironmentError as error:
             raise RefusedError(str(error)) from error
-        with serving(host=bind_address(), api_base=api_base) as gateway:
+        with serving(
+            host=bind_address(), api_base=api_base, journal=AttemptJournals(local)
+        ) as gateway:
             spend.seed(gateway)
             return carry(
                 records,

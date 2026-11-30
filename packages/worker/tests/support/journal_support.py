@@ -1,0 +1,99 @@
+"""A gateway that journals, a worker over it, and attempts that post through the gateway."""
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from scripted import ScriptedSandbox
+
+from relay_controller.worker import Assignment
+from relay_domain.manifest import RunManifest
+from relay_gateway.fake_provider import COUNTED_TOKENS, FakeUpstream
+from relay_gateway.serve import Serving, serving
+from relay_store.scratch import Scratch
+from relay_worker import SdkWorker
+from relay_worker.request_journal import AttemptJournals
+
+MODEL = "claude-sonnet-5-5"
+KEY = "sk-ant-provider-secret-for-tests"
+MONTH = "2026-11"
+MAX_TOKENS = 1000
+
+Act = Callable[[str, Path, Path], int | None]
+
+
+async def count(body: Any, betas: tuple[str, ...]) -> int:
+    return COUNTED_TOKENS
+
+
+def ask(base_url: str, token: str, text: str = "hello", *, timeout: float = 30) -> httpx.Response:
+    return httpx.post(
+        f"{base_url}/v1/messages",
+        json={
+            "model": MODEL,
+            "max_tokens": MAX_TOKENS,
+            "messages": [{"role": "user", "content": text}],
+        },
+        headers={"anthropic-version": "2023-06-01", "Authorization": f"Bearer {token}"},
+        timeout=timeout,
+    )
+
+
+@dataclass
+class Journaled:
+    """A serving gateway whose journals sit beside the evidence files of `scratch`."""
+
+    handle: Serving
+    journals: AttemptJournals
+    scratch: Scratch
+    directory: Path
+    fake: FakeUpstream
+
+    def worker(
+        self, act: Act, manifest: RunManifest, commit: Callable[[Path, str], str]
+    ) -> tuple[SdkWorker, ScriptedSandbox]:
+        """A worker whose sandbox runs `act(token, tree, out)` with the attempt's credential."""
+
+        def behave(tree: Path, out: Path) -> int | None:
+            return act(sandbox.calls[-1]["env"]["RELAY_ATTEMPT_TOKEN"], tree, out)
+
+        sandbox = ScriptedSandbox(behave)
+        worker = SdkWorker(
+            sandbox,
+            self.handle,
+            commit,
+            budget=manifest.budget,
+            execution=manifest.execution,
+            month_limit_usd=Decimal("50.00"),
+            evidence_dir=self.directory,
+            clock=lambda: datetime(2026, 11, 25, tzinfo=UTC),
+            month=MONTH,
+        )
+        return worker, sandbox
+
+    def post(self, token: str, text: str = "hello") -> httpx.Response:
+        return ask(self.handle.base_url, token, text)
+
+    def attempt_files(self, assignment: Assignment) -> tuple[Path, Path]:
+        journal = self.journals.path(assignment.run_id, assignment.task.id, assignment.attempt_id)
+        return journal.with_name(journal.name.removesuffix(".requests.jsonl") + ".json"), journal
+
+
+@pytest.fixture
+def journaled(
+    tmp_path: Path, upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Journaled]:
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", KEY)
+    scratch = Scratch(tmp_path / "store")
+    directory = scratch.run_directory("run-0001") / "evidence"
+    journals = AttemptJournals(directory)
+    fake, api_base = upstream
+    fake.requests.clear()
+    fake.responder = None
+    with serving(api_base=api_base, count_tokens=count, journal=journals) as handle:
+        yield Journaled(handle, journals, scratch, directory, fake)

@@ -33,6 +33,7 @@ from relay_worker.models import (
     Route,
     encode_evidence,
 )
+from relay_worker.request_journal import AttemptJournals
 from relay_worker.sandbox import IN_DIR, Sandbox
 
 STANDARD_MODEL = "claude-sonnet-5-5"
@@ -136,6 +137,8 @@ class SdkWorker:
         stem.parent.mkdir(parents=True, exist_ok=True)
         for directory in (stem.parent, stem.parent.parent, stem.parent.parent.parent):
             _sync_directory(directory)
+        if isinstance(self._gateway.journal, AttemptJournals):
+            self._gateway.journal.open(binding.run_id, task.id, binding.attempt_id, limits.attempt)
         facts: dict[str, Any] = {
             "outcome": "crashed",
             "detail": PROVISIONAL_DETAIL,
