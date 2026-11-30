@@ -301,3 +301,16 @@ def test_a_request_is_journaled_as_sent_then_settled_through_the_real_proxy(
     assert set(second) == {"event", "request", "nanos"}
     folded = fold(lines(OPEN, first, second))
     assert folded == Folded(SCOPE, USD, expected, 0, 1, 0)
+
+
+def test_a_settle_above_its_reservation_is_synced() -> None:
+    journal = Lines()
+    ledger = JournaledLedger(dict.fromkeys(SCOPES, 10000), journal)
+    for name, cost in (("q1", 900), ("q2", 1_500)):
+        ledger.reserve(name, SCOPES, 1_000)
+        ledger.mark_sent(name)
+        ledger.settle(name, cost, f"req-{name}")
+    durable = {
+        entry["request"]: sync for _, entry, sync in journal.entries if entry["event"] == "settled"
+    }
+    assert durable == {"q1": False, "q2": True}

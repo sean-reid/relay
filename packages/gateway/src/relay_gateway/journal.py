@@ -9,7 +9,8 @@ Each line is one JSON object holding request ids and nanodollars and nothing els
 
 The sent line is durable before the request leaves. The settled and unknown lines follow the
 in-memory change and are best effort: a missing one makes `fold` hold that request's
-reservation, which counts the request at least once and never less.
+reservation. That is never less than the cost unless the cost overshot its reservation, so a
+settled line whose cost is above the reservation is synced too.
 """
 
 import json
@@ -66,10 +67,11 @@ class JournaledLedger(MemoryLedger):
         return super().mark_sent(request_id)
 
     def settle(self, request_id: str, actual: int, provider_request_id: str) -> RequestRecord:
-        was = self.record(request_id).state
+        before = self.record(request_id)
         record = super().settle(request_id, actual, provider_request_id)
-        if was is not RequestState.SETTLED:
-            self._note(record, {"event": "settled", "request": request_id, "nanos": actual})
+        if before.state is not RequestState.SETTLED:
+            entry = {"event": "settled", "request": request_id, "nanos": actual}
+            self._note(record, entry, durable=actual > before.reserved)
         return record
 
     def mark_unknown(self, request_id: str, note: str) -> RequestRecord:
@@ -79,9 +81,9 @@ class JournaledLedger(MemoryLedger):
             self._note(record, {"event": "unknown", "request": request_id})
         return record
 
-    def _note(self, record: RequestRecord, entry: Mapping[str, Any]) -> None:
+    def _note(self, record: RequestRecord, entry: Mapping[str, Any], durable: bool = False) -> None:
         try:
-            self._journal.append(_attempt(record), entry)
+            self._journal.append(_attempt(record), entry, durable=durable)
         except Exception as error:
             LOG.warning("request %s: journal line not written: %s", record.request_id, error)
 

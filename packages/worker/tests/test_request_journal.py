@@ -191,3 +191,26 @@ def test_a_request_of_an_attempt_with_no_journal_is_stopped_before_the_provider(
     assert ask(journaled.handle.base_url, token).status_code >= 500
     assert journaled.fake.sent() == []
     assert journaled.handle.spent(binding).held == 0
+
+
+def test_a_partial_write_is_cut_back_so_the_next_line_stands_alone(
+    journaled: Journaled, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = journaled.journals.path("run-0001", "api", "api-1")
+    path.parent.mkdir(parents=True)
+    journaled.journals.open("run-0001", "api", "api-1", 10)
+    scope = "attempt:run-0001/api/api-1"
+    real = request_journal._write
+
+    def torn(descriptor: int, line: bytes) -> None:
+        real(descriptor, line[:7])
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(request_journal, "_write", torn)
+    with pytest.raises(OSError, match="no space"):
+        journaled.journals.append(scope, {"event": "sent", "request": "q1", "reserved": 5})
+    monkeypatch.undo()
+    journaled.journals.append(scope, {"event": "sent", "request": "q2", "reserved": 6})
+    folded = fold(path.read_bytes().splitlines(keepends=True))
+    assert folded is not None
+    assert (folded.requests, folded.held_nanos) == (1, 6)

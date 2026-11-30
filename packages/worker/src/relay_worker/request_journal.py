@@ -65,7 +65,12 @@ class AttemptJournals:
         path = self.path(*attempt_ids(attempt_scope))
         descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
         try:
-            _write(descriptor, _line(entry))
+            size = os.fstat(descriptor).st_size
+            try:
+                _write(descriptor, _line(entry))
+            except OSError:
+                os.ftruncate(descriptor, size)
+                raise
             if durable:
                 full_sync(descriptor)
         finally:
