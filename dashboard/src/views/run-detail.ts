@@ -160,7 +160,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   });
 
   const lostFocus = (): void => {
-    for (const key of ["publish", "retry", "publish-status", ...controls.keys, "state"]) {
+    for (const key of ["publish", "retry", "publish-status", "state"]) {
       const next = body.querySelector<HTMLElement>(`[data-key="${key}"]`);
       if (next !== null) {
         next.focus({ preventScroll: true });

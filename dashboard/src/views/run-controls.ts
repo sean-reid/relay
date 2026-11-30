@@ -39,8 +39,6 @@ export interface RunControls {
   render: (detail: RunDetail, now: number) => Rendered;
   /** Drops the error shown beside the buttons, as a poll that read the run does. */
   settle: () => void;
-  /** The keys focus falls back to when the one it was on goes away. */
-  keys: readonly string[];
 }
 
 const FOCUS_AFTER: Record<ControlView["kind"], string> = {
@@ -52,8 +50,6 @@ const FOCUS_AFTER: Record<ControlView["kind"], string> = {
   damaged: "control-damaged",
   none: "state",
 };
-
-const KEYS = ["pause", "resume", "control-status", "cancel-run", "control-damaged"] as const;
 
 /** The state and the handlers behind the pause, resume and cancel buttons of a run's page. */
 export function runControls(deps: RunControlsDeps): RunControls {
@@ -127,7 +123,6 @@ export function runControls(deps: RunControlsDeps): RunControls {
   };
 
   return {
-    keys: KEYS,
     settle() {
       error = null;
     },
