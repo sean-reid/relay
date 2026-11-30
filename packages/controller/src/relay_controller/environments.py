@@ -1,6 +1,6 @@
 """The environments a task or check names: each selects a sandbox image and its limits."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -59,9 +59,11 @@ class Sandboxes:
         self,
         default: Any = _UNSET,
         build: Callable[[Path, str, float], str] = build_image,
+        labels: Mapping[str, str] | None = None,
     ) -> None:
         self._built: dict[str, Any] = {} if default is _UNSET else {"shell@project": default}
         self._build = build
+        self._labels = labels
 
     def get(self, name: str) -> DockerSandbox:
         if name not in self._built:
@@ -73,6 +75,7 @@ class Sandboxes:
                 tmp_size=spec.tmp_size,
                 home_size=spec.home_size,
                 max_bytes=spec.max_output_bytes,
+                labels=self._labels,
             )
         return self._built[name]  # type: ignore[no-any-return]
 

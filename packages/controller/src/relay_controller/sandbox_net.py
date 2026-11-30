@@ -13,12 +13,13 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
 from relay_controller import relay_pipe
 from relay_controller.dockerio import SandboxError, docker
+from relay_controller.sandbox_labels import label_options
 from relay_domain.acceptance import UNMOUNTABLE
 
 MODE_ENV = "RELAY_SANDBOX_NET"
@@ -128,15 +129,17 @@ def _ready(forwarder: str) -> None:
 
 
 @contextlib.contextmanager
-def gateway(image: str, port: int) -> Iterator[Gateway]:
+def gateway(image: str, port: int, labels: Mapping[str, str] | None = None) -> Iterator[Gateway]:
     """The sandbox's path to `port` on the host in the chosen mode, removed on exit."""
     chosen = _socket_gateway if mode() == "socket" else _internal_gateway
-    with chosen(image, port) as found:
+    with chosen(image, port, labels) as found:
         yield found
 
 
 @contextlib.contextmanager
-def _socket_gateway(image: str, port: int) -> Iterator[Gateway]:
+def _socket_gateway(
+    image: str, port: int, labels: Mapping[str, str] | None = None
+) -> Iterator[Gateway]:
     """A relay on a unix socket in a 0700 directory, and the holder container that serves it
     on loopback at `port`; the sandbox joins the holder's network and mounts nothing."""
     holder = f"relay-hold-{uuid.uuid4().hex[:12]}"
@@ -155,7 +158,7 @@ def _socket_gateway(image: str, port: int) -> Iterator[Gateway]:
                     raise SandboxError(f"the gateway relay did not start: {error}") from error
                 docker(
                     "create",
-                    *("--name", holder, "--label", "relay.sandbox=1", "--network", "none"),
+                    *("--name", holder, *label_options(labels), "--network", "none"),
                     *("--user", f"{os.getuid()}:{os.getgid()}"),
                     *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
                     *("--read-only", "--init", "--pids-limit", "64", "--memory", "128m"),
@@ -177,18 +180,19 @@ def _socket_gateway(image: str, port: int) -> Iterator[Gateway]:
 
 
 @contextlib.contextmanager
-def _internal_gateway(image: str, port: int) -> Iterator[Gateway]:
+def _internal_gateway(
+    image: str, port: int, labels: Mapping[str, str] | None = None
+) -> Iterator[Gateway]:
     """An internal network plus the forwarder to `port` on the host, removed on exit."""
     tag = uuid.uuid4().hex[:12]
     network, forwarder = f"relay-net-{tag}", f"relay-fwd-{tag}"
     try:
-        docker("network", "create", "--internal", "--label", "relay.sandbox=1", network)
+        docker("network", "create", "--internal", *label_options(labels), network)
         docker(
             "create",
             "--name",
             forwarder,
-            "--label",
-            "relay.sandbox=1",
+            *label_options(labels),
             "--network",
             network,
             "--network-alias",

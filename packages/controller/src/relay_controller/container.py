@@ -18,6 +18,7 @@ from relay_controller.dockerio import (
     docker,
     image_tag,
 )
+from relay_controller.sandbox_labels import label_options
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
 from relay_domain.acceptance import UNMOUNTABLE
@@ -99,6 +100,7 @@ class DockerSandbox:
         max_bytes: int = 256 << 20,
         max_entries: int = 20_000,
         max_log_bytes: int = 16 << 20,
+        labels: Mapping[str, str] | None = None,
     ) -> None:
         if image.startswith("-"):
             raise ValueError(f"{image!r} is not an image name")
@@ -109,6 +111,7 @@ class DockerSandbox:
         self._pids = pids_limit
         self._limits = Limits(max_bytes, max_entries)
         self._max_log = max_log_bytes
+        self._labels = dict(labels or {})
         self._inherited: tuple[str, ...] | None = None
 
     def run(
@@ -233,7 +236,7 @@ class DockerSandbox:
         if port is None:
             yield None
         else:
-            with gateway(self._image, port) as net:
+            with gateway(self._image, port, labels=self._labels) as net:
                 yield net
 
     def _image_variables(self) -> tuple[str, ...]:
@@ -277,7 +280,8 @@ class DockerSandbox:
         scrub: Sequence[str],
     ) -> None:
         options = [
-            *("--name", name, "--label", "relay.sandbox=1"),
+            *("--name", name),
+            *label_options(self._labels),
             *("--user", _user(), "--workdir", "/work"),
             *("--network", network),
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
