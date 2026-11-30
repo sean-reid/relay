@@ -9,7 +9,7 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import let_go
 from relay_controller.control import CONTROLLER, Wishes
-from relay_controller.held import Held, hold_spans, read_store
+from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
@@ -190,7 +190,10 @@ class Session:
             self._say(f"the summary was not saved ({type(error).__name__})")
 
     def _holds(self, now: datetime) -> Held:
-        """The spans this run was held, its own pauses and the store's."""
+        """The spans this run was held, its own pauses and the store's. Without control records
+        nothing holds it and nothing is read."""
+        if self.wishes.control is None:
+            return NOT_HELD
         held = hold_spans(self.records, self.run_id, read_store(self.wishes.control), now)
         if held.damaged:
             self.wishes.tell_store()

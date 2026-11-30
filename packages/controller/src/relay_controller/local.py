@@ -107,7 +107,7 @@ def carry(
             heal(records, record, clock())
         if not workability(records, record).workable:
             return record
-        _Session(
+        carried = _Session(
             records,
             inputs,
             scratch,
@@ -125,7 +125,7 @@ def carry(
             control,
             wishes,
         ).carry()
-        return wishes.settle(run_id)
+        return carried if control is None else wishes.settle(run_id)
 
 
 class _Session(Stopping, Enduring, Combining, Questioning):
