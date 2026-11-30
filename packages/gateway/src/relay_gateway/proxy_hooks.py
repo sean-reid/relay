@@ -21,7 +21,7 @@ from relay_gateway.request_policy import (
     check_request,
     has_binary_input,
 )
-from relay_gateway.runtime import current
+from relay_gateway.runtime import AWAY, REFUSED, current
 from relay_gateway.stream import StreamObserver
 from relay_gateway.usage import UnpricedUsageError, merged_stream_usage, normalize
 
@@ -197,6 +197,8 @@ class RelayHooks(CustomLogger):
         binding = self._open(request_id)
         if binding is None:
             return
+        if (fault := _provider_fault(error)) is not None:
+            current().fault(binding.attempt_scope, fault)
         started = observer is not None and bool(observer.events)
         provider_error = None if started else _provider_error_type(error)
         if provider_error is None:
@@ -244,6 +246,19 @@ def _raw_message(kwargs: Mapping[str, Any]) -> dict[str, Any]:
     except (ValueError, UnpricedUsageError, RuntimeError):
         body = None
     return body if isinstance(body, dict) else {}
+
+
+def _provider_fault(error: object) -> str | None:
+    """`refused` for a 401 or 403 from the provider, `away` for a connection failure, a timeout,
+    or a 5xx, and None for any other failure."""
+    status = getattr(error, "status_code", None)
+    if status in (401, 403):
+        return REFUSED
+    if isinstance(status, int) and status >= 500:
+        return AWAY
+    if isinstance(error, litellm.exceptions.Timeout | litellm.exceptions.APIConnectionError):
+        return AWAY
+    return None
 
 
 def _provider_error_type(error: object) -> str | None:

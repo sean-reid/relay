@@ -8,13 +8,14 @@ from pathlib import Path
 from relay_controller.environments import Sandboxes
 from relay_controller.worker import Assignment
 from relay_domain.results import TaskResult
+from relay_gateway.admission import attempt_scope
 from relay_gateway.serve import Serving
 from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_worker.models import Route
-from relay_worker.sdk_worker import SdkWorker
+from relay_worker.sdk_worker import MonthClosedError, SdkWorker
 from relay_worker.spend import Seeding
 
 
@@ -22,7 +23,9 @@ class LoopWorker:
     """Works one attempt at a time through an `SdkWorker` built from the run's manifest.
 
     The gateway and its seeding are the loop's, shared by every attempt and created once.
-    `serve` returns them, starting them if they are not up.
+    `serve` returns them, starting them if they are not up. `month_closed` is told the month
+    when an attempt ends because the month's limit refused it, and `provider_failed` when an
+    attempt that produced no candidate met a provider that was away or refused the key.
     """
 
     isolated = True
@@ -40,6 +43,8 @@ class LoopWorker:
         evidence: EvidenceStore,
         routes: Mapping[str, Route],
         clock: Callable[[], datetime],
+        month_closed: Callable[[str], None] = lambda month: None,
+        provider_failed: Callable[[], None] = lambda: None,
     ) -> None:
         self._records = records
         self._inputs = inputs
@@ -51,6 +56,8 @@ class LoopWorker:
         self._evidence = evidence
         self._routes = routes
         self._clock = clock
+        self._month_closed = month_closed
+        self._provider_failed = provider_failed
 
     def work(self, assignment: Assignment) -> TaskResult:
         gateway, seeding = self._serve()
@@ -69,5 +76,21 @@ class LoopWorker:
             routes=self._routes,
             clock=self._clock,
             month=month,
+            month_ends_attempt=True,
         )
-        return worker.work(assignment)
+        scope = attempt_scope(assignment.run_id, assignment.task.id, assignment.attempt_id)
+        try:
+            result = worker.work(assignment)
+        except MonthClosedError:
+            self._month_closed(month)
+            raise
+        except Exception:
+            self._note_provider(gateway, scope)
+            raise
+        if result.candidate_commit is None:
+            self._note_provider(gateway, scope)
+        return result
+
+    def _note_provider(self, gateway: Serving, scope: str) -> None:
+        if gateway.provider_fault(scope) is not None:
+            self._provider_failed()

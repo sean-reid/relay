@@ -14,6 +14,7 @@ from control_fixture import (
 from bundle_fixture import Bundle
 from records_fixture import OWNER, T0, submit_run
 from relay_domain.control import NEVER_PAUSED, RunControl, StoreControl, Wanted, pending
+from relay_domain.events import Actor, ActorKind
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_store.backend import Backend, file_backend
@@ -267,6 +268,22 @@ def test_the_store_switch_opens_and_closes_one_span_per_pause(control: ControlRe
         (at(60), at(65)),
         (at(90), at(95)),
     )
+
+
+def test_an_owners_pause_takes_over_a_controllers_and_a_controller_never_takes_over_back(
+    control: ControlRecords,
+) -> None:
+    month = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
+    control.set_store(True, month, at(10))
+    assert control.set_store(True, month, at(11)).changed is False
+    taken = control.set_store(True, PHONE, at(12))
+    assert taken.changed
+    stored = control.store_control()
+    assert (stored.changed_by, stored.changed_at, stored.version) == (PHONE, at(12), 2)
+    assert stored.spans == ((at(10), None),)
+    assert control.set_store(True, month, at(13)).changed is False
+    assert control.set_store(True, PHONE, at(14)).changed is False
+    assert control.store_control() == stored
 
 
 def test_a_store_change_dated_before_the_span_it_touches_is_refused_and_writes_nothing(

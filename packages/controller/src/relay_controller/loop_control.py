@@ -6,7 +6,7 @@ from datetime import datetime
 
 from relay_controller.busy import exclusive
 from relay_controller.control import DAMAGED, DAMAGED_STORE, STORE_KEY, Wishes, applicable
-from relay_controller.held import read_store
+from relay_controller.held import MONTH_ACTOR, read_store
 from relay_controller.loop_state import LoopState
 from relay_controller.loop_steps import RunView
 from relay_controller.notices import Notifier
@@ -49,8 +49,10 @@ class Owner:
 
     @property
     def paused(self) -> bool:
-        """Whether every run is held: the store is paused, or its switch cannot be read."""
-        return self.store is None or self.store.paused
+        """Whether publishing and every control step wait: the store is paused by anyone but the
+        month limit, or its switch cannot be read. The month limit holds carries alone, through
+        the caller's hook, and the time it holds still counts out of every deadline."""
+        return self.store is None or (self.store.paused and self.store.changed_by != MONTH_ACTOR)
 
     def begin(self, live: Collection[str]) -> None:
         """Read the store's switch for this cycle, and forget runs that are no longer live."""

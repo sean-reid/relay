@@ -183,6 +183,13 @@ class Seeding:
             self._gateway.seed(task_scope(owner, task_id), nanos)
         self._runs.add(run_id)
 
+    def month_spent(self, month: str) -> int:
+        """What the ledger counts as spent in `month`, settled plus held, seeding the month first
+        if no attempt has drawn on it yet."""
+        self._seed_month(month)
+        allowance = self._gateway.ledger.allowance(month_scope(month))
+        return allowance.settled + allowance.reserved
+
     def _seed_month(self, month: str) -> None:
         if month not in self._months:
             self._gateway.seed(month_scope(month), self._totals.months.get(month, 0))
