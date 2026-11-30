@@ -12,7 +12,6 @@ from pathlib import Path
 from relay_controller import sandbox_tree
 from relay_controller.container_start import Finished, start
 from relay_controller.dockerio import (
-    UNMOUNTABLE,
     SandboxError,
     available,
     build_image,
@@ -21,6 +20,7 @@ from relay_controller.dockerio import (
 )
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
+from relay_domain.acceptance import UNMOUNTABLE
 
 __all__ = [
     "DockerSandbox",
@@ -93,6 +93,8 @@ class DockerSandbox:
         image: str,
         *,
         memory: str = "2g",
+        tmp_size: str = "512m",
+        home_size: str = "256m",
         pids_limit: int = 512,
         max_bytes: int = 256 << 20,
         max_entries: int = 20_000,
@@ -102,6 +104,8 @@ class DockerSandbox:
             raise ValueError(f"{image!r} is not an image name")
         self._image = image
         self._memory = memory
+        self._tmp_size = tmp_size
+        self._home_size = home_size
         self._pids = pids_limit
         self._limits = Limits(max_bytes, max_entries)
         self._max_log = max_log_bytes
@@ -126,6 +130,30 @@ class DockerSandbox:
         container left something a tree may not hold. The tree is discardable after any
         exception.
         """
+        return self.run_finished(
+            argv,
+            tree,
+            env=env,
+            files=files,
+            out=out,
+            gateway_port=gateway_port,
+            timeout_seconds=timeout_seconds,
+            log=log,
+        ).status
+
+    def run_finished(
+        self,
+        argv: Sequence[str],
+        tree: Path,
+        *,
+        env: Mapping[str, str],
+        files: Mapping[str, Path],
+        out: Path,
+        gateway_port: int | None,
+        timeout_seconds: float,
+        log: Path,
+    ) -> Finished:
+        """`run`, saying also whether the memory limit killed the container."""
         _user()
         mounts = [_Mount(out, "/relay/out", True)]
         for name, source in files.items():
@@ -155,7 +183,7 @@ class DockerSandbox:
             finally:
                 with contextlib.suppress(OSError):
                     sandbox_tree.open_up(copy)
-        return finished.status
+        return finished
 
     def run_in_place(
         self,
@@ -256,8 +284,8 @@ class DockerSandbox:
             *("--pids-limit", str(self._pids)),
             *("--memory", self._memory, "--memory-swap", self._memory),
             *("--read-only", "--init"),
-            *("--tmpfs", "/tmp:rw,nosuid,nodev,exec,mode=1777,size=512m"),
-            *("--tmpfs", f"{HOME}:rw,nosuid,nodev,exec,mode=1777,size=256m"),
+            *("--tmpfs", f"/tmp:rw,nosuid,nodev,exec,mode=1777,size={self._tmp_size}"),
+            *("--tmpfs", f"{HOME}:rw,nosuid,nodev,exec,mode=1777,size={self._home_size}"),
         ]
         for mount in mounts:
             options += ["--mount", mount.option()]

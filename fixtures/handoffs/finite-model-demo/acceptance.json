@@ -5,7 +5,7 @@
       "id": "rust-tests",
       "adapter": "command",
       "version": 1,
-      "environment": "rust@project",
+      "environment": "shell@project",
       "argv": ["cargo", "test", "--locked"],
       "timeout_seconds": 1800,
       "protected_paths": ["tests/**"]
@@ -14,23 +14,43 @@
       "id": "lean-build",
       "adapter": "lean_build",
       "version": 1,
-      "environment": "lean@project",
-      "timeout_seconds": 3600
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 3600,
+      "proof_file": "Formal/Reachability.lean"
     },
     {
       "id": "lean-challenge",
       "adapter": "lean_challenge",
       "version": 1,
-      "environment": "lean@project",
+      "environment": "lean@4.36.0",
       "timeout_seconds": 3600,
-      "target": "challenges/reachability.json",
-      "target_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      "proof_file": "Formal/Reachability.lean",
+      "target": "challenges/Reachability.lean",
+      "target_sha256": "c3523140d39f1aad7a3f38bf164ae28c69e1d695d43957152ec593149c48b792",
+      "held_out": "heldout/lean"
+    },
+    {
+      "id": "lean-axioms",
+      "adapter": "lean_axioms",
+      "version": 1,
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 3600,
+      "proof_file": "Formal/Reachability.lean",
+      "allowed_axioms": ["propext", "Classical.choice", "Quot.sound"]
+    },
+    {
+      "id": "lean-recheck",
+      "adapter": "lean_recheck",
+      "version": 1,
+      "environment": "lean@4.36.0",
+      "timeout_seconds": 3600,
+      "proof_file": "Formal/Reachability.lean"
     },
     {
       "id": "docs-build",
       "adapter": "document_build",
       "version": 1,
-      "environment": "docs@project",
+      "environment": "shell@project",
       "timeout_seconds": 900,
       "required_outputs": ["paper/main.pdf"]
     },
@@ -38,7 +58,7 @@
       "id": "claim-map",
       "adapter": "claim_map",
       "version": 1,
-      "environment": "docs@project",
+      "environment": "shell@project",
       "timeout_seconds": 300
     }
   ]

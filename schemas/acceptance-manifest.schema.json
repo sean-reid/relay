@@ -71,6 +71,18 @@
           "title": "Id",
           "type": "string"
         },
+        "proof_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proof File"
+        },
         "protected_paths": {
           "default": [],
           "items": {

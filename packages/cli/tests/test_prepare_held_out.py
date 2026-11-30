@@ -56,7 +56,7 @@ def test_an_accepted_handoff_lists_the_held_out_files_in_the_bundle_index(
     result = prepare(handoff, repo.root)
     assert result.problems == []
     index = BundleIndex.model_validate_json((handoff / "bundle.json").read_text())
-    held = {entry.path: entry for entry in index.files if entry.path.startswith("heldout/")}
+    held = {entry.path: entry for entry in index.files if entry.path.startswith(f"{HELD}/")}
     assert sorted(held) == [f"{HELD}/tests/data/cases.txt", FILE]
     assert held[FILE].size == len("assert!(reach());\n")
     first = index.content_sha256
@@ -98,7 +98,7 @@ def test_a_symlinked_held_out_directory_is_refused(
     real = tmp_path / "real"
     (real / "tests").mkdir(parents=True)
     (real / "tests" / "hidden.rs").write_text("x\n")
-    (handoff / "heldout").mkdir()
+    (handoff / "heldout").mkdir(exist_ok=True)
     (handoff / HELD).symlink_to(real)
     found = problems(repo, handoff)
     assert f"{HELD} is a symlink; bundles hold plain files" in found
@@ -183,7 +183,7 @@ def test_held_out_files_on_a_check_that_is_not_a_command_are_refused(
     hide(handoff)
     found = problems(repo, handoff)
     assert len(found) == 1
-    assert "holds out files but is not a command check" in found[0]
+    assert "holds out files but is not a command or challenge" in found[0]
 
 
 def test_two_checks_landing_different_content_on_one_path_are_refused(

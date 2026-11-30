@@ -2,15 +2,16 @@
 
 import contextlib
 import posixpath
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from relay_controller.candidate_scan import CandidateScan, printable, scan_candidate
-from relay_controller.checks import LOCAL, CheckRunner, run_checks
+from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.held_out import HeldOutFiles, held_paths
+from relay_controller.lean_checks import run_all_checks
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
@@ -151,12 +152,21 @@ def checked(
     runner: CheckRunner = LOCAL,
     held_out: HeldOutFiles | None = None,
     candidate_programs: frozenset[str] = frozenset(),
+    owners: Mapping[str, str] | None = None,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after."""
     tree = workspace.export(commit, name)
     try:
-        return run_checks(
-            definitions, tree, commit, run_directory, evidence, runner, held_out, candidate_programs
+        return run_all_checks(
+            definitions,
+            tree,
+            commit,
+            run_directory,
+            evidence,
+            runner,
+            held_out,
+            candidate_programs,
+            owners,
         )
     finally:
         workspace.remove(tree)
@@ -176,7 +186,8 @@ def candidate_programs(
     protected = [pattern for item in protecting for pattern in item.protected_paths]
     found: set[str] = set()
     for item in definitions:
-        path = tree_path(item.argv[0]) if item.argv and item.held_out is None else None
+        command = item.adapter is CheckAdapter.COMMAND and item.held_out is None
+        path = tree_path(item.argv[0]) if command and item.argv else None
         if (
             path is not None
             and may_write(task.writable_paths, path)

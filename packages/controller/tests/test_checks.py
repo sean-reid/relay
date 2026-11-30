@@ -247,7 +247,7 @@ def test_a_signal_the_caller_does_not_blame_on_the_candidate_stays_inconclusive(
 
 
 def test_other_adapters_are_not_run(tree: Path, run_dir: Path) -> None:
-    check = definition("touch", "ran", adapter="lean_build")
+    check = definition("touch", "ran", adapter="lean_build", proof_file="A.lean")
     record = run(check, tree, run_dir)
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
     assert record.detail == "no local verifier for the lean_build adapter"

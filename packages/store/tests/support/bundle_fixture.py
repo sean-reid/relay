@@ -18,6 +18,7 @@ from relay_store.scratch import Scratch
 
 REFERENCE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "finite-model-demo"
 COMMIT = "1111111111111111111111111111111111111111"
+HELD_OUT = "heldout/lean/challenges/Reachability.lean"
 
 
 class Uploads(Protocol):
@@ -60,6 +61,7 @@ class Bundle:
             "source.json": json.dumps(source).encode(),
             "source.bundle": source_bundle,
             "attachments/notes.pdf": b"%PDF-1.7 demo",
+            HELD_OUT: (REFERENCE / HELD_OUT).read_bytes(),
         }
 
     def index(self, manifest_sha256: str | None = None) -> BundleIndex:

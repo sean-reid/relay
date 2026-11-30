@@ -1,0 +1,41 @@
+schema_version: "1.0"
+project_id: lean-proof
+source:
+  repository: "OWNER/REPO"
+  commit: "1111111111111111111111111111111111111111"
+  target_branch: main
+brief: brief.md
+context: context.json
+policy:
+  project_profile: personal-standard@1
+  autonomy: routine_choices
+  publication: pull_request_only
+  scope_changes: ask_owner
+  theorem_meaning_changes: ask_owner
+budget:
+  total_usd: "6.00"
+  model_usd: "5.00"
+  compute_usd: "0.50"
+  other_usd: "0.50"
+  verification_model_reserve_usd: "1.00"
+execution:
+  max_parallel_tasks: 1
+  deadline_hours: 24
+  max_attempt_hours: 1
+  max_infrastructure_retries: 1
+  max_semantic_attempts_per_task: 2
+tasks:
+  - id: even-add
+    kind: lean_proof
+    environment: lean@4.36.0
+    goal: "Prove even_add_even in Proofs/EvenAdd.lean."
+    writable_paths: ["Proofs/EvenAdd.lean"]
+    model_budget_usd: "1.00"
+    route_policy: standard-code@1
+    trusted_target: trusted/EvenAdd.lean
+    acceptance_checks: [proof-builds, proof-statement, proof-axioms, proof-kernel]
+acceptance:
+  checks_manifest: acceptance.json
+  require_all_tasks: true
+  require_integrated_candidate_checks: true
+  require_complete_audit: true

@@ -1,0 +1,205 @@
+"""The two containers a proof goes through: build and export the candidate's file, then verify
+the export. No compiled module of the candidate ever reaches the second container."""
+
+import contextlib
+import shutil
+import tempfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from relay_controller.check_result import SIGNALS, Executed, limit_line, sandbox_failed_line
+from relay_controller.container import DockerSandbox, RefusedError, SandboxError
+from relay_controller.container_start import Finished
+from relay_controller.lean_steps import (
+    EXIT_BUDGET_SPENT,
+    EXIT_COMPILE_FAILED,
+    EXIT_EXPORT_FAILED,
+    EXIT_TRUSTED_UNUSABLE,
+    PHASE_LINE,
+    Ended,
+    Plan,
+    Step,
+    parse_verdict,
+    results,
+)
+from relay_domain.acceptance import CheckAdapter, CheckDefinition
+
+DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
+ENVIRONMENT = {"LANG": "C.UTF-8"}
+EXPORT = "proof.export"
+MAX_PROOF_BYTES = 1 << 20
+MAX_EXPORT_BYTES = 256 << 20
+MAX_VERDICT_BYTES = 4096
+
+
+def _regular(root: Path, relative: str) -> Path | None:
+    """The file at `relative` under `root`, if it is a regular file reached through no link."""
+    path = root
+    for part in Path(relative).parts:
+        path = path / part
+        if path.is_symlink():
+            return None
+    return path if path.is_file() else None
+
+
+def _ended(finished: Finished, seconds: int, what: str) -> Step:
+    """How a container ended. The driver's exit status says what it found; any other status is
+    the image's fault, never the candidate's, and a kill nobody asked for is too."""
+    status = finished.status
+    if status is None or status == EXIT_BUDGET_SPENT:
+        return Step(Ended.TIMED_OUT, status, limit_line(seconds), seconds=seconds)
+    if finished.oom_killed:
+        return Step(Ended.OUT_OF_MEMORY, status, "killed by the memory limit")
+    if status == 0:
+        return Step(Ended.PASSED, 0)
+    if status == EXIT_TRUSTED_UNUSABLE:
+        return Step(Ended.BROKEN, status, "the trusted file is not usable")
+    if status in (EXIT_COMPILE_FAILED, EXIT_EXPORT_FAILED):
+        return Step(Ended.FAILED, status)
+    return Step(Ended.BROKEN, status, f"the {what} stopped with status {status}")
+
+
+def _candidate_phase(log: Path) -> bool:
+    """Whether the build had begun to run the candidate's code. The driver prints its marker
+    first and the log keeps its head, so nothing the candidate does can hide it."""
+    with contextlib.suppress(OSError), log.open("rb") as handle:
+        return PHASE_LINE.encode() in handle.read(1 << 20).splitlines()
+    return False
+
+
+def _by_phase(step: Step, candidate_ran: bool) -> Step:
+    """A build that ended abnormally: the candidate's end once its code ran, else the image's."""
+    status = step.status
+    if not candidate_ran:
+        if step.ended is Ended.OUT_OF_MEMORY:
+            detail = "the build was killed by the memory limit before the proof compiled"
+            return Step(Ended.BROKEN, status, detail)
+        return step
+    if step.ended is Ended.OUT_OF_MEMORY:
+        return step
+    if status is not None and status in SIGNALS:
+        return Step(Ended.SIGNALLED, status, f"killed by signal {status - 128}", status - 128)
+    detail = f"the build stopped with status {status} while it compiled the proof"
+    return Step(Ended.FAILED, status, detail)
+
+
+class LeanContainers:
+    def __init__(self, sandbox: DockerSandbox) -> None:
+        self._sandbox = sandbox
+
+    def run(
+        self,
+        plan: Plan,
+        definitions: Sequence[CheckDefinition],
+        tree: Path,
+        trusted: Path,
+        logs: Mapping[str, Path],
+    ) -> dict[str, Executed]:
+        """Build once, verify once on that build's export, and give each check its own result."""
+        with tempfile.TemporaryDirectory(prefix="relay-lean-") as scratch:
+            root = Path(scratch)
+            build_log, verify_log = root / "build.log", root / "verify.log"
+            build_log.touch()
+            verify_log.touch()
+            verify: Step | None = None
+            verdict: dict[str, str] | None = None
+            export, build = self.build(plan, tree, trusted, root, build_log)
+            if export is not None:
+                verify, verdict = self.verify(plan, export, trusted, root, verify_log)
+            found = results(
+                definitions,
+                build,
+                build_log.read_bytes()[: 1 << 20],
+                export is not None,
+                verify,
+                verdict,
+            )
+            for item in definitions:
+                building = item.adapter is CheckAdapter.LEAN_BUILD
+                shutil.copyfile(build_log if building else verify_log, logs[item.id])
+            return found
+
+    def _step(
+        self,
+        argv: list[str],
+        root: Path,
+        name: str,
+        files: Mapping[str, Path],
+        seconds: int,
+        log: Path,
+    ) -> tuple[Finished, Path]:
+        """One container on a scratch directory made for it alone and thrown away after."""
+        work, out = root / f"{name}-work", root / f"{name}-out"
+        work.mkdir()
+        out.mkdir()
+        finished = self._sandbox.run_finished(
+            argv,
+            work,
+            env=ENVIRONMENT,
+            files=files,
+            out=out,
+            gateway_port=None,
+            timeout_seconds=seconds,
+            log=log,
+        )
+        shutil.rmtree(work, ignore_errors=True)
+        return finished, out
+
+    def build(
+        self, plan: Plan, tree: Path, trusted: Path, root: Path, log: Path
+    ) -> tuple[Path | None, Step]:
+        proof = _regular(tree, plan.proof_file)
+        if proof is None:
+            return None, Step(Ended.FAILED, None, "the proof file is missing")
+        if proof.stat().st_size > MAX_PROOF_BYTES:
+            return None, Step(Ended.FAILED, None, "the proof file is too large")
+        try:
+            finished, out = self._step(
+                [*DRIVER, "build"],
+                root,
+                "build",
+                {"Proof.lean": proof, "Trusted.lean": trusted},
+                plan.build_seconds,
+                log,
+            )
+        except RefusedError:
+            return None, Step(Ended.FAILED, None, "the build left output that is not accepted")
+        except SandboxError as error:
+            return None, Step(Ended.BROKEN, None, sandbox_failed_line(error))
+        step = _ended(finished, plan.build_seconds, "build")
+        if step.ended in (Ended.BROKEN, Ended.OUT_OF_MEMORY):
+            step = _by_phase(step, _candidate_phase(log))
+        built = _regular(out, EXPORT)
+        if step.status == EXIT_EXPORT_FAILED:
+            return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)
+        if step.ended is not Ended.PASSED:
+            return None, step
+        if built is None or built.stat().st_size > MAX_EXPORT_BYTES:
+            return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)
+        kept = root / EXPORT
+        shutil.copyfile(built, kept)
+        return kept, step
+
+    def verify(
+        self, plan: Plan, export: Path, trusted: Path, root: Path, log: Path
+    ) -> tuple[Step, dict[str, str] | None]:
+        try:
+            finished, out = self._step(
+                [*DRIVER, "verify", str(plan.verify_seconds), *plan.allowed_axioms],
+                root,
+                "verify",
+                {EXPORT: export, "Trusted.lean": trusted},
+                plan.verify_seconds,
+                log,
+            )
+        except (SandboxError, RefusedError) as error:
+            return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
+        step = _ended(finished, plan.verify_seconds, "verification")
+        written = _regular(out, "verdict.txt")
+        if step.ended is not Ended.PASSED or written is None:
+            return step, None
+        if written.stat().st_size > MAX_VERDICT_BYTES:
+            return step, None
+        with contextlib.suppress(UnicodeDecodeError):
+            return step, parse_verdict(written.read_text(encoding="utf-8"))
+        return step, None

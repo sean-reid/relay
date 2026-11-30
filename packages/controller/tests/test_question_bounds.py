@@ -187,3 +187,40 @@ def test_a_blocked_question_keeps_the_drop_instruction_whole_for_a_long_detail()
     assert question.text.endswith(f"\n{DROP_NOTE}")
     assert question.text.startswith("Task api is blocked: ddd")
     assert question.choices == ("Try again", "Drop the task")
+
+
+def outcome(check_id: str, result: CheckOutcome, detail: str) -> CheckRecord:
+    return check(check_id).model_copy(update={"outcome": result, "detail": detail})
+
+
+def test_the_worker_is_told_of_failed_checks_and_not_of_checks_that_did_not_run_or_broke() -> None:
+    mixed = attempt(
+        1,
+        (
+            outcome("builds", CheckOutcome.FAILED, "error: bad tactic"),
+            outcome("axioms", CheckOutcome.NOT_RUN, "the build did not pass"),
+            outcome("kernel", CheckOutcome.ENVIRONMENT_ERROR, "the sandbox failed: docker died"),
+            outcome("fine", CheckOutcome.PASSED, ""),
+        ),
+    )
+    told = feedback.history([mixed])
+    assert [(entry.check_id, entry.lines) for entry in told] == [("builds", ("error: bad tactic",))]
+
+
+def test_an_attempt_the_infrastructure_failed_is_not_told_to_the_worker() -> None:
+    broken = attempt(1, (outcome("builds", CheckOutcome.ENVIRONMENT_ERROR, "the sandbox failed"),))
+    broken = broken.model_copy(update={"failure_category": FailureCategory.INFRASTRUCTURE})
+    assert feedback.history([broken]) == ()
+    assert feedback.failures(broken)
+
+
+def test_an_attempt_whose_only_failures_were_not_the_workers_leaves_no_entry() -> None:
+    quiet = attempt(1, (outcome("builds", CheckOutcome.NOT_RUN, "the build did not pass"),))
+    assert feedback.history([quiet]) == ()
+
+
+def test_the_real_failure_of_an_earlier_attempt_is_kept_beside_an_infrastructure_one() -> None:
+    real = attempt(1, (check("builds", "error: bad tactic"),))
+    flaky = attempt(2, (outcome("builds", CheckOutcome.ENVIRONMENT_ERROR, "no docker"),))
+    flaky = flaky.model_copy(update={"failure_category": FailureCategory.INFRASTRUCTURE})
+    assert [e.attempt for e in feedback.history([real, flaky])] == [1]

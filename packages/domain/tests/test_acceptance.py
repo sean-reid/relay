@@ -42,15 +42,15 @@ def test_a_proof_task_is_checked_against_its_own_trusted_target(
     acceptance = AcceptanceManifest.model_validate(acceptance_data)
     assert bundle_problems(manifest, acceptance) == [
         "proof task lean-proof has no challenge check against its trusted target "
-        "challenges/reachability.json"
+        "challenges/Reachability.lean"
     ]
 
 
 def test_a_check_target_stays_outside_every_writable_path(
     run_data: dict[str, Any], acceptance_data: dict[str, Any]
 ) -> None:
-    acceptance_data["checks"][3]["target"] = "docs/claims.json"
-    acceptance_data["checks"][3]["target_sha256"] = "4" * 64
+    acceptance_data["checks"][5]["target"] = "docs/claims.json"
+    acceptance_data["checks"][5]["target_sha256"] = "4" * 64
     manifest = RunManifest.model_validate(run_data)
     acceptance = AcceptanceManifest.model_validate(acceptance_data)
     assert bundle_problems(manifest, acceptance) == [

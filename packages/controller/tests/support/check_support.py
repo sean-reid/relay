@@ -6,7 +6,7 @@ def definition(*argv: str, **fields: object) -> CheckDefinition:
         "id": "unit",
         "adapter": "command",
         "version": 2,
-        "environment": "toolchain@1",
+        "environment": "shell@project",
         "argv": argv,
         "timeout_seconds": 10,
     }

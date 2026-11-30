@@ -1,0 +1,222 @@
+"""Which sandbox a task runs in, the proof task's prompt, and the refusal of unknown environments."""
+
+import contextlib
+import importlib.util
+import sys
+import types
+from collections.abc import Callable, Iterator
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from scripted import ScriptedSandbox, writes
+
+from bundle_fixture import file_evidence, seam
+from relay_controller.environments import Sandboxes, sandbox_of
+from relay_controller.worker import Assignment
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.manifest import TaskKind
+from relay_domain.runs import RunRecord
+from relay_store.local import LocalStore
+from relay_worker import SdkWorker
+from relay_worker.models import AssignmentFile
+from relay_worker.run import RefusedError, work_run
+
+AGENT_MAIN = Path(__file__).parents[1] / "src" / "relay_worker" / "agent_main.py"
+
+
+@pytest.fixture
+def agent_prompt(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], str]:
+    """`prompt` from the real agent_main.py, with a stand-in for the SDK it imports."""
+    stub = types.ModuleType("claude_agent_sdk")
+    for name in ("ClaudeAgentOptions", "ResultMessage", "SystemMessage", "query"):
+        setattr(stub, name, object)
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", stub)
+    spec = importlib.util.spec_from_file_location("agent_main_under_test", AGENT_MAIN)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.prompt  # type: ignore[no-any-return]
+
+
+def description(**changes: Any) -> dict[str, Any]:
+    return {
+        "goal": "Prove it.",
+        "brief": "A lemma.",
+        "writable_paths": ["Proofs/A.lean"],
+        "feedback": [],
+    } | changes
+
+
+def test_a_proof_task_prompt_says_what_a_proof_task_is_and_how_to_compile(
+    agent_prompt: Callable[[dict[str, Any]], str],
+) -> None:
+    text = agent_prompt(description(kind="lean_proof"))
+    assert "This is a Lean proof task." in text
+    assert "replace the `sorry`" in text
+    assert "leave the statement exactly as written" in text
+    assert "Helper lemmas above the theorem are fine." in text
+    assert "lean -DautoImplicit=false FILE" in text
+    assert "If the statement cannot be proved as written, stop and ask the owner" in text
+    assert "do not change it" in text
+
+
+@pytest.mark.parametrize("extra", [{}, {"kind": "code"}, {"kind": "documentation"}])
+def test_any_other_task_gets_no_proof_note(
+    agent_prompt: Callable[[dict[str, Any]], str], extra: dict[str, Any]
+) -> None:
+    assert "Lean" not in agent_prompt(description(**extra))
+
+
+def test_the_proof_note_comes_before_the_feedback_the_notes_the_answers_and_the_asking(
+    agent_prompt: Callable[[dict[str, Any]], str],
+) -> None:
+    text = agent_prompt(
+        description(
+            kind="lean_proof",
+            feedback=[
+                {"attempt": 1, "check_id": "proof-statement", "lines": ["statement: changed"]}
+            ],
+            notes=["the statement uses a coercion"],
+            answers=[{"question": "May I add a lemma?", "answer": "Yes."}],
+        )
+    )
+    note = text.index("This is a Lean proof task.")
+    for later in (
+        "statement: changed",
+        "the statement uses a coercion",
+        "May I add a lemma?",
+        "Ask the owner only when",
+    ):
+        assert note < text.index(later), later
+
+
+def test_an_assignment_file_without_a_kind_is_a_code_task() -> None:
+    assert AssignmentFile.model_fields["kind"].default == "code"
+
+
+def test_the_kind_of_the_task_reaches_the_agent(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    sandbox = ScriptedSandbox(writes())
+    make_worker(sandbox).work(assignment)
+    sent = AssignmentFile.model_validate_json(sandbox.calls[0]["files"]["assignment.json"])
+    assert sent.kind == "code"
+    proof = assignment.task.model_copy(update={"kind": TaskKind.LEAN_PROOF})
+    again = ScriptedSandbox(writes())
+    make_worker(again).work(
+        Assignment(**{**assignment.__dict__, "task": proof, "attempt_id": "proof-attempt"})
+    )
+    resent = AssignmentFile.model_validate_json(again.calls[0]["files"]["assignment.json"])
+    assert resent.kind == "lean_proof"
+
+
+def test_the_worker_runs_the_task_in_the_sandbox_of_its_environment(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    shell = ScriptedSandbox(writes())
+    make_worker(Sandboxes(shell)).work(assignment)
+    assert len(shell.calls) == 1
+
+
+def test_a_task_in_an_environment_that_does_not_exist_is_refused_not_run_in_another(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    shell = ScriptedSandbox(writes())
+    task = assignment.task.model_copy(update={"environment": "node@20"})
+    elsewhere = Assignment(**{**assignment.__dict__, "task": task})
+    with pytest.raises(ValueError, match="no environment named node@20"):
+        make_worker(Sandboxes(shell)).work(elsewhere)
+    assert shell.calls == []
+
+
+def test_one_sandbox_given_alone_runs_every_task() -> None:
+    assert sandbox_of("one", "lean@4.36.0") == "one"
+
+
+def stub_run(monkeypatch: pytest.MonkeyPatch, sandbox: Any) -> dict[str, Any]:
+    seen: dict[str, Any] = {}
+
+    def stop(*args: Any, **kwargs: Any) -> RunRecord:
+        seen.update(kwargs)
+        raise KeyboardInterrupt
+
+    @contextlib.contextmanager
+    def no_gateway(**kwargs: Any) -> Iterator[Any]:
+        yield object()
+
+    monkeypatch.setattr("relay_worker.run.available", lambda: True)
+    monkeypatch.setattr("relay_worker.run.bind_address", lambda: "172.17.0.1")
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
+    monkeypatch.setattr("relay_worker.run.serving", no_gateway)
+    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
+    monkeypatch.setattr("relay_worker.run.DockerSandbox", lambda image: sandbox)
+    monkeypatch.setattr("relay_worker.run.carry", stop)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
+    )
+    return seen
+
+
+def test_an_explicit_falsy_default_sandbox_is_never_replaced_by_a_build(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = stub_run(monkeypatch, None)
+    with pytest.raises(KeyboardInterrupt):
+        work_run(
+            *seam(store),
+            submit_one(),
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("5"),
+        )
+    assert seen["runner"]._sandboxes.get("shell@project") is None
+
+
+def test_a_run_naming_an_environment_the_controller_lacks_is_refused_before_it_starts(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stub_run(monkeypatch, object())
+    monkeypatch.setattr("relay_worker.run.names_in", lambda *a: {"node@20"})
+    with pytest.raises(RefusedError, match="no environment named node@20"):
+        work_run(
+            *seam(store),
+            submit_one(),
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("5"),
+        )
+
+
+def test_the_environments_of_the_checks_are_built_with_those_of_the_tasks(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stub_run(monkeypatch, object())
+    real = AcceptanceManifest.model_validate
+
+    def check_in_lean(data: Any) -> AcceptanceManifest:
+        found = real(data)
+        first = found.checks[0].model_copy(update={"environment": "lean@4.36.0"})
+        return found.model_copy(update={"checks": (first, *found.checks[1:])})
+
+    monkeypatch.setattr(
+        "relay_worker.run.AcceptanceManifest", types.SimpleNamespace(model_validate=check_in_lean)
+    )
+    asked: list[Any] = []
+    monkeypatch.setattr(
+        Sandboxes, "ready", lambda self, names: asked.append(sorted(names)), raising=True
+    )
+    with pytest.raises(KeyboardInterrupt):
+        work_run(
+            *seam(store),
+            submit_one(),
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("5"),
+        )
+    assert asked == [["lean@4.36.0", "shell@project"]]

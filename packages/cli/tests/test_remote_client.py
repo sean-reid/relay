@@ -51,8 +51,8 @@ def test_an_expired_upload_url_is_replaced_once_and_the_put_succeeds(
     assert isinstance(cloud.inputs, S3Inputs)
     bundle = Bundle()
     directory = tmp_path / "bundle"
-    (directory / "attachments").mkdir(parents=True)
     for path, data in bundle.files.items():
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
         (directory / path).write_bytes(data)
     client = ApiClient(api, lambda: access_token(idp))
     opened = client.json("POST", "/uploads", body={"index": bundle.index().model_dump(mode="json")})

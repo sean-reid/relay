@@ -14,9 +14,12 @@ from urllib.parse import urlsplit
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import DockerSandbox, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.environments import Sandboxes, UnknownEnvironmentError, names_in
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
 from relay_controller.questions import heal, workability
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_gateway.catalog import load_catalog
@@ -180,7 +183,13 @@ def work_run(
             ignore_damaged_evidence,
             behind,
         )
-        sandbox = DockerSandbox(build_image())
+        sandboxes = Sandboxes(DockerSandbox(build_image()))
+        checks = inputs.input_file(record.input_revision, manifest.acceptance.checks_manifest)
+        acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+        try:
+            sandboxes.ready(names_in(manifest, acceptance))
+        except UnknownEnvironmentError as error:
+            raise RefusedError(str(error)) from error
         with serving(host=bind_address(), api_base=api_base) as gateway:
             spend.seed(gateway)
             return carry(
@@ -189,7 +198,7 @@ def work_run(
                 scratch,
                 record.run_id,
                 lambda workspace: SdkWorker(
-                    sandbox,
+                    sandboxes,
                     gateway,
                     workspace.commit_all,
                     budget=manifest.budget,
@@ -200,7 +209,7 @@ def work_run(
                     routes=routes,
                     month=month,
                 ),
-                runner=ContainerRunner(sandbox),
+                runner=ContainerRunner(sandboxes),
                 identity=identity,
                 candidate_scan=candidate_scan,
                 evidence=evidence,

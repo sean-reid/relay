@@ -28,7 +28,7 @@ def test_a_command_check_may_hold_out_a_directory_with_a_pattern() -> None:
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
-        ({"adapter": "lean_build", "held_out": "heldout"}, "is not a command check"),
+        ({"adapter": "lean_build", "held_out": "heldout"}, "is not a command or challenge"),
         ({"feedback_pattern": "x"}, "feedback pattern without held-out files"),
         ({"held_out": "heldout", "feedback_pattern": "(x"}, "does not compile"),
         ({"held_out": "../heldout"}, "'..'"),

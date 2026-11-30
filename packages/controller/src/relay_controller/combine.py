@@ -24,6 +24,13 @@ class Combining(Session):
                 definitions.setdefault(check_id, self.acceptance.check(check_id))
         return list(definitions.values())
 
+    def _owners(self) -> dict[str, str]:
+        owners: dict[str, str] = {}
+        for task in self.manifest.tasks:
+            for check_id in task.acceptance_checks:
+                owners.setdefault(check_id, task.id)
+        return owners
+
     def _combined(self) -> RunRecord:
         if self.record.state is RunState.RUNNING:
             self._move_run(RunState.VERIFYING, "every task was accepted")
@@ -61,6 +68,7 @@ class Combining(Session):
             "combined",
             self.runner,
             self.held_out,
+            owners=self._owners(),
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):

@@ -2,8 +2,9 @@
 
 from pathlib import Path
 
+from relay_cli.lean_source import sorry_theorems
 from relay_cli.source import Capture
-from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
+from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
 from relay_domain.bundle import BundleFile
 from relay_domain.held_out import held_out_problems as bundle_held_out_problems
 from relay_domain.held_out import landings
@@ -24,10 +25,39 @@ def held_out_problems(
     held = [check for check in acceptance.checks if check.held_out]
     if not held:
         return problems
+    problems += _trusted_problems(directory, held, files)
     try:
         problems += _source_problems(directory, repo, captured, held, files)
     except (GitError, OSError) as error:
         problems.append(f"could not compare the held-out files with the source: {error}")
+    return problems
+
+
+def _trusted_problems(
+    directory: Path, held: list[CheckDefinition], files: tuple[BundleFile, ...]
+) -> list[str]:
+    """A trusted Lean file must state a public theorem and leave it to `sorry`; a file that
+    does not is a fault of the handoff, found here and not blamed on a worker later."""
+    problems: list[str] = []
+    for check in held:
+        if check.adapter is not CheckAdapter.LEAN_CHALLENGE:
+            continue
+        for entry in landings(check, files).values():
+            try:
+                source = (directory / entry.path).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            names = sorry_theorems(source)
+            if not names:
+                problems.append(
+                    f"the trusted file {entry.path} of check {check.id} has no public theorem "
+                    "proved by sorry"
+                )
+            if any("«" in name or "»" in name for name in names):
+                problems.append(
+                    f"the trusted file {entry.path} of check {check.id} names a theorem with "
+                    "a quoted name, which cannot be told from a dotted one"
+                )
     return problems
 
 

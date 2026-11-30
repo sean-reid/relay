@@ -7,6 +7,7 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
+from relay_domain.environments import FORBIDDEN_AXIOMS, environment_problem
 from relay_domain.identifiers import (
     RESERVED_PATHS,
     RelativeGlob,
@@ -16,8 +17,9 @@ from relay_domain.identifiers import (
     VersionedRef,
     fold,
     glob_covers,
+    may_write,
 )
-from relay_domain.manifest import RunManifest, TaskKind
+from relay_domain.manifest import RunManifest, Task, TaskKind
 
 
 class CheckOutcome(StrEnum):
@@ -38,6 +40,19 @@ class CheckAdapter(StrEnum):
     CLAIM_MAP = "claim_map"
 
 
+LEAN_ADAPTERS = frozenset(
+    {
+        CheckAdapter.LEAN_BUILD,
+        CheckAdapter.LEAN_AXIOMS,
+        CheckAdapter.LEAN_CHALLENGE,
+        CheckAdapter.LEAN_RECHECK,
+    }
+)
+
+
+HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
+
+
 class CheckDefinition(Contract):
     id: Slug
     adapter: CheckAdapter
@@ -51,14 +66,21 @@ class CheckDefinition(Contract):
     allowed_axioms: tuple[str, ...] = ()
     protected_paths: tuple[RelativeGlob, ...] = ()
     held_out: RelativePath | None = None
+    proof_file: RelativePath | None = None
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
-        if self.held_out is not None and self.adapter is not CheckAdapter.COMMAND:
-            raise ValueError(f"check {self.id} holds out files but is not a command check")
+        if self.held_out is not None and self.adapter not in HOLDS_OUT:
+            raise ValueError(f"check {self.id} holds out files but is not a command or challenge")
+        if self.adapter is CheckAdapter.LEAN_CHALLENGE and self.held_out is None:
+            raise ValueError(f"challenge check {self.id} needs a held-out trusted file")
+        if (self.adapter in LEAN_ADAPTERS) != (self.proof_file is not None):
+            raise ValueError(
+                f"check {self.id} needs a proof file if and only if it is a Lean check"
+            )
         if self.feedback_pattern is not None:
-            if self.held_out is None:
+            if self.held_out is None or self.adapter is not CheckAdapter.COMMAND:
                 raise ValueError(f"check {self.id} has a feedback pattern without held-out files")
             try:
                 re.compile(self.feedback_pattern)
@@ -66,6 +88,10 @@ class CheckDefinition(Contract):
                 raise ValueError(
                     f"check {self.id} has a feedback pattern that does not compile: {error}"
                 ) from error
+        if self.allowed_axioms and self.adapter is not CheckAdapter.LEAN_AXIOMS:
+            raise ValueError(f"check {self.id} lists allowed axioms but is not an axioms check")
+        if forbidden := sorted(set(self.allowed_axioms) & set(FORBIDDEN_AXIOMS)):
+            raise ValueError(f"check {self.id} allows {', '.join(forbidden)}, which proves nothing")
         if self.adapter is CheckAdapter.COMMAND and not self.argv:
             raise ValueError(f"command check {self.id} has no argv")
         if self.adapter is CheckAdapter.LEAN_CHALLENGE and not (self.target and self.target_sha256):
@@ -73,6 +99,9 @@ class CheckDefinition(Contract):
         if (self.target is None) != (self.target_sha256 is None):
             raise ValueError(f"check {self.id} gives a target without its hash, or the reverse")
         return self
+
+
+UNMOUNTABLE = frozenset(',"\n\r')
 
 
 class AcceptanceManifest(Contract):
@@ -113,6 +142,9 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"{task.trusted_target}"
             )
     problems += _unwritable_problems(manifest, defined)
+    problems += _lean_problems(manifest, defined)
+    problems += _check_problems(acceptance, problems)
+    problems += _shared_proof_problems(manifest, defined)
     for check in acceptance.checks:
         if check.target is None:
             continue
@@ -123,6 +155,84 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                         f"task {task.id} may write {pattern}, which covers the target "
                         f"{check.target} of check {check.id}"
                     )
+    return problems
+
+
+def _shared_proof_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
+    """One proof file belongs to the Lean checks of one task."""
+    owners: dict[str, list[str]] = {}
+    for task in manifest.tasks:
+        for check_id in task.acceptance_checks:
+            check = defined.get(check_id)
+            if check is not None and check.adapter in LEAN_ADAPTERS and check.proof_file:
+                tasks = owners.setdefault(str(check.proof_file), [])
+                if task.id not in tasks:
+                    tasks.append(task.id)
+    return [
+        f"the Lean checks of tasks {' and '.join(tasks)} name the same proof file {file}"
+        for file, tasks in owners.items()
+        if len(tasks) > 1
+    ]
+
+
+def _check_problems(acceptance: AcceptanceManifest, known: list[str]) -> list[str]:
+    """Faults of any check in the acceptance file, whether or not a task requires it."""
+    problems: list[str] = []
+    for check in acceptance.checks:
+        found = environment_problem(
+            check.environment, f"check {check.id}", lean=check.adapter in LEAN_ADAPTERS
+        )
+        if found and found not in known and found not in problems:
+            problems.append(found)
+        for what, path in (
+            ("proof file", check.proof_file),
+            ("target", check.target),
+            ("held-out directory", check.held_out),
+        ):
+            if path is not None and UNMOUNTABLE & set(path):
+                problems.append(
+                    f"check {check.id} names a {what} with a comma, a quote or a line break"
+                )
+    return problems
+
+
+def _lean_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
+    """Environments are known, and the Lean checks of one task are one set that agrees."""
+    problems: list[str] = []
+    for task in manifest.tasks:
+        proof = task.kind is TaskKind.LEAN_PROOF
+        found = environment_problem(task.environment, f"task {task.id}", lean=proof)
+        problems += [found] if found else []
+        checks = [defined[c] for c in task.acceptance_checks if c in defined]
+        for check in checks:
+            found = environment_problem(
+                check.environment, f"check {check.id}", lean=check.adapter in LEAN_ADAPTERS
+            )
+            problems += [found] if found and found not in problems else []
+        lean = [check for check in checks if check.adapter in LEAN_ADAPTERS]
+        if lean or proof:
+            problems += _lean_task_problems(task, lean)
+    return problems
+
+
+def _lean_task_problems(task: Task, lean: list[CheckDefinition]) -> list[str]:
+    problems: list[str] = []
+    adapters = [check.adapter for check in lean]
+    repeated = sorted({a.value for a in adapters if adapters.count(a) > 1})
+    if repeated:
+        problems.append(f"task {task.id} has more than one {', '.join(repeated)} check")
+    missing = sorted(a.value for a in LEAN_ADAPTERS if a not in adapters)
+    if missing and task.kind is TaskKind.LEAN_PROOF:
+        problems.append(f"proof task {task.id} lacks the checks {', '.join(missing)}")
+    elif missing:
+        problems.append(f"task {task.id} has Lean checks and lacks the checks {', '.join(missing)}")
+    if len({check.proof_file for check in lean}) > 1:
+        problems.append(f"the Lean checks of task {task.id} name different proof files")
+    if len({check.environment for check in lean}) > 1:
+        problems.append(f"the Lean checks of task {task.id} run in different environments")
+    proof_file = lean[0].proof_file if lean else None
+    if proof_file is not None and not may_write(task.writable_paths, proof_file):
+        problems.append(f"task {task.id} may not write its proof file {proof_file}")
     return problems
 
 

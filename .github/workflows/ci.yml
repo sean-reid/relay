@@ -78,7 +78,7 @@ jobs:
       - run: npm ci
         working-directory: dashboard
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
-      - run: uv run pytest -q -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
+      - run: uv run pytest -q -rs -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
       - run: uv run pytest -q -rP packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
 
   agent:

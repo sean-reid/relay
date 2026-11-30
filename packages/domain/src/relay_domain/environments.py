@@ -1,0 +1,16 @@
+"""The environments a handoff may name, the same ones the controller can start."""
+
+SHELL = "shell@project"
+LEAN = "lean@4.36.0"
+ENVIRONMENT_NAMES = (SHELL, LEAN)
+LEAN_ENVIRONMENTS = (LEAN,)
+FORBIDDEN_AXIOMS = ("sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler")
+
+
+def environment_problem(name: str, what: str, lean: bool = False) -> str | None:
+    """Why `name` cannot be the environment of `what`, or None."""
+    if name not in ENVIRONMENT_NAMES:
+        return f"{what} names the environment {name}, which does not exist"
+    if lean and name not in LEAN_ENVIRONMENTS:
+        return f"{what} needs a Lean environment, not {name}"
+    return None

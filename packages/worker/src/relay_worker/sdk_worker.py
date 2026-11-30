@@ -2,13 +2,10 @@
 
 import json
 import logging
-import math
 import os
 import signal
-import stat
 import tempfile
 import threading
-import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
@@ -16,13 +13,11 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from relay_controller.container import DockerSandbox
+from relay_controller.environments import Sandboxes, sandbox_of
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
-from relay_domain.loading import load_json
 from relay_domain.manifest import Budget, Execution, Task
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
@@ -30,7 +25,8 @@ from relay_gateway.admission import AttemptBinding
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
-from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route, SessionFile
+from relay_worker.agent_files import _report, _session
+from relay_worker.models import EFFORTS, AssignmentFile, Evidence, Report, Route
 from relay_worker.sandbox import IN_DIR, Sandbox
 
 STANDARD_MODEL = "claude-sonnet-5-5"
@@ -42,17 +38,7 @@ DEFAULT_ROUTES: Mapping[str, Route] = {
     "grounded-writing@1": STANDARD_ROUTE,
 }
 AGENT_MAIN = Path(__file__).with_name("agent_main.py")
-MAX_RESULT_BYTES = 1 << 20
-MAX_SESSION_BYTES = 1 << 20
 MAX_SUBJECT = 200
-MAX_TEXT = 300
-MAX_ERRORS = 5
-USAGE_KEYS = (
-    "input_tokens",
-    "output_tokens",
-    "cache_creation_input_tokens",
-    "cache_read_input_tokens",
-)
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
 PROVISIONAL_SECONDS = 2.0
@@ -73,81 +59,6 @@ def check_route(catalog: PriceCatalog, policy: str, route: Route) -> None:
         raise RouteError(f"{policy}: {route.model} has no effort {route.effort}")
 
 
-def _unreadable(path: Path, reason: str) -> WorkerCrashError:
-    return WorkerCrashError(f"the agent's {path.name} {reason}")
-
-
-def read_untrusted(path: Path, limit: int) -> bytes:
-    """Read a regular file the sandboxed process wrote, never following a link, up to `limit`."""
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        raise _unreadable(path, "is missing") from None
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise _unreadable(path, "is not a regular file")
-        with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            data = handle.read(limit + 1)
-    finally:
-        os.close(descriptor)
-    if len(data) > limit:
-        raise _unreadable(path, f"is larger than {limit} bytes")
-    return data
-
-
-def clean_text(value: object, cap: int = MAX_TEXT) -> str | None:
-    """A short string without control or format characters, or None for anything else."""
-    if not isinstance(value, str):
-        return None
-    return "".join(c for c in value if unicodedata.category(c) not in ("Cc", "Cf"))[:cap]
-
-
-def _count(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
-def _cost(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return float(value) if math.isfinite(value) and value >= 0 else None
-
-
-def _session(out: Path) -> SessionFile | None:
-    """Named numbers and short strings from session.json; nothing else is kept."""
-    try:
-        data = load_json(read_untrusted(out / "session.json", MAX_SESSION_BYTES).decode("utf-8"))
-    except (WorkerCrashError, ValueError, RecursionError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    usage = data.get("usage")
-    counts = {key: _count(usage.get(key)) for key in USAGE_KEYS} if isinstance(usage, dict) else {}
-    errors = data.get("errors")
-    return SessionFile(
-        subtype=clean_text(data.get("subtype"), 80),
-        stop_reason=clean_text(data.get("stop_reason"), 80),
-        turns=_count(data.get("turns")),
-        total_cost_usd=_cost(data.get("total_cost_usd")),
-        usage={key: count for key, count in counts.items() if count is not None},
-        errors=tuple(
-            text
-            for item in (errors[:MAX_ERRORS] if isinstance(errors, list) else ())
-            if (text := clean_text(item)) is not None
-        ),
-    )
-
-
-def _report(out: Path) -> Report:
-    data = read_untrusted(out / "result.json", MAX_RESULT_BYTES)
-    try:
-        return Report.model_validate(load_json(data.decode("utf-8")))
-    except (ValueError, RecursionError) as error:
-        detail = str(error).splitlines()[0] if isinstance(error, ValidationError) else str(error)
-        raise WorkerCrashError(f"the agent's result.json is invalid: {detail}") from error
-
-
 def _subject(task: Task, report: Report) -> tuple[str, bool]:
     """The commit subject, and whether the worker's own words were refused and replaced."""
     chosen = choose(
@@ -164,7 +75,7 @@ def _subject(task: Task, report: Report) -> tuple[str, bool]:
 class SdkWorker:
     def __init__(
         self,
-        sandbox: Sandbox,
+        sandbox: Sandbox | Sandboxes,
         gateway: Serving,
         commit: Callable[[Path, str], str],
         *,
@@ -193,7 +104,7 @@ class SdkWorker:
 
     @property
     def isolated(self) -> bool:
-        return isinstance(self._sandbox, DockerSandbox)
+        return isinstance(self._sandbox, DockerSandbox | Sandboxes)
 
     def work(self, assignment: Assignment) -> TaskResult:
         task = assignment.task
@@ -300,6 +211,7 @@ class SdkWorker:
             out.mkdir()
             description = AssignmentFile(
                 task_id=task.id,
+                kind=task.kind.value,
                 attempt=assignment.number,
                 goal=task.goal,
                 brief=assignment.brief,
@@ -314,7 +226,8 @@ class SdkWorker:
                 result_schema=Report.model_json_schema(),
             )
             (inbox / "assignment.json").write_text(description.model_dump_json(), encoding="utf-8")
-            status = self._sandbox.run(
+            sandbox = sandbox_of(self._sandbox, task.environment)
+            status = sandbox.run(
                 ["python", f"{IN_DIR}/agent_main.py"],
                 assignment.tree,
                 env={"RELAY_ATTEMPT_TOKEN": token},

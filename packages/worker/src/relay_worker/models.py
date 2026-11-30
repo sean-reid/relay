@@ -40,6 +40,7 @@ class AssignmentFile(Contract):
     """What the host writes for the agent: `assignment.json`."""
 
     task_id: str
+    kind: str = "code"
     attempt: int
     goal: str
     brief: str

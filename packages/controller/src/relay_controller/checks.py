@@ -16,14 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
-from relay_controller.check_result import (
-    Executed,
-    Fault,
-    limit_line,
-    signalled_line,
-    timed_out_line,
-    unstartable_line,
-)
+from relay_controller.check_result import Executed, Fault, blamed, limit_line
 from relay_controller.held_out import (
     HeldOutFiles,
     OverlayError,
@@ -270,8 +263,10 @@ def run_check(
             sink.write(f"relay: the held-out files could not be laid over the tree: {error}\n")
         detail = unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, None)
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
-    outcome, status, detail, fault, _ = executed
-    blamed = _blamed(definition, executed, candidate_program, candidate_signals)
+    outcome, status, detail, fault = executed[:4]
+    blame = blamed(
+        definition.id, definition.timeout_seconds, executed, candidate_program, candidate_signals
+    )
     if definition.held_out is not None and outcome is not CheckOutcome.PASSED:
         if outcome is CheckOutcome.FAILED and fault is None:
             shown = limited_feedback(definition.id, definition.feedback_pattern, read_scanned(log))
@@ -280,24 +275,11 @@ def run_check(
         with log.open("a", encoding="utf-8") as sink:
             sink.write(f"relay: {detail}\n")
         detail = shown
-        if blamed is not None:
+        if blame is not None:
             outcome = CheckOutcome.FAILED
-    elif blamed is not None:
-        outcome, detail = CheckOutcome.FAILED, blamed
+    elif blame is not None:
+        outcome, detail = CheckOutcome.FAILED, blame
     return record(outcome, detail, status, relative, _sha256(log))
-
-
-def _blamed(
-    definition: CheckDefinition, executed: Executed, program: bool, signals: bool
-) -> str | None:
-    """The worker's line when the candidate is at fault for how the check ended, else None."""
-    if executed.fault is Fault.TIMED_OUT:
-        return timed_out_line(definition.id, definition.timeout_seconds)
-    if executed.fault is Fault.SIGNALLED and signals and executed.signal is not None:
-        return signalled_line(definition.id, executed.signal)
-    if executed.fault is Fault.UNSTARTABLE and program:
-        return unstartable_line(definition.id)
-    return None
 
 
 def _execute_in(
