@@ -5,7 +5,7 @@ import fcntl
 import json
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -36,14 +36,16 @@ def full_sync(descriptor: int) -> None:
 
 
 class AttemptJournals:
-    """Journals under one run's evidence directory. Satisfies `relay_gateway.journal.Journal`."""
+    """Journals under a run's evidence directory: one given, or the one `evidence_dir` names for
+    each run. Satisfies `relay_gateway.journal.Journal`."""
 
-    def __init__(self, evidence_dir: Path) -> None:
-        self._directory = evidence_dir
+    def __init__(self, evidence_dir: Path | Callable[[str], Path]) -> None:
+        self._directory = evidence_dir if callable(evidence_dir) else lambda _: evidence_dir
         self._lock = threading.Lock()
 
     def path(self, run_id: str, task_id: str, attempt_id: str) -> Path:
-        return journal_beside(evidence_stem(self._directory, run_id, task_id, attempt_id))
+        stem = evidence_stem(self._directory(run_id), run_id, task_id, attempt_id)
+        return journal_beside(stem)
 
     def open(self, run_id: str, task_id: str, attempt_id: str, limit_nanos: int) -> Path:
         """Create the attempt's journal with its header, synced along with its directory.

@@ -1,0 +1,117 @@
+"""LoopWorker: each attempt is worked with its own run's manifest, evidence directory and month."""
+
+import json
+import shutil
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from scripted import ScriptedSandbox, writes
+
+from relay_controller.environments import Sandboxes
+from relay_controller.worker import Assignment
+from relay_controller.workspace import Workspace
+from relay_domain.manifest import RunManifest
+from relay_gateway.admission import month_scope, task_scope
+from relay_gateway.fake_provider import COUNTED_TOKENS, FakeUpstream
+from relay_gateway.serve import Serving, run_app, serving
+from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
+from relay_store.local import LocalStore
+from relay_worker.loop_worker import LoopWorker
+from relay_worker.request_journal import SUFFIX, AttemptJournals
+from relay_worker.sdk_worker import DEFAULT_ROUTES
+from relay_worker.spend import Seeding, tally
+
+NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+
+
+async def count(body: Any, betas: tuple[str, ...]) -> int:
+    return COUNTED_TOKENS
+
+
+@pytest.fixture
+def journaled_gateway(store: LocalStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[Serving]:
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
+    journals = AttemptJournals(lambda run_id: store.scratch.run_directory(run_id) / "evidence")
+    with (
+        run_app(FakeUpstream().app) as port,
+        serving(
+            api_base=f"http://127.0.0.1:{port}", count_tokens=count, journal=journals
+        ) as handle,
+    ):
+        yield handle
+
+
+def worker_for(
+    store: LocalStore, gateway: Serving, commit: Callable[[Path, str], str], clock: Any
+) -> LoopWorker:
+    evidence = FileEvidence(store.scratch)
+    seeding = Seeding(
+        gateway,
+        evidence,
+        tally(evidence.read_every(), "2026-11", lambda line: None),
+        "2026-11",
+        lambda line: None,
+        False,
+    )
+    return LoopWorker(
+        store,
+        store,
+        store.scratch,
+        Sandboxes(ScriptedSandbox(writes())),
+        lambda: (gateway, seeding),
+        commit,
+        month_limit_usd=Decimal("50.00"),
+        evidence=evidence,
+        routes=DEFAULT_ROUTES,
+        clock=clock,
+    )
+
+
+def assign(store: LocalStore, run_id: str, tree: Path) -> Assignment:
+    manifest: RunManifest = store.manifest(store.run(run_id).input_revision)
+    task = manifest.tasks[0]
+    return Assignment(
+        run_id=run_id,
+        task=task,
+        attempt_id=f"{task.id}-1",
+        number=1,
+        base_commit="b" * 40,
+        tree=tree,
+        brief="Add the reach function notes.",
+    )
+
+
+def test_attempts_of_two_runs_get_their_own_budget_directory_and_month(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    journaled_gateway: Serving,
+    tmp_path: Path,
+    tree: Path,
+) -> None:
+    def small(run: dict[str, Any]) -> None:
+        run["project_id"] = "small"
+        run["tasks"][0]["model_budget_usd"] = "0.50"
+
+    big, little = submit_one(), submit_one(manifest=small)
+    months = iter([NOW, NOW.replace(month=12)])
+    worker = worker_for(
+        store, journaled_gateway, Workspace(tmp_path / "w", NOW).commit_all, lambda: next(months)
+    )
+    for run_id in (big, little):
+        shutil.copytree(tree, tmp_path / run_id, symlinks=True)
+        worker.work(assign(store, run_id, tmp_path / run_id))
+
+    for run_id, limit, month in ((big, 10**9, "2026-11"), (little, 5 * 10**8, "2026-12")):
+        directory = store.scratch.run_directory(run_id) / EVIDENCE_DIRECTORY
+        (record,) = [json.loads(path.read_text()) for path in directory.rglob("*.json")]
+        assert record["month"] == month
+        (journal,) = directory.rglob(f"*{SUFFIX}")
+        header = json.loads(journal.read_text().splitlines()[0])
+        assert header["limit"] == limit
+        assert journaled_gateway.ledger.allowance(task_scope(run_id, "api")).limit == limit
+    assert journaled_gateway.ledger.allowance(month_scope("2026-12")).settled == 0
+    assert journaled_gateway.ledger.allowance(month_scope("2026-11")).settled == 0
