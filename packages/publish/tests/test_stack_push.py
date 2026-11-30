@@ -1,11 +1,13 @@
 import stat
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from relay_publish import stack_pulls
 from relay_publish.publish import PublishError, RefusedError, push_environment
+from relay_publish.publish import _plain_git as real_git
 from relay_publish.stack_pulls import DIVERGED, push_plain
 
 TOKEN = "ghs_installation_token_for_tests"
@@ -50,6 +52,18 @@ class Pair:
         return done.stdout.strip()
 
 
+def recorded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """The arguments of every git command push_plain runs; the commands still run."""
+    sent: list[tuple[str, ...]] = []
+
+    def run(repo: Path, env: Mapping[str, str] | None, *args: str) -> str:
+        sent.append(args)
+        return real_git(repo, env, *args)
+
+    monkeypatch.setattr(stack_pulls, "_plain_git", run)
+    return sent
+
+
 @pytest.fixture
 def pair(tmp_path: Path) -> Pair:
     return Pair(tmp_path)
@@ -78,13 +92,7 @@ def test_a_branch_already_at_the_head_is_left_alone(
 ) -> None:
     head = pair.git("rev-parse", "HEAD")
     push(pair, head)
-    sent: list[tuple[str, ...]] = []
-    real = stack_pulls._plain_git
-    monkeypatch.setattr(
-        stack_pulls,
-        "_plain_git",
-        lambda repo, env, *args: (sent.append(args), real(repo, env, *args))[1],
-    )
+    sent = recorded(monkeypatch)
     push(pair, head)
     assert not any(args[0] == "push" for args in sent)
 
@@ -118,13 +126,7 @@ def test_a_remote_commit_this_clone_does_not_hold_is_refused(pair: Pair, tmp_pat
 
 
 def test_no_force_of_any_kind_is_ever_passed(pair: Pair, monkeypatch: pytest.MonkeyPatch) -> None:
-    sent: list[tuple[str, ...]] = []
-    real = stack_pulls._plain_git
-    monkeypatch.setattr(
-        stack_pulls,
-        "_plain_git",
-        lambda repo, env, *args: (sent.append(args), real(repo, env, *args))[1],
-    )
+    sent = recorded(monkeypatch)
     push(pair, pair.git("rev-parse", "HEAD"))
     push(pair, pair.commit("two"))
     pushes = [args for args in sent if args[0] == "push"]
