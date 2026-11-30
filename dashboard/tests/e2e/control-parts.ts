@@ -17,6 +17,15 @@ export const hold = (page: Page): Locator => page.locator("[data-key='hold']");
 
 export const HELD =
   /^Everything was paused (just now|\d+ (s|min|h) ago)\. No run starts new work until you resume\.$/;
+/** The month banner as it reads now, for a hold set by the harness a moment ago. */
+export function monthHeld(): string {
+  const month = new Date().toLocaleString("en-US", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  return `The model spending limit for ${month} is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.`;
+}
 export const DAMAGED =
   "This run's last request cannot be read. The controller holds the run until it can.";
 
