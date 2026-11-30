@@ -26,7 +26,8 @@ def test_saving_controls_leaves_the_run_list_detail_and_summary_as_they_were(
         runs = call(api, idp, "GET", "/runs")
         detail = call(api, idp, "GET", f"/runs/{run_id}")
         assert (runs.status_code, detail.status_code) == (200, 200)
-        return runs.json(), detail.json(), cloud.records.summaries([run_id])[run_id]
+        rest = {key: value for key, value in detail.json().items() if key != "control"}
+        return runs.json(), rest, cloud.records.summaries([run_id])[run_id]
 
     before = snapshot()
     asked = cloud.control.request(run_id, Wanted.PAUSED, OWNER, T0)

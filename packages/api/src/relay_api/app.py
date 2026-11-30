@@ -7,6 +7,7 @@ from relay_api.auth import Authenticate
 from relay_api.deps import Services
 from relay_api.guard import REQUEST_SECONDS, Guard
 from relay_api.routes import router
+from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
 from relay_store.records import Records
@@ -17,6 +18,7 @@ def create_app(
     records: Records,
     inputs: Inputs,
     evidence: EvidenceStore,
+    control: ControlRecords,
     authenticate: Authenticate,
     version: str,
     request_seconds: float = REQUEST_SECONDS,
@@ -32,7 +34,9 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    app.state.services = Services(records, inputs, evidence, authenticate, version, month_limit_usd)
+    app.state.services = Services(
+        records, inputs, evidence, control, authenticate, version, month_limit_usd
+    )
     errors.install(app)
     app.add_middleware(Guard, authenticate=authenticate, request_seconds=request_seconds)
     app.include_router(router)
