@@ -2,6 +2,7 @@
 
 import logging
 import os
+import threading
 from collections import deque
 from collections.abc import Iterator
 from datetime import timedelta
@@ -370,3 +371,20 @@ def test_the_filtered_lines_are_the_ones_the_pinned_litellm_emits(
 
 def test_the_rendered_config_declares_no_proxy_in_front() -> None:
     assert render_config(load_catalog())["general_settings"]["trusted_proxy_ranges"] == []
+
+
+def test_the_handle_says_whether_the_server_is_still_running(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    before = set(threading.enumerate())
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        (thread,) = [
+            found
+            for found in set(threading.enumerate()) - before
+            if getattr(getattr(found, "_target", None), "__name__", "") == "run"
+        ]
+        assert handle.alive()
+        thread._target.__self__.should_exit = True  # type: ignore[attr-defined]
+        thread.join(timeout=10)
+        assert not handle.alive()

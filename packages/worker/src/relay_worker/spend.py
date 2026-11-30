@@ -1,7 +1,7 @@
 """What a store has already spent, read from its evidence and counted into a new gateway."""
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import ValidationError
@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from relay_domain.money import format_usd, from_nanos
 from relay_gateway.admission import month_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
-from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore
+from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, Found
 from relay_worker.evidence_sync import Behind
 from relay_worker.models import Evidence
 
@@ -44,6 +44,76 @@ class Spend:
             gateway.seed(task_scope(self.run_id, task_id), nanos)
 
 
+@dataclass
+class Totals:
+    """Nanodollars spent as evidence records them: each attempt's settled cost plus its held
+    funds, per month, per run, and per task of a run."""
+
+    months: dict[str, int] = field(default_factory=dict)
+    runs: dict[str, int] = field(default_factory=dict)
+    tasks: dict[tuple[str, str], int] = field(default_factory=dict)
+
+
+def tally(
+    found: Iterable[Found],
+    month: str,
+    warn: Callable[[str], None],
+    ignore_damaged: bool = False,
+    behind: Behind | None = None,
+) -> Totals:
+    """Add up the evidence in `found`. Evidence with no month counts toward `month`.
+
+    Unreadable evidence raises DamagedEvidenceError unless `ignore_damaged`, which warns and
+    counts nothing for it. `behind` is what the upload of local evidence left: files that cannot
+    be trusted are damaged in the same way, and files that are readable but unsent raise too,
+    unless `ignore_damaged`, which counts them from the local copy in place of the store's
+    object for that attempt.
+    """
+    behind = behind or Behind([], [])
+    totals = Totals()
+    damaged = [*behind.unusable, *(unsent.where for unsent in behind.unsent)]
+    unsent_keys = {
+        (unsent.run_id, unsent.data["task_id"], unsent.data["attempt_id"])
+        for unsent in behind.unsent
+        if unsent.data
+    }
+
+    def count(owner: str, path: str, data: dict[str, Any] | None) -> None:
+        try:
+            item = Evidence.model_validate(data)
+        except ValidationError:
+            damaged.append(path)
+            return
+        spent = item.spent_nanos
+        if item.detail == PROVISIONAL_DETAIL:
+            warn(
+                f"{path}: attempt {item.attempt_id} of task {item.task_id} did not finish, so "
+                f"its whole limit of ${format_usd(from_nanos(item.held_nanos))} is counted"
+            )
+        if item.month is None:
+            warn(f"evidence without a month counts toward {month}: {path}")
+        stamp = item.month or month
+        totals.months[stamp] = totals.months.get(stamp, 0) + spent
+        totals.runs[owner] = totals.runs.get(owner, 0) + spent
+        key = (owner, item.task_id)
+        totals.tasks[key] = totals.tasks.get(key, 0) + spent
+
+    for owner, path, data, _ in found:
+        keyed = (owner, (data or {}).get("task_id"), (data or {}).get("attempt_id"))
+        if keyed not in unsent_keys:
+            count(owner, path, data)
+    if damaged and not ignore_damaged:
+        raise DamagedEvidenceError(damaged)
+    for path in behind.unusable:
+        warn(f"the spend in this evidence file cannot be read and is not counted: {path}")
+    for unsent in behind.unsent:
+        warn(f"{unsent.where} is readable but was not uploaded; it is counted from the local copy")
+        count(unsent.run_id, unsent.where, unsent.data)
+    for path in damaged[len(behind.unusable) + len(behind.unsent) :]:
+        warn(f"the spend in this evidence file cannot be read and is not counted: {path}")
+    return totals
+
+
 def prior_spend(
     evidence: EvidenceStore,
     run_id: str,
@@ -62,48 +132,73 @@ def prior_spend(
     in the same way, and files that are readable but unsent raise too, unless `ignore_damaged`,
     which counts them from the local copy in place of the store's object for that attempt.
     """
-    behind = behind or Behind([], [])
-    month_total = run_total = 0
+    totals = tally(evidence.read_every(), month, warn, ignore_damaged, behind)
     tasks = dict.fromkeys(task_ids, 0)
-    damaged = [*behind.unusable, *(found.where for found in behind.unsent)]
-    unsent = {
-        (found.run_id, found.data["task_id"], found.data["attempt_id"])
-        for found in behind.unsent
-        if found.data
-    }
+    tasks |= {task: nanos for (owner, task), nanos in totals.tasks.items() if owner == run_id}
+    return Spend(run_id, month, totals.months.get(month, 0), totals.runs.get(run_id, 0), tasks)
 
-    def count(owner: str, path: str, data: dict[str, Any] | None) -> None:
-        nonlocal month_total, run_total
-        try:
-            item = Evidence.model_validate(data)
-        except ValidationError:
-            damaged.append(path)
+
+class Seeding:
+    """Seeds a long-lived gateway's scopes, each once, before this process first issues against it.
+
+    Evidence counts the funds a live attempt holds as spent and the ledger's `seed` takes a
+    maximum, so a scope with live reservations that was seeded again would count them twice.
+    """
+
+    def __init__(
+        self,
+        gateway: Serving,
+        evidence: EvidenceStore,
+        totals: Totals,
+        month: str,
+        warn: Callable[[str], None],
+        ignore_damaged: bool,
+    ) -> None:
+        self._gateway = gateway
+        self._evidence = evidence
+        self._totals = totals
+        self._month = month
+        self._warn = warn
+        self._ignore_damaged = ignore_damaged
+        self._months: set[str] = set()
+        self._runs = set(totals.runs)
+        self._seed_month(month)
+        for run_id, nanos in totals.runs.items():
+            gateway.seed(run_scope(run_id), nanos)
+        for (run_id, task_id), nanos in totals.tasks.items():
+            gateway.seed(task_scope(run_id, task_id), nanos)
+
+    def before_attempt(self, run_id: str, month: str) -> None:
+        """Seed what this attempt will draw on that no attempt of this process has drawn on yet:
+        `month`, and the run and its tasks when the run was not in the store's evidence at start."""
+        self._seed_month(month)
+        if run_id in self._runs:
             return
-        spent = item.spent_nanos
-        if item.detail == PROVISIONAL_DETAIL:
-            warn(
-                f"{path}: attempt {item.attempt_id} of task {item.task_id} did not finish, so "
-                f"its whole limit of ${format_usd(from_nanos(item.held_nanos))} is counted"
-            )
-        if item.month is None:
-            warn(f"evidence without a month counts toward {month}: {path}")
-        if item.counts_toward(month):
-            month_total += spent
-        if owner == run_id:
-            run_total += spent
-            tasks[item.task_id] = tasks.get(item.task_id, 0) + spent
+        found = tally(
+            self._evidence.read_all(run_id), self._month, self._warn, self._ignore_damaged
+        )
+        for owner, nanos in found.runs.items():
+            self._gateway.seed(run_scope(owner), nanos)
+        for (owner, task_id), nanos in found.tasks.items():
+            self._gateway.seed(task_scope(owner, task_id), nanos)
+        self._runs.add(run_id)
 
-    for owner, path, data, _ in evidence.read_every():
-        keyed = (owner, (data or {}).get("task_id"), (data or {}).get("attempt_id"))
-        if keyed not in unsent:
-            count(owner, path, data)
-    if damaged and not ignore_damaged:
-        raise DamagedEvidenceError(damaged)
-    for path in behind.unusable:
-        warn(f"the spend in this evidence file cannot be read and is not counted: {path}")
-    for found in behind.unsent:
-        warn(f"{found.where} is readable but was not uploaded; it is counted from the local copy")
-        count(found.run_id, found.where, found.data)
-    for path in damaged[len(behind.unusable) + len(behind.unsent) :]:
-        warn(f"the spend in this evidence file cannot be read and is not counted: {path}")
-    return Spend(run_id, month, month_total, run_total, tasks)
+    def _seed_month(self, month: str) -> None:
+        if month not in self._months:
+            self._gateway.seed(month_scope(month), self._totals.months.get(month, 0))
+            self._months.add(month)
+
+
+def seed_store(
+    gateway: Serving,
+    evidence: EvidenceStore,
+    month: str,
+    warn: Callable[[str], None],
+    ignore_damaged: bool = False,
+    behind: Behind | None = None,
+) -> Seeding:
+    """Seed `gateway` from every run's evidence in one pass: the scope of `month`, which also
+    counts evidence with no month, and every run and task scope found. The returned `Seeding`
+    seeds the rest as attempts come to them."""
+    totals = tally(evidence.read_every(), month, warn, ignore_damaged, behind)
+    return Seeding(gateway, evidence, totals, month, warn, ignore_damaged)

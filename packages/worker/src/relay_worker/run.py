@@ -25,6 +25,7 @@ from relay_domain.states import RunState
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
+from relay_store.control import ControlRecords
 from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.records import Records
@@ -86,6 +87,19 @@ def _loopback(host: str) -> bool:
         return host == "localhost"
 
 
+def refuse_unless_configured(
+    routes: Mapping[str, Route] = DEFAULT_ROUTES, api_base: str | None = None
+) -> None:
+    """Refuse unless the provider key is set and the endpoint and every route are acceptable."""
+    if not os.environ.get(PROVIDER_KEY_ENV):
+        raise RefusedError(f"{PROVIDER_KEY_ENV} is not set")
+    if api_base is not None:
+        check_provider_base(api_base)
+    catalog = load_catalog()
+    for policy, route in routes.items():
+        check_route(catalog, policy, route)
+
+
 def refuse_unless_ready(
     records: Records,
     run_id: str,
@@ -96,13 +110,7 @@ def refuse_unless_ready(
     are all in order. Nothing has been built or changed by then."""
     if not available():
         raise RefusedError("Docker is not available")
-    if not os.environ.get(PROVIDER_KEY_ENV):
-        raise RefusedError(f"{PROVIDER_KEY_ENV} is not set")
-    if api_base is not None:
-        check_provider_base(api_base)
-    catalog = load_catalog()
-    for policy, route in routes.items():
-        check_route(catalog, policy, route)
+    refuse_unless_configured(routes, api_base)
     record = records.run(run_id)
     if record.state is RunState.NEEDS_INPUT:
         heal(records, record, datetime.now(UTC))
@@ -159,6 +167,7 @@ def work_run(
     identity: CommitIdentity = PLACEHOLDER,
     candidate_scan: CandidateScan | None = None,
     warn: Callable[[str], None] = _stderr,
+    control: ControlRecords | None = None,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
 
@@ -166,7 +175,8 @@ def work_run(
     so they hold across invocations. The evidence of attempts that were killed is finalised from
     their request journals, and local evidence the store lacks is uploaded, first. Evidence
     that cannot be read or uploaded refuses the run unless `ignore_damaged_evidence`. Only one
-    invocation works a store at a time. `api_base` points
+    invocation works a store at a time. `control` holds what the owner asked: a pause or a
+    cancel is applied as `carry` applies it, and without it nothing is asked. `api_base` points
     the gateway at another provider endpoint; None means the real one. The containers, the
     network, and the gateway are gone when this returns or raises.
     """
@@ -221,4 +231,5 @@ def work_run(
                 identity=identity,
                 candidate_scan=candidate_scan,
                 evidence=evidence,
+                control=control,
             )
