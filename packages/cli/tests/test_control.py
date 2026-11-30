@@ -289,7 +289,7 @@ def test_a_damaged_run_record_is_one_plain_line_on_a_request(
 
 
 MONTH = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
-HELD = "held: the month's spending limit is reached (2026-12)"
+HELD = "held: the month's spending limit is reached (2026-11)"
 AGAIN = "the loop holds again while the month's limit is reached"
 
 
@@ -298,7 +298,7 @@ def test_status_and_runs_name_the_months_limit_when_it_holds_the_store(
 ) -> None:
     run_id = queued(backend, prepared)
     before = cli(backend, "runs").output
-    backend.control.set_store(True, MONTH, datetime(2026, 12, 1, 3, 0, tzinfo=UTC))
+    backend.control.set_store(True, MONTH, datetime(2026, 11, 1, 3, 0, tzinfo=UTC))
 
     banner, *rest = cli(backend, "runs").output.splitlines()
     assert banner == f"store {HELD}"
