@@ -137,6 +137,18 @@ def test_an_outage_that_becomes_a_refused_key_is_announced_again(run: RunRecord)
     assert [n.reason for n in heard.notices] == [AWAY_REASON, REFUSED_REASON]
 
 
+def test_a_run_in_verifying_is_not_held_because_its_checks_do_not_use_the_provider(
+    run: RunRecord,
+) -> None:
+    provider = Provider()
+    hold = ProviderHold(Heard(), provider, lambda line: None)
+    hold.failed()
+    verifying = run.model_copy(update={"state": RunState.VERIFYING})
+    assert hold(verifying, T0) is None
+    assert provider.asked == 0
+    assert hold(run, T0) is not None
+
+
 def test_a_notice_that_cannot_be_delivered_does_not_stop_the_hold(run: RunRecord) -> None:
     class Broken:
         def notify(self, notice: Notice) -> None:

@@ -9,6 +9,7 @@ import anthropic
 from relay_controller.holds import Hold
 from relay_controller.notices import Notice, Notifier
 from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
 from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.runtime import AWAY, REFUSED
@@ -55,7 +56,8 @@ class ProviderHold:
     Nothing is sent while attempts work: the first probe follows an attempt that `failed`. A
     probe that fails is repeated after 15 seconds, then 30, doubling to five minutes; a refused
     key waits five minutes each time, since waiting does not mend it. The owner hears once per
-    outage, and again if the outage turns into a refused key.
+    outage, and again if the outage turns into a refused key. A run in verifying is never held:
+    its checks do not use the provider.
     """
 
     def __init__(self, notifier: Notifier, probe: Probe, say: Callable[[str], None]) -> None:
@@ -73,6 +75,8 @@ class ProviderHold:
         self._suspect = True
 
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
+        if run.state is RunState.VERIFYING:
+            return None
         if self._until is not None and now < self._until:
             return Hold(self._reason, self._until)
         if not self._suspect:
