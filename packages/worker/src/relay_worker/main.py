@@ -110,7 +110,8 @@ def _parser() -> argparse.ArgumentParser:
         "left running: attempts and checks run in containers behind one metering gateway, and "
         "finished runs are published. Needs RELAY_PROVIDER_API_KEY. Runs wait while Docker is "
         "away. SIGTERM interrupts the attempt in progress and exits 130; the first Ctrl-C lets "
-        "it finish and then stops, a second interrupts it. Raise the month limit by starting "
+        "it finish and then stops, a second interrupts it. Exits 3 when the gateway stops serving, "
+        "2 when it refuses to start. Raise the month limit by starting "
         "again with a larger --month-limit-usd.",
     )
     _options(loop)

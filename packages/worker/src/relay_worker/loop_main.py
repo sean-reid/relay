@@ -4,6 +4,7 @@ import contextlib
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -175,7 +176,7 @@ def work_loop(
     def pause(seconds: float) -> None:
         stopped.wait(seconds)
 
-    publisher = AutoPublisher(backend, clock, sleep or pause, remote)
+    publisher = AutoPublisher(backend, clock, sleep or time.sleep, remote)
     try:
         with (
             _one_invocation(scratch) as held,

@@ -1,15 +1,19 @@
 """relay-worker loop in process: the start, one gateway for many runs, and the month."""
 
+import time
 from collections.abc import Callable
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
+import pytest
 from journal_support import leave_killed, sent, settled
 from loop_harness import ANSWERED, RESERVED, Machine, states
 from loop_harness import machine as machine
 from loop_harness import submit as submit
 from loop_harness import two_runs as two_runs
 
+from relay_controller.autopublish import AutoPublisher
 from relay_domain.states import AttemptState, RunState
 from relay_gateway.admission import month_scope, run_scope
 from relay_worker.recovery import RECOVERED_DETAIL
@@ -100,3 +104,19 @@ def test_a_restart_counts_what_the_first_process_spent_once(
     assert gateway.ledger.allowance(month_scope("2026-11")).settled == ANSWERED
     refused = machine.evidence(second)[0]
     assert (refused["refusal_reason"], refused["refusal_scope"]) == ("funds", "month:2026-11")
+
+
+def test_the_publisher_waits_with_the_real_clock_so_a_stop_flag_does_not_shorten_it(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[Callable[[float], None]] = []
+    real = AutoPublisher
+
+    def spy(backend: Any, clock: Any, sleep: Callable[[float], None], *rest: Any) -> Any:
+        waits.append(sleep)
+        return real(backend, clock, sleep, *rest)
+
+    monkeypatch.setattr("relay_worker.loop_main.AutoPublisher", spy)
+    assert machine.run(sleep=None) == 0
+    (wait,) = waits
+    assert wait is time.sleep
