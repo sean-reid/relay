@@ -13,6 +13,9 @@ from relay_domain.stacking import (
     MilestoneRecord,
     MilestoneState,
     StackRecord,
+    integration_branch,
+    milestone_branch,
+    run_prefix,
     validate_move,
 )
 from relay_domain.tasks import CheckRecord
@@ -65,12 +68,16 @@ def test_every_state_has_a_row_and_targets_exist() -> None:
 
 LEGAL = {
     (S.PENDING, S.BUILT),
+    (S.PENDING, S.FAILED),
     (S.BUILT, S.CHECKED),
     (S.BUILT, S.FAILED),
     (S.BUILT, S.PENDING),
     (S.CHECKED, S.PUBLISHED),
     (S.CHECKED, S.PENDING),
+    (S.CHECKED, S.FAILED),
     (S.PUBLISHED, S.MERGED),
+    (S.PUBLISHED, S.FAILED),
+    (S.PUBLISHED, S.PENDING),
     (S.FAILED, S.PENDING),
 }
 
@@ -133,12 +140,67 @@ DISAGREEMENTS = [
     (_change(S.MERGED, pull_request=None), "merged and records its branch and pull"),
     (_change(S.MERGED, problem="late"), "merged and has no problem"),
     (_change(S.MERGED, checks=[check(CheckOutcome.NOT_RUN)]), "records checks that all passed"),
-    (_change(S.FAILED, checks=[]), "failed and records a check that did not pass"),
-    (_change(S.FAILED, checks=[check()]), "failed and records a check that did not pass"),
-    (_change(S.FAILED, merged_head=None), "failed and records head, base, and merged_head"),
-    (_change(S.FAILED, branch="relay/core", pull_request=PULL), "failed and has no branch"),
+    (_change(S.FAILED, checks=[], problem=None), "failed and records a problem or a check"),
+    (_change(S.FAILED, checks=[check()], problem=None), "failed and records a problem or a check"),
+    (_change(S.FAILED, merged_head=None), "failed and records all or none of head"),
+    (_change(S.FAILED, head=None), "failed and records all or none of head"),
+    (_change(S.FAILED, base=None), "failed and records all or none of head"),
+    (_change(S.FAILED, branch="relay/core"), "failed and records its branch and pull request"),
+    (_change(S.FAILED, pull_request=PULL), "failed and records its branch and pull request"),
     (_change(S.FAILED, merged_at=T0), "failed and has no merge time"),
 ]
+
+
+FACTS = {"head": HEAD, "base": BASE, "merged_head": MERGED}
+PUSHED = {"branch": "relay/core", "pull_request": PULL}
+
+
+def _failed(**changes: Any) -> dict[str, Any]:
+    return fields(S.PENDING) | {"state": S.FAILED} | changes
+
+
+FAILED_ACCEPTED = [
+    _failed(problem="the merge conflicted"),
+    _failed(problem="the push was refused", **FACTS),
+    _failed(checks=[], problem="x", **FACTS),
+    _failed(checks=[check(CheckOutcome.FAILED)], **FACTS),
+    _failed(checks=[check(CheckOutcome.NOT_RUN)], **FACTS),
+    _failed(checks=[check(), check(CheckOutcome.FAILED)], **FACTS),
+    _failed(checks=[check(CheckOutcome.FAILED)], problem="the tests failed", **FACTS),
+    _failed(problem="the pull request was closed", **FACTS, **PUSHED),
+    _failed(checks=[check(CheckOutcome.FAILED)], **FACTS, **PUSHED),
+    _failed(checks=[check()], problem="closed by hand", **FACTS, **PUSHED),
+]
+
+
+@pytest.mark.parametrize("data", FAILED_ACCEPTED)
+def test_a_failed_milestone_needs_a_reason_and_keeps_what_it_has(data: dict[str, Any]) -> None:
+    record = MilestoneRecord.model_validate(data)
+    assert MilestoneRecord.model_validate_json(record.model_dump_json()) == record
+
+
+FAILED_REFUSED = [
+    _failed(),
+    _failed(checks=[check()], **FACTS),
+    _failed(checks=[check(CheckOutcome.FAILED)]),
+    _failed(checks=[check(CheckOutcome.FAILED)], **FACTS | {"merged_head": None}),
+    _failed(problem="x", head=HEAD),
+    _failed(problem="x", **FACTS | {"base": None}),
+    _failed(problem="x", checks=[check(commit=HEAD)], **FACTS),
+    _failed(problem="x", branch="relay/core"),
+    _failed(problem="x", pull_request=PULL),
+    _failed(problem="the push was refused", **PUSHED),
+    _failed(problem="x", **PUSHED, head=HEAD, base=BASE),
+    _failed(problem="x", merged_at=T0),
+]
+
+
+@pytest.mark.parametrize("data", FAILED_REFUSED)
+def test_a_failed_milestone_with_no_reason_or_broken_facts_is_refused(
+    data: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError):
+        MilestoneRecord.model_validate(data)
 
 
 @pytest.mark.parametrize(("data", "message"), DISAGREEMENTS)
@@ -234,3 +296,39 @@ def test_a_stack_record_with_a_bad_value_is_refused(changes: dict[str, Any]) -> 
 def test_the_check_record_type_is_the_one_the_tasks_use() -> None:
     record = MilestoneRecord.model_validate(fields(S.CHECKED))
     assert all(isinstance(item, CheckRecord) for item in record.checks)
+
+
+RUN = "0194f5a0-0000-7000-8000-000000000009"
+
+
+def test_a_run_names_its_integration_and_milestone_branches() -> None:
+    assert run_prefix(RUN) == "relay/run-0194f5a0"
+    assert integration_branch(RUN) == "relay/run-0194f5a0/integration"
+    assert milestone_branch(RUN, "core") == "relay/run-0194f5a0/m/core"
+
+
+@pytest.mark.parametrize("run_id", [RUN, "run-0001", "a" * 8, "9-------", "Zz0-" * 20])
+def test_the_branch_names_are_valid_for_every_legal_run_id_and_slug(run_id: str) -> None:
+    longest = "a" + "-" * 62
+    for slug in ("core", "0", longest, "x" * 63):
+        record = MilestoneRecord.model_validate(
+            _change(S.PUBLISHED, run_id=run_id, branch=milestone_branch(run_id, slug))
+        )
+        assert record.branch == f"relay/run-{run_id[:8]}/m/{slug}"
+    StackRecord.model_validate(stack(run_id=run_id, integration_branch=integration_branch(run_id)))
+
+
+@pytest.mark.parametrize(
+    "run_id", ["", "short", "-" * 8, "run_0001x", "run-0001/..", "a b c d e f"]
+)
+def test_a_run_id_that_is_not_one_names_no_branch(run_id: str) -> None:
+    with pytest.raises(ValueError, match="not a run id"):
+        integration_branch(run_id)
+    with pytest.raises(ValueError, match="not a run id"):
+        milestone_branch(run_id, "core")
+
+
+@pytest.mark.parametrize("slug", ["", "Core", "a/b", "-a", "x" * 64, "a b", "..", "a\n"])
+def test_a_milestone_id_that_is_not_a_slug_names_no_branch(slug: str) -> None:
+    with pytest.raises(ValueError, match="not a milestone id"):
+        milestone_branch(RUN, slug)

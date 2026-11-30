@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.0](https://github.com/sean-reid/relay/compare/v0.4.0...v0.5.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* check Lean proofs against a trusted export ([#79](https://github.com/sean-reid/relay/issues/79))
+
+### Features
+
+* answer questions from the dashboard ([#72](https://github.com/sean-reid/relay/issues/72)) ([dc8cc52](https://github.com/sean-reid/relay/commit/dc8cc52a41a8ef2abbed731bdabbc6d0cddc30fb))
+* ask the owner a question and resume with the answer ([#67](https://github.com/sean-reid/relay/issues/67)) ([70312d1](https://github.com/sean-reid/relay/commit/70312d131d91fdbf1cb30a81f92521c12725ce2a))
+* check Lean proofs against a trusted export ([#79](https://github.com/sean-reid/relay/issues/79)) ([21709c2](https://github.com/sean-reid/relay/commit/21709c261442571384bb950abcd1e2f71cc49d41))
+* derive a run's deadline from its waits and add the on_request policy ([#69](https://github.com/sean-reid/relay/issues/69)) ([2d85e95](https://github.com/sean-reid/relay/commit/2d85e957ce0af23d29057fe2d82d3551fad3a7e2))
+* group a handoff's tasks into milestones and store their records ([#74](https://github.com/sean-reid/relay/issues/74)) ([7d189ec](https://github.com/sean-reid/relay/commit/7d189ecde3d2d4459049fad3e9adf02faa0f957a))
+* keep one GitHub session across publishes and honour rate limits ([#71](https://github.com/sean-reid/relay/issues/71)) ([79f5382](https://github.com/sean-reid/relay/commit/79f5382dbf2ad658dd440438413c118fc8d53282))
+* retry infrastructure failures without end and stop runs past their deadline ([#73](https://github.com/sean-reid/relay/issues/73)) ([4115a90](https://github.com/sean-reid/relay/commit/4115a903ae840de51122d2b601fdc4ee1db45fb7))
+* work every run from one controller process and publish the ones that pass ([#77](https://github.com/sean-reid/relay/issues/77)) ([ebbc5b5](https://github.com/sean-reid/relay/commit/ebbc5b589a26ee556c0590cd75a9c09556745c36))
+
 ## [0.4.0](https://github.com/sean-reid/relay/compare/v0.3.0...v0.4.0) (2026-11-28)
 
 
