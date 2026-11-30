@@ -388,9 +388,10 @@ class SdkWorker:
 def _signals_held(*, redeliver: bool) -> Iterator[None]:
     """Hold Ctrl-C and SIGTERM while an attempt's record is written.
 
-    With `redeliver`, a signal that arrived is raised as KeyboardInterrupt once the block has
-    finished without an error of its own. Handlers can only be changed from the main thread;
-    elsewhere nothing is held.
+    With `redeliver`, each signal that arrived is handed to the handler the process had, once
+    the block has finished without an error of its own; a default disposition raises
+    KeyboardInterrupt. Handlers can only be changed from the main thread; elsewhere nothing is
+    held.
     """
     if threading.current_thread() is not threading.main_thread():
         yield
@@ -406,8 +407,14 @@ def _signals_held(*, redeliver: bool) -> Iterator[None]:
     finally:
         for name, handler in saved:
             signal.signal(name, handler)
-    if redeliver and arrived:
-        raise KeyboardInterrupt
+    if redeliver:
+        handlers: dict[int, Any] = dict(saved)
+        for signum in arrived:
+            handler = handlers[signum]
+            if callable(handler):
+                handler(signum, None)
+            elif handler is signal.SIG_DFL:
+                raise KeyboardInterrupt
 
 
 def _sync_directory(path: Path) -> None:
