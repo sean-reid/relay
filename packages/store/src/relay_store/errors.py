@@ -77,3 +77,7 @@ class ControlTimeError(StoreError):
 
 class DamagedControlError(StoreError):
     pass
+
+
+class DamagedOutboxError(StoreError):
+    pass
