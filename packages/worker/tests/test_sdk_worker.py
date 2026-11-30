@@ -59,7 +59,7 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
     assert call["env"]["RELAY_ATTEMPT_TOKEN"].startswith("relay-")
     assert (call["gateway_port"], call["timeout_seconds"], call["empty_out"]) == (
         gateway.port,
-        3600,
+        3300,
         True,
     )
     assert call["files"]["agent_main.py"] == AGENT_MAIN.read_bytes()
@@ -180,7 +180,7 @@ def _timed_out(tree: Path, out: Path) -> int | None:
         (_not_json, "result.json is invalid"),
         (_a_link, "result.json is missing"),
         (_non_zero, "status 3: credit balance too low"),
-        (_timed_out, "killed after 3600 seconds"),
+        (_timed_out, "killed after 3300 seconds"),
     ],
 )
 def test_a_missing_bad_or_failed_run_is_a_crash_and_the_credential_is_revoked(
