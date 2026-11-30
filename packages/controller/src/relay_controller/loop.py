@@ -15,10 +15,11 @@ from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
-from relay_controller.held import deadline_with, hold_spans, read_store
+from relay_controller.held import deadline_with, hold_spans
 from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
+from relay_controller.loop_control import Owner, control_key
 from relay_controller.loop_listing import list_runs
 from relay_controller.loop_state import HEARTBEAT, LoopState, write_atomically
 from relay_controller.loop_steps import Step, choose
@@ -28,7 +29,6 @@ from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAft
 from relay_controller.session import ControllerError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
-from relay_domain.control import StoreControl
 from relay_domain.events import StaleVersionError
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
@@ -41,6 +41,7 @@ __all__ = ["run_loop"]
 
 DEFAULT_INTERVAL = 15.0
 STEP_REASON = "this run keeps failing in the controller"
+CONTROL_REASON = "applying the owner's request for this run keeps failing"
 PUBLISH_REASON = "publishing keeps failing for reasons that may pass"
 STUCK_REASON = "publishing cannot go on until the owner or the repository changes"
 PUBLISH_NOTICE_AFTER = 2
@@ -197,16 +198,22 @@ class _Loop:
         self.say = say
         self.before_carry = before_carry
         self.viewer = Viewer(backend, state)
+        self.owner = Owner(
+            backend,
+            state,
+            evidence,
+            notifier,
+            clock,
+            lambda run_id, reason: self._tell_id(run_id, reason, 1, clock()),
+        )
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()
-        self.store: StoreControl | None = None
         self.cycles = 0
         self.last = "starting"
 
     def cycle(self) -> _Cycle:
         self.cycles += 1
         done = _Cycle(last=self.last)
-        self.store = read_store(self.backend.control)
         try:
             runs = self._live(done)
         except Exception as error:
@@ -228,7 +235,8 @@ class _Loop:
         runs = sorted((run for run in listed if not is_terminal(run.state)), key=sort_key)
         live = {run.run_id for run in runs}
         self.state.retry()
-        self.state.keep(live)
+        self.state.keep(live | {control_key(run_id) for run_id in live})
+        self.owner.begin(live)
         self.idle = {run_id: held for run_id, held in self.idle.items() if run_id in live}
         self.damaged &= set(damaged)
         for run_id in damaged:
@@ -238,40 +246,41 @@ class _Loop:
         return runs
 
     def _visit(self, run: RunRecord, done: _Cycle) -> None:
+        controlling = False
         try:
             run = self.backend.records.run(run.run_id)
             now = self.clock()
-            choice = choose(
-                self.viewer.view(run, now, self._idle_until(run.run_id, now)),
-                self.state.cutover_at,
-                now,
-            )
+            view = self.viewer.view(run, now, self._idle_until(run.run_id, now))
+            choice = choose(self.owner.view(view, run), self.state.cutover_at, now)
             if choice.wake is not None:
                 done.wakes.append(choice.wake)
             if choice.step is Step.WAIT or (
                 choice.step is Step.CARRY and self._held(run, now, done)
             ):
                 return
+            controlling = choice.step is Step.CONTROL
             done.last = f"{choice.step.value} {run.run_id}"
             self.say(f"loop: {done.last}")
             done.progress |= self._step(choice.step, run, done)
         except RunBusyError:
             done.last = f"skipped {run.run_id}, held by another controller"
         except Exception as error:
-            done.progress |= self._broke(run, error)
+            done.progress |= self._broke(run, error, controlling)
 
     def _held(self, run: RunRecord, now: datetime, done: _Cycle) -> bool:
         """Whether the caller's hook keeps this run from being carried this cycle."""
-        if self.before_carry is None or stop_pending(self.backend, run, now, self.store):
+        if self.before_carry is None or stop_pending(self.backend, run, now, self.owner.store):
             return False
         hold = self.before_carry(run, now)
         if hold is None or hold.until <= now:
             return False
-        done.wakes.append(deferred_until(hold, self.backend, run, now, self.store))
+        done.wakes.append(deferred_until(hold, self.backend, run, now, self.owner.store))
         done.last = f"held {run.run_id}: {hold.reason}"
         return True
 
     def _step(self, step: Step, run: RunRecord, done: _Cycle) -> bool:
+        if step is Step.CONTROL:
+            return self.owner.settle(run)
         if step is Step.CARRY:
             return self._carry(run, done)
         if step is Step.REQUEST:
@@ -327,7 +336,7 @@ class _Loop:
             return
         manifest = self.backend.inputs.manifest(run.input_revision)
         questions = self.backend.records.questions(run.run_id)
-        held = hold_spans(self.backend.records, run.run_id, self.store, now)
+        held = hold_spans(self.backend.records, run.run_id, self.owner.store, now)
         expiry = deadline_with(
             run.submitted_at, manifest.execution.deadline_hours, questions, now, held
         )
@@ -369,12 +378,20 @@ class _Loop:
         )
         return failed.count, failed.not_before, failed.newly_stuck
 
-    def _broke(self, run: RunRecord, error: Exception) -> bool:
-        """Back the run off after a step raised, and tell the owner at 1, 2, 4, 8 failures."""
+    def _broke(self, run: RunRecord, error: Exception, controlling: bool = False) -> bool:
+        """Back the run off after a step raised, and tell the owner at 1, 2, 4, 8 failures.
+
+        Applying the owner's request backs off apart from the run's other steps, and its notice
+        is a fixed sentence.
+        """
         try:
             now = self.clock()
-            failures = self.state.step_failed(run.run_id, now)
-            if isinstance(error, ControllerError):
+            failures = self.state.step_failed(
+                control_key(run.run_id) if controlling else run.run_id, now
+            )
+            if controlling:
+                what = CONTROL_REASON
+            elif isinstance(error, ControllerError):
                 what = f"{STEP_REASON}: {error}"
             else:
                 what = f"{STEP_REASON} ({type(error).__name__})"
