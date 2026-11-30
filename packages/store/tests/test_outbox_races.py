@@ -44,7 +44,7 @@ def test_six_failures_at_once_lose_no_update(
     assert (stored.tries, stored.version) == (6, 5)
 
 
-def test_a_send_and_a_failure_at_once_end_in_one_consistent_delivery(
+def test_a_send_and_a_failure_at_once_end_as_one_of_the_two_orders(
     outbox: OutboxRecords, rival_outbox: OutboxRecords
 ) -> None:
     results = race(
@@ -56,11 +56,13 @@ def test_a_send_and_a_failure_at_once_end_in_one_consistent_delivery(
     stored = outbox.get(KEY)
     assert stored is not None
     assert stored in results
-    if stored.state is DeliveryState.SENT:
-        assert stored.tries in (1, 2)
+    shapes = sorted((r.state.value, r.tries, r.version) for r in results)
+    if stored.tries == 1:
+        assert shapes == [("sent", 1, 0), ("sent", 1, 0)]
     else:
-        assert (stored.state, stored.tries) == (DeliveryState.FAILED, 1)
-    assert outbox.record(KEY, KIND, SENT, at(3)).state is DeliveryState.SENT
+        assert shapes == [("failed", 1, 0), ("sent", 2, 1)]
+        assert (stored.state, stored.tries, stored.version) == (DeliveryState.SENT, 2, 1)
+    assert outbox.record(KEY, KIND, SENT, at(3)) == stored
 
 
 def test_the_cutover_set_by_eight_writers_at_once_is_one_value_they_all_return(
