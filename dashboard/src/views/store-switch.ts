@@ -1,6 +1,12 @@
 import type { Api } from "../api/client.ts";
 import type { StoreControl } from "../api/types.ts";
-import { heldLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
+import {
+  heldLine,
+  monthLine,
+  storeAnnouncement,
+  storeView,
+  type StoreView,
+} from "../control/state.ts";
 import { h, type Child } from "../dom.ts";
 import { actionButton } from "./action-button.ts";
 import { controlNotice, failureWords, recorded } from "./control-notice.ts";
@@ -87,9 +93,10 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
       lastView = view;
       const rest: Child[] = [];
       let action: HTMLElement | null = null;
-      if (view.kind === "open") {
+      if (view.kind === "open" || view.kind === "month") {
         action = actionButton("Pause all", "pause-all", () => void act(true), sending);
-      } else if (view.kind === "held") {
+      }
+      if (view.kind === "held") {
         rest.push(
           h(
             "div",
@@ -99,6 +106,10 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
               primary: true,
             }),
           ),
+        );
+      } else if (view.kind === "month") {
+        rest.push(
+          h("div", { class: "banner hold", "data-key": "hold" }, h("p", {}, monthLine(view.since))),
         );
       }
       if (error !== null) {

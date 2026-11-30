@@ -1,6 +1,6 @@
 import { ApiError, EVENT_PAGE } from "../api/client.ts";
 import type { RunDetail, RunEvent, StoreControl } from "../api/types.ts";
-import { heldLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
+import { holdLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatMoney, relativeTime, shortId } from "../format.ts";
@@ -214,8 +214,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             ? "Cannot reach the API. Showing the last copy of this run. Retrying."
             : "The API did not answer. Showing the last copy of this run. Retrying.",
         ),
-      held.kind === "held" &&
-        h("p", { class: "banner hold", "data-key": "hold" }, heldLine(held.since, now)),
+      holdLine(held, now) !== null &&
+        h("p", { class: "banner hold", "data-key": "hold" }, holdLine(held, now)),
       h(
         "section",
         { class: "card", "aria-label": "State", tabindex: "-1", "data-key": "state" },
