@@ -1,7 +1,8 @@
 """The step that checks the run's combined candidate once every task is accepted."""
 
-from relay_controller.session import Session
+from relay_controller.session import ControllerError, Session
 from relay_controller.verify import (
+    Verdict,
     all_passed,
     checked,
     describe,
@@ -14,6 +15,8 @@ from relay_domain.acceptance import CheckDefinition
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store.gitio import GitError
+
+UNJUDGED = "the combined check could not be run to a verdict, so the controller will try again"
 
 
 class Combining(Session):
@@ -77,6 +80,8 @@ class Combining(Session):
                 f"the combined candidate {candidate.head} passed every check",
                 ("candidate.json",),
             )
+        if self.enduring and not Verdict(checks=checks).refuted:
+            raise ControllerError(UNJUDGED)
         return self._move_run(
             RunState.FAILED,
             f"the combined candidate did not pass: {describe(checks)}",
