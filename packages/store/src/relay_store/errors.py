@@ -57,3 +57,23 @@ class DamagedQuestionError(StoreError):
 
 class DamagedStackRecordError(StoreError):
     pass
+
+
+class NotLiveError(StoreError):
+    """The run has ended, so nothing can be asked of it."""
+
+
+class CancellingError(StoreError):
+    """The owner already asked for the run to be cancelled, so it cannot be paused or resumed."""
+
+
+class NotPausedError(StoreError):
+    """A resume was asked of a run that is not paused and has no pause waiting."""
+
+
+class ControlTimeError(StoreError):
+    """A change to the store-wide pause is dated before the span it would extend or follow."""
+
+
+class DamagedControlError(StoreError):
+    pass

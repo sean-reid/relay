@@ -18,9 +18,9 @@ from relay_store import journal
 
 
 @contextlib.contextmanager
-def run_lock(directory: Path) -> Iterator[None]:
-    """Hold the run's record lock for as long as the block runs."""
-    with (directory / "lock").open("ab") as file:
+def run_lock(directory: Path, name: str = "lock") -> Iterator[None]:
+    """Hold the lock file `name` in `directory`, the run's record lock by default, for the block."""
+    with (directory / name).open("ab") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         try:
             yield
