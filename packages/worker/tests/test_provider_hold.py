@@ -1,0 +1,297 @@
+"""The provider probe and the hold it drives, alone and through the loop against the fake provider."""
+
+import logging
+import socket
+import time
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from loop_cycles import cycles, mid_machine, mid_submitter, notices, questions
+from loop_harness import KEY, Machine, states
+
+from relay_controller.holds import Hold
+from relay_controller.notices import Notice
+from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
+from relay_gateway.fake_provider import FakeUpstream
+from relay_gateway.runtime import AWAY, REFUSED
+from relay_gateway.serve import free_port
+from relay_store.local import LocalStore
+from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT
+from relay_worker.provider_hold import (
+    AWAY_REASON,
+    PROBE_SECONDS,
+    REFUSED_REASON,
+    ProviderHold,
+    provider_probe,
+)
+
+T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+LIMIT = Decimal("50")
+
+
+class Provider:
+    """What the probe finds, and how often it was asked."""
+
+    def __init__(self) -> None:
+        self.fault: str | None = AWAY
+        self.asked = 0
+
+    def __call__(self) -> str | None:
+        self.asked += 1
+        return self.fault
+
+
+class Heard:
+    def __init__(self) -> None:
+        self.notices: list[Notice] = []
+
+    def notify(self, notice: Notice) -> None:
+        self.notices.append(notice)
+
+
+@pytest.fixture
+def run(store: LocalStore, submit_one: Any) -> RunRecord:
+    return store.run(submit_one())
+
+
+def test_nothing_is_asked_while_attempts_work(run: RunRecord) -> None:
+    provider, heard = Provider(), Heard()
+    hold = ProviderHold(heard, provider, lambda line: None)
+    for number in range(20):
+        assert hold(run, T0 + timedelta(seconds=number * 15)) is None
+    assert provider.asked == 0
+    assert heard.notices == []
+
+
+def test_after_a_failed_attempt_the_wait_doubles_to_five_minutes_and_the_owner_hears_once(
+    run: RunRecord,
+) -> None:
+    provider, heard, said = Provider(), Heard(), []
+    hold = ProviderHold(heard, provider, said.append)
+    hold.failed()
+    now, waits = T0, []
+    for _ in range(8):
+        held = hold(run, now)
+        assert held is not None
+        assert held.reason == AWAY_REASON
+        waits.append(held.until - now)
+        assert hold(run, now + timedelta(seconds=1)) == held
+        now = held.until
+    assert waits[:3] == [FIRST_WAIT, FIRST_WAIT * 2, FIRST_WAIT * 4]
+    assert max(waits) == waits[-1] == LONGEST_WAIT
+    assert provider.asked == 8
+    assert [(n.run_id, n.task_id, n.reason, n.count) for n in heard.notices] == [
+        (run.run_id, "", AWAY_REASON, 1)
+    ]
+    assert said == [f"loop: {AWAY_REASON}"]
+
+
+def test_a_probe_that_succeeds_ends_the_hold_and_a_second_outage_is_a_new_notice(
+    run: RunRecord,
+) -> None:
+    provider, heard, said = Provider(), Heard(), []
+    hold = ProviderHold(heard, provider, said.append)
+    hold.failed()
+    first = hold(run, T0)
+    assert first is not None
+    provider.fault = None
+    assert hold(run, first.until) is None
+    assert said[-1] == "loop: the provider answers again"
+    assert hold(run, first.until + timedelta(minutes=1)) is None
+    assert provider.asked == 2
+    hold.failed()
+    provider.fault = AWAY
+    again = hold(run, first.until + timedelta(minutes=2))
+    assert again == Hold(AWAY_REASON, first.until + timedelta(minutes=2) + FIRST_WAIT)
+    assert len(heard.notices) == 2
+
+
+def test_a_refused_key_is_probed_at_the_five_minute_cap_with_its_own_notice(
+    run: RunRecord,
+) -> None:
+    provider, heard = Provider(), Heard()
+    provider.fault = REFUSED
+    hold = ProviderHold(heard, provider, lambda line: None)
+    hold.failed()
+    now = T0
+    for _ in range(4):
+        held = hold(run, now)
+        assert held == Hold(REFUSED_REASON, now + LONGEST_WAIT)
+        now = held.until
+    assert [n.reason for n in heard.notices] == [REFUSED_REASON]
+    assert "key" in REFUSED_REASON
+
+
+def test_an_outage_that_becomes_a_refused_key_is_announced_again(run: RunRecord) -> None:
+    provider, heard = Provider(), Heard()
+    hold = ProviderHold(heard, provider, lambda line: None)
+    hold.failed()
+    first = hold(run, T0)
+    assert first is not None
+    provider.fault = REFUSED
+    hold(run, first.until)
+    assert [n.reason for n in heard.notices] == [AWAY_REASON, REFUSED_REASON]
+
+
+def test_a_notice_that_cannot_be_delivered_does_not_stop_the_hold(run: RunRecord) -> None:
+    class Broken:
+        def notify(self, notice: Notice) -> None:
+            raise OSError("disk full")
+
+    said: list[str] = []
+    hold = ProviderHold(Broken(), Provider(), said.append)
+    hold.failed()
+    assert hold(run, T0) is not None
+    assert said[-1] == "loop: the notice was not delivered (OSError)"
+
+
+def probe_against(fake: tuple[FakeUpstream, str]) -> Any:
+    fake[0].requests.clear()
+    fake[0].failing = None
+    return provider_probe(fake[1])
+
+
+@pytest.fixture
+def key(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", KEY)
+    return KEY
+
+
+def test_the_probe_lists_one_model_and_sends_no_completion(
+    upstream: tuple[FakeUpstream, str], key: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake = upstream[0]
+    probe = probe_against(upstream)
+    with caplog.at_level(logging.DEBUG):
+        assert probe() is None
+    (sent,) = fake.requests
+    assert (sent["path"], sent["query"], sent["body"]) == ("/v1/models", "limit=1", {})
+    assert key in sent["headers"].values() or f"Bearer {key}" in sent["headers"].values()
+    assert fake.sent("/v1/messages") == []
+    assert fake.sent("/v1/messages/count_tokens") == []
+    assert key not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("failing", "found"),
+    [
+        ((401, "authentication_error"), REFUSED),
+        ((403, "permission_error"), REFUSED),
+        ((500, "api_error"), AWAY),
+        ((529, "overloaded_error"), AWAY),
+        ((429, "rate_limit_error"), AWAY),
+        ((404, "not_found_error"), None),
+    ],
+)
+def test_the_probe_tells_a_refused_key_from_a_provider_that_is_away(
+    upstream: tuple[FakeUpstream, str], key: str, failing: tuple[int, str], found: str | None
+) -> None:
+    probe = probe_against(upstream)
+    upstream[0].failing = failing
+    try:
+        assert probe() == found
+    finally:
+        upstream[0].failing = None
+
+
+def test_a_refused_connection_is_away_and_a_silent_provider_ends_at_five_seconds(
+    key: str,
+) -> None:
+    assert provider_probe(f"http://127.0.0.1:{free_port()}")() == AWAY
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen()
+        started = time.monotonic()
+        assert provider_probe(f"http://127.0.0.1:{silent.getsockname()[1]}")() == AWAY
+        assert PROBE_SECONDS <= time.monotonic() - started < PROBE_SECONDS + 3
+
+
+@pytest.fixture
+def machine(
+    store: LocalStore, upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
+) -> Machine:
+    upstream[0].failing = None
+    return mid_machine(store, upstream, monkeypatch)
+
+
+@pytest.fixture
+def three(tmp_path: Path, store: LocalStore) -> tuple[str, str, str]:
+    submit = mid_submitter(tmp_path, store)
+    return submit("one"), submit("two"), submit("three")
+
+
+def heard(machine: Machine) -> list[str]:
+    reasons = [n["reason"] for n in notices(machine)]
+    return [reason for reason in reasons if reason in (AWAY_REASON, REFUSED_REASON)]
+
+
+def secret_free(machine: Machine) -> bool:
+    heard = "\n".join(machine.said) + str(notices(machine))
+    return KEY not in heard
+
+
+def test_with_the_provider_failing_every_attempt_no_attempt_starts_after_the_first(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    fake = machine.fake
+    seen: dict[str, Any] = {}
+
+    def each(number: int) -> None:
+        if number == 11:
+            seen.update(
+                worked=len(machine.worked()),
+                messages=len(fake.sent("/v1/messages")),
+                probes=fake.sent("/v1/models"),
+                heard=heard(machine),
+                quiet=secret_free(machine),
+            )
+        if number == 12:
+            fake.failing = None
+
+    fake.failing = (500, "api_error")
+    cycles(machine, 30, each, month_limit_usd=LIMIT)
+    assert (seen["worked"], seen["messages"]) == (1, 1)
+    assert 1 <= len(seen["probes"]) <= 7
+    assert all(entry["body"] == {} for entry in seen["probes"])
+    assert seen["heard"] == [AWAY_REASON]
+    assert seen["quiet"]
+    assert states(machine, *three) == [RunState.PUBLISHING] * 3
+    assert len(machine.worked()) == 4
+    assert any("the provider answers again" in line for line in machine.said)
+    assert heard(machine) == [AWAY_REASON]
+    assert questions(machine, *three) == []
+
+
+def test_a_refused_key_holds_with_its_own_notice_and_keeps_probing_at_five_minutes(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    fake = machine.fake
+    fake.failing = (401, "authentication_error")
+    cycles(machine, 20, month_limit_usd=LIMIT)
+    assert len(machine.worked()) == 1
+    assert heard(machine) == [REFUSED_REASON]
+    assert 2 <= len(fake.sent("/v1/models")) <= 5
+    assert secret_free(machine)
+
+
+def test_a_provider_that_cannot_be_reached_holds_every_run(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    dead = f"http://127.0.0.1:{free_port()}"
+    cycles(machine, 10, month_limit_usd=LIMIT, api_base=dead)
+    assert len(machine.worked()) == 1
+    assert machine.fake.requests == []
+    assert heard(machine) == [AWAY_REASON]
+    assert secret_free(machine)
+    assert questions(machine, *three) == []
+
+
+def test_a_healthy_provider_is_never_probed(machine: Machine, three: tuple[str, str, str]) -> None:
+    cycles(machine, 20, month_limit_usd=LIMIT)
+    assert machine.fake.sent("/v1/models") == []
+    assert states(machine, *three) == [RunState.PUBLISHING] * 3
+    assert len(machine.clock.slept) == 20

@@ -36,6 +36,7 @@ from relay_worker.loop_holds import DockerHold, first_hold
 from relay_worker.loop_worker import LoopWorker
 from relay_worker.models import Route
 from relay_worker.month_hold import MonthHold, least_request
+from relay_worker.provider_hold import ProviderHold, provider_probe
 from relay_worker.recovery import recover_attempts
 from relay_worker.request_journal import AttemptJournals
 from relay_worker.run import _one_invocation, refuse_unless_configured
@@ -225,6 +226,7 @@ def work_loop(
                 lambda stamp: gateway.month_spent(stamp, totals.months.get(stamp, 0)),
                 warn,
             )
+            provider_hold = ProviderHold(notifier, provider_probe(api_base), warn)
             if available():
                 gateway.get()
             month_hold.start(clock())
@@ -242,6 +244,7 @@ def work_loop(
                     routes=routes,
                     clock=clock,
                     month_closed=month_hold.refused,
+                    provider_failed=provider_hold.failed,
                 )
 
             def stop() -> bool:
@@ -265,7 +268,7 @@ def work_loop(
                     identity=identity,
                     once=once,
                     interval=interval,
-                    before_carry=first_hold(month_hold, docker_hold),
+                    before_carry=first_hold(month_hold, provider_hold, docker_hold),
                 )
             finally:
                 publisher.close()

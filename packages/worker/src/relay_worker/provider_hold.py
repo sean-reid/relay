@@ -1,0 +1,102 @@
+"""Holding every run while the provider cannot be reached or refuses the key."""
+
+import os
+from collections.abc import Callable
+from datetime import datetime
+
+import anthropic
+
+from relay_controller.holds import Hold
+from relay_controller.notices import Notice, Notifier
+from relay_domain.runs import RunRecord
+from relay_gateway.catalog import load_catalog
+from relay_gateway.proxy_config import PROVIDER_KEY_ENV
+from relay_gateway.runtime import AWAY, REFUSED
+from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT
+
+AWAY_REASON = "the provider is not answering, so runs wait until it does"
+REFUSED_REASON = "the provider refused the key, so runs wait until it accepts it"
+PROBE_SECONDS = 5.0
+
+Probe = Callable[[], str | None]
+
+
+def provider_probe(api_base: str | None) -> Probe:
+    """A probe that asks the provider to list one model, which is not billed and carries no
+    completion. It goes to the base URL the gateway sends requests to, with the key the gateway
+    reads, waits at most five seconds, and does not retry. It returns `refused` for a 401 or 403,
+    `away` for no answer, a 429 or a 5xx, and None when the provider answers otherwise."""
+
+    def probe() -> str | None:
+        base = api_base or load_catalog().provider_endpoint
+        client = anthropic.Anthropic(
+            api_key=os.environ.get(PROVIDER_KEY_ENV, ""),
+            base_url=base,
+            timeout=PROBE_SECONDS,
+            max_retries=0,
+        )
+        try:
+            with client:
+                client.models.list(limit=1)
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+            return REFUSED
+        except anthropic.APIConnectionError:
+            return AWAY
+        except anthropic.APIStatusError as error:
+            return AWAY if error.status_code >= 500 or error.status_code == 429 else None
+        return None
+
+    return probe
+
+
+class ProviderHold:
+    """Holds every run after an attempt ended because of the provider, until a probe succeeds.
+
+    Nothing is sent while attempts work: the first probe follows an attempt that `failed`. A
+    probe that fails is repeated after 15 seconds, then 30, doubling to five minutes; a refused
+    key waits five minutes each time, since waiting does not mend it. The owner hears once per
+    outage, and again if the outage turns into a refused key.
+    """
+
+    def __init__(self, notifier: Notifier, probe: Probe, say: Callable[[str], None]) -> None:
+        self._notifier = notifier
+        self._probe = probe
+        self._say = say
+        self._suspect = False
+        self._until: datetime | None = None
+        self._reason = AWAY_REASON
+        self._failures = 0
+        self._told: set[str] = set()
+
+    def failed(self) -> None:
+        """An attempt ended because the provider was away or refused the key."""
+        self._suspect = True
+
+    def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
+        if self._until is not None and now < self._until:
+            return Hold(self._reason, self._until)
+        if not self._suspect:
+            return None
+        fault = self._probe()
+        if fault is None:
+            if self._failures:
+                self._say("loop: the provider answers again")
+            self._suspect, self._until, self._failures = False, None, 0
+            self._told.clear()
+            return None
+        self._failures += 1
+        wait = LONGEST_WAIT if fault == REFUSED else FIRST_WAIT * (1 << min(self._failures - 1, 16))
+        self._reason = REFUSED_REASON if fault == REFUSED else AWAY_REASON
+        self._until = now + min(wait, LONGEST_WAIT)
+        self._announce(run.run_id, now)
+        return Hold(self._reason, self._until)
+
+    def _announce(self, run_id: str, now: datetime) -> None:
+        if self._reason in self._told:
+            return
+        self._told.add(self._reason)
+        self._say(f"loop: {self._reason}")
+        try:
+            self._notifier.notify(Notice(run_id, "", self._reason, 1, now))
+        except Exception as error:
+            self._say(f"loop: the notice was not delivered ({type(error).__name__})")
