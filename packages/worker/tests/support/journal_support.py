@@ -1,5 +1,7 @@
 """A gateway that journals, a worker over it, and attempts that post through the gateway."""
 
+import asyncio
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,6 +13,8 @@ from typing import Any
 import httpx
 import pytest
 from scripted import ScriptedSandbox
+from starlette.requests import Request
+from starlette.responses import Response
 
 from relay_controller.worker import Assignment
 from relay_domain.manifest import RunManifest
@@ -28,6 +32,7 @@ MODEL = "claude-sonnet-5-5"
 KEY = "sk-ant-provider-secret-for-tests"
 MONTH = "2026-11"
 MAX_TOKENS = 1000
+WAIT_SECONDS = 120
 
 Act = Callable[[str, Path, Path], int | None]
 
@@ -165,3 +170,33 @@ def leave_killed(
             journals.append(attempt_scope(run_id, task, attempt), entry)
     journal_path = journals.path(run_id, task, attempt)
     return journal_path.with_name(journal_path.name.removesuffix(SUFFIX) + ".json")
+
+
+class Holding(FakeUpstream):
+    """A provider that holds one chosen call until released: the nth token count or the nth
+    message. `script`, when set, answers the messages that are not held."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.count_at: int | None = None
+        self.message_at: int | None = None
+        self.script: Callable[[dict[str, Any]], Any] | None = None
+        self.arrived = threading.Event()
+        self.release = threading.Event()
+        self._counted = 0
+        self._answered = 0
+        self.responder = self._respond
+
+    async def _count(self, request: Request) -> Response:
+        self._counted += 1
+        if self._counted == self.count_at:
+            self.arrived.set()
+            await asyncio.to_thread(self.release.wait, WAIT_SECONDS)
+        return await super()._count(request)
+
+    def _respond(self, body: dict[str, Any]) -> Any:
+        self._answered += 1
+        if self._answered == self.message_at:
+            self.arrived.set()
+            self.release.wait(WAIT_SECONDS)
+        return self.script(body) if self.script else None

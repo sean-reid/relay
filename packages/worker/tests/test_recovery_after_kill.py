@@ -4,7 +4,6 @@ The attempt runs in its own process through the real gateway; the provider is he
 Nothing here needs Docker, and nothing reaches a real provider.
 """
 
-import asyncio
 import json
 import subprocess
 import sys
@@ -15,15 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from journal_support import KEY, MONTH, journaling
+from journal_support import KEY, MONTH, WAIT_SECONDS, Holding, journaling
 from scripted import writes
-from starlette.requests import Request
-from starlette.responses import Response
 
 from relay_controller.worker import Assignment
 from relay_domain.manifest import RunManifest
 from relay_gateway.admission import task_scope
-from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.serve import run_app
 from relay_store.evidence import FileEvidence
 from relay_store.scratch import Scratch
@@ -40,35 +36,6 @@ ANSWERED = 11_722_000
 # The most a request may cost: 4524 counted prompt tokens at 2.50 per million plus 1000 output
 # tokens at 10.00.
 RESERVED = 21_310_000
-WAIT_SECONDS = 120
-
-
-class Holding(FakeUpstream):
-    """A provider that holds one chosen call until released: the nth token count or the nth
-    message."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.count_at: int | None = None
-        self.message_at: int | None = None
-        self.arrived = threading.Event()
-        self.release = threading.Event()
-        self._counted = 0
-        self._answered = 0
-        self.responder = self._hold
-
-    async def _count(self, request: Request) -> Response:
-        self._counted += 1
-        if self._counted == self.count_at:
-            self.arrived.set()
-            await asyncio.to_thread(self.release.wait, WAIT_SECONDS)
-        return await super()._count(request)
-
-    def _hold(self, body: dict[str, Any]) -> None:
-        self._answered += 1
-        if self._answered == self.message_at:
-            self.arrived.set()
-            self.release.wait(WAIT_SECONDS)
 
 
 @dataclass
