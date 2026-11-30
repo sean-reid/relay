@@ -21,6 +21,7 @@ from relay_controller.local import carry
 from relay_controller.loop_main import STOPS, stopping
 from relay_controller.main import main
 from relay_controller.scripted import Script, ScriptedWorker, Step
+from relay_controller.session import ControllerError
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.events import EntityKind
@@ -280,7 +281,7 @@ def test_a_run_whose_carry_raises_is_backed_off_and_told_of_and_the_rest_finish(
         shop.loop(scripted=False)
     (first,) = [n for n in shop.heard.notices if n.run_id == broken]
     assert (first.count, first.task_id) == (1, "")
-    assert "held-out check" in first.reason
+    assert first.reason == f"{loop_module.STEP_REASON} (ControllerError)"
     assert shop.records.run(broken).state is RunState.QUEUED
 
     state = json.loads((shop.root / "loop" / "state.json").read_text())
@@ -317,6 +318,19 @@ def test_a_failure_with_other_text_is_told_by_its_type_alone(shop: Shop) -> None
     assert shop.state(run) is RunState.QUEUED
     shop.loop(make_worker=make_worker)
     assert len(shop.heard.notices) == 1
+
+
+def test_a_controller_error_keeps_its_text_off_the_notice_and_on_say(shop: Shop) -> None:
+    shop.submit("one")
+
+    def make_worker(workspace: Workspace) -> Worker:
+        raise ControllerError("the record held ghs_secret_token_value")
+
+    said: list[str] = []
+    shop.loop(make_worker=make_worker, say=said.append)
+    (notice,) = shop.heard.notices
+    assert notice.reason == f"{loop_module.STEP_REASON} (ControllerError)"
+    assert any("ghs_secret_token_value" in line for line in said)
 
 
 def test_a_run_held_by_a_manual_controller_is_skipped_not_failed(shop: Shop) -> None:
