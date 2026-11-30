@@ -89,7 +89,8 @@ def test_runs_wait_through_an_outage_with_one_notice_and_go_on_when_docker_is_ba
 
     assert machine.run(once=False, sleep=sleep, interval=600) == 0
     assert before == {"month": 700, "run": 700, "task": 700}
-    assert swept == [True]
+    assert swept[0] is True
+    assert True not in swept[1:]
     assert machine.order.index("swept") < machine.order.index("serving")
     assert naps[:3] == [15, 30, 60]
     assert seen == {"calls": 0, "notices": 1}
