@@ -1,0 +1,92 @@
+"""The worker's lifecycle record, written through the store's own API for the control server."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from seed import Seeder
+
+from relay_domain.held import MONTH_ACTOR
+from relay_domain.lifecycle import (
+    Alert,
+    AlertKind,
+    Beat,
+    HostUpdate,
+    Parked,
+    Sleep,
+    Stopped,
+    Why,
+)
+
+PARKED_RUN = "1" * 64
+
+
+def route(seeder: Seeder | None, path: str, body: dict[str, Any]) -> dict[str, Any] | None:
+    """Answer the worker control, or None when `path` is not it."""
+    if path != "/worker":
+        return None
+    assert seeder is not None
+    write(seeder, body)
+    return {}
+
+
+def write(seeder: Seeder, body: dict[str, Any]) -> None:
+    """Replace the record with the state in `body`, or remove it for "none".
+
+    The record is deleted first, which the store documents as always safe, so a state left by an
+    earlier test never shows through. "asleep" takes a `reason` of idle, month or owner, and an
+    optional `wakeInMinutes` and `sleptMinutesAgo`; "working" takes a `step`; any state takes an
+    `alert` kind.
+    """
+    seeder.dynamodb.delete_item(
+        TableName=seeder.table, Key={"pk": {"S": "LIFECYCLE"}, "sk": {"S": "LIFECYCLE"}}
+    )
+    lifecycle = seeder.backend.lifecycle
+    now = datetime.now(UTC)
+    state = str(body["state"])
+    if state == "working":
+        lifecycle.beat(beat(now, body.get("step"), None))
+    elif state == "silent":
+        stopped = Stopped.REQUEST if body.get("stopped") else None
+        ago = timedelta(minutes=float(body.get("silentMinutes", 10)))
+        lifecycle.beat(beat(now - ago, None, stopped))
+    elif state == "asleep":
+        slept = now - timedelta(minutes=float(body.get("sleptMinutesAgo", 60)))
+        reason = str(body.get("reason", "idle"))
+        wake = body.get("wakeInMinutes")
+        if reason == "month":
+            seeder.backend.control.set_store(True, MONTH_ACTOR, now)
+        lifecycle.sleep(
+            sleep(slept, None if wake is None else now + timedelta(minutes=wake), reason), slept
+        )
+    elif state != "none":
+        raise KeyError(state)
+    if body.get("alert"):
+        lifecycle.alerted(
+            Alert(kind=AlertKind(body["alert"]), at=now - timedelta(minutes=5), key="e2e")
+        )
+
+
+def beat(at: datetime, step: str | None, stopped: Stopped | None) -> Beat:
+    return Beat(
+        at=at,
+        host="e2e-machine",
+        started_at=at - timedelta(hours=1),
+        cycle=4,
+        boot="e2e-boot",
+        step=step,
+        stopped=stopped,
+    )
+
+
+def sleep(slept_at: datetime, wake_at: datetime | None, reason: str) -> Sleep:
+    parked = (Parked(run_id=PARKED_RUN, version=0, why=Why.HOLD),) if reason == "owner" else ()
+    return Sleep(
+        slept_at=slept_at,
+        wake_at=wake_at,
+        cutover_at=slept_at - timedelta(days=1),
+        parked=parked,
+        release="v1.0.0",
+        limit_usd="40.00",
+        status=0,
+        host_update=HostUpdate.OK,
+    )
