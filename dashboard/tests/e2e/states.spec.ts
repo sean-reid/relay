@@ -13,7 +13,8 @@ import {
 const RUNS = `${urls.api}/runs?*`;
 let ids: Awaited<ReturnType<typeof seedDefault>>;
 
-test.beforeEach(async () => {
+test.beforeEach(async ({ page }) => {
+  await realPollInterval(page);
   ids = await seedDefault();
 });
 
@@ -88,7 +89,6 @@ test("a server error shows the API's sentence", async ({ page }) => {
 });
 
 test("polling honours Retry-After after a 429", async ({ page }) => {
-  await realPollInterval(page);
   await page.clock.install();
   let hits = 0;
   await injectApi(
