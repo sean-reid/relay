@@ -36,5 +36,8 @@ check "the beat runs only while the worker is active" grep -qx 'ExecCondition=/u
 check "a lock held for 30 minutes does not exhaust the start limit" test \
   "$(($(sed -n 's/^RestartSec=//p' relay-worker.service) * $(sed -n 's/^StartLimitBurst=//p' relay-worker.service)))" -ge 1800
 check "the failsafe has a timer" test -f relay-failsafe.timer
+check "the metadata block runs after Docker and again when it restarts" grep -qx 'PartOf=docker.service' relay-imds-block.service
+check "the metadata block is enabled by bootstrap" grep -q 'relay-imds-block.service' bootstrap.sh
+check "the metadata block is installed by the host sync" grep -q 'relay-imds-block)' relay-sync-host
 
 finish

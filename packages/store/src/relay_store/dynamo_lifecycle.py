@@ -1,6 +1,7 @@
 """The lifecycle record in the DynamoDB table.
 
-The record is the item `LIFECYCLE` under the partition key `STORE`. It carries no index
+The record is the item `LIFECYCLE` under the partition key `LIFECYCLE`, a partition of its own so
+that a role can be allowed to write it and nothing else in the table. It carries no index
 attribute, and no query reads it, so run listing and every run's own queries never see it. The
 item holds the record as JSON beside its `version` and the `token` of the write that stored
 it. A change is one transaction, compare-and-set on the token and the record text of the write
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
 
     from relay_store.dynamo import DynamoRecords
 
-PARTITION = "STORE"
+PARTITION = "LIFECYCLE"
 SORT_KEY = "LIFECYCLE"
 UNCHANGED = "#token = :token AND #record = :record"
 

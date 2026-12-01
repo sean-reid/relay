@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Drops container traffic to the instance metadata address in Docker's DOCKER-USER chain; safe to run again.
+set -euo pipefail
+
+IMDS=169.254.169.254
+CHAIN=DOCKER-USER
+
+main() {
+  if iptables -C "$CHAIN" -d "$IMDS" -j DROP 2>/dev/null; then
+    return 0
+  fi
+  iptables -I "$CHAIN" 1 -d "$IMDS" -j DROP
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"

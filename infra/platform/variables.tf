@@ -201,3 +201,76 @@ variable "month_limit_usd" {
     error_message = "month_limit_usd must be a non-negative decimal such as 250.00, with up to 9 digits on each side of the point."
   }
 }
+
+variable "worker_enabled" {
+  description = "Create the worker machine and everything around it: network, instance, data volume, roles, parameters, the lifecycle function and its schedule. False creates none of it. Setting it back to false after an apply plans to destroy all of that, and the data volume's prevent_destroy stops the plan; take the volume out of the state first (tofu state rm) if you mean to keep it."
+  type        = bool
+  default     = false
+}
+
+variable "worker_instance_type" {
+  description = "Instance type of the worker, an arm64 type. t4g.large is 2 vCPU and 8 GB. Changing it later resizes the stopped instance in place."
+  type        = string
+  default     = "t4g.large"
+
+  validation {
+    condition     = can(regex("^[a-z]+[0-9]+g[a-z]*[.][a-z0-9]+$", var.worker_instance_type))
+    error_message = "worker_instance_type must be a Graviton (arm64) type such as t4g.large."
+  }
+}
+
+variable "worker_release" {
+  description = "Full commit SHA (40 lowercase hex characters) of this repository that the worker's first boot installs; the boot checks out exactly that commit and powers off if HEAD differs. It is also the first value of /relay/host/release. Required when worker_enabled is true. Afterwards the owner changes the parameter by hand, and later updates on the box accept a tag or a SHA there."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.worker_release == "" || can(regex("^[0-9a-f]{40}$", var.worker_release))
+    error_message = "worker_release must be a full commit SHA, 40 lowercase hex characters."
+  }
+
+  validation {
+    condition     = !var.worker_enabled || var.worker_release != ""
+    error_message = "worker_enabled needs worker_release, the commit SHA to run."
+  }
+}
+
+variable "worker_availability_zone" {
+  description = "Zone for the worker's subnet, instance and data volume, such as us-west-2a. Empty takes the first zone of the region."
+  type        = string
+  default     = ""
+}
+
+variable "worker_month_limit_usd" {
+  description = "First value of /relay/config/month_limit_usd, the spend the worker's loop stops at. The owner changes the parameter by hand afterwards and this variable is ignored."
+  type        = string
+  default     = "5"
+
+  validation {
+    condition     = can(regex("^[0-9]{1,9}([.][0-9]{1,9})?$", var.worker_month_limit_usd))
+    error_message = "worker_month_limit_usd must be a non-negative decimal such as 5 or 12.50."
+  }
+}
+
+variable "budget_usd" {
+  description = "Monthly AWS Budget in USD for the whole account, with an email to owner_email at 80 percent actual and 100 percent forecast. 0 creates none."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.budget_usd >= 0
+    error_message = "budget_usd must be zero or more."
+  }
+}
+
+variable "lifecycle_handler" {
+  description = "Handler of the relay-lifecycle function. The package that provides it is not written yet; this is the infrastructure half of that contract. The function starts the worker when the store has work, on a five-minute schedule and when the API invokes it. It reads RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET and RELAY_TOPIC_ARN, and gets the names of two parameters, RELAY_INSTANCE_ID_PARAMETER and RELAY_MONTH_LIMIT_PARAMETER, which it reads at run time on every invocation, so a replaced instance needs no deploy. The API invokes it with Qualifier live through RELAY_LIFECYCLE_FUNCTION; the API's live alias sees that variable only after scripts/deploy_api.py --republish, and an invoke error must not fail the API request."
+  type        = string
+  default     = "relay_lifecycle.handler.handle"
+}
+
+variable "lifecycle_schedule_enabled" {
+  description = "Let the five-minute schedule invoke the lifecycle function. Leave it false until the function's code is deployed, then set it true."
+  type        = bool
+  default     = false
+}

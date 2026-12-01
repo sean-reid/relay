@@ -39,6 +39,7 @@ resource "aws_lambda_function" "api" {
         RELAY_TOPIC_ARN       = aws_sns_topic.owner.arn
       },
       var.month_limit_usd == null ? {} : { RELAY_MONTH_LIMIT_USD = var.month_limit_usd },
+      var.worker_enabled ? { RELAY_LIFECYCLE_FUNCTION = local.lifecycle_name } : {},
     )
   }
 

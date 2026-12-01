@@ -21,12 +21,17 @@ take_lock() {
   }
 }
 
-aws_region() {
-  [[ -z ${AWS_REGION:-} ]] || return 0
+# Prints one instance metadata value, for example placement/region or instance-id.
+imds_get() {
   local base=http://169.254.169.254/latest token
   token=$(curl -fsS --max-time 3 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' "$base/api/token") || return 1
-  AWS_REGION=$(printf 'X-aws-ec2-metadata-token: %s\n' "$token" |
-    curl -fsS --max-time 3 -H @- "$base/meta-data/placement/region") || return 1
+  printf 'X-aws-ec2-metadata-token: %s\n' "$token" |
+    curl -fsS --max-time 3 -H @- "$base/meta-data/$1"
+}
+
+aws_region() {
+  [[ -z ${AWS_REGION:-} ]] || return 0
+  AWS_REGION=$(imds_get placement/region) || return 1
   export AWS_REGION AWS_DEFAULT_REGION=$AWS_REGION
 }
 

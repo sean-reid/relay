@@ -30,7 +30,7 @@ class LifecycleRecords(Protocol):
     beat, sets `written_at` to its own time whatever it was, and is never refused for a clock.
     `sleep` raises `LifecycleTimeError` for a `Sleep` dated more than `CLOCK_SKEW` from `at`.
     A stored record that does not load raises `DamagedLifecycleError` from every call and is
-    never overwritten. Deleting `lifecycle.json` or the `STORE` / `LIFECYCLE` item is always
+    never overwritten. Deleting `lifecycle.json` or the `LIFECYCLE` / `LIFECYCLE` item is always
     safe: the loop writes the record again.
     """
 

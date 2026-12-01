@@ -82,7 +82,7 @@ def test_the_table_item_carries_no_index_attribute_and_no_index_lists_it(
     write_everything(DynamoLifecycle(dynamo))
     items = dynamo.client.scan(TableName=dynamo.table_name, ConsistentRead=True)["Items"]
     mine = [item for item in items if item["sk"]["S"] == "LIFECYCLE"]
-    assert [item["pk"]["S"] for item in mine] == ["STORE"]
+    assert [item["pk"]["S"] for item in mine] == ["LIFECYCLE"]
     assert set(mine[0]) == {"pk", "sk", "record", "version", "token"}
     indexed: Any = dynamo.client.scan(
         TableName=dynamo.table_name, IndexName="gsi1", ConsistentRead=False
