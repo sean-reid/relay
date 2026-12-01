@@ -1,5 +1,7 @@
 """Errors both stores raise and their callers handle."""
 
+from datetime import datetime
+
 
 class StoreError(Exception):
     pass
@@ -80,4 +82,29 @@ class DamagedControlError(StoreError):
 
 
 class DamagedOutboxError(StoreError):
+    pass
+
+
+class LoopLockHeldError(StoreError):
+    """Another loop holds the store's loop lock, and it has not expired."""
+
+    def __init__(self, host: str, started_at: datetime, expires_at: datetime) -> None:
+        super().__init__(
+            f"another loop holds the store lock: {host}, started {started_at.isoformat()}, "
+            f"expires {expires_at.isoformat()}"
+        )
+        self.host = host
+        self.started_at = started_at
+        self.expires_at = expires_at
+
+
+class LoopLockLostError(StoreError):
+    """The loop lock is no longer this holder's: another loop took it after it expired."""
+
+
+class LoopLockTimeError(StoreError):
+    """A call is dated before the lock's last write by more than the clock bound."""
+
+
+class DamagedLoopLockError(StoreError):
     pass

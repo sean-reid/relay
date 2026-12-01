@@ -12,6 +12,7 @@ from relay_store.clients import Limits, dynamodb_client, s3_client, s3_evidence_
 from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
+from relay_store.dynamo_loop_lock import DynamoLoopLock
 from relay_store.dynamo_outbox import DynamoOutbox
 from relay_store.dynamo_stack import DynamoStack
 from relay_store.errors import StoreError
@@ -20,8 +21,10 @@ from relay_store.evidence_s3 import S3Evidence
 from relay_store.inputs import Inputs
 from relay_store.local import LocalStore, default_root
 from relay_store.local_control import LocalControl
+from relay_store.local_loop_lock import LocalLoopLock
 from relay_store.local_outbox import LocalOutbox
 from relay_store.local_stack import LocalStack
+from relay_store.loop_lock import LoopLock
 from relay_store.outbox import OutboxRecords
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
@@ -46,6 +49,7 @@ class Backend:
     stack: StackRecords
     control: ControlRecords
     outbox: OutboxRecords
+    loop_lock: LoopLock
 
 
 def file_backend(root: Path) -> Backend:
@@ -59,6 +63,7 @@ def file_backend(root: Path) -> Backend:
         LocalStack(store),
         LocalControl(store),
         LocalOutbox(store),
+        LocalLoopLock(store),
     )
 
 
@@ -86,6 +91,7 @@ def cloud_backend(
         DynamoStack(records),
         DynamoControl(records),
         DynamoOutbox(records),
+        DynamoLoopLock(records),
     )
 
 
