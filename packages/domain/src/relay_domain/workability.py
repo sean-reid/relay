@@ -60,3 +60,12 @@ def workability_of(
     waiting, resumable, damaged = resumable_in(task_list, questions, damaged_ids)
     held = any(task.state is TaskState.READY for task in task_list)
     return Workability(bool(resumable) or held, waiting, resumable, damaged)
+
+
+def unasked_blocked(
+    tasks: Iterable[TaskRecord], questions: Iterable[Question], damaged_ids: Iterable[str]
+) -> bool:
+    """Whether a blocked task has neither a question nor a damaged one, which only a running
+    loop's healing writes."""
+    asked = {question.task_id for question in questions} | {task_of(i) for i in damaged_ids}
+    return any(t.state is TaskState.BLOCKED and t.task_id not in asked for t in tasks)

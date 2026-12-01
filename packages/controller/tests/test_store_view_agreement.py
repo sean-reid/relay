@@ -27,7 +27,8 @@ from bundle_fixture import seam
 from relay_controller.held import MONTH_ACTOR
 from relay_controller.local import carry
 from relay_domain.control import Wanted
-from relay_domain.states import RunState
+from relay_domain.states import RunState, TaskState
+from relay_domain.tasks import TaskRecord
 from relay_domain.work import Why, month_end
 
 
@@ -271,3 +272,36 @@ def test_a_run_record_that_does_not_load_is_reported_and_counts_as_work(
     assert all(found.damaged == (broken,) for found in agreement.seen)
     assert not any(found.complete for found in agreement.seen)
     assert all(each.store.now for each in agreement.compared)
+
+
+def test_a_blocked_task_with_no_question_is_work_until_the_loop_writes_the_question(
+    shop: Shop, probe: ShopProbe, agreement: Agreement
+) -> None:
+    run = shop.submit("blocked")
+    records = shop.records
+    at = shop.wall()
+
+    def move(record: Any, target: Any) -> Any:
+        return records.advance(record, target, actor=OWNER, at=at, rationale="set up")
+
+    waiting = move(move(records.run(run), RunState.RUNNING), RunState.NEEDS_INPUT)
+    task = TaskRecord(
+        schema_version="1.0",
+        run_id=run,
+        task_id="api",
+        input_revision=waiting.input_revision,
+        state=TaskState.PENDING,
+        version=0,
+        updated_at=at,
+    )
+    records.create(task)
+    move(move(task, TaskState.READY), TaskState.BLOCKED)
+    assert records.questions(run) == ()
+    probe.run(4)
+    first = agreement.compared[0]
+    assert first.store.now
+    assert not first.loop.now
+    assert first.explained == ("unwritten question",)
+    assert [q.task_id for q in records.questions(run) if q.pending] == ["api"]
+    assert not any(each.store.now for each in agreement.compared[2:])
+    assert agreement.reasons() == {"unwritten question"}

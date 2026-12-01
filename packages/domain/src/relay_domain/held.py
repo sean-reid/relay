@@ -21,6 +21,7 @@ __all__ = [
     "month_hold_began",
     "month_of",
     "passed",
+    "stored_month",
 ]
 
 
@@ -68,6 +69,15 @@ def month_of(store: StoreControl | None, now: datetime) -> Month:
     if store is None or month_hold_began(store) is None:
         return Month()
     return Month(True, month_end(now))
+
+
+def stored_month(store: StoreControl | None) -> Month:
+    """The month hold a reader of the store alone can see: the month the hold began in.
+
+    A hold from an earlier month holds nothing, since a loop that is started releases it.
+    """
+    began = None if store is None else month_hold_began(store)
+    return Month() if began is None else Month(True, month_end(began))
 
 
 def hold_spans_of(events: Iterable[Event], store: StoreControl | None, now: datetime) -> Held:

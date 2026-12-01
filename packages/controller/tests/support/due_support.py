@@ -63,12 +63,12 @@ class Probe:
         def cycle(loop: Any) -> Any:
             acted = probe._act()
             began = loop.clock()
+            probe.watch(loop)
             try:
                 before = probe._fresh(loop)
             except Exception:
                 before = None
             probe.taken.clear()
-            probe.watch(loop)
             done = real_cycle(loop)
             probe.log.append(
                 Cycle(began, loop.clock(), before, loop.due(done), list(probe.taken), acted)
@@ -175,10 +175,6 @@ def submit_in_order(shop: Shop, *names: str) -> list[str]:
 
 def request(shop: Shop, run_id: str, wanted: Wanted) -> None:
     shop.backend.control.request(run_id, wanted, OWNER, shop.wall())
-
-
-def in_state(shop: Shop, run_id: str, state: RunState) -> Any:
-    return lambda: shop.state(run_id) is state
 
 
 def month_hook(shop: Shop) -> Callable[[RunRecord, datetime], Hold | None]:
