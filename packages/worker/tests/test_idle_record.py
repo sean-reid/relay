@@ -177,9 +177,19 @@ def test_the_loops_beats_carry_the_process_and_sleeping_beats_come_once_a_minute
     assert later is not None
     assert later.beat is not None
     assert (later.beat.at, later.beat.step) == (at(60), None)
-    now[0] = at(200)
+    in_hook = stepping.model_copy(update={"step": "hold"})
+    now[0] = at(61) + EVERY
+    beats(in_hook)
+    held = backend.lifecycle.read()
+    assert held is not None
+    assert held.beat is not None
+    assert held.beat.step == "hold"
+    now[0] = at(62) + EVERY
+    beats(in_hook)
+    assert backend.lifecycle.read() == held
+    now[0] = at(200) + EVERY
     beats(asleep.model_copy(update={"stopped": True, "idle": True}))
-    assert backend.lifecycle.read() == later
+    assert backend.lifecycle.read() == held
 
 
 def test_a_beat_the_store_refuses_is_said_once_per_kind_and_never_raises(

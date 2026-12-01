@@ -4,7 +4,7 @@ import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from relay_controller.heartbeat import Heartbeat
+from relay_controller.heartbeat import HOLD, Heartbeat
 from relay_domain.lifecycle import Beat
 from relay_store.lifecycle import LifecycleRecords
 
@@ -27,8 +27,8 @@ def beat_of(heartbeat: Heartbeat, at: datetime) -> Beat:
 class LifeBeats:
     """Writes a beat for each heartbeat the loop writes, from the loop's own thread.
 
-    A beat is written at each step and at the end of each cycle, and while the loop sleeps at most
-    once every `EVERY`. A heartbeat marked stopped is not a beat. A write that fails never reaches
+    A beat is written at each step and at the end of each cycle, and while the loop sleeps or asks a
+    hook about a run at most once every `EVERY`. A heartbeat marked stopped is not a beat. A write that fails never reaches
     the loop; each kind of failure is told to `say` once.
     """
 
@@ -48,8 +48,8 @@ class LifeBeats:
         if heartbeat.stopped:
             return
         now = self._clock()
-        sleeping = heartbeat.sleeping_until is not None
-        if sleeping and self._last is not None and now - self._last < EVERY:
+        slow = heartbeat.sleeping_until is not None or heartbeat.step == HOLD
+        if slow and self._last is not None and now - self._last < EVERY:
             return
         self._last = now
         try:
