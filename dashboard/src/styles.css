@@ -98,27 +98,44 @@ a {
 }
 
 .page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 18px 4px 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  padding: 18px 0 10px;
 }
 
-.page-title {
-  min-width: 0;
-}
-
-.page-title h1 {
+.page-header h1 {
   font-size: 24px;
   font-weight: 700;
   overflow-wrap: anywhere;
+}
+
+.page-header .btn.quiet {
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink2);
+}
+
+.page-header .sub {
+  grid-column: 1 / -1;
 }
 
 .sub {
   color: var(--ink2);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+.sub.account {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-header .back {
+  grid-column: 1 / -1;
 }
 
 .back {
@@ -280,7 +297,7 @@ a.card:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 0 4px 14px;
+  padding: 0 0 14px;
 }
 
 .chip {
@@ -399,37 +416,37 @@ a.card:hover {
   margin-top: 8px;
 }
 
-.page-actions {
+.store-bar {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.header-slot:empty {
-  display: none;
-}
-
-.header-slot .btn {
-  min-height: 44px;
-  padding: 6px 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  color: var(--ink2);
   font-size: 14px;
-  font-weight: 500;
 }
 
-.hold-area {
-  display: flex;
+.store-bar p {
+  min-width: 0;
+}
+
+.store-bar.hold {
+  color: var(--ink);
+}
+
+.store-bar.month {
   flex-direction: column;
   align-items: flex-end;
 }
 
-.hold-area > .btn {
-  width: auto;
-  min-width: 120px;
-  margin-bottom: 4px;
-}
-
-.hold-area > .notice {
-  align-self: stretch;
+.store-bar .btn {
+  flex: none;
+  min-height: 44px;
+  margin: 0;
+  padding: 6px 16px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 500;
 }
 
 .banner.hold {
@@ -439,10 +456,6 @@ a.card:hover {
   background: color-mix(in srgb, var(--warn) 16%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--surface));
   font-size: 14px;
-}
-
-.banner.hold .btn {
-  width: 100%;
 }
 
 .banner {

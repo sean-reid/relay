@@ -26,9 +26,20 @@ export interface StoreSwitch {
   /** Takes what a read found, unless a request answered after that read began. A read that failed
    * is undefined and leaves the last good value in place. */
   read: (token: number, control: StoreControl | undefined) => void;
-  /** Pause all, which the screen places by its width, the banner and any error beside it, and the
-   * words for assistive technology. */
-  area: (now: number) => { action: HTMLElement | null; rest: Child[]; said: string | null };
+  /** The store bar, any error under it, and the words for assistive technology. */
+  area: (now: number) => { bar: HTMLElement | null; rest: Child[]; said: string | null };
+}
+
+function storeBar(text: string, button: HTMLElement, hold?: string): HTMLElement {
+  return h(
+    "div",
+    {
+      class: hold === undefined ? "store-bar" : `store-bar ${hold}`,
+      "data-key": hold === undefined ? undefined : "hold",
+    },
+    h("p", {}, text),
+    button,
+  );
 }
 
 /** Pause all and Resume all for the Runs screen: one switch, one request at a time. */
@@ -92,24 +103,25 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
       const said = storeAnnouncement(lastView, view);
       lastView = view;
       const rest: Child[] = [];
-      let action: HTMLElement | null = null;
-      if (view.kind === "open" || view.kind === "month") {
-        action = actionButton("Pause all", "pause-all", () => void act(true), sending);
-      }
-      if (view.kind === "held") {
-        rest.push(
-          h(
-            "div",
-            { class: "banner hold", "data-key": "hold" },
-            h("p", {}, heldLine(view.since, now)),
-            actionButton("Resume all", "resume-all", () => void act(false), sending, {
-              primary: true,
-            }),
-          ),
+      let bar: HTMLElement | null = null;
+      if (view.kind === "open") {
+        bar = storeBar(
+          "Runs are working",
+          actionButton("Pause all", "pause-all", () => void act(true), sending),
+        );
+      } else if (view.kind === "held") {
+        bar = storeBar(
+          heldLine(view.since, now),
+          actionButton("Resume all", "resume-all", () => void act(false), sending, {
+            primary: true,
+          }),
+          "hold",
         );
       } else if (view.kind === "month") {
-        rest.push(
-          h("div", { class: "banner hold", "data-key": "hold" }, h("p", {}, monthLine(view.since))),
+        bar = storeBar(
+          monthLine(view.since),
+          actionButton("Pause all", "pause-all", () => void act(true), sending),
+          "hold month",
         );
       }
       if (error !== null) {
@@ -118,7 +130,7 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
         notice.dataset["key"] = "switch-error";
         rest.push(notice);
       }
-      return { action, rest, said };
+      return { bar, rest, said };
     },
   };
 }
