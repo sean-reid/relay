@@ -11,6 +11,7 @@ import type {
   RunEvent,
   RunItem,
   StoreControl,
+  WorkerStatus,
 } from "./types.ts";
 import {
   budget,
@@ -24,6 +25,7 @@ import {
   storeControl,
 } from "./validate.ts";
 import { answerResult, questionPage } from "./validate-questions.ts";
+import { workerStatus } from "./validate-worker.ts";
 
 export type ApiErrorKind =
   | "network"
@@ -241,6 +243,11 @@ export class Api {
       eventPage,
       signal,
     );
+  }
+
+  /** What the worker is doing, as the store's lifecycle record shows it. */
+  worker(signal?: AbortSignal): Promise<WorkerStatus> {
+    return this.call("/worker", workerStatus, signal);
   }
 
   budget(month: string | null, signal?: AbortSignal): Promise<Budget> {

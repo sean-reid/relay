@@ -114,6 +114,13 @@ def queue_run(
     owner: Owner,
     key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> JSONResponse:
+    queued = _submit(body, stores, owner, key)
+    if queued.created:
+        stores.nudge()
+    return _answer(queued)
+
+
+def _submit(body: RunRequest, stores: Stores, owner: Owner, key: str) -> Submission:
     try:
         _KEY.validate_python(key)
     except ValidationError:
@@ -124,8 +131,7 @@ def queue_run(
     sha = body.content_sha256
     if body.upload_id is None:
         index = stores.inputs.index(sha)
-        queued = stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
-        return _answer(queued)
+        return stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
     try:
         declared = stores.inputs.declared(body.upload_id)
         if declared.content_sha256 != sha:
@@ -137,14 +143,14 @@ def queue_run(
         done = stores.records.existing(key, sha)
         if done is None:
             raise error from None
-        return _answer(Submission(done, False))
+        return Submission(done, False)
     try:
         queued = stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
     except IdempotencyConflictError:
         _drop(stores, body.upload_id)
         raise
     _drop(stores, body.upload_id)
-    return _answer(queued)
+    return queued
 
 
 def _answer(queued: Submission) -> JSONResponse:

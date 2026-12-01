@@ -12,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from relay_api.app import create_app
 from relay_api.auth import Authenticate
+from relay_api.nudge import make_nudge
 from relay_domain.money import Usd
 from relay_store.backend import WORK, open_backend
 from relay_store.clients import Limits
@@ -61,7 +62,9 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         backend.inputs,
         backend.evidence,
         backend.control,
+        backend.lifecycle,
         authenticate,
         version("relay-api"),
         month_limit_usd=limit,
+        nudge=make_nudge(environ),
     )
