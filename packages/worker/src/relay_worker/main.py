@@ -112,7 +112,8 @@ def _parser() -> argparse.ArgumentParser:
         "finished runs are published. Needs RELAY_PROVIDER_API_KEY. Runs wait while Docker is "
         "away. SIGTERM interrupts the attempt in progress and exits 130; the first Ctrl-C lets "
         "it finish and then stops, a second interrupts it. Exits 3 when the gateway stops serving, "
-        "2 when it refuses to start. When the month's limit is reached the whole store is "
+        "2 when it refuses to start, 4 when another loop took over the store, 5 when it could not "
+        "confirm the store lock, 11 when another loop already holds the store lock. When the month's limit is reached the whole store is "
         "paused until the next UTC month, or until you start again with a larger "
         "--month-limit-usd.",
     )
@@ -161,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
                 identity=args.commit_as,
                 candidate_scan=parse_command(args.candidate_scan),
                 control=backend.control,
+                loop_lock=backend.loop_lock,
             )
         lines = attempt_lines(backend.records, backend.evidence, record.run_id)
     except KeyboardInterrupt:

@@ -3,6 +3,10 @@ from pathlib import Path
 import pytest
 from control_fixture import control as control
 from control_fixture import rival as rival
+from lifecycle_fixture import lifecycle as lifecycle
+from lifecycle_fixture import rival_lifecycle as rival_lifecycle
+from loop_lock_fixture import lock as lock
+from loop_lock_fixture import rival_lock as rival_lock
 from outbox_fixture import outbox as outbox
 from outbox_fixture import rival_outbox as rival_outbox
 
