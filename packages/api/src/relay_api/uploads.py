@@ -115,7 +115,8 @@ def queue_run(
     key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> JSONResponse:
     queued = _submit(body, stores, owner, key)
-    stores.nudge()
+    if queued.created:
+        stores.nudge()
     return _answer(queued)
 
 

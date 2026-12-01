@@ -26,15 +26,19 @@ def lambda_client() -> Any:
 
 def make_nudge(environ: Mapping[str, str], client: Any = None) -> Nudge:
     """A function that invokes the starter without waiting for it, or `nothing` when the
-    environment names no function. Every failure is logged once as a warning and dropped."""
+    environment names no function. The client is built on the first call, so a client that
+    cannot be built never stops the API starting. Every failure is logged once as a warning and
+    dropped."""
     name = environ.get(FUNCTION, "")
     if not name:
         return nothing
-    lambdas = client or lambda_client()
+    built = [client]
 
     def nudge() -> None:
         try:
-            lambdas.invoke(
+            if built[0] is None:
+                built[0] = lambda_client()
+            built[0].invoke(
                 FunctionName=name,
                 Qualifier=QUALIFIER,
                 InvocationType="Event",

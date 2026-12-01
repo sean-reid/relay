@@ -26,7 +26,8 @@ def request_publish(run_id: str, body: PublishBody, stores: Stores, owner: Owner
     asked = stores.records.request_publish(
         run.model_copy(update={"version": body.expected_version}), actor, datetime.now(UTC)
     )
-    stores.nudge()
+    if asked.created:
+        stores.nudge()
     payload: dict[str, Any] = {
         "run": run.model_dump(mode="json"),
         "publish_request": asked.request.model_dump(mode="json"),

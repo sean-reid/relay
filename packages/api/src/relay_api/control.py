@@ -27,14 +27,14 @@ def _ask(
 ) -> JSONResponse:
     run = known_record(stores, run_id)
     decided = stores.control.request(run.run_id, wanted, _actor(owner), datetime.now(UTC))
-    if nudge:
+    if nudge and decided.changed:
         stores.nudge()
     return JSONResponse(control_view(decided.control, run.state), 202 if decided.changed else 200)
 
 
 def _hold(paused: bool, stores: Stores, owner: Owner) -> JSONResponse:
     decided = stores.control.set_store(paused, _actor(owner), datetime.now(UTC))
-    if not paused:
+    if not paused and decided.changed:
         stores.nudge()
     return JSONResponse(decided.control.model_dump(mode="json"), 202 if decided.changed else 200)
 

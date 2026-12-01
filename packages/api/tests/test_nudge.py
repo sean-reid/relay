@@ -15,6 +15,7 @@ from local_api import counting, local_api
 from api_server import call
 from bundle_fixture import Bundle
 from records_fixture import T0, move, submit_run
+from relay_api import nudge as nudge_module
 from relay_api.nudge import FUNCTION, make_nudge
 from relay_api.nudge import lambda_client as real_client
 from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
@@ -136,6 +137,67 @@ def test_pausing_a_run_or_the_store_never_nudges(
     assert call(api, idp, "POST", f"/runs/{run_id}/pause").status_code == 202
     assert call(api, idp, "POST", "/control/pause").status_code == 202
     assert calls == []
+
+
+def test_a_request_that_changes_nothing_never_nudges(
+    served: Served, idp: FakeIdp, bundle: Bundle
+) -> None:
+    api, _, store, calls = served
+    run_id = queued_run(store, bundle)
+    assert call(api, idp, "POST", f"/runs/{run_id}/cancel").status_code == 202
+    assert calls == [1]
+    assert call(api, idp, "POST", f"/runs/{run_id}/cancel").status_code == 200
+    assert call(api, idp, "POST", "/control/resume").status_code == 200
+    assert calls == [1]
+
+
+def test_a_replayed_submit_never_nudges_again(served: Served, idp: FakeIdp, bundle: Bundle) -> None:
+    api, _, store, calls = served
+    sha = bundle.store_in(store)
+    body, key = {"content_sha256": sha}, {"Idempotency-Key": "k"}
+    assert call(api, idp, "POST", "/runs", json=body, headers=key).status_code == 201
+    assert call(api, idp, "POST", "/runs", json=body, headers=key).status_code == 200
+    assert calls == [1]
+
+
+def test_a_repeated_publish_request_never_nudges_again(
+    served: Served, idp: FakeIdp, bundle: Bundle
+) -> None:
+    api, _, store, calls = served
+    run_id = queued_run(store, bundle)
+    version = publishing(store, run_id)
+    path = f"/runs/{run_id}/publish"
+    assert call(api, idp, "POST", path, json={"expected_version": version}).status_code == 202
+    assert call(api, idp, "POST", path, json={"expected_version": version}).status_code == 200
+    assert calls == [1]
+
+
+def test_a_client_that_cannot_be_built_does_not_stop_the_app_or_the_write(
+    tmp_path: Path,
+    idp: FakeIdp,
+    bundle: Bundle,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken() -> None:
+        raise ValueError("no region")
+
+    monkeypatch.setattr(nudge_module, "lambda_client", broken)
+    nudge = make_nudge({FUNCTION: "starter"})
+    with local_api(tmp_path / "store", idp, nudge) as (api, _, store):
+        sha = bundle.store_in(store)
+        sent = call(
+            api,
+            idp,
+            "POST",
+            "/runs",
+            json={"content_sha256": sha},
+            headers={"Idempotency-Key": "k"},
+        )
+        assert (sent.status_code, sent.json()["created"]) == (201, True)
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        "could not nudge the starter: ValueError"
+    ]
 
 
 def test_resuming_the_store_nudges_once(served: Served, idp: FakeIdp) -> None:
