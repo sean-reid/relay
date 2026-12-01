@@ -38,7 +38,12 @@ fake_aws() {
   cat >"$FAKEBIN/aws" <<'EOF'
 #!/bin/bash
 echo "aws $*" >>"$CALLS"
+if [[ " $* " != *" --region "* && -z ${AWS_REGION:-}${AWS_DEFAULT_REGION:-} ]]; then
+  echo "You must specify a region. You can also configure your region by running aws configure." >&2
+  exit 253
+fi
 if [[ $1 == sns && $2 == publish ]]; then
+  [[ -f $SSM/.sns-slow ]] && sleep 30
   if [[ -f $SSM/.sns-broken ]]; then
     echo "Could not connect to the endpoint URL" >&2
     exit 255

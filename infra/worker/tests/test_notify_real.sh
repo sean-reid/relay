@@ -5,14 +5,16 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 sandbox
 
-REAL_AWS=$(PATH=${PATH#"$FAKEBIN":} command -v aws) || {
-  echo "the AWS command line is not installed, skipped"
+# RELAY_REQUIRE_AWS_CLI=1 turns a skip into a failure, so CI cannot pass without this check.
+skip() {
+  echo "SKIPPED test_notify_real.sh: $1"
+  [[ ${RELAY_REQUIRE_AWS_CLI:-} == 1 ]] && exit 1
   exit 0
 }
-"$REAL_AWS" --version 2>&1 | grep -qE '^aws-cli/2\.(1[3-9]|[2-9][0-9])' || {
-  echo "the AWS command line is too old to take AWS_ENDPOINT_URL, skipped"
-  exit 0
-}
+
+REAL_AWS=$(PATH=${PATH#"$FAKEBIN":} command -v aws) || skip "the AWS command line is not installed"
+"$REAL_AWS" --version 2>&1 | grep -qE '^aws-cli/2\.(1[3-9]|[2-9][0-9])' ||
+  skip "the AWS command line is older than 2.13 and ignores AWS_ENDPOINT_URL"
 
 # ssm answers from the parameter files; every other call reaches the real command line.
 cat >"$FAKEBIN/aws" <<EOF

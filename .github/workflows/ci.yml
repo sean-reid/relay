@@ -123,6 +123,8 @@ jobs:
         working-directory: .
       - name: test the worker host scripts
         if: matrix.dir == 'infra/bootstrap'
+        env:
+          RELAY_REQUIRE_AWS_CLI: "1"
         run: infra/worker/tests/run.sh
         working-directory: .
       - name: verify the worker host units
