@@ -16,7 +16,6 @@ const config = {
   issuer: "https://issuer.example",
   clientId: "client-1",
   scopes: "openid email",
-  pollIntervalMs: 15_000,
 };
 
 class Store implements KeyValue {

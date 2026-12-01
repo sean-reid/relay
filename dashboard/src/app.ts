@@ -174,7 +174,6 @@ export class App {
       visibility: documentVisibility,
       timers: this.deps.timers,
       now: this.deps.now,
-      intervalMs: this.deps.config.pollIntervalMs,
     });
     this.badgePoller = poller;
     poller.start();
@@ -226,7 +225,6 @@ export class App {
       visibility: documentVisibility,
       timers,
       now,
-      pollIntervalMs: config.pollIntervalMs,
       email: state.kind === "signedIn" ? state.email : "",
       reportWaiting: (count) => {
         this.reportWaiting(count);

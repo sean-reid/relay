@@ -283,7 +283,6 @@ export function runsScreen(ctx: Ctx): Screen {
     visibility: ctx.visibility,
     timers: ctx.timers,
     now: ctx.now,
-    intervalMs: ctx.pollIntervalMs,
   });
 
   render();

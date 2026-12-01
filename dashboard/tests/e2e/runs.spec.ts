@@ -1,14 +1,5 @@
 import { addFinished, seedDefault, seedEmpty, seedPaged, seedWide } from "./backend.ts";
-import {
-  advanceUntil,
-  expect,
-  expectAccessible,
-  quiesce,
-  realPollInterval,
-  shot,
-  signIn,
-  test,
-} from "./helpers.ts";
+import { advanceUntil, expect, expectAccessible, quiesce, shot, signIn, test } from "./helpers.ts";
 
 test("runs are grouped as needs you, active, finished, each with a text label", async ({
   page,
@@ -165,7 +156,6 @@ test("a new run shows up on the next poll without a reload", async ({ page }) =>
 
 test("polling pauses while the page is hidden and resumes when it is shown", async ({ page }) => {
   await seedDefault();
-  await realPollInterval(page);
   await page.clock.install();
   await signIn(page);
   let runsRequests = 0;

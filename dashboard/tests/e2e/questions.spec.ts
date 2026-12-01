@@ -1,13 +1,5 @@
 import { runWorked, seedEmpty, seedManyQuestions, seedQuestions, type Asked } from "./backend.ts";
-import {
-  advanceUntil,
-  advanceUntilRequest,
-  expect,
-  quiesce,
-  signIn,
-  test,
-  realPollInterval,
-} from "./helpers.ts";
+import { advanceUntil, advanceUntilRequest, expect, quiesce, signIn, test } from "./helpers.ts";
 import {
   SENT,
   DROPPED,
@@ -28,8 +20,7 @@ import {
 
 let ids: Asked;
 
-test.beforeEach(async ({ page }) => {
-  await realPollInterval(page);
+test.beforeEach(async () => {
   ids = await seedQuestions();
 });
 

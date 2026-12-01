@@ -12,7 +12,6 @@ import {
   expect,
   expectAccessible,
   quiesce,
-  realPollInterval,
   shot,
   signIn,
   test,
@@ -135,7 +134,6 @@ test("a run with more than 200 events shows the newest first", async ({ page }) 
 
 test("a caught-up poll makes one events request and appends only what is new", async ({ page }) => {
   const long = await seedLong();
-  await realPollInterval(page);
   await page.clock.install();
   await signIn(page, `/runs/${long}`);
   const history = page.locator(".timeline li");

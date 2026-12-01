@@ -39,7 +39,9 @@ function posts(page: Page): Request[] {
   return seen;
 }
 
-test("the button shows for a publishing run, no other @layout", async ({ page }, info) => {
+test("the button shows for a run that is publishing and for no other @layout", async ({
+  page,
+}, info) => {
   await signIn(page, `/runs/${ids.publishing}`);
   const button = publish(page);
   await expect(button).toBeVisible();
@@ -59,7 +61,9 @@ test("the button shows for a publishing run, no other @layout", async ({ page },
   }
 });
 
-test("Publish asks in place, Cancel puts the button back @layout", async ({ page }, info) => {
+test("pressing Publish asks in place, and Cancel puts the button back @layout", async ({
+  page,
+}, info) => {
   const sent = posts(page);
   await signIn(page, `/runs/${ids.publishing}`);
   await publish(page).click();
@@ -137,7 +141,9 @@ test("confirming records the request, and the pull request link appears once it 
   );
 });
 
-test("a failure shows its problem and Try again retries @layout", async ({ page }, info) => {
+test("a failed attempt shows its problem, and Try again asks once more @layout", async ({
+  page,
+}, info) => {
   await page.clock.install();
   const sent = posts(page);
   await publisherTakesBranch(ids.publishing);

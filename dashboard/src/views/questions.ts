@@ -268,13 +268,7 @@ export function questionsScreen(ctx: Ctx): Screen {
     }
   };
 
-  const poller = new Poller({
-    tick,
-    visibility: ctx.visibility,
-    timers: ctx.timers,
-    now: ctx.now,
-    intervalMs: ctx.pollIntervalMs,
-  });
+  const poller = new Poller({ tick, visibility: ctx.visibility, timers: ctx.timers, now: ctx.now });
   render();
   poller.start();
   let handle: unknown = null;

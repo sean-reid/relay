@@ -1,20 +1,10 @@
 import { idpMode, idpReset, seedDefault, startApi, stopApi, urls } from "./backend.ts";
-import {
-  bearerOf,
-  expect,
-  injectApi,
-  quiesce,
-  realPollInterval,
-  shot,
-  signIn,
-  test,
-} from "./helpers.ts";
+import { bearerOf, expect, injectApi, quiesce, shot, signIn, test } from "./helpers.ts";
 
 const RUNS = `${urls.api}/runs?*`;
 let ids: Awaited<ReturnType<typeof seedDefault>>;
 
-test.beforeEach(async ({ page }) => {
-  await realPollInterval(page);
+test.beforeEach(async () => {
   ids = await seedDefault();
 });
 

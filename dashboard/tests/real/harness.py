@@ -54,7 +54,6 @@ CONTROL_PORT = int(os.environ.get("E2E_CONTROL_PORT", "47176"))
 LOOPBACK = "127.0.0.1"
 DASHBOARD_URL = f"http://localhost:{DASHBOARD_PORT}"
 API_URL = f"http://localhost:{API_PORT}"
-POLL_INTERVAL_MS = int(os.environ.get("E2E_POLL_INTERVAL_MS", "500"))
 MONTH_LIMIT = "5.00"
 CACHED = ("default", "spend", "unusable")
 SCOPES = "openid email relay-api/runs:read relay-api/runs:write"
@@ -384,7 +383,6 @@ def dashboard_handler(stack: Stack) -> type[BaseHTTPRequestHandler]:
                         "authUrl": stack.idp.url,
                         "clientId": CLIENT_ID,
                         "scopes": SCOPES,
-                        "pollIntervalMs": POLL_INTERVAL_MS,
                     }
                 ).encode()
                 self._send(200, body, "application/json", "no-store")
