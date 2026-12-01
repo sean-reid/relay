@@ -1,0 +1,30 @@
+"""The Lambda entry point: the owner topic's messages to the owner's phone."""
+
+import functools
+import os
+from typing import Any
+
+import boto3
+from botocore.config import Config
+
+from relay_domain.pushover import PUSHOVER
+from relay_notify.service import Notifier
+
+TOKEN_PARAMETER = "RELAY_PUSHOVER_TOKEN_PARAMETER"
+USER_PARAMETER = "RELAY_PUSHOVER_USER_PARAMETER"
+BASE_URL = "RELAY_PUSHOVER_BASE_URL"
+
+
+@functools.cache
+def notifier() -> Notifier:
+    ssm = boto3.client("ssm", config=Config(connect_timeout=2, read_timeout=5))
+    return Notifier(
+        ssm,
+        os.environ[TOKEN_PARAMETER],
+        os.environ[USER_PARAMETER],
+        base_url=os.environ.get(BASE_URL, PUSHOVER),
+    )
+
+
+def handle(event: dict[str, Any], context: object = None) -> None:
+    notifier().process(event)

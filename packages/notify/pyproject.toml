@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-notify"
+dynamic = ["version"]
+description = "Posts the owner topic's messages to the owner's phone through Pushover"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "boto3==1.44.12",
+]
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_notify"]
+
+[tool.hatch.version]
+source = "regex"
+path = "../../version.txt"
+pattern = '(?P<version>\S+)'
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "../../version.txt" }]

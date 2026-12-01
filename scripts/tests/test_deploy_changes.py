@@ -19,6 +19,7 @@ NONE = {"dashboard": False, "api": False}
         (["dashboard/src/main.ts"], NONE | {"dashboard": True}),
         (["scripts/deploy_dashboard.py"], NONE | {"dashboard": True}),
         (["packages/api/src/relay_api/app.py"], NONE | {"api": True}),
+        (["packages/notify/src/relay_notify/handler.py"], NONE | {"api": True}),
         (["packages/store/src/relay_store/s3.py"], NONE | {"api": True}),
         (["packages/domain/src/relay_domain/run.py"], NONE | {"api": True}),
         (["uv.lock"], NONE | {"api": True}),
@@ -68,7 +69,10 @@ def test_the_api_prefixes_cover_every_package_the_zip_holds() -> None:
     match = re.search(r"for package in ([a-z ]+); do", script)
     assert match
     built = set(match.group(1).split())
-    assert _workspace_dependencies("api", {"api"}) == built
+    assert (
+        _workspace_dependencies("api", {"api"}) | _workspace_dependencies("notify", {"notify"})
+        == built
+    )
     for package in built:
         assert f"packages/{package}/" in deploy_changes.PREFIXES["api"]
 
