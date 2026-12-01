@@ -1,18 +1,12 @@
 #!/usr/bin/env bash
-# The failure notice and the disk check send one fixed message and keep credentials off argument lists.
+# The failure notice and the disk check publish one fixed message to the owner topic and hold no credential.
 set -uo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 sandbox
 
-export PUSHOVER_API_TOKEN=tokenSECRET1111 PUSHOVER_USER_KEY=userSECRET2222
-export RELAY_PUSHOVER_URL=https://pushover.invalid/1/messages.json
+param "$NOTICE_PARAMETER" "$TOPIC"
 
-fake curl <<'EOF'
-cat >>"$T/curl-stdin"
-[[ -f $T/curl-fails ]] && exit 7
-exit 0
-EOF
 fake df <<'EOF'
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 100 %s 100 %s%% /data\n' "$(cat "$T/used")" "$(cat "$T/used")"
 EOF
@@ -26,44 +20,50 @@ fake docker <<<'exit 0'
 
 mkdir -p "$RELAY_DATA/releases/abc123"
 ln -s "$RELAY_DATA/releases/abc123" "$RELAY_DATA/current"
-sends() { grep -c 'curl' "$CALLS" || true; }
+sends() { notices; }
+published() { grep '^aws sns publish' "$CALLS" | tail -1; }
 
+check "the environment file does not exist" test ! -e "$RELAY_RUN_DIR/env"
 "$WORKER_DIR/relay-notify" relay-update-code.service
 check "a failure notice is sent" test "$(sends)" -eq 1
-check "the notice names the unit" grep -q 'relay-update-code.service' "$T/curl-stdin"
-check "the notice names the release" grep -q 'release abc123' "$T/curl-stdin"
-check "the notice reaches the Pushover address" called "https://pushover.invalid/1/messages.json"
-check "the notice is bounded to five seconds" called "--max-time 5"
-for secret in "$PUSHOVER_API_TOKEN" "$PUSHOVER_USER_KEY"; do
-  check "no argument holds $secret" not grep -q "$secret" "$CALLS"
-  check "the credentials travel on stdin" grep -q "$secret" "$T/curl-stdin"
-done
-
-: >"$T/curl-stdin"
-"$WORKER_DIR/relay-notify" relay-worker.service
-check "a worker failure says the worker is not running" grep -q 'so the worker is not running on release abc123' "$T/curl-stdin"
-check "a worker failure does not claim the worker starts" not grep -q 'starts on' "$T/curl-stdin"
-: >"$T/curl-stdin"
-"$WORKER_DIR/relay-notify" relay-fetch-secrets.service
-check "a secrets failure names its unit" grep -q 'relay-fetch-secrets.service failed' "$T/curl-stdin"
+check "the notice names the unit" grep -q 'relay-update-code.service' <<<"$(published)"
+check "the notice names the release" grep -q 'release abc123' <<<"$(published)"
+check "the notice goes to the topic in the parameter" grep -q -- "--topic-arn $TOPIC " <<<"$(published)"
+check "the subject is the title" grep -q -- '--subject relay host update failed ' <<<"$(published)"
+check "the message is marked a relay notice" grep -q '"relay.kind":{"DataType":"String","StringValue":"notice"}' <<<"$(published)"
+check "the message is not urgent" grep -q '"relay.urgent":{"DataType":"String","StringValue":"false"}' <<<"$(published)"
+check "the publish is bounded to five seconds" grep -q -- '--cli-connect-timeout 5 --cli-read-timeout 5' <<<"$(published)"
+check "the topic is read from its parameter" called "ssm get-parameter --name $NOTICE_PARAMETER"
 
 : >"$CALLS"
-touch "$T/curl-fails"
-"$WORKER_DIR/relay-notify" relay-update-os.service
-check "a failed send still exits zero" test $? -eq 0
-rm "$T/curl-fails"
+"$WORKER_DIR/relay-notify" relay-worker.service
+check "a worker failure says the worker is not running" grep -q 'so the worker is not running on release abc123' <<<"$(published)"
+check "a worker failure does not claim the worker starts" not grep -q 'starts on' <<<"$(published)"
+: >"$CALLS"
+"$WORKER_DIR/relay-notify" relay-fetch-secrets.service
+check "a secrets failure names its unit" grep -q 'relay-fetch-secrets.service failed' <<<"$(published)"
+
+: >"$CALLS"
+touch "$SSM/.sns-broken"
+"$WORKER_DIR/relay-notify" relay-update-os.service 2>"$T/err"
+check "a failed publish still exits zero" test $? -eq 0
+check "a failed publish is logged" grep -q "notice not sent" "$T/err"
+rm "$SSM/.sns-broken"
+
+: >"$CALLS"
+rm "$SSM/_relay_config_notice_topic_arn"
+"$WORKER_DIR/relay-notify" relay-update-os.service 2>"$T/err"
+status=$?
+check "a missing topic parameter publishes nothing" test "$(sends)" -eq 0
+check "a missing topic parameter still exits zero" test $status -eq 0
+check "a missing topic parameter is logged" grep -q "no notice topic" "$T/err"
+param "$NOTICE_PARAMETER" "$TOPIC"
 
 : >"$CALLS"
 "$WORKER_DIR/relay-notify" 'bad;name'
 status=$?
 check "a bad unit name sends nothing" test "$(sends)" -eq 0
 check "a bad unit name still exits zero" test $status -eq 0
-
-: >"$CALLS"
-PUSHOVER_API_TOKEN='' "$WORKER_DIR/relay-notify" relay-update-os.service
-status=$?
-check "no credentials sends nothing" test "$(sends)" -eq 0
-check "no credentials still exits zero" test $status -eq 0
 
 : >"$CALLS"
 echo 70 >"$T/used"

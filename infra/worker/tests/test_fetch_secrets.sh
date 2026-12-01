@@ -31,20 +31,17 @@ export RELAY_BOOT_ID_FILE=$T/boot_id
 echo 5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f >"$RELAY_BOOT_ID_FILE"
 
 PROVIDER=sk-provider-SECRET-1111
-PUSHOVER_TOKEN=tokenSECRET2222
-PUSHOVER_USER=userSECRET3333
 PEM=$'-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKSECRETKEYBODY\n-----END RSA PRIVATE KEY-----'
 
 param /relay/secrets/provider-api-key "$PROVIDER"
 param /relay/secrets/github-app-id 424242
-param /relay/secrets/pushover-api-token "$PUSHOVER_TOKEN"
-param /relay/secrets/pushover-user-key "$PUSHOVER_USER"
 param /relay/secrets/github-app-key "$PEM"
 param /relay/config/table_name relay-main
 param /relay/config/inputs_bucket relay-inputs-abc
 param /relay/config/evidence_bucket relay-evidence-abc
 param /relay/config/month_limit_usd 40
 param /relay/config/region eu-west-2
+param "$NOTICE_PARAMETER" "$TOPIC"
 param /relay/config/dashboard_url https://dash.example.net
 param /relay/config/commit_as 'Sean "S" Reid <sean@example.net>'
 
@@ -67,11 +64,14 @@ check "the env file sets the scratch root" grep -qx "RELAY_WORK=\"$RELAY_DATA/wo
 check "the env file names the machine for the loop lock" grep -qx 'RELAY_HOST_ID="i-0123456789abcdef0"' "$RELAY_RUN_DIR/env"
 check "the env file names the boot for the loop lock" grep -qx 'RELAY_BOOT_ID="5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f"' "$RELAY_RUN_DIR/env"
 check "the metadata token goes on stdin, not an argument" not grep -q token-abc "$CALLS"
+check "the env file names the owner topic" grep -qx "RELAY_NOTICE_TOPIC_ARN=\"$TOPIC\"" "$RELAY_RUN_DIR/env"
+check "the env file holds no Pushover value" not grep -q PUSHOVER "$RELAY_RUN_DIR/env"
+check "the Pushover parameters are never read" not called "pushover"
 check "the env file sets the store" grep -qx 'RELAY_TABLE_NAME="relay-main"' "$RELAY_RUN_DIR/env"
 check "the env file escapes quotes" grep -qxF 'RELAY_COMMIT_AS="Sean \"S\" Reid <sean@example.net>"' "$RELAY_RUN_DIR/env"
 check "the env file holds no private key text" not grep -q BEGIN "$RELAY_RUN_DIR/env"
 
-for secret in "$PROVIDER" "$PUSHOVER_TOKEN" "$PUSHOVER_USER" MIIBOgIBAAJBAKSECRETKEYBODY; do
+for secret in "$PROVIDER" MIIBOgIBAAJBAKSECRETKEYBODY; do
   check "the output omits $secret" not grep -q "$secret" "$T/out"
   check "no aws argument holds $secret" not grep -q "$secret" "$CALLS"
 done
@@ -102,7 +102,7 @@ run
 check "optional parameters may be absent" test $? -eq 0
 check "an absent dashboard url is not written" not grep -q RELAY_DASHBOARD_URL "$RELAY_RUN_DIR/env"
 
-for missing in secrets/provider-api-key secrets/github-app-key secrets/pushover-user-key config/table_name config/region; do
+for missing in secrets/provider-api-key secrets/github-app-key config/notice_topic_arn config/table_name config/region; do
   file=$SSM/_relay_$(printf %s "$missing" | tr / _)
   saved=$(cat "$file")
   rm "$file"
@@ -114,6 +114,18 @@ for missing in secrets/provider-api-key secrets/github-app-key secrets/pushover-
   check "missing $missing writes no env file" test ! -e "$RELAY_RUN_DIR/env"
   printf '%s\n' "$saved" >"$file"
 done
+
+file=$SSM/_relay_secrets_provider-api-key
+saved=$(cat "$file")
+rm "$file"
+rm -f "$RELAY_RUN_DIR/env"
+run
+: >"$CALLS"
+"$WORKER_DIR/relay-notify" relay-fetch-secrets.service 2>"$T/err"
+check "a failed fetch leaves no env file" test ! -e "$RELAY_RUN_DIR/env"
+check "the failed fetch still reaches the owner topic" test "$(notices)" -eq 1
+check "the notice names the fetch unit" grep -q 'relay-fetch-secrets.service failed' "$CALLS"
+printf '%s\n' "$saved" >"$file"
 
 touch "$SSM/_relay_config_commit_as.error"
 rm -f "$RELAY_RUN_DIR/env"

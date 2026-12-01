@@ -4,6 +4,5 @@ Description=relay worker failsafe
 
 [Service]
 Type=oneshot
-EnvironmentFile=-/run/relay/env
 ExecStart=/usr/local/sbin/relay-failsafe
 TimeoutStartSec=60

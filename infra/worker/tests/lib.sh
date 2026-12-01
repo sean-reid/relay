@@ -38,6 +38,14 @@ fake_aws() {
   cat >"$FAKEBIN/aws" <<'EOF'
 #!/bin/bash
 echo "aws $*" >>"$CALLS"
+if [[ $1 == sns && $2 == publish ]]; then
+  if [[ -f $SSM/.sns-broken ]]; then
+    echo "Could not connect to the endpoint URL" >&2
+    exit 255
+  fi
+  echo message-id
+  exit 0
+fi
 [[ $1 == ssm && $2 == get-parameter ]] || exit 2
 name=$4
 file=$SSM/$(printf %s "$name" | tr / _)
@@ -58,6 +66,14 @@ exit 254
 EOF
   chmod +x "$FAKEBIN/aws"
 }
+
+# shellcheck disable=SC2034
+TOPIC=arn:aws:sns:eu-west-2:123456789012:relay-owner
+# shellcheck disable=SC2034
+NOTICE_PARAMETER=/relay/config/notice_topic_arn
+
+# The number of notices published so far.
+notices() { grep -c '^aws sns publish' "$CALLS" || true; }
 
 param() { printf '%s\n' "$2" >"$SSM/$(printf %s "$1" | tr / _)"; }
 

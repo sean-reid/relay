@@ -34,7 +34,7 @@ main() {
     log "the worker is down but keep_awake is set"
     return 0
   fi
-  pushover "relay worker is down" "The worker has not run for $((DOWN_AFTER / 60)) minutes, so the box is powering off."
+  send_notice "relay worker is down" "The worker has not run for $((DOWN_AFTER / 60)) minutes, so the box is powering off."
   rm -f "$SINCE"
   systemctl poweroff --no-block
 }

@@ -3,7 +3,7 @@
 RELAY_STATE_DIR=${RELAY_STATE_DIR:-/var/lib/relay}
 RELAY_RUN_DIR=${RELAY_RUN_DIR:-/run/relay}
 RELAY_DATA=${RELAY_DATA:-/data/relay}
-PUSHOVER_URL=${RELAY_PUSHOVER_URL:-https://api.pushover.net/1/messages.json}
+NOTICE_TOPIC_PARAMETER=/relay/config/notice_topic_arn
 
 log() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
 
@@ -57,16 +57,17 @@ ssm_get() {
   printf '%s\n' "$value"
 }
 
-# Sends one Pushover message. The credentials travel on curl's standard input, never its arguments.
-pushover() {
-  local title=$1 message=$2
-  [[ ${PUSHOVER_API_TOKEN:-} =~ ^[A-Za-z0-9]+$ && ${PUSHOVER_USER_KEY:-} =~ ^[A-Za-z0-9]+$ ]] || {
-    log "no Pushover credentials, notice not sent"
+# Publishes one notice to the owner topic, which forwards it to the phone. The topic comes from its
+# own parameter, not the environment file, so a notice goes out even when the secrets fetch failed.
+send_notice() {
+  local title=$1 message=$2 arn
+  arn=$(ssm_get "$NOTICE_TOPIC_PARAMETER") || {
+    log "no notice topic, notice not sent"
     return 0
   }
-  printf 'form-string = "token=%s"\nform-string = "user=%s"\nform-string = "title=%s"\nform-string = "message=%s"\n' \
-    "$PUSHOVER_API_TOKEN" "$PUSHOVER_USER_KEY" "$title" "$message" |
-    curl -fsS --max-time 5 -o /dev/null -K - "$PUSHOVER_URL" || log "notice not sent"
+  aws sns publish --topic-arn "$arn" --subject "$title" --message "$message" \
+    --message-attributes '{"relay.kind":{"DataType":"String","StringValue":"notice"},"relay.urgent":{"DataType":"String","StringValue":"false"}}' \
+    --cli-connect-timeout 5 --cli-read-timeout 5 --output text --query MessageId >/dev/null || log "notice not sent"
   return 0
 }
 

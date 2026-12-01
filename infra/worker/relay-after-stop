@@ -37,7 +37,7 @@ kept_awake() {
   now=$(date +%s)
   [[ -f $NOTICED ]] && last=$(<"$NOTICED")
   if ((now - last >= NOTICE_GAP)); then
-    pushover "relay is holding awake" "The keep_awake setting cannot be read ($KEEP_AWAKE_KIND), so the box is staying on."
+    send_notice "relay is holding awake" "The keep_awake setting cannot be read ($KEEP_AWAKE_KIND), so the box is staying on."
     echo "$now" >"$NOTICED"
   fi
   ((count < MAX_UNREADABLE))
