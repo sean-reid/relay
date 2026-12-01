@@ -93,7 +93,7 @@ output "lifecycle_role_arn" {
 }
 
 output "controller_role_arn" {
-  description = "Role the controller and worker assume."
+  description = "Role the controller assumes. The worker machine has its own instance role."
   value       = aws_iam_role.controller.arn
 }
 

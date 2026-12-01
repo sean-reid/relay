@@ -441,6 +441,21 @@ a.card:hover {
   align-items: flex-end;
 }
 
+.worker-note {
+  margin-bottom: 8px;
+  color: var(--ink2);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.worker-note.warn {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--surface));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 16%, var(--surface));
+  color: var(--ink);
+}
+
 .store-bar .btn {
   flex: none;
   min-height: 44px;

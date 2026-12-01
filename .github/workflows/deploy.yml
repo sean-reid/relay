@@ -167,6 +167,16 @@ jobs:
           FUNCTION: ${{ secrets.RELAY_API_FUNCTION_NAME }}
           API_URL: ${{ secrets.RELAY_API_URL }}
         run: uv run --no-sync python scripts/deploy_api.py --zip dist/relay-api.zip --function "$FUNCTION" --check-url "${API_URL%/}/health"
+      - name: deploy the lifecycle function
+        if: needs.gate.outputs.api == 'true'
+        env:
+          FUNCTION: ${{ secrets.RELAY_LIFECYCLE_FUNCTION_NAME }}
+        run: |
+          if [ -z "$FUNCTION" ]; then
+            echo "::notice::RELAY_LIFECYCLE_FUNCTION_NAME is empty, so the worker stack is off and there is no lifecycle function to deploy"
+            exit 0
+          fi
+          uv run --no-sync python scripts/deploy_api.py --zip dist/relay-api.zip --function "$FUNCTION"
       - name: write the dashboard settings
         if: needs.gate.outputs.dashboard == 'true'
         env:

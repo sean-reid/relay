@@ -1,0 +1,136 @@
+{
+  "$defs": {
+    "AlertKind": {
+      "enum": [
+        "no_heartbeat",
+        "start_failed",
+        "update_failed"
+      ],
+      "title": "AlertKind",
+      "type": "string"
+    },
+    "SleepReason": {
+      "enum": [
+        "idle",
+        "month",
+        "owner"
+      ],
+      "title": "SleepReason",
+      "type": "string"
+    },
+    "WorkerAlert": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/AlertKind"
+        }
+      },
+      "required": [
+        "kind",
+        "at"
+      ],
+      "title": "WorkerAlert",
+      "type": "object"
+    },
+    "WorkerState": {
+      "enum": [
+        "working",
+        "asleep",
+        "silent",
+        "none"
+      ],
+      "title": "WorkerState",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The worker's state, and only the facts that state has.\n\n`working` has `since` and may have `step`. `asleep` has `since` and `reason`, and `wake_at`\nwhen the loop named one. `silent` has `last_seen`. `none` has nothing. Any state may carry\nthe `alert` the record holds.",
+  "properties": {
+    "alert": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorkerAlert"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "last_seen": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Last Seen"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SleepReason"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "since": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Since"
+    },
+    "state": {
+      "$ref": "#/$defs/WorkerState"
+    },
+    "step": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Step"
+    },
+    "wake_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Wake At"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "title": "WorkerStatus",
+  "type": "object"
+}

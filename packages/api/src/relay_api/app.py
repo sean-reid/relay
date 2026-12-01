@@ -6,10 +6,12 @@ from relay_api import errors
 from relay_api.auth import Authenticate
 from relay_api.deps import Services
 from relay_api.guard import REQUEST_SECONDS, Guard
+from relay_api.nudge import Nudge, nothing
 from relay_api.routes import router
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
+from relay_store.lifecycle import LifecycleRecords
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
 
@@ -19,10 +21,12 @@ def create_app(
     inputs: Inputs,
     evidence: EvidenceStore,
     control: ControlRecords,
+    lifecycle: LifecycleRecords,
     authenticate: Authenticate,
     version: str,
     request_seconds: float = REQUEST_SECONDS,
     month_limit_usd: str | None = None,
+    nudge: Nudge = nothing,
 ) -> FastAPI:
     """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read."""
     if not isinstance(inputs, S3Inputs):
@@ -35,7 +39,15 @@ def create_app(
         openapi_url=None,
     )
     app.state.services = Services(
-        records, inputs, evidence, control, authenticate, version, month_limit_usd
+        records,
+        inputs,
+        evidence,
+        control,
+        lifecycle,
+        authenticate,
+        version,
+        month_limit_usd,
+        nudge,
     )
     errors.install(app)
     app.add_middleware(Guard, authenticate=authenticate, request_seconds=request_seconds)

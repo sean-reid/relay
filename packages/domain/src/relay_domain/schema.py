@@ -25,6 +25,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.stacking import MilestoneRecord, StackRecord
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord
+from relay_domain.worker_status import WorkerStatus
 
 PUBLISHED: dict[str, type[BaseModel]] = {
     "run-manifest": RunManifest,
@@ -50,6 +51,7 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "store-control": StoreControl,
     "delivery": Delivery,
     "lifecycle-record": LifecycleRecord,
+    "worker-status": WorkerStatus,
 }
 
 

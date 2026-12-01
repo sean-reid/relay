@@ -182,3 +182,37 @@ describe("run detail with a control", () => {
     warn.mockRestore();
   });
 });
+
+describe("the worker status call", () => {
+  const status = {
+    state: "asleep",
+    since: "2026-12-01T10:00:00Z",
+    step: null,
+    wake_at: null,
+    reason: "idle",
+    last_seen: null,
+    alert: { kind: "start_failed", at: "2026-12-01T10:05:00Z" },
+  };
+
+  it("reads the status with a GET", async () => {
+    const { api, sent } = recording(status, 200);
+    const read = await api.worker();
+    expect(read.state).toBe("asleep");
+    expect(read.alert?.kind).toBe("start_failed");
+    expect(sent[0]?.url).toBe("https://api.example/worker");
+    expect(sent[0]?.init.method).toBe("GET");
+  });
+
+  it.each([
+    ["a state it does not know", { ...status, state: "dreaming" }],
+    ["a reason it does not know", { ...status, reason: "bored" }],
+    ["a time that is a number", { ...status, since: 3 }],
+    ["an alert without a time", { ...status, alert: { kind: "start_failed" } }],
+    ["no object at all", []],
+  ])("refuses %s", async (_name, body) => {
+    const failure = await recording(body, 200)
+      .api.worker()
+      .catch((error: unknown) => error);
+    expect((failure as ApiError).kind).toBe("malformed");
+  });
+});

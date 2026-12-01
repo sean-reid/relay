@@ -1,4 +1,5 @@
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -201,3 +202,52 @@ def test_the_api_goes_out_checked_and_before_the_dashboard_that_calls_it() -> No
 def test_a_dispatch_for_a_commit_behind_main_fails_the_gate() -> None:
     script = next(s["run"] for s in steps(GATE) if s.get("id") == "decide")
     assert re.search(r'workflow_dispatch \]; then\s+echo "::error::\$SHA is not the tip', script)
+
+
+def lifecycle_step() -> dict[str, Any]:
+    return next(s for s in steps(DEPLOY) if s.get("name") == "deploy the lifecycle function")
+
+
+def run_lifecycle_step(tmp_path: Path, function: str) -> tuple[int, str, str]:
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "uv").write_text('#!/bin/sh\necho "uv $*" >> "$CALLS"\n')
+    (fake / "uv").chmod(0o755)
+    calls = tmp_path / "calls"
+    env = {"PATH": f"{fake}:/usr/bin:/bin", "FUNCTION": function, "CALLS": str(calls)}
+    done = subprocess.run(
+        ["bash", "-e", "-c", lifecycle_step()["run"]],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+    )
+    return done.returncode, done.stdout, calls.read_text() if calls.exists() else ""
+
+
+def test_the_lifecycle_function_gets_the_api_zip_after_the_api_and_before_the_dashboard() -> None:
+    names = [s.get("name", "") for s in steps(DEPLOY)]
+    assert names.index("deploy the API") < names.index("deploy the lifecycle function")
+    assert names.index("deploy the lifecycle function") < names.index("deploy the dashboard")
+    step = lifecycle_step()
+    assert step["if"] == "needs.gate.outputs.api == 'true'"
+    assert step["env"] == {"FUNCTION": "${{ secrets.RELAY_LIFECYCLE_FUNCTION_NAME }}"}
+    assert "--check-url" not in step["run"]
+    assert "--zip dist/relay-api.zip" in step["run"]
+
+
+def test_an_empty_function_name_says_so_and_succeeds(tmp_path: Path) -> None:
+    code, out, calls = run_lifecycle_step(tmp_path, "")
+    assert code == 0
+    assert "::notice::" in out
+    assert "worker stack is off" in out
+    assert calls == ""
+
+
+def test_a_named_function_is_deployed_with_the_same_zip(tmp_path: Path) -> None:
+    code, _, calls = run_lifecycle_step(tmp_path, "relay-lifecycle")
+    assert code == 0
+    assert calls == (
+        "uv run --no-sync python scripts/deploy_api.py --zip dist/relay-api.zip "
+        "--function relay-lifecycle\n"
+    )

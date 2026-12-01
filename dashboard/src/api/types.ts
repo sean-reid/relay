@@ -236,3 +236,21 @@ export interface AnswerResult {
   question: Question;
   drops: boolean;
 }
+
+export type WorkerState = "working" | "asleep" | "silent" | "none";
+export type SleepReason = "idle" | "month" | "owner";
+
+export interface WorkerAlert {
+  kind: string;
+  at: string;
+}
+
+export interface WorkerStatus {
+  state: WorkerState;
+  since: string | null;
+  step: string | null;
+  wake_at: string | null;
+  reason: SleepReason | null;
+  last_seen: string | null;
+  alert: WorkerAlert | null;
+}

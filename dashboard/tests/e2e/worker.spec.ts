@@ -1,0 +1,231 @@
+import type { Locator, Page } from "@playwright/test";
+import { seedEmpty, seedPublish, workerIs, type WorkerSetting } from "./backend.ts";
+import { expectNoSideScroll } from "./control-parts.ts";
+import {
+  advanceUntil,
+  expect,
+  expectAccessible,
+  injectApi,
+  quiesce,
+  shot,
+  signIn,
+  test,
+} from "./helpers.ts";
+
+const CLOCK = "\\d{2}:\\d{2}";
+const line = (page: Page): Locator => page.locator(".worker-line");
+const note = (page: Page): Locator => page.locator(".worker-note");
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+async function box(locator: Locator): Promise<Box> {
+  const found = await locator.boundingBox();
+  if (found === null) throw new Error("the element is not on screen");
+  return found;
+}
+
+const FIVE_MINUTES = "Worker is asleep. It starts within about five minutes.";
+
+const STATES: [string, WorkerSetting, RegExp][] = [
+  ["working", { state: "working", step: "carry" }, /^Worker is running: working on a run$/],
+  ["asleep-idle", { state: "asleep" }, /^Worker is asleep: nothing to do$/],
+  [
+    "asleep-until",
+    { state: "asleep", wakeInMinutes: 90 },
+    new RegExp(`^Worker is asleep until .*${CLOCK}$`),
+  ],
+  [
+    "asleep-month",
+    { state: "asleep", reason: "month" },
+    /^Worker is asleep until the month turns$/,
+  ],
+  ["asleep-owner", { state: "asleep", reason: "owner" }, /^Worker is asleep until you act$/],
+  ["silent", { state: "silent" }, new RegExp(`^Worker has not answered since .*${CLOCK}$`)],
+  [
+    "alert",
+    { state: "silent", alert: "no_heartbeat" },
+    new RegExp(
+      `^Worker has not answered since .*${CLOCK}\\. The worker stopped reporting and an alert was raised at .*${CLOCK}\\.$`,
+    ),
+  ],
+];
+
+test.describe("with no run to start", () => {
+  test.beforeEach(async () => {
+    await seedEmpty();
+  });
+
+  for (const [name, setting, text] of STATES) {
+    test(`the worker line for ${name} reads right and passes the accessibility scan`, async ({
+      page,
+    }) => {
+      await workerIs(setting);
+      await signIn(page);
+      await expect(note(page)).toHaveText(text);
+      await expect(line(page)).toHaveAttribute("role", "status");
+      await expect(line(page)).toHaveAttribute("aria-live", "polite");
+      await expectAccessible(page);
+    });
+  }
+
+  test("a worker that never ran, and a failed read, show no line and no error", async ({
+    page,
+  }) => {
+    await workerIs({ state: "none" });
+    await signIn(page);
+    await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
+    await expect(note(page)).toHaveCount(0);
+    expect((await box(line(page))).height).toBe(0);
+
+    await workerIs({ state: "working" });
+    await injectApi(page, (url) => url.pathname === "/worker", 500, {
+      error: { code: "store_unavailable", message: "The store did not answer." },
+    });
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
+    await expect(page.getByText("No runs yet")).toBeVisible();
+    await expect(note(page)).toHaveCount(0);
+    await expect(page.locator(".banner")).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("the line follows the worker on the page's own poll", async ({ page }) => {
+    await workerIs({ state: "working" });
+    await page.clock.install();
+    await signIn(page);
+    await expect(note(page)).toHaveText("Worker is running");
+    await workerIs({ state: "asleep", reason: "month" });
+    await advanceUntil(
+      page,
+      async () => (await note(page).textContent()) === "Worker is asleep until the month turns",
+    );
+    await workerIs({ state: "none" });
+    await advanceUntil(page, async () => (await note(page).count()) === 0);
+  });
+
+  test("an unchanged line is not written again, so a screen reader does not repeat it", async ({
+    page,
+  }) => {
+    await workerIs({ state: "silent" });
+    await page.clock.install();
+    await signIn(page);
+    await expect(note(page)).toBeVisible();
+    await page.evaluate(() => {
+      const target = document.querySelector(".worker-line");
+      const seen: number[] = [];
+      Object.assign(window, { workerWrites: seen });
+      new MutationObserver((records) => seen.push(records.length)).observe(target as Node, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+    });
+    for (let poll = 0; poll < 2; poll += 1) {
+      const answered = page.waitForResponse((r) => new URL(r.url()).pathname === "/worker");
+      await page.clock.fastForward(16_000);
+      await answered;
+      await quiesce(page);
+    }
+    expect(
+      await page.evaluate(() => (window as unknown as { workerWrites: number[] }).workerWrites),
+    ).toEqual([]);
+  });
+
+  test("the line sits between the store bar and the chips and leaves the header where it was @layout", async ({
+    page,
+  }) => {
+    const header = async (): Promise<Box[]> => [
+      await box(page.getByRole("heading", { level: 1 })),
+      await box(page.getByRole("button", { name: "Sign out" })),
+      await box(page.getByRole("button", { name: "Pause all", exact: true })),
+      await box(page.locator(".store-bar")),
+    ];
+    await workerIs({ state: "none" });
+    await signIn(page);
+    await expect(page.getByText("Nothing is paused")).toBeVisible();
+    const bare = await header();
+    const chipsBare = await box(page.getByRole("button", { name: "All", exact: true }));
+
+    await workerIs({ state: "silent", alert: "start_failed" });
+    await page.reload();
+    await expect(note(page)).toBeVisible();
+    expect(await header()).toEqual(bare);
+
+    for (const width of [320, page.viewportSize()?.width ?? 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      const shown = await box(note(page));
+      const store = await box(page.locator(".store-bar"));
+      const chips = await box(page.getByRole("button", { name: "All", exact: true }));
+      const main = await box(page.locator(".main"));
+      expect(shown.y).toBeGreaterThanOrEqual(store.y + store.height);
+      expect(chips.y).toBeGreaterThanOrEqual(shown.y + shown.height);
+      expect(shown.x).toBeGreaterThanOrEqual(main.x);
+      expect(shown.x + shown.width).toBeLessThanOrEqual(main.x + main.width);
+      await expectNoSideScroll(page);
+    }
+    expect(chipsBare.height).toBeGreaterThanOrEqual(44);
+  });
+
+  test("a month hold keeps the store bar and adds the line under it @layout", async ({ page }) => {
+    await workerIs({ state: "asleep", reason: "month" });
+    await signIn(page);
+    await expect(page.getByText("The model spending limit")).toBeVisible();
+    await expect(note(page)).toHaveText("Worker is asleep until the month turns");
+    const bar = await box(page.locator(".store-bar"));
+    const shown = await box(note(page));
+    expect(shown.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+    await expectNoSideScroll(page);
+  });
+
+  test("every state, in both themes, is photographed @layout", async ({ page }, info) => {
+    await signIn(page);
+    for (const theme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      for (const [name, setting, text] of STATES) {
+        await seedEmpty();
+        await workerIs(setting);
+        await page.reload();
+        await expect(note(page)).toHaveText(text);
+        await expectAccessible(page);
+        await shot(page, info, `worker-${name}-${theme}`);
+      }
+    }
+  });
+});
+
+test.describe("with runs waiting", () => {
+  test("a run that came after the worker slept says when it starts @layout", async ({
+    page,
+  }, info) => {
+    await seedPublish();
+    await workerIs({ state: "asleep", sleptMinutesAgo: 60 });
+    await signIn(page);
+    await expect(page.locator(".run-card").first()).toBeVisible();
+    await expect(note(page)).toHaveText(FIVE_MINUTES);
+    await expectAccessible(page);
+    await shot(page, info, "worker-asleep-run-waiting-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expectAccessible(page);
+    await shot(page, info, "worker-asleep-run-waiting-dark");
+  });
+
+  test("a run the worker already knew about does not promise a start", async ({ page }) => {
+    await seedPublish();
+    await workerIs({ state: "asleep", sleptMinutesAgo: 0.1 });
+    await signIn(page);
+    await expect(page.locator(".run-card").first()).toBeVisible();
+    await expect(note(page)).toHaveText("Worker is asleep: nothing to do");
+  });
+
+  test("the line for a month hold stays, whatever waits", async ({ page }) => {
+    await seedPublish();
+    await workerIs({ state: "asleep", reason: "month", sleptMinutesAgo: 60 });
+    await signIn(page);
+    await expect(note(page)).toHaveText("Worker is asleep until the month turns");
+  });
+});

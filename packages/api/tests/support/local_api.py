@@ -1,0 +1,61 @@
+"""The real API over the file store, so a route's whole path runs without Docker.
+
+Inputs are the S3 type the app requires with every call handed to the file store, which holds
+the same inputs and answers the same questions.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import create_autospec
+
+from fastapi import FastAPI
+from idp_fixture import CLIENT_ID, FakeIdp
+
+from api_server import RESOURCE, serve
+from relay_api.app import create_app
+from relay_api.bearer import BearerAuth
+from relay_api.nudge import Nudge, nothing
+from relay_store.backend import Backend, file_backend
+from relay_store.local import LocalStore
+from relay_store.s3 import S3Inputs
+
+DELEGATED = ("open_upload", "put", "abandon", "finalize", "index", "manifest", "input_file")
+
+
+def local_backend(root: Path) -> tuple[Backend, LocalStore]:
+    backend = file_backend(root)
+    store = backend.records
+    assert isinstance(store, LocalStore)
+    return backend, store
+
+
+def local_app(backend: Backend, store: LocalStore, idp: FakeIdp, nudge: Nudge = nothing) -> FastAPI:
+    inputs = create_autospec(S3Inputs, instance=True)
+    for name in DELEGATED:
+        getattr(inputs, name).side_effect = getattr(store, name)
+    auth = BearerAuth(idp.issuer, (CLIENT_ID,), RESOURCE, clock=lambda: idp.clock.seconds)
+    return create_app(
+        backend.records,
+        inputs,
+        backend.evidence,
+        backend.control,
+        backend.lifecycle,
+        auth,
+        "test",
+        nudge=nudge,
+    )
+
+
+@contextmanager
+def local_api(
+    root: Path, idp: FakeIdp, nudge: Nudge = nothing
+) -> Iterator[tuple[str, Backend, LocalStore]]:
+    backend, store = local_backend(root)
+    with serve(local_app(backend, store, idp, nudge)) as url:
+        yield url, backend, store
+
+
+def counting() -> tuple[Nudge, list[int]]:
+    calls: list[int] = []
+    return lambda: calls.append(1), calls
