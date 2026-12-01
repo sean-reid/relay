@@ -37,16 +37,39 @@
     },
     "Beat": {
       "additionalProperties": false,
-      "description": "The loop is alive at `at`, on `host`, in `step` when it is in one.",
+      "description": "The loop is alive at `at`, on `host`, in `step` when it is in one.\n\n`started_at`, `cycle`, and `boot` name the loop process and its place in its run, so a\nstale beat is told from a restarted loop.",
       "properties": {
         "at": {
           "format": "date-time",
           "title": "At",
           "type": "string"
         },
+        "boot": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_-]{1,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Boot"
+        },
+        "cycle": {
+          "minimum": 0,
+          "title": "Cycle",
+          "type": "integer"
+        },
         "host": {
           "pattern": "^[A-Za-z0-9_-]{1,63}$",
           "title": "Host",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
           "type": "string"
         },
         "step": {
@@ -76,7 +99,9 @@
       },
       "required": [
         "at",
-        "host"
+        "host",
+        "started_at",
+        "cycle"
       ],
       "title": "Beat",
       "type": "object"
@@ -95,6 +120,7 @@
       "description": "A run the loop left alone, at the run record's `version` of that moment.",
       "properties": {
         "run_id": {
+          "maxLength": 64,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
           "title": "Run Id",
           "type": "string"
@@ -152,6 +178,8 @@
           "type": "string"
         },
         "status": {
+          "maximum": 255,
+          "minimum": 0,
           "title": "Status",
           "type": "integer"
         },

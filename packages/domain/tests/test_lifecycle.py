@@ -65,9 +65,11 @@ def check(
         ({}, True),
         ({"run_version": 4}, False),
         ({"run_version": 2}, False),
-        ({"act": T0 - timedelta(seconds=1)}, True),
-        ({"act": T0}, True),
+        ({"act": T0 - timedelta(microseconds=1)}, True),
+        ({"act": T0}, False),
         ({"act": T0 + timedelta(microseconds=1)}, False),
+        ({"now": T0 - timedelta(microseconds=1)}, False),
+        ({"now": T0}, True),
         ({"now": WAKE - timedelta(microseconds=1)}, True),
         ({"now": WAKE}, False),
         ({"now": WAKE + timedelta(seconds=1)}, False),
@@ -84,6 +86,17 @@ def test_a_parked_run_stays_parked_while_every_condition_holds(
     assert check(**changes) is expected
 
 
+def test_a_naive_time_or_a_cap_of_nothing_is_a_value_error() -> None:
+    with pytest.raises(ValueError, match="now must be timezone-aware"):
+        check(now=datetime(2026, 11, 30, 9, 5))
+    with pytest.raises(ValueError, match="newest_owner_act must be timezone-aware"):
+        check(act=datetime(2026, 11, 30, 9, 5))
+    with pytest.raises(ValueError, match="cap must be more than zero"):
+        check(cap=timedelta(0))
+    with pytest.raises(ValueError, match="cap must be more than zero"):
+        check(cap=timedelta(seconds=-1))
+
+
 def test_one_failed_condition_is_enough() -> None:
     assert not check(run_version=4, act=T0 + timedelta(seconds=1), now=WAKE)
 
@@ -94,6 +107,17 @@ def test_a_sleep_holds_at_most_the_bound_of_parked_runs() -> None:
     over = (*runs, parked(f"0194f5a0-0000-7000-8000-{PARKED_LIMIT:012d}"))
     with pytest.raises(ValidationError):
         sleep(parked=over)
+
+
+def test_a_sleep_may_wake_the_moment_it_sleeps_and_status_spans_a_byte() -> None:
+    assert sleep(wake_at=T0).wake_at == T0
+    assert (sleep(status=0).status, sleep(status=255).status) == (0, 255)
+
+
+def test_a_parked_run_id_is_at_most_64_characters() -> None:
+    assert parked("a" * 64).run_id == "a" * 64
+    with pytest.raises(ValidationError):
+        parked("a" * 65)
 
 
 def test_a_run_is_parked_once() -> None:
@@ -111,6 +135,9 @@ def test_a_run_is_parked_once() -> None:
         {"host_update": "mostly"},
         {"wake_at": datetime(2026, 11, 30, 10, 0)},
         {"note": "free text"},
+        {"status": -1},
+        {"status": 256},
+        {"wake_at": T0 - timedelta(seconds=1)},
     ],
 )
 def test_a_sleep_refuses_what_is_not_a_closed_value(changes: dict[str, Any]) -> None:
@@ -129,13 +156,16 @@ def test_a_release_is_a_commit_or_a_tag(release: str) -> None:
     "fields",
     [
         {"host": "has space"},
+        {"boot": "has space"},
+        {"cycle": -1},
+        {"started_at": datetime(2026, 11, 30, 8, 0)},
         {"host": ""},
         {"step": "Has Capitals"},
         {"stopped": "crashed"},
     ],
 )
 def test_a_beat_refuses_free_text(fields: dict[str, Any]) -> None:
-    base: dict[str, Any] = {"at": T0, "host": "mac"}
+    base: dict[str, Any] = {"at": T0, "host": "mac", "started_at": T0, "cycle": 0}
     with pytest.raises(ValidationError):
         Beat.model_validate(base | fields)
 
@@ -153,7 +183,7 @@ def test_a_record_round_trips_through_json() -> None:
         schema_version="1.0",
         version=2,
         sleep=sleep(),
-        beat=Beat(at=T0, host="mac", step="carry"),
+        beat=Beat(at=T0, host="mac", started_at=T0, cycle=3, boot="boot-1", step="carry"),
         alert=Alert(kind=AlertKind.START_FAILED, at=T0, key="start-1"),
         written_at=T0,
     )
