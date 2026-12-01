@@ -1,18 +1,21 @@
 """The store as the lifecycle function opens it: DynamoDB for records and S3 for manifests."""
 
+import math
 import tempfile
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from relay_domain.manifest import RunManifest
 from relay_store.backend import BUCKET, DYNAMODB_ENDPOINT, S3_ENDPOINT, TABLE, endpoint_override
+from relay_store.budget import clip
 from relay_store.clients import Limits, dynamodb_client, s3_client
 from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
 from relay_store.dynamo_lifecycle import DynamoLifecycle
-from relay_store.errors import StoreError
+from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.lifecycle import LifecycleRecords
 from relay_store.local import MANIFEST_FILE
 from relay_store.records import Records
@@ -40,6 +43,11 @@ class ManifestInputs(S3Inputs):
             raise StoreError(f"the manifest under {content_sha256} is damaged") from error
 
 
+def _within_budget(**_: object) -> None:
+    if clip(math.inf) <= time.monotonic():
+        raise StoreUnavailableError("the time given to read the store ran out")
+
+
 @dataclass(frozen=True)
 class Store:
     records: Records
@@ -64,4 +72,6 @@ def open_store(environ: Mapping[str, str]) -> Store:
         Path(tempfile.gettempdir()) / "relay-lifecycle",
         CALL_SECONDS,
     )
+    for client in (records.client, inputs.client):
+        client.meta.events.register("before-call.*.*", _within_budget)
     return Store(records, inputs, DynamoControl(records), DynamoLifecycle(records))

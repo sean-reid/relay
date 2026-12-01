@@ -405,3 +405,14 @@ def test_a_naive_clock_is_refused() -> None:
 def test_a_stopped_machine_needs_the_views() -> None:
     with pytest.raises(AssertionError):
         decide(STOPPED, None, None, {}, LIMIT, NOW)
+
+
+def test_a_listing_that_could_not_be_read_never_raises_no_heartbeat() -> None:
+    found = decide(SILENT, record(sleep()), views(listed=False), {}, LIMIT, NOW)
+    assert found.notice is None
+    assert decide(SILENT, record(sleep()), views(damaged=(RUN,)), {}, LIMIT, NOW).notice is None
+
+
+def test_a_running_machine_with_no_launch_time_cannot_alarm() -> None:
+    unknown = Instance(State.RUNNING, None)
+    assert decide(unknown, record(sleep()), views(stored()), {}, LIMIT, NOW).notice is None

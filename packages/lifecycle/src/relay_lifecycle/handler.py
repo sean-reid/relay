@@ -11,9 +11,11 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from relay_domain.lifecycle import LifecycleRecord
 from relay_domain.work import NOT_HELD
-from relay_lifecycle.aws import WRONG_STATE, Aws, clients
+from relay_lifecycle.aws import Aws, clients
 from relay_lifecycle.connection import Store, open_store
 from relay_lifecycle.decide import (
     Clear,
@@ -30,13 +32,16 @@ from relay_lifecycle.decide import (
 )
 from relay_lifecycle.parking import newest_owner_acts
 from relay_store.backend import BUCKET, TABLE
-from relay_store.errors import DamagedLifecycleError, StoreError, StoreUnavailableError
+from relay_store.budget import request_budget
+from relay_store.errors import DamagedLifecycleError, StoreError
 from relay_store.work_view import StoreViews, store_views
 
 INSTANCE_PARAMETER = "RELAY_INSTANCE_ID_PARAMETER"
 LIMIT_PARAMETER = "RELAY_MONTH_LIMIT_PARAMETER"
 TOPIC = "RELAY_TOPIC_ARN"
 SOURCES = ("schedule", "api")
+STORE_SECONDS = 12.0
+FAILURES = (StoreError, ValueError, OSError, BotoCoreError)
 LOG = logging.getLogger("relay_lifecycle")
 
 
@@ -54,63 +59,99 @@ def handle(event: Mapping[str, Any], context: Any) -> dict[str, Any]:
 def tick(
     environ: Mapping[str, str], aws: Aws, store: Store, now: datetime, source: str
 ) -> dict[str, Any]:
-    """One look at the instance and the store, and what it led to. Returns what it saw and did."""
+    """One look at the instance and the store, and what it led to. Returns what it saw and did.
+
+    The order is read, decide, start, then alert. A failure of the store ends in an incomplete
+    reading, so a stopped machine still starts, and is raised once the start call was made. A
+    failure to describe the instance starts nothing and is raised at once.
+    """
     for name in (INSTANCE_PARAMETER, LIMIT_PARAMETER, TOPIC, TABLE, BUCKET):
         if not environ.get(name):
             raise StoreError(f"{name} is not set")
-    instance_id = aws.parameter(environ[INSTANCE_PARAMETER])
-    limit = parse_limit(aws.parameter(environ[LIMIT_PARAMETER]))
-    instance = aws.instance(instance_id)
-    record, damaged = _record(store)
-    views, acts = _store(store, instance, record, now)
+    problems: list[Exception] = []
+    try:
+        instance_id = aws.parameter(environ[INSTANCE_PARAMETER])
+        instance = aws.instance(instance_id)
+    except (ClientError, BotoCoreError) as error:
+        _log_problem("instance", error)
+        raise
+    try:
+        limit = parse_limit(aws.parameter(environ[LIMIT_PARAMETER]))
+    except (ClientError, BotoCoreError) as error:
+        _log_problem("limit", error)
+        limit = None
+    with request_budget(STORE_SECONDS):
+        record, trust = _record(store, problems)
+        views, acts = _store(store, instance, record, now, problems)
     decision = decide(instance, record, views, acts, limit, now)
-    notice, started, error = decision.notice, False, None
+    notice = decision.notice if trust == "ok" else None
+    started, refused = False, None
     if decision.start:
         assert instance_id is not None
-        error = aws.start(instance_id)
-        started = error is None
-        if started:
+        result = aws.start(instance_id)
+        refused, started = result.error, result.error is None
+        if started and trust == "ok":
             notice = cleared(record)
-        elif error != WRONG_STATE:
-            text = f"relay worker could not be started: EC2 refused with {error}."
-            notice = failed_start(record, error or "unknown", text, now)
-    if not damaged:
-        _tell(aws, store, environ[TOPIC], notice, now)
+        elif not started and not result.settles and trust == "ok":
+            text = f"relay worker could not be started: EC2 refused with {refused}."
+            notice = failed_start(record, refused or "unknown", text, now)
     facts = _facts(source, instance_id, instance, decision, record, views, limit, now)
     facts |= {
         "started": started,
-        "start_error": error,
+        "start_error": refused,
         "notice": _name(notice),
-        "lifecycle": "damaged" if damaged else "ok",
+        "lifecycle": trust,
+        "problems": [type(problem).__name__ for problem in problems],
     }
     LOG.info(json.dumps(facts, sort_keys=True))
-    if damaged:
-        raise DamagedLifecycleError("the lifecycle record is damaged and cannot be read")
+    _tell(aws, store, environ[TOPIC], notice, now)
+    if problems:
+        raise problems[0]
     return facts
 
 
-def _record(store: Store) -> tuple[LifecycleRecord | None, bool]:
+def _log_problem(what: str, error: Exception) -> None:
+    LOG.error("%s failed: %s: %s", what, type(error).__name__, str(error)[:200])
+
+
+def _record(store: Store, problems: list[Exception]) -> tuple[LifecycleRecord | None, str]:
+    """The lifecycle record and whether it can be trusted: ok, damaged, or unreadable."""
     try:
-        return store.lifecycle.read(), False
-    except DamagedLifecycleError:
-        return None, True
-    except StoreUnavailableError:
-        return None, False
+        return store.lifecycle.read(), "ok"
+    except DamagedLifecycleError as error:
+        problems.append(error)
+        return None, "damaged"
+    except FAILURES as error:
+        _log_problem("record", error)
+        problems.append(error)
+        return None, "unreadable"
 
 
 def _store(
-    store: Store, instance: Instance, record: LifecycleRecord | None, now: datetime
+    store: Store,
+    instance: Instance,
+    record: LifecycleRecord | None,
+    now: datetime,
+    problems: list[Exception],
 ) -> tuple[StoreViews | None, dict[str, datetime | None]]:
-    """The views the decision needs, or None; an unreachable store reads as an unreadable one."""
+    """The views the decision needs, or None. A store that cannot be read gives an incomplete
+    listing, which reads as work."""
     if not needs_views(instance, record, now):
         return None, {}
     try:
         views = store_views(store.records, store.inputs, store.control, now)
-        if record is None or record.sleep is None:
-            return views, {}
-        return views, newest_owner_acts(store.records, store.control, record.sleep, views, now)
-    except StoreUnavailableError:
+    except FAILURES as error:
+        _log_problem("store", error)
+        problems.append(error)
         return StoreViews((), NOT_HELD, listed=False), {}
+    if record is None or record.sleep is None:
+        return views, {}
+    try:
+        return views, newest_owner_acts(store.records, store.control, record.sleep, views, now)
+    except FAILURES as error:
+        _log_problem("owner acts", error)
+        problems.append(error)
+        return views, {}
 
 
 def _tell(aws: Aws, store: Store, topic: str, notice: Notice | None, now: datetime) -> None:

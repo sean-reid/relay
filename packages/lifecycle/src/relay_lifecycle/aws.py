@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import boto3
 from botocore.config import Config
@@ -13,6 +13,14 @@ from relay_lifecycle.decide import Instance, State
 CONFIG = Config(connect_timeout=1, read_timeout=3, retries={"total_max_attempts": 2})
 GONE = {"InvalidInstanceID.NotFound", "InvalidInstanceID.Malformed"}
 WRONG_STATE = "IncorrectInstanceState"
+
+
+class Started(NamedTuple):
+    """What a start call came to. `error` is None when EC2 accepted it. `settles` says the next
+    tick will find out what happened: the machine was already moving, or the answer never came."""
+
+    error: str | None
+    settles: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,15 +52,15 @@ class Aws:
             return Instance(State.NONE)
         return Instance(State(instances[0]["State"]["Name"]), instances[0].get("LaunchTime"))
 
-    def start(self, instance_id: str) -> str | None:
-        """None when the call was accepted, else the error's code."""
+    def start(self, instance_id: str) -> Started:
         try:
             self.ec2.start_instances(InstanceIds=[instance_id])
         except ClientError as error:
-            return _code(error.response["Error"]["Code"])
+            code = _code(error.response["Error"]["Code"])
+            return Started(code, code == WRONG_STATE)
         except BotoCoreError as error:
-            return _code(type(error).__name__)
-        return None
+            return Started(_code(type(error).__name__), True)
+        return Started(None)
 
     def notify(self, topic_arn: str, text: str) -> None:
         self.sns.publish(TopicArn=topic_arn, Message=text)

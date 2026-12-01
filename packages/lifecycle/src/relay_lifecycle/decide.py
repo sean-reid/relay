@@ -126,11 +126,13 @@ def _running(
 ) -> Decision:
     if not needs_views(instance, record, now):
         return Decision(False, Reason.UP, cleared(record))
-    assert views is not None
-    assert instance.launched_at is not None
+    if views is None or instance.launched_at is None:
+        return Decision(False, Reason.UP, cleared(record))
     sleep = None if record is None else record.sleep
     kept, parked = _without_parked(views, sleep, acts, now)
     due = kept.due(sleep.cutover_at if sleep else now, now)
+    if not kept.complete:
+        return Decision(False, Reason.UP, None, due, parked)
     if not due.now:
         return Decision(False, Reason.UP, cleared(record), due, parked)
     key = f"no_heartbeat:{instance.launched_at.strftime('%Y%m%dT%H%M%SZ')}"

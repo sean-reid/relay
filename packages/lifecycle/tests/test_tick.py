@@ -11,7 +11,7 @@ from relay_domain.control import Wanted
 from relay_domain.lifecycle import AlertKind, Beat, HostUpdate, Parked, Sleep, Why
 from relay_domain.work import MONTH_ACTOR
 from relay_lifecycle.connection import open_store
-from relay_store.errors import DamagedLifecycleError
+from relay_store.errors import DamagedLifecycleError, StoreError
 from rig_fixture import Rig
 from s3_server import closed_endpoint
 
@@ -224,8 +224,9 @@ def test_an_unreachable_store_starts_a_stopped_machine(rig: Rig) -> None:
     rig.parameters()
     rig.instance("stopped", LAUNCHED)
     rig.start_accepted()
-    found = rig.tick()
-    assert (found["start"], found["listed"]) == (True, False)
+    with pytest.raises(StoreError):
+        rig.tick()
+    assert "StartInstances" in rig.operations
 
 
 def test_the_log_line_holds_ids_states_and_counts(
