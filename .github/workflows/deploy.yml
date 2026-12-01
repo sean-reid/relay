@@ -1,0 +1,141 @@
+name: deploy
+run-name: deploy ${{ github.event.workflow_run.head_sha || github.sha }}
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.decide.outputs.sha }}
+      dashboard: ${{ steps.decide.outputs.dashboard }}
+      api: ${{ steps.decide.outputs.api }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          flags=$'dashboard=false\napi=false'
+          if [ "$SHA" != "$(git rev-parse origin/main)" ]; then
+            echo "::notice::$SHA is not the tip of main, so the newer commit deploys it"
+          elif [ "$EVENT" = workflow_dispatch ]; then
+            passed="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&status=success&per_page=1" --jq .total_count)"
+            [ "$passed" -gt 0 ] || { echo "::error::CI has not passed on $SHA"; exit 1; }
+            flags="$(python3 scripts/deploy_changes.py --all </dev/null)"
+          else
+            base=""
+            while IFS=$'\t' read -r id title; do
+              deployed="$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '[.jobs[] | select(.name == "deploy" and .conclusion == "success")] | length')"
+              if [ "$deployed" -gt 0 ]; then base="${title#deploy }"; break; fi
+            done < <(gh api "repos/$REPO/actions/workflows/deploy.yml/runs?status=success&per_page=20" --jq '.workflow_runs[] | [.id, .display_title] | @tsv')
+            if [[ "$base" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$base" "$SHA"; then
+              flags="$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$SHA" | python3 scripts/deploy_changes.py)"
+            else
+              flags="$(python3 scripts/deploy_changes.py --all </dev/null)"
+            fi
+          fi
+          echo "$flags" | tee -a "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: gate
+    if: needs.gate.outputs.dashboard == 'true' || needs.gate.outputs.api == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - name: package the API
+        if: needs.gate.outputs.api == 'true'
+        run: scripts/package-api.sh
+      - uses: actions/setup-node@v7
+        if: needs.gate.outputs.dashboard == 'true'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: build the dashboard
+        if: needs.gate.outputs.dashboard == 'true'
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm run build
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.RELAY_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ secrets.RELAY_AWS_REGION }}
+          role-session-name: relay-ci-deploy
+          role-duration-seconds: 3600
+      - name: deploy the API
+        if: needs.gate.outputs.api == 'true'
+        env:
+          FUNCTION: ${{ secrets.RELAY_API_FUNCTION_NAME }}
+        run: uv run python scripts/deploy_api.py --zip dist/relay-api.zip --function "$FUNCTION"
+      - name: write the dashboard settings
+        if: needs.gate.outputs.dashboard == 'true'
+        env:
+          API_URL: ${{ secrets.RELAY_API_URL }}
+          AUTH_URL: ${{ secrets.RELAY_AUTH_URL }}
+          CLIENT_ID: ${{ secrets.RELAY_DASHBOARD_CLIENT_ID }}
+          SCOPES: ${{ secrets.RELAY_API_SCOPES }}
+          BUCKET: ${{ secrets.RELAY_DASHBOARD_BUCKET }}
+          DISTRIBUTION: ${{ secrets.RELAY_DASHBOARD_DISTRIBUTION_ID }}
+        run: |
+          umask 077
+          python3 - "$RUNNER_TEMP/outputs.json" <<'PY'
+          import json, os, sys
+          values = {
+              "api_url": os.environ["API_URL"],
+              "auth_url": os.environ["AUTH_URL"],
+              "dashboard_client_id": os.environ["CLIENT_ID"],
+              "api_scopes": os.environ["SCOPES"].split(),
+              "dashboard_bucket": os.environ["BUCKET"],
+              "dashboard_distribution_id": os.environ["DISTRIBUTION"],
+          }
+          with open(sys.argv[1], "w") as out:
+              json.dump({name: {"value": value} for name, value in values.items()}, out)
+          PY
+      - name: check the dashboard upload
+        if: needs.gate.outputs.dashboard == 'true'
+        run: uv run python scripts/deploy_dashboard.py --outputs "$RUNNER_TEMP/outputs.json" --dry-run
+      - name: deploy the dashboard
+        if: needs.gate.outputs.dashboard == 'true'
+        run: uv run python scripts/deploy_dashboard.py --outputs "$RUNNER_TEMP/outputs.json"

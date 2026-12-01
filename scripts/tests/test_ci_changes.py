@@ -102,16 +102,17 @@ def test_every_tracked_file_belongs_to_a_group_or_needs_no_job() -> None:
         path
         for path in tracked
         if path
-        and path != ".github/workflows/ci.yml"
+        and path not in {".github/workflows/ci.yml", ".github/workflows/deploy.yml"}
         and path not in ci_changes.NO_JOBS
         and not any(path.startswith(ci_changes.PREFIXES[group]) for group in ci_changes.GROUPS)
     )
     assert unknown == []
 
 
-def test_ci_runs_on_pull_requests_weekly_and_by_hand_and_not_on_every_push() -> None:
+def test_ci_runs_on_pull_requests_main_weekly_and_by_hand() -> None:
     triggers = yaml.safe_load(WORKFLOW.read_text("utf-8"))[True]
-    assert set(triggers) == {"pull_request", "schedule", "workflow_dispatch"}
+    assert set(triggers) == {"push", "pull_request", "schedule", "workflow_dispatch"}
+    assert triggers["push"] == {"branches": ["main"]}
     assert triggers["pull_request"] == {"branches": ["main"]}
     assert [entry["cron"] for entry in triggers["schedule"]] == ["17 9 * * 1"]
 
@@ -121,3 +122,9 @@ def test_a_run_with_no_base_commit_turns_every_group_on() -> None:
     script = next(step["run"] for step in steps if step.get("id") == "paths")
     assert "echo .github/workflows/ci.yml | python3 scripts/ci_changes.py" in script
     assert ci_changes.needed([".github/workflows/ci.yml"]) == ALL
+
+
+def test_a_push_diffs_against_the_commit_before_it() -> None:
+    steps = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"]
+    env = next(step["env"] for step in steps if step.get("id") == "paths")
+    assert env["BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
