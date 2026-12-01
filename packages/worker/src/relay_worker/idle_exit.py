@@ -11,6 +11,7 @@ from importlib import metadata
 from pathlib import Path
 
 from relay_controller.idling import IDLE, IdleExit, Sleeping
+from relay_controller.parking import unparked_work
 from relay_domain.lifecycle import RELEASE_PATTERN, HostUpdate, Sleep
 from relay_store.backend import Backend
 from relay_store.evidence import EvidenceStore, FileEvidence
@@ -21,12 +22,18 @@ from relay_worker.evidence_sync import upload_missing
 RELEASE_VARIABLE = "RELAY_RELEASE"
 HOST_UPDATE_VARIABLE = "RELAY_HOST_UPDATE"
 NO_RELEASE = "0.0.0"
+WAKE_TRIES = 3
+WAKE_PAUSE = 2.0
 
 __all__ = ["HOST_UPDATE_VARIABLE", "RELEASE_VARIABLE", "flushing", "idle_exit", "woke"]
 
 
 class LockLostError(Exception):
     """The store's loop lock is no longer held, so no sleep may be recorded."""
+
+
+class WorkAppearedError(Exception):
+    """A run needing the loop appeared after the listing the sleep was decided on."""
 
 
 def release_of(environ: Mapping[str, str], prefix: Path | None = None) -> str:
@@ -50,13 +57,24 @@ def host_update_of(environ: Mapping[str, str]) -> HostUpdate:
 
 
 def woke(
-    lifecycle: LifecycleRecords, clock: Callable[[], datetime], warn: Callable[[str], None]
-) -> None:
-    """Clear the last sleep and beat as the loop starts; a store that refuses is told, not fatal."""
-    try:
-        lifecycle.woke(clock())
-    except Exception as error:
-        warn(f"loop: the lifecycle record was not cleared at the start ({type(error).__name__})")
+    lifecycle: LifecycleRecords,
+    clock: Callable[[], datetime],
+    warn: Callable[[str], None],
+    pause: Callable[[float], None],
+) -> bool:
+    """Clear the last sleep and beat as the loop starts, trying `WAKE_TRIES` times with `pause`
+    between. False when the store still refuses: a sleep left in it would keep runs parked."""
+    for turn in range(WAKE_TRIES):
+        try:
+            lifecycle.woke(clock())
+            return True
+        except Exception as error:
+            warn(
+                f"loop: the lifecycle record was not cleared at the start ({type(error).__name__})"
+            )
+            if turn < WAKE_TRIES - 1:
+                pause(WAKE_PAUSE)
+    return False
 
 
 def flushing(
@@ -95,11 +113,13 @@ def idle_exit(
     month_limit_usd: Decimal,
     flush: Callable[[], None],
     lock_lost: Callable[[datetime], bool],
+    warn: Callable[[str], None] = print,
     environ: Mapping[str, str] = os.environ,
 ) -> IdleExit:
     """The idle exit with the sleep record it writes: the loop's own facts, this process's
     release and limit, and what the host's update units reported. It writes nothing once the
-    store's loop lock is lost."""
+    store's loop lock is lost, and takes the sleep back when the store shows work it does not
+    park, which a run submitted during the flush does."""
 
     def record(sleeping: Sleeping, now: datetime) -> None:
         if lock_lost(now):
@@ -117,5 +137,11 @@ def idle_exit(
             ),
             now,
         )
+        if unparked_work(backend, sleeping.parked, sleeping.cutover_at, now):
+            try:
+                backend.lifecycle.woke(now)
+            except Exception as error:
+                warn(f"loop: the sleep was not taken back ({type(error).__name__})")
+            raise WorkAppearedError("a run needs the loop")
 
     return IdleExit(after, min_uptime, started, flush, record)

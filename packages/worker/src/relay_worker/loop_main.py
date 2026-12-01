@@ -248,7 +248,8 @@ def work_loop(
             contextlib.ExitStack() as stack,
             stopping(stopped, (signal.SIGINT,)),
         ):
-            woke(backend.lifecycle, clock, warn)
+            if not woke(backend.lifecycle, clock, warn, sleep or pause):
+                return NOT_RECORDED
             labels = sandbox_labels(scratch.root)
             swept = True
             try:
@@ -357,6 +358,7 @@ def work_loop(
                         warn,
                     ),
                     lock_lost=store_lock.check,
+                    warn=warn,
                 )
             )
             try:

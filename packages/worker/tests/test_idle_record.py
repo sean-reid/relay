@@ -5,6 +5,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,8 +17,8 @@ from relay_domain.lifecycle import Parked, Why, still_parked
 from relay_store.backend import Backend, file_backend
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_lifecycle import DynamoLifecycle
-from relay_store.errors import DamagedLifecycleError
-from relay_store.local_lifecycle import FILE
+from relay_store.errors import DamagedLifecycleError, StoreUnavailableError
+from relay_store.local_lifecycle import FILE, LocalLifecycle
 from relay_worker import lifecycle_main
 from relay_worker.idle_exit import LockLostError, idle_exit, woke
 
@@ -134,7 +135,7 @@ def test_waking_clears_the_sleep_and_the_old_beat(backend: Backend) -> None:
     assert stored is not None
     assert stored.sleep is not None
     assert stored.beat is not None
-    woke(lifecycle, lambda: at(500), print)
+    woke(lifecycle, lambda: at(500), print, lambda seconds: None)
     cleared = lifecycle.read()
     assert cleared is not None
     assert (cleared.sleep, cleared.beat) == (None, None)
@@ -205,17 +206,40 @@ def test_a_beat_the_store_refuses_is_said_once_per_kind_and_never_raises(
     assert "LifecycleTimeError" in said[0]
 
 
-def test_a_start_that_cannot_clear_a_damaged_record_says_so_and_goes_on(tmp_path: Path) -> None:
+def test_a_start_that_cannot_clear_a_damaged_record_tries_three_times_and_says_so(
+    tmp_path: Path,
+) -> None:
     backend = file_backend(tmp_path / "store")
     backend.scratch.root.mkdir(parents=True)
     (backend.scratch.root / FILE).write_text("{not json")
     said: list[str] = []
-    woke(backend.lifecycle, lambda: at(1), said.append)
-    assert said == [
-        "loop: the lifecycle record was not cleared at the start (DamagedLifecycleError)"
-    ]
+    pauses: list[float] = []
+    assert not woke(backend.lifecycle, lambda: at(1), said.append, pauses.append)
+    line = "loop: the lifecycle record was not cleared at the start (DamagedLifecycleError)"
+    assert said == [line] * 3
+    assert pauses == [2.0, 2.0]
     with pytest.raises(DamagedLifecycleError):
         backend.lifecycle.read()
+
+
+def test_a_start_that_fails_twice_and_then_clears_the_record_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = file_backend(tmp_path / "store")
+    exit_for(backend).record(sleeping(), at(10))
+    real = LocalLifecycle.woke
+    failures = [StoreUnavailableError("away"), StoreUnavailableError("away")]
+
+    def flaky(self: LocalLifecycle, when: datetime) -> Any:
+        if failures:
+            raise failures.pop()
+        return real(self, when)
+
+    monkeypatch.setattr(LocalLifecycle, "woke", flaky)
+    assert woke(backend.lifecycle, lambda: at(20), lambda line: None, lambda seconds: None)
+    stored = backend.lifecycle.read()
+    assert stored is not None
+    assert stored.sleep is None
 
 
 def test_the_one_shot_beat_writes_the_loops_beat_dated_now_when_the_loop_is_alive(

@@ -21,6 +21,7 @@ from relay_store.errors import StoreUnavailableError
 from relay_store.local import LocalStore
 from relay_store.local_lifecycle import LocalLifecycle
 from relay_store.local_loop_lock import LocalLoopLock
+from relay_worker.evidence_sync import upload_missing
 from relay_worker.idle_exit import HOST_UPDATE_VARIABLE, release_of
 from relay_worker.standby import Standby
 
@@ -205,3 +206,54 @@ def test_the_release_is_the_environment_then_the_release_directory_then_the_vers
     assert release_of({"RELAY_RELEASE": "v1.2.3"}, tree / ".venv") == "v1.2.3"
     assert release_of({}, tree / ".venv") == tree.name
     assert release_of({}, tmp_path / "work" / ".venv") == release_of({})
+
+
+def test_a_start_that_cannot_clear_the_record_exits_before_any_cycle(
+    machine: Machine, waiting: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = waiting("one")
+
+    def refused(self: LocalLifecycle, at: datetime) -> Any:
+        raise StoreUnavailableError("the table is away")
+
+    monkeypatch.setattr(LocalLifecycle, "woke", refused)
+    assert idle(machine) == 1
+    assert machine.clock.slept == [2.0, 2.0]
+    assert "run_loop" not in machine.order
+    assert machine.store.run(run_id).state.value == "queued"
+
+
+def test_a_start_that_clears_the_record_on_the_third_try_runs_the_loop(
+    machine: Machine, waiting: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting("one")
+    real = LocalLifecycle.woke
+    failures = [StoreUnavailableError("away"), StoreUnavailableError("away")]
+
+    def flaky(self: LocalLifecycle, at: datetime) -> Any:
+        if failures:
+            raise failures.pop()
+        return real(self, at)
+
+    monkeypatch.setattr(LocalLifecycle, "woke", flaky)
+    assert idle(machine) == 10
+    assert machine.clock.slept[:2] == [2.0, 2.0]
+
+
+def test_a_run_submitted_during_the_flush_takes_the_sleep_back_and_exits_with_a_failure(
+    machine: Machine, waiting: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting("one")
+    real = upload_missing
+    late: list[str] = []
+
+    def submitting(*args: Any, **named: Any) -> Any:
+        late.append(waiting("late"))
+        return real(*args, **named)
+
+    monkeypatch.setattr("relay_worker.idle_exit.upload_missing", submitting)
+    assert idle(machine) == 1
+    record = LocalLifecycle(machine.store).read()
+    assert record is not None
+    assert record.sleep is None
+    assert machine.store.run(late[0]).state.value == "queued"
