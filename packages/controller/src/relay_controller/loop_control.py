@@ -5,16 +5,17 @@ from dataclasses import replace
 from datetime import datetime
 
 from relay_controller.busy import exclusive
-from relay_controller.control import DAMAGED, DAMAGED_STORE, STORE_KEY, Wishes, applicable
-from relay_controller.held import MONTH_ACTOR, read_store
+from relay_controller.control import DAMAGED, DAMAGED_STORE, STORE_KEY, Wishes
+from relay_controller.held import read_store
 from relay_controller.loop_state import LoopState
 from relay_controller.loop_steps import RunView
 from relay_controller.notices import Notifier
 from relay_domain.control import StoreControl
+from relay_domain.held import holds_every_run
 from relay_domain.runs import RunRecord
 from relay_store.backend import Backend
-from relay_store.errors import DamagedControlError
 from relay_store.evidence import EvidenceStore
+from relay_store.reading import read_wish
 
 
 def control_key(run_id: str) -> str:
@@ -52,7 +53,7 @@ class Owner:
         """Whether publishing and every control step wait: the store is paused by anyone but the
         month limit, or its switch cannot be read. The month limit holds carries alone, through
         the caller's hook, and the time it holds still counts out of every deadline."""
-        return self.store is None or (self.store.paused and self.store.changed_by != MONTH_ACTOR)
+        return holds_every_run(self.store)
 
     def begin(self, live: Collection[str]) -> None:
         """Read the store's switch for this cycle, and forget runs that are no longer live."""
@@ -68,17 +69,16 @@ class Owner:
 
     def view(self, view: RunView, run: RunRecord) -> RunView:
         """`view` with what the owner asked of the run and of the store."""
-        try:
-            wanted = self.backend.control.control(run.run_id)
-        except DamagedControlError:
+        wish = read_wish(self.backend.control, run)
+        if wish is None:
             self._said(run.run_id, True, DAMAGED)
             return replace(view, control_damaged=True, store_paused=self.paused)
         self._said(run.run_id, False, DAMAGED)
         step = self.state.step(control_key(run.run_id))
         return replace(
             view,
-            wanted=None if wanted is None else wanted.wanted,
-            control_pending=applicable(wanted, run.state),
+            wanted=wish.wanted,
+            control_pending=wish.pending,
             control_not_before=None if step is None else step.not_before,
             store_paused=self.paused,
         )

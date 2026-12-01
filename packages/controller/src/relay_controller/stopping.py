@@ -1,50 +1,21 @@
 """The steps that end a carry early: the caller's pace, and a run past its deadline."""
 
-from collections.abc import Iterable
-from datetime import datetime
-
 from relay_controller.closing import cancel_tasks, close_questions
 from relay_controller.control import CONTROLLER
-from relay_controller.held import Held, passed
 from relay_controller.session import Session
+from relay_domain.deadline_stop import DEADLINE as DEADLINE
+from relay_domain.deadline_stop import EXPIRING as EXPIRING
+from relay_domain.deadline_stop import past_deadline as past_deadline
+from relay_domain.deadline_stop import stop_begun as stop_begun
+from relay_domain.deadline_stop import stop_due as stop_due
 from relay_domain.events import Actor, ActorKind
-from relay_domain.questions import Question
-from relay_domain.runs import RunRecord
-from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import TaskRecord
 
-DEADLINE = "the run passed its deadline"
 CLOSER = Actor(kind=ActorKind.CONTROLLER, id="deadline")
 CLOSED = (
     "The controller closed this question because the run passed its deadline. "
     "The owner did not answer it."
 )
-EXPIRING = (RunState.QUEUED, RunState.RUNNING)
-
-
-def stop_begun(tasks: Iterable[TaskRecord]) -> bool:
-    """Whether a stop for the deadline has begun: a task cancelled with the deadline as blocker."""
-    return any(task.state is TaskState.CANCELLED and task.blocker == DEADLINE for task in tasks)
-
-
-def past_deadline(
-    run: RunRecord, hours: int, questions: Iterable[Question], now: datetime, held: Held
-) -> bool:
-    """Whether a queued or running run is past its deadline, counted from the questions it
-    holds and the time it was held."""
-    return run.state in EXPIRING and passed(run.submitted_at, hours, questions, now, held)
-
-
-def stop_due(
-    run: RunRecord,
-    hours: int,
-    tasks: Iterable[TaskRecord],
-    questions: Iterable[Question],
-    now: datetime,
-    held: Held,
-) -> bool:
-    """Whether a carry of the run would stop it for its deadline."""
-    return stop_begun(tasks) or past_deadline(run, hours, questions, now, held)
 
 
 class Stopping(Session):

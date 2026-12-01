@@ -1,12 +1,15 @@
 """The owner's request to publish a run that passed its checks."""
 
+from datetime import datetime
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from relay_domain.backoff import FIRST_BACKOFF
 from relay_domain.base import Contract
 from relay_domain.events import Actor, UtcDatetime
 from relay_domain.identifiers import RunId
+from relay_domain.runs import RunRecord
 
 
 class PublishRequest(Contract):
@@ -32,3 +35,15 @@ class PublishRequest(Contract):
     @property
     def pending(self) -> bool:
         return self.problem is None
+
+
+def current_request(request: PublishRequest | None, run: RunRecord) -> PublishRequest | None:
+    """`request` when it was made at the run's current version."""
+    return request if request is not None and request.run_version == run.version else None
+
+
+def retry_not_before(request: PublishRequest | None) -> datetime | None:
+    """The earliest a failed request is tried again when nothing slows it further."""
+    if request is None or request.attempted_at is None:
+        return None
+    return request.attempted_at + FIRST_BACKOFF

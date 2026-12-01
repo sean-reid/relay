@@ -1,29 +1,23 @@
 """The mode in which infrastructure failures retry with backoff and never end a task."""
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from relay_controller.check_result import is_sandbox_failure
 from relay_controller.notices import Notice
 from relay_controller.session import Session
 from relay_domain.acceptance import CheckOutcome
+from relay_domain.backoff import FIRST_BACKOFF as FIRST_BACKOFF
+from relay_domain.backoff import MAX_BACKOFF as MAX_BACKOFF
+from relay_domain.backoff import backoff as backoff
 from relay_domain.questions import Question
 from relay_domain.states import FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.records import Records
 
-FIRST_BACKOFF = timedelta(seconds=30)
-MAX_BACKOFF = timedelta(hours=1)
 ENVIRONMENT_ERROR_LIMIT = 5
 NOTICE_REASON = "attempts keep failing for infrastructure reasons"
 INFRASTRUCTURE = (FailureCategory.INFRASTRUCTURE, FailureCategory.TIMEOUT)
-
-
-def backoff(retries: int) -> timedelta:
-    """The wait after the `retries`th infrastructure failure: 30 seconds, doubling, one hour at most."""
-    if retries < 1:
-        return timedelta(0)
-    return min(FIRST_BACKOFF * (1 << min(retries - 1, 16)), MAX_BACKOFF)
 
 
 def failed_for_infrastructure(record: TaskRecord, attempts: Sequence[AttemptRecord]) -> bool:

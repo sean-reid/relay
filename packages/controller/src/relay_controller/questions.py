@@ -1,11 +1,9 @@
 """The questions the controller writes itself, and whether a run with questions can be worked."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime
 
 from relay_controller import feedback
-from relay_controller.session import CARRIED
 from relay_domain.questions import (
     DROP,
     TRY_AGAIN,
@@ -16,8 +14,13 @@ from relay_domain.questions import (
     raised,
 )
 from relay_domain.runs import RunRecord
-from relay_domain.states import RunState, TaskState
+from relay_domain.states import TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_domain.workability import Workability as Workability
+from relay_domain.workability import task_of
+from relay_store.reading import resumable_tasks as resumable_tasks
+from relay_store.reading import workability as workability
+from relay_store.reading import workable as workable
 from relay_store.records import Records
 
 LISTED_IDS = 20
@@ -27,57 +30,6 @@ TEXT_LIMIT = 4000
 DROP_NOTE = (
     f'Choose "{DROP}" exactly to fail the task; any other answer is passed to the next attempt.'
 )
-
-
-@dataclass(frozen=True)
-class Workability:
-    """Whether the controller can do anything with a run now.
-
-    `waiting` holds the pending questions of its blocked tasks, `resumable` the blocked tasks
-    whose questions are all answered, and `damaged` the (task, question id) of stored
-    questions of blocked tasks that do not load. A blocked task with one is never resumable.
-    """
-
-    workable: bool
-    waiting: tuple[Question, ...] = ()
-    resumable: tuple[str, ...] = ()
-    damaged: tuple[tuple[str, str], ...] = ()
-
-
-def _task_of(question_id: str) -> str:
-    return question_id.rsplit("-", 2)[0]
-
-
-def resumable_tasks(
-    records: Records, run_id: str
-) -> tuple[tuple[Question, ...], tuple[str, ...], tuple[tuple[str, str], ...]]:
-    """The pending questions of the blocked tasks, the blocked tasks with every question
-    answered, and the damaged questions of blocked tasks."""
-    blocked = {task.task_id for task in records.tasks(run_id) if task.state is TaskState.BLOCKED}
-    asked = [q for q in records.questions(run_id) if q.task_id in blocked]
-    damaged = tuple(
-        (_task_of(question_id), question_id)
-        for question_id in records.damaged_questions(run_id)
-        if _task_of(question_id) in blocked
-    )
-    waiting = tuple(question for question in asked if question.pending)
-    stalled = {question.task_id for question in waiting} | {task for task, _ in damaged}
-    return waiting, tuple(sorted({q.task_id for q in asked} - stalled)), damaged
-
-
-def workability(records: Records, run: RunRecord) -> Workability:
-    if run.state in CARRIED:
-        return Workability(True)
-    if run.state is not RunState.NEEDS_INPUT:
-        return Workability(False)
-    waiting, resumable, damaged = resumable_tasks(records, run.run_id)
-    held = any(task.state is TaskState.READY for task in records.tasks(run.run_id))
-    return Workability(bool(resumable) or held, waiting, resumable, damaged)
-
-
-def workable(records: Records, run_id: str) -> bool:
-    """Whether running the controller or the worker on the run would move it."""
-    return workability(records, records.run(run_id)).workable
 
 
 def waiting_lines(found: Workability, run_id: str) -> list[str]:
@@ -244,7 +196,7 @@ def heal(records: Records, run: RunRecord, at: datetime) -> None:
 
     A task whose question is stored but damaged is left alone; it is reported, not replaced."""
     asked = {question.task_id for question in records.questions(run.run_id)}
-    asked |= {_task_of(question_id) for question_id in records.damaged_questions(run.run_id)}
+    asked |= {task_of(question_id) for question_id in records.damaged_questions(run.run_id)}
     found = [
         blocked_question(task, task.blocker, [], at)
         for task in records.tasks(run.run_id)

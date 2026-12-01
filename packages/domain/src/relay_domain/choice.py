@@ -5,6 +5,7 @@ from datetime import datetime
 from enum import StrEnum
 
 from relay_domain.control import Wanted
+from relay_domain.publishing import PublishRequest
 from relay_domain.states import CARRIED, RunState
 
 
@@ -22,6 +23,13 @@ class Asked(StrEnum):
     NO = "no"
     PENDING = "pending"
     FAILED = "failed"
+
+
+def asked_of(request: PublishRequest | None) -> Asked:
+    """What a publishing run's request for its current version says."""
+    if request is None:
+        return Asked.NO
+    return Asked.PENDING if request.pending else Asked.FAILED
 
 
 @dataclass(frozen=True)
@@ -63,6 +71,7 @@ class RunView:
         control_pending: bool,
         control_damaged: bool,
         store_paused: bool,
+        stop_due: bool,
     ) -> "RunView":
         """A view built from the store's records alone. Every argument is required, so a fact the
         caller forgets to read is an error and not a run with no work.
@@ -77,9 +86,10 @@ class RunView:
         - `carry_held_until`, a hold the provider or Docker hook puts on carries: absent (work).
         - the cutover, which lives in the loop's state file: an argument of `next_work`, so the
           caller picks it; one set too early reads old runs as work, one too late as none.
-        - `stop_due`, whether a carry would stop the run for its deadline, which the controller
-          computes from questions and events: false, so a run past its deadline in a month
-          hold reads as waiting (errs toward no work).
+
+        `stop_due` is computed from the run's tasks, questions, events and the store's pause
+        spans; a caller that passes false reads a run past its deadline in a month hold as
+        waiting (errs toward no work).
         """
         return cls(
             state,
@@ -93,6 +103,7 @@ class RunView:
             control_pending=control_pending,
             control_damaged=control_damaged,
             store_paused=store_paused,
+            stop_due=stop_due,
         )
 
 

@@ -7,10 +7,11 @@ from datetime import datetime
 from relay_controller.closing import accept_integrated, cancel_tasks, close_questions
 from relay_controller.held import MONTH_ACTOR, deadline_with, hold_spans, read_store
 from relay_controller.notices import Notice, Notifier
-from relay_domain.control import RunControl, Wanted, pending
+from relay_domain.control import RunControl, Wanted
+from relay_domain.control import applicable as applicable
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
-from relay_domain.states import RUN_TRANSITIONS, AttemptState, RunState, is_terminal
+from relay_domain.states import AttemptState, RunState, is_terminal
 from relay_store.control import ControlRecords
 from relay_store.errors import DamagedControlError
 from relay_store.evidence import EvidenceStore
@@ -31,16 +32,6 @@ DAMAGED = "the owner's request for this run cannot be read, so the controller ho
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
 CLOSER = Actor(kind=ActorKind.CONTROLLER, id="cancel")
 STORE_KEY = ""
-
-
-def applicable(wanted: RunControl | None, state: RunState) -> bool:
-    """Whether the controller has to and can move the run as asked now.
-
-    A pause stays pending on a run in a state paused cannot be entered from, until it reaches one.
-    """
-    if wanted is None or not pending(wanted, state):
-        return False
-    return wanted.wanted is not Wanted.PAUSED or RunState.PAUSED in RUN_TRANSITIONS[state]
 
 
 class Wishes:
