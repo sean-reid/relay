@@ -49,6 +49,7 @@ from relay_worker.run import (
     hold_store,
     refuse_unless_configured,
 )
+from relay_worker.script_hold import ScriptHold
 from relay_worker.scripted_attempts import STARTED
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.spend import Seeding, tally
@@ -270,6 +271,8 @@ def work_loop(
             holds: list[BeforeCarry] = [month_hold, docker_hold]
             if provider_hold is not None:
                 holds.insert(1, provider_hold)
+            if script is not None:
+                holds.insert(0, ScriptHold(backend.inputs, evidence, script, warn))
             if available():
                 gateway.get()
             month_hold.start(clock())

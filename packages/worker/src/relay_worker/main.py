@@ -16,6 +16,7 @@ from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import Script, load_script
 from relay_domain.states import RunState
+from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_store.backend import open_backend
 from relay_store.records import resolve
 from relay_worker.loop_main import work_loop
@@ -107,7 +108,8 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
         "run",
-        help="work a run with agent sessions in containers, spending real money",
+        help="work a run with agent sessions in containers, spending real money (with --script, "
+        "with a script and spending none)",
         description="Work a queued run: every attempt is an agent session in a container "
         "behind the metering gateway, and every check runs in a container. Needs Docker "
         "and RELAY_PROVIDER_API_KEY, which --script does not need. A run that was interrupted "
@@ -146,6 +148,7 @@ def _script_of(args: argparse.Namespace) -> Script | None:
         raise RefusedError(
             f"--script calls no model, so it cannot be combined with {', '.join(given)}"
         )
+    os.environ.pop(PROVIDER_KEY_ENV, None)
     return load_script(args.script)
 
 

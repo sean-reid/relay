@@ -50,13 +50,20 @@ class ScriptedAttempts:
         except BaseException:
             self._record(assignment, "interrupted", "the attempt was interrupted", None)
             raise
-        self._record(assignment, result.status.value, "", result.candidate_commit)
+        self._write(assignment, result.status.value, "", result.candidate_commit)
         return result
 
     def _record(
         self, assignment: Assignment, outcome: str, detail: str, commit: str | None
     ) -> None:
-        """Write the attempt's evidence locally and to the store. Never raises."""
+        """The evidence of an attempt that did not finish; a failure to write it is logged."""
+        try:
+            self._write(assignment, outcome, detail, commit)
+        except Exception as error:
+            LOG.warning("evidence was not written: %s: %s", type(error).__name__, error)
+
+    def _write(self, assignment: Assignment, outcome: str, detail: str, commit: str | None) -> None:
+        """Write the attempt's evidence locally and to the store; a failure raises."""
         record = Evidence(
             run_id=assignment.run_id,
             task_id=assignment.task.id,
@@ -73,8 +80,5 @@ class ScriptedAttempts:
         )
         ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
         data = encode_evidence(record)
-        for store in (self._local, self._evidence):
-            try:
-                store.write(*ids, data)
-            except Exception as error:
-                LOG.warning("evidence was not written: %s: %s", type(error).__name__, error)
+        self._local.write(*ids, data)
+        self._evidence.write(*ids, data)

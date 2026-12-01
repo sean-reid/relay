@@ -41,6 +41,7 @@ from relay_worker.evidence_sync import upload_missing
 from relay_worker.models import Route
 from relay_worker.recovery import Invocation, recover_attempts
 from relay_worker.request_journal import AttemptJournals
+from relay_worker.script_hold import script_problem
 from relay_worker.scripted_attempts import STARTED, ScriptedAttempts
 from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
 from relay_worker.spend import prior_spend
@@ -243,6 +244,9 @@ def work_run(
     """
     record = refuse_unless_ready(records, run_id, routes, api_base, script is not None)
     if script is not None:
+        problem = script_problem(inputs, evidence, record, script)
+        if problem is not None:
+            raise RefusedError(f"run {record.run_id}: {problem}")
         warn(STARTED)
     elif api_base is not None:
         warn(f"the provider key will be sent to {api_base}")
