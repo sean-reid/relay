@@ -22,20 +22,26 @@ def _actor(owner: Owner) -> Actor:
     return Actor(kind=ActorKind.OWNER, id=owner.subject)
 
 
-def _ask(run_id: str, wanted: Wanted, stores: Stores, owner: Owner) -> JSONResponse:
+def _ask(
+    run_id: str, wanted: Wanted, stores: Stores, owner: Owner, *, nudge: bool = True
+) -> JSONResponse:
     run = known_record(stores, run_id)
     decided = stores.control.request(run.run_id, wanted, _actor(owner), datetime.now(UTC))
+    if nudge:
+        stores.nudge()
     return JSONResponse(control_view(decided.control, run.state), 202 if decided.changed else 200)
 
 
 def _hold(paused: bool, stores: Stores, owner: Owner) -> JSONResponse:
     decided = stores.control.set_store(paused, _actor(owner), datetime.now(UTC))
+    if not paused:
+        stores.nudge()
     return JSONResponse(decided.control.model_dump(mode="json"), 202 if decided.changed else 200)
 
 
 @router.post("/runs/{run_id}/pause")
 def pause(run_id: str, stores: Stores, owner: Owner) -> JSONResponse:
-    return _ask(run_id, Wanted.PAUSED, stores, owner)
+    return _ask(run_id, Wanted.PAUSED, stores, owner, nudge=False)
 
 
 @router.post("/runs/{run_id}/resume")
