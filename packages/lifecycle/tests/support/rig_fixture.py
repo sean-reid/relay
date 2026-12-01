@@ -46,6 +46,7 @@ class Rig:
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     now: datetime = NOW
     recording: bool = False
+    history: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def record(self, client: Any) -> None:
         def note(params: dict[str, Any], model: Any, **_: Any) -> None:
@@ -114,6 +115,7 @@ class Rig:
             found = tick(self.environ, Aws(self.ec2, self.ssm, self.sns), self.store, now, source)
         finally:
             self.recording = False
+            self.history.extend(self.calls)
         for stub in self.stubs:
             stub.assert_no_pending_responses()
         return found
