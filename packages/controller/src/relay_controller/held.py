@@ -1,7 +1,7 @@
 """The time a run was held, for every deadline the controller counts: its own pauses and the store's."""
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from relay_domain.control import NEVER_PAUSED, Span, StoreControl
@@ -12,7 +12,17 @@ from relay_store.control import ControlRecords
 from relay_store.errors import DamagedControlError
 from relay_store.records import Records
 
-__all__ = ["MONTH_ACTOR", "NOT_HELD", "Held", "deadline_with", "hold_spans", "passed", "read_store"]
+__all__ = [
+    "MONTH_ACTOR",
+    "NOT_HELD",
+    "Held",
+    "deadline_with",
+    "held_for_month",
+    "hold_spans",
+    "month_hold_began",
+    "passed",
+    "read_store",
+]
 
 
 MONTH_ACTOR = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
@@ -30,6 +40,22 @@ class Held(NamedTuple):
 
 
 NOT_HELD = Held(())
+
+
+def month_hold_began(control: StoreControl) -> datetime | None:
+    """When the store was paused by the month-limit actor, or None when it is not that pause."""
+    if control.paused and control.changed_by == MONTH_ACTOR:
+        return control.changed_at.astimezone(UTC)
+    return None
+
+
+def held_for_month(control: StoreControl) -> str | None:
+    """The month a store control says the loop is holding runs for, or None.
+
+    The hold is set in the month it is for, so the month is the UTC month it began in.
+    """
+    began = month_hold_began(control)
+    return None if began is None else began.strftime("%Y-%m")
 
 
 def read_store(control: ControlRecords | None) -> StoreControl | None:

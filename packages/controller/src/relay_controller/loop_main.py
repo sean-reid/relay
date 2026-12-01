@@ -11,7 +11,7 @@ from types import FrameType
 
 from relay_controller.autopublish import AutoPublisher
 from relay_controller.candidate_scan import parse_command
-from relay_controller.channels import DASHBOARD_VARIABLE, pushover_from_environment
+from relay_controller.channels import DASHBOARD_VARIABLE, Channel, pushover_from_environment
 from relay_controller.loop import DEFAULT_INTERVAL, run_loop
 from relay_controller.messages import join_link
 from relay_controller.notices import FileNotifier
@@ -49,6 +49,14 @@ def seconds(text: str) -> float:
     return value
 
 
+def channel_from_environment() -> Channel | None:
+    """The owner's phone as the environment configures it; a bad dashboard address raises `ValueError`."""
+    dashboard = os.environ.get(DASHBOARD_VARIABLE)
+    if dashboard:
+        join_link(dashboard, "/")
+    return pushover_from_environment(os.environ)
+
+
 def add_loop_options(parser: argparse.ArgumentParser) -> None:
     parser.epilog = (
         "The owner's phone is told through Pushover when PUSHOVER_API_TOKEN and "
@@ -76,10 +84,7 @@ def loop(args: argparse.Namespace) -> int:
     """Run the loop with the scripted worker for every run; returns the exit code."""
     script = load_script(args.script)
     refuse_option_like(args.remote)
-    dashboard = os.environ.get(DASHBOARD_VARIABLE)
-    if dashboard:
-        join_link(dashboard, "/")
-    channel = pushover_from_environment(os.environ)
+    channel = channel_from_environment()
     backend = open_backend(args.store)
     stopped = threading.Event()
 

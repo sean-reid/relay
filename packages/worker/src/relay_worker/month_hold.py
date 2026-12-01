@@ -5,11 +5,10 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from relay_controller.held import MONTH_ACTOR
+from relay_controller.held import MONTH_ACTOR, held_for_month
 from relay_controller.holds import Hold
 from relay_controller.loop_state import write_atomically
 from relay_controller.notices import Notice, Notifier
-from relay_domain.control import StoreControl
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_gateway.catalog import load_catalog
@@ -25,17 +24,6 @@ HOLD_FILE = "month-hold.json"
 
 def month_reason(month: str) -> str:
     return f"the model spending limit for {month} is reached, so runs wait for the next month"
-
-
-def held_for_month(control: StoreControl) -> str | None:
-    """The month a store control says the loop is holding runs for, or None.
-
-    The hold is the store's pause set by the month-limit actor, and it is set in the month it
-    is for, so the month is the UTC month of `changed_at`.
-    """
-    if control.paused and control.changed_by == MONTH_ACTOR:
-        return control.changed_at.astimezone(UTC).strftime("%Y-%m")
-    return None
 
 
 def least_request(routes: Mapping[str, Route]) -> int:

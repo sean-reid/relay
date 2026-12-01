@@ -11,6 +11,7 @@ from functools import partial
 
 from relay_controller import detecting
 from relay_controller.channels import Channel
+from relay_controller.held import month_hold_began, read_store
 from relay_controller.loop_state import LoopState
 from relay_controller.loop_steps import Step, choose
 from relay_controller.loop_view import Viewer, reached_publishing
@@ -102,12 +103,22 @@ class Telling:
             self._add("step", run_id, lambda: self._steps(run, cutover))
 
     def send(self) -> None:
-        """Send what this cycle found."""
+        """Send what this cycle found, and the month's hold as it stands now.
+
+        The hold is read here because the worker sets it during a visit, after the listing.
+        """
+        if self._looking():
+            self._add("month", "store", self._month)
         if self._sender is not None and self._cutover is not None:
             self._sender.send(list(self._due.values()))
 
     def _ended(self, run: RunRecord) -> None:
         self._add("run", run.run_id, partial(detecting.ended, run, run.project_id, self._at()))
+
+    def _month(self) -> Iterable[Message]:
+        control = read_store(self._backend.control)
+        began = None if control is None else month_hold_began(control)
+        return detecting.month_limit(began, self._at())
 
     def _looking(self) -> bool:
         return self._sender is not None and self._cutover is not None and not self._paused()
