@@ -12,13 +12,14 @@ from relay_notify.service import Notifier
 
 TOKEN_PARAMETER = "RELAY_PUSHOVER_TOKEN_PARAMETER"
 USER_PARAMETER = "RELAY_PUSHOVER_USER_PARAMETER"
+CONFIG = Config(connect_timeout=1, read_timeout=3, retries={"total_max_attempts": 2})
 BASE_URL = "RELAY_PUSHOVER_BASE_URL"
 LINK_PREFIX = "RELAY_LINK_PREFIX"
 
 
 @functools.cache
 def notifier() -> Notifier:
-    ssm = boto3.client("ssm", config=Config(connect_timeout=2, read_timeout=5))
+    ssm = boto3.client("ssm", config=CONFIG)
     return Notifier(
         ssm,
         os.environ[TOKEN_PARAMETER],

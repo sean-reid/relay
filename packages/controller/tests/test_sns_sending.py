@@ -109,3 +109,19 @@ def test_three_refusals_in_a_row_stop_the_sender_and_the_notice_names_the_topic(
     (notice,) = rig.heard.notices
     assert "topic" in notice.reason
     assert "token" not in notice.reason
+
+
+def test_a_role_mid_change_does_not_stop_the_sender_and_the_notice_goes_once_it_may_publish(
+    rig: Rig,
+) -> None:
+    due = [message(1)]
+    for _ in range(3):
+        rig.stubber.add_client_error("publish", "AuthorizationError", "not allowed", 403)
+    rig.stubber.add_response("publish", {"MessageId": "m-1"})
+    with rig.stubber:
+        for _ in range(4):
+            rig.sender.send(due)
+            assert rig.heard.notices == []
+            rig.now += timedelta(hours=1)
+    assert rig.state(due[0]) is DeliveryState.SENT
+    assert rig.sender.settled(due)

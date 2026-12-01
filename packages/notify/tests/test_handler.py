@@ -330,3 +330,10 @@ def test_a_link_on_the_dashboard_is_kept(pushover: Server, ssm: SSM) -> None:
 def test_with_no_prefix_every_link_is_dropped(pushover: Server, ssm: SSM) -> None:
     form = sent_with_link(pushover, ssm, "https://relay.example.com/runs/r", "")
     assert "url" not in form
+
+
+def test_the_parameter_client_gives_up_inside_the_functions_time() -> None:
+    config = handler.CONFIG
+    assert config.retries == {"total_max_attempts": 2}
+    attempts = config.retries["total_max_attempts"]
+    assert attempts * (config.connect_timeout + config.read_timeout) < 20

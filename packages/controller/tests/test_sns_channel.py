@@ -97,7 +97,7 @@ def test_a_message_outside_the_limits_is_refused_for_good_before_any_publish() -
     assert raised.value.__context__ is None
 
 
-@pytest.mark.parametrize("code", ["AuthorizationError", "NotFound", "InvalidParameter"])
+@pytest.mark.parametrize("code", ["NotFound", "InvalidParameter", "InvalidParameterValue"])
 def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
     channel, stubber = topic()
     stubber.add_client_error("publish", code, "no", 400)
@@ -108,7 +108,16 @@ def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "code", ["Throttled", "InternalError", "ServiceUnavailable", "KMSThrottling"]
+    "code",
+    [
+        "Throttled",
+        "InternalError",
+        "ServiceUnavailable",
+        "KMSThrottling",
+        "AuthorizationError",
+        "AccessDenied",
+        "AccessDeniedException",
+    ],
 )
 def test_any_other_service_error_may_pass(code: str) -> None:
     channel, stubber = topic()

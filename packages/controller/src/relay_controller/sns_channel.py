@@ -23,10 +23,10 @@ from relay_domain.pushover import Notice, retry_after_seconds
 
 TOPIC_VARIABLE = "RELAY_NOTICE_TOPIC_ARN"
 _ARN = re.compile(r"arn:aws[a-z-]*:sns:([a-z0-9-]+):[0-9]{12}:[A-Za-z0-9_-]{1,256}")
-# Codes the topic gives for a request that no retry will change.
+# Codes the topic gives for a request that no retry will change. A denied caller is not one: a
+# role is briefly short of its permission while an apply changes it.
 _PERMANENT = frozenset(
     {
-        "AuthorizationError",
         "InvalidParameter",
         "InvalidParameterValue",
         "NotFound",
@@ -41,7 +41,8 @@ class SnsChannel:
 
     `topic_arn` is the topic's. `dashboard` is the address links point at; without it a message
     goes without one. The outcomes are `PushoverChannel`'s: a notice outside the limits, or a
-    request the topic will always refuse, is permanent; everything else may pass.
+    request the topic will always refuse, is permanent; everything else, a denied caller included,
+    may pass.
     """
 
     def __init__(
