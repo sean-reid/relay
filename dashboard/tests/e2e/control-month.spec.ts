@@ -43,7 +43,7 @@ test("a month hold says why on Runs and on a run's page, with no way to resume",
   await signIn(page);
   await expect(cards(page).first()).toBeVisible();
   await expect(hold(page).locator("p")).toHaveText(monthHeld());
-  await expect(hold(page).getByRole("button")).toHaveCount(0);
+  await expect(hold(page).getByRole("button")).toHaveText("Pause all");
   await expect(resumeAll(page)).toHaveCount(0);
   await expect(pauseAll(page)).toBeVisible();
   expect((await pauseAll(page).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
