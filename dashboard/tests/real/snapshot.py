@@ -1,0 +1,40 @@
+"""A seeded scenario kept as the records and evidence its first build wrote, so later tests that ask
+for it get the same runs back without carrying them again."""
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass
+class Snapshot:
+    items: list[dict[str, Any]]
+    evidence: list[tuple[str, bytes, str]]
+    ids: dict[str, Any]
+    scripts: dict[str, Any]
+
+
+def take(
+    dynamodb: Any, table: str, s3: Any, bucket: str, ids: dict[str, Any], scripts: dict[str, Any]
+) -> Snapshot:
+    items = [
+        item
+        for page in dynamodb.get_paginator("scan").paginate(TableName=table)
+        for item in page["Items"]
+    ]
+    evidence = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+        for entry in page.get("Contents", []):
+            got = s3.get_object(Bucket=bucket, Key=entry["Key"])
+            evidence.append((entry["Key"], got["Body"].read(), got.get("ContentType", "")))
+    return Snapshot(items, evidence, dict(ids), dict(scripts))
+
+
+def restore(snapshot: Snapshot, dynamodb: Any, table: str, s3: Any, bucket: str) -> None:
+    for start in range(0, len(snapshot.items), 25):
+        chunk = snapshot.items[start : start + 25]
+        pending = {table: [{"PutRequest": {"Item": item}} for item in chunk]}
+        while pending:
+            pending = dynamodb.batch_write_item(RequestItems=pending)["UnprocessedItems"]
+    for key, body, kind in snapshot.evidence:
+        extra = {"ContentType": kind} if kind else {}
+        s3.put_object(Bucket=bucket, Key=key, Body=body, **extra)
