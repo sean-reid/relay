@@ -11,7 +11,7 @@ from pathlib import Path
 
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
-from relay_controller.loop_main import add_loop_options, channel_from_environment
+from relay_controller.loop_main import add_loop_options, channel_from_environment, seconds
 from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import Script, load_script
@@ -19,6 +19,8 @@ from relay_domain.states import RunState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_store.backend import open_backend
 from relay_store.records import resolve
+from relay_worker.images_main import build_images
+from relay_worker.lifecycle_main import lifecycle_beat
 from relay_worker.loop_main import work_loop
 from relay_worker.run import Overrides, RefusedError, work_run
 from relay_worker.sdk_worker import DEFAULT_ROUTES
@@ -127,12 +129,61 @@ def _parser() -> argparse.ArgumentParser:
         "away. SIGTERM interrupts the attempt in progress and exits 130; the first Ctrl-C lets "
         "it finish and then stops, a second interrupts it. Exits 3 when the gateway stops serving, "
         "2 when it refuses to start, 4 when another loop took over the store, 5 when it could not "
-        "confirm the store lock, 11 when another loop already holds the store lock. When the month's limit is reached the whole store is "
-        "paused until the next UTC month, or until you start again with a larger "
+        "confirm the store lock, 10 when it stopped for want of work (see --exit-when-idle), "
+        "11 when another loop already holds the store lock, and 1 when it stopped for want of "
+        "work but could not record that in the store. When the month's limit is reached the "
+        "whole store is paused until the next UTC month, or until you start again with a larger "
         "--month-limit-usd.",
     )
     _options(loop)
     add_loop_options(loop)
+    loop.add_argument(
+        "--exit-when-idle",
+        type=seconds,
+        metavar="SECONDS",
+        help="exit with status 10 once the loop has had nothing to do for this long, with nothing "
+        "due within 20 minutes and every notice settled, after writing a record of why it "
+        "stopped to the store",
+    )
+    loop.add_argument(
+        "--min-uptime",
+        type=seconds,
+        default=0.0,
+        metavar="SECONDS",
+        help="with --exit-when-idle, do not exit before the loop has been up this long",
+    )
+    images = commands.add_parser(
+        "images",
+        help="manage the sandbox images",
+        description="Manage the sandbox images the environments name.",
+    )
+    images.add_subparsers(dest="action", required=True).add_parser(
+        "build",
+        help="build every sandbox image that is missing",
+        description="Build every sandbox image the environments name unless its tag exists, "
+        "and print each tag with built or present. Needs Docker, no store, and no provider "
+        "key. Exits 1 when Docker does not answer or a build fails.",
+    )
+    lifecycle = commands.add_parser(
+        "lifecycle",
+        help="write the loop's life signs to the store",
+        description="Write the loop's life signs to the store's lifecycle record.",
+    )
+    beat = lifecycle.add_subparsers(dest="action", required=True).add_parser(
+        "beat",
+        help="say in the store that the loop on this machine is alive",
+        description="Read the loop's local heartbeat and, when the loop is alive by it, write a "
+        "beat to the store's lifecycle record. Exits 0 when it wrote one or when no loop is "
+        "alive, and 1 when the store refuses.",
+    )
+    beat.add_argument(
+        "--store",
+        type=Path,
+        default=None,
+        help="directory holding the store (default: $RELAY_STORE or ~/.relay/store); without it "
+        "and RELAY_STORE, RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and RELAY_EVIDENCE_BUCKET "
+        "select DynamoDB and S3",
+    )
     return parser
 
 
@@ -158,6 +209,10 @@ def _terminate(signum: int, frame: object) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "images":
+        return build_images()
+    if args.command == "lifecycle":
+        return lifecycle_beat(args.store)
     overrides = Overrides(args.model, args.effort, args.max_turns, args.max_output_tokens)
     on_main = threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGTERM, _terminate) if on_main else signal.SIG_DFL
@@ -179,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
                 interval=args.interval,
                 channel=channel,
                 script=script,
+                exit_when_idle=args.exit_when_idle,
+                min_uptime=args.min_uptime,
             )
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(

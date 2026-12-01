@@ -26,6 +26,7 @@ class Verdict(StrEnum):
     RUNNING = "running"
     STOPPED = "stopped"
     STOPPED_ON_REQUEST = "stopped on request"
+    STOPPED_IDLE = "stopped idle"
     NEVER_STARTED = "never started"
     UNREADABLE = "unreadable"
     DEFERRED = "waiting one more interval, the watcher has just started"
@@ -74,9 +75,10 @@ def judge(
     slept: float = 0.0,
 ) -> Finding:
     """Stopped when its process is gone from this machine, or its age less `slept` seconds the
-    machine spent asleep passes its own limit. A heartbeat marked as stopped was asked to."""
+    machine spent asleep passes its own limit. A heartbeat marked as stopped was asked to, or
+    had no work."""
     if beat.stopped:
-        return Finding(Verdict.STOPPED_ON_REQUEST)
+        return Finding(Verdict.STOPPED_IDLE if beat.idle else Verdict.STOPPED_ON_REQUEST)
     if short_host(beat.host) == host and not is_alive(beat.pid):
         return Finding(Verdict.STOPPED, "its process is gone")
     if (now - beat.at).total_seconds() - slept > beat.limit_seconds:

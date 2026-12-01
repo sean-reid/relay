@@ -87,6 +87,7 @@ def test_a_carry_is_announced_before_it_starts_with_the_runs_attempt_limit(
         "limit_seconds": 5 * HOUR + HOUR,
         "pid": os.getpid(),
         "run": run,
+        "started_at": START.isoformat(),
         "step": "carry",
         "step_started_at": START.isoformat(),
     }
