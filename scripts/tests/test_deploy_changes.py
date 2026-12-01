@@ -1,11 +1,14 @@
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import deploy_changes
 import pytest
 
 SCRIPT = Path(deploy_changes.__file__)
+ROOT = SCRIPT.parents[1]
 NONE = {"dashboard": False, "api": False}
 
 
@@ -48,6 +51,26 @@ def test_prints_both_lines() -> None:
 
 def test_all_turns_both_on_for_no_paths() -> None:
     assert run("", "--all").stdout.splitlines() == ["dashboard=true", "api=true"]
+
+
+def _workspace_dependencies(name: str, found: set[str]) -> set[str]:
+    project = tomllib.loads((ROOT / "packages" / name / "pyproject.toml").read_text("utf-8"))
+    for requirement in project["project"]["dependencies"]:
+        match = re.match(r"relay-([a-z]+)\b", requirement)
+        if match and match.group(1) not in found:
+            found.add(match.group(1))
+            _workspace_dependencies(match.group(1), found)
+    return found
+
+
+def test_the_api_prefixes_cover_every_package_the_zip_holds() -> None:
+    script = (ROOT / "scripts" / "package-api.sh").read_text("utf-8")
+    match = re.search(r"for package in ([a-z ]+); do", script)
+    assert match
+    built = set(match.group(1).split())
+    assert _workspace_dependencies("api", {"api"}) == built
+    for package in built:
+        assert f"packages/{package}/" in deploy_changes.PREFIXES["api"]
 
 
 def test_an_unknown_argument_exits_2() -> None:

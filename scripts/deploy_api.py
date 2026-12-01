@@ -1,20 +1,35 @@
-"""Publish the packaged API to its Lambda function and move the live alias to it.
+"""Publish the API to its Lambda function and move the live alias to it.
 
     uv run python scripts/deploy_api.py --zip dist/relay-api.zip --function NAME
-        [--alias live] [--dry-run]
+        [--alias live] [--check-url URL] [--dry-run]
+    uv run python scripts/deploy_api.py --republish --function NAME [--check-url URL]
+
+--zip uploads the package, waits for the update, publishes a version, and moves the alias to it.
+--republish uploads nothing: it publishes the function's current code and configuration and
+moves the alias to that, which is how a tofu change to memory, timeout, or environment goes live.
+
+--check-url is requested without a token after the move. A 401 keeps the version. A 5xx, a
+timeout, or a refused connection on every one of 5 tries, 3 s apart, moves the alias back to the
+version it had. Any other status keeps the version and exits 1, since it says the URL or the
+authorizer is not what was expected, not that the code is broken.
 
 Credentials and region come from the standard AWS chain. Exit 2 is bad input, 1 is a failed
-deploy. A failure after the version was published leaves the alias, and so the old code, live.
+deploy or check. The wait for the code update gives up after 120 s plus the call in flight, and a
+call can take 3 tries of up to 60 s each.
 """
 
 import argparse
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import boto3
 from botocore.config import Config
@@ -25,10 +40,19 @@ from deploy_dashboard import InputError, failure, refuse_ambient_endpoints
 SIZE_LIMIT = 45 * 1024 * 1024
 POLL_SECONDS = 2.0
 WAIT_SECONDS = 120.0
+CHECK_TRIES = 5
+CHECK_PAUSE = 3.0
+CHECK_TIMEOUT = 10.0
 
 
 class DeployError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Verdict:
+    kind: str
+    detail: str
 
 
 def check_zip(path: Path) -> bytes:
@@ -42,6 +66,14 @@ def check_zip(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def check_url(value: str) -> str:
+    parts = urlsplit(value)
+    loopback = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if not (parts.scheme == "https" or loopback) or not parts.hostname:
+        raise InputError("--check-url must be an https URL")
+    return value
+
+
 def make_client() -> Any:
     options: dict[str, Any] = {"ignore_configured_endpoint_urls": True}
     config = Config(
@@ -53,13 +85,15 @@ def make_client() -> Any:
     return boto3.session.Session().client("lambda", config=config)
 
 
-def wait_updated(client: Any, function: str, wait: float, poll: float) -> None:
+def wait_updated(client: Any, function: str, wait: float, poll: float) -> dict[str, Any]:
     deadline = time.monotonic() + wait
     while True:
-        config = client.get_function_configuration(FunctionName=function)
-        status = config.get("LastUpdateStatus", "Successful")
+        config: dict[str, Any] = client.get_function_configuration(FunctionName=function)
+        status = config.get("LastUpdateStatus")
         if status == "Successful":
-            return
+            return config
+        if status is None:
+            raise DeployError("the function reports no LastUpdateStatus, so the update is unknown")
         if status == "Failed":
             raise DeployError(f"the code update failed: {config.get('LastUpdateStatusReasonCode')}")
         if time.monotonic() >= deadline:
@@ -67,37 +101,97 @@ def wait_updated(client: Any, function: str, wait: float, poll: float) -> None:
         time.sleep(poll)
 
 
+def probe(url: str) -> Verdict:
+    detail = "no answer"
+    for attempt in range(CHECK_TRIES):
+        if attempt:
+            time.sleep(CHECK_PAUSE)
+        try:
+            with urllib.request.urlopen(url, timeout=CHECK_TIMEOUT) as response:
+                status = int(response.status)
+        except urllib.error.HTTPError as error:
+            status = error.code
+        except (urllib.error.URLError, OSError):
+            continue
+        if status == 401:
+            return Verdict("ok", "HTTP 401")
+        if status < 500:
+            return Verdict("unexpected", f"HTTP {status}")
+        detail = f"HTTP {status}"
+    return Verdict("broken", detail)
+
+
+def move_alias(client: Any, function: str, alias: str, version: str, revision: str | None) -> str:
+    args: dict[str, Any] = {"FunctionName": function, "Name": alias, "FunctionVersion": version}
+    if revision:
+        args["RevisionId"] = revision
+    moved = client.update_alias(**args)
+    return str(moved.get("RevisionId") or "")
+
+
+def publish(client: Any, function: str, zip_bytes: bytes | None, wait: float, poll: float) -> str:
+    if zip_bytes is None:
+        sha = wait_updated(client, function, wait, poll)["CodeSha256"]
+    else:
+        sha = client.update_function_code(FunctionName=function, ZipFile=zip_bytes)["CodeSha256"]
+        print(f"uploaded {len(zip_bytes)} bytes")
+        wait_updated(client, function, wait, poll)
+    version = str(client.publish_version(FunctionName=function, CodeSha256=sha)["Version"])
+    print(f"published version {version}")
+    return version
+
+
 def deploy(
-    client: Any, zip_bytes: bytes, function: str, alias: str, wait: float, poll: float
+    client: Any,
+    function: str,
+    alias: str,
+    zip_bytes: bytes | None,
+    url: str | None,
+    wait: float = WAIT_SECONDS,
+    poll: float = POLL_SECONDS,
 ) -> str:
     live = client.get_alias(FunctionName=function, Name=alias)
-    print(f"{alias} is at version {live['FunctionVersion']}")
-    updated = client.update_function_code(FunctionName=function, ZipFile=zip_bytes)
-    print(f"uploaded {len(zip_bytes)} bytes")
-    wait_updated(client, function, wait, poll)
-    published = client.publish_version(FunctionName=function, CodeSha256=updated["CodeSha256"])
-    version = published["Version"]
-    print(f"published version {version}")
+    before = str(live["FunctionVersion"])
+    print(f"{alias} is at version {before}")
+    version = publish(client, function, zip_bytes, wait, poll)
     try:
-        client.update_alias(
-            FunctionName=function,
-            Name=alias,
-            FunctionVersion=version,
-            RevisionId=live["RevisionId"],
-        )
+        revision = move_alias(client, function, alias, version, live.get("RevisionId"))
     except Exception as error:
         raise DeployError(
             f"version {version} is published but {alias} was not moved ({failure(error)}); "
-            f"{alias} stays at version {live['FunctionVersion']}"
+            f"{alias} stays at version {before}"
         ) from None
-    return str(version)
+    if url is None:
+        return f"{alias} now serves version {version}, no check requested"
+    verdict = probe(url)
+    if verdict.kind == "ok":
+        return f"{alias} now serves version {version} ({verdict.detail})"
+    if verdict.kind == "unexpected":
+        raise DeployError(
+            f"{alias} serves version {version}, but the check answered {verdict.detail}, not 401"
+        )
+    try:
+        move_alias(client, function, alias, before, revision or None)
+    except Exception as error:
+        raise DeployError(
+            f"version {version} failed the check ({verdict.detail}) and {alias} could not be "
+            f"moved back ({failure(error)}); {alias} is still at version {version}"
+        ) from None
+    raise DeployError(
+        f"{alias} is at version {before}; version {version} was rejected ({verdict.detail})"
+    )
 
 
 def parse(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Publish the packaged API and move its alias.")
-    parser.add_argument("--zip", type=Path, required=True, dest="zip_path", help="relay-api.zip")
+    parser = argparse.ArgumentParser(description="Publish the API and move its alias.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--zip", type=Path, dest="zip_path", help="relay-api.zip to upload")
+    source.add_argument(
+        "--republish", action="store_true", help="publish the current code and configuration"
+    )
     parser.add_argument("--function", required=True, help="Lambda function name")
     parser.add_argument("--alias", default="live")
+    parser.add_argument("--check-url", help="URL requested without a token after the move")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     return parser.parse_args(argv)
 
@@ -106,20 +200,21 @@ def run(args: argparse.Namespace) -> int:
     refuse_ambient_endpoints(os.environ)
     if not args.function.strip():
         raise InputError("--function must not be empty")
-    zip_bytes = check_zip(args.zip_path)
+    zip_bytes = check_zip(args.zip_path) if args.zip_path else None
+    url = check_url(args.check_url) if args.check_url else None
     client = make_client()
     if args.dry_run:
         live = client.get_alias(FunctionName=args.function, Name=args.alias)
         print(f"{args.alias} is at version {live['FunctionVersion']}")
-        print(f"would upload {len(zip_bytes)} bytes, publish a version, and move {args.alias}")
+        what = f"upload {len(zip_bytes)} bytes" if zip_bytes is not None else "upload nothing"
+        print(f"would {what}, publish a version, and move {args.alias}")
         print("dry run, nothing changed")
         return 0
     try:
-        version = deploy(client, zip_bytes, args.function, args.alias, WAIT_SECONDS, POLL_SECONDS)
+        print(deploy(client, args.function, args.alias, zip_bytes, url))
     except DeployError as error:
         print(error, file=sys.stderr)
         return 1
-    print(f"{args.alias} now serves version {version}")
     return 0
 
 

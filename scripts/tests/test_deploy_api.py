@@ -1,6 +1,8 @@
+import threading
 import time
 import zipfile
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,8 @@ def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setattr(time, "sleep", lambda _s: None)
+    monkeypatch.setattr(api, "CHECK_PAUSE", 0.0)
+    monkeypatch.setattr(api, "CHECK_TIMEOUT", 0.5)
 
 
 @pytest.fixture
@@ -212,3 +216,195 @@ def test_missing_arguments_exit_2() -> None:
 def test_an_ambient_endpoint_is_refused(zip_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AWS_ENDPOINT_URL_LAMBDA", "http://localhost:1")
     assert api.main(argv(zip_path)) == 2
+
+
+def test_a_missing_update_status_is_an_error(
+    lam: Stubber, zip_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    got_alias(lam)
+    uploaded(lam, zip_path)
+    lam.add_response("get_function_configuration", {}, {"FunctionName": FUNCTION})
+    assert api.main(argv(zip_path)) == 1
+    assert "no LastUpdateStatus" in capsys.readouterr().err
+
+
+class Answers:
+    def __init__(self, statuses: list[int], delay: float = 0.0) -> None:
+        self.statuses, self.delay, self.seen = statuses, delay, 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                threading.Event().wait(outer.delay)
+                index = min(outer.seen, len(outer.statuses) - 1)
+                outer.seen += 1
+                try:
+                    self.send_response(outer.statuses[index])
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except OSError:
+                    pass
+
+            def log_message(self, *_args: object) -> None:
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/runs"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def answers() -> Iterator[Any]:
+    made: list[Answers] = []
+
+    def make(statuses: list[int], delay: float = 0.0) -> Answers:
+        made.append(Answers(statuses, delay))
+        return made[-1]
+
+    yield make
+    for item in made:
+        item.close()
+
+
+def moved_forward(stub: Stubber, zip_path: Path) -> None:
+    got_alias(stub)
+    uploaded(stub, zip_path)
+    status(stub, "Successful")
+    published(stub)
+    stub.add_response(
+        "update_alias",
+        {"RevisionId": "rev-2"},
+        {"FunctionName": FUNCTION, "Name": "live", "FunctionVersion": "8", "RevisionId": "rev-1"},
+    )
+
+
+def rolled_back(stub: Stubber) -> None:
+    stub.add_response(
+        "update_alias",
+        {"RevisionId": "rev-3"},
+        {"FunctionName": FUNCTION, "Name": "live", "FunctionVersion": "7", "RevisionId": "rev-2"},
+    )
+
+
+def test_a_401_keeps_the_new_version(
+    lam: Stubber, zip_path: Path, answers: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = answers([503, 401])
+    moved_forward(lam, zip_path)
+    assert api.main(argv(zip_path, "--check-url", server.url)) == 0
+    assert server.seen == 2
+    assert "live now serves version 8 (HTTP 401)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("statuses", [[500], [502, 503, 504, 500, 500]])
+def test_a_5xx_on_every_try_moves_live_back(
+    lam: Stubber,
+    zip_path: Path,
+    answers: Any,
+    statuses: list[int],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = answers(statuses)
+    moved_forward(lam, zip_path)
+    rolled_back(lam)
+    assert api.main(argv(zip_path, "--check-url", server.url)) == 1
+    assert server.seen == api.CHECK_TRIES
+    assert "live is at version 7; version 8 was rejected" in capsys.readouterr().err
+
+
+def test_a_refused_connection_moves_live_back(
+    lam: Stubber, zip_path: Path, answers: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = answers([401])
+    url = server.url
+    server.close()
+    moved_forward(lam, zip_path)
+    rolled_back(lam)
+    assert api.main(argv(zip_path, "--check-url", url)) == 1
+    assert "was rejected (no answer)" in capsys.readouterr().err
+
+
+def test_a_timeout_moves_live_back(lam: Stubber, zip_path: Path, answers: Any) -> None:
+    server = answers([401], delay=1.5)
+    moved_forward(lam, zip_path)
+    rolled_back(lam)
+    assert api.main(argv(zip_path, "--check-url", server.url)) == 1
+
+
+@pytest.mark.parametrize("code", [200, 403, 404])
+def test_any_other_status_keeps_the_version_and_fails(
+    lam: Stubber, zip_path: Path, answers: Any, code: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = answers([code])
+    moved_forward(lam, zip_path)
+    assert api.main(argv(zip_path, "--check-url", server.url)) == 1
+    assert server.seen == 1
+    assert f"HTTP {code}, not 401" in capsys.readouterr().err
+
+
+def test_a_failed_rollback_says_which_version_is_live(
+    lam: Stubber, zip_path: Path, answers: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = answers([500])
+    moved_forward(lam, zip_path)
+    lam.add_client_error("update_alias", "PreconditionFailedException")
+    assert api.main(argv(zip_path, "--check-url", server.url)) == 1
+    err = capsys.readouterr().err
+    assert "could not be moved back" in err
+    assert "still at version 8" in err
+
+
+@pytest.mark.usefixtures("no_client")
+def test_a_plain_http_check_url_is_refused() -> None:
+    assert (
+        api.main(["--republish", "--function", FUNCTION, "--check-url", "http://example.com"]) == 2
+    )
+
+
+def test_republish_publishes_current_code_without_uploading(
+    lam: Stubber, answers: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = answers([401])
+    got_alias(lam)
+    lam.add_response(
+        "get_function_configuration",
+        {"LastUpdateStatus": "Successful", "CodeSha256": SHA},
+        {"FunctionName": FUNCTION},
+    )
+    published(lam)
+    lam.add_response(
+        "update_alias",
+        {"RevisionId": "rev-2"},
+        {"FunctionName": FUNCTION, "Name": "live", "FunctionVersion": "8", "RevisionId": "rev-1"},
+    )
+    assert api.main(["--republish", "--function", FUNCTION, "--check-url", server.url]) == 0
+    assert "live now serves version 8" in capsys.readouterr().out
+
+
+def test_republish_rolls_back_too(lam: Stubber, answers: Any) -> None:
+    server = answers([500])
+    got_alias(lam)
+    lam.add_response(
+        "get_function_configuration",
+        {"LastUpdateStatus": "Successful", "CodeSha256": SHA},
+        {"FunctionName": FUNCTION},
+    )
+    published(lam)
+    lam.add_response(
+        "update_alias",
+        {"RevisionId": "rev-2"},
+        {"FunctionName": FUNCTION, "Name": "live", "FunctionVersion": "8", "RevisionId": "rev-1"},
+    )
+    rolled_back(lam)
+    assert api.main(["--republish", "--function", FUNCTION, "--check-url", server.url]) == 1
+
+
+@pytest.mark.usefixtures("no_client")
+def test_zip_and_republish_together_exit_2(zip_path: Path) -> None:
+    with pytest.raises(SystemExit) as raised:
+        api.main(argv(zip_path, "--republish"))
+    assert raised.value.code == 2
