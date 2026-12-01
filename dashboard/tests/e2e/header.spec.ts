@@ -7,8 +7,7 @@ const WIDTHS = [320, 375, 390, 430, 768, 1024];
 
 let ids: Controlled;
 
-test.beforeEach(async ({ browserName }, info) => {
-  test.skip(browserName !== "chromium" || info.project.name !== "w375", "sets its own widths");
+test.beforeEach(async () => {
   ids = await seedControl();
 });
 

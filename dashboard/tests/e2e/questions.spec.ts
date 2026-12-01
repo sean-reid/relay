@@ -24,7 +24,7 @@ test.beforeEach(async () => {
   ids = await seedQuestions();
 });
 
-test("the tab lists waiting questions oldest first and the tab bar counts them", async ({
+test("the tab lists waiting questions oldest first and the tab bar counts them @layout", async ({
   page,
 }, info) => {
   await signIn(page);
@@ -185,7 +185,7 @@ test("Send needs 1 to 2000 characters and the count shows near the limit", async
   await expect(send(card)).toBeDisabled();
 });
 
-test("the drop choice warns before sending, and sending it fails the task when next worked", async ({
+test("the drop choice warns before sending, and sending it fails the task when next worked @layout", async ({
   page,
 }, info) => {
   const sent = posts(page);
@@ -238,7 +238,7 @@ test("any other answer to the controller's question goes on to the next attempt"
   expect(await runWorked(ids.stuck)).toBe("publishing");
 });
 
-test("the 3000-character question is cut to 12 lines with a button, and opens whole", async ({
+test("the 3000-character question is cut to 12 lines with a button, and opens whole @layout", async ({
   page,
 }, info) => {
   await page.clock.install();

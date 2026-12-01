@@ -241,6 +241,7 @@ jobs:
         working-directory: dashboard
       - run: npm test
         working-directory: dashboard
+      - run: uv run pytest -q dashboard/tests/real
       - run: npm run build
         working-directory: dashboard
       - run: npx playwright install --with-deps chromium

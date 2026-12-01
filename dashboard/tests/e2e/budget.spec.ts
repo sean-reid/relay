@@ -182,7 +182,7 @@ test("the figures follow a new attempt on the next poll without a reload", async
   await advanceUntil(page, async () => (await hero.textContent())?.includes("$0.7118") ?? false);
 });
 
-test("touch targets on the screen are at least 44 px and the keyboard reaches the run links", async ({
+test("touch targets on the screen are at least 44 px and the keyboard reaches the run links @layout", async ({
   page,
 }) => {
   await seedSpend();

@@ -57,6 +57,10 @@ def error_word(error: ChannelError) -> str:
     return REFUSED if error.permanent else FAILED
 
 
+# iter_bytes hands over decoded bytes, so the copy must not say they are still encoded.
+_CODED = frozenset({"content-encoding", "content-length", "transfer-encoding"})
+
+
 class _StoppedError(Exception):
     pass
 
@@ -74,7 +78,10 @@ def _post(
             body += chunk
             if len(body) > MAX_REPLY:
                 break
-        return httpx2.Response(response.status_code, headers=response.headers, content=bytes(body))
+        headers = {
+            name: value for name, value in response.headers.items() if name.lower() not in _CODED
+        }
+        return httpx2.Response(response.status_code, headers=headers, content=bytes(body))
 
 
 @dataclass

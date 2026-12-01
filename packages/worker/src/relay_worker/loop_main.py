@@ -22,6 +22,8 @@ from relay_controller.loop_main import stopping
 from relay_controller.notices import FileNotifier
 from relay_controller.orphans import sweep
 from relay_controller.sandbox_labels import INSTANCE, STORE, sandbox_labels
+from relay_controller.scripted import Script
+from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
@@ -33,7 +35,7 @@ from relay_store.backend import Backend
 from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import Behind, upload_missing
-from relay_worker.loop_holds import DockerHold, first_hold
+from relay_worker.loop_holds import BeforeCarry, DockerHold, first_hold
 from relay_worker.loop_sweep import PeriodicSweep
 from relay_worker.loop_worker import LoopWorker
 from relay_worker.models import Route
@@ -47,8 +49,11 @@ from relay_worker.run import (
     hold_store,
     refuse_unless_configured,
 )
+from relay_worker.script_hold import ScriptHold
+from relay_worker.scripted_attempts import STARTED
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.spend import Seeding, tally
+from relay_worker.standby import Standby
 
 GATEWAY_DIED = 3
 STORE_HELD = 11
@@ -130,7 +135,7 @@ class _Readiness:
     """What a run needs before an attempt can claim its lease: the gateway, and the images its
     environments name."""
 
-    def __init__(self, backend: Backend, gateway: _Gateway, sandboxes: Sandboxes) -> None:
+    def __init__(self, backend: Backend, gateway: _Gateway | Standby, sandboxes: Sandboxes) -> None:
         self._backend = backend
         self._gateway = gateway
         self._sandboxes = sandboxes
@@ -176,6 +181,7 @@ def work_loop(
     runner: CheckRunner | None = None,
     warn: Callable[[str], None] = _say,
     channel: Channel | None = None,
+    script: Script | None = None,
 ) -> int:
     """Work the store's live runs until stopped; returns the exit status.
 
@@ -197,9 +203,12 @@ def work_loop(
     are swept.
     """
     refuse_option_like(remote)
-    refuse_unless_configured(routes, api_base)
-    if api_base is not None:
-        warn(f"the provider key will be sent to {api_base}")
+    if script is None:
+        refuse_unless_configured(routes, api_base)
+        if api_base is not None:
+            warn(f"the provider key will be sent to {api_base}")
+    else:
+        warn(STARTED)
     scratch, evidence = backend.scratch, backend.evidence
     evidence.ready()
     stopped = threading.Event()
@@ -227,14 +236,19 @@ def work_loop(
             month = clock().strftime("%Y-%m")
             totals = tally(evidence.read_every(), month, warn, ignore_damaged_evidence, behind)
             sandboxes = make_sandboxes(labels) if sandboxes is None else sandboxes
-            gateway = _Gateway(
-                stack,
-                scratch,
-                api_base,
-                lambda handle: Seeding(
-                    handle, evidence, totals, month, warn, ignore_damaged_evidence
-                ),
-                None if swept else lambda: _sweep(labels, warn),
+            deferred = None if swept else lambda: _sweep(labels, warn)
+            gateway: _Gateway | Standby = (
+                Standby(script, deferred)
+                if script is not None
+                else _Gateway(
+                    stack,
+                    scratch,
+                    api_base,
+                    lambda handle: Seeding(
+                        handle, evidence, totals, month, warn, ignore_damaged_evidence
+                    ),
+                    deferred,
+                )
             )
             notifier = FileNotifier(scratch.root)
             docker_hold = DockerHold(
@@ -245,11 +259,20 @@ def work_loop(
                 notifier,
                 notifier.path,
                 to_nanos(month_limit_usd),
-                least_request(routes),
+                0 if script is not None else least_request(routes),
                 lambda stamp: gateway.month_spent(stamp, totals.months.get(stamp, 0)),
                 warn,
             )
-            provider_hold = ProviderHold(notifier, provider_probe(api_base), warn)
+            provider_hold = (
+                None
+                if script is not None
+                else ProviderHold(notifier, provider_probe(api_base), warn)
+            )
+            holds: list[BeforeCarry] = [month_hold, docker_hold]
+            if provider_hold is not None:
+                holds.insert(1, provider_hold)
+            if script is not None:
+                holds.insert(0, ScriptHold(backend.inputs, evidence, script, warn))
             if available():
                 gateway.get()
             month_hold.start(clock())
@@ -260,7 +283,9 @@ def work_loop(
                 clock(),
             )
 
-            def make_worker(workspace: Workspace) -> LoopWorker:
+            def make_worker(workspace: Workspace) -> Worker:
+                if isinstance(gateway, Standby):
+                    return gateway.worker(workspace.commit_all, scratch, evidence, clock)
                 return LoopWorker(
                     backend.records,
                     backend.inputs,
@@ -273,7 +298,9 @@ def work_loop(
                     routes=routes,
                     clock=clock,
                     month_closed=month_hold.refused,
-                    provider_failed=provider_hold.failed,
+                    provider_failed=(
+                        (lambda: None) if provider_hold is None else provider_hold.failed
+                    ),
                 )
 
             def stop() -> bool:
@@ -302,7 +329,7 @@ def work_loop(
                     once=once,
                     interval=interval,
                     channel=channel,
-                    before_carry=first_hold(month_hold, provider_hold, docker_hold),
+                    before_carry=first_hold(*holds),
                 )
             finally:
                 publisher.close()

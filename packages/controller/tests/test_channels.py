@@ -142,6 +142,19 @@ def test_an_acceptance_returns_and_nothing_is_raised(pushover: Server) -> None:
     assert len(pushover.seen) == 1
 
 
+def test_a_compressed_acceptance_is_an_acceptance(pushover: Server) -> None:
+    pushover.reply = Reply(gzip=True)
+    channel(pushover).send(failed_run())
+    assert len(pushover.seen) == 1
+
+
+def test_a_compressed_refusal_is_permanent(pushover: Server) -> None:
+    pushover.reply = Reply(status=400, body='{"status":0}', gzip=True)
+    with pytest.raises(ChannelError) as raised:
+        channel(pushover).send(failed_run())
+    assert raised.value.permanent
+
+
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
 def test_a_client_error_is_permanent_and_leaks_neither_credential(
     pushover: Server, status: int
