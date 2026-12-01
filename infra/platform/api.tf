@@ -48,12 +48,20 @@ resource "aws_lambda_function" "api" {
   }
 
   depends_on = [aws_iam_role_policy.api]
+
+  lifecycle {
+    ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]
+  }
 }
 
 resource "aws_lambda_alias" "api_live" {
   name             = "live"
   function_name    = aws_lambda_function.api.function_name
   function_version = aws_lambda_function.api.version
+
+  lifecycle {
+    ignore_changes = [function_version]
+  }
 }
 
 resource "aws_apigatewayv2_api" "main" {
@@ -113,6 +121,13 @@ resource "aws_apigatewayv2_route" "api" {
   authorization_scopes = ["${aws_cognito_resource_server.api.identifier}/${each.value}"]
 }
 
+resource "aws_apigatewayv2_route" "health" {
+  api_id             = aws_apigatewayv2_api.main.id
+  route_key          = "GET /health"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "NONE"
+}
+
 resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.main.id
   name        = "$default"
@@ -121,6 +136,12 @@ resource "aws_apigatewayv2_stage" "default" {
   default_route_settings {
     throttling_rate_limit  = var.api_throttle_rate
     throttling_burst_limit = var.api_throttle_burst
+  }
+
+  route_settings {
+    route_key              = aws_apigatewayv2_route.health.route_key
+    throttling_rate_limit  = 2
+    throttling_burst_limit = 5
   }
 
   access_log_settings {
