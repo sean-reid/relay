@@ -313,7 +313,7 @@ def test_the_limit_parameter(text: str | None, figure: Decimal | None) -> None:
 
 
 SILENT = Instance(State.RUNNING, NOW - RUNNING_FOR - timedelta(minutes=1))
-KEY = f"no_heartbeat:{SILENT.launched_at:%Y%m%dT%H%M%SZ}"  # type: ignore[union-attr]
+KEY = f"no_heartbeat:{SILENT.launched_at:%Y%m%dT%H%M%SZ}"
 
 
 def test_a_running_machine_with_work_and_no_beat_raises_once() -> None:
