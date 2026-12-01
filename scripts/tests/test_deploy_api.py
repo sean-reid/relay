@@ -491,3 +491,27 @@ def test_a_dry_run_makes_the_same_check(lam: Stubber, tmp_path: Path) -> None:
     got_alias(lam, zipped=False)
     got_handler(lam, "relay_broker.handler.handle")
     assert api.main(argv(zip_of(tmp_path, "relay_api/handler.py"), "--dry-run")) == 2
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        "relay_api.handler.handler",
+        "relay_lifecycle.handler.handle",
+        "relay_notify.handler.handle",
+    ],
+)
+def test_the_api_zip_is_accepted_for_every_function_it_ships_in(
+    tmp_path: Path, handler: str
+) -> None:
+    class Client:
+        def get_function_configuration(self, FunctionName: str) -> dict[str, str]:  # noqa: N803
+            return {"Handler": handler}
+
+    names = (
+        "relay_api/handler.py",
+        "relay_lifecycle/handler.py",
+        "relay_notify/handler.py",
+        "relay_store/__init__.py",
+    )
+    api.require_handler(Client(), "any", zip_of(tmp_path, *names).read_bytes())

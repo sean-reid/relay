@@ -59,7 +59,7 @@ def test_the_instance_has_no_key_requires_tokens_and_stops_on_shutdown() -> None
     assert re.search(r'http_tokens\s*=\s*"required"', instance)
     assert re.search(r"http_put_response_hop_limit\s*=\s*1\b", instance)
     assert re.search(r'instance_initiated_shutdown_behavior\s*=\s*"stop"', instance)
-    assert "ignore_changes = [ami, user_data]" in instance
+    assert "ignore_changes = [ami, user_data, associate_public_ip_address]" in instance
     assert re.search(r"root_block_device\s*{[^}]*encrypted\s*=\s*true", instance)
     assert re.search(r"root_block_device\s*{[^}]*volume_size\s*=\s*8\b", instance)
 
@@ -160,11 +160,7 @@ SESSION_MANAGER = {
 }
 LEADING = 'variable = "dynamodb:LeadingKeys"'
 NOT_NULL = 'test     = "Null"'
-SECRETS_READ_BY_THE_HOST = [
-    "provider-api-key",
-    "pushover-api-token",
-    "pushover-user-key",
-]
+SECRETS_READ_BY_THE_HOST = ["provider-api-key"]
 SECRETS_THE_OWNER_CREATES = [
     "provider-api-key",
     "github-app-id",
@@ -193,6 +189,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "SessionManagerAgent": SESSION_MANAGER,
         "InvokeGitHubTokenFunction": {"lambda:InvokeFunction"},
         "ReadRelayParameters": {"ssm:GetParameter"},
+        "PublishOwnerNotices": {"sns:Publish"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
     }
     controller = block("data", POLICY, "controller", ALL)
@@ -260,7 +257,7 @@ def test_both_buckets_are_listable_without_a_condition_so_a_missing_key_answers_
     )
 
 
-def test_the_instance_role_reads_three_secrets_by_name_and_no_wildcard_over_them() -> None:
+def test_the_instance_role_reads_one_secret_by_name_and_no_wildcard_over_it() -> None:
     parts = statements(block("data", POLICY, "worker"))
     assert "resources = local.worker_parameter_arns" in parts["ReadRelayParameters"]
     arns = TEXT[TEXT.index("worker_parameter_arns = concat(") :].split("\n  )\n")[0]
@@ -273,8 +270,8 @@ def test_the_instance_role_reads_three_secrets_by_name_and_no_wildcard_over_them
     names = dict(re.findall(r"^(\w+)=([\w-]+)$", fetch, re.M))
     assert [names[variable] for variable in read] == SECRETS_READ_BY_THE_HOST
     assert sorted(names[variable] for variable in read) == sorted(SECRETS_READ_BY_THE_HOST)
-    declared = re.findall(r'"/relay/secrets/([\w-]+)"', (PLATFORM / "worker.tf").read_text("utf-8"))
-    assert declared == SECRETS_THE_OWNER_CREATES
+    worker = (PLATFORM / "worker.tf").read_text("utf-8")
+    assert re.findall(r'"/relay/secrets/([\w-]+)"', worker) == SECRETS_THE_OWNER_CREATES
 
 
 def test_nothing_under_the_secrets_prefix_is_a_parameter() -> None:
@@ -284,14 +281,14 @@ def test_nothing_under_the_secrets_prefix_is_a_parameter() -> None:
         for b in blocks(kind)
         if b.startswith('"aws_ssm_parameter"')
     ]
-    assert len(parameters) == 5
+    assert len(parameters) == 6
     for body in parameters:
         assert "/relay/secrets" not in body
         assert "secret" not in body.lower()
     locals_text = TEXT[TEXT.index("worker_config = {") :].split("\n}\n")[0]
     assert "secret" not in locals_text.lower()
     assert "aws_secretsmanager" not in TEXT
-    assert TEXT.count("/relay/secrets") == 7
+    assert (PLATFORM / "worker.tf").read_text("utf-8").count("/relay/secrets") == 5
     assert TEXT.count("worker_secret_names") == 1
     assert "var.worker_enabled ? local.worker_secret_names : []" in ALL
 
@@ -350,3 +347,95 @@ def test_the_api_may_only_invoke_the_lifecycle_function() -> None:
     )
     api = (PLATFORM / "api.tf").read_text("utf-8")
     assert "var.worker_enabled ? { RELAY_LIFECYCLE_FUNCTION = local.lifecycle_name } : {}" in api
+
+
+PUSHOVER_PARAMETERS = {"/relay/secrets/pushover-api-token", "/relay/secrets/pushover-user-key"}
+
+
+def test_the_worker_role_cannot_read_the_pushover_values_and_publishes_only_to_the_owner_topic() -> (
+    None
+):
+    policy = block("data", POLICY, "worker")
+    parts = statements(policy)
+    assert "pushover" not in policy.lower()
+    assert "secrets/*" not in policy
+    assert set(re.findall(r"/relay/secrets/pushover-[a-z-]+", TEXT)) == PUSHOVER_PARAMETERS
+    assert resources(parts["PublishOwnerNotices"]) == "[aws_sns_topic.owner.arn]"
+    published = [
+        sid for sid, found in grants(policy).items() if any(a.startswith("sns:") for a in found)
+    ]
+    assert published == ["PublishOwnerNotices"]
+    controller = block("data", POLICY, "controller", ALL)
+    assert "sns:" not in controller
+
+
+def test_the_notify_role_reads_exactly_two_parameters_and_nothing_else() -> None:
+    policy = block("data", POLICY, "notify")
+    parts = statements(policy)
+    assert grants(policy) == {
+        "WriteOwnLogs": {"logs:CreateLogStream", "logs:PutLogEvents"},
+        "ReadTheTwoPushoverParameters": {"ssm:GetParameter"},
+        "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
+    }
+    assert "resources = local.pushover_parameter_arns" in parts["ReadTheTwoPushoverParameters"]
+    assert (
+        resources(parts["WriteOwnLogs"])
+        == '["${aws_cloudwatch_log_group.notify[0].arn}:log-stream:*"]'
+    )
+    kms = parts["DecryptParametersWithTheDefaultKey"]
+    assert 'variable = "kms:ViaService"' in kms
+    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    for banned in ("dynamodb", "s3:", "ec2:", "sns:", "lambda:", "*"):
+        assert banned not in policy.replace("log-stream:*", "")
+    attached = [
+        b
+        for b in blocks("resource")
+        if b.startswith('"aws_iam_role_policy"') and "aws_iam_role.notify[0]" in b
+    ]
+    assert len(attached) == 2
+    assert "resources = [for" not in policy
+
+
+def test_the_notify_function_holds_parameter_names_not_values_and_only_the_dashboard_link_prefix() -> (
+    None
+):
+    function = block("resource", "aws_lambda_function", "notify")
+    assert 'handler       = "relay_notify.handler.handle"' in function
+    assert "reserved_concurrent_executions" not in function
+    assert 'RELAY_LINK_PREFIX              = "${local.dashboard_origin}/"' in function
+    assert "RELAY_PUSHOVER_TOKEN_PARAMETER = local.pushover_token_parameter" in function
+    assert "RELAY_PUSHOVER_USER_PARAMETER  = local.pushover_user_parameter" in function
+    assert function.count(" = local.pushover_") == 2
+    assert "data.aws_ssm_parameter" not in function
+    ignored = "ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]"
+    assert ignored in function
+    assert "aws_iam_role.notify[0].arn" in function
+
+
+def test_the_owner_topic_feeds_the_function_and_the_function_s_alarms_reach_email_only() -> None:
+    sub = block("resource", "aws_sns_topic_subscription", "notify")
+    assert 'protocol  = "lambda"' in sub
+    assert "topic_arn = aws_sns_topic.owner.arn" in sub
+    assert "aws_lambda_alias.notify_live[0].arn" in sub
+    permission = block("resource", "aws_lambda_permission", "notify_owner_topic")
+    assert 'principal     = "sns.amazonaws.com"' in permission
+    assert "source_arn    = aws_sns_topic.owner.arn" in permission
+    for name in ("notify_errors", "notify_dropped"):
+        alarm = block("resource", "aws_cloudwatch_metric_alarm", name)
+        assert "alarm_actions       = [aws_sns_topic.notify_alarms[0].arn]" in alarm
+        assert "aws_sns_topic.owner" not in alarm
+    email = block("resource", "aws_sns_topic_subscription", "notify_alarms_email")
+    assert 'protocol  = "email"' in email
+    assert "topic_arn = aws_sns_topic.notify_alarms[0].arn" in email
+    subscriptions = [b for b in blocks("resource") if b.startswith('"aws_sns_topic_subscription"')]
+    assert len([b for b in subscriptions if "notify_alarms[0]" in b]) == 1
+    assert len((PLATFORM / "notify.tf").read_text("utf-8").split("aws_sns_topic_subscription")) == 2
+
+
+def test_the_machine_learns_the_topic_from_a_parameter_it_can_read_without_the_secrets() -> None:
+    parameter = block("resource", "aws_ssm_parameter", "worker_notice_topic")
+    assert 'name  = "/relay/config/notice_topic_arn"' in parameter
+    assert "value = aws_sns_topic.owner.arn" in parameter
+    fetch = (ROOT / "infra" / "worker" / "relay-fetch-secrets").read_text("utf-8")
+    assert "NOTICE_TOPIC_ARN=notice_topic_arn" in fetch
+    assert "pushover" not in fetch.lower()

@@ -175,7 +175,8 @@ resource "aws_instance" "worker" {
   ]
 
   lifecycle {
-    ignore_changes = [ami, user_data]
+    # A stopped instance has no public address, and a change to this attribute replaces the instance.
+    ignore_changes = [ami, user_data, associate_public_ip_address]
   }
 }
 

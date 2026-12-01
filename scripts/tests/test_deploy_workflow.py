@@ -204,11 +204,17 @@ def test_a_dispatch_for_a_commit_behind_main_fails_the_gate() -> None:
     assert re.search(r'workflow_dispatch \]; then\s+echo "::error::\$SHA is not the tip', script)
 
 
-def lifecycle_step() -> dict[str, Any]:
-    return next(s for s in steps(DEPLOY) if s.get("name") == "deploy the lifecycle function")
+FUNCTIONS = {
+    "lifecycle": ("deploy the lifecycle function", "RELAY_LIFECYCLE_FUNCTION_NAME"),
+    "notify": ("deploy the notify function", "RELAY_NOTIFY_FUNCTION_NAME"),
+}
 
 
-def run_lifecycle_step(tmp_path: Path, function: str) -> tuple[int, str, str]:
+def function_step(which: str) -> dict[str, Any]:
+    return next(s for s in steps(DEPLOY) if s.get("name") == FUNCTIONS[which][0])
+
+
+def run_function_step(which: str, tmp_path: Path, function: str) -> tuple[int, str, str]:
     fake = tmp_path / "bin"
     fake.mkdir()
     (fake / "uv").write_text('#!/bin/sh\necho "uv $*" >> "$CALLS"\n')
@@ -216,7 +222,7 @@ def run_lifecycle_step(tmp_path: Path, function: str) -> tuple[int, str, str]:
     calls = tmp_path / "calls"
     env = {"PATH": f"{fake}:/usr/bin:/bin", "FUNCTION": function, "CALLS": str(calls)}
     done = subprocess.run(
-        ["bash", "-e", "-c", lifecycle_step()["run"]],
+        ["bash", "-e", "-c", function_step(which)["run"]],
         capture_output=True,
         text=True,
         env=env,
@@ -225,29 +231,39 @@ def run_lifecycle_step(tmp_path: Path, function: str) -> tuple[int, str, str]:
     return done.returncode, done.stdout, calls.read_text() if calls.exists() else ""
 
 
-def test_the_lifecycle_function_gets_the_api_zip_after_the_api_and_before_the_dashboard() -> None:
+@pytest.mark.parametrize("which", ["lifecycle", "notify"])
+def test_a_function_gets_the_api_zip_after_the_api_and_before_the_dashboard(which: str) -> None:
+    name, secret = FUNCTIONS[which]
     names = [s.get("name", "") for s in steps(DEPLOY)]
-    assert names.index("deploy the API") < names.index("deploy the lifecycle function")
-    assert names.index("deploy the lifecycle function") < names.index("deploy the dashboard")
-    step = lifecycle_step()
+    assert names.index("deploy the API") < names.index(name)
+    assert names.index(name) < names.index("deploy the dashboard")
+    step = function_step(which)
     assert step["if"] == "needs.gate.outputs.api == 'true'"
-    assert step["env"] == {"FUNCTION": "${{ secrets.RELAY_LIFECYCLE_FUNCTION_NAME }}"}
+    assert step["env"] == {"FUNCTION": "${{ secrets." + secret + " }}"}
     assert "--check-url" not in step["run"]
     assert "--zip dist/relay-api.zip" in step["run"]
 
 
-def test_an_empty_function_name_says_so_and_succeeds(tmp_path: Path) -> None:
-    code, out, calls = run_lifecycle_step(tmp_path, "")
+def test_the_notify_function_is_deployed_after_the_lifecycle_function() -> None:
+    names = [s.get("name", "") for s in steps(DEPLOY)]
+    assert names.index("deploy the lifecycle function") < names.index("deploy the notify function")
+
+
+@pytest.mark.parametrize("which", ["lifecycle", "notify"])
+def test_an_empty_function_name_says_so_and_succeeds(which: str, tmp_path: Path) -> None:
+    code, out, calls = run_function_step(which, tmp_path, "")
     assert code == 0
     assert "::notice::" in out
+    assert FUNCTIONS[which][1] in out
     assert "worker stack is off" in out
     assert calls == ""
 
 
-def test_a_named_function_is_deployed_with_the_same_zip(tmp_path: Path) -> None:
-    code, _, calls = run_lifecycle_step(tmp_path, "relay-lifecycle")
+@pytest.mark.parametrize("which", ["lifecycle", "notify"])
+def test_a_named_function_is_deployed_with_the_same_zip(which: str, tmp_path: Path) -> None:
+    code, _, calls = run_function_step(which, tmp_path, f"relay-{which}")
     assert code == 0
     assert calls == (
         "uv run --no-sync python scripts/deploy_api.py --zip dist/relay-api.zip "
-        "--function relay-lifecycle\n"
+        f"--function relay-{which}\n"
     )

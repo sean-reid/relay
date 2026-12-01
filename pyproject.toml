@@ -16,6 +16,7 @@ dependencies = [
   "relay-domain",
   "relay-gateway",
   "relay-lifecycle",
+  "relay-notify",
   "relay-publish",
   "relay-routing",
   "relay-store",
@@ -51,6 +52,7 @@ relay-broker = { workspace = true }
 relay-domain = { workspace = true }
 relay-gateway = { workspace = true }
 relay-lifecycle = { workspace = true }
+relay-notify = { workspace = true }
 relay-publish = { workspace = true }
 relay-routing = { workspace = true }
 relay-cli = { workspace = true }
@@ -79,10 +81,12 @@ known-first-party = [
   "relay_domain",
   "relay_gateway",
   "relay_lifecycle",
+  "relay_notify",
   "relay_publish",
   "relay_routing",
   "relay_store",
   "relay_worker",
+  "notify_support",
   "records_fixture",
   "rig_fixture",
   "repo_fixture",
@@ -112,6 +116,7 @@ mypy_path = [
   "packages/gateway/src",
   "packages/lifecycle/src",
   "packages/lifecycle/tests/support",
+  "packages/notify/src",
   "packages/routing/src",
   "packages/routing/tests/support",
   "packages/store/src",
@@ -122,6 +127,7 @@ mypy_path = [
   "packages/publish/src",
   "packages/cli/tests",
   "packages/controller/tests/support",
+  "packages/notify/tests/support",
   "packages/worker/tests/support",
   "images/lean/relay-lean",
 ]
@@ -144,6 +150,7 @@ pythonpath = [
   "packages/cli/tests",
   "packages/store/tests/support",
   "packages/controller/tests/support",
+  "packages/notify/tests/support",
   "packages/routing/tests/support",
   "packages/worker/tests/support",
   "images/lean/relay-lean",

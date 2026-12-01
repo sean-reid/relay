@@ -14,7 +14,7 @@ def role_text(name: str) -> str:
     )
 
 
-def test_the_worker_role_reads_no_github_parameter_and_names_its_secrets_one_by_one() -> None:
+def test_the_worker_role_reads_no_github_parameter_and_names_its_one_secret() -> None:
     assert "github" not in WORKER_IAM.replace("InvokeGitHubTokenFunction", "")
     assert "secrets/github" not in WORKER_IAM
     assert "/relay/secrets/*" not in ALL
@@ -22,7 +22,7 @@ def test_the_worker_role_reads_no_github_parameter_and_names_its_secrets_one_by_
     arns = WORKER_IAM[WORKER_IAM.index("worker_parameter_arns = concat(") :].split("\n  )\n")[0]
     assert "secrets" not in re.findall(r"for prefix in \[([^\]]*)\]", arns)[0]
     named = re.findall(r'^\s*"\$\{local\.worker_parameters\}/secrets/([\w-]+)",$', arns, re.M)
-    assert named == ["provider-api-key", "pushover-api-token", "pushover-user-key"]
+    assert named == ["provider-api-key"]
     read = statements(block("data", POLICY, "worker"))["ReadRelayParameters"]
     assert "resources = local.worker_parameter_arns" in read
     assert "ssm:GetParameter" in read

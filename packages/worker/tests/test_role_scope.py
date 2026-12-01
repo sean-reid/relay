@@ -5,19 +5,14 @@ recorded check must be allowed by the statements in `worker_iam.tf`, and the sta
 grant nothing the recording did not use, so a change to either side fails here.
 """
 
-import io
 from pathlib import Path
 
 import pytest
 from aws_recorder import Touch
 from iam_text import WORKER_IAM, Check, Statement, allows, statements, unused
+from role_lambda import invoked_checks
 from role_scenario import cloud_with_recorder, run
-
-from relay_publish.brokered import lambda_invoker
-from tf_text import POLICY, block
-from tf_text import actions as tf_actions
-from tf_text import resources as tf_resources
-from tf_text import statements as tf_statements
+from role_sns import published_checks
 
 
 def checks_of(touches: list[Touch]) -> list[Check]:
@@ -57,7 +52,11 @@ def test_the_role_allows_every_recorded_call_and_each_allowance_is_recorded_or_r
     cloud_settings: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backend, recorder = cloud_with_recorder(cloud_settings, monkeypatch)
-    checks = checks_of(run(backend, recorder, cloud_settings, tmp_path))
+    checks = [
+        *checks_of(run(backend, recorder, cloud_settings, tmp_path)),
+        *published_checks(),
+        *invoked_checks(),
+    ]
     assert {status for _, status in recorder.refused} == {404}
     assert any(call.endswith("api-99.json") for call, _ in recorder.refused)
     found = statements()
@@ -107,23 +106,3 @@ def test_the_role_allows_every_recorded_call_and_each_allowance_is_recorded_or_r
     for what, role in widened.items():
         assert refused(role, checks) == [], what
         assert set(unused(role, checks)) - set(ALLOWED_UNRECORDED), what
-
-
-def test_the_publish_path_invokes_only_what_the_role_allows_it_to() -> None:
-    """The recorder watches DynamoDB and S3 only; the one Lambda call the machine makes is
-    taken from the client's own arguments and set against the invoke statement."""
-    asked: list[dict[str, object]] = []
-
-    class Client:
-        def invoke(self, **call: object) -> dict[str, object]:
-            asked.append(call)
-            return {"Payload": io.BytesIO(b'{"refused": "no_run"}')}
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr("relay_publish.brokered._client", lambda: Client())
-        lambda_invoker("relay-github-token")("abcd1234-0001")
-    (call,) = asked
-    assert call["Qualifier"] == "live"
-    statement = tf_statements(block("data", POLICY, "worker"))["InvokeGitHubTokenFunction"]
-    assert tf_actions(statement) == {"lambda:InvokeFunction"}
-    assert tf_resources(statement) == "[aws_lambda_alias.broker_live[0].arn]"

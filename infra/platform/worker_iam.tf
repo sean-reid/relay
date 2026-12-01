@@ -6,8 +6,6 @@ locals {
     [for prefix in ["config", "host", "lifecycle"] : "${local.worker_parameters}/${prefix}/*"],
     [
       "${local.worker_parameters}/secrets/provider-api-key",
-      "${local.worker_parameters}/secrets/pushover-api-token",
-      "${local.worker_parameters}/secrets/pushover-user-key",
     ],
   )
   worker_table_partitions = ["RUN#*", "STORE", "OUTBOX", "LIFECYCLE"]
@@ -216,6 +214,12 @@ data "aws_iam_policy_document" "worker" {
     sid       = "ReadRelayParameters"
     actions   = ["ssm:GetParameter"]
     resources = local.worker_parameter_arns
+  }
+
+  statement {
+    sid       = "PublishOwnerNotices"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.owner.arn]
   }
 
   statement {

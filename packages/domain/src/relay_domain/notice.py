@@ -1,0 +1,89 @@
+"""The message convention on the owner topic: what a sender publishes and what the phone gets.
+
+A message with `relay.kind` = `notice` is a relay notice: the subject is the title, the body is
+the text, `relay.urgent` is `true` or `false`, and `relay.link` is an optional https or http URL.
+Any other message (a plain alert, a CloudWatch alarm) is forwarded with its subject as the title
+and normal priority.
+"""
+
+import json
+import re
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import urlsplit
+
+from relay_domain.pushover import MAX_BODY, MAX_TITLE, Notice, UndeliveredError, check_limits
+
+KIND = "relay.kind"
+URGENT = "relay.urgent"
+LINK = "relay.link"
+NOTICE = "notice"
+DEFAULT_TITLE = "relay"
+MAX_SUBJECT = 100
+_SUBJECT = re.compile(r"[\x21-\x7e][\x20-\x7e]{0,99}")
+
+
+def check_publishable(notice: Notice) -> None:
+    """Raises `UndeliveredError` (permanent) unless Pushover and the topic's subject rules take `notice`."""
+    check_limits(notice)
+    if _SUBJECT.fullmatch(notice.title) is None:
+        raise UndeliveredError("the title is not a topic subject", permanent=True)
+
+
+def attributes(notice: Notice) -> dict[str, dict[str, str]]:
+    """The message attributes to publish `notice` with, in the shape SNS's publish takes."""
+    found = {
+        KIND: {"DataType": "String", "StringValue": NOTICE},
+        URGENT: {"DataType": "String", "StringValue": "true" if notice.urgent else "false"},
+    }
+    if notice.link is not None:
+        found[LINK] = {"DataType": "String", "StringValue": notice.link}
+    return found
+
+
+def read(subject: str | None, message: str, attributes: Mapping[str, Any]) -> Notice:
+    """The notice a topic record holds, from its subject, text, and the attributes Lambda delivers.
+
+    `attributes` maps a name to `{"Type": ..., "Value": ...}`. A notice is returned as published,
+    for the sender's limits to judge; anything else is shortened to fit.
+    """
+    values = {
+        name: str(item.get("Value", ""))
+        for name, item in attributes.items()
+        if isinstance(item, Mapping)
+    }
+    if values.get(KIND) == NOTICE:
+        return Notice(
+            title=subject or DEFAULT_TITLE,
+            body=message,
+            urgent=values.get(URGENT) == "true",
+            link=_link(values.get(LINK)),
+        )
+    return _plain(subject, message)
+
+
+def _link(value: str | None) -> str | None:
+    if not value or any(char.isspace() for char in value):
+        return None
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    return value if parts.scheme in ("http", "https") and parts.hostname else None
+
+
+def _plain(subject: str | None, message: str) -> Notice:
+    title = (subject or DEFAULT_TITLE)[:MAX_TITLE]
+    return Notice(title=title, body=(_alarm_text(message) or message or title)[:MAX_BODY])
+
+
+def _alarm_text(message: str) -> str | None:
+    """A CloudWatch alarm's name and reason, or None when `message` is not one."""
+    try:
+        alarm = json.loads(message)
+    except ValueError:
+        return None
+    if not isinstance(alarm, dict) or not isinstance(alarm.get("AlarmName"), str):
+        return None
+    reason = alarm.get("NewStateReason")
+    return f"{alarm['AlarmName']}: {reason}" if isinstance(reason, str) else alarm["AlarmName"]

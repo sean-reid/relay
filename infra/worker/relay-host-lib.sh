@@ -3,7 +3,7 @@
 RELAY_STATE_DIR=${RELAY_STATE_DIR:-/var/lib/relay}
 RELAY_RUN_DIR=${RELAY_RUN_DIR:-/run/relay}
 RELAY_DATA=${RELAY_DATA:-/data/relay}
-PUSHOVER_URL=${RELAY_PUSHOVER_URL:-https://api.pushover.net/1/messages.json}
+NOTICE_TOPIC_PARAMETER=/relay/config/notice_topic_arn
 
 log() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
 
@@ -41,7 +41,7 @@ ssm_get() {
   local value errors rc=0
   aws_region || return 1
   errors=$(mktemp)
-  value=$(aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text 2>"$errors") || rc=$?
+  value=$(aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text --cli-connect-timeout 5 --cli-read-timeout 5 2>"$errors") || rc=$?
   if ((rc != 0)); then
     if grep -q ParameterNotFound "$errors"; then
       rc=3
@@ -57,17 +57,34 @@ ssm_get() {
   printf '%s\n' "$value"
 }
 
-# Sends one Pushover message. The credentials travel on curl's standard input, never its arguments.
-pushover() {
+# Publishes one notice to the owner topic, which forwards it to the phone. The topic comes from its
+# own parameter, not the environment file, so a notice goes out even when the secrets fetch failed.
+# The parameter read and the publish together take at most NOTICE_SECONDS; a stalled network ends
+# the attempt, never the caller. The region is the topic's own, the fourth field of its ARN.
+send_notice() {
   local title=$1 message=$2
-  [[ ${PUSHOVER_API_TOKEN:-} =~ ^[A-Za-z0-9]+$ && ${PUSHOVER_USER_KEY:-} =~ ^[A-Za-z0-9]+$ ]] || {
-    log "no Pushover credentials, notice not sent"
+  export -f publish_notice ssm_get aws_region imds_get log
+  export NOTICE_TOPIC_PARAMETER
+  if command -v timeout >/dev/null 2>&1; then
+    # shellcheck disable=SC2016
+    timeout -k 2 "${RELAY_NOTICE_SECONDS:-8}" bash -c 'publish_notice "$@"' publish "$title" "$message" || log "notice not sent"
+  else
+    publish_notice "$title" "$message" || log "notice not sent"
+  fi
+  return 0
+}
+
+publish_notice() {
+  local title=$1 message=$2 arn region
+  aws_region || true
+  arn=$(ssm_get "$NOTICE_TOPIC_PARAMETER") || {
+    log "no notice topic, notice not sent"
     return 0
   }
-  printf 'form-string = "token=%s"\nform-string = "user=%s"\nform-string = "title=%s"\nform-string = "message=%s"\n' \
-    "$PUSHOVER_API_TOKEN" "$PUSHOVER_USER_KEY" "$title" "$message" |
-    curl -fsS --max-time 5 -o /dev/null -K - "$PUSHOVER_URL" || log "notice not sent"
-  return 0
+  region=$(printf %s "$arn" | cut -d: -f4)
+  aws sns publish --region "$region" --topic-arn "$arn" --subject "$title" --message "$message" \
+    --message-attributes '{"relay.kind":{"DataType":"String","StringValue":"notice"},"relay.urgent":{"DataType":"String","StringValue":"false"}}' \
+    --cli-connect-timeout 5 --cli-read-timeout 5 --output text --query MessageId >/dev/null
 }
 
 current_release() {

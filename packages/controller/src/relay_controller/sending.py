@@ -31,9 +31,14 @@ FIRST_WAIT = 60
 LONGEST_WAIT = 900
 STORE_SECONDS = 3.0
 REFUSALS_IN_A_ROW = 3
-REFUSED_REASON = (
-    "the notification service refused three messages in a row; check the token and user key"
-)
+DEFAULT_CAUSE = "the token and user key"
+
+
+def refused_reason(cause: str) -> str:
+    return f"the notification service refused three messages in a row; check {cause}"
+
+
+REFUSED_REASON = refused_reason(DEFAULT_CAUSE)
 
 
 def wait_after(failures: int) -> timedelta:
@@ -64,6 +69,7 @@ class Sender:
     ) -> None:
         self._outbox = outbox
         self._channel = channel
+        self._reason = refused_reason(getattr(channel, "refusal_cause", DEFAULT_CAUSE))
         self._notifier = notifier
         self._clock = clock
         self._say = say
@@ -208,7 +214,7 @@ class Sender:
             self._refusals += 1
             if self._refusals >= REFUSALS_IN_A_ROW:
                 self._stopped = True
-                self._say(f"loop: {REFUSED_REASON}; no more will be sent")
+                self._say(f"loop: {self._reason}; no more will be sent")
                 self._tell(now)
         else:
             self._failures += 1
@@ -225,6 +231,6 @@ class Sender:
 
     def _tell(self, now: datetime) -> None:
         try:
-            self._notifier.notify(Notice("", "", REFUSED_REASON, 1, now))
+            self._notifier.notify(Notice("", "", self._reason, 1, now))
         except Exception as error:
             self._say(f"loop: the notice of a refusal was not delivered ({type(error).__name__})")
