@@ -12,7 +12,12 @@ from relay_notify.service import Notifier
 
 TOKEN_PARAMETER = "RELAY_PUSHOVER_TOKEN_PARAMETER"
 USER_PARAMETER = "RELAY_PUSHOVER_USER_PARAMETER"
-CONFIG = Config(connect_timeout=1, read_timeout=3, retries={"total_max_attempts": 2})
+ATTEMPTS, CONNECT_SECONDS, READ_SECONDS = 2, 1, 3
+CONFIG = Config(
+    connect_timeout=CONNECT_SECONDS,
+    read_timeout=READ_SECONDS,
+    retries={"total_max_attempts": ATTEMPTS},
+)
 BASE_URL = "RELAY_PUSHOVER_BASE_URL"
 LINK_PREFIX = "RELAY_LINK_PREFIX"
 
