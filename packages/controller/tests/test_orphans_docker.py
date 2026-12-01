@@ -4,6 +4,7 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
+from sandbox_fixtures import OWN_LABEL
 
 from relay_controller.dockerio import docker
 from relay_controller.orphans import sweep
@@ -34,7 +35,7 @@ class Lab:
 
     def container(self, *, store: str | None, instance: str | None, running: bool) -> str:
         name = f"relay-orphan-test-{uuid.uuid4().hex[:12]}"
-        labels = [f"{SANDBOX}=1"]
+        labels = [f"{SANDBOX}=1", OWN_LABEL]
         labels += [f"{STORE}={store}"] if store else []
         labels += [f"{INSTANCE}={instance}"] if instance else []
         self.made.append(("container", name))
@@ -46,7 +47,7 @@ class Lab:
 
     def network(self, *, store: str | None, instance: str | None) -> str:
         name = f"relay-orphan-test-{uuid.uuid4().hex[:12]}"
-        labels = [f"{SANDBOX}=1"]
+        labels = [f"{SANDBOX}=1", OWN_LABEL]
         labels += [f"{STORE}={store}"] if store else []
         labels += [f"{INSTANCE}={instance}"] if instance else []
         self.made.append(("network", name))

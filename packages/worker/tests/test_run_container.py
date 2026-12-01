@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_fixtures import leftovers
+from sandbox_fixtures import leftovers, named_leftovers
 from sandbox_fixtures import net_mode as net_mode
 from scripted import agent_answers
 from slice_support import show
@@ -22,7 +22,6 @@ from bundle_fixture import file_evidence, seam
 from relay_cli.main import app
 from relay_controller.container import DockerSandbox
 from relay_controller.container_start import start
-from relay_controller.dockerio import docker
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.money import format_usd, from_nanos
@@ -74,13 +73,8 @@ def provider(
     assert left_behind() == []
 
 
-SANDBOX_NAMES = "^relay-(run|hold|fwd|net)-"
-
-
 def left_behind() -> list[str]:
-    names = docker("ps", "--all", "--filter", f"name={SANDBOX_NAMES}", "--format", "{{.Names}}")
-    networks = docker("network", "ls", "--filter", f"name={SANDBOX_NAMES}", "--format", "{{.Name}}")
-    return [*leftovers(), *names.split(), *networks.split()]
+    return [*leftovers(), *named_leftovers()]
 
 
 def evidence_files(store: LocalStore, run_id: str) -> list[dict[str, Any]]:
