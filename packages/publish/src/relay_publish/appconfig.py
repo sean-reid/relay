@@ -20,26 +20,32 @@ from relay_publish.publish import PublishError
 
 APP_ID_VARIABLE = "RELAY_GITHUB_APP_ID"
 KEY_FILE_VARIABLE = "RELAY_GITHUB_APP_KEY_FILE"
+FUNCTION_VARIABLE = "RELAY_GITHUB_TOKEN_FUNCTION"
 API_VARIABLE = "RELAY_GITHUB_API"
 DEFAULT_API = "https://api.github.com"
 MAX_KEY_BYTES = 64 * 1024
+NO_KEY = Path()
 JWT_BACKDATE_SECONDS = 60
 JWT_LIFETIME_SECONDS = 540
 
 
 @dataclass(frozen=True)
 class AppConfig:
+    """The App's settings. With a `function`, tokens come from it and no key or id is held."""
+
     app_id: str
     key_file: Path
     api: str = DEFAULT_API
+    function: str | None = None
 
 
 def configuration(env: Mapping[str, str] | None = None) -> AppConfig:
     """The App's settings from the environment, or a refusal that says what to set."""
     env = os.environ if env is None else env
+    function = env.get(FUNCTION_VARIABLE, "").strip()
     app_id = env.get(APP_ID_VARIABLE, "").strip()
     key_file = env.get(KEY_FILE_VARIABLE, "").strip()
-    if not app_id or not key_file:
+    if not function and (not app_id or not key_file):
         raise PublishError(
             f"publishing as the GitHub App needs {APP_ID_VARIABLE} and {KEY_FILE_VARIABLE}; "
             "set both, or pass --as owner to use your own SSH key and GitHub CLI login"
@@ -52,6 +58,8 @@ def configuration(env: Mapping[str, str] | None = None) -> AppConfig:
         valid = False
     if not valid:
         raise PublishError(f"{API_VARIABLE} is not an http or https URL")
+    if function:
+        return AppConfig("", NO_KEY, api, function)
     return AppConfig(app_id, Path(key_file).expanduser(), api)
 
 

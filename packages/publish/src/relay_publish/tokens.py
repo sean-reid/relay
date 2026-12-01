@@ -56,8 +56,10 @@ class InstallationTokens:
         *,
         wall: Callable[[], float] = time.time,
         pacer: Pacer | None = None,
+        key: Callable[[], bytes] | None = None,
     ) -> None:
         self._config = config
+        self._key = key or (lambda: read_key(config.key_file))
         self._repository = repository
         self._sleep = sleep
         self._wall = wall
@@ -70,17 +72,22 @@ class InstallationTokens:
     def __repr__(self) -> str:
         return f"InstallationTokens({self._repository!r})"
 
-    def _key(self, installation: int) -> _Key:
+    def _cache_key(self, installation: int) -> _Key:
         permissions = tuple(sorted(PERMISSIONS.items()))
         return (self._config.app_id, installation, self._repository, permissions)
 
     def current(self) -> str:
+        return self.issued()[0]
+
+    def issued(self) -> tuple[str, float]:
+        """The token to send now and the epoch second it expires."""
         with self._lock:
             if self._installation is not None:
-                held = self._minted.get(self._key(self._installation))
+                held = self._minted.get(self._cache_key(self._installation))
                 if held and self._wall() < held.expires_at - REFRESH_MARGIN_SECONDS:
-                    return held.token
-            return self._mint()
+                    return held.token, held.expires_at
+            minted = self._mint()
+            return minted.token, minted.expires_at
 
     def reject(self, token: str) -> bool:
         with self._lock:
@@ -95,7 +102,7 @@ class InstallationTokens:
         now = self._wall()
         if self._jwt is not None and now < self._jwt[1] - JWT_REFRESH_MARGIN_SECONDS:
             return self._jwt[0]
-        signed = app_jwt(self._config.app_id, read_key(self._config.key_file), now)
+        signed = app_jwt(self._config.app_id, self._key(), now)
         self._jwt = (signed, int(now) + JWT_LIFETIME_SECONDS)
         return signed
 
@@ -110,7 +117,7 @@ class InstallationTokens:
             )
         return translate(error, self._repository)
 
-    def _mint(self) -> str:
+    def _mint(self) -> _Minted:
         owner, _, name = self._repository.partition("/")
         if not owner or not name or "/" in name:
             raise PublishError(f"{self._repository} is not owner/name")
@@ -138,8 +145,8 @@ class InstallationTokens:
         finally:
             api.close()
         self._installation = installation
-        self._minted[self._key(installation)] = held
-        return held.token
+        self._minted[self._cache_key(installation)] = held
+        return held
 
 
 def _lookup_failure(error: ApiError, repository: str) -> PublishError:
