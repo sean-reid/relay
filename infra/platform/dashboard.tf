@@ -101,6 +101,7 @@ resource "aws_cloudfront_distribution" "dashboard" {
   price_class         = "PriceClass_100"
   http_version        = "http2and3"
   comment             = "${var.name_prefix} dashboard"
+  aliases             = local.dashboard_live ? [var.dashboard_domain] : []
 
   origin {
     origin_id                = "dashboard"
@@ -129,8 +130,22 @@ resource "aws_cloudfront_distribution" "dashboard" {
     }
   }
 
-  viewer_certificate {
-    cloudfront_default_certificate = true
+  dynamic "viewer_certificate" {
+    for_each = local.dashboard_live ? [] : [1]
+
+    content {
+      cloudfront_default_certificate = true
+    }
+  }
+
+  dynamic "viewer_certificate" {
+    for_each = local.dashboard_live ? [1] : []
+
+    content {
+      acm_certificate_arn      = aws_acm_certificate_validation.dashboard[0].certificate_arn
+      ssl_support_method       = "sni-only"
+      minimum_protocol_version = "TLSv1.2_2021"
+    }
   }
 }
 
