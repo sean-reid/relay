@@ -31,7 +31,7 @@ variable "owner_email" {
 }
 
 variable "api_artifact" {
-  description = "Where the control API package comes from: a local zip (filename) or a versioned S3 object (s3_bucket, s3_key, s3_object_version), not both. The package must be built for arm64: native wheels built for x86 fail at import."
+  description = "Where the control API package comes from when the function is first created: a local zip (filename) or a versioned S3 object (s3_bucket, s3_key, s3_object_version), not both. Later changes are ignored here; code goes out through scripts/deploy_api.py. The package must be built for arm64: native wheels built for x86 fail at import."
   type = object({
     filename          = optional(string)
     s3_bucket         = optional(string)
@@ -164,13 +164,24 @@ variable "controller_principal_arn" {
 }
 
 variable "ci_deploy_repository" {
-  description = "GitHub repository, as owner/name, whose production environment may deploy the dashboard and the API from CI. Empty creates nothing. The API function's code and the live alias are always left to the deploy script, not tofu, after the first apply."
+  description = "GitHub repository, as owner/name, allowed to deploy the dashboard and the API from CI. Empty creates nothing. The role trusts only the production environment's deploy workflow on main in this repository, matched by exact name and by ci_deploy_repository_id."
   type        = string
   default     = ""
 
   validation {
     condition     = var.ci_deploy_repository == "" || can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", var.ci_deploy_repository))
     error_message = "ci_deploy_repository must look like owner/name, with no wildcard."
+  }
+}
+
+variable "ci_deploy_repository_id" {
+  description = "Numeric id of ci_deploy_repository, from `gh api repos/OWNER/NAME --jq .id`. It survives a rename of the repository, so a new repository under the old name cannot assume the role."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ci_deploy_repository == "" || can(regex("^[0-9]+$", var.ci_deploy_repository_id))
+    error_message = "ci_deploy_repository_id must be the numeric repository id whenever ci_deploy_repository is set."
   }
 }
 

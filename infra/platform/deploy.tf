@@ -44,6 +44,18 @@ data "aws_iam_policy_document" "ci_deploy_assume" {
       variable = "${local.ci_oidc_url}:sub"
       values   = ["repo:${var.ci_deploy_repository}:environment:production"]
     }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.ci_oidc_url}:job_workflow_ref"
+      values   = ["${var.ci_deploy_repository}/.github/workflows/deploy.yml@refs/heads/main"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.ci_oidc_url}:repository_id"
+      values   = [var.ci_deploy_repository_id]
+    }
   }
 }
 
@@ -66,7 +78,7 @@ data "aws_iam_policy_document" "ci_deploy" {
 
   statement {
     sid       = "PublishDashboardObjects"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    actions   = ["s3:GetObject", "s3:PutObject"]
     resources = ["${aws_s3_bucket.dashboard.arn}/*"]
   }
 
@@ -81,7 +93,6 @@ data "aws_iam_policy_document" "ci_deploy" {
     actions = [
       "lambda:UpdateFunctionCode",
       "lambda:PublishVersion",
-      "lambda:GetFunction",
       "lambda:GetFunctionConfiguration",
     ]
     resources = [aws_lambda_function.api.arn]
