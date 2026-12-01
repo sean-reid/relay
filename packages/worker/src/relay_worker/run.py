@@ -20,6 +20,9 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
 from relay_controller.notices import FileNotifier, Notice
 from relay_controller.questions import heal, workability
+from relay_controller.scripted import Script
+from relay_controller.worker import Worker
+from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
@@ -38,6 +41,7 @@ from relay_worker.evidence_sync import upload_missing
 from relay_worker.models import Route
 from relay_worker.recovery import Invocation, recover_attempts
 from relay_worker.request_journal import AttemptJournals
+from relay_worker.scripted_attempts import STARTED, ScriptedAttempts
 from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
 from relay_worker.spend import prior_spend
 
@@ -113,12 +117,15 @@ def refuse_unless_ready(
     run_id: str,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
     api_base: str | None = None,
+    scripted: bool = False,
 ) -> RunRecord:
     """The run, once Docker, the provider key, the endpoint, the routes, and the run's state
-    are all in order. Nothing has been built or changed by then."""
+    are all in order; a scripted run needs no key, endpoint, or routes. Nothing has been built
+    or changed by then."""
     if not available():
         raise RefusedError("Docker is not available")
-    refuse_unless_configured(routes, api_base)
+    if not scripted:
+        refuse_unless_configured(routes, api_base)
     record = records.run(run_id)
     if record.state is RunState.NEEDS_INPUT:
         heal(records, record, datetime.now(UTC))
@@ -217,6 +224,7 @@ def work_run(
     warn: Callable[[str], None] = _stderr,
     control: ControlRecords | None = None,
     loop_lock: LoopLock | None = None,
+    script: Script | None = None,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
 
@@ -229,9 +237,14 @@ def work_run(
     the gateway at another provider endpoint; None means the real one. The containers, the
     network, and the gateway are gone when this returns or raises. With a `loop_lock` the run
     also holds the store-wide loop lock, so no loop on another machine works the store meanwhile.
+
+    With a `script` every attempt plays it in place of a model: no gateway starts, no provider key
+    is read, and the evidence records the attempts at zero cost.
     """
-    record = refuse_unless_ready(records, run_id, routes, api_base)
-    if api_base is not None:
+    record = refuse_unless_ready(records, run_id, routes, api_base, script is not None)
+    if script is not None:
+        warn(STARTED)
+    elif api_base is not None:
         warn(f"the provider key will be sent to {api_base}")
     month = datetime.now(UTC).strftime("%Y-%m")
     manifest = inputs.manifest(record.input_revision)
@@ -261,27 +274,38 @@ def work_run(
             sandboxes.ready(names_in(manifest, acceptance))
         except UnknownEnvironmentError as error:
             raise RefusedError(str(error)) from error
-        with serving(
-            host=bind_address(), api_base=api_base, journal=AttemptJournals(local)
-        ) as gateway:
-            spend.seed(gateway)
+        with contextlib.ExitStack() as serve:
+            if script is not None:
+
+                def make_worker(workspace: Workspace) -> Worker:
+                    return ScriptedAttempts(script, workspace.commit_all, scratch, evidence)
+
+            else:
+                gateway = serve.enter_context(
+                    serving(host=bind_address(), api_base=api_base, journal=AttemptJournals(local))
+                )
+                spend.seed(gateway)
+
+                def make_worker(workspace: Workspace) -> Worker:
+                    return SdkWorker(
+                        sandboxes,
+                        gateway,
+                        workspace.commit_all,
+                        budget=manifest.budget,
+                        execution=manifest.execution,
+                        month_limit_usd=month_limit_usd,
+                        evidence_dir=local,
+                        evidence=evidence,
+                        routes=routes,
+                        month=month,
+                    )
+
             result = carry(
                 records,
                 inputs,
                 scratch,
                 record.run_id,
-                lambda workspace: SdkWorker(
-                    sandboxes,
-                    gateway,
-                    workspace.commit_all,
-                    budget=manifest.budget,
-                    execution=manifest.execution,
-                    month_limit_usd=month_limit_usd,
-                    evidence_dir=local,
-                    evidence=evidence,
-                    routes=routes,
-                    month=month,
-                ),
+                make_worker,
                 runner=ContainerRunner(sandboxes),
                 identity=identity,
                 candidate_scan=candidate_scan,

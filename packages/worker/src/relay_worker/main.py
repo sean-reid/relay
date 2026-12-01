@@ -14,11 +14,12 @@ from relay_controller.identity import add_commit_as
 from relay_controller.loop_main import add_loop_options, channel_from_environment
 from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
+from relay_controller.scripted import Script, load_script
 from relay_domain.states import RunState
 from relay_store.backend import open_backend
 from relay_store.records import resolve
 from relay_worker.loop_main import work_loop
-from relay_worker.run import Overrides, work_run
+from relay_worker.run import Overrides, RefusedError, work_run
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.summary import attempt_lines
 
@@ -81,6 +82,15 @@ def _options(parser: argparse.ArgumentParser) -> None:
         "key with them, so only https or http to this machine is accepted; "
         "for tests and dry runs against relay_gateway.fake_provider",
     )
+    parser.add_argument(
+        "--script",
+        type=Path,
+        metavar="FILE",
+        help="play the JSON file's file edits per task and attempt in place of a model, with "
+        "the same checks in containers: no gateway starts, no provider key is read, and "
+        "nothing is spent; it cannot be combined with --model, --effort, --max-turns, "
+        "--max-output-tokens, or --provider-base",
+    )
     add_commit_as(parser)
     parser.add_argument(
         "--candidate-scan",
@@ -122,6 +132,21 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+MODEL_OPTIONS = ("model", "effort", "max_turns", "max_output_tokens", "provider_base")
+
+
+def _script_of(args: argparse.Namespace) -> Script | None:
+    """The script `--script` names; raises `RefusedError` when a model option comes with it."""
+    if args.script is None:
+        return None
+    given = [f"--{name.replace('_', '-')}" for name in MODEL_OPTIONS if getattr(args, name)]
+    if given:
+        raise RefusedError(
+            f"--script calls no model, so it cannot be combined with {', '.join(given)}"
+        )
+    return load_script(args.script)
+
+
 def _terminate(signum: int, frame: object) -> None:
     raise KeyboardInterrupt
 
@@ -132,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     on_main = threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGTERM, _terminate) if on_main else signal.SIG_DFL
     try:
+        script = _script_of(args)
         channel = channel_from_environment() if args.command == "loop" else None
         backend = open_backend(args.store)
         if args.command == "loop":
@@ -147,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
                 once=args.once,
                 interval=args.interval,
                 channel=channel,
+                script=script,
             )
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(
@@ -163,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
                 candidate_scan=parse_command(args.candidate_scan),
                 control=backend.control,
                 loop_lock=backend.loop_lock,
+                script=script,
             )
         lines = attempt_lines(backend.records, backend.evidence, record.run_id)
     except KeyboardInterrupt:
