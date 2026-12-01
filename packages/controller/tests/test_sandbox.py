@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
-from sandbox_fixtures import Run, leftovers, snapshot
+from sandbox_fixtures import OWN, Run, leftovers, session_env, snapshot
 
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.dockerio import docker
@@ -286,11 +286,12 @@ def test_interrupting_the_controller_removes_everything(
             str(tmp_path / "log"),
         ],
         start_new_session=True,
+        env={**os.environ, **session_env()},
     )
     try:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            names = docker("ps", "--format", "{{.Names}}", "--filter", "label=relay.sandbox=1")
+            names = docker("ps", "--format", "{{.Names}}", *OWN)
             if "relay-run-" in names:
                 break
             time.sleep(0.2)

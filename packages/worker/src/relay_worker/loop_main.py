@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from relay_controller.autopublish import AutoPublisher
 from relay_controller.candidate_scan import CandidateScan
+from relay_controller.channels import Channel
 from relay_controller.checks import CheckRunner
 from relay_controller.container import SandboxError, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
@@ -168,6 +169,7 @@ def work_loop(
     sandboxes: Sandboxes | None = None,
     runner: CheckRunner | None = None,
     warn: Callable[[str], None] = _say,
+    channel: Channel | None = None,
 ) -> int:
     """Work the store's live runs until stopped; returns the exit status.
 
@@ -179,6 +181,7 @@ def work_loop(
     evidence; the evidence tallied, with damaged evidence refusing the start; the gateway,
     seeded, as soon as Docker answers; then the loop.
 
+    With a `channel` the owner's phone is told what needs them, as the controller's loop does.
     Runs wait, with a notice, while Docker is away, while the provider is away or refuses the
     key, and while the month's limit is reached, which pauses the store until the next month.
     Between cycles, at most every ten minutes, containers and networks left by dead attempts
@@ -286,6 +289,7 @@ def work_loop(
                     identity=identity,
                     once=once,
                     interval=interval,
+                    channel=channel,
                     before_carry=first_hold(month_hold, provider_hold, docker_hold),
                 )
             finally:

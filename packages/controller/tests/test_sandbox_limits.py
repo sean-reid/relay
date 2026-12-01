@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from sandbox_fixtures import (
     Run,
     connect,
     first,
+    labelled,
     leftovers,
     running,
     serving,
@@ -367,12 +369,12 @@ def test_a_host_listener_on_every_interface_is_unreachable_from_the_sandbox(
 def test_a_holder_that_cannot_reach_the_socket_fails_its_readiness_with_that_reason(
     docker_image: str, tmp_path: Path
 ) -> None:
-    name = "relay-hold-unreachable"
+    name = f"relay-hold-unreachable-{uuid.uuid4().hex[:8]}"
     source = Path(relay_pipe.__file__).read_text(encoding="utf-8")
     try:
         docker(
             "create",
-            *("--name", name, "--label", "relay.sandbox=1", "--network", "none"),
+            *("--name", name, *labelled(), "--network", "none"),
             *("--entrypoint", "python", docker_image),
             *("-c", source, "8123", "/tmp/no-such.sock"),
         )

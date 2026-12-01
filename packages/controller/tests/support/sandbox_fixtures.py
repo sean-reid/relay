@@ -1,21 +1,89 @@
 """Fixtures and probes shared by the tests that run real sandboxes."""
 
+import atexit
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
-from relay_controller import sandbox_net
+from relay_controller import container, sandbox_labels, sandbox_net
 from relay_controller.dockerio import available, build_image, docker
 
 Run = Callable[..., tuple[int | None, str]]
+
+SESSION_LABEL = "relay.test-session"
+SESSION = uuid.uuid4().hex
+OWN_LABEL = f"{SESSION_LABEL}={SESSION}"
+OWN = ("--filter", f"label={OWN_LABEL}")
+SANDBOX_NAMES = "^relay-(run|hold|fwd|net)-"
+SOCKET_LIMIT = 100
+SOCKET_TAIL = "/relay-sock-xxxxxxxx/gateway.sock"
+SHIM = Path(__file__).parent / "session_shim"
+_temp: list[Path] = []
+_shim_loads: list[bool] = []
+
+
+def session_temp() -> Path:
+    """The temporary directory this session's sandboxes put their `relay-sock-*` directories in.
+    It is under the system temporary directory, or under /tmp when that is too long for a unix
+    socket path; a test fails when neither fits."""
+    if not _temp:
+        for base in (tempfile.gettempdir(), "/tmp"):
+            if len(base) + len("/rs-xxxxxxxx") + len(SOCKET_TAIL) < SOCKET_LIMIT:
+                directory = Path(tempfile.mkdtemp(prefix="rs-", dir=base))
+                atexit.register(shutil.rmtree, directory, ignore_errors=True)
+                _temp.append(directory)
+                break
+        else:
+            pytest.fail(
+                f"no temporary directory is short enough for a gateway socket: "
+                f"{tempfile.gettempdir()} and /tmp pass {SOCKET_LIMIT} characters"
+            )
+    return _temp[0]
+
+
+def session_env() -> dict[str, str]:
+    """What a child process needs to label what its sandboxes create with this session. A child
+    that does not run the shim fails the test that asks for this."""
+    path = os.pathsep.join([str(SHIM), *filter(None, [os.environ.get("PYTHONPATH")])])
+    env = {
+        "PYTHONPATH": path,
+        "RELAY_TEST_LABEL": OWN_LABEL,
+        "TMPDIR": str(session_temp()),
+    }
+    if not _shim_loads:
+        code = "import sitecustomize; print(sitecustomize.__file__)"
+        found = subprocess.run(
+            [sys.executable, "-c", code], env={**os.environ, **env}, capture_output=True, text=True
+        )
+        if found.stdout.strip() != str(SHIM / "sitecustomize.py"):
+            pytest.fail(f"a child does not run the session shim: {found.stdout} {found.stderr}")
+        _shim_loads.append(True)
+    return env
+
+
+def labelled(labels: Mapping[str, str] | None = None) -> list[str]:
+    return sandbox_labels.label_options({**(labels or {}), SESSION_LABEL: SESSION})
+
+
+@pytest.fixture(autouse=True)
+def own_session(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a docker test, label what the sandbox creates with this session and put its socket
+    directories under the session's temporary directory."""
+    if request.node.get_closest_marker("docker") is not None:
+        monkeypatch.setattr(container, "label_options", labelled)
+        monkeypatch.setattr(sandbox_net, "label_options", labelled)
+        monkeypatch.setattr(tempfile, "tempdir", str(session_temp()))
 
 
 def sandbox_image() -> str:
@@ -54,11 +122,40 @@ def net_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
     return mode
 
 
+def socket_directories() -> set[Path]:
+    """The `relay-sock-*` directories of this session."""
+    return set(session_temp().rglob("relay-sock-*"))
+
+
+def sandbox_ids() -> tuple[set[str], set[str]]:
+    """The ids of the sandbox containers and networks that this session owns or that carry no
+    session label; another session's are left out."""
+    label = f' {{{{.Label "{SESSION_LABEL}"}}}}'
+    found = []
+    for command in (("ps", "--all"), ("network", "ls")):
+        listing = docker(
+            *command, "--filter", "label=relay.sandbox=1", "--format", "{{.ID}}" + label
+        )
+        rows = [line.partition(" ") for line in listing.splitlines()]
+        found.append({name for name, _, owner in rows if owner in ("", SESSION)})
+    return found[0], found[1]
+
+
 def leftovers() -> list[str]:
-    containers = docker("ps", "--all", "--quiet", "--filter", "label=relay.sandbox=1")
-    networks = docker("network", "ls", "--quiet", "--filter", "label=relay.sandbox=1")
-    sockets = Path(tempfile.gettempdir()).glob("relay-sock-*")
-    return [*containers.split(), *networks.split(), *map(str, sockets)]
+    containers, networks = sandbox_ids()
+    return [*sorted(containers), *sorted(networks), *map(str, socket_directories())]
+
+
+def named_leftovers(pattern: str = SANDBOX_NAMES) -> list[str]:
+    """Containers and networks whose names match `pattern` that this session owns or that carry no
+    session label; another session's are not listed."""
+    label = f' {{{{.Label "{SESSION_LABEL}"}}}}'
+    listings = (
+        docker("ps", "--all", "--filter", f"name={pattern}", "--format", "{{.Names}}" + label),
+        docker("network", "ls", "--filter", f"name={pattern}", "--format", "{{.Name}}" + label),
+    )
+    rows = [line.partition(" ") for listing in listings for line in listing.splitlines()]
+    return [name for name, _, owner in rows if owner in ("", SESSION)]
 
 
 def snapshot(root: Path) -> dict[str, str]:
@@ -105,7 +202,7 @@ def first(*filters: str, kind: str = "ps") -> str:
         if kind == "network"
         else ("ps", "--format", "{{.Names}}")
     )
-    names = docker(*command, *filters).split()
+    names = docker(*command, *OWN, *filters).split()
     return names[0] if names else ""
 
 
