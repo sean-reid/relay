@@ -157,6 +157,9 @@ ATTEMPT_TRANSITIONS: dict[AttemptState, frozenset[AttemptState]] = {
 }
 
 
+CARRIED = (RunState.QUEUED, RunState.RUNNING, RunState.VERIFYING)
+
+
 def is_terminal(state: RunState | TaskState | AttemptState) -> bool:
     if isinstance(state, RunState):
         return not RUN_TRANSITIONS[state]
