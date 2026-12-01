@@ -14,11 +14,13 @@ from relay_controller.identity import add_commit_as
 from relay_controller.loop_main import add_loop_options, channel_from_environment
 from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
+from relay_controller.scripted import Script, load_script
 from relay_domain.states import RunState
+from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_store.backend import open_backend
 from relay_store.records import resolve
 from relay_worker.loop_main import work_loop
-from relay_worker.run import Overrides, work_run
+from relay_worker.run import Overrides, RefusedError, work_run
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.summary import attempt_lines
 
@@ -81,6 +83,15 @@ def _options(parser: argparse.ArgumentParser) -> None:
         "key with them, so only https or http to this machine is accepted; "
         "for tests and dry runs against relay_gateway.fake_provider",
     )
+    parser.add_argument(
+        "--script",
+        type=Path,
+        metavar="FILE",
+        help="play the JSON file's file edits per task and attempt in place of a model, with "
+        "the same checks in containers: no gateway starts, no provider key is read, and "
+        "nothing is spent; it cannot be combined with --model, --effort, --max-turns, "
+        "--max-output-tokens, or --provider-base",
+    )
     add_commit_as(parser)
     parser.add_argument(
         "--candidate-scan",
@@ -97,10 +108,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
         "run",
-        help="work a run with agent sessions in containers, spending real money",
+        help="work a run with agent sessions in containers, spending real money (with --script, "
+        "with a script and spending none)",
         description="Work a queued run: every attempt is an agent session in a container "
         "behind the metering gateway, and every check runs in a container. Needs Docker "
-        "and RELAY_PROVIDER_API_KEY. A run that was interrupted can be carried again.",
+        "and RELAY_PROVIDER_API_KEY, which --script does not need. A run that was interrupted "
+        "can be carried again.",
     )
     run.add_argument("run", help="run id, or the start of one")
     _options(run)
@@ -109,7 +122,8 @@ def _parser() -> argparse.ArgumentParser:
         help="work every live run with agent sessions in containers until stopped",
         description="Work the store's live runs, one attempt at a time, for as long as it is "
         "left running: attempts and checks run in containers behind one metering gateway, and "
-        "finished runs are published. Needs RELAY_PROVIDER_API_KEY. Runs wait while Docker is "
+        "finished runs are published. Needs RELAY_PROVIDER_API_KEY, which --script does not. "
+        "Runs wait while Docker is "
         "away. SIGTERM interrupts the attempt in progress and exits 130; the first Ctrl-C lets "
         "it finish and then stops, a second interrupts it. Exits 3 when the gateway stops serving, "
         "2 when it refuses to start, 4 when another loop took over the store, 5 when it could not "
@@ -122,6 +136,22 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+MODEL_OPTIONS = ("model", "effort", "max_turns", "max_output_tokens", "provider_base")
+
+
+def _script_of(args: argparse.Namespace) -> Script | None:
+    """The script `--script` names; raises `RefusedError` when a model option comes with it."""
+    if args.script is None:
+        return None
+    given = [f"--{name.replace('_', '-')}" for name in MODEL_OPTIONS if getattr(args, name)]
+    if given:
+        raise RefusedError(
+            f"--script calls no model, so it cannot be combined with {', '.join(given)}"
+        )
+    os.environ.pop(PROVIDER_KEY_ENV, None)
+    return load_script(args.script)
+
+
 def _terminate(signum: int, frame: object) -> None:
     raise KeyboardInterrupt
 
@@ -132,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     on_main = threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGTERM, _terminate) if on_main else signal.SIG_DFL
     try:
+        script = _script_of(args)
         channel = channel_from_environment() if args.command == "loop" else None
         backend = open_backend(args.store)
         if args.command == "loop":
@@ -147,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
                 once=args.once,
                 interval=args.interval,
                 channel=channel,
+                script=script,
             )
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(
@@ -163,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
                 candidate_scan=parse_command(args.candidate_scan),
                 control=backend.control,
                 loop_lock=backend.loop_lock,
+                script=script,
             )
         lines = attempt_lines(backend.records, backend.evidence, record.run_id)
     except KeyboardInterrupt:
