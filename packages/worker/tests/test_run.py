@@ -181,6 +181,31 @@ def test_the_command_line_reaches_the_composition(
     assert {(route.model, route.max_turns) for route in seen["routes"].values()} == {("m", 9)}
 
 
+def test_a_model_flag_overrides_the_route_of_a_top_tier_task(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def record_options(
+        records: Records, inputs: Inputs, scratch: Scratch, run_id: str, **options: Any
+    ) -> RunRecord:
+        seen.update(options)
+        return records.run(run_id)
+
+    def top_tier(run: dict[str, Any]) -> None:
+        run["tasks"][0]["route_policy"] = "top-code@1"
+
+    monkeypatch.setattr("relay_worker.main.work_run", record_options)
+    run_id = submit_one(manifest=top_tier)
+    argv = ["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"]
+    main([*argv, "--model", "m", "--effort", "low", "--max-turns", "9"])
+    top = seen["routes"]["top-code@1"]
+    assert (top.model, top.effort, top.max_turns) == ("m", "low", 9)
+    assert top.max_output_tokens == DEFAULT_ROUTES["top-code@1"].max_output_tokens
+
+
 def test_an_unknown_model_or_effort_is_refused_by_the_worker(
     gateway: Serving,
     manifest: RunManifest,
