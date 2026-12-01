@@ -99,8 +99,8 @@ def next_work(runs: Iterable[RunView], cutover: datetime, now: datetime, month: 
     """Whether any run has a step to take at `now`, and if not when the first may.
 
     A run has work when `choose` gives it anything but a wait, except a carry that a hook's hold
-    or the month's hold keeps back. Otherwise the answer is the earliest time a run's wait ends,
-    a hold ends, or a deadline falls; with none, only the owner can bring work.
+    or the month's hold keeps back. Otherwise the answer is the earliest time a run's wait ends or
+    a hold ends; with none, only the owner can bring work.
     """
     wakes: list[Wake] = []
     waiting = False
