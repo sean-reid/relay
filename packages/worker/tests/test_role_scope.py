@@ -11,6 +11,7 @@ import pytest
 from aws_recorder import Touch
 from iam_text import WORKER_IAM, Check, Statement, allows, statements, unused
 from role_scenario import cloud_with_recorder, run
+from role_sns import published_checks
 
 
 def checks_of(touches: list[Touch]) -> list[Check]:
@@ -50,7 +51,7 @@ def test_the_role_allows_every_recorded_call_and_each_allowance_is_recorded_or_r
     cloud_settings: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backend, recorder = cloud_with_recorder(cloud_settings, monkeypatch)
-    checks = checks_of(run(backend, recorder, cloud_settings, tmp_path))
+    checks = [*checks_of(run(backend, recorder, cloud_settings, tmp_path)), *published_checks()]
     assert {status for _, status in recorder.refused} == {404}
     assert any(call.endswith("api-99.json") for call, _ in recorder.refused)
     found = statements()

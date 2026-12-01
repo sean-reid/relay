@@ -25,7 +25,7 @@ check() {
     return 0
   fi
   mkdir -p "$RELAY_STATE_DIR"
-  pushover "relay disk is filling" "The data volume is over $LIMIT_PERCENT percent full."
+  send_notice "relay disk is filling" "The data volume is over $LIMIT_PERCENT percent full."
   echo "$now" >"$STAMP"
 }
 

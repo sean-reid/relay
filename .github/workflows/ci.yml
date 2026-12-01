@@ -123,6 +123,8 @@ jobs:
         working-directory: .
       - name: test the worker host scripts
         if: matrix.dir == 'infra/bootstrap'
+        env:
+          RELAY_REQUIRE_AWS_CLI: "1"
         run: infra/worker/tests/run.sh
         working-directory: .
       - name: verify the worker host units
@@ -203,6 +205,9 @@ jobs:
       - run: uv run pytest -q -rs --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound packages/api packages/cli/tests/test_remote.py packages/cli/tests/test_remote_client.py packages/cli/tests/test_remote_interrupt.py packages/cli/tests/test_remote_control.py packages/store/tests/test_presign.py packages/store/tests/test_unavailable.py packages/store/tests/test_availability.py packages/store/tests/test_s3.py
       - run: scripts/package-api.sh
       - run: uv run pytest -q scripts/tests/test_package_api.py
+        env:
+          RELAY_REQUIRE_ZIP: "1"
+      - run: uv run pytest -q scripts/tests/test_package_notify.py
         env:
           RELAY_REQUIRE_ZIP: "1"
 

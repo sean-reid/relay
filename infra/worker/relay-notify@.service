@@ -4,6 +4,5 @@ Description=relay failure notice for %i
 
 [Service]
 Type=oneshot
-EnvironmentFile=-/run/relay/env
 ExecStart=/usr/local/sbin/relay-notify %i
 TimeoutStartSec=15

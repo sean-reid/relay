@@ -5,6 +5,5 @@ RequiresMountsFor=/data
 
 [Service]
 Type=oneshot
-EnvironmentFile=-/run/relay/env
 ExecStart=/usr/local/sbin/relay-disk check
 TimeoutStartSec=30

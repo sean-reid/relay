@@ -5,7 +5,7 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 sandbox
 
-export PUSHOVER_API_TOKEN=tokenAAA PUSHOVER_USER_KEY=userBBB
+param "$NOTICE_PARAMETER" "$TOPIC"
 SINCE=$RELAY_STATE_DIR/worker-down-since
 
 fake systemctl <<'EOF'
@@ -21,14 +21,13 @@ EOF
 fake pgrep <<'EOF'
 [[ -f $T/session ]]
 EOF
-fake curl <<<'cat >/dev/null'
 
 run() {
   : >"$CALLS"
   "$WORKER_DIR/relay-failsafe" 2>"$T/err"
 }
 age() { echo $(($(date +%s) - $1)) >"$SINCE"; }
-sends() { grep -c '^curl' "$CALLS" || true; }
+sends() { notices; }
 
 echo active >"$T/state-relay-worker.service"
 age 7200

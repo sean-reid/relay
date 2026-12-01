@@ -5,7 +5,7 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 sandbox
 
-export PUSHOVER_API_TOKEN=tokenAAA PUSHOVER_USER_KEY=userBBB
+param "$NOTICE_PARAMETER" "$TOPIC"
 
 fake systemctl <<'EOF'
 [[ $1 == is-active && -f $T/resume-pending ]] && exit 0
@@ -19,7 +19,6 @@ EOF
 fake pgrep <<'EOF'
 [[ -f $T/session ]]
 EOF
-fake curl <<<'cat >/dev/null'
 
 IDLE=(SERVICE_RESULT=success EXIT_CODE=exited EXIT_STATUS=10)
 
@@ -28,7 +27,7 @@ run() {
   rm -f "$T/session" "$T/resume-pending" "$T/run-fails"
   env "$@" RELAY_HOLD_SECONDS=300 "$WORKER_DIR/relay-after-stop" 2>"$T/err"
 }
-sends() { grep -c '^curl' "$CALLS" || true; }
+sends() { notices; }
 
 run "${IDLE[@]}"
 check "status 10 powers off without blocking" called "systemctl poweroff --no-block"
@@ -85,7 +84,7 @@ rm "$SSM/_relay_lifecycle_keep_awake"
 run "${IDLE[@]}"
 check "a missing keep_awake lets it sleep" called "poweroff --no-block"
 
-touch "$SSM/.broken"
+touch "$SSM/_relay_lifecycle_keep_awake.error"
 run "${IDLE[@]}"
 check "an unreadable keep_awake holds the box" not called "poweroff"
 check "an unreadable keep_awake sends a notice" test "$(sends)" -eq 1
@@ -95,13 +94,13 @@ check "the log counts the failure" grep -q "unreadable 1 of 6" "$T/err"
 run "${IDLE[@]}"
 check "a second unreadable hold sends no second notice that day" test "$(sends)" -eq 0
 
-rm "$SSM/.broken"
+rm "$SSM/_relay_lifecycle_keep_awake.error"
 touch "$SSM/.denied"
 run "${IDLE[@]}"
 check "the log says access was denied" grep -q "access denied" "$T/err"
 rm "$SSM/.denied"
 
-touch "$SSM/.broken"
+touch "$SSM/_relay_lifecycle_keep_awake.error"
 for n in 4 5; do
   run "${IDLE[@]}"
   check "unreadable hold $n still holds" not called "poweroff"
@@ -109,7 +108,7 @@ done
 run "${IDLE[@]}"
 check "the sixth consecutive unreadable hold powers off" called "poweroff --no-block"
 
-rm "$SSM/.broken"
+rm "$SSM/_relay_lifecycle_keep_awake.error"
 param /relay/lifecycle/keep_awake false
 run "${IDLE[@]}"
 check "a good read resets the count" test ! -e "$RELAY_STATE_DIR/keep-awake-unreadable.count"

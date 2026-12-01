@@ -18,6 +18,7 @@ from relay_controller.messages import join_link
 from relay_controller.notices import FileNotifier, Notice
 from relay_controller.scripted import ScriptedWorker, load_script
 from relay_controller.session import ControllerError
+from relay_controller.sns_channel import TOPIC_VARIABLE, sns_from_environment
 from relay_publish.publish import refuse_option_like
 from relay_store.backend import open_backend
 from relay_store.loop_lock_hold import holding
@@ -53,17 +54,21 @@ def seconds(text: str) -> float:
 
 
 def channel_from_environment() -> Channel | None:
-    """The owner's phone as the environment configures it; a bad dashboard address raises `ValueError`."""
+    """The owner's phone as the environment configures it; a bad dashboard address raises `ValueError`.
+
+    The owner topic when `RELAY_NOTICE_TOPIC_ARN` is set, else Pushover from its two variables.
+    """
     dashboard = os.environ.get(DASHBOARD_VARIABLE)
     if dashboard:
         join_link(dashboard, "/")
-    return pushover_from_environment(os.environ)
+    return sns_from_environment(os.environ) or pushover_from_environment(os.environ)
 
 
 def add_loop_options(parser: argparse.ArgumentParser) -> None:
     parser.epilog = (
-        "The owner's phone is told through Pushover when PUSHOVER_API_TOKEN and "
-        "PUSHOVER_USER_KEY are set; RELAY_DASHBOARD_URL is the address its links open."
+        f"The owner's phone is told through the owner topic when {TOPIC_VARIABLE} is set, else "
+        "through Pushover when PUSHOVER_API_TOKEN and PUSHOVER_USER_KEY are set; "
+        "RELAY_DASHBOARD_URL is the address its links open."
     )
     parser.add_argument(
         "--once", action="store_true", help="make one cycle over the live runs, then exit"
