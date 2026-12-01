@@ -22,7 +22,7 @@ from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
 from relay_controller.loop_control import Owner, control_key
-from relay_controller.loop_due import month_of, with_deadline
+from relay_controller.loop_due import month_of, with_stop_due
 from relay_controller.loop_listing import list_runs
 from relay_controller.loop_state import LoopState
 from relay_controller.loop_steps import RunView, Step, choose
@@ -36,7 +36,7 @@ from relay_controller.workspace import Workspace
 from relay_domain.events import StaleVersionError
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
-from relay_domain.work import Due, next_work
+from relay_domain.work import NOT_HELD, Due, Why, next_work
 from relay_store.backend import Backend
 from relay_store.errors import NotPublishingError
 from relay_store.evidence import EvidenceStore
@@ -79,6 +79,7 @@ class _Cycle:
     wakes: list[datetime] = field(default_factory=list)
     last: str = "nothing to do"
     listed: bool = True
+    live: set[str] = field(default_factory=set)
     views: dict[str, tuple[RunRecord, RunView]] = field(default_factory=dict)
     stale: set[str] = field(default_factory=set)
 
@@ -244,6 +245,7 @@ class _Loop:
             done.listed = False
             self.last = done.last
             return done
+        done.live = {run.run_id for run in runs}
         for run in runs:
             if self.stop():
                 break
@@ -301,6 +303,16 @@ class _Loop:
         except Exception as error:
             done.stale.add(run.run_id)
             done.progress |= self._broke(run, error, controlling)
+            self._wake_for_backoff(run, controlling, done)
+
+    def _wake_for_backoff(self, run: RunRecord, controlling: bool, done: _Cycle) -> None:
+        """Add the end of the backoff a failed step just set to the cycle's wakes."""
+        try:
+            step = self.state.step(control_key(run.run_id) if controlling else run.run_id)
+        except Exception:
+            return
+        if step is not None and step.not_before is not None:
+            done.wakes.append(step.not_before)
 
     def _held(self, run: RunRecord, now: datetime, done: _Cycle) -> datetime | None:
         """When the caller's hook lets this run be carried again, or None if it does not hold it."""
@@ -310,34 +322,39 @@ class _Loop:
         hold = self.before_carry(run, now)
         if hold is None or hold.until <= now:
             return None
-        wake = deferred_until(hold, self.backend, run, now, self.owner.store)
-        done.wakes.append(wake)
+        done.wakes.append(deferred_until(hold, self.backend, run, now, self.owner.store))
         done.last = f"held {run.run_id}: {hold.reason}"
-        return wake
+        return hold.until
 
     def due(self, done: _Cycle) -> Due | None:
         """Whether any run has work now, and when it next will, from the views `done` holds.
 
-        A run that took a step, or whose step failed, is read again; the rest are not. None when
-        the cycle could not list the runs. A run is judged without the caller's hook once it has
-        stepped, since the hook is asked only when a carry is about to start.
+        It re-reads the store's control, so every view takes its pause from that read. A run that
+        stepped or whose step failed is viewed again, which can heal a question and notify; the
+        rest are not read. A listed run with no view, because its visit failed or `stop()` cut
+        the cycle short, counts as work, since the next cycle visits it. A run submitted after
+        the cycle's listing is not in it. A store error raises. None when the cycle could not
+        list the runs. A run that stepped is judged without the caller's hook, which is asked
+        only as a carry is about to start.
         """
         if not done.listed:
             return None
+        if done.live - done.views.keys():
+            return Due(True, None, Why.WORK)
         now = self.clock()
         self.owner.holding()
-        month = month_of(self.owner.store)
+        month = month_of(self.owner.store, now) if self.before_carry is not None else NOT_HELD
         views = []
         for run_id, (record, view) in done.views.items():
             if run_id in done.stale:
                 record = self.backend.records.run(run_id)
                 if is_terminal(record.state):
                     continue
-                view = self.owner.view(
-                    self.viewer.view(record, now, self._idle_until(run_id, now)), record
-                )
+                view = self.viewer.view(record, now, self._idle_until(run_id, now))
+                view = self.owner.view(view, record)
+            view = replace(view, store_paused=self.owner.paused)
             if month.holding(now):
-                view = with_deadline(self.backend, record, view, now, self.owner.store)
+                view = with_stop_due(self.backend, record, view, now, self.owner.store)
             views.append(view)
         return next_work(views, self.state.cutover_at, now, month)
 

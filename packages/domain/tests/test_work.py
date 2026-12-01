@@ -177,26 +177,20 @@ CASES: list[tuple[str, list[RunView], Month, Due]] = [
         Due(False, MONTH_END, Why.MONTH),
     ),
     (
-        "the month's hold, running with its deadline before the month ends",
-        [view(RunState.RUNNING, deadline=SOON)],
-        HELD,
-        Due(False, SOON, Why.DEADLINE),
-    ),
-    (
-        "the month's hold, running with its deadline after the month ends",
-        [view(RunState.RUNNING, deadline=MONTH_END + timedelta(days=1))],
+        "the month's hold, running",
+        [view(RunState.RUNNING)],
         HELD,
         Due(False, MONTH_END, Why.MONTH),
     ),
     (
         "the month's hold, running with its deadline passed",
-        [view(RunState.RUNNING, deadline=PAST, stop_due=True)],
+        [view(RunState.RUNNING, stop_due=True)],
         HELD,
         WORK,
     ),
     (
         "the month's hold, queued with its deadline passed",
-        [view(RunState.QUEUED, deadline=PAST, stop_due=True)],
+        [view(RunState.QUEUED, stop_due=True)],
         HELD,
         WORK,
     ),
@@ -249,6 +243,12 @@ CASES: list[tuple[str, list[RunView], Month, Due]] = [
         Due(False, SOON, Why.HELD),
     ),
     (
+        "a hook's hold on a run owed its stop",
+        [view(RunState.RUNNING, carry_held_until=SOON, stop_due=True)],
+        NOT_HELD,
+        WORK,
+    ),
+    (
         "a hook's hold that has ended",
         [view(RunState.RUNNING, carry_held_until=PAST)],
         NOT_HELD,
@@ -286,13 +286,29 @@ def test_the_work_a_store_has(name: str, runs: list[RunView], month: Month, expe
 
 
 def test_a_view_from_the_store_alone_takes_a_run_as_free_of_loop_facts() -> None:
-    run = RunView.from_store(RunState.PUBLISHING, asked=Asked.PENDING)
+    run = RunView.from_store(
+        RunState.PUBLISHING,
+        workable=False,
+        asked=Asked.PENDING,
+        automatic=False,
+        reached_publishing=None,
+        publish_not_before=None,
+        wanted=None,
+        control_pending=False,
+        control_damaged=False,
+        store_paused=False,
+    )
     assert run.held_here
     assert run.step_not_before is None
     assert run.idle_until is None
     assert run.control_not_before is None
     assert run.carry_held_until is None
     assert next_work([run], CUTOVER, NOW, NOT_HELD) == WORK
+
+
+def test_a_view_from_the_store_alone_needs_every_store_fact() -> None:
+    with pytest.raises(TypeError):
+        RunView.from_store(RunState.PUBLISHING, asked=Asked.PENDING)  # type: ignore[call-arg]
 
 
 def test_the_month_ends_at_the_first_of_the_next_one() -> None:

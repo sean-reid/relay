@@ -6,8 +6,8 @@ from typing import NamedTuple
 
 from relay_domain.control import NEVER_PAUSED, Span, StoreControl
 from relay_domain.deadlines import effective_deadline, expired, pause_spans
-from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import Question
+from relay_domain.work import MONTH_ACTOR
 from relay_store.control import ControlRecords
 from relay_store.errors import DamagedControlError
 from relay_store.records import Records
@@ -23,9 +23,6 @@ __all__ = [
     "passed",
     "read_store",
 ]
-
-
-MONTH_ACTOR = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
 
 
 class Held(NamedTuple):

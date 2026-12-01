@@ -16,7 +16,6 @@ from relay_domain.states import RunState, is_terminal
 __all__ = ["MONTH_ACTOR", "NOT_HELD", "Due", "Month", "Why", "month_end", "next_work"]
 
 MONTH_ACTOR = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
-EXPIRING = (RunState.QUEUED, RunState.RUNNING)
 
 
 class Why(StrEnum):
@@ -24,7 +23,6 @@ class Why(StrEnum):
     BACKOFF = "backoff"
     RETRY = "retry"
     REST = "rest"
-    DEADLINE = "deadline"
     MONTH = "month"
     HELD = "held"
     OWNER = "owner"
@@ -61,8 +59,7 @@ type Wake = tuple[datetime, Why]
 
 
 def month_end(when: datetime) -> datetime:
-    """The start of the UTC month after the one `when` falls in."""
-    when = when.astimezone(UTC)
+    """The start of the UTC month after the one `when` falls in, by its own year and month."""
     year, month = (when.year + 1, 1) if when.month == 12 else (when.year, when.month + 1)
     return datetime(year, month, 1, tzinfo=UTC)
 
@@ -70,26 +67,21 @@ def month_end(when: datetime) -> datetime:
 def _carry_held(run: RunView, month: Month, now: datetime) -> tuple[bool, list[Wake]]:
     """Whether a carry is kept back now, and the times it may come free.
 
-    A hook's hold keeps it back until the hook's time. The month holds every carry but a
-    verifying run's, and never one that would stop the run for its deadline; a queued or running
-    run is looked at again at its deadline when that comes before the month ends.
+    A carry that would stop the run for its deadline is never kept back. Otherwise a hook's hold
+    keeps it back until the hook's time. The month holds every carry but a verifying run's, until
+    the month ends.
     """
+    if run.stop_due:
+        return False, []
     held = False
     wakes: list[Wake] = []
     if run.carry_held_until is not None and run.carry_held_until > now:
         held = True
         wakes.append((run.carry_held_until, Why.HELD))
-    if month.holding(now) and run.state is not RunState.VERIFYING and not run.stop_due:
+    if month.holding(now) and run.state is not RunState.VERIFYING:
         held = True
         if month.until is not None:
             wakes.append((month.until, Why.MONTH))
-        if (
-            run.state in EXPIRING
-            and run.deadline is not None
-            and now < run.deadline
-            and (month.until is None or run.deadline < month.until)
-        ):
-            wakes.append((run.deadline, Why.DEADLINE))
     return held, wakes
 
 

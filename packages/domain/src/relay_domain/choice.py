@@ -28,8 +28,8 @@ class Asked(StrEnum):
 class RunView:
     """Everything the choice reads. A time is the earliest the thing it names may happen.
 
-    `carry_held_until`, `deadline` and `stop_due` are read by `next_work` alone: a hold a hook
-    put on the run's carry, the run's deadline, and whether a carry would stop it for it.
+    `carry_held_until` and `stop_due` are read by `next_work` alone: a hold a hook put on the
+    run's carry, and whether a carry would stop the run for its deadline.
     """
 
     state: RunState
@@ -47,7 +47,6 @@ class RunView:
     control_damaged: bool = False
     store_paused: bool = False
     carry_held_until: datetime | None = None
-    deadline: datetime | None = None
     stop_due: bool = False
 
     @classmethod
@@ -55,22 +54,32 @@ class RunView:
         cls,
         state: RunState,
         *,
-        workable: bool = False,
-        asked: Asked = Asked.NO,
-        automatic: bool = False,
-        reached_publishing: datetime | None = None,
-        publish_not_before: datetime | None = None,
-        wanted: Wanted | None = None,
-        control_pending: bool = False,
-        control_damaged: bool = False,
-        store_paused: bool = False,
-        deadline: datetime | None = None,
-        stop_due: bool = False,
+        workable: bool,
+        asked: Asked,
+        automatic: bool,
+        reached_publishing: datetime | None,
+        publish_not_before: datetime | None,
+        wanted: Wanted | None,
+        control_pending: bool,
+        control_damaged: bool,
+        store_paused: bool,
     ) -> "RunView":
-        """A view built from the store's records alone.
+        """A view built from the store's records alone. Every argument is required, so a fact the
+        caller forgets to read is an error and not a run with no work.
 
-        It cannot see the loop's backoffs, whether the run's workspace is on this disk, or a hold
-        a runtime hook puts on carries, so it takes the run as free of all three.
+        What the records cannot show, and which way each default errs:
+        - `step_not_before` and `control_not_before`, the loop's backoffs in its state file:
+          absent, so a backing-off run reads as work (errs toward work).
+        - `idle_until`, a run whose tasks all back off; `enduring.wake()` derives it from the
+          records but sits above relay_domain: absent, so the run reads as work (work).
+        - `held_here`, whether the run's workspace is on this disk: taken as true, so a publish
+          the loop cannot make reads as work (work).
+        - `carry_held_until`, a hold the provider or Docker hook puts on carries: absent (work).
+        - the cutover, which lives in the loop's state file: an argument of `next_work`, so the
+          caller picks it; one set too early reads old runs as work, one too late as none.
+        - `stop_due`, whether a carry would stop the run for its deadline, which the controller
+          computes from questions and events: false, so a run past its deadline in a month
+          hold reads as waiting (errs toward no work).
         """
         return cls(
             state,
@@ -84,8 +93,6 @@ class RunView:
             control_pending=control_pending,
             control_damaged=control_damaged,
             store_paused=store_paused,
-            deadline=deadline,
-            stop_due=stop_due,
         )
 
 
