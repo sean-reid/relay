@@ -21,6 +21,8 @@ _S3 = Config(
     retries={"max_attempts": 2, "mode": "standard"},
     signature_version="s3v4",
 )
+_LAMBDA = Config(connect_timeout=3, read_timeout=20, retries={"total_max_attempts": 1})
+_SSM = Config(connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 2})
 _EVIDENCE = Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1})
 
 
@@ -76,3 +78,14 @@ def s3_evidence_client(endpoint: str | None = None, limits: Limits | None = None
         )
     config = base.merge(Config(s3={"addressing_style": "path"})) if endpoint else base
     return boto3.session.Session().client("s3", config=config, **options)
+
+
+def lambda_client(endpoint: str | None = None) -> Any:
+    """A Lambda client that never retries, for a caller that decides what a failure means."""
+    options: dict[str, Any] = {"endpoint_url": endpoint} if endpoint else {}
+    return boto3.session.Session().client("lambda", config=_LAMBDA, **options)
+
+
+def ssm_client(endpoint: str | None = None) -> Any:
+    options: dict[str, Any] = {"endpoint_url": endpoint} if endpoint else {}
+    return boto3.session.Session().client("ssm", config=_SSM, **options)
