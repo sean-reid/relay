@@ -19,6 +19,7 @@ EXIT_CODES = {
     Verdict.RUNNING: 0,
     Verdict.NEVER_STARTED: 0,
     Verdict.STOPPED_ON_REQUEST: 0,
+    Verdict.STOPPED_IDLE: 0,
     Verdict.STOPPED: 1,
     Verdict.UNREADABLE: 2,
     Verdict.DEFERRED: 0,
@@ -28,10 +29,11 @@ EXIT_CODES = {
 def add_watch_options(parser: argparse.ArgumentParser) -> None:
     parser.epilog = (
         "Tells the owner's phone through Pushover, once per stopped loop, when the loop's "
-        "heartbeat shows it died or hung; a loop stopped on request is not announced. "
+        "heartbeat shows it died or hung; a loop stopped on request or for want of work is not "
+        "announced. "
         "PUSHOVER_API_TOKEN and PUSHOVER_USER_KEY select the channel and "
         "RELAY_DASHBOARD_URL is the address its link opens. Without a channel it only says so. "
-        "With --once the exit status is 0 for running, stopped on request or never started, "
+        "With --once the exit status is 0 for running, stopped on request or idle, or never started, "
         "1 for stopped, 2 for unreadable; an interrupt exits 130."
     )
     parser.add_argument("--once", action="store_true", help="judge the heartbeat once, then exit")

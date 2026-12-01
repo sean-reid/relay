@@ -2,6 +2,8 @@
 
 import json
 import math
+import os
+import re
 import socket
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -23,6 +25,8 @@ from relay_controller.heartbeat_limits import (
 from relay_controller.loop_state import HEARTBEAT, write_atomically
 from relay_controller.loop_steps import Step
 from relay_domain.events import UtcDatetime
+from relay_domain.lifecycle import HOST_PATTERN
+from relay_store.loop_lock import BOOT_VARIABLE
 
 HOLD = "hold"
 MAX_PID = 2**31
@@ -42,10 +46,17 @@ def this_host() -> str:
     return short_host(socket.gethostname()) or "unknown"
 
 
+def boot_id() -> str | None:
+    """The boot the host files name in the environment, when it is a usable id."""
+    found = os.environ.get(BOOT_VARIABLE, "")
+    return found if re.fullmatch(HOST_PATTERN, found) else None
+
+
 class Heartbeat(BaseModel):
     """One write of `loop/heartbeat.json`. `limit_seconds` counts from `at`.
 
-    `stopped` is set by a loop that returned because it was asked to.
+    `stopped` is set by a loop that returned because it was asked to, and `idle` beside it by a
+    loop that returned because it had no work. `started_at` and `boot` name the loop process.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -61,10 +72,16 @@ class Heartbeat(BaseModel):
     step_started_at: UtcDatetime | None = None
     sleeping_until: UtcDatetime | None = None
     stopped: bool | None = None
+    idle: bool | None = None
+    started_at: UtcDatetime | None = None
+    boot: str | None = None
 
 
 class Beacon:
-    """Writes the heartbeat. A write that fails is told to `say` and never raises."""
+    """Writes the heartbeat. A write that fails is told to `say` and never raises.
+
+    `observer` is told each heartbeat after it is on disk; what it raises is told to `say`.
+    """
 
     def __init__(
         self,
@@ -73,8 +90,14 @@ class Beacon:
         say: Callable[[str], None],
         pid: int,
         host: str | None = None,
+        started_at: datetime | None = None,
+        boot: str | None = None,
+        observer: Callable[[Heartbeat], None] | None = None,
     ) -> None:
         self._path = root / HEARTBEAT
+        self._started_at = started_at
+        self._boot = boot
+        self._observer = observer
         self._clock = clock
         self._say = say
         self._pid = pid
@@ -104,9 +127,10 @@ class Beacon:
         until = now + timedelta(seconds=seconds)
         self._write(now, cycle, last, seconds + IDLE_MARGIN, sleeping_until=until)
 
-    def stopped(self, cycle: int, last: str) -> None:
-        """The loop is returning because it was asked to, not because it died."""
-        self._write(self._clock(), cycle, last, BETWEEN_LIMIT, stopped=True)
+    def stopped(self, cycle: int, last: str, idle: bool = False) -> None:
+        """The loop is returning because it was asked to, or with `idle` because it had no work,
+        not because it died."""
+        self._write(self._clock(), cycle, last, BETWEEN_LIMIT, stopped=True, idle=idle or None)
 
     def _write(
         self,
@@ -118,6 +142,7 @@ class Beacon:
         run: str | None = None,
         sleeping_until: datetime | None = None,
         stopped: bool | None = None,
+        idle: bool | None = None,
     ) -> None:
         try:
             beat = Heartbeat(
@@ -132,6 +157,9 @@ class Beacon:
                 step_started_at=None if step is None else at,
                 sleeping_until=sleeping_until,
                 stopped=stopped,
+                idle=idle,
+                started_at=self._started_at,
+                boot=self._boot,
             )
             fields = {
                 name: value.isoformat() if isinstance(value, datetime) else value
@@ -141,3 +169,9 @@ class Beacon:
             write_atomically(self._path, json.dumps(fields, sort_keys=True) + "\n")
         except Exception as error:
             self._say(f"loop: the heartbeat was not written ({type(error).__name__})")
+            return
+        if self._observer is not None:
+            try:
+                self._observer(beat)
+            except Exception as error:
+                self._say(f"loop: the heartbeat's observer failed ({type(error).__name__})")
