@@ -82,6 +82,7 @@ class Machine:
     before_post: Callable[[dict[str, Any]], None] = lambda call: None
     after_post: Callable[[dict[str, Any]], None] = lambda call: None
     servers: list[threading.Thread] = field(default_factory=list)
+    ask_ceiling: bool = False
     sandbox: ScriptedSandbox = field(init=False)
 
     def __post_init__(self) -> None:
@@ -96,7 +97,9 @@ class Machine:
         (tree / name).write_text(text)
         self.before_post(call)
         base = f"http://127.0.0.1:{call['gateway_port']}"
-        ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"], model=assigned["model"]).raise_for_status()
+        ceiling = assigned["max_output_tokens"] if self.ask_ceiling else 1000
+        token = call["env"]["RELAY_ATTEMPT_TOKEN"]
+        ask(base, token, ceiling, assigned["model"]).raise_for_status()
         self.after_post(call)
         (out / "session.json").write_text(json.dumps({"turns": 1, "subtype": "success"}))
         (out / "result.json").write_text(json.dumps(REPORT))
