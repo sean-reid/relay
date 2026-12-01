@@ -182,21 +182,23 @@ test("the figures follow a new attempt on the next poll without a reload", async
   await advanceUntil(page, async () => (await hero.textContent())?.includes("$0.7118") ?? false);
 });
 
-test("touch targets on the screen are at least 44 px and the keyboard reaches the run links", async ({
-  page,
-}) => {
-  await seedSpend();
-  await signIn(page, "/budget");
-  await expect(page.locator("table.table tbody tr")).toHaveCount(4);
-  const targets = page.locator("button, a.cell-link, nav a");
-  const count = await targets.count();
-  expect(count).toBeGreaterThan(8);
-  for (let i = 0; i < count; i += 1) {
-    const box = await targets.nth(i).boundingBox();
-    expect(box?.height ?? 0, `target ${i}`).toBeGreaterThanOrEqual(44);
-    expect(box?.width ?? 0, `target ${i}`).toBeGreaterThanOrEqual(44);
-  }
-  await page.locator("a.cell-link").first().focus();
-  await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/runs\//);
-});
+test(
+  "touch targets on the screen are at least 44 px and the keyboard reaches the run links",
+  { tag: "@layout" },
+  async ({ page }) => {
+    await seedSpend();
+    await signIn(page, "/budget");
+    await expect(page.locator("table.table tbody tr")).toHaveCount(4);
+    const targets = page.locator("button, a.cell-link, nav a");
+    const count = await targets.count();
+    expect(count).toBeGreaterThan(8);
+    for (let i = 0; i < count; i += 1) {
+      const box = await targets.nth(i).boundingBox();
+      expect(box?.height ?? 0, `target ${i}`).toBeGreaterThanOrEqual(44);
+      expect(box?.width ?? 0, `target ${i}`).toBeGreaterThanOrEqual(44);
+    }
+    await page.locator("a.cell-link").first().focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/runs\//);
+  },
+);

@@ -40,50 +40,52 @@ test.beforeEach(async () => {
 
 const open = (page: Page, id: string) => signIn(page, `/runs/${id}`);
 
-test("pauses a running run: the request shows at once and the page follows the controller", async ({
-  page,
-}, info) => {
-  await page.clock.install();
-  const sent = posts(page, "/pause");
-  await open(page, ids.running);
-  await expect(control(page, "Pause")).toBeVisible();
-  await expect(control(page, "Cancel run")).toBeVisible();
-  await expect(control(page, "Resume")).toHaveCount(0);
-  await expectTouchable(state(page));
-  await expectOneLine(state(page));
-  await shot(page, info, "control-1-live");
-  await expectAccessible(page);
+test(
+  "pauses a running run: the request shows at once and the page follows the controller",
+  { tag: "@layout" },
+  async ({ page }, info) => {
+    await page.clock.install();
+    const sent = posts(page, "/pause");
+    await open(page, ids.running);
+    await expect(control(page, "Pause")).toBeVisible();
+    await expect(control(page, "Cancel run")).toBeVisible();
+    await expect(control(page, "Resume")).toHaveCount(0);
+    await expectTouchable(state(page));
+    await expectOneLine(state(page));
+    await shot(page, info, "control-1-live");
+    await expectAccessible(page);
 
-  await control(page, "Pause").click();
-  await expect(status(page)).toHaveText(/^Pause requested (just now|\d+ s ago)\.$/);
-  await expect(state(page)).toContainText("The attempt in progress finishes first.");
-  await expect(control(page, "Resume")).toBeVisible();
-  await expect(control(page, "Cancel run")).toBeVisible();
-  await expect(control(page, "Pause")).toHaveCount(0);
-  await expect(live(page)).toHaveText("Pause requested.");
-  await expect(status(page)).toBeFocused();
-  expect(sent).toHaveLength(1);
-  expect((await sent[0]?.response())?.status()).toBe(202);
-  expect(sent[0]?.postData()).toBeNull();
-  await expectTouchable(state(page));
-  await expectOneLine(state(page));
-  await shot(page, info, "control-2-pause-requested");
-  await expectAccessible(page);
+    await control(page, "Pause").click();
+    await expect(status(page)).toHaveText(/^Pause requested (just now|\d+ s ago)\.$/);
+    await expect(state(page)).toContainText("The attempt in progress finishes first.");
+    await expect(control(page, "Resume")).toBeVisible();
+    await expect(control(page, "Cancel run")).toBeVisible();
+    await expect(control(page, "Pause")).toHaveCount(0);
+    await expect(live(page)).toHaveText("Pause requested.");
+    await expect(status(page)).toBeFocused();
+    expect(sent).toHaveLength(1);
+    expect((await sent[0]?.response())?.status()).toBe(202);
+    expect(sent[0]?.postData()).toBeNull();
+    await expectTouchable(state(page));
+    await expectOneLine(state(page));
+    await shot(page, info, "control-2-pause-requested");
+    await expectAccessible(page);
 
-  await page.reload();
-  await expect(status(page)).toContainText("Pause requested");
+    await page.reload();
+    await expect(status(page)).toContainText("Pause requested");
 
-  expect(await requestApplied(ids.running)).toBe("paused");
-  await advanceUntil(page, async () => (await status(page).count()) === 0);
-  await expect(state(page)).toContainText("paused");
-  await expect(control(page, "Resume")).toBeVisible();
-  await expect(control(page, "Resume")).toHaveClass(/primary/);
-  await expect(state(page)).not.toContainText("Pause requested");
-  await expect(live(page)).toHaveText("The run is paused.");
-  await expectTouchable(state(page));
-  await shot(page, info, "control-3-paused");
-  await expectAccessible(page);
-});
+    expect(await requestApplied(ids.running)).toBe("paused");
+    await advanceUntil(page, async () => (await status(page).count()) === 0);
+    await expect(state(page)).toContainText("paused");
+    await expect(control(page, "Resume")).toBeVisible();
+    await expect(control(page, "Resume")).toHaveClass(/primary/);
+    await expect(state(page)).not.toContainText("Pause requested");
+    await expect(live(page)).toHaveText("The run is paused.");
+    await expectTouchable(state(page));
+    await shot(page, info, "control-3-paused");
+    await expectAccessible(page);
+  },
+);
 
 test("resumes a paused run, and the page follows the controller back to the queue", async ({
   page,
@@ -123,52 +125,54 @@ test("resumes a run whose pause has not been applied yet", async ({ page }) => {
   expect((await sent[0]?.response())?.status()).toBe(202);
 });
 
-test("cancelling asks in place, Keep running closes it, and Cancel run records the request", async ({
-  page,
-}, info) => {
-  await page.clock.install();
-  const sent = posts(page, "/cancel");
-  await open(page, ids.running);
-  await control(page, "Cancel run").click();
+test(
+  "cancelling asks in place, Keep running closes it, and Cancel run records the request",
+  { tag: "@layout" },
+  async ({ page }, info) => {
+    await page.clock.install();
+    const sent = posts(page, "/cancel");
+    await open(page, ids.running);
+    await control(page, "Cancel run").click();
 
-  const group = confirmGroup(page);
-  await expect(group).toBeVisible();
-  await expect(group).toContainText(
-    "Cancel this run? Accepted work stays on its branch. No pull request is opened.",
-  );
-  await expect(page.locator("[data-key='cancel-text']")).toBeFocused();
-  await expect(control(page, "Pause")).toHaveCount(0);
-  await expectTouchable(group);
-  await expectOneLine(group);
-  await expectNoSideScroll(page);
-  await shot(page, info, "control-4-confirm");
-  await expectAccessible(page);
+    const group = confirmGroup(page);
+    await expect(group).toBeVisible();
+    await expect(group).toContainText(
+      "Cancel this run? Accepted work stays on its branch. No pull request is opened.",
+    );
+    await expect(page.locator("[data-key='cancel-text']")).toBeFocused();
+    await expect(control(page, "Pause")).toHaveCount(0);
+    await expectTouchable(group);
+    await expectOneLine(group);
+    await expectNoSideScroll(page);
+    await shot(page, info, "control-4-confirm");
+    await expectAccessible(page);
 
-  await group.getByRole("button", { name: "Keep running" }).click();
-  await expect(group).toHaveCount(0);
-  await expect(control(page, "Cancel run")).toBeFocused();
-  await expect(control(page, "Pause")).toBeVisible();
-  expect(sent).toHaveLength(0);
+    await group.getByRole("button", { name: "Keep running" }).click();
+    await expect(group).toHaveCount(0);
+    await expect(control(page, "Cancel run")).toBeFocused();
+    await expect(control(page, "Pause")).toBeVisible();
+    expect(sent).toHaveLength(0);
 
-  await control(page, "Cancel run").click();
-  await group.getByRole("button", { name: "Cancel run" }).click();
-  await expect(status(page)).toHaveText(
-    /^Cancel requested (just now|\d+ s ago)\. Accepted work stays on its branch\.$/,
-  );
-  await expect(state(page).getByRole("button")).toHaveCount(0);
-  await expect(live(page)).toHaveText("Cancel requested.");
-  await expect(status(page)).toBeFocused();
-  expect(sent).toHaveLength(1);
-  await shot(page, info, "control-5-cancel-requested");
-  await expectAccessible(page);
+    await control(page, "Cancel run").click();
+    await group.getByRole("button", { name: "Cancel run" }).click();
+    await expect(status(page)).toHaveText(
+      /^Cancel requested (just now|\d+ s ago)\. Accepted work stays on its branch\.$/,
+    );
+    await expect(state(page).getByRole("button")).toHaveCount(0);
+    await expect(live(page)).toHaveText("Cancel requested.");
+    await expect(status(page)).toBeFocused();
+    expect(sent).toHaveLength(1);
+    await shot(page, info, "control-5-cancel-requested");
+    await expectAccessible(page);
 
-  expect(await requestApplied(ids.running)).toBe("cancelled");
-  await advanceUntil(page, async () => (await status(page).count()) === 0);
-  await expect(state(page)).toContainText("cancelled");
-  await expect(state(page).getByRole("button")).toHaveCount(0);
-  await expect(live(page)).toHaveText("The run is cancelled.");
-  await expect(page.locator(".timeline li").first()).toContainText("cancelled");
-});
+    expect(await requestApplied(ids.running)).toBe("cancelled");
+    await advanceUntil(page, async () => (await status(page).count()) === 0);
+    await expect(state(page)).toContainText("cancelled");
+    await expect(state(page).getByRole("button")).toHaveCount(0);
+    await expect(live(page)).toHaveText("The run is cancelled.");
+    await expect(page.locator(".timeline li").first()).toContainText("cancelled");
+  },
+);
 
 test("a run that ended in another tab reloads quietly, with no error", async ({ page }) => {
   await open(page, ids.running);
@@ -312,7 +316,7 @@ test("the keyboard alone reaches Pause, Cancel run and the prompt, and pauses", 
   await expect(control(page, "Cancel run")).toBeFocused();
 });
 
-test("a ready run is cancelled from its page", async ({ page }, info) => {
+test("a ready run is cancelled from its page", { tag: "@layout" }, async ({ page }, info) => {
   await page.clock.install();
   await open(page, ids.ready);
   await expect(state(page)).toContainText("ready");

@@ -40,58 +40,60 @@ const pauseAll = (page: Page) => page.getByRole("button", { name: "Pause all", e
 const resumeAll = (page: Page) => page.getByRole("button", { name: "Resume all", exact: true });
 const cards = (page: Page) => page.locator(".run-card");
 
-test("Pause all holds the Runs screen behind a banner, and Resume all lifts it", async ({
-  page,
-}, info) => {
-  const sent = posts(page, "/control/pause");
-  await signIn(page);
-  await expect(cards(page).first()).toBeVisible();
-  await expect(pauseAll(page)).toBeVisible();
-  await expect(resumeAll(page)).toHaveCount(0);
-  await expect(hold(page)).toHaveCount(0);
-  const before = await pauseAll(page).boundingBox();
-  expect(before?.height ?? 0).toBeGreaterThanOrEqual(44);
-  const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
-  expect(before?.y ?? 0).toBeGreaterThanOrEqual((signOut?.y ?? 0) + (signOut?.height ?? 0));
-  await expectNoSideScroll(page);
-  await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
-  await shot(page, info, "control-8-runs");
-  await expectAccessible(page);
+test(
+  "Pause all holds the Runs screen behind a banner, and Resume all lifts it",
+  { tag: "@layout" },
+  async ({ page }, info) => {
+    const sent = posts(page, "/control/pause");
+    await signIn(page);
+    await expect(cards(page).first()).toBeVisible();
+    await expect(pauseAll(page)).toBeVisible();
+    await expect(resumeAll(page)).toHaveCount(0);
+    await expect(hold(page)).toHaveCount(0);
+    const before = await pauseAll(page).boundingBox();
+    expect(before?.height ?? 0).toBeGreaterThanOrEqual(44);
+    const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
+    expect(before?.y ?? 0).toBeGreaterThanOrEqual((signOut?.y ?? 0) + (signOut?.height ?? 0));
+    await expectNoSideScroll(page);
+    await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
+    await shot(page, info, "control-8-runs");
+    await expectAccessible(page);
 
-  await pauseAll(page).click();
-  await expect(hold(page).locator("p")).toHaveText(HELD);
-  await expect(resumeAll(page)).toBeVisible();
-  await expect(resumeAll(page)).toBeFocused();
-  await expect(hold(page)).not.toHaveAttribute("role", /.*/);
-  await expect(pauseAll(page)).toHaveCount(0);
-  await expect(live(page)).toHaveText("Everything is paused.");
-  expect(sent).toHaveLength(1);
-  expect((await sent[0]?.response())?.status()).toBe(202);
-  await expectTouchable(page.locator(".store-bar"));
-  await expectOneLine(page.locator(".store-bar"));
-  const first = await cards(page).first().boundingBox();
-  const height = page.viewportSize()?.height ?? 0;
-  expect((first?.y ?? height) + 60).toBeLessThan(height);
-  await shot(page, info, "control-9-runs-held");
-  await expectAccessible(page);
+    await pauseAll(page).click();
+    await expect(hold(page).locator("p")).toHaveText(HELD);
+    await expect(resumeAll(page)).toBeVisible();
+    await expect(resumeAll(page)).toBeFocused();
+    await expect(hold(page)).not.toHaveAttribute("role", /.*/);
+    await expect(pauseAll(page)).toHaveCount(0);
+    await expect(live(page)).toHaveText("Everything is paused.");
+    expect(sent).toHaveLength(1);
+    expect((await sent[0]?.response())?.status()).toBe(202);
+    await expectTouchable(page.locator(".store-bar"));
+    await expectOneLine(page.locator(".store-bar"));
+    const first = await cards(page).first().boundingBox();
+    const height = page.viewportSize()?.height ?? 0;
+    expect((first?.y ?? height) + 60).toBeLessThan(height);
+    await shot(page, info, "control-9-runs-held");
+    await expectAccessible(page);
 
-  await cards(page).first().click();
-  await expect(state(page)).toBeVisible();
-  await expect(hold(page)).toHaveText(HELD);
-  await expect(hold(page).getByRole("button")).toHaveCount(0);
+    await cards(page).first().click();
+    await expect(state(page)).toBeVisible();
+    await expect(hold(page)).toHaveText(HELD);
+    await expect(hold(page).getByRole("button")).toHaveCount(0);
 
-  await page.locator(".back").click();
-  await expect(resumeAll(page)).toBeVisible();
-  await resumeAll(page).click();
-  await expect(pauseAll(page)).toBeVisible();
-  await expect(pauseAll(page)).toBeFocused();
-  await expect(hold(page)).toHaveCount(0);
-  await expect(live(page)).toHaveText("Runs may work again.");
+    await page.locator(".back").click();
+    await expect(resumeAll(page)).toBeVisible();
+    await resumeAll(page).click();
+    await expect(pauseAll(page)).toBeVisible();
+    await expect(pauseAll(page)).toBeFocused();
+    await expect(hold(page)).toHaveCount(0);
+    await expect(live(page)).toHaveText("Runs may work again.");
 
-  await cards(page).first().click();
-  await expect(state(page)).toBeVisible();
-  await expect(hold(page)).toHaveCount(0);
-});
+    await cards(page).first().click();
+    await expect(state(page)).toBeVisible();
+    await expect(hold(page)).toHaveCount(0);
+  },
+);
 
 test("a run's page shows the banner and drops it on a poll, without a reload", async ({ page }) => {
   await page.clock.install();
@@ -192,40 +194,44 @@ test("a double tap on Pause all and a held Enter each send one request", async (
   expect(resumed).toHaveLength(1);
 });
 
-test("a run whose last request cannot be read says so and offers no buttons", async ({
-  page,
-}, info) => {
-  await signIn(page, `/runs/${ids.damaged}`);
-  await expect(state(page)).toContainText(DAMAGED);
-  await expect(state(page).getByRole("button")).toHaveCount(0);
-  await expectNoSideScroll(page);
-  await shot(page, info, "control-7-damaged");
-  await expectAccessible(page);
-});
+test(
+  "a run whose last request cannot be read says so and offers no buttons",
+  { tag: "@layout" },
+  async ({ page }, info) => {
+    await signIn(page, `/runs/${ids.damaged}`);
+    await expect(state(page)).toContainText(DAMAGED);
+    await expect(state(page).getByRole("button")).toHaveCount(0);
+    await expectNoSideScroll(page);
+    await shot(page, info, "control-7-damaged");
+    await expectAccessible(page);
+  },
+);
 
-test("a publishing run shows Publish on top and the controls apart below it", async ({
-  page,
-}, info) => {
-  await signIn(page, `/runs/${ids.publishing}`);
-  const publish = page.getByRole("button", { name: "Publish", exact: true });
-  await expect(publish).toBeVisible();
-  const above = await publish.boundingBox();
-  for (const name of ["Pause", "Cancel run"]) {
-    await expect(control(page, name)).toBeVisible();
-    const below = await control(page, name).boundingBox();
-    expect(below?.y ?? 0).toBeGreaterThanOrEqual((above?.y ?? 0) + (above?.height ?? 0) + 8);
-  }
-  await expectTouchable(state(page));
-  await expectOneLine(state(page));
-  await expectNoSideScroll(page);
-  await shot(page, info, "control-6-publishing");
-  await expectAccessible(page);
+test(
+  "a publishing run shows Publish on top and the controls apart below it",
+  { tag: "@layout" },
+  async ({ page }, info) => {
+    await signIn(page, `/runs/${ids.publishing}`);
+    const publish = page.getByRole("button", { name: "Publish", exact: true });
+    await expect(publish).toBeVisible();
+    const above = await publish.boundingBox();
+    for (const name of ["Pause", "Cancel run"]) {
+      await expect(control(page, name)).toBeVisible();
+      const below = await control(page, name).boundingBox();
+      expect(below?.y ?? 0).toBeGreaterThanOrEqual((above?.y ?? 0) + (above?.height ?? 0) + 8);
+    }
+    await expectTouchable(state(page));
+    await expectOneLine(state(page));
+    await expectNoSideScroll(page);
+    await shot(page, info, "control-6-publishing");
+    await expectAccessible(page);
 
-  await control(page, "Cancel run").click();
-  await expect(confirmGroup(page)).toBeVisible();
-  await expect(publish).toBeVisible();
-  await expectAccessible(page);
-});
+    await control(page, "Cancel run").click();
+    await expect(confirmGroup(page)).toBeVisible();
+    await expect(publish).toBeVisible();
+    await expectAccessible(page);
+  },
+);
 
 test.describe("dark", () => {
   test.use({ colorScheme: "dark" });

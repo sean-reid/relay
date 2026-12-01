@@ -39,55 +39,63 @@ function posts(page: Page): Request[] {
   return seen;
 }
 
-test("the button shows for a run that is publishing and for no other", async ({ page }, info) => {
-  await signIn(page, `/runs/${ids.publishing}`);
-  const button = publish(page);
-  await expect(button).toBeVisible();
-  const box = await button.boundingBox();
-  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-  await expect(
-    page.getByText(/pushes relay\/run-[0-9a-f]{8} and opens a pull request/i),
-  ).toBeVisible();
-  await shot(page, info, "publish-1-button");
-  await expectAccessible(page);
+test(
+  "the button shows for a run that is publishing and for no other",
+  { tag: "@layout" },
+  async ({ page }, info) => {
+    await signIn(page, `/runs/${ids.publishing}`);
+    const button = publish(page);
+    await expect(button).toBeVisible();
+    const box = await button.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await expect(
+      page.getByText(/pushes relay\/run-[0-9a-f]{8} and opens a pull request/i),
+    ).toBeVisible();
+    await shot(page, info, "publish-1-button");
+    await expectAccessible(page);
 
-  for (const other of [ids.running, ids.question, ids.failed, ids.cancelled, ids.pullRequest]) {
-    await page.goto(`/runs/${other}`);
-    await expect(page.getByRole("region", { name: "State" })).toBeVisible();
+    for (const other of [ids.running, ids.question, ids.failed, ids.cancelled, ids.pullRequest]) {
+      await page.goto(`/runs/${other}`);
+      await expect(page.getByRole("region", { name: "State" })).toBeVisible();
+      await expect(publish(page)).toHaveCount(0);
+      await expect(requested(page)).toHaveCount(0);
+    }
+  },
+);
+
+test(
+  "pressing Publish asks in place, and Cancel puts the button back",
+  { tag: "@layout" },
+  async ({ page }, info) => {
+    const sent = posts(page);
+    await signIn(page, `/runs/${ids.publishing}`);
+    await publish(page).click();
+
+    const group = confirmGroup(page);
+    await expect(group).toBeVisible();
+    await expect(group).toContainText("Open a pull request on OWNER/REPO?");
     await expect(publish(page)).toHaveCount(0);
-    await expect(requested(page)).toHaveCount(0);
-  }
-});
+    const confirm = group.getByRole("button", { name: "Confirm" });
+    const cancel = group.getByRole("button", { name: "Cancel" });
+    await expect(page.locator("[data-key='confirm-text']")).toBeFocused();
+    for (const control of [confirm, cancel]) {
+      await expect
+        .poll(async () => (await control.boundingBox())?.height ?? 0)
+        .toBeGreaterThanOrEqual(44);
+    }
+    await shot(page, info, "publish-2-confirm");
+    await expectAccessible(page);
 
-test("pressing Publish asks in place, and Cancel puts the button back", async ({ page }, info) => {
-  const sent = posts(page);
-  await signIn(page, `/runs/${ids.publishing}`);
-  await publish(page).click();
-
-  const group = confirmGroup(page);
-  await expect(group).toBeVisible();
-  await expect(group).toContainText("Open a pull request on OWNER/REPO?");
-  await expect(publish(page)).toHaveCount(0);
-  const confirm = group.getByRole("button", { name: "Confirm" });
-  const cancel = group.getByRole("button", { name: "Cancel" });
-  await expect(page.locator("[data-key='confirm-text']")).toBeFocused();
-  for (const control of [confirm, cancel]) {
-    await expect
-      .poll(async () => (await control.boundingBox())?.height ?? 0)
-      .toBeGreaterThanOrEqual(44);
-  }
-  await shot(page, info, "publish-2-confirm");
-  await expectAccessible(page);
-
-  await page.keyboard.press("Tab");
-  await expect(confirm).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(cancel).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(confirmGroup(page)).toHaveCount(0);
-  await expect(publish(page)).toBeFocused();
-  expect(sent).toHaveLength(0);
-});
+    await page.keyboard.press("Tab");
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(confirmGroup(page)).toHaveCount(0);
+    await expect(publish(page)).toBeFocused();
+    expect(sent).toHaveLength(0);
+  },
+);
 
 test("confirming records the request, and the pull request link appears once it is open", async ({
   page,
@@ -137,45 +145,49 @@ test("confirming records the request, and the pull request link appears once it 
   );
 });
 
-test("a failed attempt shows its problem, and Try again asks once more", async ({ page }, info) => {
-  await page.clock.install();
-  const sent = posts(page);
-  await publisherTakesBranch(ids.publishing);
-  await signIn(page, `/runs/${ids.publishing}`);
-  await publish(page).click();
-  await confirmGroup(page).getByRole("button", { name: "Confirm" }).click();
-  await expect(requested(page)).toBeVisible();
+test(
+  "a failed attempt shows its problem, and Try again asks once more",
+  { tag: "@layout" },
+  async ({ page }, info) => {
+    await page.clock.install();
+    const sent = posts(page);
+    await publisherTakesBranch(ids.publishing);
+    await signIn(page, `/runs/${ids.publishing}`);
+    await publish(page).click();
+    await confirmGroup(page).getByRole("button", { name: "Confirm" }).click();
+    await expect(requested(page)).toBeVisible();
 
-  const pass = await publisherActs();
-  expect(pass.failed).toBe(true);
-  await advanceUntil(
-    page,
-    async () => (await page.locator("[data-key='publish-problem']").count()) === 1,
-  );
-  const problem = page.locator("[data-key='publish-problem']");
-  await expect(problem).toContainText(/already has relay\/run-[0-9a-f]{8}/);
-  await expect(requested(page)).toHaveCount(0);
-  await expect(publish(page)).toHaveCount(0);
-  await expect(page.locator(".sr-only")).toContainText("Publishing failed.");
-  const retry = page.getByRole("button", { name: "Try again" });
-  await expect
-    .poll(async () => (await retry.boundingBox())?.height ?? 0)
-    .toBeGreaterThanOrEqual(44);
-  await shot(page, info, "publish-4-failed");
-  await expectAccessible(page);
+    const pass = await publisherActs();
+    expect(pass.failed).toBe(true);
+    await advanceUntil(
+      page,
+      async () => (await page.locator("[data-key='publish-problem']").count()) === 1,
+    );
+    const problem = page.locator("[data-key='publish-problem']");
+    await expect(problem).toContainText(/already has relay\/run-[0-9a-f]{8}/);
+    await expect(requested(page)).toHaveCount(0);
+    await expect(publish(page)).toHaveCount(0);
+    await expect(page.locator(".sr-only")).toContainText("Publishing failed.");
+    const retry = page.getByRole("button", { name: "Try again" });
+    await expect
+      .poll(async () => (await retry.boundingBox())?.height ?? 0)
+      .toBeGreaterThanOrEqual(44);
+    await shot(page, info, "publish-4-failed");
+    await expectAccessible(page);
 
-  await publisherReleasesBranch(ids.publishing);
-  await retry.click();
-  await expect(requested(page)).toBeVisible();
-  await expect(problem).toHaveCount(0);
-  expect(sent).toHaveLength(2);
+    await publisherReleasesBranch(ids.publishing);
+    await retry.click();
+    await expect(requested(page)).toBeVisible();
+    await expect(problem).toHaveCount(0);
+    expect(sent).toHaveLength(2);
 
-  expect((await publisherActs()).failed).toBe(false);
-  await advanceUntil(
-    page,
-    async () => (await page.getByRole("link", { name: "View pull request" }).count()) === 1,
-  );
-});
+    expect((await publisherActs()).failed).toBe(false);
+    await advanceUntil(
+      page,
+      async () => (await page.getByRole("link", { name: "View pull request" }).count()) === 1,
+    );
+  },
+);
 
 test("a run that moved since the page read it reloads without an error", async ({ page }) => {
   await signIn(page, `/runs/${ids.publishing}`);
@@ -277,49 +289,53 @@ test("a double click on Confirm sends one request", async ({ page }) => {
   expect(sent).toHaveLength(1);
 });
 
-test("a long unbroken problem stays inside the card at 375", async ({ page }) => {
-  const long = `relay${"x".repeat(180)}`;
-  await signIn(page, `/runs/${ids.publishing}`);
-  const detail = await page.evaluate(async (id) => {
-    const response = await fetch(`/config.json`);
-    return { id, config: (await response.json()) as { apiUrl: string } };
-  }, ids.publishing);
-  const pattern = `${detail.config.apiUrl}/runs/${ids.publishing}`;
-  await page.route(pattern, async (route: Route) => {
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: CORS });
-      return;
-    }
-    const real = await route.fetch();
-    const body = (await real.json()) as { run: { version: number } };
-    const request = {
-      schema_version: "1.0",
-      run_id: ids.publishing,
-      requested_by: { kind: "owner", id: "o" },
-      requested_at: "2026-11-27T09:00:00Z",
-      run_version: body.run.version,
-      problem: long,
-      attempted_at: "2026-11-27T09:01:00Z",
-    };
-    await route.fulfill({
-      response: real,
-      headers: { ...real.headers(), ...CORS },
-      json: { ...body, publish_request: request },
+test(
+  "a long unbroken problem stays inside the card at 375",
+  { tag: "@layout" },
+  async ({ page }) => {
+    const long = `relay${"x".repeat(180)}`;
+    await signIn(page, `/runs/${ids.publishing}`);
+    const detail = await page.evaluate(async (id) => {
+      const response = await fetch(`/config.json`);
+      return { id, config: (await response.json()) as { apiUrl: string } };
+    }, ids.publishing);
+    const pattern = `${detail.config.apiUrl}/runs/${ids.publishing}`;
+    await page.route(pattern, async (route: Route) => {
+      if (route.request().method() === "OPTIONS") {
+        await route.fulfill({ status: 204, headers: CORS });
+        return;
+      }
+      const real = await route.fetch();
+      const body = (await real.json()) as { run: { version: number } };
+      const request = {
+        schema_version: "1.0",
+        run_id: ids.publishing,
+        requested_by: { kind: "owner", id: "o" },
+        requested_at: "2026-11-27T09:00:00Z",
+        run_version: body.run.version,
+        problem: long,
+        attempted_at: "2026-11-27T09:01:00Z",
+      };
+      await route.fulfill({
+        response: real,
+        headers: { ...real.headers(), ...CORS },
+        json: { ...body, publish_request: request },
+      });
     });
-  });
-  await page.reload();
-  const problem = page.locator("[data-key='publish-problem']");
-  await expect(problem).toContainText(long);
-  const sizes = await page.evaluate(() => ({
-    page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    card: (() => {
-      const el = document.querySelector<HTMLElement>("[data-key='publish-problem']");
-      return el ? el.scrollWidth - el.clientWidth : -1;
-    })(),
-  }));
-  expect(sizes.page).toBeLessThanOrEqual(0);
-  expect(sizes.card).toBeLessThanOrEqual(0);
-});
+    await page.reload();
+    const problem = page.locator("[data-key='publish-problem']");
+    await expect(problem).toContainText(long);
+    const sizes = await page.evaluate(() => ({
+      page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      card: (() => {
+        const el = document.querySelector<HTMLElement>("[data-key='publish-problem']");
+        return el ? el.scrollWidth - el.clientWidth : -1;
+      })(),
+    }));
+    expect(sizes.page).toBeLessThanOrEqual(0);
+    expect(sizes.card).toBeLessThanOrEqual(0);
+  },
+);
 
 test("a poll that began before the request finished cannot undo its answer", async ({ page }) => {
   await page.clock.install();
