@@ -77,13 +77,19 @@ class MonthClosedError(Exception):
 
 
 def check_route(catalog: PriceCatalog, policy: str, route: Route) -> None:
-    """Refuse a route whose model the catalog does not price or whose effort the model lacks."""
+    """Refuse a route whose model the catalog does not price, whose effort the model lacks, or
+    whose output ceiling the model cannot honor."""
     try:
-        efforts = catalog.price(route.model).efforts or EFFORTS
+        price = catalog.price(route.model)
     except UnknownModelError as error:
         raise RouteError(f"{policy}: {error}") from error
-    if route.effort not in efforts:
+    if route.effort not in (price.efforts or EFFORTS):
         raise RouteError(f"{policy}: {route.model} has no effort {route.effort}")
+    if route.max_output_tokens > price.max_output_tokens:
+        raise RouteError(
+            f"{policy}: {route.max_output_tokens} output tokens exceeds the "
+            f"{price.max_output_tokens} {route.model} allows"
+        )
 
 
 def _subject(task: Task, report: Report) -> tuple[str, bool]:
