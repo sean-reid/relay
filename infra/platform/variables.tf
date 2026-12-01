@@ -163,6 +163,23 @@ variable "controller_principal_arn" {
   }
 }
 
+variable "ci_deploy_repository" {
+  description = "GitHub repository, as owner/name, whose production environment may deploy the dashboard and the API from CI. Empty creates nothing. The API function's code and the live alias are always left to the deploy script, not tofu, after the first apply."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ci_deploy_repository == "" || can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", var.ci_deploy_repository))
+    error_message = "ci_deploy_repository must look like owner/name, with no wildcard."
+  }
+}
+
+variable "ci_oidc_provider_exists" {
+  description = "The account already has the GitHub Actions OIDC identity provider (token.actions.githubusercontent.com). Look it up instead of creating it; an account holds one per URL."
+  type        = bool
+  default     = false
+}
+
 variable "month_limit_usd" {
   description = "Monthly spend figure the API reports on GET /budget, as a USD decimal such as 250.00. It is never enforced. Null leaves it unset and the API reports no limit."
   type        = string

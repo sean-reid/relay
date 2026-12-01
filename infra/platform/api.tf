@@ -48,12 +48,20 @@ resource "aws_lambda_function" "api" {
   }
 
   depends_on = [aws_iam_role_policy.api]
+
+  lifecycle {
+    ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]
+  }
 }
 
 resource "aws_lambda_alias" "api_live" {
   name             = "live"
   function_name    = aws_lambda_function.api.function_name
   function_version = aws_lambda_function.api.version
+
+  lifecycle {
+    ignore_changes = [function_version]
+  }
 }
 
 resource "aws_apigatewayv2_api" "main" {
