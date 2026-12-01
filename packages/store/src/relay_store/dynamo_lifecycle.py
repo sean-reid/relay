@@ -20,9 +20,14 @@ from uuid import uuid4
 from relay_domain.lifecycle import Alert, Beat, LifecycleRecord, Sleep
 from relay_store.dynamo_io import NOT_THERE, UNKNOWN, pause
 from relay_store.dynamo_items import Item, n, s
-from relay_store.errors import DamagedLifecycleError, LifecycleRaceError, StoreUnavailableError
+from relay_store.errors import (
+    DamagedLifecycleError,
+    LifecycleRaceError,
+    LifecycleTimeError,
+    StoreUnavailableError,
+)
 from relay_store.lifecycle import BEAT_TRIES, WRITE_TRIES
-from relay_store.lifecycle_rules import decide
+from relay_store.lifecycle_rules import decide, require_near
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb.type_defs import TransactWriteItemTypeDef
@@ -55,10 +60,11 @@ class DynamoLifecycle:
             return self._seen.record
 
     def sleep(self, sleep: Sleep, at: datetime) -> LifecycleRecord:
+        require_near(sleep, at)
         return self._write(WRITE_TRIES, at, sleep=sleep)
 
     def woke(self, at: datetime) -> LifecycleRecord:
-        return self._write(WRITE_TRIES, at, sleep=None)
+        return self._write(WRITE_TRIES, at, restart=True, sleep=None, beat=None)
 
     def beat(self, beat: Beat) -> LifecycleRecord:
         return self._write(BEAT_TRIES, beat.at, beat=beat)
@@ -76,9 +82,16 @@ class DynamoLifecycle:
         with self._guard:
             seen = self._seen
             for turn in range(tries):
+                fresh = seen is None
                 if seen is None:
                     seen = _stored(db._get(PARTITION, SORT_KEY, deadline))
-                decided = decide(seen.record, at, **parts)
+                try:
+                    decided = decide(seen.record, at, **parts)
+                except LifecycleTimeError:
+                    if fresh:
+                        raise
+                    seen = _stored(db._get(PARTITION, SORT_KEY, deadline))
+                    decided = decide(seen.record, at, **parts)
                 item = _item(decided, token)
                 failed = db._transact([self._replacing(item, seen)], deadline)
                 if not failed:

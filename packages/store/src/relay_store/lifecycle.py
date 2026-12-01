@@ -25,8 +25,13 @@ class LifecycleRecords(Protocol):
     may ignore. The other writes try at most `WRITE_TRIES` times.
 
     A write dated more than `CLOCK_SKEW` before the record's `written_at` raises
-    `LifecycleTimeError`; `written_at` never moves back. A stored record that does not load
-    raises `DamagedLifecycleError` from every call and is never overwritten.
+    `LifecycleTimeError`, after one re-read when the decision rested on a cached record;
+    `written_at` does not move back. `woke` is the loop's start: it clears the sleep and the
+    beat, sets `written_at` to its own time whatever it was, and is never refused for a clock.
+    `sleep` raises `LifecycleTimeError` for a `Sleep` dated more than `CLOCK_SKEW` from `at`.
+    A stored record that does not load raises `DamagedLifecycleError` from every call and is
+    never overwritten. Deleting `lifecycle.json` or the `STORE` / `LIFECYCLE` item is always
+    safe: the loop writes the record again.
     """
 
     def read(self) -> LifecycleRecord | None: ...

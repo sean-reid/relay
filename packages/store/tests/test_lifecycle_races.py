@@ -34,18 +34,18 @@ def test_a_beat_and_an_alert_at_once_both_land(
 def test_every_part_written_by_eight_writers_at_once_is_kept(
     lifecycle: LifecycleRecords, rival_lifecycle: LifecycleRecords
 ) -> None:
-    lifecycle.sleep(sleep_of(10), at(10))
+    lifecycle.beat(beat_of(10))
     rival_lifecycle.read()
     writers = (lifecycle, rival_lifecycle)
     actions: list[Callable[[], LifecycleRecord]] = []
     for i in range(4):
         actions.append(partial(writers[i % 2].alerted, alert_of(20 + i, f"key-{i}")))
-        actions.append(partial(writers[(i + 1) % 2].beat, beat_of(30 + i)))
+        actions.append(partial(writers[(i + 1) % 2].sleep, sleep_of(30 + i), at(30 + i)))
     race(actions)
     stored = lifecycle.read()
     assert stored is not None
-    assert stored.sleep == sleep_of(10)
-    assert stored.beat is not None
+    assert stored.beat == beat_of(10)
+    assert stored.sleep is not None
     assert stored.alert is not None
     assert stored.version == 8
 
@@ -190,3 +190,71 @@ def test_a_beat_that_keeps_losing_gives_up_with_its_own_error_and_writes_nothing
 
 def test_the_error_a_beat_gives_up_with_is_not_a_store_outage() -> None:
     assert not issubclass(LifecycleRaceError, StoreUnavailableError)
+
+
+def test_a_beat_from_a_second_thread_and_a_sleep_on_one_instance_both_land(
+    lifecycle: LifecycleRecords,
+) -> None:
+    lifecycle.alerted(alert_of(1))
+    race([partial(lifecycle.beat, beat_of(20)), partial(lifecycle.sleep, sleep_of(21), at(21))])
+    stored = lifecycle.read()
+    assert stored is not None
+    assert (stored.beat, stored.sleep, stored.alert) == (beat_of(20), sleep_of(21), alert_of(1))
+    assert stored.version == 2
+
+
+def test_a_cache_whose_item_was_deleted_is_written_over_without_losing_the_write(
+    dynamo: DynamoRecords,
+) -> None:
+    store = DynamoLifecycle(dynamo)
+    store.alerted(alert_of(10))
+    dynamo.client.delete_item(
+        TableName=dynamo.table_name, Key={"pk": {"S": "STORE"}, "sk": {"S": "LIFECYCLE"}}
+    )
+    beaten = store.beat(beat_of(70))
+    assert (beaten.version, beaten.alert) == (0, None)
+    assert DynamoLifecycle(dynamo).read() == beaten
+
+
+def test_a_cache_whose_item_was_replaced_by_another_instance_keeps_the_new_parts(
+    dynamo: DynamoRecords, dynamodb: Any
+) -> None:
+    store = DynamoLifecycle(dynamo)
+    store.beat(beat_of(10))
+    dynamo.client.delete_item(
+        TableName=dynamo.table_name, Key={"pk": {"S": "STORE"}, "sk": {"S": "LIFECYCLE"}}
+    )
+    other = DynamoLifecycle(DynamoRecords(dynamo.table_name, dynamodb))
+    other.sleep(sleep_of(20), at(20))
+    beaten = store.beat(beat_of(70))
+    assert (beaten.sleep, beaten.beat, beaten.version) == (sleep_of(20), beat_of(70), 1)
+
+
+class LosesTheReplyThenAnotherWrites(LosesTheReply):
+    """The first transaction lands, another writer writes, and then the reply is lost."""
+
+    def __init__(self, client: Any, between: Callable[[], object]) -> None:
+        super().__init__(client)
+        self.between = between
+
+    def transact_write_items(self, **request: Any) -> Any:
+        done = self.client.transact_write_items(**request)
+        if not self.lost:
+            self.lost = True
+            self.between()
+            raise ConnectionClosedError(endpoint_url="http://localhost:8000")
+        return done
+
+
+def test_a_lost_reply_followed_by_another_writers_write_loses_neither(
+    dynamo: DynamoRecords, dynamodb: Any
+) -> None:
+    plain = DynamoLifecycle(dynamo)
+    plain.sleep(sleep_of(10), at(10))
+    client = LosesTheReplyThenAnotherWrites(dynamodb, lambda: plain.alerted(alert_of(30)))
+    store = DynamoLifecycle(DynamoRecords(dynamo.table_name, client))  # type: ignore[arg-type]
+    beaten = store.beat(beat_of(20))
+    stored = plain.read()
+    assert stored is not None
+    assert stored == beaten
+    assert (stored.sleep, stored.beat, stored.alert) == (sleep_of(10), beat_of(20), alert_of(30))

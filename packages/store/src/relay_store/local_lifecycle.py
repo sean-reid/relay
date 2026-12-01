@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from relay_domain.lifecycle import Alert, Beat, LifecycleRecord, Sleep
 from relay_store.errors import DamagedLifecycleError
 from relay_store.fsio import replace
-from relay_store.lifecycle_rules import decide
+from relay_store.lifecycle_rules import decide, require_near
 from relay_store.scratch import run_lock
 
 if TYPE_CHECKING:
@@ -29,10 +29,11 @@ class LocalLifecycle:
         return _read(self._store.root / FILE)
 
     def sleep(self, sleep: Sleep, at: datetime) -> LifecycleRecord:
+        require_near(sleep, at)
         return self._write(at, sleep=sleep)
 
     def woke(self, at: datetime) -> LifecycleRecord:
-        return self._write(at, sleep=None)
+        return self._write(at, restart=True, sleep=None, beat=None)
 
     def beat(self, beat: Beat) -> LifecycleRecord:
         return self._write(beat.at, beat=beat)

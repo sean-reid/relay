@@ -34,8 +34,7 @@ def sleep_of(when: float = 100, *, runs: int = 1) -> Sleep:
         wake_at=at(when + 3600),
         cutover_at=at(-86400),
         parked=tuple(
-            Parked(run_id=f"0194f5a0-0000-7000-8000-{i + 1:012d}", version=i, why=Why.BACKOFF)
-            for i in range(runs)
+            Parked(run_id=f"{i + 1:064d}", version=i, why=Why.BACKOFF) for i in range(runs)
         ),
         release="v1.4.0",
         limit_usd="40.00",
@@ -45,7 +44,7 @@ def sleep_of(when: float = 100, *, runs: int = 1) -> Sleep:
 
 
 def beat_of(when: float, step: str | None = "carry") -> Beat:
-    return Beat(at=at(when), host="mac", step=step)
+    return Beat(at=at(when), host="mac", started_at=at(0), cycle=1, boot="boot-1", step=step)
 
 
 def alert_of(when: float, key: str = "start-1") -> Alert:
@@ -84,6 +83,17 @@ def damage(records: Records, text: str = "{not json") -> None:
     assert item is not None
     item["record"] = {"S": text}
     records.client.put_item(TableName=records.table_name, Item=item)
+
+
+def delete(records: Records) -> None:
+    """Remove the record, the recovery the store documents as always safe."""
+    if isinstance(records, LocalStore):
+        record_path(records).unlink()
+        return
+    assert isinstance(records, DynamoRecords)
+    records.client.delete_item(
+        TableName=records.table_name, Key={"pk": {"S": "STORE"}, "sk": {"S": "LIFECYCLE"}}
+    )
 
 
 def stored_text(records: Records) -> str:
