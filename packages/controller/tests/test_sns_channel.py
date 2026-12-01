@@ -1,0 +1,188 @@
+import threading
+from datetime import UTC, datetime
+from typing import Any
+
+import boto3
+import pytest
+from botocore.stub import Stubber
+
+import relay_controller.loop_main as loop_main
+from relay_controller.channels import ChannelError, PushoverChannel, error_word
+from relay_controller.messages import Ident, Kind, Message, compose, run_key
+from relay_controller.sns_channel import SnsChannel, sns_from_environment
+from relay_domain.states import RunState
+
+TOPIC = "arn:aws:sns:eu-west-2:123456789012:relay-owner"
+RUN = Ident("0194f5a0-0000-7000-8000-000000000001")
+WHEN = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
+DASHBOARD = "https://relay.example.com"
+
+
+@pytest.fixture(autouse=True)
+def aws(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    for name in ("RELAY_NOTICE_TOPIC_ARN", "PUSHOVER_API_TOKEN", "PUSHOVER_USER_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def failed_run(urgent: bool | None = None) -> Message:
+    return compose(
+        Kind.RUN_FAILED,
+        run_key(RUN, RunState.FAILED),
+        project=Ident("finite-model"),
+        run_id=RUN,
+        state=RunState.FAILED,
+        at=WHEN,
+        urgent=urgent,
+    )
+
+
+def topic(dashboard: str | None = DASHBOARD) -> tuple[SnsChannel, Stubber]:
+    client = boto3.client("sns", region_name="eu-west-2")
+    stubber = Stubber(client)
+    return SnsChannel(TOPIC, dashboard=dashboard, client=client), stubber
+
+
+def test_a_message_is_one_publish_with_the_subject_the_text_and_the_three_attributes() -> None:
+    channel, stubber = topic()
+    message = failed_run()
+    stubber.add_response(
+        "publish",
+        {"MessageId": "m-1"},
+        {
+            "TopicArn": TOPIC,
+            "Subject": message.title,
+            "Message": message.body,
+            "MessageAttributes": {
+                "relay.kind": {"DataType": "String", "StringValue": "notice"},
+                "relay.urgent": {"DataType": "String", "StringValue": "true"},
+                "relay.link": {"DataType": "String", "StringValue": f"{DASHBOARD}/runs/{RUN}"},
+            },
+        },
+    )
+    with stubber:
+        channel.send(message)
+    stubber.assert_no_pending_responses()
+
+
+def test_a_message_with_no_link_or_no_dashboard_goes_without_the_link_attribute() -> None:
+    channel, stubber = topic(dashboard=None)
+    stubber.add_response(
+        "publish",
+        {"MessageId": "m-1"},
+        {
+            "TopicArn": TOPIC,
+            "Subject": failed_run().title,
+            "Message": failed_run().body,
+            "MessageAttributes": {
+                "relay.kind": {"DataType": "String", "StringValue": "notice"},
+                "relay.urgent": {"DataType": "String", "StringValue": "false"},
+            },
+        },
+    )
+    with stubber:
+        channel.send(failed_run(urgent=False))
+    stubber.assert_no_pending_responses()
+
+
+def test_a_message_outside_the_limits_is_refused_for_good_before_any_publish() -> None:
+    channel, stubber = topic()
+    message = failed_run()
+    long = Message(**{**message.__dict__, "body": "x" * 1025})
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(long)
+    assert raised.value.permanent
+    assert error_word(raised.value) == "ChannelRefused"
+    assert raised.value.__context__ is None
+
+
+@pytest.mark.parametrize("code", ["AuthorizationError", "NotFound", "InvalidParameter"])
+def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
+    channel, stubber = topic()
+    stubber.add_client_error("publish", code, "no", 400)
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(failed_run())
+    assert raised.value.permanent
+    assert code in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "code", ["Throttled", "InternalError", "ServiceUnavailable", "KMSThrottling"]
+)
+def test_any_other_service_error_may_pass(code: str) -> None:
+    channel, stubber = topic()
+    stubber.add_client_error("publish", code, "slow", 500)
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(failed_run())
+    assert not raised.value.permanent
+    assert error_word(raised.value) == "ChannelError"
+
+
+def test_a_throttle_carries_the_wait_the_service_asked_for() -> None:
+    channel, stubber = topic()
+    stubber.add_client_error(
+        "publish", "Throttled", "slow", 429, response_meta={"HTTPHeaders": {"retry-after": "7"}}
+    )
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(failed_run())
+    assert raised.value.retry_after == 7.0
+
+
+def test_a_topic_that_cannot_be_reached_may_pass() -> None:
+    client = boto3.client("sns", region_name="eu-west-2", endpoint_url="http://127.0.0.1:1")
+    channel = SnsChannel(TOPIC, client=client, timeout=1)
+    with pytest.raises(ChannelError) as raised:
+        channel.send(failed_run())
+    assert not raised.value.permanent
+
+
+def test_a_topic_that_does_not_answer_in_time_may_pass() -> None:
+    release = threading.Event()
+
+    class Slow:
+        def publish(self, **_: Any) -> None:
+            release.wait(5)
+
+    channel = SnsChannel(TOPIC, client=Slow(), timeout=0.05)
+    with pytest.raises(ChannelError, match="in time") as raised:
+        channel.send(failed_run())
+    release.set()
+    assert not raised.value.permanent
+
+
+@pytest.mark.parametrize("arn", ["", "relay-owner", "arn:aws:sqs:eu-west-2:123456789012:q"])
+def test_only_a_topic_arn_is_taken(arn: str) -> None:
+    with pytest.raises(ValueError, match="topic ARN"):
+        SnsChannel(arn)
+
+
+def test_a_bad_dashboard_address_is_refused() -> None:
+    with pytest.raises(ValueError, match="https"):
+        SnsChannel(TOPIC, dashboard="ftp://x.example")
+
+
+def test_the_environment_builds_a_topic_channel_only_when_the_arn_is_set() -> None:
+    assert sns_from_environment({}) is None
+    assert sns_from_environment({"RELAY_NOTICE_TOPIC_ARN": " "}) is None
+    assert isinstance(sns_from_environment({"RELAY_NOTICE_TOPIC_ARN": TOPIC}), SnsChannel)
+
+
+def test_the_loops_take_the_topic_when_it_is_set_else_pushover_else_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert loop_main.channel_from_environment() is None
+    monkeypatch.setenv("PUSHOVER_API_TOKEN", "t")
+    monkeypatch.setenv("PUSHOVER_USER_KEY", "u")
+    assert isinstance(loop_main.channel_from_environment(), PushoverChannel)
+    monkeypatch.setenv("RELAY_NOTICE_TOPIC_ARN", TOPIC)
+    assert isinstance(loop_main.channel_from_environment(), SnsChannel)
+
+
+def test_a_bad_dashboard_address_stops_the_loop_before_it_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RELAY_NOTICE_TOPIC_ARN", TOPIC)
+    monkeypatch.setenv("RELAY_DASHBOARD_URL", "ftp://x.example")
+    with pytest.raises(ValueError, match="https"):
+        loop_main.channel_from_environment()
