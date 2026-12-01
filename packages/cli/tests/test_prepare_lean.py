@@ -119,6 +119,20 @@ def test_an_environment_the_controller_cannot_start_is_refused_at_prepare(
     )
 
 
+def test_a_route_policy_the_worker_cannot_route_is_refused_at_prepare(
+    repo: Repo, handoff: Path
+) -> None:
+    path = handoff / "run.yaml"
+    path.write_text(
+        path.read_text().replace("route_policy: standard-code@1", "route_policy: x@1", 1)
+    )
+    (problem,) = refused(repo, handoff)
+    assert problem.endswith(
+        "names the route policy x@1, which does not exist; the known ones are "
+        "grounded-writing@1, small-code@1, standard-code@1, top-code@1"
+    )
+
+
 def test_a_proof_task_that_leaves_out_a_check_is_refused_at_prepare(
     repo: Repo, handoff: Path
 ) -> None:
