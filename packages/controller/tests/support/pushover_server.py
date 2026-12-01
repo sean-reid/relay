@@ -1,3 +1,4 @@
+import gzip
 import threading
 import time
 from collections.abc import Iterator
@@ -23,6 +24,7 @@ class Reply:
     headers: dict[str, str] = field(default_factory=dict)
     delay: float = 0.0
     drip: float = 0.0
+    gzip: bool = False
 
 
 @dataclass
@@ -45,7 +47,7 @@ def pushover() -> Iterator[Server]:
             server.seen.append(seen)
             reply = server.reply
             time.sleep(reply.delay)
-            body = reply.body.encode()
+            body = gzip.compress(reply.body.encode()) if reply.gzip else reply.body.encode()
             if reply.drip:
                 self.drip(reply)
                 return
@@ -53,6 +55,8 @@ def pushover() -> Iterator[Server]:
                 self.send_response(reply.status)
                 for name, value in reply.headers.items():
                     self.send_header(name, value)
+                if reply.gzip:
+                    self.send_header("Content-Encoding", "gzip")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
