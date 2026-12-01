@@ -1,11 +1,16 @@
 """The root conftest gives a run started with SIGINT ignored the default handler back."""
 
-import signal
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+IGNORING = (
+    "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+    "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])"
+)
 
 INNER = """
 import signal
@@ -21,6 +26,8 @@ def test_a_run_started_with_sigint_ignored_gets_the_default_handler(tmp_path: Pa
     done = subprocess.run(
         [
             sys.executable,
+            "-c",
+            IGNORING,
             "-m",
             "pytest",
             "-q",
@@ -31,7 +38,7 @@ def test_a_run_started_with_sigint_ignored_gets_the_default_handler(tmp_path: Pa
             str(tmp_path),
         ],
         cwd=ROOT,
-        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN),
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
         capture_output=True,
         text=True,
         timeout=120,
