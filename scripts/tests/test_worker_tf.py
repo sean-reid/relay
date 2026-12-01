@@ -178,23 +178,47 @@ def test_the_lifecycle_role_has_exactly_these_grants() -> None:
     assert "secrets" not in policy
 
 
+SESSION_MANAGER = {
+    "ssm:UpdateInstanceInformation",
+    "ssmmessages:CreateControlChannel",
+    "ssmmessages:CreateDataChannel",
+    "ssmmessages:OpenControlChannel",
+    "ssmmessages:OpenDataChannel",
+    "ec2messages:AcknowledgeMessage",
+    "ec2messages:DeleteMessage",
+    "ec2messages:FailMessage",
+    "ec2messages:GetEndpoint",
+    "ec2messages:GetMessages",
+    "ec2messages:SendReply",
+}
+LEADING = 'variable = "dynamodb:LeadingKeys"'
+NOT_NULL = 'test     = "Null"'
+SECRETS_READ_BY_THE_HOST = [
+    "provider-api-key",
+    "github-app-id",
+    "github-app-key",
+    "pushover-api-token",
+    "pushover-user-key",
+]
+
+
 def test_the_instance_role_has_exactly_these_grants() -> None:
     policy = block("data", POLICY, "worker")
-    assert "source_policy_documents = [data.aws_iam_policy_document.controller.json]" in policy
+    assert "source_policy_documents" not in policy
+    assert "controller" not in policy
     assert grants(policy) == {
-        "SessionManagerAgent": {
-            "ssm:UpdateInstanceInformation",
-            "ssmmessages:CreateControlChannel",
-            "ssmmessages:CreateDataChannel",
-            "ssmmessages:OpenControlChannel",
-            "ssmmessages:OpenDataChannel",
-            "ec2messages:AcknowledgeMessage",
-            "ec2messages:DeleteMessage",
-            "ec2messages:FailMessage",
-            "ec2messages:GetEndpoint",
-            "ec2messages:GetMessages",
-            "ec2messages:SendReply",
-        },
+        "ReadItems": {"dynamodb:GetItem"},
+        "QueryRuns": {"dynamodb:Query"},
+        "QueryRunIndex": {"dynamodb:Query"},
+        "ReadOutboxInBatches": {"dynamodb:BatchGetItem"},
+        "WriteItems": {"dynamodb:PutItem"},
+        "ChangeRunItems": {"dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"},
+        "ReleaseLoopLock": {"dynamodb:DeleteItem"},
+        "ListEvidence": {"s3:ListBucket"},
+        "ReadInputs": {"s3:GetObject"},
+        "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
+        "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
+        "SessionManagerAgent": SESSION_MANAGER,
         "ReadRelayParameters": {"ssm:GetParameter"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
     }
@@ -207,8 +231,6 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
     }
     parts = statements(policy)
-    assert "resources = local.worker_parameter_arns" in parts["ReadRelayParameters"]
-    assert 'for prefix in ["secrets", "config", "host", "lifecycle"]' in TEXT
     kms = parts["DecryptParametersWithTheDefaultKey"]
     assert resources(kms) == "[data.aws_kms_alias.worker_ssm[0].target_key_arn]"
     assert 'test     = "StringEquals"' in kms
@@ -218,6 +240,66 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
     guardrails = block("resource", "aws_iam_role_policy", "worker_guardrails")
     assert "role   = aws_iam_role.worker[0].id" in guardrails
     assert "policy = data.aws_iam_policy_document.guardrails.json" in guardrails
+
+
+def test_every_table_statement_of_the_instance_role_lists_its_leading_keys() -> None:
+    parts = statements(block("data", POLICY, "worker"))
+    table = {sid: part for sid, part in parts.items() if "dynamodb:" in part}
+    index = table.pop("QueryRunIndex")
+    assert resources(index) == '["${aws_dynamodb_table.main.arn}/index/gsi1"]'
+    assert "condition" not in index
+    for sid, part in table.items():
+        assert resources(part) == "[aws_dynamodb_table.main.arn]", sid
+        assert part.count(LEADING) == 2, sid
+        assert NOT_NULL in part, sid
+        assert re.search(r'test\s*=\s*"ForAllValues:String(Like|Equals)"', part), sid
+    assert "values   = local.worker_table_partitions" in table["ReadItems"]
+    assert "values   = local.worker_table_partitions" in table["WriteItems"]
+    assert 'worker_table_partitions = ["RUN#*", "STORE", "OUTBOX", "LIFECYCLE"]' in TEXT
+    assert 'values   = ["OUTBOX"]' in table["ReadOutboxInBatches"]
+    assert 'values   = ["RUN#*"]' in table["QueryRuns"]
+    assert 'values   = ["RUN#*"]' in table["ChangeRunItems"]
+    assert 'test     = "ForAllValues:StringEquals"' in table["ReleaseLoopLock"]
+    assert 'values   = ["STORE"]' in table["ReleaseLoopLock"]
+    for banned in ("dynamodb:Scan", "dynamodb:BatchWriteItem", "dynamodb:*"):
+        assert banned not in TEXT
+
+
+def test_the_instance_role_lists_one_bucket_under_one_prefix_and_reads_no_wider() -> None:
+    parts = statements(block("data", POLICY, "worker"))
+    assert resources(parts["ListEvidence"]) == '[aws_s3_bucket.data["evidence"].arn]'
+    assert 'values   = ["runs/*"]' in parts["ListEvidence"]
+    assert 'variable = "s3:prefix"' in parts["ListEvidence"]
+    assert resources(parts["ReadInputs"]) == '["${aws_s3_bucket.data["inputs"].arn}/inputs/*"]'
+    assert resources(parts["ReadWriteRunEvidence"]) == (
+        '["${aws_s3_bucket.data["evidence"].arn}/runs/*/evidence/*"]'
+    )
+    assert resources(parts["ProbeConditionalWrites"]) == (
+        '["${aws_s3_bucket.data["evidence"].arn}/probe/*"]'
+    )
+
+
+def test_the_instance_role_reads_the_five_secrets_by_name_and_no_wildcard_over_them() -> None:
+    parts = statements(block("data", POLICY, "worker"))
+    assert "resources = local.worker_parameter_arns" in parts["ReadRelayParameters"]
+    arns = TEXT[TEXT.index("worker_parameter_arns = concat(") :].split("\n  )\n")[0]
+    lines = re.findall(r'^\s*"\$\{local\.worker_parameters\}/secrets/([\w-]+)",$', arns, re.M)
+    assert lines == SECRETS_READ_BY_THE_HOST
+    assert "secrets/*" not in TEXT
+    assert 'for prefix in ["config", "host", "lifecycle"]' in arns
+    fetch = (ROOT / "infra" / "worker" / "relay-fetch-secrets").read_text("utf-8")
+    read = re.findall(r'^\s*read_parameter "\$SECRETS/\$(\w+)" required$', fetch, re.M)
+    names = dict(re.findall(r"^(\w+)=([\w-]+)$", fetch, re.M))
+    assert [names[variable] for variable in read] == [
+        "provider-api-key",
+        "github-app-id",
+        "pushover-api-token",
+        "pushover-user-key",
+        "github-app-key",
+    ]
+    assert sorted(names[variable] for variable in read) == sorted(SECRETS_READ_BY_THE_HOST)
+    declared = re.findall(r'"/relay/secrets/([\w-]+)"', TEXT)
+    assert declared == SECRETS_READ_BY_THE_HOST
 
 
 def test_nothing_under_the_secrets_prefix_is_a_parameter() -> None:
