@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from control_fixture import damage_store_control
 from idp_fixture import FakeIdp
+from lifecycle_fixture import damage as damage_lifecycle
 from local_api import local_api, local_app, local_backend
 
 from api_server import READ_ONLY, WRITE_ONLY, access_token, call, serve
@@ -137,12 +138,44 @@ def test_a_beat_that_stopped_on_request_is_silent_even_when_fresh(
     assert worker(api, idp) == {"state": "silent", **EMPTY, "last_seen": stamp(at)}
 
 
-def test_a_beat_that_stopped_idle_with_no_sleep_is_silent(
+def test_a_beat_that_stopped_idle_is_asleep_until_it_is_three_minutes_old_then_silent(
     served: tuple[str, Backend], idp: FakeIdp
 ) -> None:
     api, backend = served
-    backend.lifecycle.beat(beat(ago(seconds=10), step=None, stopped=Stopped.IDLE))
-    assert worker(api, idp)["state"] == "silent"
+    old = ago(minutes=3, seconds=10)
+    backend.lifecycle.beat(beat(old, step=None, stopped=Stopped.IDLE))
+    assert worker(api, idp) == {"state": "silent", **EMPTY, "last_seen": stamp(old)}
+    at = ago(seconds=10)
+    backend.lifecycle.beat(beat(at, step=None, stopped=Stopped.IDLE))
+    assert worker(api, idp) == {
+        "state": "asleep",
+        **EMPTY,
+        "since": stamp(at),
+        "reason": "idle",
+    }
+
+
+def test_a_live_beat_after_a_sleep_wins_and_one_before_it_does_not(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.beat(beat(ago(seconds=20)))
+    assert worker(api, idp)["state"] == "working"
+    backend.lifecycle.woke(ago(minutes=1))
+    backend.lifecycle.sleep(sleep(ago(seconds=5)), ago(seconds=5))
+    backend.lifecycle.beat(beat(ago(seconds=30)))
+    assert worker(api, idp)["state"] == "asleep"
+
+
+def test_a_lifecycle_record_that_cannot_be_read_is_none(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=5)))
+    damage_lifecycle(backend.records)
+    assert worker(api, idp) == {"state": "none", **EMPTY}
 
 
 def test_a_sleep_with_a_wake_time_is_asleep_for_idle(

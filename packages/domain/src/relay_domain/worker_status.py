@@ -14,7 +14,7 @@ from relay_domain.base import Contract
 from relay_domain.control import StoreControl
 from relay_domain.events import UtcDatetime
 from relay_domain.held import stored_month
-from relay_domain.lifecycle import AlertKind, LifecycleRecord
+from relay_domain.lifecycle import AlertKind, LifecycleRecord, Stopped
 
 BEAT_FRESH = timedelta(minutes=3)
 
@@ -82,15 +82,23 @@ def worker_status(
 ) -> WorkerStatus:
     """The state `record` and the store `control` show at `now`.
 
-    A sleep record decides first. Without one, a beat newer than `BEAT_FRESH` that did not
-    stop is `working`; any other beat is `silent`, including one that stopped for idle with no
-    sleep written beside it. `control` is None when the store's control cannot be read.
+    A beat newer than `BEAT_FRESH` that did not stop, written after the sleep record if there is
+    one, is `working`: the loop is alive now and the sleep is left over. Otherwise a sleep record
+    is `asleep`. With no sleep record, a beat that stopped for idle and is newer than `BEAT_FRESH`
+    is `asleep` for idle, since the loop writes the sleep record just after it; any other beat is
+    `silent`. `control` is None when the store's control cannot be read.
     """
     alert = None if record is None or record.alert is None else _alert(record)
     if record is None or (record.sleep is None and record.beat is None):
         return WorkerStatus(state=WorkerState.NONE, alert=alert)
-    if record.sleep is not None:
-        sleep = record.sleep
+    beat, sleep = record.beat, record.sleep
+    fresh = beat is not None and now - beat.at < BEAT_FRESH
+    live = beat is not None and fresh and beat.stopped is None
+    if beat is not None and live and (sleep is None or beat.at > sleep.slept_at):
+        return WorkerStatus(
+            state=WorkerState.WORKING, since=beat.started_at, step=beat.step, alert=alert
+        )
+    if sleep is not None:
         return WorkerStatus(
             state=WorkerState.ASLEEP,
             since=sleep.slept_at,
@@ -98,11 +106,10 @@ def worker_status(
             reason=_reason(record, control, now),
             alert=alert,
         )
-    beat = record.beat
     assert beat is not None
-    if beat.stopped is None and now - beat.at <= BEAT_FRESH:
+    if fresh and beat.stopped is Stopped.IDLE:
         return WorkerStatus(
-            state=WorkerState.WORKING, since=beat.started_at, step=beat.step, alert=alert
+            state=WorkerState.ASLEEP, since=beat.at, reason=SleepReason.IDLE, alert=alert
         )
     return WorkerStatus(state=WorkerState.SILENT, last_seen=beat.at, alert=alert)
 
