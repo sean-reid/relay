@@ -8,10 +8,10 @@
 --republish uploads nothing: it publishes the function's current code and configuration and
 moves the alias to that, which is how a tofu change to memory, timeout, or environment goes live.
 
---check-url is requested without a token after the move. A 401 keeps the version. A 5xx, a
-timeout, or a refused connection on every one of 5 tries, 3 s apart, moves the alias back to the
-version it had. Any other status keeps the version and exits 1, since it says the URL or the
-authorizer is not what was expected, not that the code is broken.
+--check-url is the API's unauthenticated /health, requested after the move with no token. It
+must answer 200 with JSON holding a non-empty `version`, which only the function can produce.
+Any other result on every one of 5 tries, 3 s apart (a 5xx, a 401 or 403, other content, a
+timeout, a refused connection) moves the alias back to the version it had and exits 1.
 
 Credentials and region come from the standard AWS chain. Exit 2 is bad input, 1 is a failed
 deploy or check. The wait for the code update gives up after 120 s plus the call in flight, and a
@@ -19,6 +19,7 @@ call can take 3 tries of up to 60 s each.
 """
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -51,7 +52,7 @@ class DeployError(Exception):
 
 @dataclass(frozen=True)
 class Verdict:
-    kind: str
+    ok: bool
     detail: str
 
 
@@ -108,17 +109,25 @@ def probe(url: str) -> Verdict:
             time.sleep(CHECK_PAUSE)
         try:
             with urllib.request.urlopen(url, timeout=CHECK_TIMEOUT) as response:
-                status = int(response.status)
+                status, body = int(response.status), response.read(4096)
         except urllib.error.HTTPError as error:
-            status = error.code
+            status, body = error.code, b""
         except (urllib.error.URLError, OSError):
             continue
-        if status == 401:
-            return Verdict("ok", "HTTP 401")
-        if status < 500:
-            return Verdict("unexpected", f"HTTP {status}")
-        detail = f"HTTP {status}"
-    return Verdict("broken", detail)
+        reported = served_version(body) if status == 200 else None
+        if reported:
+            return Verdict(True, f"HTTP 200, version {reported}")
+        detail = f"HTTP {status}" if status != 200 else "HTTP 200 without a version"
+    return Verdict(False, detail)
+
+
+def served_version(body: bytes) -> str | None:
+    try:
+        found = json.loads(body)
+    except ValueError:
+        return None
+    reported = found.get("version") if isinstance(found, dict) else None
+    return reported if isinstance(reported, str) and reported else None
 
 
 def move_alias(client: Any, function: str, alias: str, version: str, revision: str | None) -> str:
@@ -164,12 +173,8 @@ def deploy(
     if url is None:
         return f"{alias} now serves version {version}, no check requested"
     verdict = probe(url)
-    if verdict.kind == "ok":
+    if verdict.ok:
         return f"{alias} now serves version {version} ({verdict.detail})"
-    if verdict.kind == "unexpected":
-        raise DeployError(
-            f"{alias} serves version {version}, but the check answered {verdict.detail}, not 401"
-        )
     try:
         move_alias(client, function, alias, before, revision or None)
     except Exception as error:
@@ -191,7 +196,7 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--function", required=True, help="Lambda function name")
     parser.add_argument("--alias", default="live")
-    parser.add_argument("--check-url", help="URL requested without a token after the move")
+    parser.add_argument("--check-url", help="the API health URL, requested after the move")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     return parser.parse_args(argv)
 

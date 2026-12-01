@@ -195,7 +195,7 @@ def test_the_api_goes_out_checked_and_before_the_dashboard_that_calls_it() -> No
     names = [s.get("name", "") for s in steps(DEPLOY)]
     assert names.index("deploy the API") < names.index("deploy the dashboard")
     api = next(s for s in steps(DEPLOY) if s.get("name") == "deploy the API")
-    assert "--check-url" in api["run"]
+    assert '--check-url "${API_URL%/}/health"' in api["run"]
 
 
 def test_a_dispatch_for_a_commit_behind_main_fails_the_gate() -> None:

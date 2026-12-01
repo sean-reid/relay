@@ -167,7 +167,7 @@ jobs:
         env:
           FUNCTION: ${{ secrets.RELAY_API_FUNCTION_NAME }}
           API_URL: ${{ secrets.RELAY_API_URL }}
-        run: uv run --no-sync python scripts/deploy_api.py --zip dist/relay-api.zip --function "$FUNCTION" --check-url "${API_URL%/}/runs"
+        run: uv run --no-sync python scripts/deploy_api.py --zip dist/relay-api.zip --function "$FUNCTION" --check-url "${API_URL%/}/health"
       - name: write the dashboard settings
         if: needs.gate.outputs.dashboard == 'true'
         env:

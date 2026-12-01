@@ -229,8 +229,10 @@ def test_a_missing_update_status_is_an_error(
 
 
 class Answers:
-    def __init__(self, statuses: list[int], delay: float = 0.0) -> None:
-        self.statuses, self.delay, self.seen = statuses, delay, 0
+    def __init__(
+        self, statuses: list[int], delay: float = 0.0, content: bytes = b'{"version": "1.2.3"}'
+    ) -> None:
+        self.statuses, self.delay, self.content, self.seen = statuses, delay, content, 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -238,10 +240,13 @@ class Answers:
                 threading.Event().wait(outer.delay)
                 index = min(outer.seen, len(outer.statuses) - 1)
                 outer.seen += 1
+                status = outer.statuses[index]
+                body = outer.content if status == 200 else b""
                 try:
-                    self.send_response(outer.statuses[index])
-                    self.send_header("Content-Length", "0")
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
+                    self.wfile.write(body)
                 except OSError:
                     pass
 
@@ -261,8 +266,8 @@ class Answers:
 def answers() -> Iterator[Any]:
     made: list[Answers] = []
 
-    def make(statuses: list[int], delay: float = 0.0) -> Answers:
-        made.append(Answers(statuses, delay))
+    def make(statuses: list[int], delay: float = 0.0, **extra: Any) -> Answers:
+        made.append(Answers(statuses, delay, **extra))
         return made[-1]
 
     yield make
@@ -290,14 +295,14 @@ def rolled_back(stub: Stubber) -> None:
     )
 
 
-def test_a_401_keeps_the_new_version(
+def test_a_200_with_a_version_keeps_the_new_version(
     lam: Stubber, zip_path: Path, answers: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    server = answers([503, 401])
+    server = answers([503, 200])
     moved_forward(lam, zip_path)
     assert api.main(argv(zip_path, "--check-url", server.url)) == 0
     assert server.seen == 2
-    assert "live now serves version 8 (HTTP 401)" in capsys.readouterr().out
+    assert "live now serves version 8 (HTTP 200, version 1.2.3)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("statuses", [[500], [502, 503, 504, 500, 500]])
@@ -335,15 +340,34 @@ def test_a_timeout_moves_live_back(lam: Stubber, zip_path: Path, answers: Any) -
     assert api.main(argv(zip_path, "--check-url", server.url)) == 1
 
 
-@pytest.mark.parametrize("code", [200, 403, 404])
-def test_any_other_status_keeps_the_version_and_fails(
-    lam: Stubber, zip_path: Path, answers: Any, code: int, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("status", "content", "detail"),
+    [
+        (401, b"", "HTTP 401"),
+        (403, b"", "HTTP 403"),
+        (404, b"", "HTTP 404"),
+        (200, b"<html>ok</html>", "HTTP 200 without a version"),
+        (200, b'{"version": ""}', "HTTP 200 without a version"),
+        (200, b'{"status": "ok"}', "HTTP 200 without a version"),
+        (200, b'["version"]', "HTTP 200 without a version"),
+    ],
+)
+def test_anything_but_a_200_with_a_version_moves_live_back(
+    lam: Stubber,
+    zip_path: Path,
+    answers: Any,
+    status: int,
+    content: bytes,
+    detail: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    server = answers([code])
+    server = answers([status], content=content)
     moved_forward(lam, zip_path)
+    rolled_back(lam)
     assert api.main(argv(zip_path, "--check-url", server.url)) == 1
-    assert server.seen == 1
-    assert f"HTTP {code}, not 401" in capsys.readouterr().err
+    assert server.seen == api.CHECK_TRIES
+    err = capsys.readouterr().err
+    assert f"live is at version 7; version 8 was rejected ({detail})" in err
 
 
 def test_a_failed_rollback_says_which_version_is_live(
@@ -368,7 +392,7 @@ def test_a_plain_http_check_url_is_refused() -> None:
 def test_republish_publishes_current_code_without_uploading(
     lam: Stubber, answers: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    server = answers([401])
+    server = answers([200])
     got_alias(lam)
     lam.add_response(
         "get_function_configuration",
