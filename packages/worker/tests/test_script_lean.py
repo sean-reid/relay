@@ -176,4 +176,5 @@ def test_a_step_that_cheats_ends_its_task_failed_with_the_verdict(
     (attempt,) = store.attempts(run_id, "even-add")
     assert attempt.state is AttemptState.REJECTED
     outcomes = dict(verdicts(store, run_id, "even-add")[0])
+    assert outcomes["proof-builds"] is CheckOutcome.PASSED
     assert outcomes[failed] is CheckOutcome.FAILED
