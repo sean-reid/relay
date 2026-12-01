@@ -14,6 +14,7 @@ dependencies = [
   "relay-controller",
   "relay-domain",
   "relay-gateway",
+  "relay-lifecycle",
   "relay-publish",
   "relay-routing",
   "relay-store",
@@ -47,6 +48,7 @@ relay-api = { workspace = true }
 relay-auth = { workspace = true }
 relay-domain = { workspace = true }
 relay-gateway = { workspace = true }
+relay-lifecycle = { workspace = true }
 relay-publish = { workspace = true }
 relay-routing = { workspace = true }
 relay-cli = { workspace = true }
@@ -73,11 +75,13 @@ known-first-party = [
   "relay_controller",
   "relay_domain",
   "relay_gateway",
+  "relay_lifecycle",
   "relay_publish",
   "relay_routing",
   "relay_store",
   "relay_worker",
   "records_fixture",
+  "rig_fixture",
   "repo_fixture",
   "s3_server",
   "stack_fixture",
@@ -101,6 +105,8 @@ mypy_path = [
   "packages/auth/src",
   "packages/domain/src",
   "packages/gateway/src",
+  "packages/lifecycle/src",
+  "packages/lifecycle/tests/support",
   "packages/routing/src",
   "packages/routing/tests/support",
   "packages/store/src",

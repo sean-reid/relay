@@ -1,0 +1,251 @@
+"""Whether to start the worker machine, and what to tell the owner, from facts already read.
+
+Nothing here reads or writes. The handler gathers the instance, the lifecycle record, the store's
+views, and the owner's latest acts; this module only decides.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from enum import StrEnum
+from typing import Final
+
+from relay_domain.lifecycle import Alert, AlertKind, LifecycleRecord, Sleep, still_parked
+from relay_domain.work import Due
+from relay_store.work_view import StoreViews
+
+START_AHEAD: Final = timedelta(minutes=4)
+PARK_CAP: Final = timedelta(hours=1)
+RUNNING_FOR: Final = timedelta(minutes=20)
+BEAT_WITHIN: Final = timedelta(minutes=10)
+
+
+class State(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    SHUTTING_DOWN = "shutting-down"
+    TERMINATED = "terminated"
+    NONE = "none"
+
+
+class Reason(StrEnum):
+    WORK = "work"
+    MONTH_LIMIT = "month_limit"
+    NO_WORK = "no_work"
+    UP = "up"
+    STOPPING = "stopping"
+    UNSTARTABLE = "unstartable"
+
+
+@dataclass(frozen=True)
+class Instance:
+    """The machine as EC2 reports it. `NONE` is a parameter that names no instance."""
+
+    state: State
+    launched_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Raise:
+    kind: AlertKind
+    key: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Clear:
+    pass
+
+
+type Notice = Raise | Clear
+
+
+@dataclass(frozen=True)
+class Decision:
+    start: bool
+    reason: Reason
+    notice: Notice | None = None
+    due: Due | None = None
+    parked: int = 0
+
+
+def parse_limit(text: str | None) -> Decimal | None:
+    """The month limit parameter as a number, None when it is empty or not one."""
+    try:
+        found = Decimal(text.strip()) if text else None
+    except InvalidOperation:
+        return None
+    return found if found is not None and found.is_finite() else None
+
+
+def needs_views(instance: Instance, record: LifecycleRecord | None, now: datetime) -> bool:
+    """Whether `decide` needs the store's views: only a stopped machine, or one that has run long
+    with no fresh beat, can act on what is in the store."""
+    if instance.state is State.STOPPED:
+        return True
+    return (
+        instance.state is State.RUNNING and _running_long(instance, now) and not _fresh(record, now)
+    )
+
+
+def decide(
+    instance: Instance,
+    record: LifecycleRecord | None,
+    views: StoreViews | None,
+    acts: Mapping[str, datetime | None],
+    limit: Decimal | None,
+    now: datetime,
+) -> Decision:
+    """The decision for one tick.
+
+    `acts` holds the newest owner act of each run the sleep record parked; a run missing from it
+    counts as acted on. `views` is required when `needs_views` says so.
+    """
+    match instance.state:
+        case State.SHUTTING_DOWN | State.TERMINATED | State.NONE:
+            return Decision(False, Reason.UNSTARTABLE, _unstartable(instance, record, now))
+        case State.STOPPING:
+            return Decision(False, Reason.STOPPING)
+        case State.PENDING:
+            return Decision(False, Reason.UP, cleared(record))
+        case State.RUNNING:
+            return _running(instance, record, views, acts, now)
+    assert views is not None, "a stopped machine is decided on the store's views"
+    return _stopped(record, views, acts, limit, now)
+
+
+def _running(
+    instance: Instance,
+    record: LifecycleRecord | None,
+    views: StoreViews | None,
+    acts: Mapping[str, datetime | None],
+    now: datetime,
+) -> Decision:
+    if not needs_views(instance, record, now):
+        return Decision(False, Reason.UP, cleared(record))
+    if views is None or instance.launched_at is None:
+        return Decision(False, Reason.UP, cleared(record))
+    sleep = None if record is None else record.sleep
+    kept, parked = _without_parked(views, sleep, acts, now)
+    due = kept.due(sleep.cutover_at if sleep else now, now)
+    if not kept.complete:
+        return Decision(False, Reason.UP, None, due, parked)
+    if not due.now:
+        return Decision(False, Reason.UP, cleared(record), due, parked)
+    key = f"no_heartbeat:{instance.launched_at.strftime('%Y%m%dT%H%M%SZ')}"
+    if record is not None and record.alert is not None and record.alert.key == key:
+        return Decision(False, Reason.UP, None, due, parked)
+    return Decision(
+        False,
+        Reason.UP,
+        Raise(AlertKind.NO_HEARTBEAT, key, _silent(instance.launched_at, record, now)),
+        due,
+        parked,
+    )
+
+
+def _stopped(
+    record: LifecycleRecord | None,
+    views: StoreViews,
+    acts: Mapping[str, datetime | None],
+    limit: Decimal | None,
+    now: datetime,
+) -> Decision:
+    sleep = None if record is None else record.sleep
+    kept, parked = _without_parked(views, sleep, acts, now)
+    due = kept.due(sleep.cutover_at if sleep else now, now)
+    if due.now or (due.at is not None and due.at <= now + START_AHEAD):
+        return Decision(True, Reason.WORK, None, due, parked)
+    raised = sleep is not None and limit is not None and limit != sleep.limit_usd
+    if views.month.holding(now) and raised:
+        return Decision(True, Reason.MONTH_LIMIT, None, due, parked)
+    return Decision(False, Reason.NO_WORK, None, due, parked)
+
+
+def _without_parked(
+    views: StoreViews,
+    sleep: Sleep | None,
+    acts: Mapping[str, datetime | None],
+    now: datetime,
+) -> tuple[StoreViews, int]:
+    """The views without the runs the sleep record parked and that are still parked.
+
+    A run is judged as of `now` plus `START_AHEAD`, so a wake time or the cap that falls inside
+    the lead starts the machine early rather than a tick late.
+    """
+    if sleep is None:
+        return views, 0
+    parked = {entry.run_id: entry for entry in sleep.parked}
+    kept = []
+    for stored in views.views:
+        entry = parked.get(stored.run_id)
+        if (
+            entry is not None
+            and stored.run_id in acts
+            and still_parked(
+                entry,
+                sleep,
+                run_version=stored.version,
+                newest_owner_act=acts[stored.run_id],
+                now=now + START_AHEAD,
+                cap=PARK_CAP,
+            )
+        ):
+            continue
+        kept.append(stored)
+    return replace(views, views=tuple(kept)), len(views.views) - len(kept)
+
+
+def _running_long(instance: Instance, now: datetime) -> bool:
+    return instance.launched_at is not None and now - instance.launched_at > RUNNING_FOR
+
+
+def _fresh(record: LifecycleRecord | None, now: datetime) -> bool:
+    return record is not None and record.beat is not None and now - record.beat.at <= BEAT_WITHIN
+
+
+def cleared(record: LifecycleRecord | None) -> Clear | None:
+    return Clear() if record is not None and record.alert is not None else None
+
+
+def _stamp(when: datetime) -> str:
+    return when.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _silent(launched: datetime, record: LifecycleRecord | None, now: datetime) -> str:
+    beat = None if record is None else record.beat
+    heard = f"the last beat was {_stamp(beat.at)}" if beat else "it has not beaten once"
+    return (
+        f"relay worker has work waiting and is not beating: it has run since {_stamp(launched)}, "
+        f"{heard}. Checked {_stamp(now)}."
+    )
+
+
+def _unstartable(
+    instance: Instance, record: LifecycleRecord | None, now: datetime
+) -> Notice | None:
+    cause = {
+        State.NONE: "the instance parameter names no instance",
+        State.TERMINATED: "the instance is terminated",
+        State.SHUTTING_DOWN: "the instance is shutting down",
+    }[instance.state]
+    return failed_start(
+        record, instance.state.value, f"relay worker cannot be started: {cause}.", now
+    )
+
+
+def failed_start(
+    record: LifecycleRecord | None, code: str, text: str, now: datetime
+) -> Raise | None:
+    """A START_FAILED notice for `code`, None when the record already holds that alert."""
+    key = f"start_failed:{code}"
+    if record is not None and record.alert is not None and record.alert.key == key:
+        return None
+    return Raise(AlertKind.START_FAILED, key, f"{text} First seen {_stamp(now)}.")
+
+
+def alert_of(notice: Raise, at: datetime) -> Alert:
+    return Alert(kind=notice.kind, at=at, key=notice.key)
