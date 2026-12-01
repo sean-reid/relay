@@ -1,0 +1,261 @@
+{
+  "$defs": {
+    "Alert": {
+      "additionalProperties": false,
+      "description": "What the starter last alerted about; `key` names the condition so it is sent once.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/AlertKind"
+        }
+      },
+      "required": [
+        "kind",
+        "at",
+        "key"
+      ],
+      "title": "Alert",
+      "type": "object"
+    },
+    "AlertKind": {
+      "enum": [
+        "no_heartbeat",
+        "start_failed",
+        "update_failed"
+      ],
+      "title": "AlertKind",
+      "type": "string"
+    },
+    "Beat": {
+      "additionalProperties": false,
+      "description": "The loop is alive at `at`, on `host`, in `step` when it is in one.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "host": {
+          "pattern": "^[A-Za-z0-9_-]{1,63}$",
+          "title": "Host",
+          "type": "string"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step"
+        },
+        "stopped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Stopped"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "at",
+        "host"
+      ],
+      "title": "Beat",
+      "type": "object"
+    },
+    "HostUpdate": {
+      "enum": [
+        "ok",
+        "os_failed",
+        "code_failed"
+      ],
+      "title": "HostUpdate",
+      "type": "string"
+    },
+    "Parked": {
+      "additionalProperties": false,
+      "description": "A run the loop left alone, at the run record's `version` of that moment.",
+      "properties": {
+        "run_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 0,
+          "title": "Version",
+          "type": "integer"
+        },
+        "why": {
+          "$ref": "#/$defs/Why"
+        }
+      },
+      "required": [
+        "run_id",
+        "version",
+        "why"
+      ],
+      "title": "Parked",
+      "type": "object"
+    },
+    "Sleep": {
+      "additionalProperties": false,
+      "description": "The loop's last act before it stops. A `wake_at` of None means only when the owner acts.",
+      "properties": {
+        "cutover_at": {
+          "format": "date-time",
+          "title": "Cutover At",
+          "type": "string"
+        },
+        "host_update": {
+          "$ref": "#/$defs/HostUpdate"
+        },
+        "limit_usd": {
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "title": "Limit Usd",
+          "type": "string"
+        },
+        "parked": {
+          "items": {
+            "$ref": "#/$defs/Parked"
+          },
+          "maxItems": 500,
+          "title": "Parked",
+          "type": "array"
+        },
+        "release": {
+          "pattern": "^(?:[0-9a-f]{7,40}|v?[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]{1,32})?)$",
+          "title": "Release",
+          "type": "string"
+        },
+        "slept_at": {
+          "format": "date-time",
+          "title": "Slept At",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "integer"
+        },
+        "wake_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Wake At"
+        }
+      },
+      "required": [
+        "slept_at",
+        "wake_at",
+        "cutover_at",
+        "parked",
+        "release",
+        "limit_usd",
+        "status",
+        "host_update"
+      ],
+      "title": "Sleep",
+      "type": "object"
+    },
+    "Stopped": {
+      "enum": [
+        "request",
+        "idle"
+      ],
+      "title": "Stopped",
+      "type": "string"
+    },
+    "Why": {
+      "enum": [
+        "backoff",
+        "workspace",
+        "hold"
+      ],
+      "title": "Why",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The store's one lifecycle record. `version` counts writes, starting at 0.",
+  "properties": {
+    "alert": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Alert"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "beat": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Beat"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sleep": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Sleep"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "version": {
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    },
+    "written_at": {
+      "format": "date-time",
+      "title": "Written At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "version",
+    "written_at"
+  ],
+  "title": "LifecycleRecord",
+  "type": "object"
+}
