@@ -1,0 +1,214 @@
+import time
+import zipfile
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import boto3
+import deploy_api as api
+import pytest
+from botocore.stub import Stubber
+
+FUNCTION = "relay-api"
+SHA = "abc123"
+
+
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_LAMBDA"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/dev/null")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+
+@pytest.fixture
+def lam(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stubber]:
+    client = boto3.client(
+        "lambda",
+        region_name="us-west-2",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )
+    monkeypatch.setattr(api, "make_client", lambda: client)
+    with Stubber(client) as stub:
+        yield stub
+        stub.assert_no_pending_responses()
+
+
+@pytest.fixture
+def zip_path(tmp_path: Path) -> Path:
+    path = tmp_path / "relay-api.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("relay_api/__init__.py", "")
+    return path
+
+
+@pytest.fixture
+def no_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "make_client", lambda: pytest.fail("no client for bad input"))
+
+
+def argv(zip_path: Path, *extra: str) -> list[str]:
+    return ["--zip", str(zip_path), "--function", FUNCTION, *extra]
+
+
+def got_alias(stub: Stubber, version: str = "7") -> None:
+    stub.add_response(
+        "get_alias",
+        {"FunctionVersion": version, "RevisionId": "rev-1"},
+        {"FunctionName": FUNCTION, "Name": "live"},
+    )
+
+
+def uploaded(stub: Stubber, zip_path: Path) -> None:
+    stub.add_response(
+        "update_function_code",
+        {"CodeSha256": SHA},
+        {"FunctionName": FUNCTION, "ZipFile": zip_path.read_bytes()},
+    )
+
+
+def status(stub: Stubber, value: str, reason: str | None = None) -> None:
+    body: dict[str, Any] = {"LastUpdateStatus": value}
+    if reason:
+        body["LastUpdateStatusReasonCode"] = reason
+    stub.add_response("get_function_configuration", body, {"FunctionName": FUNCTION})
+
+
+def published(stub: Stubber) -> None:
+    stub.add_response(
+        "publish_version",
+        {"Version": "8"},
+        {"FunctionName": FUNCTION, "CodeSha256": SHA},
+    )
+
+
+def test_deploys_in_order_and_prints_the_version(
+    lam: Stubber, zip_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    got_alias(lam)
+    uploaded(lam, zip_path)
+    status(lam, "InProgress")
+    status(lam, "Successful")
+    published(lam)
+    lam.add_response(
+        "update_alias",
+        {},
+        {"FunctionName": FUNCTION, "Name": "live", "FunctionVersion": "8", "RevisionId": "rev-1"},
+    )
+    assert api.main(argv(zip_path)) == 0
+    out = capsys.readouterr().out
+    assert "published version 8" in out
+    assert "live now serves version 8" in out
+
+
+def test_dry_run_only_reads_the_alias(
+    lam: Stubber, zip_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    got_alias(lam)
+    assert api.main(argv(zip_path, "--dry-run")) == 0
+    assert "dry run, nothing changed" in capsys.readouterr().out
+
+
+def test_alias_lookup_failure_changes_nothing(lam: Stubber, zip_path: Path) -> None:
+    lam.add_client_error("get_alias", "ResourceNotFoundException")
+    assert api.main(argv(zip_path)) == 1
+
+
+def test_upload_failure_publishes_nothing(lam: Stubber, zip_path: Path) -> None:
+    got_alias(lam)
+    lam.add_client_error("update_function_code", "AccessDeniedException")
+    assert api.main(argv(zip_path)) == 1
+
+
+def test_failed_update_status_publishes_nothing(
+    lam: Stubber, zip_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    got_alias(lam)
+    uploaded(lam, zip_path)
+    status(lam, "Failed", "InvalidZipFileException")
+    assert api.main(argv(zip_path)) == 1
+    assert "InvalidZipFileException" in capsys.readouterr().err
+
+
+def test_update_that_never_finishes_times_out(
+    lam: Stubber,
+    zip_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clock = iter([0.0, 1.0, 200.0])
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    got_alias(lam)
+    uploaded(lam, zip_path)
+    status(lam, "InProgress")
+    status(lam, "InProgress")
+    assert api.main(argv(zip_path)) == 1
+    assert "still InProgress" in capsys.readouterr().err
+
+
+def test_publish_failure_leaves_the_alias(lam: Stubber, zip_path: Path) -> None:
+    got_alias(lam)
+    uploaded(lam, zip_path)
+    status(lam, "Successful")
+    lam.add_client_error("publish_version", "ServiceException")
+    assert api.main(argv(zip_path)) == 1
+
+
+def test_alias_failure_says_the_old_version_stays_live(
+    lam: Stubber, zip_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    got_alias(lam)
+    uploaded(lam, zip_path)
+    status(lam, "Successful")
+    published(lam)
+    lam.add_client_error("update_alias", "PreconditionFailedException")
+    assert api.main(argv(zip_path)) == 1
+    err = capsys.readouterr().err
+    assert "version 8 is published but live was not moved" in err
+    assert "stays at version 7" in err
+    assert "PreconditionFailedException" in err
+
+
+@pytest.mark.usefixtures("no_client")
+def test_a_zip_over_the_limit_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "big.zip"
+    path.write_bytes(b"x" * 100)
+    monkeypatch.setattr(api, "SIZE_LIMIT", 99)
+    assert api.main(argv(path)) == 2
+    assert "over the 99 byte limit" in capsys.readouterr().err
+
+
+def test_the_limit_matches_the_packaging_script() -> None:
+    script = (Path(api.__file__).parent / "package-api.sh").read_text()
+    assert f"limit=$(({api.SIZE_LIMIT // 1024 // 1024} * 1024 * 1024))" in script
+
+
+@pytest.mark.usefixtures("no_client")
+@pytest.mark.parametrize("make", ["missing", "not-a-zip"])
+def test_bad_zips_are_refused_without_a_client(tmp_path: Path, make: str) -> None:
+    path = tmp_path / "x.zip"
+    if make == "not-a-zip":
+        path.write_text("plain text")
+    assert api.main(argv(path)) == 2
+
+
+@pytest.mark.usefixtures("no_client")
+def test_an_empty_function_name_is_refused(zip_path: Path) -> None:
+    assert api.main(["--zip", str(zip_path), "--function", " "]) == 2
+
+
+def test_missing_arguments_exit_2() -> None:
+    with pytest.raises(SystemExit) as raised:
+        api.main([])
+    assert raised.value.code == 2
+
+
+@pytest.mark.usefixtures("no_client")
+def test_an_ambient_endpoint_is_refused(zip_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_ENDPOINT_URL_LAMBDA", "http://localhost:1")
+    assert api.main(argv(zip_path)) == 2
