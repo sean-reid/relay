@@ -43,7 +43,7 @@ def test_the_broker_role_has_exactly_these_grants() -> None:
     policy = block("data", POLICY, "broker")
     assert grants(policy) == {
         "WriteOwnLogs": {"logs:CreateLogStream", "logs:PutLogEvents"},
-        "ReadItsTwoParameters": {"ssm:GetParameter"},
+        "ReadItsThreeParameters": {"ssm:GetParameter"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
         "ReadRecords": {"dynamodb:GetItem", "dynamodb:Query"},
         "WriteRateLimits": {"dynamodb:PutItem"},
@@ -51,9 +51,12 @@ def test_the_broker_role_has_exactly_these_grants() -> None:
     }
 
 
-def test_the_broker_role_reads_exactly_the_two_github_parameters() -> None:
+def test_the_broker_role_reads_exactly_its_two_secrets_and_the_list() -> None:
     parts = statements(block("data", POLICY, "broker"))
-    assert "resources = local.broker_parameter_arns" in parts["ReadItsTwoParameters"]
+    read = parts["ReadItsThreeParameters"]
+    assert "concat(local.broker_parameter_arns," in read
+    assert 'aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].arn' in read
+    assert "*" not in read
     names = re.search(r"broker_parameter_names = \[(.*?)\]", BROKER, re.S)
     assert names
     assert tuple(re.findall(r'"([^"]+)"', names.group(1))) == GITHUB_PARAMETERS
@@ -106,12 +109,11 @@ def test_the_function_holds_no_key_in_its_environment_and_has_the_settings_asked
     assert set(re.findall(r"^\s*(RELAY_[A-Z_]+)\s*=", environment, re.M)) == {
         "RELAY_TABLE_NAME",
         "RELAY_INPUTS_BUCKET",
-        "RELAY_BROKER_REPOSITORIES",
+        "RELAY_BROKER_REPOSITORIES_PARAMETER",
         "RELAY_GITHUB_APP_ID_PARAMETER",
         "RELAY_GITHUB_APP_KEY_PARAMETER",
     }
     assert "local.broker_parameter_names[1]" in environment
-    assert "aws_ssm_parameter" not in function
     assert 'architectures                  = ["arm64"]' in function
     assert re.search(r"timeout\s*=\s*15\b", function)
     assert re.search(r"reserved_concurrent_executions\s*=\s*2\b", function)
@@ -166,3 +168,22 @@ def test_the_github_parameters_are_read_by_the_broker_alone_in_the_platform() ->
     for name in ("github-app-id", "github-app-key", "RELAY_GITHUB_APP"):
         assert name not in host
     assert TEXT.count("lambda:InvokeFunction") >= 2
+
+
+def test_the_list_is_a_parameter_the_owner_edits_and_the_worker_cannot_write() -> None:
+    hand = block("resource", "aws_ssm_parameter", "worker_hand_edited")
+    assert "ignore_changes = [value]" in hand
+    assert re.search(
+        r'"/relay/config/broker_repositories"\s*=\s*length\(var.broker_repositories\) == 0 \? "," : '
+        r'join\(",", var.broker_repositories\)',
+        TEXT,
+    )
+    function = block("resource", "aws_lambda_function", "broker")
+    assert (
+        'aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].name' in function
+    )
+    worker = block("data", POLICY, "worker")
+    for action in re.findall(r'"(ssm:[A-Za-z*]+)"', worker):
+        assert action in {"ssm:GetParameter", "ssm:UpdateInstanceInformation"}, action
+    assert "ssm:*" not in worker
+    assert "ssm:GetParameter" in grants(worker)["ReadRelayParameters"]

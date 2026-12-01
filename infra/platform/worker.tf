@@ -197,10 +197,11 @@ locals {
     dashboard_url   = "${local.dashboard_origin}/"
   }
   worker_hand_edited = {
-    "/relay/config/month_limit_usd" = var.worker_month_limit_usd
-    "/relay/host/release"           = var.worker_release
-    "/relay/host/os_release"        = "latest"
-    "/relay/lifecycle/keep_awake"   = "false"
+    "/relay/config/month_limit_usd"     = var.worker_month_limit_usd
+    "/relay/config/broker_repositories" = length(var.broker_repositories) == 0 ? "," : join(",", var.broker_repositories)
+    "/relay/host/release"               = var.worker_release
+    "/relay/host/os_release"            = "latest"
+    "/relay/lifecycle/keep_awake"       = "false"
   }
 }
 

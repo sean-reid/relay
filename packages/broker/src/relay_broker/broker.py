@@ -17,7 +17,13 @@ from relay_broker.decide import (
     Refusal,
     decide,
 )
-from relay_broker.sources import KeySource, KeyUnreadableError, read_manifest
+from relay_broker.sources import (
+    KeySource,
+    KeyUnreadableError,
+    RepositoriesUnreadableError,
+    RepositoryList,
+    read_manifest,
+)
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
@@ -47,7 +53,7 @@ class Broker:
         s3: Any,
         bucket: str,
         keys: KeySource,
-        allowed: frozenset[str],
+        repositories: RepositoryList,
         api: str,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -56,7 +62,7 @@ class Broker:
         self._s3 = s3
         self._bucket = bucket
         self._keys = keys
-        self._allowed = allowed
+        self._repositories = repositories
         self._api = api
         self._clock = clock
 
@@ -93,7 +99,7 @@ class Broker:
         )
         now = int(self._clock())
         refusal = decide(
-            Facts(run, request, manifest, self._counters_of(run_id, run), self._allowed, now)
+            Facts(run, request, manifest, self._counters_of(run_id, run), self._listed(), now)
         )
         if refusal is not None:
             return self._refuse(run_id, None if run is None else run.repository, refusal)
@@ -102,6 +108,15 @@ class Broker:
         if taken is not None:
             return self._refuse(run_id, run.repository, taken)
         return self._issue(run_id, run.repository)
+
+    def _listed(self) -> frozenset[str] | None:
+        try:
+            listed, ignored = self._repositories.read()
+        except RepositoriesUnreadableError:
+            return None
+        if ignored:
+            LOG.info("repository list entries ignored", extra={"positions": list(ignored)})
+        return listed
 
     def _counters_of(self, run_id: str, run: RunRecord | None) -> Counters | None:
         if run is None:

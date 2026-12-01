@@ -22,6 +22,7 @@ class Refusal(StrEnum):
     MANIFEST_HASH = "manifest_hash"
     MANIFEST_REPOSITORY = "manifest_repository"
     REPOSITORY_NOT_LISTED = "repository_not_listed"
+    REPOSITORIES_UNREADABLE = "repositories_unreadable"
     COUNTER_UNREADABLE = "counter_unreadable"
     RUN_LIMIT = "run_limit"
     HOURLY_LIMIT = "hourly_limit"
@@ -42,13 +43,14 @@ class Manifest:
 @dataclass(frozen=True)
 class Facts:
     """What the store holds. `manifest` is None when none is kept or it does not parse, and
-    `counters` is None when they cannot be read."""
+    `counters` is None when they cannot be read. `allowed` is None when the list of repositories
+    cannot be read."""
 
     run: RunRecord | None
     request: PublishRequest | None
     manifest: Manifest | None
     counters: Counters | None
-    allowed: frozenset[str]
+    allowed: frozenset[str] | None
     now: int
 
 
@@ -71,6 +73,8 @@ def decide(facts: Facts) -> Refusal | None:
         return Refusal.MANIFEST_HASH
     if facts.manifest.repository != run.repository:
         return Refusal.MANIFEST_REPOSITORY
+    if facts.allowed is None:
+        return Refusal.REPOSITORIES_UNREADABLE
     if run.repository not in facts.allowed:
         return Refusal.REPOSITORY_NOT_LISTED
     counters = facts.counters

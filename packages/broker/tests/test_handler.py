@@ -37,7 +37,9 @@ def test_the_key_is_read_from_ssm_once_for_the_life_of_the_function(world: World
     world.github.clock.advance(PER_RUN_SECONDS + 1)
     world.ask(run.run_id)
     assert len(world.github.minted) == 2
-    world.stubber.assert_no_pending_responses()
+    assert world.ssm.reads_of("/relay/secrets/github-app-key") == 1
+    assert world.ssm.reads_of("/relay/secrets/github-app-id") == 1
+    assert world.ssm.reads_of("/relay/config/broker_repositories") == 2
 
 
 def test_a_second_request_within_ten_minutes_is_refused_and_a_later_one_allowed(
@@ -67,12 +69,13 @@ def test_the_hour_is_shared_by_every_run(world: World) -> None:
 
 
 def test_a_refused_request_leaves_the_counters_alone(world: World) -> None:
-    unlisted = world.make_broker(world.stubber, frozenset())
+    world.list_repositories("other/name")
     run = world.publishing()
-    assert unlisted.handle({"run_id": run.run_id}) == {"refused": "repository_not_listed"}
-    assert unlisted.handle({"run_id": world.no_such_run}) == {"refused": "no_run"}
+    assert world.ask(run.run_id) == {"refused": "repository_not_listed"}
+    assert world.ask(world.no_such_run) == {"refused": "no_run"}
     counters = BrokerCounters(world.records).read(run.run_id)
     assert (counters.run_at, counters.stamps) == (None, ())
+    world.list_repositories("OWNER/REPO")
     assert "token" in world.ask(run.run_id)
 
 
@@ -118,7 +121,7 @@ def test_a_manifest_that_is_not_one_or_is_gone_is_refused(world: World) -> None:
 
 def test_a_bucket_that_cannot_be_read_is_a_refusal_not_an_error(world: World) -> None:
     run = world.publishing()
-    broken = world.make_broker(world.stubber)
+    broken = world.make_broker()
     broken._bucket = "a-bucket-that-does-not-exist"
     assert broken.handle({"run_id": run.run_id}) == {"refused": "store_unreadable"}
 
@@ -170,9 +173,8 @@ def test_a_request_that_does_not_name_a_run_is_refused_unread(world: World, even
 
 def test_a_key_that_cannot_be_read_is_a_refusal(world: World) -> None:
     run = world.publishing()
-    failing = world.ssm(failing=True)
-    broker = world.make_broker(failing)
-    assert broker.handle({"run_id": run.run_id}) == {"refused": "key_unreadable"}
+    world.ssm.failing.add("/relay/secrets/github-app-id")
+    assert world.ask(run.run_id) == {"refused": "key_unreadable"}
     assert world.github.requests == []
 
 
@@ -253,6 +255,54 @@ def test_a_failure_of_the_call_to_github_is_logged_by_status_alone(
     assert "unavailable" not in said()
 
 
+def test_an_edit_of_the_list_between_two_requests_changes_the_decision(world: World) -> None:
+    run = world.publishing()
+    other = world.publishing("other")
+    assert "token" in world.ask(run.run_id)
+    world.list_repositories("somebody/else")
+    assert world.ask(other.run_id) == {"refused": "repository_not_listed"}
+    world.list_repositories(" somebody/else , OWNER/REPO ")
+    assert "token" in world.ask(other.run_id)
+
+
+@pytest.mark.parametrize(
+    "text", ["", " , ,", ",", "OWNER", "OWNER/", "a b/c", "../x", "OWNER/REPO/x"]
+)
+def test_a_list_with_nothing_usable_refuses_everything(world: World, text: str) -> None:
+    run = world.publishing()
+    world.list_repositories(text)
+    assert world.ask(run.run_id) == {"refused": "repository_not_listed"}
+    assert world.github.minted == []
+
+
+def test_a_missing_list_refuses_everything(world: World) -> None:
+    run = world.publishing()
+    world.ssm.missing.add("/relay/config/broker_repositories")
+    assert world.ask(run.run_id) == {"refused": "repository_not_listed"}
+
+
+def test_a_list_that_cannot_be_read_refuses_with_its_own_reason(world: World) -> None:
+    run = world.publishing()
+    world.ssm.failing.add("/relay/config/broker_repositories")
+    assert world.ask(run.run_id) == {"refused": "repositories_unreadable"}
+    assert world.github.minted == []
+    world.ssm.failing.clear()
+    assert "token" in world.ask(run.run_id)
+
+
+def test_a_malformed_entry_is_ignored_and_reported_by_position_alone(
+    world: World, caplog: pytest.LogCaptureFixture, said: Callable[[], str]
+) -> None:
+    caplog.set_level("INFO", logger="relay_broker")
+    run = world.publishing()
+    world.list_repositories("not a repository,OWNER/REPO,secret-looking-entry")
+    assert "token" in world.ask(run.run_id)
+    ignored = [r for r in caplog.records if r.getMessage() == "repository list entries ignored"]
+    assert [r.__dict__["positions"] for r in ignored] == [[0, 2]]
+    assert "secret-looking-entry" not in said()
+    assert "not a repository" not in said()
+
+
 def test_the_environment_builds_the_function_that_answers(
     world: World, monkeypatch: pytest.MonkeyPatch, dynamodb_endpoint: str, s3_endpoint: str
 ) -> None:
@@ -264,38 +314,15 @@ def test_the_environment_builds_the_function_that_answers(
     environment = {
         "RELAY_TABLE_NAME": world.records.table_name,
         "RELAY_INPUTS_BUCKET": world.inputs.bucket,
-        "RELAY_BROKER_REPOSITORIES": " OWNER/REPO , other/name ,,",
+        "RELAY_BROKER_REPOSITORIES_PARAMETER": "/relay/config/broker_repositories",
         "RELAY_GITHUB_APP_KEY_PARAMETER": "/relay/secrets/github-app-key",
         "RELAY_GITHUB_APP_ID_PARAMETER": "/relay/secrets/github-app-id",
         "RELAY_GITHUB_API": world.github.url,
         "RELAY_AWS_ENDPOINT_DYNAMODB": dynamodb_endpoint,
         "RELAY_AWS_ENDPOINT_S3": s3_endpoint,
     }
-    built = handler.build(environment, world.stubber.client)
-    assert built._allowed == {"OWNER/REPO", "other/name"}
+    built = handler.build(environment, world.ssm_client)
     built._clock = world.github.clock.wall
     monkeypatch.setattr(handler, "_broker", built)
     reply = handler.handle({"run_id": run.run_id}, None)
     assert reply["repository"] == world.repository
-
-
-@pytest.mark.parametrize("text", ["", " , ,"])
-def test_no_listed_repository_refuses_everything(
-    world: World, monkeypatch: pytest.MonkeyPatch, text: str
-) -> None:
-    monkeypatch.setattr(handler, "dynamodb_client", lambda endpoint: world.records.client)
-    monkeypatch.setattr(handler, "s3_client", lambda endpoint: world.inputs.client)
-    built = handler.build(
-        {
-            "RELAY_TABLE_NAME": world.records.table_name,
-            "RELAY_INPUTS_BUCKET": world.inputs.bucket,
-            "RELAY_BROKER_REPOSITORIES": text,
-            "RELAY_GITHUB_APP_KEY_PARAMETER": "k",
-            "RELAY_GITHUB_APP_ID_PARAMETER": "i",
-        },
-        world.stubber.client,
-    )
-    assert built._allowed == frozenset()
-    run = world.publishing()
-    built._clock = world.github.clock.wall
-    assert built.handle({"run_id": run.run_id}) == {"refused": "repository_not_listed"}

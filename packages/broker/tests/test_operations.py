@@ -26,7 +26,7 @@ def watch(client: Any, seen: list[tuple[str, str, bytes]]) -> None:
 
 def test_every_operation_a_request_makes_is_in_the_brokers_role(world: World) -> None:
     seen: list[tuple[str, str, bytes]] = []
-    for client in (world.records.client, world.inputs.client, world.stubber.client):
+    for client in (world.records.client, world.inputs.client, world.ssm_client):
         watch(client, seen)
     run = world.publishing()
     queued = world.queued("queued-too")

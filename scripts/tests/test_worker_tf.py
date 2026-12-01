@@ -213,6 +213,7 @@ def test_the_parameters_the_owner_edits_ignore_value_changes() -> None:
     keys = re.findall(r'"(/relay/[a-z_/]+)"\s*=', TEXT)
     assert set(keys) == {
         "/relay/config/month_limit_usd",
+        "/relay/config/broker_repositories",
         "/relay/host/release",
         "/relay/host/os_release",
         "/relay/lifecycle/keep_awake",

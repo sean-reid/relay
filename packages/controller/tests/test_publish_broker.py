@@ -19,7 +19,7 @@ from slice_support import Clock, scripted, submit_slice_to
 
 import relay_publish.brokered as brokered
 from relay_broker.broker import Broker
-from relay_broker.sources import KeySource
+from relay_broker.sources import KeySource, RepositoryList
 from relay_controller.autopublish import AutoPublisher
 from relay_controller.local import carry
 from relay_controller.publisher import Done, Retry
@@ -39,19 +39,20 @@ OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 ASKED = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 LISTED = "OWNER/REPO"
 UNLISTED = "OTHER/ELSEWHERE"
+REPOSITORIES = "/relay/config/broker_repositories"
 
 
 class Key:
-    """An SSM client for the two parameters, answering from memory."""
+    """An SSM client for the function's parameters, answering from memory."""
 
     def __init__(self, pem: bytes) -> None:
         self.values = {
             "/relay/secrets/github-app-id": "123456",
             "/relay/secrets/github-app-key": pem.decode(),
+            REPOSITORIES: LISTED,
         }
 
-    def get_parameter(self, Name: str, WithDecryption: bool) -> dict[str, Any]:  # noqa: N803
-        assert WithDecryption
+    def get_parameter(self, Name: str, WithDecryption: bool = False) -> dict[str, Any]:  # noqa: N803
         return {"Parameter": {"Value": self.values[Name]}}
 
 
@@ -77,9 +78,13 @@ class World:
         self.github = github
         self.remote = remote
         self.pem = private_pem(github.key)
-        self.lambda_service = Lambda(self.broker([LISTED]))
+        self.ssm = Key(self.pem)
+        self.lambda_service = Lambda(self.broker())
 
-    def broker(self, listed: list[str]) -> Broker:
+    def list_repositories(self, *names: str) -> None:
+        self.ssm.values[REPOSITORIES] = ", ".join(names)
+
+    def broker(self) -> Broker:
         records, inputs = self.cloud.records, self.cloud.inputs
         assert isinstance(records, DynamoRecords)
         assert isinstance(inputs, S3Inputs)
@@ -87,10 +92,8 @@ class World:
             records,
             inputs.client,
             inputs.bucket,
-            KeySource(
-                Key(self.pem), "/relay/secrets/github-app-key", "/relay/secrets/github-app-id"
-            ),
-            frozenset(listed),
+            KeySource(self.ssm, "/relay/secrets/github-app-key", "/relay/secrets/github-app-id"),
+            RepositoryList(self.ssm, REPOSITORIES),
             self.github.url,
             self.github.clock.wall,
         )
@@ -197,7 +200,7 @@ def test_a_run_naming_an_unlisted_repository_is_refused_and_stays_retryable(
     assert request.problem == refused.problem
     assert unlisted.run_id in sessions
 
-    world.lambda_service.broker = world.broker([LISTED, UNLISTED])
+    world.list_repositories(LISTED, UNLISTED)
     world.github.clock.advance(1)
     retried = world.attempt(unlisted, sessions, clock)
     assert retried.problem is None, retried.problem
@@ -219,7 +222,7 @@ def test_the_controller_path_retries_a_refusal_and_then_publishes(
     outcome = publisher.publish(world.cloud.records.run(run.run_id), request)
     assert isinstance(outcome, Retry)
     assert "repository_not_listed" in outcome.problem
-    world.lambda_service.broker = world.broker([UNLISTED])
+    world.list_repositories(UNLISTED)
     world.github.clock.advance(1)
     failed = world.cloud.records.publish_request(run.run_id)
     assert failed is not None

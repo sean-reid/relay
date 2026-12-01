@@ -108,6 +108,7 @@ CASES: list[tuple[str, Facts, Refusal | None]] = [
         replace(GOOD, allowed=frozenset({"Owner/Name"})),
         Refusal.REPOSITORY_NOT_LISTED,
     ),
+    ("list unreadable", replace(GOOD, allowed=None), Refusal.REPOSITORIES_UNREADABLE),
     ("counters unreadable", replace(GOOD, counters=None), Refusal.COUNTER_UNREADABLE),
     (
         "a token a minute ago",
@@ -160,6 +161,7 @@ def test_every_refusal_the_decision_makes_is_in_the_table() -> None:
         Refusal.MANIFEST_HASH,
         Refusal.MANIFEST_REPOSITORY,
         Refusal.REPOSITORY_NOT_LISTED,
+        Refusal.REPOSITORIES_UNREADABLE,
         Refusal.COUNTER_UNREADABLE,
         Refusal.RUN_LIMIT,
         Refusal.HOURLY_LIMIT,

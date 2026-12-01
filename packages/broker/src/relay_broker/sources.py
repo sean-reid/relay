@@ -4,9 +4,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from botocore.exceptions import ClientError
+from pydantic import TypeAdapter, ValidationError
 
 from relay_broker.decide import Manifest
 from relay_domain.hashing import manifest_hash
+from relay_domain.identifiers import Repository
 from relay_domain.manifest import RunManifest
 
 MAX_MANIFEST_BYTES = 1024 * 1024
@@ -15,6 +17,50 @@ MISSING = {"NoSuchKey", "404"}
 
 class KeyUnreadableError(Exception):
     """The App's key or id could not be read."""
+
+
+class RepositoriesUnreadableError(Exception):
+    """The list of repositories could not be read."""
+
+
+_REPOSITORY = TypeAdapter(Repository)
+
+
+class RepositoryList:
+    """The repositories tokens may be issued for, read from one SSM parameter on every call so
+    an edit takes effect at once. The parameter is comma separated `owner/name` entries; blank
+    entries are skipped, a malformed one is ignored and reported by its position, and a missing
+    parameter lists nothing."""
+
+    def __init__(self, ssm: Any, parameter: str) -> None:
+        self._ssm = ssm
+        self._parameter = parameter
+
+    def read(self) -> tuple[frozenset[str], tuple[int, ...]]:
+        """The listed repositories and the positions of the entries that were ignored."""
+        try:
+            value = str(self._ssm.get_parameter(Name=self._parameter)["Parameter"]["Value"])
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "ParameterNotFound":
+                return frozenset(), ()
+            raise RepositoriesUnreadableError(
+                "the list of repositories could not be read"
+            ) from None
+        except Exception:
+            raise RepositoriesUnreadableError(
+                "the list of repositories could not be read"
+            ) from None
+        listed: set[str] = set()
+        ignored: list[int] = []
+        for position, raw in enumerate(value.split(",")):
+            entry = raw.strip()
+            if not entry:
+                continue
+            try:
+                listed.add(_REPOSITORY.validate_python(entry))
+            except ValidationError:
+                ignored.append(position)
+        return frozenset(listed), tuple(ignored)
 
 
 def read_manifest(client: Any, bucket: str, revision: str) -> Manifest | None:

@@ -45,11 +45,11 @@ resource "aws_lambda_function" "broker" {
 
   environment {
     variables = {
-      RELAY_TABLE_NAME               = aws_dynamodb_table.main.name
-      RELAY_INPUTS_BUCKET            = aws_s3_bucket.data["inputs"].id
-      RELAY_BROKER_REPOSITORIES      = join(",", var.broker_repositories)
-      RELAY_GITHUB_APP_ID_PARAMETER  = local.broker_parameter_names[0]
-      RELAY_GITHUB_APP_KEY_PARAMETER = local.broker_parameter_names[1]
+      RELAY_TABLE_NAME                    = aws_dynamodb_table.main.name
+      RELAY_INPUTS_BUCKET                 = aws_s3_bucket.data["inputs"].id
+      RELAY_BROKER_REPOSITORIES_PARAMETER = aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].name
+      RELAY_GITHUB_APP_ID_PARAMETER       = local.broker_parameter_names[0]
+      RELAY_GITHUB_APP_KEY_PARAMETER      = local.broker_parameter_names[1]
     }
   }
 
@@ -105,9 +105,9 @@ data "aws_iam_policy_document" "broker" {
   }
 
   statement {
-    sid       = "ReadItsTwoParameters"
+    sid       = "ReadItsThreeParameters"
     actions   = ["ssm:GetParameter"]
-    resources = local.broker_parameter_arns
+    resources = concat(local.broker_parameter_arns, [aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].arn])
   }
 
   statement {

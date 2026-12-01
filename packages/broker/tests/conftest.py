@@ -1,12 +1,14 @@
 import json
 import logging
+import threading
 from collections.abc import Callable, Iterator
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import boto3
 import pytest
-from botocore.stub import Stubber
+from botocore.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fake_github import APP_ID, FakeGitHub, ManualClock, private_pem
 
@@ -19,7 +21,7 @@ from cloud_fixtures import s3_endpoint as s3_endpoint
 from cloud_fixtures import table as table
 from records_fixture import CONTROLLER, OWNER, T0, submit_run
 from relay_broker.broker import Broker
-from relay_broker.sources import KeySource
+from relay_broker.sources import KeySource, RepositoryList
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store.dynamo import DynamoRecords
@@ -27,11 +29,90 @@ from relay_store.s3 import S3Inputs
 
 KEY_PARAMETER = "/relay/secrets/github-app-key"
 ID_PARAMETER = "/relay/secrets/github-app-id"
+REPOSITORIES_PARAMETER = "/relay/config/broker_repositories"
+
+
+class SsmServer:
+    """A local server that answers GetParameter in SSM's wire format, so the real client and
+    its response parsing run. Parameters can be edited, made missing, or made to fail."""
+
+    def __init__(self, values: dict[str, str]) -> None:
+        self.values = dict(values)
+        self.missing: set[str] = set()
+        self.failing: set[str] = set()
+        self.requests: list[dict[str, Any]] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.requests.append(body)
+                name = body["Name"]
+                payload: dict[str, Any]
+                if name in outer.failing:
+                    status, payload = 400, {"__type": "AccessDeniedException", "Message": "no"}
+                elif name in outer.missing or name not in outer.values:
+                    status, payload = 400, {"__type": "ParameterNotFound", "Message": "no"}
+                else:
+                    status = 200
+                    payload = {
+                        "Parameter": {
+                            "Name": name,
+                            "Type": "String",
+                            "Value": outer.values[name],
+                            "Version": 1,
+                        }
+                    }
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/x-amz-json-1.1")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def client(self) -> Any:
+        return boto3.session.Session().client(
+            "ssm",
+            region_name="us-east-1",
+            aws_access_key_id="test",
+            aws_secret_access_key="test",
+            endpoint_url=f"http://127.0.0.1:{self.server.server_address[1]}",
+            config=Config(retries={"total_max_attempts": 1}),
+        )
+
+    def reads_of(self, name: str) -> int:
+        return sum(1 for request in self.requests if request["Name"] == name)
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
 
 
 @pytest.fixture(scope="session")
 def app_key() -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@pytest.fixture
+def ssm_server(app_key: rsa.RSAPrivateKey) -> Iterator[SsmServer]:
+    server = SsmServer(
+        {
+            ID_PARAMETER: APP_ID,
+            KEY_PARAMETER: private_pem(app_key).decode(),
+            REPOSITORIES_PARAMETER: World.repository,
+        }
+    )
+    yield server
+    server.stop()
 
 
 @pytest.fixture
@@ -44,56 +125,42 @@ def github(app_key: rsa.RSAPrivateKey) -> Iterator[FakeGitHub]:
 
 
 class World:
-    """DynamoDB Local, the S3 server and the fake GitHub, with a broker over them."""
+    """DynamoDB Local, the S3 server, SSM and the fake GitHub, with a broker over them."""
 
     repository = "OWNER/REPO"
     no_such_run = "ffff0000-9999"
 
     def __init__(
-        self, records: DynamoRecords, inputs: S3Inputs, github: FakeGitHub, key_pem: bytes
+        self,
+        records: DynamoRecords,
+        inputs: S3Inputs,
+        github: FakeGitHub,
+        ssm: SsmServer,
+        key_pem: bytes,
     ) -> None:
         self.records = records
         self.inputs = inputs
         self.github = github
+        self.ssm = ssm
+        self.ssm_client = ssm.client()
         self.key_pem = key_pem
         self.bundle = Bundle()
         self.revision = self.bundle.store_in(inputs)
-        self.stubber = self.ssm()
-        self.allowed = frozenset({self.repository})
-        self.broker = self.make_broker(self.stubber)
+        self.broker = self.make_broker()
 
-    def ssm(self, failing: bool = False) -> Stubber:
-        """An SSM client that answers only for the two parameters, in the order they are read."""
-        client = boto3.session.Session().client(
-            "ssm", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test"
-        )
-        stubber = Stubber(client)
-        if failing:
-            stubber.add_client_error(
-                "get_parameter",
-                "AccessDeniedException",
-                expected_params={"Name": ID_PARAMETER, "WithDecryption": True},
-            )
-        else:
-            for name, value in ((ID_PARAMETER, APP_ID), (KEY_PARAMETER, self.key_pem.decode())):
-                stubber.add_response(
-                    "get_parameter",
-                    {"Parameter": {"Name": name, "Value": value, "Type": "SecureString"}},
-                    {"Name": name, "WithDecryption": True},
-                )
-        stubber.activate()
-        return stubber
-
-    def make_broker(self, stubber: Stubber, allowed: frozenset[str] | None = None) -> Broker:
+    def make_broker(self) -> Broker:
         return Broker(
             self.records,
             self.inputs.client,
             self.inputs.bucket,
-            KeySource(stubber.client, KEY_PARAMETER, ID_PARAMETER),
-            self.allowed if allowed is None else allowed,
+            KeySource(self.ssm_client, KEY_PARAMETER, ID_PARAMETER),
+            RepositoryList(self.ssm_client, REPOSITORIES_PARAMETER),
             self.github.url,
             self.github.clock.wall,
         )
+
+    def list_repositories(self, text: str) -> None:
+        self.ssm.values[REPOSITORIES_PARAMETER] = text
 
     def ask(self, run_id: str) -> dict[str, str]:
         return self.broker.handle({"run_id": run_id})
@@ -148,11 +215,13 @@ class World:
 
 @pytest.fixture
 def world(
-    dynamo: DynamoRecords, s3: S3Inputs, github: FakeGitHub, app_key: rsa.RSAPrivateKey
-) -> Iterator[World]:
-    made = World(dynamo, s3, github, private_pem(app_key))
-    yield made
-    made.stubber.deactivate()
+    dynamo: DynamoRecords,
+    s3: S3Inputs,
+    github: FakeGitHub,
+    ssm_server: SsmServer,
+    app_key: rsa.RSAPrivateKey,
+) -> World:
+    return World(dynamo, s3, github, ssm_server, private_pem(app_key))
 
 
 @pytest.fixture
