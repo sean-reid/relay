@@ -1,16 +1,19 @@
 import json
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+import boto3
 import pytest
+from botocore.stub import Stubber
 from fake_github import Reply
 
 from relay_broker import handler
 from relay_broker.decide import HOURLY_LIMIT, PER_RUN_SECONDS, WINDOW_SECONDS
 from relay_domain.states import RunState
 from relay_publish.tokens import PERMISSIONS
-from relay_store.dynamo_broker import BrokerCounters
+from relay_store.dynamo_broker import BrokerCounters, Slot
 from relay_store.errors import StoreUnavailableError
 
 World = Any
@@ -61,7 +64,7 @@ def test_the_hour_is_shared_by_every_run(world: World) -> None:
     now = int(world.github.clock.wall())
     for number in range(HOURLY_LIMIT):
         taken = counters.reserve(f"filler-{number}", now, PER_RUN_SECONDS, HOURLY_LIMIT, 3600)
-        assert taken is None
+        assert isinstance(taken, Slot)
     assert world.ask(run.run_id) == {"refused": "hourly_limit"}
     assert world.github.minted == []
     world.github.clock.advance(WINDOW_SECONDS + 1)
@@ -326,3 +329,109 @@ def test_the_environment_builds_the_function_that_answers(
     monkeypatch.setattr(handler, "_broker", built)
     reply = handler.handle({"run_id": run.run_id}, None)
     assert reply["repository"] == world.repository
+
+
+def failing_mint(world: World) -> None:
+    world.github.script(Reply(503, "unavailable"))
+
+
+def test_a_failed_mint_gives_its_slot_back_so_the_retry_is_not_refused(world: World) -> None:
+    run = world.publishing()
+    failing_mint(world)
+    assert world.ask(run.run_id) == {"refused": "mint_failed"}
+    counters = BrokerCounters(world.records).read(run.run_id)
+    assert (counters.run_at, counters.stamps) == (0, ())
+    assert "token" in world.ask(run.run_id)
+    assert len(BrokerCounters(world.records).read(run.run_id).stamps) == 1
+
+
+def test_twice_the_hourly_limit_of_failed_mints_does_not_exhaust_the_hour(world: World) -> None:
+    run = world.publishing()
+    world.github.installed.discard(world.repository)
+    for _ in range(2 * HOURLY_LIMIT):
+        assert world.ask(run.run_id) == {"refused": "mint_failed"}
+    assert BrokerCounters(world.records).read(run.run_id).stamps == ()
+    world.github.installed.add(world.repository)
+    assert "token" in world.ask(run.run_id)
+
+
+def test_a_key_that_cannot_be_read_gives_its_slot_back_too(world: World) -> None:
+    run = world.publishing()
+    world.ssm.failing.add("/relay/secrets/github-app-key")
+    assert world.ask(run.run_id) == {"refused": "key_unreadable"}
+    assert BrokerCounters(world.records).read(run.run_id).stamps == ()
+
+
+def test_a_slot_that_cannot_be_given_back_is_logged_and_stays_spent(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="relay_broker")
+    run = world.publishing()
+    failing_mint(world)
+    real = world.records.client.put_item
+
+    def refuse_restores(**options: Any) -> Any:
+        if options["ConditionExpression"] == "#at = :mine":
+            raise StoreUnavailableError("down")
+        return real(**options)
+
+    monkeypatch.setattr(world.records.client, "put_item", refuse_restores)
+    assert world.ask(run.run_id) == {"refused": "mint_failed"}
+    monkeypatch.undo()
+    kept = [r for r in caplog.records if r.__dict__.get("decision") == "kept"]
+    assert [r.__dict__["reason"] for r in kept] == ["give_back_failed"]
+    assert world.ask(run.run_id) == {"refused": "run_limit"}
+
+
+def test_a_counter_written_in_the_future_does_not_lock_the_run_or_the_hour(world: World) -> None:
+    run = world.publishing()
+    far = {"N": str(int(world.github.clock.wall()) + 10**7)}
+    world.records.client.put_item(
+        TableName=world.records.table_name,
+        Item={"pk": {"S": "BROKER"}, "sk": {"S": "HOURLY"}, "stamps": {"L": [far] * 100}},
+    )
+    world.records.client.put_item(
+        TableName=world.records.table_name,
+        Item={"pk": {"S": "BROKER"}, "sk": {"S": f"RUN#{run.run_id}"}, "at": far},
+    )
+    assert "token" in world.ask(run.run_id)
+
+
+def stubbed_s3(status: int, code: str) -> Any:
+    client = boto3.session.Session().client(
+        "s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="y"
+    )
+    stubber = Stubber(client)
+    stubber.add_client_error("get_object", service_error_code=code, http_status_code=status)
+    stubber.activate()
+    return client
+
+
+def test_a_missing_manifest_that_s3_answers_with_403_is_a_missing_manifest(world: World) -> None:
+    run = world.publishing()
+    broker = world.make_broker(stubbed_s3(403, "AccessDenied"))
+    assert broker.handle({"run_id": run.run_id}) == {"refused": "manifest_hash"}
+
+
+@pytest.mark.parametrize(("status", "code"), [(500, "InternalError"), (503, "SlowDown")])
+def test_any_other_s3_error_is_the_store_being_unreadable(
+    world: World, status: int, code: str
+) -> None:
+    run = world.publishing()
+    broker = world.make_broker(stubbed_s3(status, code))
+    assert broker.handle({"run_id": run.run_id}) == {"refused": "store_unreadable"}
+
+
+def test_the_root_logger_is_held_at_warning_and_only_the_broker_speaks(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert logging.getLogger().level == logging.WARNING
+    run = world.publishing()
+    other = world.publishing("other")
+    caplog.set_level("DEBUG")
+    world.ask(run.run_id)
+    world.ask(run.run_id)
+    world.ask(world.no_such_run)
+    world.github.installed.discard(world.repository)
+    world.ask(other.run_id)
+    assert {record.name for record in caplog.records} <= {"relay_broker"}

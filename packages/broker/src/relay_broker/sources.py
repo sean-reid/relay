@@ -12,7 +12,7 @@ from relay_domain.identifiers import Repository
 from relay_domain.manifest import RunManifest
 
 MAX_MANIFEST_BYTES = 1024 * 1024
-MISSING = {"NoSuchKey", "404"}
+MISSING = {"NoSuchKey", "404", "403", "AccessDenied"}
 
 
 class KeyUnreadableError(Exception):
@@ -66,7 +66,8 @@ class RepositoryList:
 def read_manifest(client: Any, bucket: str, revision: str) -> Manifest | None:
     """The manifest under `inputs/<revision>/`, or None when there is none or it is not one.
 
-    Only that one object is read, since the function's role can read nothing else in the bucket.
+    Only that one object is read. The role cannot list the bucket, so S3 answers a missing key
+    with 403, which counts as missing; any other error is raised.
     """
     try:
         response = client.get_object(Bucket=bucket, Key=f"inputs/{revision}/manifest.json")

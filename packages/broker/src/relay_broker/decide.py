@@ -6,10 +6,10 @@ from enum import StrEnum
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
-from relay_store.dynamo_broker import Counters
+from relay_store.dynamo_broker import Counters, recent_stamps, trusted_run_at
 
 PER_RUN_SECONDS = 600
-HOURLY_LIMIT = 20
+HOURLY_LIMIT = 10
 WINDOW_SECONDS = 3600
 
 
@@ -80,9 +80,9 @@ def decide(facts: Facts) -> Refusal | None:
     counters = facts.counters
     if counters is None:
         return Refusal.COUNTER_UNREADABLE
-    if counters.run_at is not None and facts.now - counters.run_at < PER_RUN_SECONDS:
+    run_at = trusted_run_at(counters, facts.now)
+    if run_at is not None and facts.now - run_at < PER_RUN_SECONDS:
         return Refusal.RUN_LIMIT
-    recent = [stamp for stamp in counters.stamps if stamp > facts.now - WINDOW_SECONDS]
-    if len(recent) >= HOURLY_LIMIT:
+    if len(recent_stamps(counters, facts.now, WINDOW_SECONDS)) >= HOURLY_LIMIT:
         return Refusal.HOURLY_LIMIT
     return None

@@ -148,10 +148,10 @@ class World:
         self.revision = self.bundle.store_in(inputs)
         self.broker = self.make_broker()
 
-    def make_broker(self) -> Broker:
+    def make_broker(self, s3: Any = None) -> Broker:
         return Broker(
             self.records,
-            self.inputs.client,
+            s3 or self.inputs.client,
             self.inputs.bucket,
             KeySource(self.ssm_client, KEY_PARAMETER, ID_PARAMETER),
             RepositoryList(self.ssm_client, REPOSITORIES_PARAMETER),

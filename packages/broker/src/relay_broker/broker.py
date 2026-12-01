@@ -31,10 +31,11 @@ from relay_publish.appconfig import NO_KEY, AppConfig
 from relay_publish.tokens import InstallationTokens
 from relay_publish.transport import ApiError
 from relay_store.dynamo import DynamoRecords
-from relay_store.dynamo_broker import HOURLY, BrokerCounters, Counters
+from relay_store.dynamo_broker import HOURLY, BrokerCounters, Counters, Slot
 from relay_store.errors import StoreError, UnknownRunError
 
 LOG = logging.getLogger("relay_broker")
+logging.getLogger().setLevel(logging.WARNING)
 LOG.setLevel(logging.INFO)
 for _library in ("boto3", "botocore", "urllib3", "httpx2", "httpcore", "httpcore2"):
     logging.getLogger(_library).setLevel(logging.WARNING)
@@ -105,9 +106,20 @@ class Broker:
             return self._refuse(run_id, None if run is None else run.repository, refusal)
         assert run is not None
         taken = self._take(run_id, now)
-        if taken is not None:
+        if isinstance(taken, Refusal):
             return self._refuse(run_id, run.repository, taken)
-        return self._issue(run_id, run.repository)
+        reply = self._issue(run_id, run.repository)
+        if "refused" in reply and not self._counters.release(run_id, taken):
+            LOG.info(
+                "token slot kept",
+                extra={
+                    "run_id": run_id,
+                    "repository": run.repository,
+                    "decision": "kept",
+                    "reason": "give_back_failed",
+                },
+            )
+        return reply
 
     def _listed(self) -> frozenset[str] | None:
         try:
@@ -126,15 +138,15 @@ class Broker:
         except StoreError:
             return None
 
-    def _take(self, run_id: str, now: int) -> Refusal | None:
+    def _take(self, run_id: str, now: int) -> Slot | Refusal:
         try:
             limit = self._counters.reserve(
                 run_id, now, PER_RUN_SECONDS, HOURLY_LIMIT, WINDOW_SECONDS
             )
         except StoreError:
             return Refusal.COUNTER_UNREADABLE
-        if limit is None:
-            return None
+        if isinstance(limit, Slot):
+            return limit
         return Refusal.HOURLY_LIMIT if limit == HOURLY else Refusal.RUN_LIMIT
 
     def _issue(self, run_id: str, repository: str) -> dict[str, str]:

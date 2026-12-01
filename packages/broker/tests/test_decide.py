@@ -178,4 +178,20 @@ def test_the_first_failing_rule_decides() -> None:
 
 
 def test_the_limits_are_the_named_constants() -> None:
-    assert (PER_RUN_SECONDS, HOURLY_LIMIT, WINDOW_SECONDS) == (600, 20, 3600)
+    assert (PER_RUN_SECONDS, HOURLY_LIMIT, WINDOW_SECONDS) == (600, 10, 3600)
+
+
+@pytest.mark.parametrize(
+    ("counters", "expected"),
+    [
+        (Counters(NOW + 61, ()), None),
+        (Counters(NOW + 10**9, ()), None),
+        (Counters(NOW + 60, ()), Refusal.RUN_LIMIT),
+        (Counters(None, (NOW + 61,) * HOURLY_LIMIT), None),
+        (Counters(None, (NOW + 10**9,) * 500), None),
+        (Counters(None, (NOW + 60,) * HOURLY_LIMIT), Refusal.HOURLY_LIMIT),
+        (Counters(None, (NOW + 10**9,) * 500 + (NOW,) * HOURLY_LIMIT), Refusal.HOURLY_LIMIT),
+    ],
+)
+def test_a_time_in_the_future_is_not_trusted(counters: Counters, expected: Refusal | None) -> None:
+    assert decide(replace(GOOD, counters=counters)) is expected
