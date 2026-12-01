@@ -74,7 +74,7 @@ export function runsScreen(ctx: Ctx): Screen {
   header.sub.classList.add("account");
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Show runs" });
   const body = h("div", { class: "list" });
-  const hold = h("div", { class: "store-area" });
+  const hold = h("div");
   const live = h("div", { class: "sr-only", role: "status", "aria-live": "polite" });
   const el = h("div", { class: "screen" }, header.el, hold, chips, body, live);
   let focusKey: string | null = null;

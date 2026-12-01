@@ -113,6 +113,7 @@ a {
 
 .page-header .btn.quiet {
   padding: 6px 16px;
+  border-color: var(--ink2);
   border-radius: 999px;
   background: transparent;
   color: var(--ink2);
@@ -428,6 +429,7 @@ a.card:hover {
 
 .store-bar p {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .store-bar.hold {
@@ -450,9 +452,6 @@ a.card:hover {
 }
 
 .banner.hold {
-  align-self: stretch;
-  display: grid;
-  gap: 10px;
   background: color-mix(in srgb, var(--warn) 16%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--surface));
   font-size: 14px;

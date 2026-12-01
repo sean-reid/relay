@@ -64,6 +64,16 @@ async function expectRunsHeader(page: Page, store: string): Promise<void> {
   const middle = (box: { y: number; height: number } | null): number =>
     (box?.y ?? 0) + (box?.height ?? 0) / 2;
   expect(Math.abs(middle(title) - middle(out))).toBeLessThanOrEqual(2);
+  const sentence = await page.locator(".store-bar p").boundingBox();
+  const bar = await page.locator(".store-bar .btn").boundingBox();
+  if (
+    sentence !== null &&
+    bar !== null &&
+    sentence.y < bar.y + bar.height &&
+    bar.y < sentence.y + sentence.height
+  ) {
+    expect(sentence.x + sentence.width).toBeLessThanOrEqual(bar.x);
+  }
   await expectNoSideScroll(page);
 }
 
@@ -79,7 +89,7 @@ test("Runs keeps Sign out and the store button on the page margin at every width
 }) => {
   await signIn(page);
   await expect(page.locator(".run-card").first()).toBeVisible();
-  await expect(page.getByText("Runs are working")).toBeVisible();
+  await expect(page.getByText("Nothing is paused")).toBeVisible();
   await atEachWidth(page, () => expectRunsHeader(page, "Pause all"));
 
   await page.getByRole("button", { name: "Pause all", exact: true }).click();
@@ -89,7 +99,56 @@ test("Runs keeps Sign out and the store button on the page margin at every width
   await atEachWidth(page, () => expectRunsHeader(page, "Resume all"));
 
   await page.getByRole("button", { name: "Resume all", exact: true }).click();
-  await expect(page.getByText("Runs are working")).toBeVisible();
+  await expect(page.getByText("Nothing is paused")).toBeVisible();
+});
+
+test("the store button keeps its width on a narrow screen", async ({ page }) => {
+  await signIn(page);
+  const widths = async (name: string): Promise<number> => (await edge(page, name)).width;
+  await page.setViewportSize({ width: 1024, height: 812 });
+  const pause = await widths("Pause all");
+  await page.setViewportSize({ width: 320, height: 812 });
+  expect(await widths("Pause all")).toBeCloseTo(pause, 0);
+
+  await page.getByRole("button", { name: "Pause all", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Resume all", exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 1024, height: 812 });
+  const resume = await widths("Resume all");
+  await page.setViewportSize({ width: 320, height: 812 });
+  expect(await widths("Resume all")).toBeCloseTo(resume, 0);
+  await page.getByRole("button", { name: "Resume all", exact: true }).click();
+});
+
+test("a long account line is cut with an ellipsis and does not widen the page", async ({
+  page,
+}) => {
+  const email = `${"a".repeat(48)}@example.com`;
+  await page.route("**/oauth2/token", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    const body = (await response.json()) as { id_token?: string };
+    if (body.id_token !== undefined) {
+      const [head, payload, signature] = body.id_token.split(".");
+      const claims = JSON.parse(Buffer.from(payload ?? "", "base64url").toString()) as object;
+      const swapped = Buffer.from(JSON.stringify({ ...claims, email })).toString("base64url");
+      body.id_token = [head, swapped, signature].join(".");
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await signIn(page);
+  await page.setViewportSize({ width: 320, height: 812 });
+  const sub = page.locator(".sub.account");
+  await expect(sub).toContainText(email.slice(0, 20));
+  const cut = await sub.evaluate((el) => ({
+    clipped: el.scrollWidth > el.clientWidth,
+    overflow: getComputedStyle(el).textOverflow,
+  }));
+  expect(cut).toEqual({ clipped: true, overflow: "ellipsis" });
+  await expectNoSideScroll(page);
+  await expectInside(page, [await edge(page, "Sign out"), await edge(page, "Pause all")]);
 });
 
 test("a month hold is one sentence, with the store button under it on the margin", async ({
@@ -99,9 +158,14 @@ test("a month hold is one sentence, with the store button under it on the margin
   await signIn(page);
   await expect(page.locator(".run-card").first()).toBeVisible();
   await expect(hold(page).locator("p")).toHaveText(monthHeld());
-  await expect(page.getByText("Runs are working")).toHaveCount(0);
+  await expect(page.getByText("Nothing is paused")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Resume all", exact: true })).toHaveCount(0);
   await atEachWidth(page, () => expectRunsHeader(page, "Pause all"));
+  for (const width of [320, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(page.locator(".store-bar p")).toHaveCount(1);
+    await expect(page.locator(".store-bar")).toHaveText(`${monthHeld()}Pause all`);
+  }
 });
 
 test("Questions, Budget and Decisions put Sign out on the margin", async ({ page }) => {

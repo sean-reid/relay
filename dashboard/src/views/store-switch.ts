@@ -106,7 +106,7 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
       let bar: HTMLElement | null = null;
       if (view.kind === "open") {
         bar = storeBar(
-          "Runs are working",
+          "Nothing is paused",
           actionButton("Pause all", "pause-all", () => void act(true), sending),
         );
       } else if (view.kind === "held") {
