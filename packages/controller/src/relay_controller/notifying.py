@@ -112,6 +112,13 @@ class Telling:
         if self._sender is not None and self._cutover is not None:
             self._sender.send(list(self._due.values()))
 
+    def settled(self) -> bool:
+        """Whether this cycle's notices need nothing more: with no channel there are none, else
+        the cutover is stored and the sender holds nothing a later cycle would send."""
+        if self._sender is None:
+            return True
+        return self._cutover is not None and self._sender.settled(list(self._due.values()))
+
     def _ended(self, run: RunRecord) -> None:
         self._add("run", run.run_id, partial(detecting.ended, run, run.project_id, self._at()))
 

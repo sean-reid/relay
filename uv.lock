@@ -15,6 +15,7 @@ members = [
     "relay-controller",
     "relay-domain",
     "relay-gateway",
+    "relay-lifecycle",
     "relay-notify",
     "relay-publish",
     "relay-routing",
@@ -3268,6 +3269,20 @@ requires-dist = [
 ]
 
 [[package]]
+name = "relay-lifecycle"
+source = { editable = "packages/lifecycle" }
+dependencies = [
+    { name = "relay-domain" },
+    { name = "relay-store" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "relay-domain", editable = "packages/domain" },
+    { name = "relay-store", editable = "packages/store" },
+]
+
+[[package]]
 name = "relay-notify"
 source = { editable = "packages/notify" }
 dependencies = [
@@ -3365,6 +3380,7 @@ dependencies = [
     { name = "relay-controller" },
     { name = "relay-domain" },
     { name = "relay-gateway" },
+    { name = "relay-lifecycle" },
     { name = "relay-notify" },
     { name = "relay-publish" },
     { name = "relay-routing" },
@@ -3393,6 +3409,7 @@ requires-dist = [
     { name = "relay-controller", editable = "packages/controller" },
     { name = "relay-domain", editable = "packages/domain" },
     { name = "relay-gateway", editable = "packages/gateway" },
+    { name = "relay-lifecycle", editable = "packages/lifecycle" },
     { name = "relay-notify", editable = "packages/notify" },
     { name = "relay-publish", editable = "packages/publish" },
     { name = "relay-routing", editable = "packages/routing" },

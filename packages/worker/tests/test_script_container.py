@@ -10,7 +10,9 @@ from sandbox_fixtures import leftovers, named_leftovers
 from slice_support import SLICE, show
 
 from relay_controller.container import DockerSandbox
+from relay_controller.environments import ENVIRONMENTS
 from relay_domain.states import AttemptState, RunState, TaskState
+from relay_store.backend import file_backend
 from relay_store.local import LocalStore
 from relay_worker import loop_main
 from relay_worker import run as run_module
@@ -134,3 +136,35 @@ def test_a_scripted_loop_carries_two_queued_runs_once(
         assert evidence["ledger_nanos"] == 0
     assert calls["agent"] == calls["gateway"] == 0
     assert calls["check"] >= 2
+
+
+def test_a_scripted_loop_that_runs_out_of_work_exits_10_and_leaves_its_sleep(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    calls: dict[str, int],
+) -> None:
+    def on_request(run: dict[str, Any]) -> None:
+        run["policy"]["publication"] = "on_request"
+
+    run_id = submit_one(manifest=on_request)
+    status = command(store, "loop", "--interval", "1", "--exit-when-idle", "3")
+    assert status == 10
+    assert store.run(run_id).state is RunState.PUBLISHING
+    (attempt,) = store.attempts(run_id, "api")
+    assert attempt.state is AttemptState.ACCEPTED
+    assert calls["check"] > 0
+    record = file_backend(store.root).lifecycle.read()
+    assert record is not None
+    assert record.sleep is not None
+    assert (record.sleep.status, record.sleep.wake_at, record.sleep.parked) == (10, None, ())
+    assert record.beat is not None
+    beat = json.loads((store.root / "loop" / "heartbeat.json").read_text())
+    assert (beat["stopped"], beat["idle"]) == (True, True)
+
+
+def test_the_images_command_finds_the_python_image_present(
+    docker_image: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delitem(ENVIRONMENTS, "lean@4.36.0")
+    assert main(["images", "build"]) == 0
+    assert capsys.readouterr().out == f"{docker_image} present\n"

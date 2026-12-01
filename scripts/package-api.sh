@@ -11,7 +11,7 @@ requirements="$root/dist/requirements.txt"
 rm -rf "$stage" "$wheels" "$zip_path" "$requirements"
 mkdir -p "$stage" "$wheels"
 
-for package in domain store notify api; do
+for package in domain store lifecycle notify api; do
   uv build --wheel --out-dir "$wheels" "$root/packages/$package" >/dev/null
 done
 

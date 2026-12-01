@@ -17,6 +17,8 @@ from relay_controller.container import SandboxError, available, bind_address, bu
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes, names_in
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.idling import IDLE, NOT_RECORDED
+from relay_controller.lifebeat import LifeBeats
 from relay_controller.loop import DEFAULT_INTERVAL, run_loop
 from relay_controller.loop_main import stopping
 from relay_controller.notices import FileNotifier
@@ -33,8 +35,10 @@ from relay_gateway.serve import Serving, serving
 from relay_publish.publish import refuse_option_like
 from relay_store.backend import Backend
 from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
+from relay_store.loop_lock_hold import LoopLockHold
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import Behind, upload_missing
+from relay_worker.idle_exit import flushing, idle_exit, woke
 from relay_worker.loop_holds import BeforeCarry, DockerHold, first_hold
 from relay_worker.loop_sweep import PeriodicSweep
 from relay_worker.loop_worker import LoopWorker
@@ -120,6 +124,10 @@ class _Gateway:
             return before_start
         return self._up[1].month_spent(month)
 
+    def close(self) -> None:
+        """Stop serving now; the loop's exit would do it too."""
+        self._stack.close()
+
     @property
     def started(self) -> bool:
         return self._up is not None
@@ -153,6 +161,11 @@ class _Readiness:
         self._built.add(run.input_revision)
 
 
+def _lock_status(store_lock: LoopLockHold, clock: Callable[[], datetime]) -> int | None:
+    """The status a lost store lock calls for, or None while it is still held."""
+    return store_lock.status if store_lock.check(clock()) else None
+
+
 def _sweep(labels: dict[str, str], warn: Callable[[str], None]) -> None:
     """Remove this store's containers and networks of every state; raises when Docker fails."""
     swept = sweep(labels[STORE], labels[INSTANCE], all_states=True)
@@ -182,6 +195,9 @@ def work_loop(
     warn: Callable[[str], None] = _say,
     channel: Channel | None = None,
     script: Script | None = None,
+    exit_when_idle: float | None = None,
+    min_uptime: float = 0.0,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> int:
     """Work the store's live runs until stopped; returns the exit status.
 
@@ -190,8 +206,15 @@ def work_loop(
     gateway stopped serving, 4 after another loop took over the store's loop lock, 5 after
     that lock expired without a confirmed renewal, and 11 when another loop already holds it at
     the start. A second worker on this scratch directory, or anything else that makes the start
-    unsafe, raises. Starting,
-    in order: the store's worker lock; the store-wide loop lock; a sweep of this store's
+    unsafe, raises.
+
+    With `exit_when_idle` seconds the loop exits 10 after that long with nothing to do and
+    nothing due within 20 minutes, no sooner than `min_uptime` seconds after it started: it
+    uploads the evidence the store lacks, closes the publisher and the gateway, marks its
+    heartbeat stopped for idleness, writes the lifecycle record's sleep, and gives up the store's
+    loop lock last. When the sleep cannot be written it exits 1 instead. Starting,
+    in order: the store's worker lock; the store-wide loop lock, then the lifecycle record's
+    wake; a sweep of this store's
     leftover containers and networks; recovery of killed attempts' spend and the upload of local
     evidence; the evidence tallied, with damaged evidence refusing the start; the gateway,
     seeded, as soon as Docker answers; then the loop.
@@ -217,6 +240,7 @@ def work_loop(
         stopped.wait(seconds)
 
     publisher = AutoPublisher(backend, clock, sleep or time.sleep, remote)
+    began = monotonic()
     try:
         with (
             _one_invocation(scratch) as held,
@@ -224,6 +248,8 @@ def work_loop(
             contextlib.ExitStack() as stack,
             stopping(stopped, (signal.SIGINT,)),
         ):
+            if not woke(backend.lifecycle, clock, warn, sleep or pause):
+                return NOT_RECORDED
             labels = sandbox_labels(scratch.root)
             swept = True
             try:
@@ -313,8 +339,30 @@ def work_loop(
                     stopped.set()
                 return stopped.is_set()
 
+            idle = (
+                None
+                if exit_when_idle is None
+                else idle_exit(
+                    backend,
+                    after=exit_when_idle,
+                    min_uptime=min_uptime,
+                    started=began,
+                    month_limit_usd=month_limit_usd,
+                    flush=flushing(
+                        scratch,
+                        evidence,
+                        (
+                            ("closing the publisher", publisher.close),
+                            ("closing the gateway", gateway.close),
+                        ),
+                        warn,
+                    ),
+                    lock_lost=store_lock.check,
+                    warn=warn,
+                )
+            )
             try:
-                run_loop(
+                status = run_loop(
                     backend,
                     make_worker,
                     publisher=publisher,
@@ -330,9 +378,14 @@ def work_loop(
                     interval=interval,
                     channel=channel,
                     before_carry=first_hold(*holds),
+                    idle=idle,
+                    monotonic=monotonic,
+                    on_beat=LifeBeats(backend.lifecycle, clock, warn),
                 )
             finally:
                 publisher.close()
+            if status in (IDLE, NOT_RECORDED):
+                return _lock_status(store_lock, clock) or status
             if store_lock.check(clock()) and store_lock.status is not None:
                 return store_lock.status
             if gateway.died:

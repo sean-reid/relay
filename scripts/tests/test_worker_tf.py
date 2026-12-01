@@ -178,25 +178,47 @@ def test_the_lifecycle_role_has_exactly_these_grants() -> None:
     assert "secrets" not in policy
 
 
+SESSION_MANAGER = {
+    "ssm:UpdateInstanceInformation",
+    "ssmmessages:CreateControlChannel",
+    "ssmmessages:CreateDataChannel",
+    "ssmmessages:OpenControlChannel",
+    "ssmmessages:OpenDataChannel",
+    "ec2messages:AcknowledgeMessage",
+    "ec2messages:DeleteMessage",
+    "ec2messages:FailMessage",
+    "ec2messages:GetEndpoint",
+    "ec2messages:GetMessages",
+    "ec2messages:SendReply",
+}
+LEADING = 'variable = "dynamodb:LeadingKeys"'
+NOT_NULL = 'test     = "Null"'
+SECRETS_READ_BY_THE_HOST = [
+    "provider-api-key",
+    "github-app-id",
+    "github-app-key",
+]
+SECRETS_THE_OWNER_CREATES = [*SECRETS_READ_BY_THE_HOST, "pushover-api-token", "pushover-user-key"]
+
+
 def test_the_instance_role_has_exactly_these_grants() -> None:
     policy = block("data", POLICY, "worker")
-    assert "source_policy_documents = [data.aws_iam_policy_document.controller.json]" in policy
+    assert "source_policy_documents" not in policy
+    assert "controller" not in policy
     assert grants(policy) == {
-        "SessionManagerAgent": {
-            "ssm:UpdateInstanceInformation",
-            "ssmmessages:CreateControlChannel",
-            "ssmmessages:CreateDataChannel",
-            "ssmmessages:OpenControlChannel",
-            "ssmmessages:OpenDataChannel",
-            "ec2messages:AcknowledgeMessage",
-            "ec2messages:DeleteMessage",
-            "ec2messages:FailMessage",
-            "ec2messages:GetEndpoint",
-            "ec2messages:GetMessages",
-            "ec2messages:SendReply",
-        },
+        "ReadItems": {"dynamodb:GetItem"},
+        "QueryRuns": {"dynamodb:Query"},
+        "QueryRunIndex": {"dynamodb:Query"},
+        "ReadInBatches": {"dynamodb:BatchGetItem"},
+        "WriteItems": {"dynamodb:PutItem"},
+        "ChangeRunItems": {"dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"},
+        "ReleaseLoopLock": {"dynamodb:DeleteItem"},
+        "ListInputsAndEvidence": {"s3:ListBucket"},
+        "ReadInputs": {"s3:GetObject"},
+        "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
+        "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
+        "SessionManagerAgent": SESSION_MANAGER,
         "ReadRelayParameters": {"ssm:GetParameter"},
-        "DenyThePushoverParameters": {"ssm:GetParameter"},
         "PublishOwnerNotices": {"sns:Publish"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
     }
@@ -209,8 +231,6 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
     }
     parts = statements(policy)
-    assert "resources = local.worker_parameter_arns" in parts["ReadRelayParameters"]
-    assert 'for prefix in ["secrets", "config", "host", "lifecycle"]' in TEXT
     kms = parts["DecryptParametersWithTheDefaultKey"]
     assert resources(kms) == "[data.aws_kms_alias.worker_ssm[0].target_key_arn]"
     assert 'test     = "StringEquals"' in kms
@@ -220,6 +240,72 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
     guardrails = block("resource", "aws_iam_role_policy", "worker_guardrails")
     assert "role   = aws_iam_role.worker[0].id" in guardrails
     assert "policy = data.aws_iam_policy_document.guardrails.json" in guardrails
+
+
+def test_every_table_statement_lists_its_leading_keys_and_the_index_query_deliberately_has_none() -> (
+    None
+):
+    parts = statements(block("data", POLICY, "worker"))
+    table = {sid: part for sid, part in parts.items() if "dynamodb:" in part}
+    index = table.pop("QueryRunIndex")
+    assert resources(index) == '["${aws_dynamodb_table.main.arn}/index/gsi1"]'
+    assert "condition" not in index
+    assert grants(block("data", POLICY, "worker"))["QueryRunIndex"] == {"dynamodb:Query"}
+    for sid, part in table.items():
+        assert resources(part) == "[aws_dynamodb_table.main.arn]", sid
+        assert part.count(LEADING) == 2, sid
+        assert NOT_NULL in part, sid
+        assert re.search(r'test\s*=\s*"ForAllValues:String(Like|Equals)"', part), sid
+    assert "values   = local.worker_table_partitions" in table["ReadItems"]
+    assert "values   = local.worker_table_partitions" in table["WriteItems"]
+    assert 'worker_table_partitions = ["RUN#*", "STORE", "OUTBOX", "LIFECYCLE"]' in TEXT
+    assert 'values   = ["RUN#*", "OUTBOX"]' in table["ReadInBatches"]
+    assert 'values   = ["RUN#*"]' in table["QueryRuns"]
+    assert 'values   = ["RUN#*"]' in table["ChangeRunItems"]
+    assert 'test     = "ForAllValues:StringEquals"' in table["ReleaseLoopLock"]
+    assert 'values   = ["STORE"]' in table["ReleaseLoopLock"]
+    for banned in ("dynamodb:Scan", "dynamodb:BatchWriteItem", "dynamodb:*"):
+        assert banned not in TEXT
+
+
+def test_both_buckets_are_listable_without_a_condition_so_a_missing_key_answers_404_not_403() -> (
+    None
+):
+    parts = statements(block("data", POLICY, "worker"))
+    listing = parts["ListInputsAndEvidence"]
+    assert resources(listing) == (
+        '[aws_s3_bucket.data["inputs"].arn, aws_s3_bucket.data["evidence"].arn]'
+    )
+    assert "condition" not in listing
+    assert "s3:prefix" not in block("data", POLICY, "worker")
+    assert resources(parts["ReadInputs"]) == '["${aws_s3_bucket.data["inputs"].arn}/inputs/*"]'
+    assert resources(parts["ReadWriteRunEvidence"]) == (
+        '["${aws_s3_bucket.data["evidence"].arn}/runs/*/evidence/*"]'
+    )
+    assert resources(parts["ProbeConditionalWrites"]) == (
+        '["${aws_s3_bucket.data["evidence"].arn}/probe/*"]'
+    )
+
+
+def test_the_instance_role_reads_the_three_secrets_by_name_and_no_wildcard_over_them() -> None:
+    parts = statements(block("data", POLICY, "worker"))
+    assert "resources = local.worker_parameter_arns" in parts["ReadRelayParameters"]
+    arns = TEXT[TEXT.index("worker_parameter_arns = concat(") :].split("\n  )\n")[0]
+    lines = re.findall(r'^\s*"\$\{local\.worker_parameters\}/secrets/([\w-]+)",$', arns, re.M)
+    assert lines == SECRETS_READ_BY_THE_HOST
+    assert "secrets/*" not in TEXT
+    assert 'for prefix in ["config", "host", "lifecycle"]' in arns
+    fetch = (ROOT / "infra" / "worker" / "relay-fetch-secrets").read_text("utf-8")
+    read = re.findall(r'^\s*read_parameter "\$SECRETS/\$(\w+)" required$', fetch, re.M)
+    names = dict(re.findall(r"^(\w+)=([\w-]+)$", fetch, re.M))
+    assert [names[variable] for variable in read] == [
+        "provider-api-key",
+        "github-app-id",
+        "github-app-key",
+    ]
+    assert sorted(names[variable] for variable in read) == sorted(SECRETS_READ_BY_THE_HOST)
+    worker = (PLATFORM / "worker.tf").read_text("utf-8")
+    assert re.findall(r'"/relay/secrets/([\w-]+)"', worker) == SECRETS_THE_OWNER_CREATES
 
 
 def test_nothing_under_the_secrets_prefix_is_a_parameter() -> None:
@@ -304,12 +390,9 @@ def test_the_worker_role_cannot_read_the_pushover_values_and_publishes_only_to_t
 ):
     policy = block("data", POLICY, "worker")
     parts = statements(policy)
-    deny = parts["DenyThePushoverParameters"]
-    assert re.search(r'effect\s*=\s*"Deny"', deny)
-    assert actions(deny) == {"ssm:GetParameter"}
-    assert "resources = local.pushover_parameter_arns" in deny
+    assert "pushover" not in policy.lower()
+    assert "secrets/*" not in policy
     assert set(re.findall(r"/relay/secrets/pushover-[a-z-]+", TEXT)) == PUSHOVER_PARAMETERS
-    assert "pushover" not in parts["ReadRelayParameters"]
     assert resources(parts["PublishOwnerNotices"]) == "[aws_sns_topic.owner.arn]"
     published = [
         sid for sid, found in grants(policy).items() if any(a.startswith("sns:") for a in found)

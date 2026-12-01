@@ -29,6 +29,9 @@ class Standby:
                 self._before_start = None
             self._up = True
 
+    def close(self) -> None:
+        """Nothing is served, so nothing closes."""
+
     def worker(
         self,
         commit: Callable[[Path, str], str],

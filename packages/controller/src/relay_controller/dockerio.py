@@ -70,6 +70,10 @@ def image_tag(dockerfile: Path = DOCKERFILE, name: str = IMAGE_NAME) -> str:
     return f"{name}:{digest.hexdigest()[:16]}"
 
 
+def image_exists(tag: str) -> bool:
+    return bool(docker("image", "inspect", "--format", "{{.Id}}", tag, check=False).strip())
+
+
 def build_image(
     dockerfile: Path = DOCKERFILE,
     name: str = IMAGE_NAME,
@@ -77,7 +81,7 @@ def build_image(
 ) -> str:
     """Build the sandbox image unless its tag, derived from the directory's content, exists."""
     tag = image_tag(dockerfile, name)
-    if docker("image", "inspect", "--format", "{{.Id}}", tag, check=False).strip():
+    if image_exists(tag):
         return tag
     docker(
         "build",

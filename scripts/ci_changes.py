@@ -18,6 +18,7 @@ PREFIXES = {
         "fixtures/",
         "images/",
         "dashboard/tests/real/",
+        "infra/platform/worker",
         "pyproject.toml",
         "conftest.py",
         "uv.lock",

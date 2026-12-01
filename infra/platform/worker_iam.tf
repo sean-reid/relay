@@ -1,10 +1,16 @@
 locals {
-  worker_arn_base = var.worker_enabled ? "arn:${data.aws_partition.worker[0].partition}" : ""
-  worker_account  = var.worker_enabled ? data.aws_caller_identity.worker[0].account_id : ""
-  worker_parameter_arns = [
-    for prefix in ["secrets", "config", "host", "lifecycle"] :
-    "${local.worker_arn_base}:ssm:${var.region}:${local.worker_account}:parameter/relay/${prefix}/*"
-  ]
+  worker_arn_base   = var.worker_enabled ? "arn:${data.aws_partition.worker[0].partition}" : ""
+  worker_account    = var.worker_enabled ? data.aws_caller_identity.worker[0].account_id : ""
+  worker_parameters = "${local.worker_arn_base}:ssm:${var.region}:${local.worker_account}:parameter/relay"
+  worker_parameter_arns = concat(
+    [for prefix in ["config", "host", "lifecycle"] : "${local.worker_parameters}/${prefix}/*"],
+    [
+      "${local.worker_parameters}/secrets/provider-api-key",
+      "${local.worker_parameters}/secrets/github-app-id",
+      "${local.worker_parameters}/secrets/github-app-key",
+    ],
+  )
+  worker_table_partitions = ["RUN#*", "STORE", "OUTBOX", "LIFECYCLE"]
 }
 
 data "aws_kms_alias" "worker_ssm" {
@@ -37,13 +43,150 @@ resource "aws_iam_instance_profile" "worker" {
   role = aws_iam_role.worker[0].name
 }
 
-# The table and bucket statements are the controller role's, taken from its document so the two
-# cannot drift. What differs: this role is assumed by the instance, not by a person's principal,
-# and adds the Session Manager channels, parameter reads and the key to decrypt them.
+# The table and bucket statements are limited to what relay-worker does: each table statement
+# names the partitions its actions touch. Both buckets are listable without a prefix condition
+# because S3 answers a missing key with 404 only to a caller who may list the bucket. This role is assumed by the instance and adds the Session Manager channels,
+# parameter reads and the key to decrypt them.
 data "aws_iam_policy_document" "worker" {
   count = local.worker_count
 
-  source_policy_documents = [data.aws_iam_policy_document.controller.json]
+  statement {
+    sid       = "ReadItems"
+    actions   = ["dynamodb:GetItem"]
+    resources = [aws_dynamodb_table.main.arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = local.worker_table_partitions
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "QueryRuns"
+    actions   = ["dynamodb:Query"]
+    resources = [aws_dynamodb_table.main.arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["RUN#*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "QueryRunIndex"
+    actions   = ["dynamodb:Query"]
+    resources = ["${aws_dynamodb_table.main.arn}/index/gsi1"]
+  }
+
+  statement {
+    sid       = "ReadInBatches"
+    actions   = ["dynamodb:BatchGetItem"]
+    resources = [aws_dynamodb_table.main.arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["RUN#*", "OUTBOX"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "WriteItems"
+    actions   = ["dynamodb:PutItem"]
+    resources = [aws_dynamodb_table.main.arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = local.worker_table_partitions
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "ChangeRunItems"
+    actions   = ["dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"]
+    resources = [aws_dynamodb_table.main.arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["RUN#*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "ReleaseLoopLock"
+    actions   = ["dynamodb:DeleteItem"]
+    resources = [aws_dynamodb_table.main.arn]
+
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["STORE"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "ListInputsAndEvidence"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.data["inputs"].arn, aws_s3_bucket.data["evidence"].arn]
+  }
+
+  statement {
+    sid       = "ReadInputs"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.data["inputs"].arn}/inputs/*"]
+  }
+
+  statement {
+    sid       = "ReadWriteRunEvidence"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.data["evidence"].arn}/runs/*/evidence/*"]
+  }
+
+  statement {
+    sid       = "ProbeConditionalWrites"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.data["evidence"].arn}/probe/*"]
+  }
 
   statement {
     sid = "SessionManagerAgent"
@@ -67,13 +210,6 @@ data "aws_iam_policy_document" "worker" {
     sid       = "ReadRelayParameters"
     actions   = ["ssm:GetParameter"]
     resources = local.worker_parameter_arns
-  }
-
-  statement {
-    sid       = "DenyThePushoverParameters"
-    effect    = "Deny"
-    actions   = ["ssm:GetParameter"]
-    resources = local.pushover_parameter_arns
   }
 
   statement {

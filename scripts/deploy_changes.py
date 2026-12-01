@@ -14,6 +14,7 @@ PREFIXES = {
         "packages/domain/",
         "packages/store/",
         "packages/api/",
+        "packages/lifecycle/",
         "packages/notify/",
         "pyproject.toml",
         "uv.lock",

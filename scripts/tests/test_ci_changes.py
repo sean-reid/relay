@@ -24,6 +24,8 @@ NONE = {"python": False, "dashboard": False, "infra": False}
         (["dashboard/src/views/runs.ts"], NONE | {"dashboard": True}),
         (["dashboard/tests/real/seed.py"], NONE | {"python": True, "dashboard": True}),
         (["infra/platform/api.tf"], NONE | {"infra": True}),
+        (["infra/platform/worker_iam.tf"], NONE | {"python": True, "infra": True}),
+        (["infra/platform/worker.tf"], NONE | {"python": True, "infra": True}),
         (
             ["infra/platform/api.tf", "packages/api/src/relay_api/config.py"],
             ALL | {"dashboard": False},

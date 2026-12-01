@@ -85,6 +85,22 @@ export async function holdMonth(): Promise<void> {
   await control("/hold-month");
 }
 
+export interface WorkerSetting {
+  state: "none" | "working" | "asleep" | "silent";
+  step?: string;
+  reason?: "idle" | "month" | "owner";
+  wakeInMinutes?: number;
+  sleptMinutesAgo?: number;
+  silentMinutes?: number;
+  stopped?: boolean;
+  alert?: "no_heartbeat" | "start_failed" | "update_failed";
+}
+
+/** Writes the worker's lifecycle record through the store's API, replacing whatever was there. */
+export async function workerIs(setting: WorkerSetting): Promise<void> {
+  await control("/worker", setting);
+}
+
 export interface Pass {
   lines: string[];
   failed: boolean;
