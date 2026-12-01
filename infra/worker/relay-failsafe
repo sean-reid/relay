@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Powers the box off, with a notice, once the worker has been down for 30 minutes with nothing holding it.
+set -euo pipefail
+
+LIB=${RELAY_LIB:-/usr/local/lib/relay}
+# shellcheck source=relay-host-lib.sh
+. "$LIB/relay-host-lib.sh"
+
+DOWN_AFTER=${RELAY_DOWN_AFTER:-1800}
+WORKING_UNITS=(relay-worker.service relay-update-os.service relay-update-code.service relay-sync-host.service relay-disk-prune.service)
+SINCE=$RELAY_STATE_DIR/worker-down-since
+
+main() {
+  local now since rc=0
+  mkdir -p "$RELAY_STATE_DIR"
+  if any_active "${WORKING_UNITS[@]}"; then
+    rm -f "$SINCE"
+    return 0
+  fi
+  now=$(date +%s)
+  if [[ ! -f $SINCE ]]; then
+    echo "$now" >"$SINCE"
+    log "the worker is down, watching"
+    return 0
+  fi
+  since=$(<"$SINCE")
+  ((now - since >= DOWN_AFTER)) || return 0
+  if session_open; then
+    log "the worker is down but a session is open"
+    return 0
+  fi
+  keep_awake_read || rc=$?
+  if ((rc == 0)); then
+    log "the worker is down but keep_awake is set"
+    return 0
+  fi
+  pushover "relay worker is down" "The worker has not run for $((DOWN_AFTER / 60)) minutes, so the box is powering off."
+  rm -f "$SINCE"
+  systemctl poweroff --no-block
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"

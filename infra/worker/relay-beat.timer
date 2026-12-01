@@ -1,0 +1,11 @@
+# Runs relay-beat.service every 60 seconds while the box is up.
+[Unit]
+Description=relay heartbeat every minute
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

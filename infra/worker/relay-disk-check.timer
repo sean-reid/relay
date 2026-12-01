@@ -1,0 +1,10 @@
+# Runs relay-disk-check.service every 15 minutes while the box is up.
+[Unit]
+Description=relay disk check every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target

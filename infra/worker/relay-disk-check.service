@@ -1,0 +1,10 @@
+# Sends a phone notice when the data volume is over 80 percent full.
+[Unit]
+Description=relay disk check
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/run/relay/env
+ExecStart=/usr/local/sbin/relay-disk check
+TimeoutStartSec=30

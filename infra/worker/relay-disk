@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# "check" sends a notice when /data is over 80 percent full; "prune" trims Docker's build cache while no attempt runs.
+set -euo pipefail
+
+LIB=${RELAY_LIB:-/usr/local/lib/relay}
+# shellcheck source=relay-host-lib.sh
+. "$LIB/relay-host-lib.sh"
+
+DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
+LIMIT_PERCENT=80
+NOTICE_GAP=${RELAY_NOTICE_GAP:-86400}
+KEEP_HOURS=168
+BUSY_UNITS=(relay-worker.service relay-update-code.service)
+STAMP=$RELAY_STATE_DIR/disk-notice.stamp
+
+used_percent() { df -P "$DATA_MOUNT" | awk 'NR == 2 { sub("%", "", $5); print $5 }'; }
+
+check() {
+  local used now last=0
+  used=$(used_percent)
+  ((used > LIMIT_PERCENT)) || return 0
+  now=$(date +%s)
+  [[ -f $STAMP ]] && last=$(<"$STAMP")
+  if ((now - last < NOTICE_GAP)); then
+    return 0
+  fi
+  mkdir -p "$RELAY_STATE_DIR"
+  pushover "relay disk is filling" "The data volume is over $LIMIT_PERCENT percent full."
+  echo "$now" >"$STAMP"
+}
+
+# The cache is only trimmed while neither the worker nor an image build is running: both are
+# the only users of the build cache, so nothing can be using what is removed.
+prune() {
+  if any_active "${BUSY_UNITS[@]}"; then
+    log "the worker or an update is running, not pruning"
+    return 0
+  fi
+  docker builder prune --force --filter "until=${KEEP_HOURS}h"
+}
+
+main() {
+  case ${1:-} in
+    check) check ;;
+    prune) prune ;;
+    *) die "usage: ${0##*/} check|prune" ;;
+  esac
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"
