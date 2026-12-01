@@ -14,6 +14,7 @@ LOG = logging.getLogger("relay_api")
 MAX_BODY_BYTES = 5 << 20
 REQUEST_SECONDS = 18.0
 PRINCIPAL = "relay.principal"
+PUBLIC = ("GET", "/health")
 
 
 def _too_large() -> ApiError:
@@ -22,7 +23,7 @@ def _too_large() -> ApiError:
 
 class Guard:
     """Refuses a request without a valid caller, or with a body over the cap, before routing,
-    and gives the store calls it makes one time budget.
+    and gives the store calls it makes one time budget. GET /health alone needs no caller.
 
     The body is read here, counting what arrives and not what was declared, and handed on whole.
     """
@@ -44,9 +45,10 @@ class Guard:
             return
         request = Request(scope)
         try:
-            scope[PRINCIPAL] = await anyio.to_thread.run_sync(
-                self._authenticate, request, scope_for(request.method)
-            )
+            if (request.method, scope["path"]) != PUBLIC:
+                scope[PRINCIPAL] = await anyio.to_thread.run_sync(
+                    self._authenticate, request, scope_for(request.method)
+                )
             declared = request.headers.get("content-length")
             if declared is not None:
                 if not (declared.isascii() and declared.isdigit()):
