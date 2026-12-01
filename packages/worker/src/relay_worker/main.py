@@ -23,7 +23,6 @@ from relay_worker.images_main import build_images
 from relay_worker.lifecycle_main import lifecycle_beat
 from relay_worker.loop_main import work_loop
 from relay_worker.run import Overrides, RefusedError, work_run
-from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.summary import attempt_lines
 
 
@@ -44,7 +43,6 @@ def _count(text: str) -> int:
 
 
 def _options(parser: argparse.ArgumentParser) -> None:
-    standard = DEFAULT_ROUTES["standard-code@1"]
     parser.add_argument(
         "--store",
         type=Path,
@@ -60,17 +58,17 @@ def _options(parser: argparse.ArgumentParser) -> None:
         help="most the gateway may spend this UTC calendar month, in USD; spend already "
         "recorded in the store's evidence, for every run, counts against it",
     )
-    parser.add_argument("--model", help=f"model for every task (default: {standard.model})")
-    parser.add_argument("--effort", help=f"effort for every task (default: {standard.effort})")
+    parser.add_argument("--model", help="model for every task, in place of its route's")
+    parser.add_argument("--effort", help="effort for every task, in place of its route's")
     parser.add_argument(
         "--max-turns",
         type=_count,
-        help=f"turns an attempt may take (default: {standard.max_turns})",
+        help="turns an attempt may take, in place of its route's",
     )
     parser.add_argument(
         "--max-output-tokens",
         type=_count,
-        help=f"output tokens a request may ask for (default: {standard.max_output_tokens})",
+        help="output tokens a request may ask for, in place of its route's",
     )
     parser.add_argument(
         "--ignore-damaged-evidence",
