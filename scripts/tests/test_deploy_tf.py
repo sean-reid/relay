@@ -18,10 +18,25 @@ def test_the_trust_policy_uses_only_exact_matches() -> None:
 def test_the_trust_policy_pins_audience_subject_workflow_and_repository_id() -> None:
     variables = re.findall(r'variable\s*=\s*"\$\{local\.ci_oidc_url\}:(\w+)"', ASSUME)
     assert variables == ["aud", "sub", "job_workflow_ref", "repository_id"]
-    assert '"repo:${var.ci_deploy_repository}:environment:production"' in ASSUME
+    assert '"${local.ci_subject_prefix}:environment:production"' in ASSUME
     assert '"${var.ci_deploy_repository}/.github/workflows/deploy.yml@refs/heads/main"' in ASSUME
     assert "[var.ci_deploy_repository_id]" in ASSUME
     assert 'actions = ["sts:AssumeRoleWithWebIdentity"]' in ASSUME
+
+
+def test_the_subject_prefix_is_the_repository_or_an_exact_override_with_no_wildcard() -> None:
+    variables = (PLATFORM / "variables.tf").read_text("utf-8")
+    block = variables[variables.index('variable "ci_deploy_subject_prefix"') :].split("\nvariable")[
+        0
+    ]
+    pattern = re.search(r'regex\("([^"]+)"', block)
+    assert pattern is not None
+    accepted = re.compile(pattern.group(1))
+    assert accepted.fullmatch("repo:owner/name")
+    assert accepted.fullmatch("repo:owner@123/name@456")
+    for refused in ("repo:owner/*", "repo:*", "owner/name", "repo:owner/name:ref:refs/heads/main"):
+        assert accepted.fullmatch(refused) is None
+    assert '"repo:${var.ci_deploy_repository}"' in TEXT
 
 
 def test_exactly_one_route_skips_the_authorizer_and_it_is_health() -> None:
