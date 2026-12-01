@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from relay_controller.held import MONTH_ACTOR, held_for_month
@@ -11,6 +11,7 @@ from relay_controller.loop_state import write_atomically
 from relay_controller.notices import Notice, Notifier
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
+from relay_domain.work import month_end
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import RequestTooLargeError, reservation_nanos
 from relay_store.control import ControlRecords
@@ -37,11 +38,6 @@ def least_request(routes: Mapping[str, Route]) -> int:
         except RequestTooLargeError:
             continue
     return min(found, default=0)
-
-
-def _next_month(now: datetime) -> datetime:
-    year, month = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
-    return datetime(year, month, 1, tzinfo=UTC)
 
 
 class MonthHold:
@@ -102,7 +98,7 @@ class MonthHold:
         if decided.changed:
             self._say(f"loop: {month_reason(month)}")
         self._announce(run.run_id, month, now)
-        return Hold(month_reason(month), _next_month(now))
+        return Hold(month_reason(month), month_end(now))
 
     def start(self, now: datetime) -> None:
         """Resume a store this hold paused when it may: a restart with a larger limit does."""
