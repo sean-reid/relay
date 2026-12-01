@@ -1,11 +1,21 @@
 """`next_work` against real loop cycles: it says work exactly when the next cycle takes a step."""
 
-from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from due_support import ShopProbe, agree
+from due_support import (
+    CRASH,
+    DAY,
+    ShopProbe,
+    agree,
+    fast_deadline,
+    month_hook,
+    on_request,
+    patient,
+    request,
+    submit_in_order,
+)
 from fake_github import Reply
 from held_out_support import submit_held_out
 from loop_support import Shop
@@ -14,37 +24,12 @@ from slice_support import GOOD, OWNER, T0, altered
 
 from bundle_fixture import seam
 from relay_controller.held import MONTH_ACTOR
-from relay_controller.holds import Hold
 from relay_controller.local import carry
 from relay_controller.loop_view import Viewer
-from relay_controller.scripted import Step
 from relay_domain.control import Wanted
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_domain.work import Due, Why, month_end
-
-CRASH = Step(crash=True)
-DAY = 86400.0
-
-
-def fast_deadline(run: dict[str, Any]) -> None:
-    run["execution"].update(deadline_hours=2, max_infrastructure_retries=2)
-
-
-def patient(run: dict[str, Any]) -> None:
-    run["execution"].update(deadline_hours=720, max_infrastructure_retries=2)
-
-
-def on_request(run: dict[str, Any]) -> None:
-    run["policy"]["publication"] = "on_request"
-
-
-def submit_in_order(shop: Shop, *names: str) -> list[str]:
-    return [shop.submit(name, at=T0 + timedelta(seconds=index)) for index, name in enumerate(names)]
-
-
-def request(shop: Shop, run_id: str, wanted: Wanted) -> None:
-    shop.backend.control.request(run_id, wanted, OWNER, shop.wall())
 
 
 @pytest.fixture
@@ -52,10 +37,6 @@ def probe(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> ShopProbe:
     found = ShopProbe(shop=shop)
     found.install(monkeypatch)
     return found
-
-
-def in_state(shop: Shop, run_id: str, state: RunState) -> Any:
-    return lambda: shop.state(run_id) is state
 
 
 def test_a_run_from_submission_to_a_pull_request(shop: Shop, probe: ShopProbe) -> None:
@@ -173,19 +154,6 @@ def test_a_paused_run_and_a_paused_store_wait_for_the_owner(shop: Shop, probe: S
     assert shop.state(other) is RunState.COMPLETED_WITH_PR
     assert shop.state(held) is RunState.COMPLETED_WITH_PR
     assert "owner" in probe.reasons()
-
-
-def month_hook(shop: Shop) -> Callable[[RunRecord, datetime], Hold | None]:
-    """Holds every carry but a verifying run's until the month ends while the store is paused by
-    the month limit, as the month's hold does."""
-
-    def hook(run: RunRecord, now: datetime) -> Hold | None:
-        held = shop.backend.control.store_control()
-        if run.state is RunState.VERIFYING or not (held.paused and held.changed_by == MONTH_ACTOR):
-            return None
-        return Hold("the month is spent", month_end(now))
-
-    return hook
 
 
 def test_a_store_held_for_the_month_publishes_but_starts_nothing(
