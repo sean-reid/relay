@@ -37,11 +37,14 @@ def deferred_until(
     hold: Hold, backend: Backend, run: RunRecord, now: datetime, store: StoreControl | None
 ) -> datetime:
     """When the loop looks at a held run again: the hold's end, or the deadline if that comes
-    first and is still ahead."""
+    first and is still ahead. While a pause that has not ended covers `now` the deadline moves
+    with it, so the hold's end is the answer."""
     if run.state not in EXPIRING:
         return hold.until
     hours = backend.inputs.manifest(run.input_revision).execution.deadline_hours
     questions = backend.records.questions(run.run_id)
     held = hold_spans(backend.records, run.run_id, store, now)
+    if any(start <= now and end is None for start, end in held.spans):
+        return hold.until
     deadline = deadline_with(run.submitted_at, hours, questions, now, held)
     return deadline if now < deadline < hold.until else hold.until
