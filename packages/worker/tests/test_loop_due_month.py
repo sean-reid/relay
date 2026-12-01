@@ -78,7 +78,7 @@ def test_queued_runs_wait_for_the_month_and_the_release_at_its_turn_is_work(
     assert "work" in probe.reasons()
     assert any(not cycle.steps for cycle in probe.log)
     assert len(machine.worked()) >= 2
-    assert machine.store.run(three[0]).state is not RunState.QUEUED
+    assert sum(machine.store.run(run).state is not RunState.QUEUED for run in three) >= 2
     assert month_of_hold(machine) in {"2026-11", TURN}
 
 
