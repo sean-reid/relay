@@ -10,7 +10,8 @@ import httpx2
 
 from relay_controller.messages import Message, join_link
 from relay_domain import pushover
-from relay_domain.pushover import MAX_REPLY, PUSHOVER, Notice, UndeliveredError
+from relay_domain.pushover import MAX_REPLY, Notice, UndeliveredError
+from relay_domain.pushover import PUSHOVER as PUSHOVER
 
 TOKEN_VARIABLE = "PUSHOVER_API_TOKEN"
 USER_VARIABLE = "PUSHOVER_USER_KEY"
