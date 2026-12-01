@@ -209,7 +209,7 @@ def test_a_cache_whose_item_was_deleted_is_written_over_without_losing_the_write
     store = DynamoLifecycle(dynamo)
     store.alerted(alert_of(10))
     dynamo.client.delete_item(
-        TableName=dynamo.table_name, Key={"pk": {"S": "STORE"}, "sk": {"S": "LIFECYCLE"}}
+        TableName=dynamo.table_name, Key={"pk": {"S": "LIFECYCLE"}, "sk": {"S": "LIFECYCLE"}}
     )
     beaten = store.beat(beat_of(70))
     assert (beaten.version, beaten.alert) == (0, None)
@@ -222,7 +222,7 @@ def test_a_cache_whose_item_was_replaced_by_another_instance_keeps_the_new_parts
     store = DynamoLifecycle(dynamo)
     store.beat(beat_of(10))
     dynamo.client.delete_item(
-        TableName=dynamo.table_name, Key={"pk": {"S": "STORE"}, "sk": {"S": "LIFECYCLE"}}
+        TableName=dynamo.table_name, Key={"pk": {"S": "LIFECYCLE"}, "sk": {"S": "LIFECYCLE"}}
     )
     other = DynamoLifecycle(DynamoRecords(dynamo.table_name, dynamodb))
     other.sleep(sleep_of(20), at(20))
