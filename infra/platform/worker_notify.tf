@@ -81,15 +81,14 @@ resource "aws_iam_role_policy" "notify_guardrails" {
 resource "aws_lambda_function" "notify" {
   count = local.worker_count
 
-  function_name                  = local.notify_name
-  role                           = aws_iam_role.notify[0].arn
-  runtime                        = var.api_runtime
-  handler                        = "relay_notify.handler.handle"
-  architectures                  = ["arm64"]
-  memory_size                    = 128
-  timeout                        = 20
-  reserved_concurrent_executions = 1
-  publish                        = true
+  function_name = local.notify_name
+  role          = aws_iam_role.notify[0].arn
+  runtime       = var.api_runtime
+  handler       = "relay_notify.handler.handle"
+  architectures = ["arm64"]
+  memory_size   = 128
+  timeout       = 20
+  publish       = true
 
   filename          = var.api_artifact.filename
   source_code_hash  = var.api_artifact.filename == null ? null : filebase64sha256(var.api_artifact.filename)
@@ -101,6 +100,7 @@ resource "aws_lambda_function" "notify" {
     variables = {
       RELAY_PUSHOVER_TOKEN_PARAMETER = local.pushover_token_parameter
       RELAY_PUSHOVER_USER_PARAMETER  = local.pushover_user_parameter
+      RELAY_LINK_PREFIX              = "${local.dashboard_origin}/"
     }
   }
 

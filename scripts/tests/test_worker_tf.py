@@ -429,10 +429,13 @@ def test_the_notify_role_reads_exactly_two_parameters_and_nothing_else() -> None
     assert "resources = [for" not in policy
 
 
-def test_the_notify_function_holds_parameter_names_not_values_and_runs_one_at_a_time() -> None:
+def test_the_notify_function_holds_parameter_names_not_values_and_only_the_dashboard_link_prefix() -> (
+    None
+):
     function = block("resource", "aws_lambda_function", "notify")
-    assert 'handler                        = "relay_notify.handler.handle"' in function
-    assert "reserved_concurrent_executions = 1" in function
+    assert 'handler       = "relay_notify.handler.handle"' in function
+    assert "reserved_concurrent_executions" not in function
+    assert 'RELAY_LINK_PREFIX              = "${local.dashboard_origin}/"' in function
     assert "RELAY_PUSHOVER_TOKEN_PARAMETER = local.pushover_token_parameter" in function
     assert "RELAY_PUSHOVER_USER_PARAMETER  = local.pushover_user_parameter" in function
     assert function.count(" = local.pushover_") == 2

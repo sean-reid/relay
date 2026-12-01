@@ -13,6 +13,7 @@ from relay_notify.service import Notifier
 TOKEN_PARAMETER = "RELAY_PUSHOVER_TOKEN_PARAMETER"
 USER_PARAMETER = "RELAY_PUSHOVER_USER_PARAMETER"
 BASE_URL = "RELAY_PUSHOVER_BASE_URL"
+LINK_PREFIX = "RELAY_LINK_PREFIX"
 
 
 @functools.cache
@@ -23,6 +24,7 @@ def notifier() -> Notifier:
         os.environ[TOKEN_PARAMETER],
         os.environ[USER_PARAMETER],
         base_url=os.environ.get(BASE_URL, PUSHOVER),
+        link_prefix=os.environ.get(LINK_PREFIX, ""),
     )
 
 

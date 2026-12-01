@@ -75,14 +75,14 @@ def test_a_notice_keeps_its_priority_and_link(pushover: Server, ssm: SSM) -> Non
                 "It failed.",
                 relay_kind="notice",
                 relay_urgent="true",
-                relay_link="https://x.example/r",
+                relay_link="https://relay.example.com/runs/r",
             )
         ]
     }
     with ssm[1]:
         notifier(ssm, pushover.base_url).process(event)
     (seen,) = pushover.seen
-    assert (seen.form["priority"], seen.form["url"]) == ("1", "https://x.example/r")
+    assert (seen.form["priority"], seen.form["url"]) == ("1", "https://relay.example.com/runs/r")
 
 
 def test_a_gzip_compressed_acceptance_is_an_acceptance(pushover: Server, ssm: SSM) -> None:
@@ -252,16 +252,30 @@ def test_the_entry_point_reads_its_parameter_names_and_address_from_the_environm
     monkeypatch.setenv(handler.TOKEN_PARAMETER, TOKEN_PARAMETER)
     monkeypatch.setenv(handler.USER_PARAMETER, USER_PARAMETER)
     monkeypatch.setenv(handler.BASE_URL, pushover.base_url)
+    monkeypatch.setenv(handler.LINK_PREFIX, "https://relay.example.com/")
     monkeypatch.setattr(boto3, "client", lambda *_, **__: ssm[0])
     handler.notifier.cache_clear()
     read_secrets(ssm[1])
     try:
         with ssm[1]:
-            handler.handle({"Records": [record("From the entry point", "ok")]}, None)
+            handler.handle(
+                {
+                    "Records": [
+                        record(
+                            "From the entry point",
+                            "ok",
+                            relay_kind="notice",
+                            relay_link="https://relay.example.com/runs/r",
+                        )
+                    ]
+                },
+                None,
+            )
     finally:
         handler.notifier.cache_clear()
     (seen,) = pushover.seen
     assert seen.form["title"] == "From the entry point"
+    assert seen.form["url"] == "https://relay.example.com/runs/r"
 
 
 def test_the_address_is_pushovers_unless_it_is_a_loopback_one(
@@ -275,3 +289,44 @@ def test_the_address_is_pushovers_unless_it_is_a_loopback_one(
     with pytest.raises(ValueError, match="fixed"):
         handler.handle({"Records": []})
     handler.notifier.cache_clear()
+
+
+def sent_with_link(pushover: Server, ssm: SSM, link: str, prefix: str) -> dict[str, str]:
+    read_secrets(ssm[1])
+    event = {
+        "Records": [record("t", "b", relay_kind="notice", relay_urgent="true", relay_link=link)]
+    }
+    with ssm[1]:
+        notifier(ssm, pushover.base_url, link_prefix=prefix).process(event)
+    (seen,) = pushover.seen
+    return seen.form
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.example/runs/r",
+        "https://relay.example.com.evil.example/runs/r",
+        "https://relay.example.com@evil.example/runs/r",
+        "http://relay.example.com/runs/r",
+    ],
+)
+def test_a_link_off_the_dashboard_is_dropped_and_the_notice_is_still_sent(
+    pushover: Server, ssm: SSM, link: str
+) -> None:
+    form = sent_with_link(pushover, ssm, link, "https://relay.example.com/")
+    assert "url" not in form
+    assert "url_title" not in form
+    assert (form["title"], form["priority"]) == ("t", "1")
+
+
+def test_a_link_on_the_dashboard_is_kept(pushover: Server, ssm: SSM) -> None:
+    form = sent_with_link(
+        pushover, ssm, "https://relay.example.com/runs/r", "https://relay.example.com/"
+    )
+    assert (form["url"], form["url_title"]) == ("https://relay.example.com/runs/r", "Open in relay")
+
+
+def test_with_no_prefix_every_link_is_dropped(pushover: Server, ssm: SSM) -> None:
+    form = sent_with_link(pushover, ssm, "https://relay.example.com/runs/r", "")
+    assert "url" not in form

@@ -38,8 +38,13 @@ def read_secrets(stubber: Stubber, times: int = 1) -> None:
             )
 
 
-def notifier(ssm: tuple[Any, Stubber], base_url: str) -> Notifier:
-    return Notifier(ssm[0], TOKEN_PARAMETER, USER_PARAMETER, base_url=base_url)
+LINK_PREFIX = "https://relay.example.com/"
+
+
+def notifier(ssm: tuple[Any, Stubber], base_url: str, link_prefix: str = LINK_PREFIX) -> Notifier:
+    return Notifier(
+        ssm[0], TOKEN_PARAMETER, USER_PARAMETER, base_url=base_url, link_prefix=link_prefix
+    )
 
 
 def record(subject: str | None, message: str, **attributes: str) -> dict[str, Any]:

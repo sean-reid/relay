@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -19,7 +20,8 @@ class Notifier:
     The token and user key are read from the two SSM parameters named at construction, on the first
     record, and kept for the life of this object. A refusal Pushover will always give is logged and
     dropped, and the next record reads the parameters again. Anything that may pass raises after
-    every record has been tried, so the topic retries the delivery.
+    every record has been tried, so the topic retries the delivery. A link that does not start
+    with `link_prefix` is left off the notice; with no prefix every link is.
     """
 
     def __init__(
@@ -29,8 +31,10 @@ class Notifier:
         user_parameter: str,
         *,
         base_url: str = PUSHOVER,
+        link_prefix: str = "",
         timeout: float = TIMEOUT_SECONDS,
     ) -> None:
+        self._prefix = link_prefix
         self._ssm = ssm
         self._names = (token_parameter, user_parameter)
         self._url = pushover.messages_url(base_url)
@@ -65,6 +69,8 @@ class Notifier:
         found = notice.read(
             topic.get("Subject"), topic["Message"], topic.get("MessageAttributes") or {}
         )
+        if found.link is not None and not (self._prefix and found.link.startswith(self._prefix)):
+            found = replace(found, link=None)
         token, user = self._credentials()
         deliver(self._url, pushover.form(token, user, found), self._timeout)
         log.info("a notice was delivered")
