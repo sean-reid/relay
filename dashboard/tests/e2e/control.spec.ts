@@ -40,7 +40,7 @@ test.beforeEach(async () => {
 
 const open = (page: Page, id: string) => signIn(page, `/runs/${id}`);
 
-test("pauses a running run: the request shows at once and the page follows the controller", async ({
+test("pauses a running run: the request shows at once and the page follows the controller @layout", async ({
   page,
 }, info) => {
   await page.clock.install();
@@ -123,7 +123,7 @@ test("resumes a run whose pause has not been applied yet", async ({ page }) => {
   expect((await sent[0]?.response())?.status()).toBe(202);
 });
 
-test("cancelling asks in place, Keep running closes it, and Cancel run records the request", async ({
+test("cancelling asks in place, Keep running closes it, and Cancel run records the request @layout", async ({
   page,
 }, info) => {
   await page.clock.install();
@@ -312,7 +312,7 @@ test("the keyboard alone reaches Pause, Cancel run and the prompt, and pauses", 
   await expect(control(page, "Cancel run")).toBeFocused();
 });
 
-test("a ready run is cancelled from its page", async ({ page }, info) => {
+test("a ready run is cancelled from its page @layout", async ({ page }, info) => {
   await page.clock.install();
   await open(page, ids.ready);
   await expect(state(page)).toContainText("ready");

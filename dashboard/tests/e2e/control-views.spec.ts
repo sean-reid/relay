@@ -40,7 +40,7 @@ const pauseAll = (page: Page) => page.getByRole("button", { name: "Pause all", e
 const resumeAll = (page: Page) => page.getByRole("button", { name: "Resume all", exact: true });
 const cards = (page: Page) => page.locator(".run-card");
 
-test("Pause all holds the Runs screen behind a banner, and Resume all lifts it", async ({
+test("Pause all holds the Runs screen behind a banner, and Resume all lifts it @layout", async ({
   page,
 }, info) => {
   const sent = posts(page, "/control/pause");
@@ -192,7 +192,7 @@ test("a double tap on Pause all and a held Enter each send one request", async (
   expect(resumed).toHaveLength(1);
 });
 
-test("a run whose last request cannot be read says so and offers no buttons", async ({
+test("a run whose last request cannot be read says so and offers no buttons @layout", async ({
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.damaged}`);
@@ -203,7 +203,7 @@ test("a run whose last request cannot be read says so and offers no buttons", as
   await expectAccessible(page);
 });
 
-test("a publishing run shows Publish on top and the controls apart below it", async ({
+test("a publishing run shows Publish on top and the controls apart below it @layout", async ({
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.publishing}`);

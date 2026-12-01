@@ -37,7 +37,7 @@ async function expectFirstCardOnScreen(page: Page): Promise<void> {
   expect((first?.y ?? height) + 60).toBeLessThan(height);
 }
 
-test("a month hold says why on Runs and on a run's page, with no way to resume", async ({
+test("a month hold says why on Runs and on a run's page, with no way to resume @layout", async ({
   page,
 }, info) => {
   await signIn(page);

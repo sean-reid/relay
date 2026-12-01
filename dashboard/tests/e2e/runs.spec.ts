@@ -91,7 +91,7 @@ test("a list of runs that all lack a summary has no accessibility violations", a
   await expectAccessible(page);
 });
 
-test("a long unbroken project name and blocker wrap without sideways scrolling", async ({
+test("a long unbroken project name and blocker wrap without sideways scrolling @layout", async ({
   page,
 }, info) => {
   const ids = await seedWide();
@@ -198,7 +198,7 @@ test("a poll leaves keyboard focus where it was, with or without new data", asyn
   expect(await focused()).toBe(key);
 });
 
-test("touch targets are at least 44 px", async ({ page }) => {
+test("touch targets are at least 44 px @layout", async ({ page }) => {
   await seedDefault();
   await signIn(page);
   const targets = page.locator("button, a.run-card, nav a");

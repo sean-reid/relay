@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -36,8 +37,9 @@ for support in (
 ):
     sys.path.insert(0, str(ROOT / support))
 
-import question_controls  # noqa: E402
+import scenarios  # noqa: E402
 import services  # noqa: E402
+import snapshot  # noqa: E402
 from controls import control_handler  # noqa: E402
 from idp_fixture import CLIENT_ID, SUB, FakeIdp, sign  # noqa: E402
 from publisher import Publisher  # noqa: E402
@@ -140,6 +142,7 @@ class Stack:
         self.month_limit: str | None = MONTH_LIMIT
         self.lock = threading.Lock()
         self.state: dict[str, Any] = {"seeded": None, "ids": {}}
+        self.snapshots: dict[str, snapshot.Snapshot] = {}
         self.servers: list[ThreadingHTTPServer] = []
         try:
             self._build()
@@ -299,26 +302,25 @@ class Stack:
             seeder.reset()
             assert self.publisher is not None
             self.publisher.reset()
-            ids: dict[str, Any] = {}
-            if name in ("default", "paged", "spend", "decisions", "unusable", "publish", "control"):
-                ids = seeder.default()
-            if name == "control":
-                ids |= seeder.controlled()
-            if name == "paged":
-                ids["archive"] = seeder.finished(60)
-            if name in ("spend", "decisions", "unusable"):
-                ids |= seeder.spend()
-            if name == "decisions":
-                ids["bulk"] = seeder.bulk(25)
-            if name == "unusable":
-                seeder.damaged()
-            ids |= question_controls.seed(seeder, name)
-            if name == "wide":
-                ids = {"wide": seeder.wide()}
-            if name == "long":
-                ids = {"long": seeder.long(30)}
-            if name == "long-large":
-                ids = {"long": seeder.long(450)}
+            kept = self.snapshots.pop(name, None)
+            if kept is not None and snapshot.fresh(kept, datetime.now(UTC)):
+                self.snapshots[name] = kept
+                snapshot.restore(kept, self.dynamodb, self.table, self.s3, self.evidence_bucket)
+                seeder.scripts.update(kept.scripts)
+                ids = dict(kept.ids)
+            else:
+                started = datetime.now(UTC)
+                ids = scenarios.build(seeder, name)
+                if name not in snapshot.UNSNAPSHOTTED:
+                    self.snapshots[name] = snapshot.take(
+                        self.dynamodb,
+                        self.table,
+                        self.s3,
+                        self.evidence_bucket,
+                        ids,
+                        seeder.scripts,
+                        started,
+                    )
             self.state = {"seeded": name, "ids": ids}
             return {"ids": ids}
 
