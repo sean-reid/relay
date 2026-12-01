@@ -16,7 +16,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from relay_domain.lifecycle import LifecycleRecord
 from relay_domain.work import NOT_HELD
 from relay_lifecycle.aws import Aws, clients
-from relay_lifecycle.connection import Store, open_store
+from relay_lifecycle.connection import Store, StoreClients, open_store, store_clients
 from relay_lifecycle.decide import (
     Clear,
     Decision,
@@ -45,12 +45,23 @@ FAILURES = (StoreError, ValueError, OSError, BotoCoreError)
 LOG = logging.getLogger("relay_lifecycle")
 
 
+_held: list[tuple[Aws, StoreClients]] = []
+
+
+def _clients() -> tuple[Aws, StoreClients]:
+    """The AWS clients, built once for the life of the execution environment."""
+    if not _held:
+        _held.append((clients(), store_clients(os.environ)))
+    return _held[0]
+
+
 def handle(event: Mapping[str, Any], context: Any) -> dict[str, Any]:
     source = event.get("source")
+    aws, held = _clients()
     return tick(
         os.environ,
-        clients(),
-        open_store(os.environ),
+        aws,
+        open_store(os.environ, held),
         datetime.now(UTC),
         source if source in SOURCES else "unknown",
     )
