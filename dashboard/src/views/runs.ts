@@ -1,5 +1,5 @@
 import { ApiError } from "../api/client.ts";
-import type { RunItem } from "../api/types.ts";
+import type { RunItem, WorkerStatus } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { relativeTime } from "../format.ts";
@@ -17,6 +17,8 @@ import { cardText } from "../runs/card.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 import { storeSwitch } from "./store-switch.ts";
+import { workerLine } from "../worker/line.ts";
+import { workerNote } from "./worker-note.ts";
 
 type Filter = "all" | GroupId;
 
@@ -66,6 +68,7 @@ export function runsScreen(ctx: Ctx): Screen {
   let error: unknown = null;
   let filter: Filter = "all";
   let updatedAt: number | null = null;
+  let worker: WorkerStatus | null = null;
   let lastGood: number | null = null;
   let disposed = false;
   const abort = new AbortController();
@@ -76,7 +79,8 @@ export function runsScreen(ctx: Ctx): Screen {
   const body = h("div", { class: "list" });
   const hold = h("div");
   const live = h("div", { class: "sr-only", role: "status", "aria-live": "polite" });
-  const el = h("div", { class: "screen" }, header.el, hold, chips, body, live);
+  const note = workerNote();
+  const el = h("div", { class: "screen" }, header.el, hold, note.el, chips, body, live);
   let focusKey: string | null = null;
   const everything = storeSwitch({
     api: ctx.api,
@@ -220,6 +224,7 @@ export function runsScreen(ctx: Ctx): Screen {
     if (disposed) return;
     try {
       renderHold();
+      note.show(workerLine(worker, runs, ctx.now()));
       renderChips();
       renderBody();
     } catch (failure) {
@@ -231,12 +236,14 @@ export function runsScreen(ctx: Ctx): Screen {
   const tick = async (): Promise<void> => {
     try {
       const token = everything.begin();
-      const [page, switched] = await Promise.all([
+      const [page, switched, status] = await Promise.all([
         ctx.api.runs(null, abort.signal),
         ctx.api.storeControl(abort.signal).catch(() => undefined),
+        ctx.api.worker(abort.signal).catch(() => null),
       ]);
       if (disposed) return;
       everything.read(token, switched);
+      worker = status;
       runs = mergeRuns(page.items, runs ?? []);
       if (!loadedMore) next = page.next;
       error = null;
