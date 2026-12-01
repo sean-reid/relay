@@ -1,30 +1,21 @@
 """Where a message goes: a channel sends it, or says why it could not."""
 
-import ipaddress
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
-from urllib.parse import urlsplit
 
 import httpx2
 
 from relay_controller.messages import Message, join_link
+from relay_domain import pushover
+from relay_domain.pushover import MAX_REPLY, PUSHOVER, Notice, UndeliveredError
 
-PUSHOVER = "https://api.pushover.net"
-ENDPOINT = "/1/messages.json"
 TOKEN_VARIABLE = "PUSHOVER_API_TOKEN"
 USER_VARIABLE = "PUSHOVER_USER_KEY"
 DASHBOARD_VARIABLE = "RELAY_DASHBOARD_URL"
-LINK_TITLE = "Open in relay"
 TIMEOUT_SECONDS = 5.0
-MAX_TITLE = 250
-MAX_BODY = 1024
-MAX_URL = 512
-MAX_REPLY = 65536
-MIN_RETRY_AFTER = 1
-MAX_RETRY_AFTER = 3600
 REFUSED = "ChannelRefused"
 FAILED = "ChannelError"
 
@@ -90,19 +81,6 @@ class _Result:
     failure: str | None = None
 
 
-def _loopback(base_url: str) -> bool:
-    try:
-        parts = urlsplit(base_url)
-        host = parts.hostname
-        return (
-            parts.scheme in ("http", "https")
-            and host is not None
-            and (host == "localhost" or ipaddress.ip_address(host).is_loopback)
-        )
-    except ValueError:
-        return False
-
-
 class PushoverChannel:
     """Pushes a message to the owner's phone with one HTTPS POST to Pushover.
 
@@ -122,13 +100,11 @@ class PushoverChannel:
         post: Post = _post,
         timeout: float = TIMEOUT_SECONDS,
     ) -> None:
-        if base_url != PUSHOVER and not _loopback(base_url):
-            raise ValueError("the Pushover address is fixed")
+        self._url = pushover.messages_url(base_url)
         if dashboard is not None:
             join_link(dashboard, "/")
         self._token = token
         self._user = user
-        self._url = f"{base_url.rstrip('/')}{ENDPOINT}"
         self._dashboard = dashboard
         self._post = post
         self._timeout = timeout
@@ -168,63 +144,41 @@ class PushoverChannel:
         return result
 
     def _form(self, message: Message) -> dict[str, str]:
-        link = None
-        if message.link is not None and self._dashboard is not None:
-            link = join_link(self._dashboard, message.link)
-        if (
-            not message.body
-            or len(message.title) > MAX_TITLE
-            or len(message.body) > MAX_BODY
-            or len(link or "") > MAX_URL
-        ):
-            raise ChannelError("the message is outside Pushover's limits", permanent=True)
-        form = {
-            "token": self._token,
-            "user": self._user,
-            "title": message.title,
-            "message": message.body,
-            "priority": "1" if message.urgent else "0",
-        }
-        if link is not None:
-            form["url"] = link
-            form["url_title"] = LINK_TITLE
-        return form
+        notice = notice_of(message, self._dashboard)
+        failure = refusal_of(lambda: pushover.check_limits(notice))
+        if failure is not None:
+            raise failure
+        return pushover.form(self._token, self._user, notice)
+
+
+def notice_of(message: Message, dashboard: str | None) -> Notice:
+    """`message` as the phone gets it; its link, a path, is opened on `dashboard` when there is one."""
+    link = None
+    if message.link is not None and dashboard is not None:
+        link = join_link(dashboard, message.link)
+    return Notice(message.title, message.body, message.urgent, link)
+
+
+def refusal_of(check: Callable[[], object]) -> ChannelError | None:
+    """The `ChannelError` for what `check` raises as `UndeliveredError`, or None. Raised by the caller,
+    so the error carries no cause."""
+    try:
+        check()
+    except UndeliveredError as error:
+        return ChannelError(str(error), retry_after=error.retry_after, permanent=error.permanent)
+    return None
 
 
 def _judge(response: httpx2.Response) -> None:
-    status = response.status_code
-    if status == 200:
-        if _accepted(response):
-            return
-        raise ChannelError("Pushover sent a reply that is not an acceptance")
-    if status == 429 or status >= 500:
-        raise ChannelError(
-            f"Pushover could not take the message ({status})",
-            retry_after=_retry_after(response),
+    failure = refusal_of(
+        lambda: pushover.judge(
+            response.status_code,
+            response.content[: MAX_REPLY + 1],
+            response.headers.get("Retry-After"),
         )
-    if 400 <= status < 500:
-        raise ChannelError(f"Pushover refused the message ({status})", permanent=True)
-    raise ChannelError(f"Pushover answered with {status}", permanent=True)
-
-
-def _accepted(response: httpx2.Response) -> bool:
-    if len(response.content) > MAX_REPLY:
-        return False
-    try:
-        body = response.json()
-    except ValueError:
-        return False
-    return isinstance(body, dict) and type(body.get("status")) is int and body["status"] == 1
-
-
-def _retry_after(response: httpx2.Response) -> float | None:
-    """The wait in seconds the header asks for, 1 to 3600; anything else is no hint."""
-    raw = response.headers.get("Retry-After", "").strip()
-    if raw.isascii() and raw.isdigit() and len(raw) <= 4:
-        seconds = int(raw)
-        if MIN_RETRY_AFTER <= seconds <= MAX_RETRY_AFTER:
-            return float(seconds)
-    return None
+    )
+    if failure is not None:
+        raise failure
 
 
 def pushover_from_environment(env: Mapping[str, str]) -> PushoverChannel | None:
