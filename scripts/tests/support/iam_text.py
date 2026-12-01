@@ -63,6 +63,8 @@ def _resource(text: str) -> tuple[str, str, str]:
         found := re.fullmatch(r"\$\{aws_dynamodb_table\.main\.arn\}/index/([\w*]+)", text)
     ) is not None:
         return ("dynamodb", "index", found.group(1))
+    if text == "aws_sns_topic.owner.arn":
+        return ("sns", "owner", "")
     if text == "aws_dynamodb_table.main.arn":
         return ("dynamodb", "table", "")
     bucket = re.fullmatch(r'\$?\{?aws_s3_bucket\.data\["(\w+)"\]\.arn\}?(?:/(.*))?', text)
@@ -90,7 +92,7 @@ def _conditions(part: str, known: dict[str, tuple[str, ...]]) -> tuple[Condition
 
 
 def statements(text: str | None = None) -> list[Statement]:
-    """The table and bucket statements of the worker's own policy document, in file order."""
+    """The table, bucket and topic statements of the worker's own policy document, in file order."""
     text = WORKER_IAM.read_text("utf-8") if text is None else text
     start = text.index('data "aws_iam_policy_document" "worker"')
     body = text[start:].split("\n}\n")[0]
@@ -100,7 +102,7 @@ def statements(text: str | None = None) -> list[Statement]:
         sid = re.search(r'sid\s*=\s*"(\w+)"', part)
         assert sid
         actions = frozenset(re.findall(r'"([^"]+)"', _list(part, "actions")))
-        if not all(action.startswith(("dynamodb:", "s3:")) for action in actions):
+        if not all(action.startswith(("dynamodb:", "s3:", "sns:")) for action in actions):
             continue
         found.append(
             Statement(
