@@ -174,6 +174,17 @@ variable "ci_deploy_repository" {
   }
 }
 
+variable "ci_deploy_subject_prefix" {
+  description = "Start of the subject GitHub puts in this repository's tokens, from `gh api repos/OWNER/NAME/actions/oidc/customization/sub --jq .sub_claim_prefix`. A repository with immutable subjects reports repo:OWNER@ID/NAME@ID. Empty means repo:OWNER/NAME."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ci_deploy_subject_prefix == "" || can(regex("^repo:[A-Za-z0-9-]+(@[0-9]+)?/[A-Za-z0-9._-]+(@[0-9]+)?$", var.ci_deploy_subject_prefix))
+    error_message = "ci_deploy_subject_prefix must look like repo:OWNER/NAME or repo:OWNER@ID/NAME@ID, with no wildcard."
+  }
+}
+
 variable "ci_deploy_repository_id" {
   description = "Numeric id of ci_deploy_repository, from `gh api repos/OWNER/NAME --jq .id`. It survives a rename of the repository, so a new repository under the old name cannot assume the role."
   type        = string
