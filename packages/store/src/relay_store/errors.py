@@ -108,3 +108,15 @@ class LoopLockTimeError(StoreError):
 
 class DamagedLoopLockError(StoreError):
     pass
+
+
+class LifecycleTimeError(StoreError):
+    """A write to the lifecycle record is dated before its last write by more than the bound."""
+
+
+class LifecycleRaceError(StoreError):
+    """Other writers kept changing the lifecycle record; nothing was written and a retry is safe."""
+
+
+class DamagedLifecycleError(StoreError):
+    pass

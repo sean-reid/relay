@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -83,3 +84,15 @@ def is_stored(records: Records) -> bool:
         return record_path(records).exists()
     assert isinstance(records, DynamoRecords)
     return records._get("STORE", "LOOP_LOCK", 1e12) is not None
+
+
+def snapshot(records: Records, run_id: str) -> tuple[Any, ...]:
+    return (
+        records.run(run_id),
+        records.runs(),
+        records.events(run_id),
+        records.tasks(run_id),
+        records.pending_questions(),
+        records.summaries([run_id]),
+        records.publish_request(run_id),
+    )
