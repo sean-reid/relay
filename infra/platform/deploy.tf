@@ -1,5 +1,6 @@
 locals {
   ci_deploy          = var.ci_deploy_repository != ""
+  ci_subject_prefix  = var.ci_deploy_subject_prefix != "" ? var.ci_deploy_subject_prefix : "repo:${var.ci_deploy_repository}"
   ci_oidc_url        = "token.actions.githubusercontent.com"
   ci_create_provider = local.ci_deploy && !var.ci_oidc_provider_exists
   ci_provider_arn = (
@@ -42,7 +43,7 @@ data "aws_iam_policy_document" "ci_deploy_assume" {
     condition {
       test     = "StringEquals"
       variable = "${local.ci_oidc_url}:sub"
-      values   = ["repo:${var.ci_deploy_repository}:environment:production"]
+      values   = ["${local.ci_subject_prefix}:environment:production"]
     }
 
     condition {
