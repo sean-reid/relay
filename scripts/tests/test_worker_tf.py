@@ -92,7 +92,7 @@ def test_the_instance_has_no_key_requires_tokens_and_stops_on_shutdown() -> None
     assert re.search(r'http_tokens\s*=\s*"required"', instance)
     assert re.search(r"http_put_response_hop_limit\s*=\s*1\b", instance)
     assert re.search(r'instance_initiated_shutdown_behavior\s*=\s*"stop"', instance)
-    assert "ignore_changes = [ami, user_data]" in instance
+    assert "ignore_changes = [ami, user_data, associate_public_ip_address]" in instance
     assert re.search(r"root_block_device\s*{[^}]*encrypted\s*=\s*true", instance)
     assert re.search(r"root_block_device\s*{[^}]*volume_size\s*=\s*8\b", instance)
 
