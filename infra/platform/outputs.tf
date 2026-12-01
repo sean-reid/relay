@@ -14,7 +14,7 @@ output "dashboard_url" {
 }
 
 output "dashboard_cname_target" {
-  description = "Where the dashboard_domain CNAME record points."
+  description = "Where the CNAME record for the custom host name points."
   value       = aws_cloudfront_distribution.dashboard.domain_name
 }
 

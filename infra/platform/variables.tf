@@ -126,8 +126,8 @@ variable "dashboard_domain" {
   default     = ""
 
   validation {
-    condition     = var.dashboard_domain == "" || (length(var.dashboard_domain) <= 64 && can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.dashboard_domain)))
-    error_message = "dashboard_domain must be a host name of at least two lowercase labels, up to 64 characters, with no scheme and no trailing dot."
+    condition     = var.dashboard_domain == "" || (length(var.dashboard_domain) <= 64 && can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.dashboard_domain)) && !can(regex("^[0-9.]+$", var.dashboard_domain)))
+    error_message = "dashboard_domain must be a host name of at least two lowercase labels, up to 64 characters, with no scheme and no trailing dot, and not an IP address."
   }
 }
 
