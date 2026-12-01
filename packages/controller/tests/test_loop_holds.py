@@ -9,7 +9,7 @@ from loop_support import START, Shop
 
 import relay_controller.loop as loop_module
 from bundle_fixture import seam
-from relay_controller.held import NOT_HELD
+from relay_controller.held import MONTH_ACTOR, NOT_HELD
 from relay_controller.holds import Hold
 from relay_controller.local import _Session, carry
 from relay_controller.stopping import stop_due
@@ -114,6 +114,21 @@ def test_a_hold_never_sleeps_past_the_deadline(shop: Shop) -> None:
         before_carry=hook,
     )
     assert shop.wall.slept == [3600.0]
+
+
+def test_a_hold_during_a_month_pause_sleeps_to_its_end_and_not_to_a_deadline_that_moves(
+    shop: Shop,
+) -> None:
+    run_id = shop.submit("one", slow)
+    shop.backend.control.set_store(True, MONTH_ACTOR, START)
+    hook = holding(run_id, until=START + FAR)
+    shop.loop(
+        stop=lambda: bool(shop.wall.slept),
+        once=False,
+        interval=FAR.total_seconds(),
+        before_carry=hook,
+    )
+    assert shop.wall.slept == [FAR.total_seconds()]
 
 
 def test_a_hold_that_has_already_ended_does_not_hold(shop: Shop) -> None:

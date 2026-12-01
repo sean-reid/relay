@@ -120,6 +120,14 @@ class Sender:
             if not self._deliver(message):
                 return
 
+    def settled(self, due: Collection[Message]) -> bool:
+        """Whether nothing is left that a later cycle would send or record: every message in `due`
+        is closed, as sent, refused or damaged, and no send waits for its record. A sender stopped
+        by refusals sends nothing more, so it is settled."""
+        if self._stopped:
+            return True
+        return not self._unrecorded and all(message.key in self._closed for message in due)
+
     def _flush(self) -> bool:
         """Record the sends whose record failed; False if one still fails."""
         for key, (kind, at) in list(self._unrecorded.items()):

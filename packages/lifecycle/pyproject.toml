@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-lifecycle"
+dynamic = ["version"]
+description = "Starts the worker machine when the store has work"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "relay-store",
+]
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+relay-store = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_lifecycle"]
+
+[tool.hatch.version]
+source = "regex"
+path = "../../version.txt"
+pattern = '(?P<version>\S+)'
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "../../version.txt" }]

@@ -15,28 +15,25 @@ def role_text(name: str) -> str:
 
 def test_the_worker_role_reads_no_github_parameter_and_names_its_secrets_one_by_one() -> None:
     assert "github" not in WORKER_IAM.replace("InvokeGitHubTokenFunction", "")
+    assert "secrets/github" not in WORKER_IAM
     assert "/relay/secrets/*" not in ALL
-    assert "secrets" not in re.findall(r"for prefix in \[([^\]]*)\]", WORKER_IAM)[0]
-    named = re.findall(r'"(/relay/secrets/[a-z-]+)"', WORKER_IAM)
-    assert named == [
-        "/relay/secrets/provider-api-key",
-        "/relay/secrets/pushover-api-token",
-        "/relay/secrets/pushover-user-key",
-    ]
+    assert "secrets/*" not in WORKER_IAM
+    arns = WORKER_IAM[WORKER_IAM.index("worker_parameter_arns = concat(") :].split("\n  )\n")[0]
+    assert "secrets" not in re.findall(r"for prefix in \[([^\]]*)\]", arns)[0]
+    named = re.findall(r'^\s*"\$\{local\.worker_parameters\}/secrets/([\w-]+)",$', arns, re.M)
+    assert named == ["provider-api-key", "pushover-api-token", "pushover-user-key"]
     read = statements(block("data", POLICY, "worker"))["ReadRelayParameters"]
     assert "resources = local.worker_parameter_arns" in read
     assert "ssm:GetParameter" in read
 
 
-def test_the_worker_role_may_invoke_the_function_and_its_alias_and_nothing_more_of_it() -> None:
+def test_the_worker_role_may_invoke_the_live_alias_and_nothing_more_of_it() -> None:
     invoke = statements(block("data", POLICY, "worker"))["InvokeGitHubTokenFunction"]
     assert grants(block("data", POLICY, "worker"))["InvokeGitHubTokenFunction"] == {
         "lambda:InvokeFunction"
     }
-    assert (
-        resources(invoke)
-        == "[aws_lambda_function.broker[0].arn, aws_lambda_alias.broker_live[0].arn]"
-    )
+    assert resources(invoke) == "[aws_lambda_alias.broker_live[0].arn]"
+    assert "aws_lambda_function.broker" not in invoke
 
 
 def test_the_broker_role_has_exactly_these_grants() -> None:

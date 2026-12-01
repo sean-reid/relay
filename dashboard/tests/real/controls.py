@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import question_controls
+import worker_state
 
 from relay_domain.events import Actor, ActorKind
 
@@ -68,6 +69,9 @@ def control_handler(stack: Any, ready: dict[str, str]) -> type[BaseHTTPRequestHa
             asked = question_controls.route(stack.seeder, path, body)
             if asked is not None:
                 return asked
+            worker = worker_state.route(stack.seeder, path, body)
+            if worker is not None:
+                return worker
             if path == "/publisher/act":
                 assert stack.publisher is not None
                 return stack.publisher.act()

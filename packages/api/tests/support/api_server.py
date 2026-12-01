@@ -18,6 +18,7 @@ from bundle_fixture import Bundle
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
 from relay_api.guard import REQUEST_SECONDS
+from relay_api.nudge import Nudge, nothing
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
 
@@ -33,6 +34,7 @@ def make_app(
     client_ids: tuple[str, ...] = (CLIENT_ID,),
     request_seconds: float = REQUEST_SECONDS,
     month_limit_usd: str | None = None,
+    nudge: Nudge = nothing,
 ) -> FastAPI:
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
     return create_app(
@@ -40,10 +42,12 @@ def make_app(
         cloud.inputs,
         cloud.evidence,
         cloud.control,
+        cloud.lifecycle,
         auth,
         "test",
         request_seconds=request_seconds,
         month_limit_usd=month_limit_usd,
+        nudge=nudge,
     )
 
 

@@ -81,4 +81,5 @@ def answer(
         Actor(kind=ActorKind.OWNER, id=owner.subject),
         datetime.now(UTC),
     )
+    stores.nudge()
     return {"question": given.question.model_dump(mode="json"), "drops": given.drops}

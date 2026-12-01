@@ -1,0 +1,288 @@
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from control_fixture import damage_store_control
+from idp_fixture import FakeIdp
+from lifecycle_fixture import damage as damage_lifecycle
+from local_api import local_api, local_app, local_backend
+
+from api_server import READ_ONLY, WRITE_ONLY, access_token, call, serve
+from relay_domain.events import Actor, ActorKind
+from relay_domain.held import MONTH_ACTOR
+from relay_domain.lifecycle import (
+    Alert,
+    AlertKind,
+    Beat,
+    HostUpdate,
+    Parked,
+    Sleep,
+    Stopped,
+    Why,
+)
+from relay_store.backend import Backend
+from relay_store.dynamo import DynamoRecords
+from relay_store.dynamo_control import DynamoControl
+from relay_store.dynamo_lifecycle import DynamoLifecycle
+
+OWNER = Actor(kind=ActorKind.OWNER, id="owner")
+EMPTY: dict[str, Any] = dict.fromkeys(("since", "step", "wake_at", "reason", "last_seen", "alert"))
+STORES = [
+    "file",
+    pytest.param("dynamodb", marks=pytest.mark.docker),
+]
+
+
+def ago(**delta: float) -> datetime:
+    return datetime.now(UTC) - timedelta(**delta)
+
+
+def stamp(when: datetime) -> str:
+    return when.isoformat().replace("+00:00", "Z")
+
+
+def beat(at: datetime, **options: Any) -> Beat:
+    options.setdefault("step", "carry")
+    return Beat(at=at, host="machine-1", started_at=ago(hours=1), cycle=3, boot="b-1", **options)
+
+
+def sleep(slept_at: datetime, wake_at: datetime | None = None, parked: int = 0) -> Sleep:
+    return Sleep(
+        slept_at=slept_at,
+        wake_at=wake_at,
+        cutover_at=ago(days=1),
+        parked=tuple(
+            Parked(run_id=f"{i + 1:064d}", version=i, why=Why.HOLD) for i in range(parked)
+        ),
+        release="v1.4.0",
+        limit_usd="40.00",
+        status=0,
+        host_update=HostUpdate.OK,
+    )
+
+
+@pytest.fixture(params=STORES)
+def served(
+    request: pytest.FixtureRequest, tmp_path: Path, idp: FakeIdp
+) -> Iterator[tuple[str, Backend]]:
+    if request.param == "file":
+        with local_api(tmp_path / "store", idp) as (url, backend, _):
+            yield url, backend
+        return
+    dynamo = DynamoRecords(request.getfixturevalue("table"), request.getfixturevalue("dynamodb"))
+    backend, store = local_backend(tmp_path / "store")
+    backend = replace(
+        backend,
+        records=dynamo,
+        control=DynamoControl(dynamo),
+        lifecycle=DynamoLifecycle(dynamo),
+    )
+    with serve(local_app(backend, store, idp)) as url:
+        yield url, backend
+
+
+def worker(api: str, idp: FakeIdp) -> dict[str, Any]:
+    response = call(api, idp, "GET", "/worker")
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def test_a_store_no_worker_has_touched_is_none(served: tuple[str, Backend], idp: FakeIdp) -> None:
+    api, _ = served
+    assert worker(api, idp) == {"state": "none", **EMPTY}
+
+
+def test_a_fresh_beat_in_a_step_is_working_since_the_loop_started(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    at = ago(seconds=30)
+    written = backend.lifecycle.beat(beat(at))
+    assert written.beat is not None
+    assert worker(api, idp) == {
+        "state": "working",
+        **EMPTY,
+        "since": stamp(written.beat.started_at),
+        "step": "carry",
+    }
+
+
+def test_a_fresh_beat_between_steps_is_working_without_a_step(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=5), step=None))
+    body = worker(api, idp)
+    assert (body["state"], body["step"]) == ("working", None)
+
+
+def test_a_beat_older_than_three_minutes_is_silent_since_it_was_seen(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    at = ago(minutes=3, seconds=10)
+    backend.lifecycle.beat(beat(at))
+    assert worker(api, idp) == {"state": "silent", **EMPTY, "last_seen": stamp(at)}
+
+
+def test_a_beat_that_stopped_on_request_is_silent_even_when_fresh(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    at = ago(seconds=10)
+    backend.lifecycle.beat(beat(at, step=None, stopped=Stopped.REQUEST))
+    assert worker(api, idp) == {"state": "silent", **EMPTY, "last_seen": stamp(at)}
+
+
+def test_a_beat_that_stopped_idle_is_asleep_until_it_is_three_minutes_old_then_silent(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    old = ago(minutes=3, seconds=10)
+    backend.lifecycle.beat(beat(old, step=None, stopped=Stopped.IDLE))
+    assert worker(api, idp) == {"state": "silent", **EMPTY, "last_seen": stamp(old)}
+    at = ago(seconds=10)
+    backend.lifecycle.beat(beat(at, step=None, stopped=Stopped.IDLE))
+    assert worker(api, idp) == {
+        "state": "asleep",
+        **EMPTY,
+        "since": stamp(at),
+        "reason": "idle",
+    }
+
+
+def test_a_live_beat_after_a_sleep_wins_and_one_before_it_does_not(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.beat(beat(ago(seconds=20)))
+    assert worker(api, idp)["state"] == "working"
+    backend.lifecycle.woke(ago(minutes=1))
+    backend.lifecycle.sleep(sleep(ago(seconds=5)), ago(seconds=5))
+    backend.lifecycle.beat(beat(ago(seconds=30)))
+    assert worker(api, idp)["state"] == "asleep"
+
+
+def test_a_lifecycle_record_that_cannot_be_read_is_none(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=5)))
+    damage_lifecycle(backend.records)
+    assert worker(api, idp) == {"state": "none", **EMPTY}
+
+
+def test_a_sleep_with_a_wake_time_is_asleep_for_idle(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept, wake = ago(minutes=2), datetime.now(UTC) + timedelta(hours=2)
+    backend.lifecycle.sleep(sleep(slept, wake), slept)
+    assert worker(api, idp) == {
+        "state": "asleep",
+        **EMPTY,
+        "since": stamp(slept),
+        "wake_at": stamp(wake),
+        "reason": "idle",
+    }
+
+
+def test_a_sleep_with_nothing_parked_and_no_wake_time_is_idle(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    body = worker(api, idp)
+    assert (body["state"], body["reason"], body["wake_at"]) == ("asleep", "idle", None)
+
+
+def test_a_sleep_with_runs_parked_and_no_wake_time_waits_for_the_owner(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept, parked=2), slept)
+    assert worker(api, idp)["reason"] == "owner"
+
+
+def test_a_sleep_while_the_owner_holds_the_store_waits_for_the_owner(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.control.set_store(True, OWNER, ago(minutes=1))
+    assert worker(api, idp)["reason"] == "owner"
+
+
+def test_a_sleep_while_the_month_limit_holds_the_store_is_month(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept, datetime.now(UTC) + timedelta(days=3)), slept)
+    backend.control.set_store(True, MONTH_ACTOR, ago(minutes=1))
+    body = worker(api, idp)
+    assert (body["state"], body["reason"]) == ("asleep", "month")
+
+
+def test_a_month_hold_from_an_earlier_month_is_not_a_hold(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept, datetime.now(UTC) + timedelta(hours=1)), slept)
+    backend.control.set_store(True, MONTH_ACTOR, ago(days=70))
+    assert worker(api, idp)["reason"] == "idle"
+
+
+def test_a_store_control_that_cannot_be_read_counts_as_a_hold(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.control.set_store(True, OWNER, ago(minutes=1))
+    damage_store_control(backend.records)
+    assert worker(api, idp)["reason"] == "owner"
+
+
+def test_a_sleep_decides_over_the_beat_written_after_it(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.beat(beat(ago(seconds=20), step=None, stopped=Stopped.IDLE))
+    assert worker(api, idp)["state"] == "asleep"
+
+
+def test_an_alert_is_reported_with_its_kind_and_time_and_nothing_else(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    at = ago(minutes=4)
+    backend.lifecycle.beat(beat(ago(minutes=10)))
+    backend.lifecycle.alerted(Alert(kind=AlertKind.NO_HEARTBEAT, at=at, key="beat-1"))
+    body = worker(api, idp)
+    assert body["state"] == "silent"
+    assert body["alert"] == {"kind": "no_heartbeat", "at": stamp(at)}
+    assert "machine-1" not in str(body)
+    assert "b-1" not in str(body)
+
+
+def test_the_route_needs_the_read_scope_and_a_caller(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, _ = served
+    assert call(api, idp, "GET", "/worker", token=access_token(idp, READ_ONLY)).status_code == 200
+    assert call(api, idp, "GET", "/worker", token=access_token(idp, WRITE_ONLY)).status_code == 403
+    bare = call(api, idp, "GET", "/worker", headers={"Authorization": "Bearer nonsense"})
+    assert bare.status_code == 401
