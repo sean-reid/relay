@@ -79,7 +79,7 @@ def damage(records: Records, text: str = "{not json") -> None:
         record_path(records).write_text(text)
         return
     assert isinstance(records, DynamoRecords)
-    item = records._get("STORE", "LIFECYCLE", 1e12)
+    item = records._get("LIFECYCLE", "LIFECYCLE", 1e12)
     assert item is not None
     item["record"] = {"S": text}
     records.client.put_item(TableName=records.table_name, Item=item)
@@ -92,7 +92,7 @@ def delete(records: Records) -> None:
         return
     assert isinstance(records, DynamoRecords)
     records.client.delete_item(
-        TableName=records.table_name, Key={"pk": {"S": "STORE"}, "sk": {"S": "LIFECYCLE"}}
+        TableName=records.table_name, Key={"pk": {"S": "LIFECYCLE"}, "sk": {"S": "LIFECYCLE"}}
     )
 
 
@@ -100,7 +100,7 @@ def stored_text(records: Records) -> str:
     if isinstance(records, LocalStore):
         return record_path(records).read_text()
     assert isinstance(records, DynamoRecords)
-    item = records._get("STORE", "LIFECYCLE", 1e12)
+    item = records._get("LIFECYCLE", "LIFECYCLE", 1e12)
     assert item is not None
     return item["record"]["S"]
 
