@@ -1,13 +1,11 @@
 """The controller process: work every live run one step at a time and publish the ones that pass."""
 
-import contextlib
-import fcntl
 import os
 import sys
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field, replace
+import time
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from relay_controller.autopublish import AUTOMATIC
 from relay_controller.busy import RunBusyError
@@ -15,13 +13,15 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
-from relay_controller.heartbeat import Beacon
+from relay_controller.heartbeat import Beacon, Heartbeat, boot_id
 from relay_controller.heartbeat_limits import CarryLimits
 from relay_controller.held import deadline_with, hold_spans
 from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.idling import IdleExit, Idling
 from relay_controller.local import carry
 from relay_controller.loop_control import Owner, control_key
+from relay_controller.loop_cycle import Cycle, Judged, exclusive, pause_after
 from relay_controller.loop_due import month_of, with_stop_due
 from relay_controller.loop_listing import list_runs
 from relay_controller.loop_state import LoopState
@@ -57,33 +57,6 @@ def _log(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
-@contextlib.contextmanager
-def _held(path: Path) -> Iterator[None]:
-    """The loop lock: a second loop on the store fails at once. The lock dies with the process."""
-    with path.open("ab") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ControllerError(
-                f"another controller loop is already working this store ({path} is held)"
-            ) from None
-        try:
-            yield
-        finally:
-            fcntl.flock(file, fcntl.LOCK_UN)
-
-
-@dataclass
-class _Cycle:
-    progress: bool = False
-    wakes: list[datetime] = field(default_factory=list)
-    last: str = "nothing to do"
-    listed: bool = True
-    live: set[str] = field(default_factory=set)
-    views: dict[str, tuple[RunRecord, RunView]] = field(default_factory=dict)
-    stale: set[str] = field(default_factory=set)
-
-
 def run_loop(
     backend: Backend,
     make_worker: Callable[[Workspace], Worker],
@@ -103,6 +76,9 @@ def run_loop(
     say: Callable[[str], None] = _log,
     before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
     channel: Channel | None = None,
+    idle: IdleExit | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+    on_beat: Callable[[Heartbeat], None] | None = None,
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
@@ -114,10 +90,15 @@ def run_loop(
     raises fails that run's step. With a `channel` the loop tells the owner's phone what needs
     him, once each, at most two messages a cycle. Returns 0 after a clean stop; a second loop
     on the store, or an unreadable state file, raises `ControllerError`.
+
+    With `idle` the loop returns `IDLE` once it has had nothing to do for as long as `idle` says,
+    after `idle.flush` and a heartbeat marked stopped for idleness and `idle.record`; when that
+    record cannot be written it returns `NOT_RECORDED` instead. `on_beat` hears every heartbeat
+    the loop writes.
     """
     if not 0 < interval < float("inf"):
         raise ControllerError("the interval must be more than zero seconds")
-    with _held(backend.scratch.loop_lock()):
+    with exclusive(backend.scratch.loop_lock()):
         state = LoopState.open(
             backend.scratch.root, clock(), lambda: _latest_publishing(backend), say
         )
@@ -137,10 +118,16 @@ def run_loop(
             say,
             before_carry,
             channel,
+            on_beat,
         )
+        idling = None if idle is None or once else Idling(idle, monotonic, say)
         while True:
             cycle = loop.cycle()
-            pause = 0.0 if once else _pause(cycle, clock(), interval)
+            if idling is not None and not stop():
+                cycle, sleeping = idling.check(loop, cycle)
+                if sleeping is not None:
+                    return idling.leave(loop, sleeping)
+            pause = 0.0 if once else pause_after(cycle, clock(), interval)
             loop.rest(pause)
             if once or stop():
                 break
@@ -173,14 +160,6 @@ def _delay(outcome: Outcome) -> Callable[[int], timedelta]:
     return backoff
 
 
-def _pause(cycle: _Cycle, now: datetime, interval: float) -> float:
-    """Zero after a cycle that did something, else until the next thing is due, at most `interval`."""
-    if cycle.progress:
-        return 0.0
-    due = min(cycle.wakes, default=None)
-    return interval if due is None else min(max((due - now).total_seconds(), 0.0), interval)
-
-
 class _Loop:
     def __init__(
         self,
@@ -199,6 +178,7 @@ class _Loop:
         say: Callable[[str], None],
         before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
         channel: Channel | None = None,
+        on_beat: Callable[[Heartbeat], None] | None = None,
     ) -> None:
         self.backend = backend
         self.state = state
@@ -230,12 +210,20 @@ class _Loop:
         self.damaged: set[str] = set()
         self.cycles = 0
         self.last = "starting"
-        self.beacon = Beacon(backend.scratch.root, clock, say, os.getpid())
+        self.beacon = Beacon(
+            backend.scratch.root,
+            clock,
+            say,
+            os.getpid(),
+            started_at=clock(),
+            boot=boot_id(),
+            observer=on_beat,
+        )
         self.carry_limits = CarryLimits(backend.inputs)
 
-    def cycle(self) -> _Cycle:
+    def cycle(self) -> Cycle:
         self.cycles += 1
-        done = _Cycle(last=self.last)
+        done = Cycle(last=self.last)
         self.telling.begin()
         try:
             runs = self._live(done)
@@ -255,7 +243,7 @@ class _Loop:
         self.last = done.last
         return done
 
-    def _live(self, done: _Cycle) -> list[RunRecord]:
+    def _live(self, done: Cycle) -> list[RunRecord]:
         listed, damaged = list_runs(self.backend)
         runs = sorted((run for run in listed if not is_terminal(run.state)), key=sort_key)
         live = {run.run_id for run in runs}
@@ -271,7 +259,7 @@ class _Loop:
         self.telling.listed(listed, damaged)
         return runs
 
-    def _visit(self, run: RunRecord, done: _Cycle) -> None:
+    def _visit(self, run: RunRecord, done: Cycle) -> None:
         controlling = False
         try:
             run = self.backend.records.run(run.run_id)
@@ -305,7 +293,7 @@ class _Loop:
             done.progress |= self._broke(run, error, controlling)
             self._wake_for_backoff(run, controlling, done)
 
-    def _wake_for_backoff(self, run: RunRecord, controlling: bool, done: _Cycle) -> None:
+    def _wake_for_backoff(self, run: RunRecord, controlling: bool, done: Cycle) -> None:
         """Add the end of the backoff a failed step just set to the cycle's wakes."""
         try:
             step = self.state.step(control_key(run.run_id) if controlling else run.run_id)
@@ -314,7 +302,7 @@ class _Loop:
         if step is not None and step.not_before is not None:
             done.wakes.append(step.not_before)
 
-    def _held(self, run: RunRecord, now: datetime, done: _Cycle) -> datetime | None:
+    def _held(self, run: RunRecord, now: datetime, done: Cycle) -> datetime | None:
         """When the caller's hook lets this run be carried again, or None if it does not hold it."""
         if self.before_carry is None or stop_pending(self.backend, run, now, self.owner.store):
             return None
@@ -326,7 +314,7 @@ class _Loop:
         done.last = f"held {run.run_id}: {hold.reason}"
         return hold.until
 
-    def due(self, done: _Cycle) -> Due | None:
+    def due(self, done: Cycle) -> Due | None:
         """Whether any run has work now, and when it next will, from the views `done` holds.
 
         It re-reads the store's control, so every view takes its pause from that read. A run that
@@ -341,10 +329,15 @@ class _Loop:
             return None
         if done.live - done.views.keys():
             return Due(True, None, Why.WORK)
+        judged = self.judged(done)
+        return next_work(judged.views.values(), self.state.cutover_at, judged.now, judged.month)
+
+    def judged(self, done: Cycle) -> Judged:
+        """The views `due` hands to `next_work`, by run, with the time and the month they are judged at."""
         now = self.clock()
         self.owner.holding()
         month = month_of(self.owner.store, now) if self.before_carry is not None else NOT_HELD
-        views = []
+        views: dict[str, RunView] = {}
         for run_id, (record, view) in done.views.items():
             if run_id in done.stale:
                 record = self.backend.records.run(run_id)
@@ -355,10 +348,10 @@ class _Loop:
             view = replace(view, store_paused=self.owner.paused)
             if month.holding(now):
                 view = with_stop_due(self.backend, record, view, now, self.owner.store)
-            views.append(view)
-        return next_work(views, self.state.cutover_at, now, month)
+            views[run_id] = view
+        return Judged(now, month, views)
 
-    def _step(self, step: Step, run: RunRecord, done: _Cycle) -> bool:
+    def _step(self, step: Step, run: RunRecord, done: Cycle) -> bool:
         if step is Step.CONTROL:
             return self.owner.settle(run)
         if step is Step.CARRY:
@@ -382,7 +375,7 @@ class _Loop:
             tuple((q.question_id, q.pending) for q in records.questions(run_id)),
         )
 
-    def _carry(self, run: RunRecord, done: _Cycle) -> bool:
+    def _carry(self, run: RunRecord, done: Cycle) -> bool:
         before = self._mark(run.run_id)
         record = carry(
             self.backend.records,
@@ -408,7 +401,7 @@ class _Loop:
             self._rest(record, done)
         return moved
 
-    def _rest(self, run: RunRecord, done: _Cycle) -> None:
+    def _rest(self, run: RunRecord, done: Cycle) -> None:
         """Skip a running run whose tasks all back off until the first can start or it expires."""
         now = self.clock()
         due = wake(self.backend.records, run.run_id, now)
@@ -431,7 +424,7 @@ class _Loop:
         self.state.step_ok(run.run_id)
         return True
 
-    def _publish(self, run: RunRecord, done: _Cycle) -> bool:
+    def _publish(self, run: RunRecord, done: Cycle) -> bool:
         request = self.viewer.current_request(run)
         if request is None:
             return False
