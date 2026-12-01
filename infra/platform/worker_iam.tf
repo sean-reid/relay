@@ -1,10 +1,18 @@
 locals {
   worker_arn_base = var.worker_enabled ? "arn:${data.aws_partition.worker[0].partition}" : ""
   worker_account  = var.worker_enabled ? data.aws_caller_identity.worker[0].account_id : ""
-  worker_parameter_arns = [
-    for prefix in ["secrets", "config", "host", "lifecycle"] :
-    "${local.worker_arn_base}:ssm:${var.region}:${local.worker_account}:parameter/relay/${prefix}/*"
+  worker_secret_arns = [
+    for name in [
+      "/relay/secrets/provider-api-key",
+      "/relay/secrets/pushover-api-token",
+      "/relay/secrets/pushover-user-key",
+    ] :
+    "${local.worker_arn_base}:ssm:${var.region}:${local.worker_account}:parameter${name}"
   ]
+  worker_parameter_arns = concat(local.worker_secret_arns, [
+    for prefix in ["config", "host", "lifecycle"] :
+    "${local.worker_arn_base}:ssm:${var.region}:${local.worker_account}:parameter/relay/${prefix}/*"
+  ])
 }
 
 data "aws_kms_alias" "worker_ssm" {
@@ -61,6 +69,12 @@ data "aws_iam_policy_document" "worker" {
       "ec2messages:SendReply",
     ]
     resources = ["*"]
+  }
+
+  statement {
+    sid       = "InvokeGitHubTokenFunction"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.broker[0].arn, aws_lambda_alias.broker_live[0].arn]
   }
 
   statement {

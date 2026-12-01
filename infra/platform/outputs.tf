@@ -143,3 +143,8 @@ output "worker_ssm_parameters" {
   description = "Names of the SecureString parameters the owner creates by hand before the first boot. Tofu never creates them."
   value       = var.worker_enabled ? local.worker_secret_names : []
 }
+
+output "github_token_function_name" {
+  description = "Name of the GitHub token function, the value of /relay/config/github_token_function and of --function when its package is deployed by hand; null while worker_enabled is false."
+  value       = one(aws_lambda_function.broker[*].function_name)
+}

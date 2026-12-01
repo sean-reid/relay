@@ -1,0 +1,168 @@
+import re
+
+from tf_text import ALL, PLATFORM, POLICY, ROOT, TEXT, block, grants, resources, statements
+
+BROKER = (PLATFORM / "worker_broker.tf").read_text("utf-8")
+WORKER_IAM = (PLATFORM / "worker_iam.tf").read_text("utf-8")
+GITHUB_PARAMETERS = ("/relay/secrets/github-app-id", "/relay/secrets/github-app-key")
+
+
+def role_text(name: str) -> str:
+    return "\n".join(
+        part for part in ALL.split("\nresource ") if f"role   = aws_iam_role.{name}" in part
+    )
+
+
+def test_the_worker_role_reads_no_github_parameter_and_names_its_secrets_one_by_one() -> None:
+    assert "github" not in WORKER_IAM.replace("InvokeGitHubTokenFunction", "")
+    assert "/relay/secrets/*" not in ALL
+    assert "secrets" not in re.findall(r"for prefix in \[([^\]]*)\]", WORKER_IAM)[0]
+    named = re.findall(r'"(/relay/secrets/[a-z-]+)"', WORKER_IAM)
+    assert named == [
+        "/relay/secrets/provider-api-key",
+        "/relay/secrets/pushover-api-token",
+        "/relay/secrets/pushover-user-key",
+    ]
+    read = statements(block("data", POLICY, "worker"))["ReadRelayParameters"]
+    assert "resources = local.worker_parameter_arns" in read
+    assert "ssm:GetParameter" in read
+
+
+def test_the_worker_role_may_invoke_the_function_and_its_alias_and_nothing_more_of_it() -> None:
+    invoke = statements(block("data", POLICY, "worker"))["InvokeGitHubTokenFunction"]
+    assert grants(block("data", POLICY, "worker"))["InvokeGitHubTokenFunction"] == {
+        "lambda:InvokeFunction"
+    }
+    assert (
+        resources(invoke)
+        == "[aws_lambda_function.broker[0].arn, aws_lambda_alias.broker_live[0].arn]"
+    )
+
+
+def test_the_broker_role_has_exactly_these_grants() -> None:
+    policy = block("data", POLICY, "broker")
+    assert grants(policy) == {
+        "WriteOwnLogs": {"logs:CreateLogStream", "logs:PutLogEvents"},
+        "ReadItsTwoParameters": {"ssm:GetParameter"},
+        "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
+        "ReadRecords": {"dynamodb:GetItem", "dynamodb:Query"},
+        "WriteRateLimits": {"dynamodb:PutItem"},
+        "ReadInputManifests": {"s3:GetObject"},
+    }
+
+
+def test_the_broker_role_reads_exactly_the_two_github_parameters() -> None:
+    parts = statements(block("data", POLICY, "broker"))
+    assert "resources = local.broker_parameter_arns" in parts["ReadItsTwoParameters"]
+    names = re.search(r"broker_parameter_names = \[(.*?)\]", BROKER, re.S)
+    assert names
+    assert tuple(re.findall(r'"([^"]+)"', names.group(1))) == GITHUB_PARAMETERS
+    assert "*" not in names.group(1)
+    arns = re.search(r"broker_parameter_arns = \[(.*?)\n  \]", BROKER, re.S)
+    assert arns
+    assert "for name in local.broker_parameter_names" in arns.group(1)
+    assert "*" not in arns.group(1)
+    kms = parts["DecryptParametersWithTheDefaultKey"]
+    assert resources(kms) == "[data.aws_kms_alias.worker_ssm[0].target_key_arn]"
+    assert 'variable = "kms:ViaService"' in kms
+    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+
+
+def test_the_broker_role_writes_only_under_the_broker_partition_and_reads_only_manifests() -> None:
+    parts = statements(block("data", POLICY, "broker"))
+    write = parts["WriteRateLimits"]
+    assert resources(write) == "[aws_dynamodb_table.main.arn]"
+    assert 'test     = "ForAllValues:StringEquals"' in write
+    assert 'variable = "dynamodb:LeadingKeys"' in write
+    assert 'values   = ["BROKER"]' in write
+    manifests = parts["ReadInputManifests"]
+    assert resources(manifests) == '["${aws_s3_bucket.data["inputs"].arn}/inputs/*/manifest.json"]'
+    policy = block("data", POLICY, "broker")
+    for banned in ("s3:Put", "s3:List", "sns:", "ec2:", "lambda:", "secretsmanager", "evidence"):
+        assert banned not in policy
+
+
+def test_the_broker_role_carries_the_guardrails() -> None:
+    attachment = block("resource", "aws_iam_role_policy", "broker_guardrails")
+    assert "role   = aws_iam_role.broker[0].id" in attachment
+    assert "policy = data.aws_iam_policy_document.guardrails.json" in attachment
+
+
+def test_no_statement_of_the_ci_deploy_role_names_the_broker() -> None:
+    granted = role_text("ci_deploy[0]")
+    assert "ci_deploy_lifecycle" in granted
+    assert "broker" not in granted.lower()
+    assert "github_token" not in granted.lower()
+    for policy in re.findall(r'data "aws_iam_policy_document" "(ci_[a-z_]+)"', ALL):
+        text = block("data", POLICY, policy, ALL)
+        assert "broker" not in text
+        assert not re.search(r'resources\s*=\s*\["\*"\]', text) or "lambda:" not in text
+    assert "broker" not in (PLATFORM / "deploy.tf").read_text("utf-8")
+
+
+def test_the_function_holds_no_key_in_its_environment_and_has_the_settings_asked_for() -> None:
+    function = block("resource", "aws_lambda_function", "broker")
+    environment = function[function.index("variables = {") :].split("}")[0]
+    assert set(re.findall(r"^\s*(RELAY_[A-Z_]+)\s*=", environment, re.M)) == {
+        "RELAY_TABLE_NAME",
+        "RELAY_INPUTS_BUCKET",
+        "RELAY_BROKER_REPOSITORIES",
+        "RELAY_GITHUB_APP_ID_PARAMETER",
+        "RELAY_GITHUB_APP_KEY_PARAMETER",
+    }
+    assert "local.broker_parameter_names[1]" in environment
+    assert "aws_ssm_parameter" not in function
+    assert 'architectures                  = ["arm64"]' in function
+    assert re.search(r"timeout\s*=\s*15\b", function)
+    assert re.search(r"reserved_concurrent_executions\s*=\s*2\b", function)
+    assert "aws_iam_role.broker[0].arn" in function
+    assert "aws_cloudwatch_log_group.broker[0].name" in function
+    ignored = "ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]"
+    assert ignored in function
+
+
+def test_the_alias_is_live_and_async_invokes_are_not_retried() -> None:
+    assert 'name             = "live"' in block("resource", "aws_lambda_alias", "broker_live")
+    for name in ("broker_latest", "broker_live"):
+        config = block("resource", "aws_lambda_function_event_invoke_config", name)
+        assert "maximum_retry_attempts = 0" in config
+
+
+def test_errors_and_refusals_alarm_the_owner() -> None:
+    errors = block("resource", "aws_cloudwatch_metric_alarm", "broker_errors")
+    assert 'metric_name         = "Errors"' in errors
+    refusals = block("resource", "aws_cloudwatch_metric_alarm", "broker_refusals")
+    assert 'metric_name         = "Refusals"' in refusals
+    for alarm in (errors, refusals):
+        assert "alarm_actions       = [aws_sns_topic.owner.arn]" in alarm
+    filter_ = block("resource", "aws_cloudwatch_log_metric_filter", "broker_refusals")
+    assert r'pattern        = "{ $.decision = \"refused\" }"' in filter_
+
+
+def test_the_machine_learns_the_function_from_a_parameter_tofu_owns() -> None:
+    parameter = block("resource", "aws_ssm_parameter", "worker_github_token_function")
+    assert 'name  = "/relay/config/github_token_function"' in parameter
+    assert 'type  = "String"' in parameter
+    assert "aws_lambda_function.broker[0].function_name" in parameter
+    assert "ignore_changes" not in parameter
+
+
+def test_the_variables_start_closed() -> None:
+    allowed = re.search(r'variable "broker_repositories".*?default\s*=\s*(\[\])', ALL, re.S)
+    assert allowed
+    assert re.search(
+        r'variable "broker_handler".*?default\s*=\s*"relay_broker.handler.handle"', ALL, re.S
+    )
+
+
+def test_the_github_parameters_are_read_by_the_broker_alone_in_the_platform() -> None:
+    holders = [
+        path.name
+        for path in sorted(PLATFORM.glob("*.tf"))
+        if any(name in path.read_text("utf-8") for name in GITHUB_PARAMETERS)
+    ]
+    assert holders == ["worker.tf", "worker_broker.tf"]
+    host = (ROOT / "infra" / "worker" / "relay-fetch-secrets").read_text("utf-8")
+    for name in ("github-app-id", "github-app-key", "RELAY_GITHUB_APP"):
+        assert name not in host
+    assert TEXT.count("lambda:InvokeFunction") >= 2
