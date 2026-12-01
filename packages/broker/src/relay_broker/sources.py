@@ -1,0 +1,75 @@
+"""What the function reads from outside the table: the kept manifest and the App's key."""
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from botocore.exceptions import ClientError
+
+from relay_broker.decide import Manifest
+from relay_domain.hashing import manifest_hash
+from relay_domain.manifest import RunManifest
+
+MAX_MANIFEST_BYTES = 1024 * 1024
+MISSING = {"NoSuchKey", "404"}
+
+
+class KeyUnreadableError(Exception):
+    """The App's key or id could not be read."""
+
+
+def read_manifest(client: Any, bucket: str, revision: str) -> Manifest | None:
+    """The manifest under `inputs/<revision>/`, or None when there is none or it is not one.
+
+    Only that one object is read, since the function's role can read nothing else in the bucket.
+    """
+    try:
+        response = client.get_object(Bucket=bucket, Key=f"inputs/{revision}/manifest.json")
+    except ClientError as error:
+        if error.response["Error"]["Code"] in MISSING:
+            return None
+        raise
+    body = response["Body"].read(MAX_MANIFEST_BYTES + 1)
+    if len(body) > MAX_MANIFEST_BYTES:
+        return None
+    try:
+        manifest = RunManifest.model_validate_json(body)
+    except ValueError:
+        return None
+    return Manifest(manifest_hash(manifest), manifest.source.repository)
+
+
+@dataclass(frozen=True)
+class Key:
+    app_id: str
+    pem: bytes = field(repr=False)
+
+
+class KeySource:
+    """The App's id and private key from SSM, read on first use and kept for the life of the
+    execution environment. Neither is ever put in an environment variable, a log line, or an
+    exception message."""
+
+    def __init__(self, ssm: Any, key_parameter: str, id_parameter: str) -> None:
+        self._ssm = ssm
+        self._key_parameter = key_parameter
+        self._id_parameter = id_parameter
+        self._held: Key | None = None
+
+    def __repr__(self) -> str:
+        return "KeySource()"
+
+    def get(self) -> Key:
+        if self._held is None:
+            try:
+                app_id = self._read(self._id_parameter).strip()
+                pem = self._read(self._key_parameter).encode()
+            except Exception:
+                raise KeyUnreadableError("the App's key could not be read") from None
+            if not app_id or not pem.strip():
+                raise KeyUnreadableError("the App's key could not be read")
+            self._held = Key(app_id, pem)
+        return self._held
+
+    def _read(self, name: str) -> str:
+        reply = self._ssm.get_parameter(Name=name, WithDecryption=True)
+        return str(reply["Parameter"]["Value"])

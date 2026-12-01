@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
   "relay-api[serve]",
   "relay-auth",
+  "relay-broker",
   "relay-cli",
   "relay-controller",
   "relay-domain",
@@ -45,6 +46,7 @@ members = ["packages/*"]
 [tool.uv.sources]
 relay-api = { workspace = true }
 relay-auth = { workspace = true }
+relay-broker = { workspace = true }
 relay-domain = { workspace = true }
 relay-gateway = { workspace = true }
 relay-publish = { workspace = true }
@@ -69,6 +71,7 @@ known-first-party = [
   "cloud_fixtures",
   "relay_api",
   "relay_auth",
+  "relay_broker",
   "relay_cli",
   "relay_controller",
   "relay_domain",
@@ -86,6 +89,7 @@ known-first-party = [
   "ci_changes",
   "deploy_support",
   "jev_harness",
+  "tf_text",
 ]
 
 [tool.mypy]
@@ -99,6 +103,7 @@ mypy_path = [
   "packages/api/src",
   "packages/api/tests/support",
   "packages/auth/src",
+  "packages/broker/src",
   "packages/domain/src",
   "packages/gateway/src",
   "packages/routing/src",

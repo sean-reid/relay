@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-broker"
+dynamic = ["version"]
+description = "Hands the worker a one-hour GitHub token for one repository, for a run waiting to publish"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-domain",
+  "relay-store",
+  "relay-publish",
+]
+
+[tool.uv.sources]
+relay-domain = { workspace = true }
+relay-store = { workspace = true }
+relay-publish = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_broker"]
+
+[tool.hatch.version]
+source = "regex"
+path = "../../version.txt"
+pattern = '(?P<version>\S+)'
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "../../version.txt" }]
