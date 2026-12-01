@@ -3,7 +3,7 @@
 import sys
 from collections.abc import Callable
 
-from relay_controller.container import SandboxError, available, build_image
+from relay_controller.container import available, build_image
 from relay_controller.dockerio import image_exists, image_tag
 from relay_controller.environments import ENVIRONMENTS, Sandboxes
 
@@ -25,12 +25,13 @@ def build_images(out: Callable[[str], None] = _out, err: Callable[[str], None] =
         return 1
     status = 0
     for name, spec in sorted(ENVIRONMENTS.items()):
-        tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
+        tag = name
         try:
+            tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
             present = image_exists(tag)
             if not present:
                 Sandboxes(build=build_image).get(name)
-        except SandboxError as error:
+        except Exception as error:
             err(f"{tag} failed: {error}")
             status = 1
             continue

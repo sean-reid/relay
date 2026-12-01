@@ -190,3 +190,31 @@ def test_a_nonpositive_idle_time_is_refused(capsys: pytest.CaptureFixture[str]) 
         main(["loop", "--month-limit-usd", "5", "--exit-when-idle", "0"])
     assert refused.value.code == 2
     assert "must be more than zero seconds" in capsys.readouterr().err
+
+
+def test_an_image_that_fails_with_any_error_is_reported_and_the_others_still_build(
+    docker: Docker, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real = docker.__call__
+
+    def timing_out(*args: str, check: bool = True, timeout: float | None = 120) -> str:
+        if args[0] == "build" and "relay-lean-sandbox" in args[args.index("--tag") + 1]:
+            raise subprocess.TimeoutExpired("docker", 1)
+        return real(*args, check=check, timeout=timeout)
+
+    monkeypatch.setattr(dockerio, "docker", timing_out)
+    assert main(["images", "build"]) == 1
+    out, err = lines(capsys)
+    (python,) = tags_of("shell@project")
+    assert out == [f"{python} built"]
+    assert len(err) == 1
+    assert err[0].startswith(f"{tags_of('lean@4.36.0')[0]} failed:")
+
+
+def test_a_bad_store_configuration_is_exit_1_for_the_beat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("RELAY_STORE", str(tmp_path / "store"))
+    monkeypatch.setenv("RELAY_TABLE_NAME", "table")
+    assert main(["lifecycle", "beat"]) == 1
+    assert "the store could not be opened" in capsys.readouterr().err

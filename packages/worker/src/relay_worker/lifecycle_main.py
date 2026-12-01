@@ -34,13 +34,14 @@ def lifecycle_beat(
     """
     try:
         backend = open_backend(store)
+    except Exception as error:
+        say(f"the store could not be opened ({type(error).__name__}: {error})")
+        return 1
+    try:
         heartbeat = read(backend.scratch.root)
     except ValueError as error:
         say(f"no live loop: {error}")
         return 0
-    except Exception as error:
-        say(f"the store could not be opened ({type(error).__name__}: {error})")
-        return 1
     if heartbeat is None:
         say("no live loop: no loop has written a heartbeat here")
         return 0
