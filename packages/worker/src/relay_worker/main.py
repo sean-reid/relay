@@ -110,7 +110,8 @@ def _parser() -> argparse.ArgumentParser:
         help="work a run with agent sessions in containers, spending real money",
         description="Work a queued run: every attempt is an agent session in a container "
         "behind the metering gateway, and every check runs in a container. Needs Docker "
-        "and RELAY_PROVIDER_API_KEY. A run that was interrupted can be carried again.",
+        "and RELAY_PROVIDER_API_KEY, which --script does not need. A run that was interrupted "
+        "can be carried again.",
     )
     run.add_argument("run", help="run id, or the start of one")
     _options(run)
@@ -119,7 +120,8 @@ def _parser() -> argparse.ArgumentParser:
         help="work every live run with agent sessions in containers until stopped",
         description="Work the store's live runs, one attempt at a time, for as long as it is "
         "left running: attempts and checks run in containers behind one metering gateway, and "
-        "finished runs are published. Needs RELAY_PROVIDER_API_KEY. Runs wait while Docker is "
+        "finished runs are published. Needs RELAY_PROVIDER_API_KEY, which --script does not. "
+        "Runs wait while Docker is "
         "away. SIGTERM interrupts the attempt in progress and exits 130; the first Ctrl-C lets "
         "it finish and then stops, a second interrupts it. Exits 3 when the gateway stops serving, "
         "2 when it refuses to start, 4 when another loop took over the store, 5 when it could not "
