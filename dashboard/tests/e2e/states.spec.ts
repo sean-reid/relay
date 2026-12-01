@@ -1,5 +1,14 @@
 import { idpMode, idpReset, seedDefault, startApi, stopApi, urls } from "./backend.ts";
-import { bearerOf, expect, injectApi, quiesce, shot, signIn, test } from "./helpers.ts";
+import {
+  bearerOf,
+  expect,
+  injectApi,
+  quiesce,
+  realPollInterval,
+  shot,
+  signIn,
+  test,
+} from "./helpers.ts";
 
 const RUNS = `${urls.api}/runs?*`;
 let ids: Awaited<ReturnType<typeof seedDefault>>;
@@ -79,6 +88,7 @@ test("a server error shows the API's sentence", async ({ page }) => {
 });
 
 test("polling honours Retry-After after a 429", async ({ page }) => {
+  await realPollInterval(page);
   await page.clock.install();
   let hits = 0;
   await injectApi(

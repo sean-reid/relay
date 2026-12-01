@@ -72,6 +72,16 @@ export async function injectApi(
   });
 }
 
+/** Serves the dashboard's config without the harness's short poll interval, so it polls every 15 s. */
+export async function realPollInterval(page: Page): Promise<void> {
+  await page.route("**/config.json", async (route) => {
+    const response = await route.fetch();
+    const config = (await response.json()) as Record<string, unknown>;
+    delete config["pollIntervalMs"];
+    await route.fulfill({ response, json: config });
+  });
+}
+
 /** Resolves once a request issued now has finished, so any request issued before it has been seen. */
 export async function quiesce(page: Page): Promise<void> {
   for (let i = 0; i < 2; i += 1) {
