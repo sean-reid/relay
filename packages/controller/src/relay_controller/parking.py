@@ -4,18 +4,20 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from relay_controller.holds import Hold, deferred_until
 from relay_domain.choice import RunView
 from relay_domain.lifecycle import PARKED_LIMIT, Parked
 from relay_domain.lifecycle import Why as Parking
 from relay_domain.states import RunState
 from relay_domain.work import next_work
+from relay_store.backend import Backend
 from relay_store.work_view import store_views
 
 if TYPE_CHECKING:
     from relay_controller.loop import _Loop
     from relay_controller.loop_cycle import Cycle
 
-__all__ = ["parked_runs", "why_parked"]
+__all__ = ["parked_runs", "unparked_work", "wake_after", "why_parked"]
 
 
 def _later(when: datetime | None, now: datetime) -> bool:
@@ -86,3 +88,37 @@ def parked_runs(
         )
         return None
     return tuple(parked)
+
+
+def wake_after(loop: "_Loop", done: "Cycle", at: datetime | None) -> datetime | None:
+    """When the loop must be running again: `at`, the earliest time `due` names, or sooner when a
+    held run's deadline falls inside its hold, which `deferred_until` finds. None when only the
+    owner can bring work."""
+    now = loop.clock()
+    wakes = [] if at is None else [at]
+    for run_id, view in loop.judged(done).views.items():
+        if _later(view.carry_held_until, now):
+            assert view.carry_held_until is not None
+            hold = Hold("held", view.carry_held_until)
+            record = done.views[run_id][0]
+            wakes.append(deferred_until(hold, loop.backend, record, now, loop.owner.store))
+    return min(wakes, default=None)
+
+
+def unparked_work(
+    backend: Backend, parked: tuple[Parked, ...], cutover: datetime, now: datetime
+) -> bool:
+    """Whether a reader of the store alone finds work now that `parked` does not cover: a live run
+    with work that is not parked at its current version, or records that cannot be read all."""
+    try:
+        found = store_views(backend.records, backend.inputs, backend.control, now, backend.scratch)
+    except Exception:
+        return True
+    if not found.complete:
+        return True
+    covered = {(each.run_id, each.version) for each in parked}
+    return any(
+        next_work([read.view], cutover, now, found.month).now
+        and (read.run_id, read.version) not in covered
+        for read in found.views
+    )

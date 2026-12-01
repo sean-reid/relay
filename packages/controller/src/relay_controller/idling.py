@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from relay_controller.parking import parked_runs
+from relay_controller.parking import parked_runs, wake_after
 from relay_domain.lifecycle import Parked
 from relay_domain.work import Due
 
@@ -77,7 +77,16 @@ class Idling:
         parked = parked_runs(loop, fresh, self._tell_once)
         if parked is None:
             return fresh, None
-        return fresh, Sleeping(due.at, loop.state.cutover_at, parked)
+        try:
+            wake = wake_after(loop, fresh, due.at)
+        except Exception as error:
+            self._tell_once(
+                "wake", f"loop: when to wake could not be worked out ({type(error).__name__})"
+            )
+            return fresh, None
+        if wake is not None and wake <= loop.clock() + START_COST_MARGIN:
+            return fresh, None
+        return fresh, Sleeping(wake, loop.state.cutover_at, parked)
 
     def leave(self, loop: "_Loop", sleeping: Sleeping) -> int:
         """Flush, mark the heartbeat stopped for idleness, write the sleep record; the exit status."""
