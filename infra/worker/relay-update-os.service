@@ -1,0 +1,15 @@
+# Updates the host's packages at each start, before Docker and the worker.
+[Unit]
+Description=relay host package update
+After=network-online.target relay-fetch-secrets.service
+Wants=network-online.target relay-fetch-secrets.service
+Before=docker.service relay-update-code.service relay-worker.service
+OnFailure=relay-notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/relay-update-os
+TimeoutStartSec=480
+
+[Install]
+WantedBy=multi-user.target

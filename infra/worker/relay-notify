@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Sends one Pushover message about a failed unit and the release the box is on; never fails.
+set -uo pipefail
+
+LIB=${RELAY_LIB:-/usr/local/lib/relay}
+# shellcheck source=relay-host-lib.sh
+. "$LIB/relay-host-lib.sh"
+
+main() {
+  local unit=${1:-} release
+  [[ $unit =~ ^[A-Za-z0-9@._-]+$ ]] || {
+    log "no unit name, nothing to send"
+    return 0
+  }
+  release=$(current_release)
+  case $unit in
+    relay-update-os.service | relay-update-code.service | relay-sync-host.service)
+      pushover "relay host update failed" "The unit $unit failed. The worker starts on release ${release:-none}."
+      ;;
+    *)
+      pushover "relay worker is down" "The unit $unit failed, so the worker is not running on release ${release:-none}. The box powers off in 30 minutes unless a session is open."
+      ;;
+  esac
+}
+
+main "$@" || true
+exit 0

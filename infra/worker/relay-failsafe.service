@@ -1,0 +1,9 @@
+# Powers the box off when the worker has been down for 30 minutes and nothing holds it awake.
+[Unit]
+Description=relay worker failsafe
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/run/relay/env
+ExecStart=/usr/local/sbin/relay-failsafe
+TimeoutStartSec=60

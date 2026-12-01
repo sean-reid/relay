@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Moves /data/relay/current to the release named by the SSM parameter, building images first if they changed.
+set -euo pipefail
+
+LIB=${RELAY_LIB:-/usr/local/lib/relay}
+# shellcheck source=relay-host-lib.sh
+. "$LIB/relay-host-lib.sh"
+
+RELEASE_PARAMETER=/relay/host/release
+REPO_URL=${RELAY_REPO_URL:-https://github.com/sean-reid/relay.git}
+KEEP=3
+RELEASES=$RELAY_DATA/releases
+CURRENT=$RELAY_DATA/current
+GIT_DIR_PATH=$RELAY_DATA/repo.git
+REQUESTED=$RELEASES/.requested
+
+export UV_CACHE_DIR=${UV_CACHE_DIR:-$RELAY_DATA/cache/uv}
+export UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-$RELAY_DATA/python}
+
+FETCH_SECONDS=${RELAY_FETCH_SECONDS:-600}
+SYNC_SECONDS=${RELAY_SYNC_SECONDS:-600}
+
+repo() { git --git-dir="$GIT_DIR_PATH" "$@"; }
+
+current_tree() { readlink -f "$CURRENT" 2>/dev/null || true; }
+
+swap_link() {
+  rm -f "$CURRENT.new"
+  ln -s "$1" "$CURRENT.new"
+  python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$CURRENT.new" "$CURRENT"
+}
+
+remember() { printf '%s\n' "$1" >"$REQUESTED.new" && mv -f "$REQUESTED.new" "$REQUESTED"; }
+
+fetch() {
+  [[ -d $GIT_DIR_PATH ]] || git init --quiet --bare "$GIT_DIR_PATH"
+  bounded "$FETCH_SECONDS" git --git-dir="$GIT_DIR_PATH" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+    fetch --quiet --depth 1 -- "$REPO_URL" "$1"
+  repo rev-parse --verify --quiet 'FETCH_HEAD^{commit}'
+}
+
+# The release must carry every command and option the units pass it.
+smoke() {
+  local bin=$1 help
+  help=$("$bin" loop --help 2>&1) || return 1
+  grep -q -- '--exit-when-idle' <<<"$help" || return 1
+  grep -q -- '--min-uptime' <<<"$help" || return 1
+  "$bin" images build --help >/dev/null 2>&1 || return 1
+  "$bin" lifecycle beat --help >/dev/null 2>&1
+}
+
+build_tree() {
+  local sha=$1 tree=$2
+  rm -rf "$tree"
+  mkdir -p "$tree"
+  repo archive "$sha" | tar -x -C "$tree"
+  repo rev-parse "$sha:images" >"$tree/.images-tree" 2>/dev/null || : >"$tree/.images-tree"
+  (cd "$tree" && bounded "$SYNC_SECONDS" uv sync --frozen --no-dev)
+  if ! smoke "$tree/.venv/bin/relay-worker"; then
+    rm -rf "$tree"
+    die "the smoke check failed for $sha, leaving ${CURRENT##*/} alone"
+  fi
+  : >"$tree/.ready"
+}
+
+build_images() {
+  local tree=$1 old new
+  new=$(<"$tree/.images-tree")
+  old=
+  [[ -f $(current_tree)/.images-tree ]] && old=$(<"$(current_tree)/.images-tree")
+  [[ $new != "$old" ]] || return 0
+  log "images changed, building"
+  (cd "$tree" && "$tree/.venv/bin/relay-worker" images build)
+}
+
+drop_old() {
+  local keep=$KEEP ready dir live
+  live=$(current_tree)
+  for dir in "$RELEASES"/*/; do
+    dir=${dir%/}
+    [[ -d $dir && ! -f $dir/.ready ]] && rm -rf "$dir"
+  done
+  # shellcheck disable=SC2012
+  while IFS= read -r ready; do
+    dir=${ready%/.ready}
+    if ((keep > 0)); then
+      keep=$((keep - 1))
+    elif [[ $dir != "$live" ]]; then
+      rm -rf "$dir"
+    fi
+  done < <(ls -1t "$RELEASES"/*/.ready 2>/dev/null || true)
+}
+
+main() {
+  local release sha tree value rc=0
+  mkdir -p "$RELEASES"
+  take_lock "$RELEASES/.lock"
+  value=$(ssm_get "$RELEASE_PARAMETER") || rc=$?
+  ((rc == 0)) || die "cannot read $RELEASE_PARAMETER"
+  release=$value
+  [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "$RELEASE_PARAMETER is not a tag or commit"
+  if [[ -L $CURRENT && -f $(current_tree)/.ready ]]; then
+    if [[ $(cat "$REQUESTED" 2>/dev/null || true) == "$release" || $release == "$(current_release)" ]]; then
+      remember "$release"
+      log "already on $release"
+      return 0
+    fi
+  fi
+  sha=$(fetch "$release") || die "cannot fetch $release"
+  tree=$RELEASES/$sha
+  drop_old
+  [[ -f $tree/.ready ]] || build_tree "$sha" "$tree"
+  build_images "$tree"
+  swap_link "$tree" "$CURRENT"
+  touch "$tree/.ready"
+  remember "$release"
+  drop_old
+  log "now on $release ($sha)"
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"

@@ -1,0 +1,10 @@
+# Runs relay-failsafe.service every 5 minutes while the box is up.
+[Unit]
+Description=relay worker failsafe every 5 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

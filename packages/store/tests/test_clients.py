@@ -38,3 +38,11 @@ def test_the_endpoint_keeps_path_addressing_with_limits() -> None:
     config: Any = s3_client("http://127.0.0.1:9", LIMITS).meta.config
     assert config.s3 == {"addressing_style": "path"}
     assert config.read_timeout == 3
+
+
+def test_a_presigned_put_names_the_regions_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
+    url = s3_client().generate_presigned_url(
+        "put_object", Params={"Bucket": "relay-inputs-test", "Key": "uploads/a"}, ExpiresIn=60
+    )
+    assert url.startswith("https://relay-inputs-test.s3.us-west-2.amazonaws.com/uploads/a?")

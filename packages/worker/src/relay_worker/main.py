@@ -11,7 +11,7 @@ from pathlib import Path
 
 from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
-from relay_controller.loop_main import add_loop_options
+from relay_controller.loop_main import add_loop_options, channel_from_environment
 from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
 from relay_domain.states import RunState
@@ -132,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     on_main = threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGTERM, _terminate) if on_main else signal.SIG_DFL
     try:
+        channel = channel_from_environment() if args.command == "loop" else None
         backend = open_backend(args.store)
         if args.command == "loop":
             return work_loop(
@@ -145,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
                 remote=args.remote,
                 once=args.once,
                 interval=args.interval,
+                channel=channel,
             )
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(

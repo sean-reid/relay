@@ -8,7 +8,7 @@ before it. A message whose id is not letters, digits, and hyphens is left out an
 """
 
 from collections.abc import Callable, Iterable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 
 from relay_controller.enduring import backoff, notice_due
@@ -18,6 +18,7 @@ from relay_controller.messages import (
     Message,
     compose,
     damaged_key,
+    month_key,
     publish_key,
     publishing_key,
     question_key,
@@ -250,3 +251,14 @@ def damaged(run_id: str, project: str, last_move: datetime, cutover: datetime) -
             )
         ]
     )
+
+
+def month_limit(began: datetime | None, cutover: datetime) -> Found:
+    """The store is held for the month's limit, from `began`, the time the hold was set.
+
+    The month is the UTC month of `began`. Silent when nothing holds the store for the month.
+    """
+    if began is None or began < cutover:
+        return Found()
+    month = began.astimezone(UTC).date().replace(day=1)
+    return _found([lambda: compose(Kind.MONTH_LIMIT, month_key(month), month=month, at=began)])

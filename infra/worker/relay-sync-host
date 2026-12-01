@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Installs the host scripts, units and Docker drop-in from a release tree's infra/worker, changed files only.
+set -euo pipefail
+
+SRC=${1:-${RELAY_DATA:-/data/relay}/current/infra/worker}
+SBIN=${RELAY_SBIN:-/usr/local/sbin}
+LIBDIR=${RELAY_LIBDIR:-/usr/local/lib/relay}
+UNIT_DIR=${RELAY_UNIT_DIR:-/etc/systemd/system}
+DROPIN_DIR=${RELAY_DROPIN_DIR:-/etc/systemd/system/docker.service.d}
+SCRIPTS=(relay-after-stop relay-fetch-secrets relay-update-os relay-update-code relay-sync-host relay-notify relay-disk relay-failsafe)
+
+log() { printf 'relay-sync-host: %s\n' "$*" >&2; }
+
+reload=no
+
+# Copies the file when it differs from the installed one.
+place() {
+  local mode=$1 from=$2 to=$3
+  [[ -f $from ]] || {
+    log "missing $from"
+    exit 1
+  }
+  if [[ -f $to ]] && cmp -s "$from" "$to"; then
+    return 1
+  fi
+  mkdir -p "$(dirname "$to")"
+  install -m "$mode" "$from" "$to"
+  log "installed $to"
+}
+
+main() {
+  local file
+  [[ -d $SRC ]] || {
+    log "no $SRC, nothing to refresh"
+    return 0
+  }
+  for file in "${SCRIPTS[@]}"; do
+    place 0755 "$SRC/$file" "$SBIN/$file" || true
+  done
+  place 0755 "$SRC/bootstrap.sh" "$SBIN/relay-bootstrap" || true
+  place 0644 "$SRC/relay-host-lib.sh" "$LIBDIR/relay-host-lib.sh" || true
+  for file in "$SRC"/relay-*.service "$SRC"/relay-*.timer; do
+    if place 0644 "$file" "$UNIT_DIR/${file##*/}"; then reload=yes; fi
+  done
+  if place 0644 "$SRC/docker-relay.conf" "$DROPIN_DIR/relay.conf"; then reload=yes; fi
+  if [[ $reload == yes ]]; then
+    systemctl daemon-reload
+  fi
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"
