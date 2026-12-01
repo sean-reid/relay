@@ -1,0 +1,242 @@
+locals {
+  worker_count = var.worker_enabled ? 1 : 0
+  worker_zone  = var.worker_availability_zone != "" ? var.worker_availability_zone : try(data.aws_availability_zones.worker[0].names[0], "")
+  worker_cidr  = "10.77.0.0/28"
+  worker_secret_names = [
+    "/relay/secrets/provider-api-key",
+    "/relay/secrets/github-app-id",
+    "/relay/secrets/github-app-key",
+    "/relay/secrets/pushover-api-token",
+    "/relay/secrets/pushover-user-key",
+  ]
+  lifecycle_name = "${var.name_prefix}-lifecycle"
+}
+
+data "aws_caller_identity" "worker" {
+  count = local.worker_count
+}
+
+data "aws_partition" "worker" {
+  count = local.worker_count
+}
+
+data "aws_availability_zones" "worker" {
+  count = local.worker_count
+  state = "available"
+}
+
+data "aws_ssm_parameter" "worker_ami" {
+  count = local.worker_count
+  name  = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+}
+
+# A public subnet with no inbound rule: the box needs outbound access to GitHub, the model
+# provider, the package mirrors and the AWS APIs, and a NAT gateway for that costs about a
+# dollar a day. Nothing can open a connection to it.
+resource "aws_vpc" "worker" {
+  count = local.worker_count
+
+  cidr_block           = local.worker_cidr
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = { Name = "${var.name_prefix}-worker" }
+}
+
+resource "aws_internet_gateway" "worker" {
+  count = local.worker_count
+
+  vpc_id = aws_vpc.worker[0].id
+
+  tags = { Name = "${var.name_prefix}-worker" }
+}
+
+resource "aws_subnet" "worker" {
+  count = local.worker_count
+
+  vpc_id                  = aws_vpc.worker[0].id
+  cidr_block              = local.worker_cidr
+  availability_zone       = local.worker_zone
+  map_public_ip_on_launch = true
+
+  tags = { Name = "${var.name_prefix}-worker" }
+}
+
+resource "aws_route_table" "worker" {
+  count = local.worker_count
+
+  vpc_id = aws_vpc.worker[0].id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.worker[0].id
+  }
+
+  tags = { Name = "${var.name_prefix}-worker" }
+}
+
+resource "aws_route_table_association" "worker" {
+  count = local.worker_count
+
+  subnet_id      = aws_subnet.worker[0].id
+  route_table_id = aws_route_table.worker[0].id
+}
+
+resource "aws_security_group" "worker" {
+  count = local.worker_count
+
+  name        = "${var.name_prefix}-worker"
+  description = "No inbound access; outbound open"
+  vpc_id      = aws_vpc.worker[0].id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = { Name = "${var.name_prefix}-worker" }
+}
+
+resource "aws_default_security_group" "worker" {
+  count = local.worker_count
+
+  vpc_id = aws_vpc.worker[0].id
+
+  tags = { Name = "${var.name_prefix}-worker-default" }
+}
+
+resource "aws_ebs_volume" "worker_data" {
+  count = local.worker_count
+
+  availability_zone = local.worker_zone
+  size              = 64
+  type              = "gp3"
+  encrypted         = true
+
+  tags = { Name = "${var.name_prefix}-worker-data" }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_instance" "worker" {
+  count = local.worker_count
+
+  ami                                  = nonsensitive(data.aws_ssm_parameter.worker_ami[0].value)
+  instance_type                        = var.worker_instance_type
+  subnet_id                            = aws_subnet.worker[0].id
+  vpc_security_group_ids               = [aws_security_group.worker[0].id]
+  iam_instance_profile                 = aws_iam_instance_profile.worker[0].name
+  instance_initiated_shutdown_behavior = "stop"
+  user_data = join("\n", [
+    "#!/bin/bash",
+    "set -euo pipefail",
+    "dnf install -y --setopt=install_weak_deps=False git",
+    "src=/var/lib/relay/src",
+    "install -d -m 0755 /var/lib/relay \"$src\"",
+    "git -C \"$src\" init --quiet",
+    "git -C \"$src\" fetch --quiet --depth 1 ${var.worker_repo_url} ${var.worker_release}",
+    "git -C \"$src\" checkout --quiet FETCH_HEAD",
+    "RELAY_DATA_VOLUME_ID=${aws_ebs_volume.worker_data[0].id} \"$src/infra/worker/bootstrap.sh\"",
+    "",
+  ])
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  root_block_device {
+    volume_size = 8
+    volume_type = "gp3"
+    encrypted   = true
+  }
+
+  tags = { Name = "${var.name_prefix}-worker" }
+
+  depends_on = [
+    aws_internet_gateway.worker,
+    aws_iam_role_policy.worker,
+    aws_ssm_parameter.worker_config,
+    aws_ssm_parameter.worker_hand_edited,
+  ]
+
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
+}
+
+resource "aws_volume_attachment" "worker_data" {
+  count = local.worker_count
+
+  device_name                    = "/dev/sdf"
+  volume_id                      = aws_ebs_volume.worker_data[0].id
+  instance_id                    = aws_instance.worker[0].id
+  stop_instance_before_detaching = true
+}
+
+locals {
+  worker_config = {
+    table_name      = aws_dynamodb_table.main.name
+    inputs_bucket   = aws_s3_bucket.data["inputs"].id
+    evidence_bucket = aws_s3_bucket.data["evidence"].id
+    region          = var.region
+    dashboard_url   = "${local.dashboard_origin}/"
+  }
+  worker_hand_edited = {
+    "/relay/config/month_limit_usd" = var.worker_month_limit_usd
+    "/relay/host/release"           = var.worker_release
+    "/relay/host/os_release"        = "latest"
+    "/relay/lifecycle/keep_awake"   = "false"
+  }
+}
+
+resource "aws_ssm_parameter" "worker_config" {
+  for_each = var.worker_enabled ? local.worker_config : {}
+
+  name  = "/relay/config/${each.key}"
+  type  = "String"
+  value = each.value
+}
+
+resource "aws_ssm_parameter" "worker_hand_edited" {
+  for_each = var.worker_enabled ? local.worker_hand_edited : {}
+
+  name  = each.key
+  type  = "String"
+  value = each.value
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
+resource "aws_budgets_budget" "worker" {
+  count = var.worker_enabled && var.budget_usd > 0 ? 1 : 0
+
+  name         = "${var.name_prefix}-monthly"
+  budget_type  = "COST"
+  limit_amount = tostring(var.budget_usd)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 80
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "ACTUAL"
+    subscriber_email_addresses = [var.owner_email]
+  }
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 100
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "FORECASTED"
+    subscriber_email_addresses = [var.owner_email]
+  }
+}

@@ -201,3 +201,81 @@ variable "month_limit_usd" {
     error_message = "month_limit_usd must be a non-negative decimal such as 250.00, with up to 9 digits on each side of the point."
   }
 }
+
+variable "worker_enabled" {
+  description = "Create the worker machine and everything around it: network, instance, data volume, roles, parameters, the lifecycle function and its schedule. False creates none of it."
+  type        = bool
+  default     = false
+}
+
+variable "worker_instance_type" {
+  description = "Instance type of the worker, an arm64 type. t4g.large is 2 vCPU and 8 GB. Changing it later resizes the stopped instance in place."
+  type        = string
+  default     = "t4g.large"
+
+  validation {
+    condition     = can(regex("^[a-z]+[0-9]+g[a-z]*[.][a-z0-9]+$", var.worker_instance_type))
+    error_message = "worker_instance_type must be a Graviton (arm64) type such as t4g.large."
+  }
+}
+
+variable "worker_release" {
+  description = "Tag or commit of this repository the worker's first boot installs, and the first value of /relay/host/release. It is required when worker_enabled is true. Afterwards the owner changes the parameter by hand and this variable is ignored."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.worker_release == "" || can(regex("^[A-Za-z0-9][A-Za-z0-9._/-]*$", var.worker_release))
+    error_message = "worker_release must be a tag or commit name."
+  }
+
+  validation {
+    condition     = !var.worker_enabled || var.worker_release != ""
+    error_message = "worker_enabled needs worker_release, a tag or commit to run; the first boot never installs an unpinned branch."
+  }
+}
+
+variable "worker_repo_url" {
+  description = "Public git repository the first boot fetches the host files from."
+  type        = string
+  default     = "https://github.com/sean-reid/relay.git"
+
+  validation {
+    condition     = can(regex("^https://[A-Za-z0-9./_-]+$", var.worker_repo_url))
+    error_message = "worker_repo_url must be an https URL."
+  }
+}
+
+variable "worker_availability_zone" {
+  description = "Zone for the worker's subnet, instance and data volume, such as us-west-2a. Empty takes the first zone of the region."
+  type        = string
+  default     = ""
+}
+
+variable "worker_month_limit_usd" {
+  description = "First value of /relay/config/month_limit_usd, the spend the worker's loop stops at. The owner changes the parameter by hand afterwards and this variable is ignored."
+  type        = string
+  default     = "5"
+
+  validation {
+    condition     = can(regex("^[0-9]{1,9}([.][0-9]{1,9})?$", var.worker_month_limit_usd))
+    error_message = "worker_month_limit_usd must be a non-negative decimal such as 5 or 12.50."
+  }
+}
+
+variable "budget_usd" {
+  description = "Monthly AWS Budget in USD for the whole account, with an email to owner_email at 80 percent actual and 100 percent forecast. 0 creates none."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.budget_usd >= 0
+    error_message = "budget_usd must be zero or more."
+  }
+}
+
+variable "lifecycle_handler" {
+  description = "Handler of the relay-lifecycle function. The package that provides it is not written yet; this is the infrastructure half of that contract. The function starts the worker when the store has work, on a five-minute schedule and when the API invokes it, and reads RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, RELAY_INSTANCE_ID, RELAY_TOPIC_ARN and RELAY_MONTH_LIMIT_PARAMETER."
+  type        = string
+  default     = "relay_lifecycle.handler.handle"
+}

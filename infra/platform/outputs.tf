@@ -118,3 +118,23 @@ output "cli_env" {
     "",
   ])
 }
+
+output "worker_instance_id" {
+  description = "Id of the worker instance; null while worker_enabled is false."
+  value       = one(aws_instance.worker[*].id)
+}
+
+output "worker_data_volume_id" {
+  description = "Id of the worker's data volume; null while worker_enabled is false."
+  value       = one(aws_ebs_volume.worker_data[*].id)
+}
+
+output "lifecycle_function_name" {
+  description = "Name of the lifecycle function; null while worker_enabled is false."
+  value       = one(aws_lambda_function.lifecycle[*].function_name)
+}
+
+output "worker_ssm_parameters" {
+  description = "Names of the SecureString parameters the owner creates by hand before the first boot. Tofu never creates them."
+  value       = var.worker_enabled ? local.worker_secret_names : []
+}
