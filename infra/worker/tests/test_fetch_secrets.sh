@@ -128,6 +128,37 @@ run
 check "an unreadable parameter fails" test $? -ne 0
 rm "$SSM/.broken"
 
+echo >"$RELAY_BOOT_ID_FILE"
+rm -f "$RELAY_RUN_DIR/env"
+run
+check "an empty boot id fails" test $? -ne 0
+check "an empty boot id writes no env file" test ! -e "$RELAY_RUN_DIR/env"
+echo 'bad id;rm' >"$RELAY_BOOT_ID_FILE"
+run
+check "a malformed boot id fails" test $? -ne 0
+echo 5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f >"$RELAY_BOOT_ID_FILE"
+
+fake curl <<'EOF2'
+case "$*" in
+  *"-X PUT"*) echo token-abc ;;
+  *meta-data/instance-id) cat >/dev/null; echo 'not an id' ;;
+  *) exit 22 ;;
+esac
+EOF2
+rm -f "$RELAY_RUN_DIR/env"
+run
+check "a malformed instance id fails" test $? -ne 0
+check "a malformed instance id writes no env file" test ! -e "$RELAY_RUN_DIR/env"
+fake curl <<'EOF2'
+case "$*" in
+  *"-X PUT"*) echo token-abc ;;
+  *meta-data/instance-id) cat >/dev/null ;;
+  *) exit 22 ;;
+esac
+EOF2
+run
+check "an empty instance id fails" test $? -ne 0
+
 fake curl <<<'exit 7'
 rm -f "$RELAY_RUN_DIR/env"
 run

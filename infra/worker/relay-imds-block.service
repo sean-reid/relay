@@ -1,0 +1,16 @@
+# Keeps containers off the instance metadata address, again after each Docker restart.
+[Unit]
+Description=relay container metadata block
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+OnFailure=relay-notify@%n.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/relay-imds-block
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
