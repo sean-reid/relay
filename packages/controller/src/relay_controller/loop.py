@@ -5,7 +5,7 @@ import fcntl
 import os
 import sys
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -22,9 +22,10 @@ from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import carry
 from relay_controller.loop_control import Owner, control_key
+from relay_controller.loop_due import month_of, with_deadline
 from relay_controller.loop_listing import list_runs
 from relay_controller.loop_state import LoopState
-from relay_controller.loop_steps import Step, choose
+from relay_controller.loop_steps import RunView, Step, choose
 from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
 from relay_controller.notifying import Telling
@@ -35,6 +36,7 @@ from relay_controller.workspace import Workspace
 from relay_domain.events import StaleVersionError
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
+from relay_domain.work import Due, next_work
 from relay_store.backend import Backend
 from relay_store.errors import NotPublishingError
 from relay_store.evidence import EvidenceStore
@@ -76,6 +78,9 @@ class _Cycle:
     progress: bool = False
     wakes: list[datetime] = field(default_factory=list)
     last: str = "nothing to do"
+    listed: bool = True
+    views: dict[str, tuple[RunRecord, RunView]] = field(default_factory=dict)
+    stale: set[str] = field(default_factory=set)
 
 
 def run_loop(
@@ -236,6 +241,7 @@ class _Loop:
         except Exception as error:
             self.say(f"loop: the runs could not be listed ({type(error).__name__})")
             done.last = "the runs could not be listed"
+            done.listed = False
             self.last = done.last
             return done
         for run in runs:
@@ -268,17 +274,22 @@ class _Loop:
         try:
             run = self.backend.records.run(run.run_id)
             now = self.clock()
-            view = self.viewer.view(run, now, self._idle_until(run.run_id, now))
-            choice = choose(self.owner.view(view, run), self.state.cutover_at, now)
+            view = self.owner.view(
+                self.viewer.view(run, now, self._idle_until(run.run_id, now)), run
+            )
+            done.views[run.run_id] = (run, view)
+            choice = choose(view, self.state.cutover_at, now)
             if choice.wake is not None:
                 done.wakes.append(choice.wake)
-            if choice.step is Step.WAIT or (
-                choice.step is Step.CARRY and self._held(run, now, done)
-            ):
+            if choice.step is Step.WAIT:
+                return
+            if choice.step is Step.CARRY and (hold := self._held(run, now, done)) is not None:
+                done.views[run.run_id] = (run, replace(view, carry_held_until=hold))
                 return
             if choice.step in (Step.REQUEST, Step.PUBLISH) and self.owner.holding():
                 return
             controlling = choice.step is Step.CONTROL
+            done.stale.add(run.run_id)
             done.last = f"{choice.step.value} {run.run_id}"
             self.say(f"loop: {done.last}")
             self.beacon.step(
@@ -288,19 +299,47 @@ class _Loop:
         except RunBusyError:
             done.last = f"skipped {run.run_id}, held by another controller"
         except Exception as error:
+            done.stale.add(run.run_id)
             done.progress |= self._broke(run, error, controlling)
 
-    def _held(self, run: RunRecord, now: datetime, done: _Cycle) -> bool:
-        """Whether the caller's hook keeps this run from being carried this cycle."""
+    def _held(self, run: RunRecord, now: datetime, done: _Cycle) -> datetime | None:
+        """When the caller's hook lets this run be carried again, or None if it does not hold it."""
         if self.before_carry is None or stop_pending(self.backend, run, now, self.owner.store):
-            return False
+            return None
         self.beacon.hold(self.cycles, done.last, run.run_id)
         hold = self.before_carry(run, now)
         if hold is None or hold.until <= now:
-            return False
-        done.wakes.append(deferred_until(hold, self.backend, run, now, self.owner.store))
+            return None
+        wake = deferred_until(hold, self.backend, run, now, self.owner.store)
+        done.wakes.append(wake)
         done.last = f"held {run.run_id}: {hold.reason}"
-        return True
+        return wake
+
+    def due(self, done: _Cycle) -> Due | None:
+        """Whether any run has work now, and when it next will, from the views `done` holds.
+
+        A run that took a step, or whose step failed, is read again; the rest are not. None when
+        the cycle could not list the runs. A run is judged without the caller's hook once it has
+        stepped, since the hook is asked only when a carry is about to start.
+        """
+        if not done.listed:
+            return None
+        now = self.clock()
+        self.owner.holding()
+        month = month_of(self.owner.store)
+        views = []
+        for run_id, (record, view) in done.views.items():
+            if run_id in done.stale:
+                record = self.backend.records.run(run_id)
+                if is_terminal(record.state):
+                    continue
+                view = self.owner.view(
+                    self.viewer.view(record, now, self._idle_until(run_id, now)), record
+                )
+            if month.holding(now):
+                view = with_deadline(self.backend, record, view, now, self.owner.store)
+            views.append(view)
+        return next_work(views, self.state.cutover_at, now, month)
 
     def _step(self, step: Step, run: RunRecord, done: _Cycle) -> bool:
         if step is Step.CONTROL:
