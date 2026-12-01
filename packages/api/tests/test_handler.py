@@ -173,10 +173,16 @@ def test_a_question_is_listed_and_answered_through_the_handler(
 def test_an_event_without_claims_is_a_500(
     lambda_environment: None, caplog: pytest.LogCaptureFixture
 ) -> None:
-    response = lambda_entry.handler(event("GET", "/health", claims=None), None)
+    response = lambda_entry.handler(event("GET", "/runs", claims=None), None)
     assert response["statusCode"] == 500
     assert json.loads(response["body"])["error"]["code"] == "internal_error"
     assert "without authorizer claims" in caplog.text
+
+
+def test_health_is_answered_without_claims(lambda_environment: None) -> None:
+    response = lambda_entry.handler(event("GET", "/health", claims=None), None)
+    assert response["statusCode"] == 200
+    assert json.loads(response["body"])["version"]
 
 
 def test_the_module_imports_without_any_environment() -> None:
