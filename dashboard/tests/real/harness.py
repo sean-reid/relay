@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -301,14 +302,16 @@ class Stack:
             seeder.reset()
             assert self.publisher is not None
             self.publisher.reset()
-            kept = self.snapshots.get(name)
-            if kept is not None:
+            kept = self.snapshots.pop(name, None)
+            if kept is not None and snapshot.fresh(kept, datetime.now(UTC)):
+                self.snapshots[name] = kept
                 snapshot.restore(kept, self.dynamodb, self.table, self.s3, self.evidence_bucket)
                 seeder.scripts.update(kept.scripts)
                 ids = dict(kept.ids)
             else:
+                started = datetime.now(UTC)
                 ids = scenarios.build(seeder, name)
-                if seeder.long_run is None:
+                if name not in snapshot.UNSNAPSHOTTED:
                     self.snapshots[name] = snapshot.take(
                         self.dynamodb,
                         self.table,
@@ -316,6 +319,7 @@ class Stack:
                         self.evidence_bucket,
                         ids,
                         seeder.scripts,
+                        started,
                     )
             self.state = {"seeded": name, "ids": ids}
             return {"ids": ids}

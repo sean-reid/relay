@@ -2,7 +2,11 @@
 for it get the same runs back without carrying them again."""
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+MAX_AGE = timedelta(minutes=10)
+UNSNAPSHOTTED = frozenset({"long", "long-large"})
 
 
 @dataclass
@@ -11,14 +15,27 @@ class Snapshot:
     evidence: list[tuple[str, bytes, str]]
     ids: dict[str, Any]
     scripts: dict[str, Any]
+    built: datetime
+
+
+def fresh(snapshot: Snapshot, now: datetime) -> bool:
+    """Run ages and the evidence month are stamped at build time, so an old snapshot is rebuilt."""
+    same_month = (snapshot.built.year, snapshot.built.month) == (now.year, now.month)
+    return same_month and now - snapshot.built <= MAX_AGE
 
 
 def take(
-    dynamodb: Any, table: str, s3: Any, bucket: str, ids: dict[str, Any], scripts: dict[str, Any]
+    dynamodb: Any,
+    table: str,
+    s3: Any,
+    bucket: str,
+    ids: dict[str, Any],
+    scripts: dict[str, Any],
+    built: datetime | None = None,
 ) -> Snapshot:
     items = [
         item
-        for page in dynamodb.get_paginator("scan").paginate(TableName=table)
+        for page in dynamodb.get_paginator("scan").paginate(TableName=table, ConsistentRead=True)
         for item in page["Items"]
     ]
     evidence = []
@@ -26,7 +43,7 @@ def take(
         for entry in page.get("Contents", []):
             got = s3.get_object(Bucket=bucket, Key=entry["Key"])
             evidence.append((entry["Key"], got["Body"].read(), got.get("ContentType", "")))
-    return Snapshot(items, evidence, dict(ids), dict(scripts))
+    return Snapshot(items, evidence, dict(ids), dict(scripts), built or datetime.now(UTC))
 
 
 def restore(snapshot: Snapshot, dynamodb: Any, table: str, s3: Any, bucket: str) -> None:

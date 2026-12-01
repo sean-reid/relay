@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
 import { DEFAULT_LIMIT, idpReset, monthLimit, shellDelay, startApi } from "./backend.ts";
 
+// A case runs at 375 only unless its title carries @layout, which runs it at every width.
 // Every test starts with the identity provider at its defaults and the API running.
 export const test = base.extend<{ stack: undefined }>({
   stack: [
