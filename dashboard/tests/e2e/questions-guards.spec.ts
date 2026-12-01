@@ -8,6 +8,7 @@ import {
   quiesce,
   signIn,
   test,
+  realPollInterval,
 } from "./helpers.ts";
 import {
   BROKEN,
@@ -29,7 +30,8 @@ import {
 
 let ids: Asked;
 
-test.beforeEach(async () => {
+test.beforeEach(async ({ page }) => {
+  await realPollInterval(page);
   ids = await seedQuestions();
 });
 

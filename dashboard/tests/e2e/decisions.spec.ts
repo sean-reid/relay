@@ -189,7 +189,7 @@ test("a malformed answer is an error notice, not a blank screen", async ({ page 
   ).toBeVisible();
 });
 
-test("touch targets are at least 44 px", { tag: "@layout" }, async ({ page }) => {
+test("touch targets are at least 44 px @layout", async ({ page }) => {
   await seedSpend();
   await signIn(page, "/decisions");
   await expect(page.locator(".decision").first()).toBeVisible();

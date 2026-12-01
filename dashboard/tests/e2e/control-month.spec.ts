@@ -37,32 +37,30 @@ async function expectFirstCardOnScreen(page: Page): Promise<void> {
   expect((first?.y ?? height) + 60).toBeLessThan(height);
 }
 
-test(
-  "a month hold says why on Runs and on a run's page, with no way to resume",
-  { tag: "@layout" },
-  async ({ page }, info) => {
-    await signIn(page);
-    await expect(cards(page).first()).toBeVisible();
-    await expect(hold(page).locator("p")).toHaveText(monthHeld());
-    await expect(hold(page).getByRole("button")).toHaveText("Pause all");
-    await expect(resumeAll(page)).toHaveCount(0);
-    await expect(pauseAll(page)).toBeVisible();
-    expect((await pauseAll(page).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-    await expectNoSideScroll(page);
-    await expectFirstCardOnScreen(page);
-    await shot(page, info, "control-month-runs");
-    await expectAccessible(page);
+test("a month hold says why on Runs and on a run's page, with no way to resume @layout", async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await expect(cards(page).first()).toBeVisible();
+  await expect(hold(page).locator("p")).toHaveText(monthHeld());
+  await expect(hold(page).getByRole("button")).toHaveText("Pause all");
+  await expect(resumeAll(page)).toHaveCount(0);
+  await expect(pauseAll(page)).toBeVisible();
+  expect((await pauseAll(page).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await expectNoSideScroll(page);
+  await expectFirstCardOnScreen(page);
+  await shot(page, info, "control-month-runs");
+  await expectAccessible(page);
 
-    await cards(page).first().click();
-    await expect(state(page)).toBeVisible();
-    await expect(hold(page)).toHaveText(monthHeld());
-    await expect(hold(page).getByRole("button")).toHaveCount(0);
-    await expect(resumeAll(page)).toHaveCount(0);
-    await expectNoSideScroll(page);
-    await shot(page, info, "control-month-run");
-    await expectAccessible(page);
-  },
-);
+  await cards(page).first().click();
+  await expect(state(page)).toBeVisible();
+  await expect(hold(page)).toHaveText(monthHeld());
+  await expect(hold(page).getByRole("button")).toHaveCount(0);
+  await expect(resumeAll(page)).toHaveCount(0);
+  await expectNoSideScroll(page);
+  await shot(page, info, "control-month-run");
+  await expectAccessible(page);
+});
 
 test("Runs follows the hold when the owner has taken it over", async ({ page }) => {
   await page.clock.install();

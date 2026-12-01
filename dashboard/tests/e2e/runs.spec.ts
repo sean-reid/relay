@@ -100,31 +100,29 @@ test("a list of runs that all lack a summary has no accessibility violations", a
   await expectAccessible(page);
 });
 
-test(
-  "a long unbroken project name and blocker wrap without sideways scrolling",
-  { tag: "@layout" },
-  async ({ page }, info) => {
-    const ids = await seedWide();
-    await signIn(page);
-    const card = page.locator(`[data-key="run:${ids.wide}"]`);
-    await expect(card.locator(".run-blocker")).toContainText("xxxxxxxxxxxxxxxxxxxxxxxx");
-    const overflow = await page.evaluate(() => {
-      const root = document.documentElement;
-      return { wide: root.scrollWidth - root.clientWidth, view: root.clientWidth };
-    });
-    expect(overflow.wide).toBeLessThanOrEqual(0);
-    const box = await card.boundingBox();
-    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(overflow.view);
-    const inside = await card.locator("span").evaluateAll(
-      (spans, edge) => {
-        return spans.every((span) => span.getBoundingClientRect().right <= edge + 1);
-      },
-      (box?.x ?? 0) + (box?.width ?? 0),
-    );
-    expect(inside).toBe(true);
-    await shot(page, info, "runs-long-blocker");
-  },
-);
+test("a long unbroken project name and blocker wrap without sideways scrolling @layout", async ({
+  page,
+}, info) => {
+  const ids = await seedWide();
+  await signIn(page);
+  const card = page.locator(`[data-key="run:${ids.wide}"]`);
+  await expect(card.locator(".run-blocker")).toContainText("xxxxxxxxxxxxxxxxxxxxxxxx");
+  const overflow = await page.evaluate(() => {
+    const root = document.documentElement;
+    return { wide: root.scrollWidth - root.clientWidth, view: root.clientWidth };
+  });
+  expect(overflow.wide).toBeLessThanOrEqual(0);
+  const box = await card.boundingBox();
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(overflow.view);
+  const inside = await card.locator("span").evaluateAll(
+    (spans, edge) => {
+      return spans.every((span) => span.getBoundingClientRect().right <= edge + 1);
+    },
+    (box?.x ?? 0) + (box?.width ?? 0),
+  );
+  expect(inside).toBe(true);
+  await shot(page, info, "runs-long-blocker");
+});
 
 test("the filter chips narrow the list", async ({ page }) => {
   await seedDefault();
@@ -210,7 +208,7 @@ test("a poll leaves keyboard focus where it was, with or without new data", asyn
   expect(await focused()).toBe(key);
 });
 
-test("touch targets are at least 44 px", { tag: "@layout" }, async ({ page }) => {
+test("touch targets are at least 44 px @layout", async ({ page }) => {
   await seedDefault();
   await signIn(page);
   const targets = page.locator("button, a.run-card, nav a");
