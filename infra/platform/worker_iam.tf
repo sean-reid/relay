@@ -70,6 +70,19 @@ data "aws_iam_policy_document" "worker" {
   }
 
   statement {
+    sid       = "DenyThePushoverParameters"
+    effect    = "Deny"
+    actions   = ["ssm:GetParameter"]
+    resources = local.pushover_parameter_arns
+  }
+
+  statement {
+    sid       = "PublishOwnerNotices"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.owner.arn]
+  }
+
+  statement {
     sid       = "DecryptParametersWithTheDefaultKey"
     actions   = ["kms:Decrypt"]
     resources = [data.aws_kms_alias.worker_ssm[0].target_key_arn]
