@@ -1,3 +1,4 @@
+import fnmatch
 import re
 
 from tf_text import ALL, PLATFORM, POLICY, ROOT, TEXT, block, grants, resources, statements
@@ -42,7 +43,7 @@ def test_the_broker_role_has_exactly_these_grants() -> None:
         "WriteOwnLogs": {"logs:CreateLogStream", "logs:PutLogEvents"},
         "ReadItsThreeParameters": {"ssm:GetParameter"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
-        "ReadRecords": {"dynamodb:GetItem", "dynamodb:Query"},
+        "ReadRecords": {"dynamodb:GetItem"},
         "WriteRateLimits": {"dynamodb:PutItem"},
         "ReadInputManifests": {"s3:GetObject"},
     }
@@ -75,6 +76,8 @@ def test_the_broker_role_writes_only_under_the_broker_partition_and_reads_only_m
     assert 'test     = "ForAllValues:StringEquals"' in write
     assert 'variable = "dynamodb:LeadingKeys"' in write
     assert 'values   = ["BROKER"]' in write
+    assert 'test     = "Null"' in write
+    assert 'values   = ["false"]' in write
     manifests = parts["ReadInputManifests"]
     assert resources(manifests) == '["${aws_s3_bucket.data["inputs"].arn}/inputs/*/manifest.json"]'
     policy = block("data", POLICY, "broker")
@@ -111,9 +114,9 @@ def test_the_function_holds_no_key_in_its_environment_and_has_the_settings_asked
         "RELAY_GITHUB_APP_KEY_PARAMETER",
     }
     assert "local.broker_parameter_names[1]" in environment
-    assert 'architectures                  = ["arm64"]' in function
+    assert re.search(r'architectures\s*=\s*\["arm64"\]', function)
     assert re.search(r"timeout\s*=\s*15\b", function)
-    assert re.search(r"reserved_concurrent_executions\s*=\s*2\b", function)
+    assert "reserved_concurrent_executions" not in function
     assert "aws_iam_role.broker[0].arn" in function
     assert "aws_cloudwatch_log_group.broker[0].name" in function
     ignored = "ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]"
@@ -127,15 +130,58 @@ def test_the_alias_is_live_and_async_invokes_are_not_retried() -> None:
         assert "maximum_retry_attempts = 0" in config
 
 
-def test_errors_and_refusals_alarm_the_owner() -> None:
+def test_errors_suspect_refusals_and_a_busy_hour_alarm_the_owner() -> None:
     errors = block("resource", "aws_cloudwatch_metric_alarm", "broker_errors")
     assert 'metric_name         = "Errors"' in errors
     refusals = block("resource", "aws_cloudwatch_metric_alarm", "broker_refusals")
-    assert 'metric_name         = "Refusals"' in refusals
-    for alarm in (errors, refusals):
+    assert 'metric_name         = "SuspectRefusals"' in refusals
+    issued = block("resource", "aws_cloudwatch_metric_alarm", "broker_issued")
+    assert 'metric_name         = "Issued"' in issued
+    assert "period              = 3600" in issued
+    assert "threshold           = 6" in issued
+    assert 'comparison_operator = "GreaterThanThreshold"' in issued
+    for alarm in (errors, refusals, issued):
         assert "alarm_actions       = [aws_sns_topic.owner.arn]" in alarm
-    filter_ = block("resource", "aws_cloudwatch_log_metric_filter", "broker_refusals")
-    assert r'pattern        = "{ $.decision = \"refused\" }"' in filter_
+    suspect = block("resource", "aws_cloudwatch_log_metric_filter", "broker_refusals")
+    reasons = set(re.findall(r'\$\.reason = \\"(\w+)\\"', suspect))
+    assert reasons == {
+        "manifest_hash",
+        "manifest_repository",
+        "repository_not_listed",
+        "repositories_unreadable",
+        "key_unreadable",
+        "counter_unreadable",
+        "bad_request",
+    }
+    assert 'refused\\"' in suspect
+    for ordinary in ("run_limit", "hourly_limit", "stale_request", "no_request", "wrong_state"):
+        assert ordinary not in suspect
+    allowed = block("resource", "aws_cloudwatch_log_metric_filter", "broker_issued")
+    assert r'pattern        = "{ $.decision = \"allowed\" }"' in allowed
+
+
+def test_every_worker_table_statement_is_bound_to_partitions_and_none_reach_the_broker() -> None:
+    worker = block("data", POLICY, "worker")
+    table = {
+        sid: part
+        for sid, part in statements(worker).items()
+        if "aws_dynamodb_table.main.arn" in part and "dynamodb:" in part
+    }
+    assert table
+    for sid, part in table.items():
+        if sid == "QueryRunIndex":
+            assert resources(part) == '["${aws_dynamodb_table.main.arn}/index/gsi1"]'
+            continue
+        assert 'variable = "dynamodb:LeadingKeys"' in part, sid
+        assert 'test     = "Null"' in part, sid
+        values = re.search(r'LeadingKeys"\s*values\s*=\s*(\[[^\]]*\]|local\.\w+)', part)
+        assert values, sid
+        listed = values.group(1)
+        if listed.startswith("local."):
+            listed = TEXT[TEXT.index(f"{listed.removeprefix('local.')} = ") :].split("\n")[0]
+        patterns = re.findall(r'"([^"]+)"', listed)
+        assert patterns, sid
+        assert not any(fnmatch.fnmatchcase("BROKER", pattern) for pattern in patterns), sid
 
 
 def test_the_machine_learns_the_function_from_a_parameter_tofu_owns() -> None:

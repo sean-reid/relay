@@ -27,15 +27,14 @@ resource "aws_iam_role" "broker" {
 resource "aws_lambda_function" "broker" {
   count = local.worker_count
 
-  function_name                  = local.broker_name
-  role                           = aws_iam_role.broker[0].arn
-  runtime                        = var.api_runtime
-  handler                        = var.broker_handler
-  architectures                  = ["arm64"]
-  memory_size                    = 256
-  timeout                        = 15
-  reserved_concurrent_executions = 2
-  publish                        = true
+  function_name = local.broker_name
+  role          = aws_iam_role.broker[0].arn
+  runtime       = var.api_runtime
+  handler       = var.broker_handler
+  architectures = ["arm64"]
+  memory_size   = 256
+  timeout       = 15
+  publish       = true
 
   filename          = var.api_artifact.filename
   source_code_hash  = var.api_artifact.filename == null ? null : filebase64sha256(var.api_artifact.filename)
@@ -124,7 +123,7 @@ data "aws_iam_policy_document" "broker" {
 
   statement {
     sid       = "ReadRecords"
-    actions   = ["dynamodb:GetItem", "dynamodb:Query"]
+    actions   = ["dynamodb:GetItem"]
     resources = [aws_dynamodb_table.main.arn]
   }
 
@@ -137,6 +136,12 @@ data "aws_iam_policy_document" "broker" {
       test     = "ForAllValues:StringEquals"
       variable = "dynamodb:LeadingKeys"
       values   = ["BROKER"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
     }
   }
 
@@ -190,12 +195,12 @@ resource "aws_cloudwatch_metric_alarm" "broker_errors" {
 resource "aws_cloudwatch_log_metric_filter" "broker_refusals" {
   count = local.worker_count
 
-  name           = "${local.broker_name}-refusals"
+  name           = "${local.broker_name}-suspect-refusals"
   log_group_name = aws_cloudwatch_log_group.broker[0].name
-  pattern        = "{ $.decision = \"refused\" }"
+  pattern        = "{ $.decision = \"refused\" && ($.reason = \"manifest_hash\" || $.reason = \"manifest_repository\" || $.reason = \"repository_not_listed\" || $.reason = \"repositories_unreadable\" || $.reason = \"key_unreadable\" || $.reason = \"counter_unreadable\" || $.reason = \"bad_request\") }"
 
   metric_transformation {
-    name      = "Refusals"
+    name      = "SuspectRefusals"
     namespace = "${var.name_prefix}/GitHubToken"
     value     = "1"
   }
@@ -204,13 +209,42 @@ resource "aws_cloudwatch_log_metric_filter" "broker_refusals" {
 resource "aws_cloudwatch_metric_alarm" "broker_refusals" {
   count = local.worker_count
 
-  alarm_name          = "${local.broker_name}-refusals"
+  alarm_name          = "${local.broker_name}-suspect-refusals"
   namespace           = "${var.name_prefix}/GitHubToken"
-  metric_name         = "Refusals"
+  metric_name         = "SuspectRefusals"
   statistic           = "Sum"
   period              = 300
   evaluation_periods  = 1
   threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.owner.arn]
+}
+
+resource "aws_cloudwatch_log_metric_filter" "broker_issued" {
+  count = local.worker_count
+
+  name           = "${local.broker_name}-issued"
+  log_group_name = aws_cloudwatch_log_group.broker[0].name
+  pattern        = "{ $.decision = \"allowed\" }"
+
+  metric_transformation {
+    name      = "Issued"
+    namespace = "${var.name_prefix}/GitHubToken"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "broker_issued" {
+  count = local.worker_count
+
+  alarm_name          = "${local.broker_name}-issued"
+  namespace           = "${var.name_prefix}/GitHubToken"
+  metric_name         = "Issued"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 6
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.owner.arn]
