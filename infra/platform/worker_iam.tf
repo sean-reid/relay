@@ -7,6 +7,11 @@ locals {
   ]
 }
 
+data "aws_kms_alias" "worker_ssm" {
+  count = local.worker_count
+  name  = "alias/aws/ssm"
+}
+
 data "aws_iam_policy_document" "ec2_assume" {
   statement {
     actions = ["sts:AssumeRole"]
@@ -67,7 +72,7 @@ data "aws_iam_policy_document" "worker" {
   statement {
     sid       = "DecryptParametersWithTheDefaultKey"
     actions   = ["kms:Decrypt"]
-    resources = ["${local.worker_arn_base}:kms:${var.region}:${local.worker_account}:key/*"]
+    resources = [data.aws_kms_alias.worker_ssm[0].target_key_arn]
 
     condition {
       test     = "StringEquals"

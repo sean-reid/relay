@@ -23,6 +23,11 @@ data "aws_partition" "worker" {
 data "aws_availability_zones" "worker" {
   count = local.worker_count
   state = "available"
+
+  filter {
+    name   = "opt-in-status"
+    values = ["opt-in-not-required"]
+  }
 }
 
 data "aws_ssm_parameter" "worker_ami" {
@@ -130,17 +135,21 @@ resource "aws_instance" "worker" {
   subnet_id                            = aws_subnet.worker[0].id
   vpc_security_group_ids               = [aws_security_group.worker[0].id]
   iam_instance_profile                 = aws_iam_instance_profile.worker[0].name
+  associate_public_ip_address          = true
   instance_initiated_shutdown_behavior = "stop"
   user_data = join("\n", [
     "#!/bin/bash",
     "set -euo pipefail",
+    "shutdown -P +45",
     "dnf install -y --setopt=install_weak_deps=False git",
     "src=/var/lib/relay/src",
     "install -d -m 0755 /var/lib/relay \"$src\"",
     "git -C \"$src\" init --quiet",
-    "git -C \"$src\" fetch --quiet --depth 1 ${var.worker_repo_url} ${var.worker_release}",
+    "git -C \"$src\" fetch --quiet --depth 1 https://github.com/sean-reid/relay.git ${var.worker_release}",
     "git -C \"$src\" checkout --quiet FETCH_HEAD",
+    "[ \"$(git -C \"$src\" rev-parse HEAD)\" = ${var.worker_release} ]",
     "RELAY_DATA_VOLUME_ID=${aws_ebs_volume.worker_data[0].id} \"$src/infra/worker/bootstrap.sh\"",
+    "shutdown -c",
     "",
   ])
 
@@ -213,6 +222,14 @@ resource "aws_ssm_parameter" "worker_hand_edited" {
   lifecycle {
     ignore_changes = [value]
   }
+}
+
+resource "aws_ssm_parameter" "worker_instance_id" {
+  count = local.worker_count
+
+  name  = "/relay/config/instance_id"
+  type  = "String"
+  value = aws_instance.worker[0].id
 }
 
 resource "aws_budgets_budget" "worker" {

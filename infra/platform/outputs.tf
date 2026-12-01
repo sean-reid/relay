@@ -129,6 +129,11 @@ output "worker_data_volume_id" {
   value       = one(aws_ebs_volume.worker_data[*].id)
 }
 
+output "worker_zone" {
+  description = "Availability zone chosen for the worker; set worker_availability_zone to this value to pin it. Null while worker_enabled is false."
+  value       = var.worker_enabled ? local.worker_zone : null
+}
+
 output "lifecycle_function_name" {
   description = "Name of the lifecycle function; null while worker_enabled is false."
   value       = one(aws_lambda_function.lifecycle[*].function_name)

@@ -1,10 +1,12 @@
 import re
 from pathlib import Path
 
-PLATFORM = Path(__file__).resolve().parents[2] / "infra" / "platform"
+ROOT = Path(__file__).resolve().parents[2]
+PLATFORM = ROOT / "infra" / "platform"
 TEXT = "\n".join(path.read_text("utf-8") for path in sorted(PLATFORM.glob("worker*.tf")))
 ALL = "\n".join(path.read_text("utf-8") for path in sorted(PLATFORM.glob("*.tf")))
 POLICY = "aws_iam_policy_document"
+FLAG = re.compile(r"(count|for_each)\s*=\s*[^\n]*(var\.worker_enabled|local\.worker_count)")
 
 
 def block(kind: str, type_: str, name: str, source: str = TEXT) -> str:
@@ -16,43 +18,77 @@ def blocks(kind: str) -> list[str]:
     return [b.split("\n}\n")[0] for b in TEXT.split(f"\n{kind} ")[1:]]
 
 
-def actions(body: str) -> set[str]:
-    found: set[str] = set()
-    for match in re.finditer(r"actions\s*=\s*\[(.*?)\]", body, re.S):
-        found.update(re.findall(r'"([^"]+)"', match.group(1)))
+def statements(body: str) -> dict[str, str]:
+    found = {}
+    for part in body.split("\n  statement {")[1:]:
+        found[re.search(r'sid\s*=\s*"(\w+)"', part).group(1)] = part  # type: ignore[union-attr]
     return found
 
 
-def statements(body: str) -> list[str]:
-    return body.split("\n  statement {")[1:]
+def actions(body: str) -> set[str]:
+    match = re.search(r"actions\s*=\s*\[(.*?)\]", body, re.S)
+    assert match
+    return set(re.findall(r'"([^"]+)"', match.group(1)))
 
 
-def statement_with(body: str, action: str) -> str:
-    return next(s for s in statements(body) if f'"{action}"' in s)
+def grants(body: str) -> dict[str, set[str]]:
+    return {sid: actions(part) for sid, part in statements(body).items()}
 
 
-def test_every_resource_is_behind_the_flag() -> None:
+def resources(body: str) -> str:
+    start = body.index("resources", body.index("actions")) if "resources" in body else -1
+    assert start >= 0
+    start = body.index("[", start)
+    depth = 0
+    for end in range(start, len(body)):
+        depth += {"[": 1, "]": -1}.get(body[end], 0)
+        if depth == 0:
+            break
+    return re.sub(r"\s+", " ", body[start : end + 1])
+
+
+TABLE_ACTIONS = {
+    "dynamodb:GetItem",
+    "dynamodb:BatchGetItem",
+    "dynamodb:Query",
+    "dynamodb:PutItem",
+    "dynamodb:UpdateItem",
+    "dynamodb:DeleteItem",
+    "dynamodb:BatchWriteItem",
+    "dynamodb:ConditionCheckItem",
+}
+
+
+def test_every_resource_and_data_source_is_behind_the_flag() -> None:
     found = blocks("resource") + blocks("data")
     assert found
     for body in found:
         if body.startswith(f'"{POLICY}" "ec2_assume"'):
             continue
-        assert "count" in body or "for_each" in body, body.splitlines()[0]
+        assert FLAG.search(body), body.splitlines()[0]
+    assert re.search(r"worker_count\s*=\s*var\.worker_enabled \? 1 : 0", TEXT)
     flag = re.search(r'variable "worker_enabled".*?default\s*=\s*(\w+)', ALL, re.S)
     assert flag
     assert flag.group(1) == "false"
+    assert "prevent_destroy stops the plan" in ALL
 
 
-def test_the_security_group_has_no_inbound_rule_and_nothing_costs_by_the_hour() -> None:
+def test_the_network_has_no_inbound_ipv6_acl_or_hourly_charges() -> None:
     assert "ingress" not in TEXT
-    assert "aws_eip" not in TEXT
-    assert "aws_nat_gateway" not in TEXT
-    assert 'resource "aws_security_group" "worker"' in TEXT
+    assert "ipv6" not in TEXT.lower()
+    for banned in ("aws_eip", "aws_nat_gateway", "aws_network_acl", "aws_vpc_endpoint"):
+        assert banned not in TEXT
+    group = block("resource", "aws_security_group", "worker")
+    assert group.count("egress {") == 1
+    assert re.search(r'protocol\s*=\s*"-1"', group)
+    assert re.search(r'cidr_blocks\s*=\s*\["0.0.0.0/0"\]', group)
+    assert "aws_default_security_group" in TEXT
 
 
 def test_the_instance_has_no_key_requires_tokens_and_stops_on_shutdown() -> None:
     instance = block("resource", "aws_instance", "worker")
     assert "key_name" not in instance
+    assert re.search(r"associate_public_ip_address\s*=\s*true", instance)
     assert re.search(r'http_tokens\s*=\s*"required"', instance)
     assert re.search(r"http_put_response_hop_limit\s*=\s*1\b", instance)
     assert re.search(r'instance_initiated_shutdown_behavior\s*=\s*"stop"', instance)
@@ -61,12 +97,43 @@ def test_the_instance_has_no_key_requires_tokens_and_stops_on_shutdown() -> None
     assert re.search(r"root_block_device\s*{[^}]*volume_size\s*=\s*8\b", instance)
 
 
-def test_the_first_boot_installs_the_pinned_release_only() -> None:
-    instance = block("resource", "aws_instance", "worker")
-    assert "--depth 1 ${var.worker_repo_url} ${var.worker_release}" in instance
-    assert "checkout --quiet FETCH_HEAD" in instance
-    assert "--branch" not in instance
-    assert "main" not in instance
+def user_data_lines() -> list[str]:
+    body = block("resource", "aws_instance", "worker")
+    inside = body[body.index("user_data = join") :].split("])")[0]
+    return [line for line in re.findall(r'^\s*"(.*)",$', inside, re.M) if line]
+
+
+def test_the_first_boot_arms_a_power_off_and_cancels_it_last() -> None:
+    lines = user_data_lines()
+    assert lines[:3] == ["#!/bin/bash", "set -euo pipefail", "shutdown -P +45"]
+    assert lines[-2].endswith('/infra/worker/bootstrap.sh\\"')
+    assert lines[-1] == "shutdown -c"
+    assert sum(line.startswith("shutdown") for line in lines) == 2
+
+
+def test_the_first_boot_installs_only_the_verified_commit() -> None:
+    lines = user_data_lines()
+    text = "\n".join(lines)
+    assert "--depth 1 https://github.com/" in text
+    assert "${var.worker_release}" in text
+    assert "checkout --quiet FETCH_HEAD" in text
+    check = next(line for line in lines if "rev-parse HEAD" in line)
+    assert check.endswith("= ${var.worker_release} ]")
+    assert lines.index(check) > lines.index('git -C \\"$src\\" checkout --quiet FETCH_HEAD')
+    assert lines.index(check) < next(i for i, line in enumerate(lines) if "bootstrap.sh" in line)
+    assert "--branch" not in text
+    assert "main" not in text.replace("rev-parse", "")
+    assert re.search(r'regex\("\^\[0-9a-f\]\{40\}\$", var\.worker_release\)', ALL)
+
+
+def test_the_first_boot_url_is_the_one_the_updates_use() -> None:
+    update = (ROOT / "infra" / "worker" / "relay-update-code").read_text("utf-8")
+    bootstrap = (ROOT / "infra" / "worker" / "bootstrap.sh").read_text("utf-8")
+    url = re.search(r"REPO_URL=\$\{RELAY_REPO_URL:-(\S+)\}", update)
+    assert url
+    assert url.group(1) in TEXT
+    assert url.group(1) in bootstrap
+    assert "worker_repo_url" not in ALL
 
 
 def test_the_data_volume_survives_destroy_and_is_encrypted() -> None:
@@ -76,54 +143,100 @@ def test_the_data_volume_survives_destroy_and_is_encrypted() -> None:
     assert re.search(r"size\s*=\s*64\b", volume)
 
 
-def test_the_lifecycle_role_can_only_start_and_describe_instances() -> None:
+def test_the_zone_needs_no_opt_in_and_is_an_output() -> None:
+    zones = block("data", "aws_availability_zones", "worker")
+    assert 'values = ["opt-in-not-required"]' in zones
+    outputs = (PLATFORM / "outputs.tf").read_text("utf-8")
+    assert "value       = var.worker_enabled ? local.worker_zone : null" in outputs
+
+
+def test_the_lifecycle_role_has_exactly_these_grants() -> None:
     policy = block("data", POLICY, "lifecycle_worker")
-    found = actions(policy)
-    assert {a for a in found if a.startswith("ec2:")} == {
-        "ec2:StartInstances",
-        "ec2:DescribeInstances",
+    assert grants(policy) == {
+        "StartTheWorker": {"ec2:StartInstances"},
+        "DescribeInstances": {"ec2:DescribeInstances"},
+        "ReadTable": {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"},
+        "WriteLifecycleRecord": {"dynamodb:PutItem"},
+        "ReadInputManifests": {"s3:GetObject"},
+        "ListInputManifests": {"s3:ListBucket"},
+        "ReadItsTwoParameters": {"ssm:GetParameter"},
+        "PublishOwnerNotices": {"sns:Publish"},
     }
-    assert not any(a.endswith("*") for a in found)
-    assert "aws_instance.worker[0].arn" in statement_with(policy, "ec2:StartInstances")
+    parts = statements(policy)
+    assert resources(parts["StartTheWorker"]) == "[aws_instance.worker[0].arn]"
+    assert resources(parts["DescribeInstances"]) == '["*"]'
+    assert resources(parts["ReadItsTwoParameters"]) == (
+        '[ aws_ssm_parameter.worker_hand_edited["/relay/config/month_limit_usd"].arn,'
+        " aws_ssm_parameter.worker_instance_id[0].arn, ]"
+    )
+    assert resources(parts["WriteLifecycleRecord"]) == "[aws_dynamodb_table.main.arn]"
+    assert resources(parts["PublishOwnerNotices"]) == "[aws_sns_topic.owner.arn]"
+    assert 'test     = "ForAllValues:StringEquals"' in parts["WriteLifecycleRecord"]
+    assert 'variable = "dynamodb:LeadingKeys"' in parts["WriteLifecycleRecord"]
+    assert 'values   = ["LIFECYCLE"]' in parts["WriteLifecycleRecord"]
     assert "evidence" not in policy
     assert "secrets" not in policy
 
 
-def test_the_lifecycle_role_writes_only_the_store_partition() -> None:
-    write = statement_with(block("data", POLICY, "lifecycle_worker"), "dynamodb:PutItem")
-    assert 'variable = "dynamodb:LeadingKeys"' in write
-    assert 'values   = ["STORE"]' in write
-    assert "/index/" not in write
-    assert "DeleteItem" not in write
-
-
-def test_the_instance_role_has_no_ec2_iam_or_sns_and_the_guardrails() -> None:
+def test_the_instance_role_has_exactly_these_grants() -> None:
     policy = block("data", POLICY, "worker")
-    controller = block("data", POLICY, "controller", ALL)
-    granted = actions(policy) | actions(controller)
-    assert granted
-    assert {a.split(":")[0] for a in granted}.isdisjoint({"ec2", "iam", "sns", "lambda"})
-    assert not any(a.endswith(":*") or a == "*" for a in granted)
     assert "source_policy_documents = [data.aws_iam_policy_document.controller.json]" in policy
-    guardrails = block("resource", "aws_iam_role_policy", "worker_guardrails")
-    assert "data.aws_iam_policy_document.guardrails.json" in guardrails
-
-
-def test_the_instance_reads_parameters_only_under_the_relay_prefixes() -> None:
-    policy = block("data", POLICY, "worker")
-    assert "local.worker_parameter_arns" in statement_with(policy, "ssm:GetParameter")
+    assert grants(policy) == {
+        "SessionManagerAgent": {
+            "ssm:UpdateInstanceInformation",
+            "ssmmessages:CreateControlChannel",
+            "ssmmessages:CreateDataChannel",
+            "ssmmessages:OpenControlChannel",
+            "ssmmessages:OpenDataChannel",
+            "ec2messages:AcknowledgeMessage",
+            "ec2messages:DeleteMessage",
+            "ec2messages:FailMessage",
+            "ec2messages:GetEndpoint",
+            "ec2messages:GetMessages",
+            "ec2messages:SendReply",
+        },
+        "ReadRelayParameters": {"ssm:GetParameter"},
+        "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
+    }
+    controller = block("data", POLICY, "controller", ALL)
+    assert grants(controller) == {
+        "UseTable": TABLE_ACTIONS,
+        "ListInputsAndEvidence": {"s3:ListBucket"},
+        "ReadInputs": {"s3:GetObject"},
+        "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
+        "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
+    }
+    parts = statements(policy)
+    assert "resources = local.worker_parameter_arns" in parts["ReadRelayParameters"]
     assert 'for prefix in ["secrets", "config", "host", "lifecycle"]' in TEXT
-    assert 'variable = "kms:ViaService"' in statement_with(policy, "kms:Decrypt")
+    kms = parts["DecryptParametersWithTheDefaultKey"]
+    assert resources(kms) == "[data.aws_kms_alias.worker_ssm[0].target_key_arn]"
+    assert 'test     = "StringEquals"' in kms
+    assert 'variable = "kms:ViaService"' in kms
+    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    assert 'name  = "alias/aws/ssm"' in block("data", "aws_kms_alias", "worker_ssm")
+    guardrails = block("resource", "aws_iam_role_policy", "worker_guardrails")
+    assert "role   = aws_iam_role.worker[0].id" in guardrails
+    assert "policy = data.aws_iam_policy_document.guardrails.json" in guardrails
 
 
-def test_nothing_under_the_secrets_prefix_is_created() -> None:
-    for body in blocks("resource"):
-        if body.startswith('"aws_ssm_parameter"'):
-            assert "/relay/secrets" not in body
+def test_nothing_under_the_secrets_prefix_is_a_parameter() -> None:
+    parameters = [
+        b
+        for kind in ("resource", "data")
+        for b in blocks(kind)
+        if b.startswith('"aws_ssm_parameter"')
+    ]
+    assert len(parameters) == 4
+    for body in parameters:
+        assert "/relay/secrets" not in body
+        assert "secret" not in body.lower()
+    locals_text = TEXT[TEXT.index("worker_config = {") :].split("\n}\n")[0]
+    assert "secret" not in locals_text.lower()
     assert "aws_secretsmanager" not in TEXT
-    names = re.findall(r'"/relay/secrets/[a-z-]+"', TEXT)
-    assert len(names) == 5
     assert TEXT.count("/relay/secrets") == 5
+    assert TEXT.count("worker_secret_names") == 1
+    assert "var.worker_enabled ? local.worker_secret_names : []" in ALL
 
 
 def test_the_parameters_the_owner_edits_ignore_value_changes() -> None:
@@ -137,20 +250,45 @@ def test_the_parameters_the_owner_edits_ignore_value_changes() -> None:
         "/relay/lifecycle/keep_awake",
     }
     assert "ignore_changes" not in block("resource", "aws_ssm_parameter", "worker_config")
+    instance_id = block("resource", "aws_ssm_parameter", "worker_instance_id")
+    assert 'name  = "/relay/config/instance_id"' in instance_id
+    assert "ignore_changes" not in instance_id
 
 
-def test_the_function_deploys_like_the_api_and_runs_on_a_schedule() -> None:
+def test_the_function_reads_the_instance_at_run_time_and_deploys_like_the_api() -> None:
     function = block("resource", "aws_lambda_function", "lifecycle")
+    assert "aws_instance" not in function
+    assert "RELAY_INSTANCE_ID_PARAMETER" in function
+    assert "RELAY_MONTH_LIMIT_PARAMETER" in function
+    assert "RELAY_INSTANCE_ID " not in function
     ignored = "ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]"
     assert ignored in function
     assert 'architectures = ["arm64"]' in function
     assert "aws_iam_role.lifecycle.arn" in function
-    assert 'schedule_expression = "rate(5 minutes)"' in TEXT
+
+
+def test_the_schedule_is_off_until_asked_for_and_errors_are_noticed() -> None:
+    rule = block("resource", "aws_cloudwatch_event_rule", "lifecycle")
+    assert 'schedule_expression = "rate(5 minutes)"' in rule
+    assert 'state               = var.lifecycle_schedule_enabled ? "ENABLED" : "DISABLED"' in rule
+    default = re.search(r'variable "lifecycle_schedule_enabled".*?default\s*=\s*(\w+)', ALL, re.S)
+    assert default
+    assert default.group(1) == "false"
+    for name in ("lifecycle_latest", "lifecycle_live"):
+        assert "maximum_retry_attempts = 0" in block(
+            "resource", "aws_lambda_function_event_invoke_config", name
+        )
+    alarm = block("resource", "aws_cloudwatch_metric_alarm", "lifecycle_errors")
+    assert 'metric_name         = "Errors"' in alarm
+    assert "alarm_actions       = [aws_sns_topic.owner.arn]" in alarm
 
 
 def test_the_api_may_only_invoke_the_lifecycle_function() -> None:
     nudge = block("data", POLICY, "api_nudge")
-    assert actions(nudge) == {"lambda:InvokeFunction"}
-    assert "aws_lambda_function.lifecycle[0].arn" in nudge
+    assert grants(nudge) == {"NudgeLifecycle": {"lambda:InvokeFunction"}}
+    assert (
+        resources(nudge)
+        == "[aws_lambda_function.lifecycle[0].arn, aws_lambda_alias.lifecycle_live[0].arn]"
+    )
     api = (PLATFORM / "api.tf").read_text("utf-8")
-    assert "var.worker_enabled ? { RELAY_LIFECYCLE_FUNCTION" in api
+    assert "var.worker_enabled ? { RELAY_LIFECYCLE_FUNCTION = local.lifecycle_name } : {}" in api

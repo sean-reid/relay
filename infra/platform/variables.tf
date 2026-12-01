@@ -203,7 +203,7 @@ variable "month_limit_usd" {
 }
 
 variable "worker_enabled" {
-  description = "Create the worker machine and everything around it: network, instance, data volume, roles, parameters, the lifecycle function and its schedule. False creates none of it."
+  description = "Create the worker machine and everything around it: network, instance, data volume, roles, parameters, the lifecycle function and its schedule. False creates none of it. Setting it back to false after an apply plans to destroy all of that, and the data volume's prevent_destroy stops the plan; take the volume out of the state first (tofu state rm) if you mean to keep it."
   type        = bool
   default     = false
 }
@@ -220,29 +220,18 @@ variable "worker_instance_type" {
 }
 
 variable "worker_release" {
-  description = "Tag or commit of this repository the worker's first boot installs, and the first value of /relay/host/release. It is required when worker_enabled is true. Afterwards the owner changes the parameter by hand and this variable is ignored."
+  description = "Full commit SHA (40 lowercase hex characters) of this repository that the worker's first boot installs; the boot checks out exactly that commit and powers off if HEAD differs. It is also the first value of /relay/host/release. Required when worker_enabled is true. Afterwards the owner changes the parameter by hand, and later updates on the box accept a tag or a SHA there."
   type        = string
   default     = ""
 
   validation {
-    condition     = var.worker_release == "" || can(regex("^[A-Za-z0-9][A-Za-z0-9._/-]*$", var.worker_release))
-    error_message = "worker_release must be a tag or commit name."
+    condition     = var.worker_release == "" || can(regex("^[0-9a-f]{40}$", var.worker_release))
+    error_message = "worker_release must be a full commit SHA, 40 lowercase hex characters."
   }
 
   validation {
     condition     = !var.worker_enabled || var.worker_release != ""
-    error_message = "worker_enabled needs worker_release, a tag or commit to run; the first boot never installs an unpinned branch."
-  }
-}
-
-variable "worker_repo_url" {
-  description = "Public git repository the first boot fetches the host files from."
-  type        = string
-  default     = "https://github.com/sean-reid/relay.git"
-
-  validation {
-    condition     = can(regex("^https://[A-Za-z0-9./_-]+$", var.worker_repo_url))
-    error_message = "worker_repo_url must be an https URL."
+    error_message = "worker_enabled needs worker_release, the commit SHA to run."
   }
 }
 
@@ -275,7 +264,13 @@ variable "budget_usd" {
 }
 
 variable "lifecycle_handler" {
-  description = "Handler of the relay-lifecycle function. The package that provides it is not written yet; this is the infrastructure half of that contract. The function starts the worker when the store has work, on a five-minute schedule and when the API invokes it, and reads RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, RELAY_INSTANCE_ID, RELAY_TOPIC_ARN and RELAY_MONTH_LIMIT_PARAMETER."
+  description = "Handler of the relay-lifecycle function. The package that provides it is not written yet; this is the infrastructure half of that contract. The function starts the worker when the store has work, on a five-minute schedule and when the API invokes it. It reads RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET and RELAY_TOPIC_ARN, and gets the names of two parameters, RELAY_INSTANCE_ID_PARAMETER and RELAY_MONTH_LIMIT_PARAMETER, which it reads at run time on every invocation, so a replaced instance needs no deploy. The API invokes it with Qualifier live through RELAY_LIFECYCLE_FUNCTION; the API's live alias sees that variable only after scripts/deploy_api.py --republish, and an invoke error must not fail the API request."
   type        = string
   default     = "relay_lifecycle.handler.handle"
+}
+
+variable "lifecycle_schedule_enabled" {
+  description = "Let the five-minute schedule invoke the lifecycle function. Leave it false until the function's code is deployed, then set it true."
+  type        = bool
+  default     = false
 }

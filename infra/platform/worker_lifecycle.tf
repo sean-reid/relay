@@ -20,7 +20,7 @@ resource "aws_lambda_function" "lifecycle" {
     variables = {
       RELAY_TABLE_NAME            = aws_dynamodb_table.main.name
       RELAY_INPUTS_BUCKET         = aws_s3_bucket.data["inputs"].id
-      RELAY_INSTANCE_ID           = aws_instance.worker[0].id
+      RELAY_INSTANCE_ID_PARAMETER = aws_ssm_parameter.worker_instance_id[0].name
       RELAY_TOPIC_ARN             = aws_sns_topic.owner.arn
       RELAY_MONTH_LIMIT_PARAMETER = aws_ssm_parameter.worker_hand_edited["/relay/config/month_limit_usd"].name
     }
@@ -31,7 +31,7 @@ resource "aws_lambda_function" "lifecycle" {
     log_group  = aws_cloudwatch_log_group.lifecycle.name
   }
 
-  depends_on = [aws_iam_role_policy.lifecycle_worker]
+  depends_on = [aws_iam_role_policy.lifecycle_worker, aws_ssm_parameter.worker_instance_id]
 
   lifecycle {
     ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]
@@ -72,14 +72,14 @@ data "aws_iam_policy_document" "lifecycle_worker" {
   }
 
   statement {
-    sid       = "WriteStoreItems"
-    actions   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"]
+    sid       = "WriteLifecycleRecord"
+    actions   = ["dynamodb:PutItem"]
     resources = [aws_dynamodb_table.main.arn]
 
     condition {
       test     = "ForAllValues:StringEquals"
       variable = "dynamodb:LeadingKeys"
-      values   = ["STORE"]
+      values   = ["LIFECYCLE"]
     }
   }
 
@@ -102,9 +102,12 @@ data "aws_iam_policy_document" "lifecycle_worker" {
   }
 
   statement {
-    sid       = "ReadMonthLimit"
-    actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.worker_hand_edited["/relay/config/month_limit_usd"].arn]
+    sid     = "ReadItsTwoParameters"
+    actions = ["ssm:GetParameter"]
+    resources = [
+      aws_ssm_parameter.worker_hand_edited["/relay/config/month_limit_usd"].arn,
+      aws_ssm_parameter.worker_instance_id[0].arn,
+    ]
   }
 
   statement {
@@ -128,6 +131,38 @@ resource "aws_cloudwatch_event_rule" "lifecycle" {
   name                = "${local.lifecycle_name}-schedule"
   description         = "Wakes the worker when the store has work"
   schedule_expression = "rate(5 minutes)"
+  state               = var.lifecycle_schedule_enabled ? "ENABLED" : "DISABLED"
+}
+
+resource "aws_lambda_function_event_invoke_config" "lifecycle_latest" {
+  count = local.worker_count
+
+  function_name          = aws_lambda_function.lifecycle[0].function_name
+  maximum_retry_attempts = 0
+}
+
+resource "aws_lambda_function_event_invoke_config" "lifecycle_live" {
+  count = local.worker_count
+
+  function_name          = aws_lambda_function.lifecycle[0].function_name
+  qualifier              = aws_lambda_alias.lifecycle_live[0].name
+  maximum_retry_attempts = 0
+}
+
+resource "aws_cloudwatch_metric_alarm" "lifecycle_errors" {
+  count = local.worker_count
+
+  alarm_name          = "${local.lifecycle_name}-errors"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.lifecycle[0].function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.owner.arn]
 }
 
 resource "aws_cloudwatch_event_target" "lifecycle" {
