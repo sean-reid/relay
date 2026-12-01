@@ -1,6 +1,6 @@
 from typing import Any
 
-from loop_lock_fixture import TTL, at, holder, record_path
+from loop_lock_fixture import TTL, at, holder, record_path, snapshot
 
 from bundle_fixture import Bundle
 from records_fixture import submit_run
@@ -14,18 +14,6 @@ from relay_store.local import LocalStore
 from relay_store.local_control import LocalControl
 from relay_store.local_loop_lock import LocalLoopLock
 from relay_store.records import Records
-
-
-def snapshot(records: Records, run_id: str) -> tuple[Any, ...]:
-    return (
-        records.run(run_id),
-        records.runs(),
-        records.events(run_id),
-        records.tasks(run_id),
-        records.pending_questions(),
-        records.summaries([run_id]),
-        records.publish_request(run_id),
-    )
 
 
 def test_taking_and_renewing_the_lock_leaves_every_read_of_a_run_as_it_was(

@@ -14,6 +14,7 @@ from relay_domain.control import RunControl, StoreControl
 from relay_domain.events import Event
 from relay_domain.hashing import manifest_hash
 from relay_domain.leases import Lease
+from relay_domain.lifecycle import LifecycleRecord
 from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest
 from relay_domain.outbox import Delivery
@@ -48,6 +49,7 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "run-control": RunControl,
     "store-control": StoreControl,
     "delivery": Delivery,
+    "lifecycle-record": LifecycleRecord,
 }
 
 
