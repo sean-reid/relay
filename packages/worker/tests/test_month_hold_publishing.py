@@ -21,10 +21,13 @@ from relay_controller.check_result import Executed, Fault, sandbox_failed_line
 from relay_controller.checks import LOCAL
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.control import StoreControl
+from relay_domain.money import to_nanos
 from relay_domain.states import RunState
+from relay_gateway.catalog import load_catalog
+from relay_gateway.cost import reservation_nanos
 from relay_gateway.fake_provider import FakeUpstream
 from relay_store.local import LocalStore
-from relay_worker.month_hold import MONTH_ACTOR, held_for_month
+from relay_worker.month_hold import MONTH_ACTOR, held_for_month, least_request
 from relay_worker.sdk_worker import DEFAULT_ROUTES
 
 ONE_ATTEMPT = Decimal("0.0215")
@@ -126,10 +129,11 @@ def test_an_owners_pause_on_top_of_the_hold_stops_checks_and_publishing_until_it
     assert held_for_month(control(machine)) == "2026-11"
 
 
-def test_with_the_default_routes_and_a_small_limit_nothing_is_ever_started(
+def test_with_the_default_routes_and_funds_under_the_cheapest_route_nothing_is_ever_started(
     machine: Machine, three: tuple[str, str, str]
 ) -> None:
-    cycles(machine, 6, month_limit_usd=Decimal("0.03"), routes=DEFAULT_ROUTES)
+    under = Decimal(least_request(DEFAULT_ROUTES) - 1) / 10**9
+    cycles(machine, 6, month_limit_usd=under, routes=DEFAULT_ROUTES)
     held = control(machine)
     assert (held.paused, held.changed_by) == (True, MONTH_ACTOR)
     assert machine.sandbox.calls == []
@@ -137,3 +141,27 @@ def test_with_the_default_routes_and_a_small_limit_nothing_is_ever_started(
     assert machine.fake.requests == []
     assert questions(machine, *three) == []
     assert len(month_notices(machine)) == 1
+
+
+def test_funds_between_the_cheapest_and_a_dearer_route_start_the_dearer_task_and_close_the_month(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    machine.ask_ceiling = True
+    between = Decimal("0.10")
+    standard = DEFAULT_ROUTES["standard-code@1"]
+    price = load_catalog().price(standard.model)
+    assert (
+        least_request(DEFAULT_ROUTES)
+        < to_nanos(between)
+        < reservation_nanos(0, standard.max_output_tokens, price)
+    )
+    cycles(machine, 6, month_limit_usd=between, routes=DEFAULT_ROUTES)
+
+    (worked,) = machine.worked()
+    held = control(machine)
+    assert (held.paused, held.changed_by) == (True, MONTH_ACTOR)
+    assert len(machine.sandbox.calls) == 1
+    assert machine.fake.sent() == []
+    assert [item["ledger_nanos"] for item in machine.evidence(worked)] == [0]
+    assert len(month_notices(machine)) == 1
+    assert [machine.store.attempts(r, "api") for r in three if r != worked] == [(), ()]
