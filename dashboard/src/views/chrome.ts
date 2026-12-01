@@ -8,36 +8,21 @@ export interface Header {
   title: HTMLElement;
 }
 
-export function pageHeader(
-  ctx: Ctx,
-  title: string,
-  sub: string,
-  back = false,
-  beside: Node | null = null,
-): Header {
+export function pageHeader(ctx: Ctx, title: string, sub: string, back = false): Header {
   const titleEl = h("h1", {}, title);
   const subEl = h("p", { class: "sub" }, sub);
   const el = h(
     "header",
     { class: "page-header" },
-    h(
-      "div",
-      { class: "page-title" },
-      back && h("a", { class: "back", href: "/", "data-link": true }, "‹ Runs"),
-      titleEl,
-      subEl,
-    ),
+    back && h("a", { class: "back", href: "/", "data-link": true }, "‹ Runs"),
+    titleEl,
     !back &&
       h(
-        "div",
-        { class: "page-actions" },
-        beside,
-        h(
-          "button",
-          { class: "btn quiet", type: "button", onclick: () => void ctx.session.signOut() },
-          "Sign out",
-        ),
+        "button",
+        { class: "btn quiet", type: "button", onclick: () => void ctx.session.signOut() },
+        "Sign out",
       ),
+    subEl,
   );
   return { el, sub: subEl, title: titleEl };
 }

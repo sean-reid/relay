@@ -70,12 +70,11 @@ export function runsScreen(ctx: Ctx): Screen {
   let disposed = false;
   const abort = new AbortController();
 
-  const slot = h("div", { class: "header-slot" });
-  const header = pageHeader(ctx, "Runs", ctx.email, false, slot);
-  const wide = window.matchMedia("(min-width: 768px)");
+  const header = pageHeader(ctx, "Runs", ctx.email);
+  header.sub.classList.add("account");
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Show runs" });
   const body = h("div", { class: "list" });
-  const hold = h("div", { class: "hold-area" });
+  const hold = h("div");
   const live = h("div", { class: "sr-only", role: "status", "aria-live": "polite" });
   const el = h("div", { class: "screen" }, header.el, hold, chips, body, live);
   let focusKey: string | null = null;
@@ -127,9 +126,8 @@ export function runsScreen(ctx: Ctx): Screen {
   };
 
   const renderHold = (): void => {
-    const { action, rest, said } = everything.area(ctx.now());
-    swap(slot, wide.matches && action);
-    swap(hold, !wide.matches && action, ...rest);
+    const { bar, rest, said } = everything.area(ctx.now());
+    swap(hold, bar, ...rest);
     if (said !== null) live.textContent = said;
     if (focusKey !== null) {
       el.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
@@ -287,10 +285,6 @@ export function runsScreen(ctx: Ctx): Screen {
     now: ctx.now,
   });
 
-  const onWidth = (): void => {
-    render();
-  };
-  wide.addEventListener("change", onWidth);
   render();
   poller.start();
   let handle: unknown = null;
@@ -306,7 +300,6 @@ export function runsScreen(ctx: Ctx): Screen {
       disposed = true;
       abort.abort();
       poller.stop();
-      wide.removeEventListener("change", onWidth);
       ctx.timers.clearTimeout(handle);
     },
   };

@@ -52,12 +52,7 @@ test("Pause all holds the Runs screen behind a banner, and Resume all lifts it",
   const before = await pauseAll(page).boundingBox();
   expect(before?.height ?? 0).toBeGreaterThanOrEqual(44);
   const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
-  if ((page.viewportSize()?.width ?? 0) >= 768) {
-    expect(Math.abs((before?.y ?? 0) - (signOut?.y ?? 0))).toBeLessThan(12);
-    expect((before?.x ?? 0) + (before?.width ?? 0)).toBeLessThanOrEqual(signOut?.x ?? 0);
-  } else {
-    expect(before?.y ?? 0).toBeGreaterThanOrEqual((signOut?.y ?? 0) + (signOut?.height ?? 0));
-  }
+  expect(before?.y ?? 0).toBeGreaterThanOrEqual((signOut?.y ?? 0) + (signOut?.height ?? 0));
   await expectNoSideScroll(page);
   await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
   await shot(page, info, "control-8-runs");
@@ -72,8 +67,8 @@ test("Pause all holds the Runs screen behind a banner, and Resume all lifts it",
   await expect(live(page)).toHaveText("Everything is paused.");
   expect(sent).toHaveLength(1);
   expect((await sent[0]?.response())?.status()).toBe(202);
-  await expectTouchable(page.locator(".hold-area"));
-  await expectOneLine(page.locator(".hold-area"));
+  await expectTouchable(page.locator(".store-bar"));
+  await expectOneLine(page.locator(".store-bar"));
   const first = await cards(page).first().boundingBox();
   const height = page.viewportSize()?.height ?? 0;
   expect((first?.y ?? height) + 60).toBeLessThan(height);
