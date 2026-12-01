@@ -110,6 +110,8 @@ class PushoverChannel:
         self._post = post
         self._timeout = timeout
 
+    refusal_cause = "the token and user key"
+
     def __repr__(self) -> str:
         return "PushoverChannel()"
 

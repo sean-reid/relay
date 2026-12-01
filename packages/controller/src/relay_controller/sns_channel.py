@@ -70,6 +70,8 @@ class SnsChannel:
             ),
         )
 
+    refusal_cause = "the notice topic and the role's permission to publish to it"
+
     def __repr__(self) -> str:
         return "SnsChannel()"
 
