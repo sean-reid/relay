@@ -20,6 +20,16 @@ exec /usr/bin/install "${args[@]}"
 EOF2
 fake chown <<<'exit 0'
 
+fake curl <<'EOF2'
+case "$*" in
+  *"-X PUT"*) echo token-abc ;;
+  *meta-data/instance-id) cat >/dev/null; echo i-0123456789abcdef0 ;;
+  *) exit 22 ;;
+esac
+EOF2
+export RELAY_BOOT_ID_FILE=$T/boot_id
+echo 5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f >"$RELAY_BOOT_ID_FILE"
+
 PROVIDER=sk-provider-SECRET-1111
 PUSHOVER_TOKEN=tokenSECRET2222
 PUSHOVER_USER=userSECRET3333
@@ -54,6 +64,9 @@ check "the key file holds the key" test "$(cat "$RELAY_RUN_DIR/github-app.pem")"
 check "the env file names the provider key" grep -qx "RELAY_PROVIDER_API_KEY=\"$PROVIDER\"" "$RELAY_RUN_DIR/env"
 check "the env file points at the key file" grep -qx "RELAY_GITHUB_APP_KEY_FILE=\"$RELAY_RUN_DIR/github-app.pem\"" "$RELAY_RUN_DIR/env"
 check "the env file sets the scratch root" grep -qx "RELAY_WORK=\"$RELAY_DATA/work\"" "$RELAY_RUN_DIR/env"
+check "the env file names the machine for the loop lock" grep -qx 'RELAY_HOST_ID="i-0123456789abcdef0"' "$RELAY_RUN_DIR/env"
+check "the env file names the boot for the loop lock" grep -qx 'RELAY_BOOT_ID="5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f"' "$RELAY_RUN_DIR/env"
+check "the metadata token goes on stdin, not an argument" not grep -q token-abc "$CALLS"
 check "the env file sets the store" grep -qx 'RELAY_TABLE_NAME="relay-main"' "$RELAY_RUN_DIR/env"
 check "the env file escapes quotes" grep -qxF 'RELAY_COMMIT_AS="Sean \"S\" Reid <sean@example.net>"' "$RELAY_RUN_DIR/env"
 check "the env file holds no private key text" not grep -q BEGIN "$RELAY_RUN_DIR/env"
@@ -113,5 +126,12 @@ touch "$SSM/.broken"
 rm -f "$RELAY_RUN_DIR/env"
 run
 check "an unreadable parameter fails" test $? -ne 0
+rm "$SSM/.broken"
+
+fake curl <<<'exit 7'
+rm -f "$RELAY_RUN_DIR/env"
+run
+check "an unreachable metadata service fails" test $? -ne 0
+check "an unreachable metadata service writes no env file" test ! -e "$RELAY_RUN_DIR/env"
 
 finish
