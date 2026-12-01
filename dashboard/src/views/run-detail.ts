@@ -342,7 +342,13 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     safeRender();
   };
 
-  const poller = new Poller({ tick, visibility: ctx.visibility, timers: ctx.timers, now: ctx.now });
+  const poller = new Poller({
+    tick,
+    visibility: ctx.visibility,
+    timers: ctx.timers,
+    now: ctx.now,
+    intervalMs: ctx.pollIntervalMs,
+  });
   safeRender();
   poller.start();
   return {

@@ -1,8 +1,14 @@
+import { POLL_BACKOFF_CAP_MS, POLL_INTERVAL_MS } from "./poll.ts";
+
+export const POLL_INTERVAL_MIN_MS = 250;
+export const POLL_INTERVAL_MAX_MS = POLL_BACKOFF_CAP_MS;
+
 export interface Config {
   apiUrl: string;
   authUrl: string;
   clientId: string;
   scopes: string;
+  pollIntervalMs: number;
 }
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -26,6 +32,22 @@ function text(record: Record<string, unknown>, key: string): string {
   return value;
 }
 
+function pollInterval(record: Record<string, unknown>): number {
+  const value = record["pollIntervalMs"];
+  if (value === undefined) return POLL_INTERVAL_MS;
+  const valid =
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= POLL_INTERVAL_MIN_MS &&
+    value <= POLL_INTERVAL_MAX_MS;
+  if (!valid) {
+    throw new Error(
+      `config.json pollIntervalMs must be an integer from ${POLL_INTERVAL_MIN_MS} to ${POLL_INTERVAL_MAX_MS}`,
+    );
+  }
+  return value;
+}
+
 export function parseConfig(data: unknown): Config {
   if (typeof data !== "object" || data === null) throw new Error("config.json is not an object");
   const record = data as Record<string, unknown>;
@@ -34,6 +56,7 @@ export function parseConfig(data: unknown): Config {
     authUrl: origin("authUrl", text(record, "authUrl")),
     clientId: text(record, "clientId"),
     scopes: text(record, "scopes"),
+    pollIntervalMs: pollInterval(record),
   };
 }
 

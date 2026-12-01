@@ -321,7 +321,13 @@ export function budgetScreen(ctx: Ctx): Screen {
     }
   };
 
-  const poller = new Poller({ tick, visibility: ctx.visibility, timers: ctx.timers, now: ctx.now });
+  const poller = new Poller({
+    tick,
+    visibility: ctx.visibility,
+    timers: ctx.timers,
+    now: ctx.now,
+    intervalMs: ctx.pollIntervalMs,
+  });
   render();
   poller.start();
   const clock = (): void => {

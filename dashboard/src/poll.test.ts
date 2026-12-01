@@ -37,7 +37,7 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
 };
 
-function setup(results: (call: number) => Error | null) {
+function setup(results: (call: number) => Error | null, intervalMs?: number) {
   const clock = new Clock();
   let hidden = false;
   const listeners = new Set<() => void>();
@@ -57,6 +57,7 @@ function setup(results: (call: number) => Error | null) {
     },
     timers: clock,
     now: () => clock.now,
+    ...(intervalMs === undefined ? {} : { intervalMs }),
   });
   return {
     clock,
@@ -80,6 +81,13 @@ describe("nextDelayMs", () => {
     expect(nextDelayMs(15_000, 10, null)).toBe(POLL_BACKOFF_CAP_MS);
   });
 
+  it("backs off from a configured interval", () => {
+    expect(nextDelayMs(500, 0, null)).toBe(500);
+    expect(nextDelayMs(500, 1, null)).toBe(1_000);
+    expect(nextDelayMs(500, 3, null)).toBe(4_000);
+    expect(nextDelayMs(250, 20, null)).toBe(POLL_BACKOFF_CAP_MS);
+  });
+
   it("waits at least as long as Retry-After asked", () => {
     expect(nextDelayMs(15_000, 1, 120_000)).toBe(120_000);
     expect(nextDelayMs(15_000, 1, 1_000)).toBe(30_000);
@@ -88,6 +96,23 @@ describe("nextDelayMs", () => {
 });
 
 describe("Poller", () => {
+  it("fetches at a configured interval and backs off from it after a failure", async () => {
+    const t = setup((call) => (call === 2 ? new Error("down") : null), 500);
+    t.poller.start();
+    await settle();
+    await t.clock.advance(499);
+    expect(t.calls()).toBe(1);
+    await t.clock.advance(1);
+    expect(t.calls()).toBe(2);
+    await t.clock.advance(999);
+    expect(t.calls()).toBe(2);
+    await t.clock.advance(1);
+    expect(t.calls()).toBe(3);
+    await t.clock.advance(500);
+    expect(t.calls()).toBe(4);
+    t.poller.stop();
+  });
+
   it("fetches at once and then every 15 seconds", async () => {
     const t = setup(() => null);
     t.poller.start();

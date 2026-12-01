@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseConfig } from "./config.ts";
+import { POLL_INTERVAL_MAX_MS, POLL_INTERVAL_MIN_MS, parseConfig } from "./config.ts";
+import { POLL_INTERVAL_MS } from "./poll.ts";
 
 const good = {
   apiUrl: "https://api.example.com/",
@@ -10,7 +11,37 @@ const good = {
 
 describe("parseConfig", () => {
   it("accepts https URLs and drops trailing slashes", () => {
-    expect(parseConfig(good)).toEqual({ ...good, apiUrl: "https://api.example.com" });
+    expect(parseConfig(good)).toEqual({
+      ...good,
+      apiUrl: "https://api.example.com",
+      pollIntervalMs: POLL_INTERVAL_MS,
+    });
+  });
+
+  it("polls every 15 seconds when the config does not say", () => {
+    expect(parseConfig(good).pollIntervalMs).toBe(15_000);
+  });
+
+  it("takes a poll interval inside the bounds", () => {
+    for (const pollIntervalMs of [POLL_INTERVAL_MIN_MS, 500, POLL_INTERVAL_MAX_MS]) {
+      expect(parseConfig({ ...good, pollIntervalMs }).pollIntervalMs).toBe(pollIntervalMs);
+    }
+  });
+
+  it("refuses a poll interval that is out of bounds, fractional, or not a number", () => {
+    const bad = [
+      POLL_INTERVAL_MIN_MS - 1,
+      0,
+      -1,
+      POLL_INTERVAL_MAX_MS + 1,
+      500.5,
+      "500",
+      null,
+      NaN,
+    ];
+    for (const pollIntervalMs of bad) {
+      expect(() => parseConfig({ ...good, pollIntervalMs })).toThrow(/pollIntervalMs/);
+    }
   });
 
   it("accepts http only for localhost and loopback", () => {
