@@ -297,6 +297,7 @@ def test_a_view_from_the_store_alone_takes_a_run_as_free_of_loop_facts() -> None
         control_pending=False,
         control_damaged=False,
         store_paused=False,
+        stop_due=False,
     )
     assert run.held_here
     assert run.step_not_before is None

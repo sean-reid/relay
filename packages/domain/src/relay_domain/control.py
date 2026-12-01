@@ -13,7 +13,7 @@ from pydantic import Field, model_validator
 from relay_domain.base import Contract
 from relay_domain.events import Actor, ActorKind, UtcDatetime
 from relay_domain.identifiers import RunId
-from relay_domain.states import RunState, is_terminal
+from relay_domain.states import RUN_TRANSITIONS, RunState, is_terminal
 
 type Span = tuple[datetime, datetime | None]
 
@@ -88,3 +88,13 @@ def pending(control: RunControl | None, run_state: RunState) -> bool:
             return run_state is RunState.PAUSED
         case Wanted.CANCELLED:
             return not is_terminal(run_state)
+
+
+def applicable(wanted: RunControl | None, state: RunState) -> bool:
+    """Whether the controller has to and can move the run as asked now.
+
+    A pause stays pending on a run in a state paused cannot be entered from, until it reaches one.
+    """
+    if wanted is None or not pending(wanted, state):
+        return False
+    return wanted.wanted is not Wanted.PAUSED or RunState.PAUSED in RUN_TRANSITIONS[state]

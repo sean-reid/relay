@@ -3,24 +3,13 @@
 from dataclasses import replace
 from datetime import datetime
 
-from relay_controller.held import month_hold_began
 from relay_controller.holds import owes_stop
 from relay_controller.loop_steps import RunView
 from relay_domain.control import StoreControl
+from relay_domain.held import month_of as month_of
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
-from relay_domain.work import NOT_HELD, Month, month_end
 from relay_store.backend import Backend
-
-
-def month_of(store: StoreControl | None, now: datetime) -> Month:
-    """The month hold the store's control says is in force: a pause the month limit set.
-
-    The hook holds until the month after `now`, for as long as the pause lasts.
-    """
-    if store is None or month_hold_began(store) is None:
-        return NOT_HELD
-    return Month(True, month_end(now))
 
 
 def with_stop_due(
