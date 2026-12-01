@@ -6,6 +6,7 @@ lifecycle record, evidence and month hold in play.
 """
 
 import signal
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,7 @@ from recording_channel import RecordingChannel
 from scripted import ScriptedSandbox
 from slice_support import GOOD, OWNER, init_repo, submit_slice_to
 
+import s3_server
 from relay_controller.channels import ChannelError
 from relay_controller.checks import LOCAL
 from relay_controller.environments import Sandboxes
@@ -34,6 +36,7 @@ from relay_store.answering import record
 from relay_store.backend import Backend, open_backend
 from relay_worker import loop_main
 from relay_worker.models import Evidence
+from relay_worker.scripted_attempts import SCRIPTED
 
 ASKED = AskedQuestion(
     kind=QuestionKind.CONFLICT, text="Which wording wins?", choices=("The check", "The brief")
@@ -173,7 +176,47 @@ class Scenario:
         )
 
 
-def run(backend: Backend, recorder: Recorder, tmp_path: Path) -> list[Touch]:
+def _vanish_when_tallied(recorder: Recorder, settings: dict[str, str], run_id: str) -> list[str]:
+    """Delete the run's evidence between the tally's listing and its reads, as a lifecycle rule
+    or another process could, so the real read fails on the real server."""
+    client = s3_server.client_for(settings[selection.S3_ENDPOINT])
+    bucket = settings[selection.EVIDENCE_BUCKET]
+    deleted: list[str] = []
+
+    def hook(prefix: str, page: dict[str, Any]) -> None:
+        frame = sys._getframe()
+        names = set()
+        while frame is not None:
+            names.add(frame.f_code.co_name)
+            frame = frame.f_back  # type: ignore[assignment]
+        if prefix == f"runs/{run_id}/evidence/" and "rebuild" in names:
+            for item in page.get("Contents", []):
+                client.delete_object(Bucket=bucket, Key=item["Key"])
+                deleted.append(item["Key"])
+
+    recorder.after_listing = hook
+    return deleted
+
+
+def _leave_evidence(backend: Backend, run_id: str, month: str) -> None:
+    left = Evidence(
+        run_id=run_id,
+        task_id="api",
+        attempt_id="api-0",
+        number=0,
+        model=SCRIPTED,
+        effort=SCRIPTED,
+        max_output_tokens=0,
+        max_turns=0,
+        outcome="candidate",
+        month=month,
+    )
+    backend.evidence.write(run_id, "api", "api-0", left.model_dump_json().encode())
+
+
+def run(
+    backend: Backend, recorder: Recorder, settings: dict[str, str], tmp_path: Path
+) -> list[Touch]:
     scenario = Scenario(backend, recorder)
     repo = init_repo(tmp_path / "project")
     asks, paused, cancelled = (_submit(backend, repo, n) for n in ("asks", "paused", "cancelled"))
@@ -202,6 +245,7 @@ def run(backend: Backend, recorder: Recorder, tmp_path: Path) -> list[Touch]:
         RunState.CANCELLED,
     ]
     scenario.lifecycle(cancelled)
+    assert backend.evidence.read_one(asks, "api", "api-99") is None
 
     month = datetime.now(UTC).strftime("%Y-%m")
     scenario.seed_spend(month)
@@ -211,8 +255,13 @@ def run(backend: Backend, recorder: Recorder, tmp_path: Path) -> list[Touch]:
     assert scenario.states(held) == [RunState.QUEUED]
     with scenario.owner():
         assert backend.control.store_control().paused
+    with scenario.owner():
+        unreadable = _submit(backend, repo, "unreadable")
+        _leave_evidence(backend, unreadable, month)
+    vanished = _vanish_when_tallied(recorder, settings, unreadable)
     assert scenario.loop(GOOD, ROOMY, once=True) == 0
-    assert scenario.states(held) == [RunState.PUBLISHING]
+    assert scenario.states(held, unreadable) == [RunState.PUBLISHING, RunState.PUBLISHING]
+    assert vanished
     recorder.active = False
     assert scenario.channel.sent
     return recorder.touches

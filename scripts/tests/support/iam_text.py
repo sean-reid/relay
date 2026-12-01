@@ -10,11 +10,9 @@ to false holds when the check carries a key. A transaction is checked one item a
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKER_IAM = ROOT / "infra" / "platform" / "worker_iam.tf"
-TABLE_ACTIONS = "dynamodb:"
 LEADING = "dynamodb:LeadingKeys"
 PREFIX = "s3:prefix"
 
@@ -184,7 +182,7 @@ def allows(found: list[Statement], check: Check) -> bool:
 
 def unused(found: list[Statement], checks: list[Check]) -> list[str]:
     """What the statements grant that no check needed: an action, a leading key value, a
-    prefix, or an object path pattern, each named with its statement."""
+    prefix, a bucket or an object path pattern, each named with its statement."""
     extra = []
     for statement in found:
         mine = [c for c in checks if covers(statement, c)]
@@ -192,9 +190,11 @@ def unused(found: list[Statement], checks: list[Check]) -> list[str]:
             if not any(c.action == action for c in mine):
                 extra.append(f"{statement.sid}: action {action}")
         for resource in statement.resources:
-            _, _, path = resource
-            if path and (path.split("/")[0] == "*" or not any(_on(resource, c) for c in mine)):
-                extra.append(f"{statement.sid}: resource {path}")
+            service, name, path = resource
+            if service == "other":
+                continue
+            if path.split("/")[0] == "*" or not any(_on(resource, c) for c in mine):
+                extra.append(f"{statement.sid}: resource {name}{'/' + path if path else ''}")
         for condition in statement.conditions:
             if condition.variable not in {LEADING, PREFIX} or condition.test == "Null":
                 continue
@@ -207,7 +207,3 @@ def unused(found: list[Statement], checks: list[Check]) -> list[str]:
                 if not any(like(value, k) for k in used):
                     extra.append(f"{statement.sid}: {condition.variable} {value}")
     return extra
-
-
-def as_dict(statement: Statement) -> dict[str, Any]:
-    return {"sid": statement.sid, "actions": sorted(statement.actions)}

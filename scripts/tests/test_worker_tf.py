@@ -210,11 +210,11 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "ReadItems": {"dynamodb:GetItem"},
         "QueryRuns": {"dynamodb:Query"},
         "QueryRunIndex": {"dynamodb:Query"},
-        "ReadOutboxInBatches": {"dynamodb:BatchGetItem"},
+        "ReadInBatches": {"dynamodb:BatchGetItem"},
         "WriteItems": {"dynamodb:PutItem"},
         "ChangeRunItems": {"dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"},
         "ReleaseLoopLock": {"dynamodb:DeleteItem"},
-        "ListEvidence": {"s3:ListBucket"},
+        "ListInputsAndEvidence": {"s3:ListBucket"},
         "ReadInputs": {"s3:GetObject"},
         "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
         "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
@@ -242,12 +242,15 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
     assert "policy = data.aws_iam_policy_document.guardrails.json" in guardrails
 
 
-def test_every_table_statement_of_the_instance_role_lists_its_leading_keys() -> None:
+def test_every_table_statement_lists_its_leading_keys_and_the_index_query_deliberately_has_none() -> (
+    None
+):
     parts = statements(block("data", POLICY, "worker"))
     table = {sid: part for sid, part in parts.items() if "dynamodb:" in part}
     index = table.pop("QueryRunIndex")
     assert resources(index) == '["${aws_dynamodb_table.main.arn}/index/gsi1"]'
     assert "condition" not in index
+    assert grants(block("data", POLICY, "worker"))["QueryRunIndex"] == {"dynamodb:Query"}
     for sid, part in table.items():
         assert resources(part) == "[aws_dynamodb_table.main.arn]", sid
         assert part.count(LEADING) == 2, sid
@@ -256,7 +259,7 @@ def test_every_table_statement_of_the_instance_role_lists_its_leading_keys() -> 
     assert "values   = local.worker_table_partitions" in table["ReadItems"]
     assert "values   = local.worker_table_partitions" in table["WriteItems"]
     assert 'worker_table_partitions = ["RUN#*", "STORE", "OUTBOX", "LIFECYCLE"]' in TEXT
-    assert 'values   = ["OUTBOX"]' in table["ReadOutboxInBatches"]
+    assert 'values   = ["RUN#*", "OUTBOX"]' in table["ReadInBatches"]
     assert 'values   = ["RUN#*"]' in table["QueryRuns"]
     assert 'values   = ["RUN#*"]' in table["ChangeRunItems"]
     assert 'test     = "ForAllValues:StringEquals"' in table["ReleaseLoopLock"]
@@ -265,11 +268,16 @@ def test_every_table_statement_of_the_instance_role_lists_its_leading_keys() -> 
         assert banned not in TEXT
 
 
-def test_the_instance_role_lists_one_bucket_under_one_prefix_and_reads_no_wider() -> None:
+def test_both_buckets_are_listable_without_a_condition_so_a_missing_key_answers_404_not_403() -> (
+    None
+):
     parts = statements(block("data", POLICY, "worker"))
-    assert resources(parts["ListEvidence"]) == '[aws_s3_bucket.data["evidence"].arn]'
-    assert 'values   = ["runs/*"]' in parts["ListEvidence"]
-    assert 'variable = "s3:prefix"' in parts["ListEvidence"]
+    listing = parts["ListInputsAndEvidence"]
+    assert resources(listing) == (
+        '[aws_s3_bucket.data["inputs"].arn, aws_s3_bucket.data["evidence"].arn]'
+    )
+    assert "condition" not in listing
+    assert "s3:prefix" not in block("data", POLICY, "worker")
     assert resources(parts["ReadInputs"]) == '["${aws_s3_bucket.data["inputs"].arn}/inputs/*"]'
     assert resources(parts["ReadWriteRunEvidence"]) == (
         '["${aws_s3_bucket.data["evidence"].arn}/runs/*/evidence/*"]'

@@ -1,7 +1,7 @@
 """Records what boto3 clients send to DynamoDB and S3, as the IAM action and the key it would be
 checked against: for a table the partition key value, for S3 the bucket's role and the key."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -42,6 +42,7 @@ class Recorder:
     touches: list[Touch] = field(default_factory=list)
     refused: list[tuple[str, int]] = field(default_factory=list)
     active: bool = False
+    after_listing: Callable[[str, dict[str, Any]], None] | None = None
 
     def attach(self, client: Any) -> Any:
         client.meta.events.register("before-parameter-build.dynamodb.*", self._dynamodb)
@@ -49,8 +50,16 @@ class Recorder:
         client.meta.events.register("after-call.s3.*", self._answered)
         return client
 
-    def _answered(self, http_response: Any, model: Any, context: dict[str, Any], **_: Any) -> None:
-        """S3 answers a missing key with 404 only to a caller that may list the bucket."""
+    def _answered(
+        self,
+        http_response: Any,
+        parsed: dict[str, Any],
+        model: Any,
+        context: dict[str, Any],
+        **_: Any,
+    ) -> None:
+        if model.name == "ListObjectsV2" and self.after_listing is not None:
+            self.after_listing(context.get("key", ""), parsed)
         if self.active and http_response.status_code in {403, 404}:
             self.refused.append(
                 (f"{model.name} {context.get('key', '')}", http_response.status_code)

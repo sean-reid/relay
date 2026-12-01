@@ -46,8 +46,8 @@ resource "aws_iam_instance_profile" "worker" {
 }
 
 # The table and bucket statements are limited to what relay-worker does: each table statement
-# names the partitions its actions touch, and the buckets are listed only under the prefixes the
-# loop lists. This role is assumed by the instance and adds the Session Manager channels,
+# names the partitions its actions touch. Both buckets are listable without a prefix condition
+# because S3 answers a missing key with 404 only to a caller who may list the bucket. This role is assumed by the instance and adds the Session Manager channels,
 # parameter reads and the key to decrypt them.
 data "aws_iam_policy_document" "worker" {
   count = local.worker_count
@@ -95,14 +95,14 @@ data "aws_iam_policy_document" "worker" {
   }
 
   statement {
-    sid       = "ReadOutboxInBatches"
+    sid       = "ReadInBatches"
     actions   = ["dynamodb:BatchGetItem"]
     resources = [aws_dynamodb_table.main.arn]
 
     condition {
       test     = "ForAllValues:StringLike"
       variable = "dynamodb:LeadingKeys"
-      values   = ["OUTBOX"]
+      values   = ["RUN#*", "OUTBOX"]
     }
 
     condition {
@@ -167,15 +167,9 @@ data "aws_iam_policy_document" "worker" {
   }
 
   statement {
-    sid       = "ListEvidence"
+    sid       = "ListInputsAndEvidence"
     actions   = ["s3:ListBucket"]
-    resources = [aws_s3_bucket.data["evidence"].arn]
-
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["runs/*"]
-    }
+    resources = [aws_s3_bucket.data["inputs"].arn, aws_s3_bucket.data["evidence"].arn]
   }
 
   statement {
