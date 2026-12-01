@@ -19,6 +19,7 @@ call can take 3 tries of up to 60 s each.
 """
 
 import argparse
+import io
 import json
 import os
 import sys
@@ -40,6 +41,8 @@ from deploy_dashboard import InputError, failure, refuse_ambient_endpoints
 
 SIZE_LIMIT = 45 * 1024 * 1024
 POLL_SECONDS = 2.0
+BROKER_MODULE = "relay_broker/handler.py"
+API_MODULE = "relay_api/handler.py"
 WAIT_SECONDS = 120.0
 CHECK_TRIES = 5
 CHECK_PAUSE = 3.0
@@ -65,6 +68,23 @@ def check_zip(path: Path) -> bytes:
     if not zipfile.is_zipfile(path):
         raise InputError(f"{path} is not a zip")
     return path.read_bytes()
+
+
+def require_handler(client: Any, function: str, zip_bytes: bytes) -> None:
+    """Refuse a zip that does not hold the module the function's configured handler names.
+
+    That keeps the token function's package, which can sign as the GitHub App, off every other
+    function, and every other package off the token function.
+    """
+    handler = str(client.get_function_configuration(FunctionName=function)["Handler"])
+    wanted = handler.rpartition(".")[0].replace(".", "/") + ".py"
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        names = set(archive.namelist())
+    brokers = handler.startswith("relay_broker.")
+    if wanted not in names:
+        raise InputError(f"{function} runs {handler} but the zip holds no {wanted}; not deployed")
+    if brokers != (BROKER_MODULE in names) or (brokers and API_MODULE in names):
+        raise InputError(f"the zip and {function} are not the same package; not deployed")
 
 
 def check_url(value: str) -> str:
@@ -162,6 +182,8 @@ def deploy(
     live = client.get_alias(FunctionName=function, Name=alias)
     before = str(live["FunctionVersion"])
     print(f"{alias} is at version {before}")
+    if zip_bytes is not None:
+        require_handler(client, function, zip_bytes)
     version = publish(client, function, zip_bytes, wait, poll)
     try:
         revision = move_alias(client, function, alias, version, live.get("RevisionId"))
@@ -211,6 +233,8 @@ def run(args: argparse.Namespace) -> int:
     if args.dry_run:
         live = client.get_alias(FunctionName=args.function, Name=args.alias)
         print(f"{args.alias} is at version {live['FunctionVersion']}")
+        if zip_bytes is not None:
+            require_handler(client, args.function, zip_bytes)
         what = f"upload {len(zip_bytes)} bytes" if zip_bytes is not None else "upload nothing"
         print(f"would {what}, publish a version, and move {args.alias}")
         print("dry run, nothing changed")
