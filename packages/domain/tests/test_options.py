@@ -33,7 +33,21 @@ def test_a_lift_loses_no_word_and_every_choice_fits_the_contract(case: dict[str,
     assert text.split() == case["text"].split()
     assert len(choices) <= 6
     assert all(1 <= len(choice) <= 80 for choice in choices)
-    assert len(text) <= len(case["text"])
+    assert all(choice == choice.strip() for choice in choices)
+    assert len(text) <= 4000
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_each_option_line_starts_with_its_label_and_has_no_inner_runs_of_whitespace(
+    case: dict[str, Any],
+) -> None:
+    text, choices = lift_options(case["text"])
+    lines = text.split("\n")
+    for choice in choices:
+        stem = choice.removesuffix("\u2026")
+        (line,) = [line for line in lines if line.startswith(stem)]
+        assert "  " not in line
+        assert "\t" not in line
 
 
 def test_a_question_with_options_in_its_text_is_stored_with_choices() -> None:

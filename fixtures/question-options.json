@@ -243,14 +243,260 @@
     },
     {
       "name": "two styles at once are left alone",
-      "text": "Pick: (a) Keep it (b) Drop it, or 1. wait 2. stop",
-      "lifted": "Pick: (a) Keep it (b) Drop it, or 1. wait 2. stop",
+      "text": "Pick: (a) Keep it (b) Drop it. Or: 1. wait 2. stop",
+      "lifted": "Pick: (a) Keep it (b) Drop it. Or: 1. wait 2. stop",
       "choices": []
     },
     {
       "name": "plain text",
       "text": "The check wants A and the brief wants B.",
       "lifted": "The check wants A and the brief wants B.",
+      "choices": []
+    },
+    {
+      "name": "numbered steps in prose are left alone",
+      "text": "Step 1. Run X. Step 2. Run Y",
+      "lifted": "Step 1. Run X. Step 2. Run Y",
+      "choices": []
+    },
+    {
+      "name": "parenthesised numbers in prose are left alone",
+      "text": "Lemma (1) bounds x. Lemma (2) bounds y.",
+      "lifted": "Lemma (1) bounds x. Lemma (2) bounds y.",
+      "choices": []
+    },
+    {
+      "name": "letters in prose are left alone",
+      "text": "Pick either a) the fix or b) the test",
+      "lifted": "Pick either a) the fix or b) the test",
+      "choices": []
+    },
+    {
+      "name": "theorem labels in a lead do not stop the options",
+      "text": "By Lemma (1) and Lemma (2) the bound holds. Pick: (a) Keep it (b) Drop it",
+      "lifted": "By Lemma (1) and Lemma (2) the bound holds. Pick:\n(a) Keep it\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a first marker after a colon, then plain words",
+      "text": "Options: a) keep b) drop",
+      "lifted": "Options:\na) keep\nb) drop",
+      "choices": [
+        "a) keep",
+        "b) drop"
+      ]
+    },
+    {
+      "name": "a first marker at the start of a line",
+      "text": "Pick one\n1) Keep it\n2) Drop it",
+      "lifted": "Pick one\n1) Keep it\n2) Drop it",
+      "choices": [
+        "1) Keep it",
+        "2) Drop it"
+      ]
+    },
+    {
+      "name": "a first marker after a semicolon",
+      "text": "Choose; (a) Keep it (b) Drop it",
+      "lifted": "Choose;\n(a) Keep it\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a closing part after a blank line stays outside the last option",
+      "text": "Pick: (a) Keep it (b) Drop it.\n\nWhich one do you want?",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it.\n\nWhich one do you want?",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a closing part after a blank line need not be a question",
+      "text": "Pick: (a) Keep it (b) Drop it\n\nTell me soon.",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it\n\nTell me soon.",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a final question stays outside the last option",
+      "text": "Pick: (a) Keep it (b) Drop it. Which one do you want?",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it.\n\nWhich one do you want?",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a last option that is one question stays whole",
+      "text": "Pick: (a) Keep it (b) Which one do you want?",
+      "lifted": "Pick:\n(a) Keep it\n(b) Which one do you want?",
+      "choices": [
+        "(a) Keep it",
+        "(b) Which one do you want?"
+      ]
+    },
+    {
+      "name": "non-ASCII text and an uppercase letter after a stop",
+      "text": "Quelle voie ? (a) Garder le fichier. Élément suivant. (b) Écarter tout",
+      "lifted": "Quelle voie ?\n(a) Garder le fichier. Élément suivant.\n(b) Écarter tout",
+      "choices": [
+        "(a) Garder le fichier",
+        "(b) Écarter tout"
+      ]
+    },
+    {
+      "name": "a titlecase letter after a period does not start a sentence",
+      "text": "Pick: (a) Keep it. ǅ end of it all (b) Stop",
+      "lifted": "Pick:\n(a) Keep it. ǅ end of it all\n(b) Stop",
+      "choices": [
+        "(a) Keep it. ǅ end of it all",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a no-break space is whitespace",
+      "text": "Pick: (a) Keep it (b) Stop",
+      "lifted": "Pick:\n(a) Keep it\n(b) Stop",
+      "choices": [
+        "(a) Keep it",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "U+0085 is not whitespace, so it joins words",
+      "text": "Pick: (a) Keepit (b) Stop",
+      "lifted": "Pick:\n(a) Keepit\n(b) Stop",
+      "choices": [
+        "(a) Keepit",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "U+001C before a marker is not whitespace",
+      "text": "Pick:\u001c(a) Keep it (b) Stop",
+      "lifted": "Pick:\u001c(a) Keep it (b) Stop",
+      "choices": []
+    },
+    {
+      "name": "U+FEFF before a marker is not whitespace",
+      "text": "Pick:﻿(a) Keep it (b) Stop",
+      "lifted": "Pick:﻿(a) Keep it (b) Stop",
+      "choices": []
+    },
+    {
+      "name": "an emoji just before the cut",
+      "text": "Pick: (a) ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 end (b) Stop",
+      "lifted": "Pick:\n(a) ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 end\n(b) Stop",
+      "choices": [
+        "(a) ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "Windows line endings",
+      "text": "Pick:\r\n(a) Keep it\r\n(b) Drop it\r\n",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "Windows line endings around a closing part",
+      "text": "Pick: (a) Keep it (b) Drop it\r\n\r\nSoon?",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it\n\nSoon?",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "tabs",
+      "text": "Pick:\t(a)\tKeep\tit\t(b)\tStop",
+      "lifted": "Pick:\n(a) Keep it\n(b) Stop",
+      "choices": [
+        "(a) Keep it",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "double spaces inside an option collapse",
+      "text": "Pick: (a) Keep   it  now (b) Drop  it",
+      "lifted": "Pick:\n(a) Keep it now\n(b) Drop it",
+      "choices": [
+        "(a) Keep it now",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a blank line inside an option collapses",
+      "text": "Pick: (a) Keep it\n\nand rerun (b) Drop it",
+      "lifted": "Pick:\n(a) Keep it and rerun\n(b) Drop it",
+      "choices": [
+        "(a) Keep it and rerun",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "an option that is only punctuation is left alone",
+      "text": "Pick: (a) ... (b) Drop it",
+      "lifted": "Pick: (a) ... (b) Drop it",
+      "choices": []
+    },
+    {
+      "name": "a last option that is only punctuation is left alone",
+      "text": "Pick: (a) Keep it (b) ?!",
+      "lifted": "Pick: (a) Keep it (b) ?!",
+      "choices": []
+    },
+    {
+      "name": "a label has no trailing space",
+      "text": "Pick: (a) Keep it . Then stop (b) Drop it",
+      "lifted": "Pick:\n(a) Keep it . Then stop\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a colon in a URL is not a pause",
+      "text": "Pick: (a) Fetch http://example.com/a and run it twice and then rerun it all and then check every single result (b) Stop",
+      "lifted": "Pick:\n(a) Fetch http://example.com/a and run it twice and then rerun it all and then check every single result\n(b) Stop",
+      "choices": [
+        "(a) Fetch http://example.com/a and run it twice and then rerun it all and then…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a parenthesis in a call is not a pause",
+      "text": "Pick: (a) Call f(x) when the input is empty and then call g(y) when it is not empty and then stop everything (b) Stop",
+      "lifted": "Pick:\n(a) Call f(x) when the input is empty and then call g(y) when it is not empty and then stop everything\n(b) Stop",
+      "choices": [
+        "(a) Call f(x) when the input is empty and then call g(y) when it is not empty…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a comma after a call is a pause",
+      "text": "Pick: (a) Call f(x) when the input is empty and then call g(y) when it is not, which is rare (b) Stop",
+      "lifted": "Pick:\n(a) Call f(x) when the input is empty and then call g(y) when it is not, which is rare\n(b) Stop",
+      "choices": [
+        "(a) Call f(x) when the input is empty and then call g(y) when it is not",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a lift that would pass 4000 characters is left alone",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: (a) Keep it (b) Drop it. Which one?",
+      "lifted": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: (a) Keep it (b) Drop it. Which one?",
       "choices": []
     }
   ]

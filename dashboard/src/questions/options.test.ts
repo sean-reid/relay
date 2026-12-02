@@ -33,7 +33,24 @@ describe("liftOptions", () => {
       const { text, choices } = liftOptions(item.text);
       expect(text.split(/\s+/).filter(Boolean)).toEqual(item.text.split(/\s+/).filter(Boolean));
       expect(choices.length).toBeLessThanOrEqual(6);
-      for (const choice of choices) expect(Array.from(choice).length).toBeLessThanOrEqual(80);
+      for (const choice of choices) {
+        expect(Array.from(choice).length).toBeLessThanOrEqual(80);
+        expect(choice).toBe(choice.trim());
+      }
+      expect(Array.from(text).length).toBeLessThanOrEqual(4000);
+    }
+  });
+
+  it("starts each option line with its label and collapses whitespace inside it", () => {
+    for (const item of cases) {
+      const { text, choices } = liftOptions(item.text);
+      const lines = text.split("\n");
+      for (const choice of choices) {
+        const stem = choice.replace(/\u2026$/, "");
+        const [line, ...more] = lines.filter((candidate) => candidate.startsWith(stem));
+        expect(more).toEqual([]);
+        expect(line).not.toMatch(/ {2}|\t/);
+      }
     }
   });
 });
