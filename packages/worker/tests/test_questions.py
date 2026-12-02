@@ -166,16 +166,25 @@ def test_the_prompt_says_when_to_ask_and_when_not_to(
     text = agent_main.prompt(described(assignment))
     for said in (
         "Decide anything the task leaves open yourself",
+        "do not ask: stop with status failed",
+        "what you tried and what blocks it",
         "feedback contradicts the brief",
         "Never pick a side in a conflict between a check and the brief",
         "stop with status blocked and one or more questions",
-        "conflict, scope, dependency, budget, stuck, or other",
+        "conflict, scope, dependency, budget, or other",
+        "at least two alternatives",
         "each alternative is an entry in choices",
         "short label of at most 80 characters, six entries at most",
         "one per line, starting with the same label",
         "Never leave the alternatives only in the text",
     ):
         assert said in text
+
+
+def test_the_prompt_does_not_offer_the_stuck_kind(
+    agent_main: types.ModuleType, assignment: Assignment
+) -> None:
+    assert "stuck" not in agent_main.ASKING
 
 
 def test_the_assignment_file_carries_feedback_notes_and_answers(
@@ -230,6 +239,27 @@ def test_the_report_schema_tells_the_agent_that_alternatives_are_choices(
     sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
     choices = sent.result_schema["$defs"]["AskedQuestion"]["properties"]["choices"]
     assert "Alternatives are never left only in the text" in choices["description"]
+
+
+def test_the_report_schema_offers_no_stuck_kind(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    sandbox = ScriptedSandbox(writes(BLOCKED))
+    make_worker(sandbox).work(assignment)
+    (call,) = sandbox.calls
+    sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
+    kinds = sent.result_schema["$defs"]["ReportedQuestion"]["properties"]["kind"]["enum"]
+    assert kinds == ["conflict", "scope", "dependency", "budget", "other"]
+    assert "stuck" not in json.dumps(sent.result_schema)
+
+
+def test_a_report_that_uses_the_stuck_kind_is_invalid_like_any_malformed_one(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    stuck = {"kind": "stuck", "text": "Keep going?", "choices": ["Yes", "No"]}
+    sandbox = ScriptedSandbox(writes(BLOCKED | {"questions": [stuck]}))
+    with pytest.raises(WorkerCrashError, match=r"result\.json is invalid"):
+        make_worker(sandbox).work(assignment)
 
 
 def test_a_blocked_report_without_questions_is_still_accepted(

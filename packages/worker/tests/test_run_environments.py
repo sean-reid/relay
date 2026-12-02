@@ -59,8 +59,9 @@ def test_a_proof_task_prompt_says_what_a_proof_task_is_and_how_to_compile(
     assert "leave the statement exactly as written" in text
     assert "Helper lemmas above the theorem are fine." in text
     assert "lean -DautoImplicit=false FILE" in text
-    assert "If the statement cannot be proved as written, stop and ask the owner" in text
-    assert "do not change it" in text
+    assert "If the statement is false or cannot be proved as written" in text
+    assert "stop with status failed and say what you tried and what blocks it" in text
+    assert "do not ask the owner and do not change the statement" in text
 
 
 @pytest.mark.parametrize("extra", [{}, {"kind": "code"}, {"kind": "documentation"}])

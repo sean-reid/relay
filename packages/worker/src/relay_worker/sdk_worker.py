@@ -27,7 +27,7 @@ from relay_domain.routes import (
     TOP_CODE,
     known_policies,
 )
-from relay_gateway.admission import AttemptBinding, month_scope
+from relay_gateway.admission import ATTEMPT_PREFIX, AttemptBinding, month_scope
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
@@ -235,7 +235,7 @@ class SdkWorker:
         if refusal is not None:
             result = _out_of_funds(refusal)
             earlier = f"; the attempt had also failed: {facts['detail']}" if failure else ""
-            facts |= {"outcome": "blocked", "detail": result.summary + earlier, "commit": None}
+            facts |= {"outcome": "out_of_funds", "detail": result.summary + earlier, "commit": None}
         elif report is not None:
             try:
                 result = self._conclude(assignment, report, facts)
@@ -472,8 +472,9 @@ def _beside(stem: Path, suffix: str) -> Path:
 def _out_of_funds(refusal: FundsRefusal) -> TaskResult:
     limit = format_usd(from_nanos(refusal.limit))
     return TaskResult(
-        status=ResultStatus.BLOCKED,
+        status=ResultStatus.FAILED,
         summary=f"the model budget ran out: {refusal.scope} has a limit of {limit} USD",
+        budget_spent=not refusal.scope.startswith(ATTEMPT_PREFIX),
         candidate_commit=None,
         artifacts=(),
         checks_claimed=(),

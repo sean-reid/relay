@@ -1,14 +1,14 @@
 """The files the host and the sandboxed agent exchange, and what the worker keeps as evidence."""
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
 from relay_controller.worker import Answered, Feedback
 from relay_domain.base import Contract
 from relay_domain.evidence import Evidence as Evidence
-from relay_domain.questions import MAX_QUESTIONS, AskedQuestion
+from relay_domain.questions import MAX_QUESTIONS, AskedQuestion, QuestionKind
 from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -17,6 +17,21 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 def encode_evidence(evidence: Evidence) -> bytes:
     """The bytes an evidence file holds."""
     return (json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n").encode()
+
+
+ReportedKind = Literal[
+    QuestionKind.CONFLICT,
+    QuestionKind.SCOPE,
+    QuestionKind.DEPENDENCY,
+    QuestionKind.BUDGET,
+    QuestionKind.OTHER,
+]
+
+
+class ReportedQuestion(AskedQuestion):
+    """A question the agent may ask: every kind but `stuck`, which is not a decision."""
+
+    kind: ReportedKind
 
 
 class Report(Contract):
@@ -30,7 +45,7 @@ class Report(Contract):
     uncertainties: tuple[str, ...]
     proposed_decisions: tuple[ProposedDecision, ...]
     next_context: str
-    questions: tuple[AskedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
+    questions: tuple[ReportedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
 
 
 class Route(Contract):
