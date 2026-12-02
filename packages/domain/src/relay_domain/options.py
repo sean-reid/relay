@@ -10,6 +10,9 @@ LABEL_LIMIT = 80
 MIN_OPTIONS = 2
 _CODE = re.compile(r"(`+)[\s\S]*?\1")
 _LETTERS = "abcdefghijklmnopqrstuvwxyz"
+_ABBREVIATIONS = frozenset({"e.g", "i.e", "vs", "etc", "cf"})
+_OPENING = "0123456789([{"
+_PAUSES = ",;:("
 
 
 def _letter(found: str) -> int:
@@ -41,14 +44,31 @@ def _marks(
     return found if ordered and MIN_OPTIONS <= len(found) <= MAX_CHOICES else []
 
 
+def _sentence_end(words: str) -> int:
+    for found in re.finditer(r"[.?!](?= |$)", words):
+        after = words[found.end() :].lstrip()
+        abbreviation = words[: found.start()].rsplit(" ", 1)[-1].lower() in _ABBREVIATIONS
+        if not abbreviation and (not after or after[0].isupper() or after[0] in _OPENING):
+            return found.end()
+    return len(words)
+
+
 def _label(option: str) -> str:
     words = " ".join(option.split())
-    if len(words) <= LABEL_LIMIT:
-        return words
-    cut = words[:LABEL_LIMIT]
-    if words[LABEL_LIMIT] != " ":
+    marker, _, body = words.partition(" ")
+    end = _sentence_end(body)
+    first = body[:end].rstrip(".")
+    if len(marker) + 1 + len(first) <= LABEL_LIMIT:
+        return f"{marker} {first}"
+    for stop in range(min(LABEL_LIMIT, len(words) - 1), 0, -1):
+        prefix = words[:stop].rstrip()
+        if words[stop] in _PAUSES and len(prefix) <= LABEL_LIMIT and len(prefix.split()) > 3:
+            return prefix
+    room = LABEL_LIMIT - 1
+    cut = words[:room]
+    if words[room] != " " and " " in cut.partition(" ")[2]:
         cut = cut.rsplit(" ", 1)[0]
-    return cut.rstrip(" ,;:") if " " in cut else words[:LABEL_LIMIT]
+    return cut.rstrip(" ,;:") + "\u2026"
 
 
 def lift_options(text: str) -> tuple[str, tuple[str, ...]]:

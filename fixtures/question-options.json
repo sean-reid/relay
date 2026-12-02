@@ -6,9 +6,9 @@
       "text": "I compiled the file and lean reports that the theorem as stated cannot be proved: the hypothesis h0 is satisfied by the zero function, and for it the conclusion fails at n = 2, so no proof of this statement exists. The brief says to leave the statement exactly as written, and the check requires a proof with no sorry, so the two cannot both hold. Options: (a) Confirm the statement should stay as written. I would keep looking for a proof and report back if I find none within the budget. (b) Supply a different or weaker statement. I would prove that one instead, and the file's statement would change. (c) Point me to a known formal proof of the original. I would adapt it and compile it here.",
       "lifted": "I compiled the file and lean reports that the theorem as stated cannot be proved: the hypothesis h0 is satisfied by the zero function, and for it the conclusion fails at n = 2, so no proof of this statement exists. The brief says to leave the statement exactly as written, and the check requires a proof with no sorry, so the two cannot both hold. Options:\n(a) Confirm the statement should stay as written. I would keep looking for a proof and report back if I find none within the budget.\n(b) Supply a different or weaker statement. I would prove that one instead, and the file's statement would change.\n(c) Point me to a known formal proof of the original. I would adapt it and compile it here.",
       "choices": [
-        "(a) Confirm the statement should stay as written. I would keep looking for a",
-        "(b) Supply a different or weaker statement. I would prove that one instead, and",
-        "(c) Point me to a known formal proof of the original. I would adapt it and"
+        "(a) Confirm the statement should stay as written",
+        "(b) Supply a different or weaker statement",
+        "(c) Point me to a known formal proof of the original"
       ]
     },
     {
@@ -81,7 +81,7 @@
       "lifted": "Pick:\n(a) Keep it\n(b) Drop it. Tell me soon.",
       "choices": [
         "(a) Keep it",
-        "(b) Drop it. Tell me soon."
+        "(b) Drop it"
       ]
     },
     {
@@ -89,7 +89,7 @@
       "text": "Pick: (a) Confirm the statement should stay as written and that the proof must be found for exactly that statement, however long it takes (b) Stop",
       "lifted": "Pick:\n(a) Confirm the statement should stay as written and that the proof must be found for exactly that statement, however long it takes\n(b) Stop",
       "choices": [
-        "(a) Confirm the statement should stay as written and that the proof must be",
+        "(a) Confirm the statement should stay as written and that the proof must be…",
         "(b) Stop"
       ]
     },
@@ -98,8 +98,80 @@
       "text": "Pick: (a) xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (b) Stop",
       "lifted": "Pick:\n(a) xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n(b) Stop",
       "choices": [
-        "(a) xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "(a) xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
         "(b) Stop"
+      ]
+    },
+    {
+      "name": "a label ends at the first sentence",
+      "text": "Pick: (a) Keep it all. Then rerun. (b) Stop now",
+      "lifted": "Pick:\n(a) Keep it all. Then rerun.\n(b) Stop now",
+      "choices": [
+        "(a) Keep it all",
+        "(b) Stop now"
+      ]
+    },
+    {
+      "name": "a question mark ends a sentence and stays",
+      "text": "Pick: (a) Keep it? Maybe later. (b) Stop",
+      "lifted": "Pick:\n(a) Keep it? Maybe later.\n(b) Stop",
+      "choices": [
+        "(a) Keep it?",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a period in an abbreviation, a number or a file name does not end a sentence",
+      "text": "Pick: (a) Use e.g. Rust for lib.rs and version 2.5 as it is. Then stop. (b) Skip",
+      "lifted": "Pick:\n(a) Use e.g. Rust for lib.rs and version 2.5 as it is. Then stop.\n(b) Skip",
+      "choices": [
+        "(a) Use e.g. Rust for lib.rs and version 2.5 as it is",
+        "(b) Skip"
+      ]
+    },
+    {
+      "name": "a lower-case word after a period does not start a sentence",
+      "text": "Pick: (a) Keep it as v1. and then rerun the tests for the whole suite. (b) Skip",
+      "lifted": "Pick:\n(a) Keep it as v1. and then rerun the tests for the whole suite.\n(b) Skip",
+      "choices": [
+        "(a) Keep it as v1. and then rerun the tests for the whole suite",
+        "(b) Skip"
+      ]
+    },
+    {
+      "name": "a long sentence is cut at its last comma that fits",
+      "text": "Pick: (a) Keep the statement as it is, and I will look for a proof in the library for as long as the budget allows. (b) Stop",
+      "lifted": "Pick:\n(a) Keep the statement as it is, and I will look for a proof in the library for as long as the budget allows.\n(b) Stop",
+      "choices": [
+        "(a) Keep the statement as it is",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a long sentence is cut before an opening parenthesis",
+      "text": "Pick: (a) Rewrite the parser to accept lower-case letters (and then rerun every protected test in the suite today) (b) Stop",
+      "lifted": "Pick:\n(a) Rewrite the parser to accept lower-case letters (and then rerun every protected test in the suite today)\n(b) Stop",
+      "choices": [
+        "(a) Rewrite the parser to accept lower-case letters",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a pause with fewer than three words before it is not used",
+      "text": "Pick: (a) Yes, I would go and rewrite every single one of the protected tests in the whole suite today. (b) Stop",
+      "lifted": "Pick:\n(a) Yes, I would go and rewrite every single one of the protected tests in the whole suite today.\n(b) Stop",
+      "choices": [
+        "(a) Yes, I would go and rewrite every single one of the protected tests in the…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "options with the same first sentence still get distinct labels",
+      "text": "Pick: (a) Keep it. Reason one. (b) Keep it. Reason two.",
+      "lifted": "Pick:\n(a) Keep it. Reason one.\n(b) Keep it. Reason two.",
+      "choices": [
+        "(a) Keep it",
+        "(b) Keep it"
       ]
     },
     {
