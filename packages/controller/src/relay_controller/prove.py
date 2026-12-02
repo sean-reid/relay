@@ -1,6 +1,5 @@
 """Run every check of a prepared handoff on its pinned commit and say how each one fails."""
 
-import re
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -10,6 +9,7 @@ from relay_controller.check_result import Executed
 from relay_controller.checks import LOCAL, CheckRunner, is_regular
 from relay_controller.held_out import read_scanned
 from relay_controller.lean_checks import trusted_file
+from relay_controller.lean_scan import has_live_sorry
 from relay_controller.lean_steps import groups, shared_steps
 from relay_controller.prove_classify import (
     NOT_RUNNABLE,
@@ -27,9 +27,6 @@ from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 
-_COMMENTS = re.compile(r"/-.*?-/|--[^\n]*", re.DOTALL)
-_SORRY = re.compile(r"\bsorry\b")
-
 
 class Recording:
     """Hands each check to `runner` and keeps what it reported and how long it took."""
@@ -45,10 +42,6 @@ class Recording:
         result = self._runner.execute(definition, tree, log)
         self.seen[definition.id] = (Executed(*result), time.monotonic() - started)
         return result
-
-
-def _has_sorry(text: str) -> bool:
-    return _SORRY.search(_COMMENTS.sub("", text)) is not None
 
 
 def _read(tree: Path, relative: str) -> str | None:
@@ -73,13 +66,13 @@ def _structure(
         proof = _read(tree, str(group[0].proof_file))
         if proof is None:
             problems.append(f"{group[0].proof_file} is not in the pinned commit")
-        elif not _has_sorry(proof):
+        elif not has_live_sorry(proof):
             problems.append(f"{group[0].proof_file} has no sorry")
         if steps is None:
             problems.append("no challenge check names the trusted statement")
         elif trusted is None:
             problems.append("the trusted statement file is missing or changed")
-        elif not _has_sorry(trusted.read_text(encoding="utf-8", errors="replace")):
+        elif not has_live_sorry(trusted.read_text(encoding="utf-8", errors="replace")):
             problems.append("the trusted statement file has no sorry")
         found |= dict.fromkeys((item.id for item in group), "; ".join(problems) or "ok")
     return found
