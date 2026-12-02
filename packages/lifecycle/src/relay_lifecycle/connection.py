@@ -6,6 +6,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, NamedTuple
 
 from relay_domain.manifest import RunManifest
 from relay_store.backend import BUCKET, DYNAMODB_ENDPOINT, S3_ENDPOINT, TABLE, endpoint_override
@@ -56,22 +57,32 @@ class Store:
     lifecycle: LifecycleRecords
 
 
-def open_store(environ: Mapping[str, str]) -> Store:
-    """The table named by RELAY_TABLE_NAME and the bucket named by RELAY_INPUTS_BUCKET."""
+class StoreClients(NamedTuple):
+    """The two clients a store is read through. They are costly to build and safe to keep."""
+
+    dynamodb: Any
+    s3: Any
+
+
+def store_clients(environ: Mapping[str, str]) -> StoreClients:
+    clients = StoreClients(
+        dynamodb_client(endpoint_override(environ, DYNAMODB_ENDPOINT), LIMITS),
+        s3_client(endpoint_override(environ, S3_ENDPOINT), LIMITS),
+    )
+    for client in clients:
+        client.meta.events.register("before-call.*.*", _within_budget)
+    return clients
+
+
+def open_store(environ: Mapping[str, str], clients: StoreClients | None = None) -> Store:
+    """The table named by RELAY_TABLE_NAME and the bucket named by RELAY_INPUTS_BUCKET, read
+    through `clients` when given."""
     missing = [name for name in (TABLE, BUCKET) if not environ.get(name)]
     if missing:
         raise StoreError(f"{', '.join(missing)} not set")
-    records = DynamoRecords(
-        environ[TABLE],
-        dynamodb_client(endpoint_override(environ, DYNAMODB_ENDPOINT), LIMITS),
-        deadline_seconds=CALL_SECONDS,
-    )
+    dynamodb, s3 = clients or store_clients(environ)
+    records = DynamoRecords(environ[TABLE], dynamodb, deadline_seconds=CALL_SECONDS)
     inputs = ManifestInputs(
-        environ[BUCKET],
-        s3_client(endpoint_override(environ, S3_ENDPOINT), LIMITS),
-        Path(tempfile.gettempdir()) / "relay-lifecycle",
-        CALL_SECONDS,
+        environ[BUCKET], s3, Path(tempfile.gettempdir()) / "relay-lifecycle", CALL_SECONDS
     )
-    for client in (records.client, inputs.client):
-        client.meta.events.register("before-call.*.*", _within_budget)
     return Store(records, inputs, DynamoControl(records), DynamoLifecycle(records))
