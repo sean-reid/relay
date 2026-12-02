@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# "check" sends a notice when /data is over 80 percent full; "prune" trims Docker's build cache while no attempt runs.
+# "check" sends a notice when /data is over 80 percent full; "prune" trims Docker's build cache and removes superseded sandbox images while no attempt runs.
 set -euo pipefail
 
 LIB=${RELAY_LIB:-/usr/local/lib/relay}
@@ -10,13 +10,32 @@ DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
 LIMIT_PERCENT=80
 NOTICE_GAP=${RELAY_NOTICE_GAP:-86400}
 KEEP_HOURS=168
+WORKER_BIN=${RELAY_WORKER_BIN:-$RELAY_DATA/current/.venv/bin/relay-worker}
 BUSY_UNITS=(relay-worker.service relay-update-code.service)
 STAMP=$RELAY_STATE_DIR/disk-notice.stamp
 
 used_percent() { df -P "$DATA_MOUNT" | awk 'NR == 2 { sub("%", "", $5); print $5 }'; }
 
+RUN_USER=relay
+IMAGES_LOCK=$RELAY_DATA/releases/.images.lock
+
+# Runs the release's worker as the relay user, which owns the tree: root never executes it.
+as_relay() {
+  local seconds=$1
+  shift
+  bounded "$seconds" runuser -u "$RUN_USER" -- env PYTHONDONTWRITEBYTECODE=1 HOME="$RELAY_DATA/home" "$@"
+}
+
+# The superseded sandbox images with their sizes; empty when no release is installed, it has no
+# listing, or Docker does not answer.
+superseded_images() {
+  [[ -x $WORKER_BIN ]] || return 0
+  as_relay 10 "$WORKER_BIN" images list 2>/dev/null |
+    awk '$3 == "superseded" { printf "%s%s:%s %s", sep, $1, $2, $4; sep = ", " }' || true
+}
+
 check() {
-  local used now last=0
+  local used now last=0 held
   used=$(used_percent)
   ((used > LIMIT_PERCENT)) || return 0
   now=$(date +%s)
@@ -25,7 +44,8 @@ check() {
     return 0
   fi
   mkdir -p "$RELAY_STATE_DIR"
-  send_notice "relay disk is filling" "The data volume is over $LIMIT_PERCENT percent full."
+  held=$(superseded_images)
+  send_notice "relay disk is filling" "The data volume is over $LIMIT_PERCENT percent full.${held:+ Superseded sandbox images hold $held.}"
   echo "$now" >"$STAMP"
 }
 
@@ -37,6 +57,36 @@ prune() {
     return 0
   fi
   docker builder prune --force --filter "until=${KEEP_HOURS}h"
+  prune_images
+}
+
+# update-code holds the images lock from before it builds until after it swaps, so the prune never
+# runs between a release's build and its swap. A failure is logged and the unit still succeeds.
+prune_images() {
+  local out line rc=0
+  local -a locked=()
+  if [[ ! -x $WORKER_BIN ]]; then
+    log "no release installed, not pruning images"
+    return 0
+  fi
+  if command -v flock >/dev/null 2>&1; then locked=(flock -n -E 75 "$IMAGES_LOCK"); fi
+  out=$(as_relay 300 ${locked[@]+"${locked[@]}"} "$WORKER_BIN" images prune 2>&1) || rc=$?
+  case $rc in
+    0) ;;
+    2)
+      log "this release has no image prune"
+      return 0
+      ;;
+    75)
+      log "an update holds the images lock, not pruning images"
+      return 0
+      ;;
+    *) log "the image prune exited $rc" ;;
+  esac
+  while IFS= read -r line; do
+    if [[ -n $line ]]; then log "images: $line"; fi
+  done <<<"$out"
+  return 0
 }
 
 main() {

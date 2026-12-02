@@ -1,6 +1,6 @@
-# Trims Docker's build cache before the worker starts, and on a timer while neither it nor an update runs.
+# Trims Docker's build cache and removes superseded sandbox images before the worker starts, and on a timer while neither it nor an update runs.
 [Unit]
-Description=relay build cache prune
+Description=relay build cache and image prune
 After=docker.service relay-update-code.service
 Wants=docker.service
 Before=relay-worker.service
