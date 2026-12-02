@@ -19,7 +19,6 @@ from relay_domain.acceptance import (
     CheckAdapter,
     bundle_problems,
     bundle_warnings,
-    unexecutable_problems,
 )
 from relay_domain.bundle import (
     ATTACHMENTS_DIR,
@@ -154,7 +153,6 @@ def check_bundle(
     acceptance = _load(directory / manifest.acceptance.checks_manifest, AcceptanceManifest, result)
     if acceptance is not None:
         result.problems += bundle_problems(manifest, acceptance)
-        result.problems += unexecutable_problems(acceptance)
         result.warnings += bundle_warnings(manifest, acceptance)
         result.warnings += held_out_warnings(acceptance)
         result.warnings += _path_warnings(acceptance)

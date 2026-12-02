@@ -145,6 +145,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"proof task {task.id} has no challenge check against its trusted target "
                 f"{task.trusted_target}"
             )
+    problems += _unexecutable_problems(acceptance)
     problems += _route_problems(manifest)
     problems += _unwritable_problems(manifest, defined)
     problems += _lean_problems(manifest, defined)
@@ -163,7 +164,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
     return problems
 
 
-def unexecutable_problems(acceptance: AcceptanceManifest) -> list[str]:
+def _unexecutable_problems(acceptance: AcceptanceManifest) -> list[str]:
     """One problem for each check whose adapter nothing can run."""
     return [
         f"check {check.id} uses the {check.adapter.value} adapter, which nothing can run; "
