@@ -257,13 +257,13 @@ def publish(
 ) -> None:
     """Publish a finished run. Nothing is merged.
 
-    With an API URL set and none of --store, --remote, --as owner or --requested, this asks the
-    control API to publish the run: the request is recorded and the worker machine pushes the
-    branch and opens the pull request.
+    With an API URL set and no --store, --remote, --as owner or --requested, it asks the API.
 
-    Otherwise it works on the file store from this machine: it pushes the run's branch and opens
-    its pull request, or with --requested does so for every run whose owner asked from the
-    dashboard.
+    The request is recorded, and the worker machine pushes the branch and opens the pull request.
+
+    Otherwise it pushes the run's branch from this machine, from the file store, and opens the pull request.
+
+    --requested does that for every run whose owner asked from the dashboard.
     """
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     if (run is not None) == requested:

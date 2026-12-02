@@ -165,7 +165,7 @@ def questions(
 ) -> None:
     """List the questions waiting for an answer, or every question of one run.
 
-    Reads the control API when an API URL is set and --store is not, else the file store.
+    Reads the API when an API URL is set and --store is not, else the file store.
     """
     client = client_for(context, store, api_url, auth_dir)
     if client is None:
@@ -198,8 +198,9 @@ def answer(
 ) -> None:
     """Answer a question. The run goes on when you run the controller or worker on it again.
 
-    Sends the answer to the control API when an API URL is set and --store is not, else stores
-    it in the file store.
+    Sends the answer to the API when an API URL is set and --store is not.
+
+    Otherwise it stores the answer in the file store.
     """
     client = client_for(context, store, api_url, auth_dir)
     if client is None:

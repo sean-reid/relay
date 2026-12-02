@@ -352,10 +352,10 @@ def test_publish_with_a_remote_an_identity_or_requested_stays_off_the_api(
 
 
 def test_the_help_of_each_command_names_its_modes() -> None:
-    assert "Reads the control API when an API URL is set and --store is not" in help_of("questions")
-    assert "Sends the answer to the control API when an API URL is set" in help_of("answer")
+    assert "Reads the API when an API URL is set and --store is not" in help_of("questions")
+    assert "Sends the answer to the API when an API URL is set" in help_of("answer")
     publish = help_of("publish")
-    assert "asks the control API to publish the run" in publish
-    assert "the worker machine pushes the branch" in publish
+    assert "no --store, --remote, --as owner or --requested, it asks the API" in publish
+    assert "the worker machine pushes the branch and opens the pull request" in publish
     assert "from this machine" in publish
     assert "--api-url" in help_of("questions")
