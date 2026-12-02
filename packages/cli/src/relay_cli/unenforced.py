@@ -1,8 +1,6 @@
 """Warnings for manifest fields whose values promise something relay does not do."""
 
-from relay_domain.manifest import Publication, RunManifest
-
-KNOWN_PROJECT_PROFILES = frozenset({"personal-standard@1"})
+from relay_domain.manifest import PROJECT_PROFILE, Publication, RunManifest
 
 
 def unenforced_warnings(manifest: RunManifest) -> list[str]:
@@ -21,7 +19,7 @@ def unenforced_warnings(manifest: RunManifest) -> list[str]:
             "policy.publication is auto_merge_after_checks, but nothing merges; "
             "it behaves as pull_request_only"
         )
-    if policy.project_profile not in KNOWN_PROJECT_PROFILES:
+    if policy.project_profile != PROJECT_PROFILE:
         warnings.append(
             f"policy.project_profile is {policy.project_profile}, "
             "but the name selects nothing and changes no behaviour"
