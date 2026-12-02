@@ -70,3 +70,18 @@ def test_a_probability_is_between_zero_and_one() -> None:
 def test_every_reason_has_a_sentence_and_the_contract_is_published() -> None:
     assert set(REASON_TEXT) == set(NoAdvice)
     assert PUBLISHED["routing-advice"] is AdviceRecord
+
+
+def test_the_cut_brief_and_the_unasked_tasks_round_trip() -> None:
+    held = record(
+        **ANSWER,
+        brief_cut=True,
+        unasked=[
+            {"task_id": "docs", "why": "documentation"},
+            {"task_id": "x", "why": "too_many_tasks"},
+        ],
+    )
+    assert AdviceRecord.model_validate_json(held.model_dump_json()) == held
+    assert record(reason="brief").unasked == ()
+    with pytest.raises(ValidationError):
+        record(reason="brief", unasked=[{"task_id": "x", "why": "because"}])

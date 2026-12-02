@@ -46,6 +46,9 @@
         "unavailable",
         "deadline",
         "refused",
+        "unusable",
+        "brief",
+        "no_code_tasks",
         "failed"
       ],
       "title": "NoAdvice",
@@ -79,15 +82,47 @@
       ],
       "title": "TierEstimate",
       "type": "object"
+    },
+    "Unasked": {
+      "enum": [
+        "documentation",
+        "too_many_tasks"
+      ],
+      "title": "Unasked",
+      "type": "string"
+    },
+    "UnaskedTask": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "why": {
+          "$ref": "#/$defs/Unasked"
+        }
+      },
+      "required": [
+        "task_id",
+        "why"
+      ],
+      "title": "UnaskedTask",
+      "type": "object"
     }
   },
   "additionalProperties": false,
-  "description": "The advice asked for one run when it was submitted, written once and never changed.\n\nEither `reason` says why there is none, or `model`, `estimates` and `usage` hold the answer.",
+  "description": "The advice asked for one run when it was submitted, written once and never changed.\n\nEither `reason` says why there is none, or `model`, `estimates` and `usage` hold the answer.\n`brief_cut` says the brief was cut before it was sent, and `unasked` the tasks no question\nwas asked about.",
   "properties": {
     "asked_at": {
       "format": "date-time",
       "title": "Asked At",
       "type": "string"
+    },
+    "brief_cut": {
+      "default": false,
+      "title": "Brief Cut",
+      "type": "boolean"
     },
     "estimates": {
       "default": [],
@@ -129,6 +164,14 @@
       "const": "1.0",
       "title": "Schema Version",
       "type": "string"
+    },
+    "unasked": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/UnaskedTask"
+      },
+      "title": "Unasked",
+      "type": "array"
     },
     "usage": {
       "anyOf": [

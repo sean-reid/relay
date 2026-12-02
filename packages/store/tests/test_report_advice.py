@@ -87,3 +87,23 @@ def test_the_text_made_for_publishing_leaves_the_advice_out(
     report = built(store, run_id)
     assert "Routing advice" in render(report)
     assert "Routing advice" not in render(report, safe=lambda value: value)
+
+
+def test_a_cut_brief_and_tasks_not_asked_about_are_shown(store: LocalStore, bundle: Bundle) -> None:
+    run_id = queued(store, bundle)
+    unasked = [{"task_id": "documentation", "why": "documentation"}]
+    store.save_advice(advice(run_id, **ANSWER, brief_cut=True, unasked=unasked))
+    text = render(built(store, run_id))
+    assert "The brief was cut before it was sent." in text
+    assert "No question was asked about: documentation (documentation)." in text
+
+
+def test_a_run_with_nothing_to_ask_says_which_tasks_were_left_out(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    run_id = queued(store, bundle)
+    unasked = [{"task_id": "documentation", "why": "too_many_tasks"}]
+    store.save_advice(advice(run_id, reason="no_code_tasks", unasked=unasked))
+    text = render(built(store, run_id))
+    assert "not asked: the run has no code or proof task." in text
+    assert "No question was asked about: documentation (too_many_tasks)." in text

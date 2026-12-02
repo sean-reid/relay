@@ -30,8 +30,9 @@ def lines(advice: dict[str, Any] | None, stamp: Callable[[str], str]) -> list[st
     if advice.get("damaged"):
         return [*head, f"The advice is unavailable: {advice['reason_text']}.", ""]
     asked = f"Asked {stamp(advice['asked_at'])} under wording version {advice['wording_version']}"
+    notes = _notes(advice)
     if advice["reason"] is not None:
-        return [*head, f"{asked}: {advice['reason_text']}.", ""]
+        return [*head, f"{asked}: {advice['reason_text']}.", "", *notes]
     usage = advice["usage"]
     cost = format_usd(from_nanos(usage["cost_nanos"]))
     return [
@@ -47,4 +48,15 @@ def lines(advice: dict[str, Any] | None, stamp: Callable[[str], str]) -> list[st
             for item in advice["estimates"]
         ),
         "",
+        *notes,
     ]
+
+
+def _notes(advice: dict[str, Any]) -> list[str]:
+    found = []
+    if advice["brief_cut"]:
+        found.append("The brief was cut before it was sent.")
+    if advice["unasked"]:
+        listed = ", ".join(f"{item['task_id']} ({item['why']})" for item in advice["unasked"])
+        found.append(f"No question was asked about: {listed}.")
+    return [*found, ""] if found else []

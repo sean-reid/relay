@@ -23,6 +23,12 @@ def request_budget(seconds: float) -> Iterator[None]:
         _END.reset(token)
 
 
+def remaining() -> float | None:
+    """Seconds left in the budget, or None when the caller set none."""
+    end = _END.get()
+    return None if end is None else end - time.monotonic()
+
+
 def clip(deadline: float) -> float:
     """`deadline`, or the end of the budget if that comes first."""
     end = _END.get()

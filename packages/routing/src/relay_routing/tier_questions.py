@@ -7,20 +7,19 @@ because answers asked under different words cannot be compared.
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from relay_domain.advice import TierEstimate
-from relay_domain.manifest import RunManifest, Task
+from relay_domain.advice import TierEstimate, Unasked, UnaskedTask
+from relay_domain.manifest import RunManifest, Task, TaskKind
 from relay_domain.money import format_usd
 from relay_domain.routes import CODE_TIERS, CodeTier
 from relay_routing.jev_models import Advice, NoulAnswer, NoulCriteria, NoulQuestion
+from relay_routing.wording import (
+    MAX_BRIEF_CHARS,
+    MAX_GOAL_CHARS,
+    MAX_PATH_CHARS,
+    MAX_PATHS,
+    MAX_TASKS,
+)
 
-WORDING_VERSION = "1"
-MAX_BRIEF_CHARS = 6000
-MAX_BRIEF_BYTES = 4 * MAX_BRIEF_CHARS + 4
-MAX_GOAL_CHARS = 1500
-MAX_PATHS = 10
-MAX_PATH_CHARS = 120
-MAX_TASKS = 12
-MAX_STATE_CHARS = 45_000
 SEPARATOR = "/"
 
 
@@ -28,6 +27,8 @@ SEPARATOR = "/"
 class Prompt:
     state: str
     questions: tuple[NoulQuestion, ...]
+    brief_cut: bool
+    unasked: tuple[UnaskedTask, ...]
 
 
 def question_id(task_id: str, policy: str) -> str:
@@ -89,12 +90,23 @@ def _question(task: Task, tier: CodeTier) -> NoulQuestion:
 
 
 def prompt_for(brief: str, manifest: RunManifest) -> Prompt:
-    """The text and the questions for a run: the brief, and for each task its kind, environment,
-    goal and writable paths. Nothing else of the bundle is read."""
-    tasks = manifest.tasks[:MAX_TASKS]
+    """The text and the questions for a run: the brief, and for each code or proof task its kind,
+    environment, goal and writable paths. Documentation tasks and tasks past the first
+    `MAX_TASKS` are not asked about. Nothing else of the bundle is read."""
+    unasked = [
+        UnaskedTask(task_id=task.id, why=Unasked.DOCUMENTATION)
+        for task in manifest.tasks
+        if task.kind is TaskKind.DOCUMENTATION
+    ]
+    asked = [task for task in manifest.tasks if task.kind is not TaskKind.DOCUMENTATION]
+    unasked.extend(UnaskedTask(task_id=t.id, why=Unasked.TOO_MANY_TASKS) for t in asked[MAX_TASKS:])
+    asked = asked[:MAX_TASKS]
+    omitted = sum(item.why is Unasked.TOO_MANY_TASKS for item in unasked)
     return Prompt(
-        state=_state(brief, tasks, len(manifest.tasks) - len(tasks)),
-        questions=tuple(_question(task, tier) for task in tasks for tier in CODE_TIERS),
+        state=_state(brief, asked, omitted),
+        questions=tuple(_question(task, tier) for task in asked for tier in CODE_TIERS),
+        brief_cut=len(brief.strip()) > MAX_BRIEF_CHARS,
+        unasked=tuple(unasked),
     )
 
 
