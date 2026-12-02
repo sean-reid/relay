@@ -152,6 +152,7 @@
     },
     "TaskResult": {
       "additionalProperties": false,
+      "description": "`flagged` holds decisions the worker raised that the controller checked past instead of\nasking about; `budget_spent` says a limit later attempts share is used up.",
       "properties": {
         "artifacts": {
           "items": {
@@ -159,6 +160,11 @@
           },
           "title": "Artifacts",
           "type": "array"
+        },
+        "budget_spent": {
+          "default": false,
+          "title": "Budget Spent",
+          "type": "boolean"
         },
         "candidate_commit": {
           "anyOf": [
@@ -177,6 +183,14 @@
             "$ref": "#/$defs/ClaimedCheck"
           },
           "title": "Checks Claimed",
+          "type": "array"
+        },
+        "flagged": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ProposedDecision"
+          },
+          "title": "Flagged",
           "type": "array"
         },
         "next_context": {

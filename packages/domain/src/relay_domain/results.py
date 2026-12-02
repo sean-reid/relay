@@ -38,6 +38,9 @@ class ProposedDecision(Contract):
 
 
 class TaskResult(Contract):
+    """`flagged` holds decisions the worker raised that the controller checked past instead of
+    asking about; `budget_spent` says a limit later attempts share is used up."""
+
     status: ResultStatus
     summary: str = Field(min_length=1)
     subject: str | None = None
@@ -48,6 +51,8 @@ class TaskResult(Contract):
     proposed_decisions: tuple[ProposedDecision, ...]
     next_context: str
     questions: tuple[AskedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
+    flagged: tuple[ProposedDecision, ...] = ()
+    budget_spent: bool = False
 
     @model_validator(mode="after")
     def _candidate_has_commit(self) -> Self:
