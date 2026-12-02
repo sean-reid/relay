@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -38,7 +39,12 @@ def test_every_check_failing_properly_proves_the_handoff(
     assert document["commit"] == repo.git("rev-parse", "HEAD")
     assert [task["id"] for task in document["tasks"]] == ["api", "cli", "guide"]
     assert {c["classification"] for c in found.values()} == {"fails"}
-    assert {c["exit_status"] for c in found.values()} == {1, 2}
+    assert {name: c["exit_status"] for name, c in found.items()} == {
+        "api-has-reach": 1,
+        "cli-present": 1,
+        "guide-covers-both": 2,
+    }
+    assert {name for name, c in found.items() if c["caution"]} == {"guide-covers-both"}
     assert all(len(c["reason"]) <= 200 and c["seconds"] >= 0 for c in found.values())
 
 
@@ -136,7 +142,7 @@ def test_held_out_checks_report_counts_and_never_content(
     found = checks(document)
     assert code == 1
     assert found["api-held-out"]["classification"] == "fails"
-    assert found["api-held-out"]["reason"] == "exit status 1, 3 pattern matches"
+    assert found["api-held-out"]["reason"] == "exit status 1, 3 distinct pattern matches"
     assert found["api-no-overlay"]["classification"] == "passes"
     table = main(["prove", str(directory)])
     text += capsys.readouterr().out
@@ -157,7 +163,7 @@ def test_a_pattern_that_never_matches_is_the_wrong_reason(
     found = checks(document)["api-held-out"]
     assert code == 1
     assert found["classification"] == "wrong_reason"
-    assert found["reason"] == "exit status 1, 0 pattern matches"
+    assert found["reason"] == "exit status 1, 0 distinct pattern matches"
     assert SECRET not in text
 
 
@@ -259,3 +265,107 @@ def _add_to_task(directory: Path, check_id: str) -> None:
     path.write_text(
         path.read_text().replace("acceptance_checks: [", f"acceptance_checks: [{check_id}, ")
     )
+
+
+def test_a_relative_directory_works(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo)
+    monkeypatch.chdir(directory.parent)
+    code, document, _ = prove(Path(directory.name), capsys)
+    assert code == 0
+    assert len(checks(document)) == 3
+
+
+@pytest.mark.parametrize(("script", "status"), [("exit 126", 126), ("no-such-command-here", 127)])
+def test_a_command_that_could_not_run_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str], script: str, status: int
+) -> None:
+    directory = prepared(
+        repo, acceptance=lambda c: replace(c, "api-has-reach", argv=["sh", "-c", script])
+    )
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)["api-has-reach"]
+    assert code == 1
+    assert (found["classification"], found["exit_status"]) == ("wrong_reason", status)
+
+
+def test_a_held_out_check_that_passes_is_refused_with_its_status_only(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo,
+        "held-out",
+        acceptance=lambda c: replace(c, "api-held-out", argv=["true"], feedback_pattern=None),
+    )
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)["api-held-out"]
+    assert code == 1
+    assert (found["classification"], found["reason"]) == ("passes", "exit status 0")
+
+
+def test_a_held_out_check_that_times_out_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo,
+        "held-out",
+        acceptance=lambda c: replace(
+            c, "api-held-out", argv=["sleep", "30"], timeout_seconds=1, feedback_pattern=None
+        ),
+    )
+    code, document, text = prove(directory, capsys)
+    found = checks(document)["api-held-out"]
+    assert code == 1
+    assert (found["classification"], found["reason"]) == ("wrong_reason", "no exit status")
+    assert SECRET not in text
+
+
+def test_a_symlink_in_the_directory_exits_two(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo)
+    (directory / "elsewhere").symlink_to(repo.root)
+    code, _, text = prove(directory, capsys)
+    assert code == 2
+    assert "symlink" in text
+
+
+def test_a_file_the_index_does_not_list_exits_two(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo)
+    (directory / "notes.txt").write_text("stray\n")
+    code, _, text = prove(directory, capsys)
+    assert code == 2
+    assert "notes.txt" in text
+
+
+def test_a_failure_after_the_handoff_loaded_exits_three(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo)
+    monkeypatch.setenv("PATH", os.devnull)
+    code, _, text = prove(directory, capsys)
+    assert code == 3
+    assert "not a ready handoff" not in text
+
+
+@pytest.mark.parametrize("name", ["TERM", "HUP"])
+def test_a_stop_signal_removes_the_temporary_trees(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    directory = prepared(
+        repo,
+        "held-out",
+        acceptance=lambda c: c["checks"].append(
+            command("stops", "sh", "-c", f"kill -{name} $PPID; sleep 30")
+        ),
+        touch=lambda d: _add_to_task(d, "stops"),
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    with pytest.raises(SystemExit):
+        main(["prove", str(directory)])
+    assert list(scratch.iterdir()) == []
