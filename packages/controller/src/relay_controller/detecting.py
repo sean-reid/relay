@@ -126,8 +126,13 @@ def ready_to_publish(
     )
 
 
-def ended(run: RunRecord, project: str, cutover: datetime) -> Found:
-    """A run that finished or failed, at the time of its last move. A cancelled run is silent."""
+def ended(
+    run: RunRecord, project: str, cutover: datetime, stopped: Callable[[], bool] = lambda: False
+) -> Found:
+    """A run that finished or failed, at the time of its last move. A cancelled run is silent.
+
+    A failed run is not urgent when `stopped` says the owner stopped every task that failed.
+    """
     if run.state in FINISHED:
         kind = Kind.RUN_FINISHED
     elif run.state in FAILED:
@@ -145,6 +150,7 @@ def ended(run: RunRecord, project: str, cutover: datetime) -> Found:
                 run_id=Ident(run.run_id),
                 state=run.state,
                 at=run.updated_at,
+                urgent=False if kind is Kind.RUN_FAILED and stopped() else None,
             )
         ]
     )

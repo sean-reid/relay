@@ -35,6 +35,7 @@ from relay_controller.local import carry
 from relay_controller.messages import Kind
 from relay_domain.control import Wanted
 from relay_domain.outbox import DeliveryState
+from relay_domain.questions import STOP
 from relay_domain.states import RunState
 from relay_publish.publish import WORKSPACE_REPOSITORY
 from relay_store.local import RUN_RECORD_FILE
@@ -122,6 +123,22 @@ def test_a_run_that_ends_incomplete_is_told_urgently_once(shop: Shop) -> None:
         f"run/{run}/incomplete",
         True,
     )
+
+
+def test_a_run_whose_only_failure_the_owner_stopped_is_told_without_urgency(shop: Shop) -> None:
+    asking(shop)
+    channel = RecordingChannel()
+    start(shop, channel)
+    run = shop.submit("asks", at=shop.wall())
+    shop.until(lambda: waiting(shop, run), channel=channel)
+    (question,) = [q for q in shop.records.questions(run) if q.pending]
+    shop.records.answer_question(question, STOP, OWNER, shop.wall())
+    shop.until(lambda: shop.state(run) is RunState.INCOMPLETE, channel=channel)
+    settle(shop, channel)
+    (message,) = about(channel, Kind.RUN_FAILED)
+    assert message.key == f"run/{run}/incomplete"
+    assert message.body == f"Run {run[:8]} in slice-asks ended as incomplete."
+    assert not message.urgent
 
 
 def stuck_state(shop: Shop, run_id: str) -> Callable[[], bool]:
