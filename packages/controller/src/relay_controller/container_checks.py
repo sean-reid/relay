@@ -11,7 +11,7 @@ from relay_controller.check_result import (
     limit_line,
     sandbox_failed_line,
 )
-from relay_controller.checks import _is_regular
+from relay_controller.checks import is_regular
 from relay_controller.container import DockerSandbox, SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import LeanContainers
@@ -92,7 +92,7 @@ class ContainerRunner:
             )
         if status != 0:
             return Executed(CheckOutcome.FAILED, status, f"exited with status {status}")
-        missing = [path for path in definition.required_outputs if not _is_regular(tree, path)]
+        missing = [path for path in definition.required_outputs if not is_regular(tree, path)]
         if missing:
             return Executed(
                 CheckOutcome.FAILED, 0, f"missing required outputs: {', '.join(missing)}"

@@ -37,7 +37,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _is_regular(tree: Path, relative: str) -> bool:
+def is_regular(tree: Path, relative: str) -> bool:
     """A regular file inside the tree, reached without passing through a symlink."""
     path = tree
     for part in Path(relative).parts:
@@ -55,7 +55,7 @@ def _target_problem(definition: CheckDefinition, tree: Path) -> str | None:
     if definition.target is None:
         return None
     target = tree / definition.target
-    if not _is_regular(tree, definition.target) or _sha256(target) != definition.target_sha256:
+    if not is_regular(tree, definition.target) or _sha256(target) != definition.target_sha256:
         return f"target {definition.target} is missing or changed"
     return None
 
@@ -168,7 +168,7 @@ def _run_to(
         )
     if status != 0:
         return Executed(CheckOutcome.FAILED, status, f"exited with status {status}")
-    missing = [path for path in definition.required_outputs if not _is_regular(tree, path)]
+    missing = [path for path in definition.required_outputs if not is_regular(tree, path)]
     if missing:
         return Executed(CheckOutcome.FAILED, 0, f"missing required outputs: {', '.join(missing)}")
     return Executed(CheckOutcome.PASSED, 0, "")

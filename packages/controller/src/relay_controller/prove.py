@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from relay_controller.check_result import Executed
-from relay_controller.checks import LOCAL, CheckRunner, _is_regular
+from relay_controller.checks import LOCAL, CheckRunner, is_regular
 from relay_controller.held_out import read_scanned
-from relay_controller.lean_checks import _trusted
+from relay_controller.lean_checks import trusted_file
 from relay_controller.lean_steps import groups, shared_steps
 from relay_controller.prove_classify import (
     NOT_RUNNABLE,
@@ -52,7 +52,7 @@ def _has_sorry(text: str) -> bool:
 
 
 def _read(tree: Path, relative: str) -> str | None:
-    if not _is_regular(tree, relative):
+    if not is_regular(tree, relative):
         return None
     try:
         return (tree / relative).read_text(encoding="utf-8", errors="replace")
@@ -68,7 +68,7 @@ def _structure(
     found: dict[str, str] = {}
     for group in groups(definitions):
         steps = shared_steps(group)
-        trusted = None if steps is None else _trusted(steps.challenge, handoff.held_out)
+        trusted = None if steps is None else trusted_file(steps.challenge, handoff.held_out)
         problems = []
         proof = _read(tree, str(group[0].proof_file))
         if proof is None:
