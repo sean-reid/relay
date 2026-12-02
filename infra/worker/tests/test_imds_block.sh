@@ -9,7 +9,7 @@ fake iptables <<'EOF2'
 [[ -f $T/no-chain ]] && exit 1
 case $1 in
   -C) [[ -f $T/rule ]] ;;
-  -I) : >"$T/rule" ;;
+  -I) echo "$*" >>"$T/rule" ;;
   *) exit 2 ;;
 esac
 EOF2
@@ -23,6 +23,7 @@ check "it inserts at position 1 of DOCKER-USER" called "iptables -I DOCKER-USER 
 run
 check "a second run succeeds" test $? -eq 0
 check "a second run adds nothing" not called "iptables -I"
+check "two runs leave one DROP rule" test "$(grep -c -- '-j DROP' "$T/rule")" -eq 1
 rm "$T/rule"
 touch "$T/no-chain"
 run
