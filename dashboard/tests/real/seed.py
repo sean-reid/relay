@@ -26,7 +26,14 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from asking import MANY, STUCK, WORKER_ASKS, WORKER_ASKS_LONG, WORKER_ASKS_PLAIN
+from asking import (
+    MANY,
+    STUCK,
+    WORKER_ASKS,
+    WORKER_ASKS_INLINE,
+    WORKER_ASKS_LONG,
+    WORKER_ASKS_PLAIN,
+)
 from control_fixture import damage_run_control
 from slice_support import GOOD, SLICE, init_repo, scripted
 
@@ -195,6 +202,15 @@ class Seeder:
         for name, run in made.items():
             assert run.state is RunState.NEEDS_INPUT, (name, run.state)
         return {name: run.run_id for name, run in made.items()}
+
+    def inline_question(self) -> dict[str, str]:
+        """One run whose worker's question lists its options in the text and has no choices, as
+        questions stored before the worker lifted them do."""
+        run = self.carried(
+            "lean-proof", datetime.now(UTC) - 5 * MINUTE, self._asking(WORKER_ASKS_INLINE)
+        )
+        assert run.state is RunState.NEEDS_INPUT, run.state
+        return {"inline": run.run_id}
 
     def many_questions(self) -> dict[str, str]:
         """One run whose worker asked ten questions at once, so the tab's badge reads 9+."""
