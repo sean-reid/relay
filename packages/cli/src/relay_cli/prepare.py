@@ -82,7 +82,7 @@ def prepare(
     for stale in (INDEX_FILE, SOURCE_FILE, SOURCE_BUNDLE_FILE):
         (directory / stale).unlink(missing_ok=True)
     run_path = directory / RUN_FILE
-    manifest = _load_manifest(run_path, result)
+    manifest = load_manifest(run_path, result)
     if manifest is None:
         return _finish(result)
 
@@ -105,24 +105,7 @@ def prepare(
             return _finish(result)
     result.manifest = manifest
 
-    acceptance = _load(directory / manifest.acceptance.checks_manifest, AcceptanceManifest, result)
-    if acceptance is not None:
-        result.problems += bundle_problems(manifest, acceptance)
-        result.warnings += bundle_warnings(manifest, acceptance)
-        result.warnings += held_out_warnings(acceptance)
-        result.warnings += _path_warnings(acceptance)
-    context = _load(directory / manifest.context, ContextManifest, result)
-    if context is not None:
-        result.problems += _context_problems(context, manifest, repo, captured.commit)
-    if not (directory / manifest.brief).is_file():
-        result.problems.append(f"{manifest.brief} is missing")
-    result.decisions = _decisions(directory / DECISIONS_FILE, result)
-    result.problems += [
-        f"decision {decision.id} is still open: {decision.summary}"
-        for decision in result.decisions
-        if decision.status is DecisionStatus.OPEN
-    ]
-    result.warnings += _budget_warnings(manifest)
+    acceptance = check_bundle(result, directory, manifest, repo, captured.commit)
     if result.problems:
         return _finish(result)
 
@@ -162,11 +145,36 @@ def prepare(
     return _finish(result)
 
 
+def check_bundle(
+    result: Prepared, directory: Path, manifest: RunManifest, repo: Path, commit: str
+) -> AcceptanceManifest | None:
+    """Read every file the manifest names and record what is wrong with them and with the pair."""
+    acceptance = _load(directory / manifest.acceptance.checks_manifest, AcceptanceManifest, result)
+    if acceptance is not None:
+        result.problems += bundle_problems(manifest, acceptance)
+        result.warnings += bundle_warnings(manifest, acceptance)
+        result.warnings += held_out_warnings(acceptance)
+        result.warnings += _path_warnings(acceptance)
+    context = _load(directory / manifest.context, ContextManifest, result)
+    if context is not None:
+        result.problems += _context_problems(context, manifest, repo, commit)
+    if not (directory / manifest.brief).is_file():
+        result.problems.append(f"{manifest.brief} is missing")
+    result.decisions = _decisions(directory / DECISIONS_FILE, result)
+    result.problems += [
+        f"decision {decision.id} is still open: {decision.summary}"
+        for decision in result.decisions
+        if decision.status is DecisionStatus.OPEN
+    ]
+    result.warnings += _budget_warnings(manifest)
+    return acceptance
+
+
 def _dump(data: Any) -> str:
     return json.dumps(data, indent=2, sort_keys=True) + "\n"
 
 
-def _load_manifest(path: Path, result: Prepared) -> RunManifest | None:
+def load_manifest(path: Path, result: Prepared) -> RunManifest | None:
     try:
         return RunManifest.model_validate(load_yaml(path.read_text(encoding="utf-8")))
     except (OSError, ValueError, yaml.YAMLError) as error:
@@ -195,7 +203,7 @@ def _pin_commit(path: Path, commit: str, result: Prepared) -> RunManifest | None
         )
         return None
     path.write_text(updated, encoding="utf-8")
-    manifest = _load_manifest(path, result)
+    manifest = load_manifest(path, result)
     if manifest is not None and manifest.source.commit != commit:
         path.write_text(original, encoding="utf-8")
         result.problems.append(f"{path.name}: source.commit must be {commit}; set it by hand")
