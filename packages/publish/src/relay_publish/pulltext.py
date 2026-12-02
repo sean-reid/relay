@@ -115,7 +115,16 @@ def _entry(attempt: dict[str, Any] | None) -> str:
     parts = [markdown(summary) if usable(summary) else "The worker's summary was not used."]
     if (attempt.get("evidence") or {}).get("subject_replaced"):
         parts.append("The commit subject was replaced.")
-    return " ".join(parts)
+    text = " ".join(parts)
+    flagged = [
+        f"- {markdown(item['summary'])} ({markdown(item['rationale'])})"
+        for item in result.get("flagged") or []
+    ]
+    if not flagged:
+        return text
+    return "\n".join(
+        [text, "", "The worker flagged these decisions; the checks passed anyway:", *flagged]
+    )
 
 
 def _cost(attempt: dict[str, Any] | None) -> str:
