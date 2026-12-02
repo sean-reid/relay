@@ -13,6 +13,9 @@ REGULAR_MODES = ("100644", "100755")
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
 PYTHON_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini")
 PROTECTED_FILES = ("pyproject.toml", "conftest.py", "pytest.ini", "tox.ini", "setup.cfg")
+CACHES = frozenset({"__pycache__", ".pytest_cache"})
+MAX_FILE_BYTES = 5 << 20
+MAX_TOTAL_BYTES = 50 << 20
 _PLAIN = TypeAdapter(RelativePath)
 
 
@@ -66,14 +69,16 @@ def inside(spec_path: Path, name: str, what: str, kind: str) -> tuple[Path | Non
     return resolved, None
 
 
-def held_out_files(spec_path: Path, name: str) -> tuple[dict[str, bytes], list[str]]:
-    """The files of a held-out directory beside the spec, keyed by path under it."""
+def held_out_files(spec_path: Path, name: str) -> tuple[dict[str, bytes], list[str], list[str]]:
+    """The files of a held-out directory beside the spec, keyed by path under it, with faults and skips."""
     where = f"the held-out directory {name}"
     root, why = inside(spec_path, name, "the held-out directory", "directory")
     if root is None or not root.is_dir():
-        return {}, [why or f"{where} is not a directory inside the spec's directory"]
+        return {}, [why or f"{where} is not a directory inside the spec's directory"], []
     found: dict[str, bytes] = {}
     problems: list[str] = []
+    skipped: list[str] = []
+    total = 0
     pending = [root]
     while pending:
         with os.scandir(pending.pop()) as entries:
@@ -81,19 +86,41 @@ def held_out_files(spec_path: Path, name: str) -> tuple[dict[str, bytes], list[s
                 relative = Path(entry.path).relative_to(root).as_posix()
                 if entry.name in OS_NOISE:
                     continue
-                if entry.is_symlink():
-                    problems.append(f"{where} holds the symlink {relative}")
+                if entry.name in CACHES or entry.name.endswith(".pyc"):
+                    skipped.append(relative)
+                    continue
+                refusal = _refusal(entry, relative)
+                if refusal:
+                    problems.append(f"{where} holds {relative}, {refusal}")
                 elif entry.is_dir():
                     pending.append(Path(entry.path))
-                elif not entry.is_file() or looks_secret(entry.name) or _unusable(relative):
-                    problems.append(
-                        f"{where} holds {relative}, which is not a plain file to hold out"
-                    )
                 else:
-                    found[relative] = Path(entry.path).read_bytes()
+                    size = entry.stat(follow_symlinks=False).st_size
+                    total += size
+                    if size > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
+                        problems.append(f"{where} holds {relative}, which passes the size limit")
+                    elif not problems:
+                        found[relative] = Path(entry.path).read_bytes()
     if not found and not problems:
         problems.append(f"{where} holds no files")
-    return dict(sorted(found.items())), problems
+    notes = [f"{where} holds {', '.join(skipped)}, which init left out"] if skipped else []
+    return dict(sorted(found.items())), problems, notes
+
+
+def _refusal(entry: os.DirEntry[str], relative: str) -> str | None:
+    if entry.is_symlink():
+        return "a symlink"
+    if entry.name.startswith("."):
+        return "a hidden entry; delete it or rename it"
+    if looks_secret(entry.name) or _unusable(relative):
+        return "which is not a plain name to hold out"
+    if entry.is_dir():
+        return None
+    if not entry.is_file():
+        return "which is not a plain file"
+    if entry.stat(follow_symlinks=False).st_nlink > 1:
+        return "a hard link"
+    return None
 
 
 def _unusable(relative: str) -> bool:

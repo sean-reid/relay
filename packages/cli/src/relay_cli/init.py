@@ -1,5 +1,6 @@
 """Write a handoff directory from a spec. Derives what it can, validates with prepare's checks."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -32,7 +33,7 @@ from relay_cli.init_lean import (
 from relay_cli.init_spec import HandoffSpec, TaskSpec, environment, read_spec, route_policy
 from relay_cli.prepare import Prepared, check_bundle, list_files, load_manifest
 from relay_cli.source import Capture, looks_secret
-from relay_domain.acceptance import CheckAdapter
+from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import SHELL
 from relay_domain.held_out import held_out_prefixes
@@ -44,6 +45,7 @@ from relay_store.gitio import GitError, git, text
 ACCEPTANCE_FILE = "acceptance.json"
 CONTEXT_FILE = "context.json"
 WRITTEN = (RUN_FILE, ACCEPTANCE_FILE, CONTEXT_FILE, BRIEF_FILE, DECISIONS_FILE)
+INSTALL_ORDER = (BRIEF_FILE, DECISIONS_FILE, CONTEXT_FILE, ACCEPTANCE_FILE, RUN_FILE)
 PROFILE = "personal-standard@1"
 RESERVE_SHARE = Decimal("0.20")
 COMPUTE_USD = Decimal("0.50")
@@ -233,7 +235,20 @@ def _protection(spec: HandoffSpec, repo: Path, warnings: list[str]) -> dict[str,
             if found[check.id]:
                 used = ", ".join(found[check.id])
                 warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
+                warnings += _blocked(spec, check.id, found[check.id])
     return found
+
+
+def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
+    return [
+        f"task {task.id} may write {pattern}, which the default protected path {pin} of check "
+        f"{check_id} now blocks; give protected_paths in the spec to change that"
+        for task in spec.tasks
+        if check_id in task.check_ids
+        for pattern in task.writable
+        for pin in protected
+        if certainly_covers(pin, pattern)
+    ]
 
 
 def _acceptance(
@@ -315,7 +330,7 @@ def _brief(spec_path: Path, name: str) -> tuple[Path | None, str | None]:
 
 
 def _held_out(
-    spec_path: Path, spec: HandoffSpec, repo: Path
+    spec_path: Path, spec: HandoffSpec, repo: Path, warnings: list[str]
 ) -> tuple[dict[str, bytes], dict[str, bytes], list[str]]:
     """The held-out files by bundle path, the trusted statement of each proof task, and faults."""
     files: dict[str, bytes] = {}
@@ -330,8 +345,9 @@ def _held_out(
     for check in spec.checks:
         if check.held_out is None:
             continue
-        found, faults = held_out_files(spec_path, check.held_out)
+        found, faults, notes = held_out_files(spec_path, check.held_out)
         problems += [f"check {check.id}: {fault}" for fault in faults]
+        warnings += [f"check {check.id}: {note}" for note in notes]
         files |= {f"heldout/{check.id}/{path}": data for path, data in found.items()}
     for task in spec.tasks:
         if task.kind is not TaskKind.LEAN_PROOF:
@@ -346,7 +362,10 @@ def _held_out(
 
 
 def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> Initialized:
-    """Write the handoff for a spec into `out`, but only once it passes prepare's checks."""
+    """Write the handoff for a spec into `out`, but only once it passes prepare's checks.
+
+    The held-out rule that a file would be captured into the source bundle runs in prepare.
+    """
     result = Initialized(directory=out)
     spec, result.problems = read_spec(spec_path)
     if spec is None:
@@ -374,8 +393,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         result.problems.append("HEAD is detached; give target_branch in the spec")
     context, problems = _context(repo, spec)
     result.problems += problems
-    held, statements, problems = _held_out(spec_path, spec, repo)
+    held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems
+    result.problems += _strays(out, held_dirs(spec), held)
     if result.problems or repository is None or branch is None or brief is None:
         return result
 
@@ -398,23 +418,62 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         result.warnings += warnings
         if result.problems:
             return result
-        out.mkdir(exist_ok=True)
-        for name in files:
-            os.replace(staging / name, out / name)
-        for name in held_dirs(spec):
-            _move_directory(staging / name, out / name)
+        _install(staging, out, [*held_dirs(spec), *INSTALL_ORDER])
         result.written = True
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return result
 
 
-def _move_directory(source: Path, target: Path) -> None:
-    """Put a staged directory where init owns it, replacing what an earlier run left there."""
-    target.parent.mkdir(exist_ok=True)
-    if target.is_dir():
-        shutil.rmtree(target)
-    os.replace(source, target)
+def _install(staging: Path, out: Path, names: list[str]) -> None:
+    """Swap staged files and directories into `out`; a failure puts back everything it moved."""
+    made = not out.exists()
+    out.mkdir(exist_ok=True)
+    spare = staging / ".spare"
+    spare.mkdir()
+    steps: list[list[Any]] = []
+    try:
+        for index, name in enumerate(names):
+            target = out / name
+            target.parent.mkdir(exist_ok=True)
+            old = spare / f"old-{index}"
+            kept = target.exists()
+            if kept:
+                os.rename(target, old)
+            steps.append([target, old if kept else None, spare / f"new-{index}", False])
+            os.replace(staging / name, target)
+            steps[-1][3] = True
+    except BaseException:
+        for target, old, trash, installed in reversed(steps):
+            if installed:
+                os.rename(target, trash)
+            if old is not None:
+                os.rename(old, target)
+        with contextlib.suppress(OSError):
+            (out / "heldout").rmdir()
+            if made:
+                out.rmdir()
+        raise
+
+
+def _strays(out: Path, names: list[str], held: dict[str, bytes]) -> list[str]:
+    """What an earlier run left that this spec does not write: --force replaces only init's own files."""
+    root = out / "heldout"
+    if not root.is_dir() or root.is_symlink():
+        return []
+    problems: list[str] = []
+    wanted = {name.split("/", 1)[1] for name in names}
+    for child in sorted(root.iterdir()):
+        if child.name not in wanted:
+            problems.append(f"{child} is not written by this spec; delete it and run init again")
+            continue
+        planned = {name for name in held if name.startswith(f"heldout/{child.name}/")}
+        for path in sorted(child.rglob("*")):
+            if path.is_dir() and not path.is_symlink():
+                continue
+            if f"heldout/{child.name}/{path.relative_to(child).as_posix()}" not in planned:
+                problems.append(f"{path} is not written by this spec; delete it and run init again")
+    return problems
 
 
 def _check(directory: Path, out: Path, repo: Path, commit: str) -> tuple[list[str], list[str]]:

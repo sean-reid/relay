@@ -1,5 +1,6 @@
 """The spec `agentctl init` reads: the judgment of a handoff, and nothing it can derive."""
 
+import re
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -63,6 +64,13 @@ class CheckSpec(Contract):
             raise ValueError(f"check {self.id}: unknown check kind {self.kind}")
         if self.feedback_pattern is not None and self.held_out is None:
             raise ValueError(f"check {self.id}: a feedback pattern needs held-out files")
+        if self.feedback_pattern is not None:
+            try:
+                re.compile(self.feedback_pattern)
+            except re.error as error:
+                raise ValueError(
+                    f"check {self.id}: the feedback pattern does not compile: {error}"
+                ) from error
         return self
 
 

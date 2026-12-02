@@ -9,6 +9,7 @@ from relay_cli.init_spec import PROOF_SUFFIXES, TaskSpec
 from relay_cli.lean_source import sorry_theorems
 from relay_domain.acceptance import CheckAdapter
 from relay_domain.environments import LEAN
+from relay_store.gitio import git
 
 ALLOWED_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
 
@@ -27,9 +28,18 @@ def trusted_file(task: TaskSpec) -> str:
 
 def proof_statement(repo: Path, task: TaskSpec) -> tuple[bytes | None, str | None]:
     """The proof file at HEAD, or why it cannot be the statement of a proof task."""
-    blob = tracked_file(repo, task.proof_file or "")
+    path = task.proof_file or ""
+    changed = git(
+        repo, "status", "--porcelain=v1", "-z", "--", f":(top,literal){path}", check=False
+    )
+    if changed.stdout.strip(b"\0"):
+        return None, (
+            f"task {task.id}: proof file {path} differs from HEAD or is untracked; "
+            "commit it first, because the statement init trusts is the one at HEAD"
+        )
+    blob = tracked_file(repo, path)
     if blob is None:
-        return None, f"task {task.id}: proof file {task.proof_file} does not exist at HEAD"
+        return None, f"task {task.id}: proof file {path} is not a regular file at HEAD"
     try:
         names = sorry_theorems(blob.decode("utf-8"))
     except UnicodeDecodeError:

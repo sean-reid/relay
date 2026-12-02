@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -80,7 +81,21 @@ def test_a_spec_that_states_the_held_out_fixture_gives_its_manifests(
     made = load_yaml((out / "run.yaml").read_text())
     for key in ("project_id", "brief", "context", "policy", "tasks", "acceptance"):
         assert made[key] == fixture[key], key
-    assert made["execution"]["max_parallel_tasks"] == fixture["execution"]["max_parallel_tasks"]
+    head = origin.git("rev-parse", "HEAD")
+    assert made["source"] == fixture["source"] | {"repository": "acme/project", "commit": head}
+    assert made["budget"] == {
+        "total_usd": "3.20",
+        "model_usd": "1.20",
+        "compute_usd": "0.50",
+        "other_usd": "0.50",
+        "verification_model_reserve_usd": "0.20",
+    }
+    assert made["execution"] == {"max_parallel_tasks": 1, "deadline_hours": 24}
+    assert fixture["execution"] == made["execution"] | {
+        "max_attempt_hours": 1,
+        "max_infrastructure_retries": 1,
+        "max_semantic_attempts_per_task": 2,
+    }
     expected = json.loads((HELD_OUT / "acceptance.json").read_text())
     for check in expected["checks"]:
         if "held_out" in check:
@@ -175,8 +190,8 @@ def test_a_symlink_inside_the_held_out_directory_is_refused(origin: Repo, tmp_pa
     (tmp_path / "spec" / "hidden" / "linked").symlink_to(tmp_path)
     out, result = run_init(tmp_path, origin, **fields)
     assert result.problems == [
-        "check hidden: the held-out directory hidden holds the symlink link.txt",
-        "check hidden: the held-out directory hidden holds the symlink linked",
+        "check hidden: the held-out directory hidden holds link.txt, a symlink",
+        "check hidden: the held-out directory hidden holds linked, a symlink",
     ]
     assert not out.exists()
 
@@ -186,7 +201,7 @@ def test_a_credential_named_file_is_never_held_out(origin: Repo, tmp_path: Path)
     (tmp_path / "spec" / "hidden" / "id_rsa").write_text("key\n")
     out, result = run_init(tmp_path, origin, **fields)
     assert len(result.problems) == 1
-    assert "id_rsa, which is not a plain file to hold out" in result.problems[0]
+    assert "id_rsa, which is not a plain name to hold out" in result.problems[0]
     assert not out.exists()
 
 
@@ -247,18 +262,166 @@ def test_a_refused_held_out_spec_leaves_an_existing_handoff_alone(
     assert not [path for path in tmp_path.iterdir() if path.name.startswith(".init-")]
 
 
-def test_force_replaces_the_held_out_directory_an_earlier_run_wrote(
+def test_force_replaces_the_files_an_earlier_run_wrote(origin: Repo, tmp_path: Path) -> None:
+    out, _ = run_init(tmp_path, origin, **held_spec(tmp_path))
+    (tmp_path / "spec" / "hidden" / "checks" / "hidden.sh").write_text("echo case-2: expected 3\n")
+    result = initialize(tmp_path / "spec" / "spec.yaml", out, origin.root, force=True)
+    assert result.problems == []
+    assert (out / "heldout/hidden/checks/hidden.sh").read_text() == "echo case-2: expected 3\n"
+
+
+def test_force_refuses_a_stray_file_in_a_held_out_directory(origin: Repo, tmp_path: Path) -> None:
+    out, _ = run_init(tmp_path, origin, **held_spec(tmp_path))
+    (out / "heldout/hidden/stale.sh").write_text("exit 0\n")
+    result = initialize(tmp_path / "spec" / "spec.yaml", out, origin.root, force=True)
+    assert result.problems == [
+        f"{out / 'heldout/hidden/stale.sh'} is not written by this spec; "
+        "delete it and run init again"
+    ]
+    assert (out / "heldout/hidden/stale.sh").read_text() == "exit 0\n"
+
+
+def test_force_refuses_a_held_out_directory_an_earlier_spec_left(
     origin: Repo, tmp_path: Path
 ) -> None:
     out, _ = run_init(tmp_path, origin, **held_spec(tmp_path))
+    renamed = [CHECK, HIDDEN | {"id": "later"}]
+    spec = write_spec(
+        tmp_path / "spec", **held_spec(tmp_path, checks=renamed, tasks=[task(checks=["later"])])
+    )
+    result = initialize(spec, out, origin.root, force=True)
+    assert result.problems == [
+        f"{out / 'heldout/hidden'} is not written by this spec; delete it and run init again"
+    ]
+    plain = write_spec(tmp_path / "spec")
+    assert initialize(plain, out, origin.root, force=True).problems == [
+        f"{out / 'heldout/hidden'} is not written by this spec; delete it and run init again"
+    ]
+    assert (out / "heldout/hidden/checks/hidden.sh").is_file()
+
+
+def snapshot(out: Path) -> dict[Path, bytes]:
+    return {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    "fails",
+    ["hidden", "brief.md", "decisions.jsonl", "context.json", "acceptance.json", "run.yaml"],
+)
+def test_a_move_that_fails_midway_leaves_the_whole_old_handoff(
+    origin: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    out, _ = run_init(tmp_path, origin, **held_spec(tmp_path))
+    before = snapshot(out)
     (tmp_path / "spec" / "hidden" / "checks" / "hidden.sh").write_text("echo case-2: expected 3\n")
-    (out / "heldout/hidden/stale.sh").write_text("exit 0\n")
-    result = initialize(tmp_path / "spec" / "spec.yaml", out, origin.root, force=True)
+    (tmp_path / "spec" / "brief.md").write_text("# Goal\n\nShip it differently.\n")
+    real = os.replace
+
+    def flaky(source: Any, target: Any) -> None:
+        if Path(target).name == fails:
+            raise OSError("disk gone")
+        real(source, target)
+
+    monkeypatch.setattr("relay_cli.init.os.replace", flaky)
+    spec = tmp_path / "spec" / "spec.yaml"
+    with pytest.raises(OSError, match="disk gone"):
+        initialize(spec, out, origin.root, force=True)
+    assert snapshot(out) == before
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".init-")]
+    monkeypatch.undo()
+    assert initialize(spec, out, origin.root, force=True).problems == []
+    assert (out / "heldout/hidden/checks/hidden.sh").read_text() == "echo case-2: expected 3\n"
+
+
+def test_a_first_write_that_fails_leaves_nothing_behind(
+    origin: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = write_spec(tmp_path / "spec", **held_spec(tmp_path))
+    real = os.replace
+
+    def flaky(source: Any, target: Any) -> None:
+        if Path(target).name == "run.yaml":
+            raise OSError("disk gone")
+        real(source, target)
+
+    monkeypatch.setattr("relay_cli.init.os.replace", flaky)
+    with pytest.raises(OSError, match="disk gone"):
+        initialize(spec, tmp_path / "handoff", origin.root)
+    assert not (tmp_path / "handoff").exists()
+
+
+@pytest.mark.parametrize("name", [".ssh", ".hidden.sh", ".gitkeep", "id_rsa.d", "secrets.pem"])
+def test_hidden_and_credential_like_entries_are_refused_at_any_depth(
+    origin: Repo, tmp_path: Path, name: str
+) -> None:
+    fields = held_spec(tmp_path)
+    (tmp_path / "spec" / "hidden" / "checks" / name).mkdir()
+    (tmp_path / "spec" / "hidden" / "checks" / name / "inner.txt").write_text("x\n")
+    out, result = run_init(tmp_path, origin, **fields)
+    assert len(result.problems) == 1
+    assert f"holds checks/{name}, " in result.problems[0]
+    assert not out.exists()
+
+
+def test_caches_are_left_out_with_a_warning(origin: Repo, tmp_path: Path) -> None:
+    fields = held_spec(tmp_path)
+    hold(tmp_path, {"checks/hidden.sh": SCRIPT, "checks/__pycache__/x.pyc": "x", "a.pyc": "y"})
+    (tmp_path / "spec" / "hidden" / ".pytest_cache").mkdir()
+    out, result = run_init(tmp_path, origin, **fields)
     assert result.problems == []
     assert sorted(p.name for p in (out / "heldout/hidden").rglob("*") if p.is_file()) == [
         "hidden.sh"
     ]
-    assert (out / "heldout/hidden/checks/hidden.sh").read_text() == "echo case-2: expected 3\n"
+    (warning,) = [w for w in result.warnings if "left out" in w]
+    assert warning.endswith(", which init left out")
+    assert all(name in warning for name in ("a.pyc", ".pytest_cache", "checks/__pycache__"))
+
+
+def test_a_hard_linked_held_out_file_is_refused(origin: Repo, tmp_path: Path) -> None:
+    fields = held_spec(tmp_path)
+    os.link(tmp_path / "spec" / "hidden" / "checks" / "hidden.sh", tmp_path / "twin.sh")
+    out, result = run_init(tmp_path, origin, **fields)
+    assert len(result.problems) == 1
+    assert "holds checks/hidden.sh, a hard link" in result.problems[0]
+    assert not out.exists()
+
+
+def test_held_out_files_over_the_size_limits_are_refused(
+    origin: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fields = held_spec(tmp_path)
+    hold(tmp_path, {"checks/hidden.sh": SCRIPT, "big.txt": "x" * 100})
+    monkeypatch.setattr("relay_cli.init_files.MAX_FILE_BYTES", 50)
+    out, result = run_init(tmp_path, origin, **fields)
+    assert len(result.problems) == 1
+    assert "holds big.txt, which passes the size limit" in result.problems[0]
+    monkeypatch.setattr("relay_cli.init_files.MAX_FILE_BYTES", 1000)
+    monkeypatch.setattr("relay_cli.init_files.MAX_TOTAL_BYTES", 100)
+    _, result = run_init(tmp_path, origin, **fields)
+    assert any("which passes the size limit" in p for p in result.problems)
+    assert not out.exists()
+
+
+def test_a_default_that_blocks_a_task_s_own_writable_path_is_named(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    tasks = [task(writable_paths=["src/**", "tests/unit/**"])]
+    _, result = run_init(tmp_path, origin, tasks=tasks)
+    assert result.problems == []
+    assert any(
+        "task api may write tests/unit/**, which the default protected path tests/** of check "
+        "has-reach now blocks; give protected_paths in the spec to change that" in w
+        for w in result.warnings
+    ), result.warnings
+    assert not any("src/**" in w for w in result.warnings)
+
+
+def test_an_invalid_feedback_pattern_is_refused_by_check(origin: Repo, tmp_path: Path) -> None:
+    fields = held_spec(tmp_path, checks=[CHECK, HIDDEN | {"feedback_pattern": "(unclosed"}])
+    out, result = run_init(tmp_path, origin, **fields)
+    assert any("check hidden: the feedback pattern does not compile" in p for p in result.problems)
+    assert not out.exists()
 
 
 def test_a_symlinked_held_out_target_is_refused(origin: Repo, tmp_path: Path) -> None:
@@ -376,4 +539,16 @@ def test_defaults_never_widen_what_a_task_may_not_write(
     assert result.problems == [
         "every writable path of task api is protected by its own checks, so it could write nothing"
     ]
+    assert not out.exists()
+
+
+def test_a_task_id_equal_to_a_held_out_check_id_is_refused(origin: Repo, tmp_path: Path) -> None:
+    from test_init_lean import PROOF, STATEMENT
+
+    origin.write(PROOF, STATEMENT)
+    origin.commit("add the statement")
+    proof = {"id": "hidden", "kind": "lean_proof", "proof_file": PROOF, "theorem": "even_add_even"}
+    fields = held_spec(tmp_path, tasks=[task(checks=["hidden"]), proof])
+    out, result = run_init(tmp_path, origin, **fields)
+    assert result.problems == ["heldout/hidden would hold two sets of files"]
     assert not out.exists()

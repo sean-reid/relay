@@ -67,6 +67,21 @@ def test_a_spec_that_states_the_lean_fixture_gives_its_manifests(
     task_made["acceptance_checks"] = [ids[name] for name in task_made["acceptance_checks"]]
     for key in ("project_id", "brief", "context", "policy", "tasks", "acceptance"):
         assert made[key] == fixture[key], key
+    head = origin.git("rev-parse", "HEAD")
+    assert made["source"] == fixture["source"] | {"repository": "acme/project", "commit": head}
+    assert made["budget"] == {
+        "total_usd": "3.20",
+        "model_usd": "1.20",
+        "compute_usd": "0.50",
+        "other_usd": "0.50",
+        "verification_model_reserve_usd": "0.20",
+    }
+    assert made["execution"] == {"max_parallel_tasks": 1, "deadline_hours": 24}
+    assert fixture["execution"] == made["execution"] | {
+        "max_attempt_hours": 1,
+        "max_infrastructure_retries": 1,
+        "max_semantic_attempts_per_task": 2,
+    }
     got = load_json((out / "acceptance.json").read_text())
     for check in got["checks"]:
         check["id"] = ids[check["id"]]
@@ -151,14 +166,47 @@ def test_a_proof_handoff_goes_through_prepare_without_a_toolchain(
     assert "heldout/even-add/trusted/EvenAdd.lean" in [e.path for e in prepared.index.files]
 
 
-def test_the_statement_is_what_the_commit_holds_not_the_working_tree(
+COMMIT_FIRST = (
+    f"task even-add: proof file {PROOF} differs from HEAD or is untracked; "
+    "commit it first, because the statement init trusts is the one at HEAD"
+)
+
+
+def test_a_proof_file_that_differs_from_head_in_the_working_tree_is_refused(
     origin: Repo, tmp_path: Path
 ) -> None:
     lean_repo(origin)
     origin.write(PROOF, STATEMENT.replace("sorry", "exact ⟨by simpa using ha.add hb, by omega⟩"))
     out, result = run_init(tmp_path, origin, tasks=[proof_task()], checks=[CHECK_ANY])
-    assert result.problems == []
-    assert (out / "heldout/even-add/trusted/EvenAdd.lean").read_text() == STATEMENT
+    assert result.problems == [COMMIT_FIRST]
+    assert not out.exists()
+
+
+def test_a_proof_file_that_differs_from_head_in_the_index_is_refused(
+    origin: Repo, tmp_path: Path
+) -> None:
+    lean_repo(origin)
+    origin.write(PROOF, STATEMENT + "\n-- staged\n")
+    origin.git("add", PROOF)
+    _, result = run_init(tmp_path, origin, tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == [COMMIT_FIRST]
+
+
+def test_an_untracked_proof_file_is_refused(origin: Repo, tmp_path: Path) -> None:
+    origin.write(PROOF, STATEMENT)
+    out, result = run_init(tmp_path, origin, tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == [COMMIT_FIRST]
+    assert not out.exists()
+
+
+def test_a_proof_file_that_is_a_symlink_at_head_is_refused(origin: Repo, tmp_path: Path) -> None:
+    origin.write("Real.lean", STATEMENT)
+    (origin.root / "Proofs").mkdir()
+    (origin.root / PROOF).symlink_to("../Real.lean")
+    origin.commit("link the statement")
+    out, result = run_init(tmp_path, origin, tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == [f"task even-add: proof file {PROOF} is not a regular file at HEAD"]
+    assert not out.exists()
 
 
 def test_two_proof_tasks_and_a_code_task_share_one_spec(origin: Repo, tmp_path: Path) -> None:
@@ -224,9 +272,8 @@ def test_a_proof_file_without_the_named_theorem_is_refused(origin: Repo, tmp_pat
 
 
 def test_a_proof_file_missing_at_head_is_refused(origin: Repo, tmp_path: Path) -> None:
-    origin.write(PROOF, STATEMENT)
     out, result = run_init(tmp_path, origin, tasks=[proof_task()], checks=[CHECK_ANY])
-    assert result.problems == [f"task even-add: proof file {PROOF} does not exist at HEAD"]
+    assert result.problems == [f"task even-add: proof file {PROOF} is not a regular file at HEAD"]
     assert not out.exists()
 
 
