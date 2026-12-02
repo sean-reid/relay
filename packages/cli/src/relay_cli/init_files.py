@@ -1,0 +1,131 @@
+"""The files `agentctl init` reads: the spec's directory, and the commit the handoff pins."""
+
+import os
+from pathlib import Path
+
+from pydantic import TypeAdapter, ValidationError
+
+from relay_cli.source import looks_secret
+from relay_domain.identifiers import RelativePath
+from relay_store.gitio import git
+
+REGULAR_MODES = ("100644", "100755")
+OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
+PYTHON_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini")
+PROTECTED_FILES = ("pyproject.toml", "conftest.py", "pytest.ini", "tox.ini", "setup.cfg")
+CACHES = frozenset({"__pycache__", ".pytest_cache"})
+MAX_FILE_BYTES = 5 << 20
+MAX_TOTAL_BYTES = 50 << 20
+_PLAIN = TypeAdapter(RelativePath)
+
+
+def tracked_file(repo: Path, path: str) -> bytes | None:
+    """The bytes of a regular file the commit holds at exactly `path`, else None."""
+    listed = git(repo, "ls-tree", "-z", "--full-tree", "HEAD", "--", path, check=False)
+    entries = [entry for entry in listed.stdout.split(b"\0") if entry]
+    if listed.returncode != 0 or len(entries) != 1:
+        return None
+    meta, _, name = entries[0].partition(b"\t")
+    mode, kind, sha = meta.decode().split(" ")
+    if name.decode(errors="replace") != path or kind != "blob" or mode not in REGULAR_MODES:
+        return None
+    return git(repo, "cat-file", "blob", sha, check=False).stdout
+
+
+def head_paths(repo: Path) -> frozenset[str]:
+    """Every path of a file the commit holds."""
+    listed = git(repo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD", check=False)
+    names = (entry.decode(errors="replace") for entry in listed.stdout.split(b"\0") if entry)
+    return frozenset(names)
+
+
+def is_python_project(paths: frozenset[str]) -> bool:
+    return any(marker in paths for marker in PYTHON_MARKERS)
+
+
+def default_protected(paths: frozenset[str]) -> tuple[str, ...]:
+    """The test and configuration paths that decide how Python tests run, as far as the commit has them."""
+    found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
+    for name in PROTECTED_FILES:
+        found += [name] if name in paths else []
+        if name == "conftest.py" and any(path.endswith("/conftest.py") for path in paths):
+            found.append("**/conftest.py")
+    return tuple(found)
+
+
+def inside(spec_path: Path, name: str, what: str, kind: str) -> tuple[Path | None, str | None]:
+    """A path inside the spec's directory, reached without a symlink."""
+    base = spec_path.parent.resolve(strict=True)
+    current = base
+    for part in name.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return None, f"{what} {name} passes through the symlink {current.name}"
+    try:
+        resolved = current.resolve(strict=True)
+        resolved.relative_to(base)
+    except (OSError, ValueError):
+        return None, f"{what} {name} is not a {kind} inside the spec's directory"
+    return resolved, None
+
+
+def held_out_files(spec_path: Path, name: str) -> tuple[dict[str, bytes], list[str], list[str]]:
+    """The files of a held-out directory beside the spec, keyed by path under it, with faults and skips."""
+    where = f"the held-out directory {name}"
+    root, why = inside(spec_path, name, "the held-out directory", "directory")
+    if root is None or not root.is_dir():
+        return {}, [why or f"{where} is not a directory inside the spec's directory"], []
+    found: dict[str, bytes] = {}
+    problems: list[str] = []
+    skipped: list[str] = []
+    total = 0
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in sorted(entries, key=lambda item: item.name):
+                relative = Path(entry.path).relative_to(root).as_posix()
+                if entry.name in OS_NOISE:
+                    continue
+                if entry.name in CACHES or entry.name.endswith(".pyc"):
+                    skipped.append(relative)
+                    continue
+                refusal = _refusal(entry, relative)
+                if refusal:
+                    problems.append(f"{where} holds {relative}, {refusal}")
+                elif entry.is_dir():
+                    pending.append(Path(entry.path))
+                else:
+                    size = entry.stat(follow_symlinks=False).st_size
+                    total += size
+                    if size > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
+                        problems.append(f"{where} holds {relative}, which passes the size limit")
+                    elif not problems:
+                        found[relative] = Path(entry.path).read_bytes()
+    if not found and not problems:
+        problems.append(f"{where} holds no files")
+    notes = [f"{where} holds {', '.join(skipped)}, which init left out"] if skipped else []
+    return dict(sorted(found.items())), problems, notes
+
+
+def _refusal(entry: os.DirEntry[str], relative: str) -> str | None:
+    if entry.is_symlink():
+        return "a symlink"
+    if entry.name.startswith("."):
+        return "a hidden entry; delete it or rename it"
+    if looks_secret(entry.name) or _unusable(relative):
+        return "which is not a plain name to hold out"
+    if entry.is_dir():
+        return None
+    if not entry.is_file():
+        return "which is not a plain file"
+    if entry.stat(follow_symlinks=False).st_nlink > 1:
+        return "a hard link"
+    return None
+
+
+def _unusable(relative: str) -> bool:
+    try:
+        _PLAIN.validate_python(relative)
+    except ValidationError:
+        return True
+    return False

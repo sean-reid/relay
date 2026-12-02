@@ -1,5 +1,6 @@
 """Write a handoff directory from a spec. Derives what it can, validates with prepare's checks."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,21 +14,38 @@ from typing import Any
 
 import yaml
 
+from relay_cli.held_out import held_out_problems
+from relay_cli.init_files import (
+    default_protected,
+    head_paths,
+    held_out_files,
+    inside,
+    is_python_project,
+    tracked_file,
+)
+from relay_cli.init_lean import (
+    held_dir,
+    proof_checks,
+    proof_statement,
+    trusted_file,
+    trusted_target,
+)
 from relay_cli.init_spec import HandoffSpec, TaskSpec, environment, read_spec, route_policy
-from relay_cli.prepare import Prepared, check_bundle, load_manifest
-from relay_cli.source import looks_secret
-from relay_domain.acceptance import CheckAdapter
+from relay_cli.prepare import Prepared, check_bundle, list_files, load_manifest
+from relay_cli.source import Capture, looks_secret
+from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import SHELL
+from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_matches
-from relay_domain.manifest import Execution
+from relay_domain.manifest import Execution, TaskKind
 from relay_domain.money import format_usd
 from relay_store.gitio import GitError, git, text
 
 ACCEPTANCE_FILE = "acceptance.json"
 CONTEXT_FILE = "context.json"
 WRITTEN = (RUN_FILE, ACCEPTANCE_FILE, CONTEXT_FILE, BRIEF_FILE, DECISIONS_FILE)
-REGULAR_MODES = ("100644", "100755")
+INSTALL_ORDER = (BRIEF_FILE, DECISIONS_FILE, CONTEXT_FILE, ACCEPTANCE_FILE, RUN_FILE)
 PROFILE = "personal-standard@1"
 RESERVE_SHARE = Decimal("0.20")
 COMPUTE_USD = Decimal("0.50")
@@ -120,8 +138,8 @@ def overlap_problems(tasks: tuple[TaskSpec, ...]) -> list[str]:
         for second in tasks[index + 1 :]:
             if second.id in _ancestors(first, by_id) or first.id in _ancestors(second, by_id):
                 continue
-            for left in first.writable_paths:
-                for right in second.writable_paths:
+            for left in first.writable:
+                for right in second.writable:
                     if paths_overlap(left, right):
                         problems.append(
                             f"tasks {first.id} and {second.id} do not depend on each other "
@@ -140,19 +158,6 @@ def _branch(repo: Path) -> str | None:
     return found.stdout.decode(errors="replace").strip() or None
 
 
-def _tracked_file(repo: Path, path: str) -> bytes | None:
-    """The bytes of a regular file the commit holds at exactly `path`, else None."""
-    listed = git(repo, "ls-tree", "-z", "--full-tree", "HEAD", "--", path, check=False)
-    entries = [entry for entry in listed.stdout.split(b"\0") if entry]
-    if listed.returncode != 0 or len(entries) != 1:
-        return None
-    meta, _, name = entries[0].partition(b"\t")
-    mode, kind, sha = meta.decode().split(" ")
-    if name.decode(errors="replace") != path or kind != "blob" or mode not in REGULAR_MODES:
-        return None
-    return git(repo, "cat-file", "blob", sha, check=False).stdout
-
-
 def _context(repo: Path, spec: HandoffSpec) -> tuple[dict[str, list[dict[str, str]]], list[str]]:
     entries: dict[str, list[dict[str, str]]] = {task.id: [] for task in spec.tasks}
     problems: list[str] = []
@@ -161,7 +166,7 @@ def _context(repo: Path, spec: HandoffSpec) -> tuple[dict[str, list[dict[str, st
             if looks_secret(path):
                 problems.append(f"task {task.id}: {path} looks like a secret, not context")
                 continue
-            blob = _tracked_file(repo, path)
+            blob = tracked_file(repo, path)
             if blob is None:
                 problems.append(f"task {task.id}: context path {path} does not exist at HEAD")
                 continue
@@ -179,12 +184,14 @@ def _manifest(
             item["depends_on"] = list(task.depends_on)
         item |= {
             "environment": environment(task.kind),
-            "goal": task.goal,
-            "writable_paths": list(task.writable_paths),
+            "goal": task.goal_text,
+            "writable_paths": list(task.writable),
             "model_budget_usd": format_usd(task.budget),
             "route_policy": route_policy(task.kind, task.tier),
-            "acceptance_checks": list(task.checks),
         }
+        if task.kind is TaskKind.LEAN_PROOF:
+            item["trusted_target"] = trusted_target(task)
+        item["acceptance_checks"] = list(task.check_ids)
         tasks.append(item)
     execution: dict[str, Any] = {"max_parallel_tasks": 1}
     if spec.deadline_hours is not None:
@@ -216,7 +223,37 @@ def _manifest(
     }
 
 
-def _acceptance(spec: HandoffSpec) -> dict[str, Any]:
+def _protection(spec: HandoffSpec, repo: Path, warnings: list[str]) -> dict[str, tuple[str, ...]]:
+    """The protected paths of each command check: the spec's, else the defaults the commit supports."""
+    paths = head_paths(repo)
+    found: dict[str, tuple[str, ...]] = {}
+    for check in spec.checks:
+        if check.protected_paths is not None:
+            found[check.id] = check.protected_paths
+        elif check.held_out is not None or is_python_project(paths):
+            found[check.id] = default_protected(paths)
+            if found[check.id]:
+                used = ", ".join(found[check.id])
+                warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
+                warnings += _blocked(spec, check.id, found[check.id])
+    return found
+
+
+def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
+    return [
+        f"task {task.id} may write {pattern}, which the default protected path {pin} of check "
+        f"{check_id} now blocks; give protected_paths in the spec to change that"
+        for task in spec.tasks
+        if check_id in task.check_ids
+        for pattern in task.writable
+        for pin in protected
+        if certainly_covers(pin, pattern)
+    ]
+
+
+def _acceptance(
+    spec: HandoffSpec, protection: dict[str, tuple[str, ...]], statements: dict[str, bytes]
+) -> dict[str, Any]:
     checks = []
     for check in spec.checks:
         item: dict[str, Any] = {
@@ -227,9 +264,16 @@ def _acceptance(spec: HandoffSpec) -> dict[str, Any]:
             "argv": list(check.argv),
             "timeout_seconds": check.timeout_seconds,
         }
-        if check.protected_paths:
-            item["protected_paths"] = list(check.protected_paths)
+        if protection.get(check.id):
+            item["protected_paths"] = list(protection[check.id])
+        if check.held_out is not None:
+            item["held_out"] = f"heldout/{check.id}"
+        if check.feedback_pattern is not None:
+            item["feedback_pattern"] = check.feedback_pattern
         checks.append(item)
+    for task in spec.tasks:
+        if task.id in statements:
+            checks += proof_checks(task, statements[task.id])
     return {"schema_version": "1.0", "checks": checks}
 
 
@@ -253,16 +297,23 @@ def _json(data: dict[str, Any]) -> str:
     return json.dumps(data, indent=2) + "\n"
 
 
-def _refusal(out: Path, force: bool) -> str | None:
+def held_dirs(spec: HandoffSpec) -> list[str]:
+    """The directories of the bundle that hold held-out files: one per held-out check and proof task."""
+    names = [f"heldout/{check.id}" for check in spec.checks if check.held_out is not None]
+    return names + [held_dir(task) for task in spec.tasks if task.kind is TaskKind.LEAN_PROOF]
+
+
+def _refusal(out: Path, force: bool, held: list[str]) -> str | None:
     if out.is_symlink():
         return f"{out} is a symlink"
     if out.exists() and not out.is_dir():
         return f"{out} exists and is not a directory"
     if out.is_dir():
-        for name in WRITTEN:
+        for name in (*WRITTEN, *(("heldout", *held) if held else ())):
             target = out / name
-            if target.is_symlink() or (target.exists() and not target.is_file()):
-                return f"{target} is a symlink or not a regular file"
+            plain = target.is_file() if name in WRITTEN else target.is_dir()
+            if target.is_symlink() or (target.exists() and not plain):
+                return f"{target} is a symlink or not a {'regular file' if name in WRITTEN else 'directory'}"
         if any(out.iterdir()) and not force:
             return f"{out} is not empty; pass --force to replace the files init writes"
     return None
@@ -270,29 +321,56 @@ def _refusal(out: Path, force: bool) -> str | None:
 
 def _brief(spec_path: Path, name: str) -> tuple[Path | None, str | None]:
     """The brief file inside the spec's directory, reached without a symlink."""
-    base = spec_path.parent.resolve(strict=True)
-    current = base
-    for part in name.split("/"):
-        current = current / part
-        if current.is_symlink():
-            return None, f"the brief {name} passes through the symlink {current.name}"
-    try:
-        resolved = current.resolve(strict=True)
-        resolved.relative_to(base)
-    except (OSError, ValueError):
-        return None, f"the brief {name} is not a file inside the spec's directory"
+    resolved, why = inside(spec_path, name, "the brief", "file")
+    if resolved is None:
+        return None, why
     if not resolved.is_file() or looks_secret(resolved.name):
         return None, f"the brief {name} is not a plain document inside the spec's directory"
     return resolved, None
 
 
+def _held_out(
+    spec_path: Path, spec: HandoffSpec, repo: Path, warnings: list[str]
+) -> tuple[dict[str, bytes], dict[str, bytes], list[str]]:
+    """The held-out files by bundle path, the trusted statement of each proof task, and faults."""
+    files: dict[str, bytes] = {}
+    statements: dict[str, bytes] = {}
+    problems: list[str] = []
+    names = held_dirs(spec)
+    problems += [
+        f"{name} would hold two sets of files"
+        for name in sorted(set(names))
+        if names.count(name) > 1
+    ]
+    for check in spec.checks:
+        if check.held_out is None:
+            continue
+        found, faults, notes = held_out_files(spec_path, check.held_out)
+        problems += [f"check {check.id}: {fault}" for fault in faults]
+        warnings += [f"check {check.id}: {note}" for note in notes]
+        files |= {f"heldout/{check.id}/{path}": data for path, data in found.items()}
+    for task in spec.tasks:
+        if task.kind is not TaskKind.LEAN_PROOF:
+            continue
+        statement, why = proof_statement(repo, task)
+        if statement is None:
+            problems.append(why or f"task {task.id}: no proof statement")
+            continue
+        statements[task.id] = statement
+        files[trusted_file(task)] = statement
+    return files, statements, problems
+
+
 def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> Initialized:
-    """Write the handoff for a spec into `out`, but only once it passes prepare's checks."""
+    """Write the handoff for a spec into `out`, but only once it passes prepare's checks.
+
+    The held-out rule that a file would be captured into the source bundle runs in prepare.
+    """
     result = Initialized(directory=out)
     spec, result.problems = read_spec(spec_path)
     if spec is None:
         return result
-    refused = _refusal(out, force)
+    refused = _refusal(out, force, held_dirs(spec))
     if refused:
         result.problems.append(refused)
     brief, why = _brief(spec_path, spec.brief)
@@ -315,13 +393,17 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         result.problems.append("HEAD is detached; give target_branch in the spec")
     context, problems = _context(repo, spec)
     result.problems += problems
+    held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
+    result.problems += problems
+    result.problems += _strays(out, held_dirs(spec), held)
     if result.problems or repository is None or branch is None or brief is None:
         return result
 
     project = spec.project_id or slug(repository.split("/")[1])
+    protection = _protection(spec, repo, result.warnings)
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project)).encode(),
-        ACCEPTANCE_FILE: _json(_acceptance(spec)).encode(),
+        ACCEPTANCE_FILE: _json(_acceptance(spec, protection, statements)).encode(),
         CONTEXT_FILE: _json({"schema_version": "1.0", "tasks": context}).encode(),
         BRIEF_FILE: brief.read_bytes(),
         DECISIONS_FILE: b"",
@@ -329,23 +411,83 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     out.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".init-", dir=out.parent))
     try:
-        for name, data in files.items():
+        for name, data in (files | held).items():
+            (staging / name).parent.mkdir(parents=True, exist_ok=True)
             (staging / name).write_bytes(data)
-        result.problems, result.warnings = _check(staging, repo, commit)
+        result.problems, warnings = _check(staging, out, repo, commit)
+        result.warnings += warnings
         if result.problems:
             return result
-        out.mkdir(exist_ok=True)
-        for name in files:
-            os.replace(staging / name, out / name)
+        _install(staging, out, [*held_dirs(spec), *INSTALL_ORDER])
         result.written = True
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return result
 
 
-def _check(directory: Path, repo: Path, commit: str) -> tuple[list[str], list[str]]:
+def _install(staging: Path, out: Path, names: list[str]) -> None:
+    """Swap staged files and directories into `out`; a failure puts back everything it moved."""
+    made = not out.exists()
+    out.mkdir(exist_ok=True)
+    spare = staging / ".spare"
+    spare.mkdir()
+    steps: list[list[Any]] = []
+    try:
+        for index, name in enumerate(names):
+            target = out / name
+            target.parent.mkdir(exist_ok=True)
+            old = spare / f"old-{index}"
+            kept = target.exists()
+            if kept:
+                os.rename(target, old)
+            steps.append([target, old if kept else None, spare / f"new-{index}", False])
+            os.replace(staging / name, target)
+            steps[-1][3] = True
+    except BaseException:
+        for target, old, trash, installed in reversed(steps):
+            if installed:
+                os.rename(target, trash)
+            if old is not None:
+                os.rename(old, target)
+        with contextlib.suppress(OSError):
+            (out / "heldout").rmdir()
+            if made:
+                out.rmdir()
+        raise
+
+
+def _strays(out: Path, names: list[str], held: dict[str, bytes]) -> list[str]:
+    """What an earlier run left that this spec does not write: --force replaces only init's own files."""
+    root = out / "heldout"
+    if not root.is_dir() or root.is_symlink():
+        return []
+    problems: list[str] = []
+    wanted = {name.split("/", 1)[1] for name in names}
+    for child in sorted(root.iterdir()):
+        if child.name not in wanted:
+            problems.append(f"{child} is not written by this spec; delete it and run init again")
+            continue
+        planned = {name for name in held if name.startswith(f"heldout/{child.name}/")}
+        for path in sorted(child.rglob("*")):
+            if path.is_dir() and not path.is_symlink():
+                continue
+            if f"heldout/{child.name}/{path.relative_to(child).as_posix()}" not in planned:
+                problems.append(f"{path} is not written by this spec; delete it and run init again")
+    return problems
+
+
+def _check(directory: Path, out: Path, repo: Path, commit: str) -> tuple[list[str], list[str]]:
     found = Prepared(directory=directory)
     manifest = load_manifest(directory / RUN_FILE, found)
-    if manifest is not None:
-        check_bundle(found, directory, manifest, repo, commit)
+    if manifest is None:
+        return found.problems, found.warnings
+    found.manifest = manifest
+    acceptance = check_bundle(found, directory, manifest, repo, commit)
+    held = held_out_prefixes(acceptance) if acceptance is not None else ()
+    if acceptance is not None and held:
+        files = list_files(directory, found, held)
+        captured = Capture(base_commit=commit, commit=commit)
+        found.problems += held_out_problems(
+            directory, repo, captured, manifest, acceptance, files, location=out
+        )
     return found.problems, found.warnings
