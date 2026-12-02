@@ -19,6 +19,7 @@ PREFIXES = {
         "packages/notify/",
         "pyproject.toml",
         "uv.lock",
+        "version.txt",
         "scripts/package-api.sh",
         "scripts/deploy_api.py",
     ),
