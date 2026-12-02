@@ -51,6 +51,9 @@ LEAN_ADAPTERS = frozenset(
 )
 
 
+EXECUTABLE_ADAPTERS = frozenset({CheckAdapter.COMMAND}) | LEAN_ADAPTERS
+
+
 HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
 
 
@@ -142,6 +145,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"proof task {task.id} has no challenge check against its trusted target "
                 f"{task.trusted_target}"
             )
+    problems += _unexecutable_problems(acceptance)
     problems += _route_problems(manifest)
     problems += _unwritable_problems(manifest, defined)
     problems += _lean_problems(manifest, defined)
@@ -158,6 +162,16 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                         f"{check.target} of check {check.id}"
                     )
     return problems
+
+
+def _unexecutable_problems(acceptance: AcceptanceManifest) -> list[str]:
+    """One problem for each check whose adapter nothing can run."""
+    return [
+        f"check {check.id} uses the {check.adapter.value} adapter, which nothing can run; "
+        "use a command check"
+        for check in acceptance.checks
+        if check.adapter not in EXECUTABLE_ADAPTERS
+    ]
 
 
 def _route_problems(manifest: RunManifest) -> list[str]:
