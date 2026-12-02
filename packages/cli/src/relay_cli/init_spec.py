@@ -98,9 +98,15 @@ class HandoffSpec(Contract):
     target_branch: BranchName | None = None
     publication: Publication = Publication.ON_REQUEST
     deadline_hours: int | None = Field(default=None, ge=1, le=720)
-    brief: str = Field(min_length=1)
+    brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
     checks: tuple[CheckSpec, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _references(self) -> Self:
+        if problems := _spec_problems(self):
+            raise ValueError("; ".join(problems))
+        return self
 
 
 def read_spec(path: Path) -> tuple[HandoffSpec | None, list[str]]:
@@ -110,3 +116,26 @@ def read_spec(path: Path) -> tuple[HandoffSpec | None, list[str]]:
         return HandoffSpec.model_validate(data), []
     except (OSError, ValueError, yaml.YAMLError) as error:
         return None, [f"{path.name}: {explain(error)}"]
+
+
+def _duplicates(names: list[str]) -> list[str]:
+    return sorted({name for name in names if names.count(name) > 1})
+
+
+def _spec_problems(spec: HandoffSpec) -> list[str]:
+    problems = [f"duplicate task id {name}" for name in _duplicates([t.id for t in spec.tasks])]
+    problems += [f"duplicate check id {name}" for name in _duplicates([c.id for c in spec.checks])]
+    tasks = {task.id for task in spec.tasks}
+    checks = {check.id for check in spec.checks}
+    for task in spec.tasks:
+        problems += [
+            f"task {task.id} depends on the unknown task {name}"
+            for name in task.depends_on
+            if name not in tasks
+        ]
+        problems += [
+            f"task {task.id} names the undefined check {name}"
+            for name in task.checks
+            if name not in checks
+        ]
+    return problems

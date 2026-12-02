@@ -2,7 +2,10 @@
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -16,21 +19,28 @@ from relay_cli.source import looks_secret
 from relay_domain.acceptance import CheckAdapter
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import SHELL
-from relay_domain.identifiers import fold
-from relay_domain.manifest import PLATFORM_WORKER_CEILING, Execution
+from relay_domain.identifiers import fold, glob_matches
+from relay_domain.manifest import Execution
 from relay_domain.money import format_usd
 from relay_store.gitio import GitError, git, text
 
 ACCEPTANCE_FILE = "acceptance.json"
 CONTEXT_FILE = "context.json"
 WRITTEN = (RUN_FILE, ACCEPTANCE_FILE, CONTEXT_FILE, BRIEF_FILE, DECISIONS_FILE)
+REGULAR_MODES = ("100644", "100755")
 PROFILE = "personal-standard@1"
 RESERVE_SHARE = Decimal("0.20")
 COMPUTE_USD = Decimal("0.50")
 OTHER_USD = Decimal("0.50")
 RUN_MARGIN_USD = Decimal("1.00")
 CENT = Decimal("0.01")
-_REMOTE = re.compile(r"[:/]([^/:]+)/([^/:]+?)(?:\.git)?/?$")
+_URL_REMOTE = re.compile(
+    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@\s]+@)?[^/@:\s]+(?::\d+)?"
+    r"/(?P<owner>[^/\s]+)/(?P<name>[^/\s]+?)(?:\.git)?/?"
+)
+_SCP_REMOTE = re.compile(
+    r"(?:[^/@:\s]+@)?[^/@:\s]{2,}:(?P<owner>[^/:\s]+)/(?P<name>[^/:\s]+?)(?:\.git)?/?"
+)
 
 
 @dataclass
@@ -56,31 +66,17 @@ def budget_block(budgets: list[Decimal]) -> dict[str, str]:
 
 
 def repository_name(remote: str) -> str | None:
-    found = _REMOTE.search(remote.strip())
-    return f"{found.group(1)}/{found.group(2)}" if found else None
+    """OWNER/NAME of a remote written as scheme://host/owner/name or host:owner/name, else None."""
+    text_ = remote.strip()
+    url = _URL_REMOTE.fullmatch(text_)
+    if url is not None and url.group("scheme").lower() == "file":
+        return None
+    found = url or _SCP_REMOTE.fullmatch(text_)
+    return f"{found.group('owner')}/{found.group('name')}" if found else None
 
 
 def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:63].strip("-")
-
-
-def parallel_width(tasks: tuple[TaskSpec, ...]) -> int:
-    """The most tasks that can run at once: the widest layer of the dependency graph."""
-    known = {task.id for task in tasks}
-    depth: dict[str, int] = {}
-
-    def layer(task: TaskSpec, seen: frozenset[str]) -> int:
-        if task.id not in depth:
-            parents = [
-                layer(other, seen | {task.id})
-                for other in tasks
-                if other.id in task.depends_on and other.id in known and other.id not in seen
-            ]
-            depth[task.id] = 1 + max(parents, default=0)
-        return depth[task.id]
-
-    layers = [layer(task, frozenset()) for task in tasks]
-    return max(1, min(PLATFORM_WORKER_CEILING, max(layers.count(n) for n in set(layers))))
 
 
 def _ancestors(task: TaskSpec, by_id: dict[str, TaskSpec]) -> set[str]:
@@ -103,8 +99,7 @@ def _segments_meet(first: str, second: str) -> bool:
         return True
     if not wild:
         return first == second
-    pattern = wild[0].replace(".", r"\.").replace("*", "[^/]*").replace("?", "[^/]")
-    return re.fullmatch(pattern, second if wild[0] == first else first) is not None
+    return glob_matches(wild[0], second if wild[0] == first else first)
 
 
 def paths_overlap(first: str, second: str) -> bool:
@@ -136,9 +131,8 @@ def overlap_problems(tasks: tuple[TaskSpec, ...]) -> list[str]:
 
 
 def _origin(repo: Path) -> str | None:
-    found = git(repo, "config", "--get", "remote.origin.url", check=False)
-    remote = found.stdout.decode(errors="replace").strip()
-    return repository_name(remote) if remote else None
+    found = git(repo, "remote", "get-url", "origin", check=False)
+    return found.stdout.decode(errors="replace").strip() if found.returncode == 0 else None
 
 
 def _branch(repo: Path) -> str | None:
@@ -146,22 +140,32 @@ def _branch(repo: Path) -> str | None:
     return found.stdout.decode(errors="replace").strip() or None
 
 
+def _tracked_file(repo: Path, path: str) -> bytes | None:
+    """The bytes of a regular file the commit holds at exactly `path`, else None."""
+    listed = git(repo, "ls-tree", "-z", "--full-tree", "HEAD", "--", path, check=False)
+    entries = [entry for entry in listed.stdout.split(b"\0") if entry]
+    if listed.returncode != 0 or len(entries) != 1:
+        return None
+    meta, _, name = entries[0].partition(b"\t")
+    mode, kind, sha = meta.decode().split(" ")
+    if name.decode(errors="replace") != path or kind != "blob" or mode not in REGULAR_MODES:
+        return None
+    return git(repo, "cat-file", "blob", sha, check=False).stdout
+
+
 def _context(repo: Path, spec: HandoffSpec) -> tuple[dict[str, list[dict[str, str]]], list[str]]:
-    entries: dict[str, list[dict[str, str]]] = {}
+    entries: dict[str, list[dict[str, str]]] = {task.id: [] for task in spec.tasks}
     problems: list[str] = []
     for task in spec.tasks:
-        entries[task.id] = []
         for path in task.context:
             if looks_secret(path):
                 problems.append(f"task {task.id}: {path} looks like a secret, not context")
                 continue
-            blob = git(repo, "cat-file", "blob", f"HEAD:{path}", check=False)
-            if blob.returncode != 0:
+            blob = _tracked_file(repo, path)
+            if blob is None:
                 problems.append(f"task {task.id}: context path {path} does not exist at HEAD")
                 continue
-            entries[task.id].append(
-                {"path": path, "sha256": hashlib.sha256(blob.stdout).hexdigest()}
-            )
+            entries[task.id].append({"path": path, "sha256": hashlib.sha256(blob).hexdigest()})
     return entries, problems
 
 
@@ -182,7 +186,7 @@ def _manifest(
             "acceptance_checks": list(task.checks),
         }
         tasks.append(item)
-    execution: dict[str, Any] = {"max_parallel_tasks": parallel_width(spec.tasks)}
+    execution: dict[str, Any] = {"max_parallel_tasks": 1}
     if spec.deadline_hours is not None:
         execution["deadline_hours"] = spec.deadline_hours
     else:
@@ -250,40 +254,68 @@ def _json(data: dict[str, Any]) -> str:
 
 
 def _refusal(out: Path, force: bool) -> str | None:
+    if out.is_symlink():
+        return f"{out} is a symlink"
     if out.exists() and not out.is_dir():
         return f"{out} exists and is not a directory"
-    if out.is_dir() and any(out.iterdir()) and not force:
-        return f"{out} is not empty; pass --force to replace the files init writes"
+    if out.is_dir():
+        for name in WRITTEN:
+            target = out / name
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                return f"{target} is a symlink or not a regular file"
+        if any(out.iterdir()) and not force:
+            return f"{out} is not empty; pass --force to replace the files init writes"
     return None
 
 
+def _brief(spec_path: Path, name: str) -> tuple[Path | None, str | None]:
+    """The brief file inside the spec's directory, reached without a symlink."""
+    base = spec_path.parent.resolve(strict=True)
+    current = base
+    for part in name.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return None, f"the brief {name} passes through the symlink {current.name}"
+    try:
+        resolved = current.resolve(strict=True)
+        resolved.relative_to(base)
+    except (OSError, ValueError):
+        return None, f"the brief {name} is not a file inside the spec's directory"
+    if not resolved.is_file() or looks_secret(resolved.name):
+        return None, f"the brief {name} is not a plain document inside the spec's directory"
+    return resolved, None
+
+
 def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> Initialized:
-    """Write the handoff for a spec into `out`, then check it the way prepare does."""
+    """Write the handoff for a spec into `out`, but only once it passes prepare's checks."""
     result = Initialized(directory=out)
     spec, result.problems = read_spec(spec_path)
     if spec is None:
         return result
     refused = _refusal(out, force)
-    brief = spec_path.parent / spec.brief
     if refused:
         result.problems.append(refused)
-    if looks_secret(spec.brief) or not brief.is_file():
-        result.problems.append(f"the brief {spec.brief} is not a readable file next to the spec")
+    brief, why = _brief(spec_path, spec.brief)
+    if why:
+        result.problems.append(why)
     result.problems += overlap_problems(spec.tasks)
     try:
         commit = text(repo, "rev-parse", "HEAD")
     except GitError as error:
         result.problems.append(str(error))
         return result
-    repository = _origin(repo)
-    if repository is None:
+    remote = _origin(repo)
+    repository = repository_name(remote) if remote else None
+    if remote is None:
         result.problems.append("the checkout has no origin remote to take the repository from")
+    elif repository is None:
+        result.problems.append("the origin remote is not an owner/name remote")
     branch = spec.target_branch or _branch(repo)
     if branch is None:
         result.problems.append("HEAD is detached; give target_branch in the spec")
     context, problems = _context(repo, spec)
     result.problems += problems
-    if result.problems or repository is None or branch is None:
+    if result.problems or repository is None or branch is None or brief is None:
         return result
 
     project = spec.project_id or slug(repository.split("/")[1])
@@ -294,17 +326,26 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         BRIEF_FILE: brief.read_bytes(),
         DECISIONS_FILE: b"",
     }
-    out.mkdir(parents=True, exist_ok=True)
-    for name, data in files.items():
-        (out / name).write_bytes(data)
-    result.written = True
-    result.problems, result.warnings = _check(out, repo, commit)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".init-", dir=out.parent))
+    try:
+        for name, data in files.items():
+            (staging / name).write_bytes(data)
+        result.problems, result.warnings = _check(staging, repo, commit)
+        if result.problems:
+            return result
+        out.mkdir(exist_ok=True)
+        for name in files:
+            os.replace(staging / name, out / name)
+        result.written = True
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return result
 
 
-def _check(out: Path, repo: Path, commit: str) -> tuple[list[str], list[str]]:
-    found = Prepared(directory=out)
-    manifest = load_manifest(out / RUN_FILE, found)
+def _check(directory: Path, repo: Path, commit: str) -> tuple[list[str], list[str]]:
+    found = Prepared(directory=directory)
+    manifest = load_manifest(directory / RUN_FILE, found)
     if manifest is not None:
-        check_bundle(found, out, manifest, repo, commit)
+        check_bundle(found, directory, manifest, repo, commit)
     return found.problems, found.warnings

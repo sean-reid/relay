@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 from decimal import Decimal
@@ -20,10 +21,8 @@ from relay_cli.init_spec import TaskSpec, Tier, environment, route_policy
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.environments import LEAN, SHELL
 from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest, TaskKind
-from relay_domain.routes import GROUNDED_WRITING, SMALL_CODE, STANDARD_CODE, TOP_CODE
 from repo_fixture import Repo
 
 LOCAL_SLICE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "local-slice"
@@ -203,14 +202,14 @@ def test_a_stated_task_budget_replaces_the_tier_default(origin: Repo, tmp_path: 
 @pytest.mark.parametrize(
     ("kind", "tier", "policy", "env"),
     [
-        (TaskKind.CODE, Tier.SMALL, SMALL_CODE, SHELL),
-        (TaskKind.CODE, Tier.STANDARD, STANDARD_CODE, SHELL),
-        (TaskKind.CODE, Tier.TOP, TOP_CODE, SHELL),
-        (TaskKind.LEAN_PROOF, Tier.SMALL, SMALL_CODE, LEAN),
-        (TaskKind.LEAN_PROOF, Tier.STANDARD, STANDARD_CODE, LEAN),
-        (TaskKind.LEAN_PROOF, Tier.TOP, TOP_CODE, LEAN),
-        (TaskKind.DOCUMENTATION, Tier.SMALL, GROUNDED_WRITING, SHELL),
-        (TaskKind.DOCUMENTATION, Tier.TOP, GROUNDED_WRITING, SHELL),
+        (TaskKind.CODE, Tier.SMALL, "small-code@1", "shell@project"),
+        (TaskKind.CODE, Tier.STANDARD, "standard-code@1", "shell@project"),
+        (TaskKind.CODE, Tier.TOP, "top-code@1", "shell@project"),
+        (TaskKind.LEAN_PROOF, Tier.SMALL, "small-code@1", "lean@4.36.0"),
+        (TaskKind.LEAN_PROOF, Tier.STANDARD, "standard-code@1", "lean@4.36.0"),
+        (TaskKind.LEAN_PROOF, Tier.TOP, "top-code@1", "lean@4.36.0"),
+        (TaskKind.DOCUMENTATION, Tier.SMALL, "grounded-writing@1", "shell@project"),
+        (TaskKind.DOCUMENTATION, Tier.TOP, "grounded-writing@1", "shell@project"),
     ],
 )
 def test_a_tier_and_kind_choose_the_route_policy_and_environment(
@@ -228,11 +227,11 @@ def test_the_written_tasks_carry_their_route_policies(origin: Repo, tmp_path: Pa
     out, result = run_init(tmp_path, origin, tasks=tasks)
     assert result.problems == []
     assert [t.route_policy for t in manifest_of(out).tasks] == [
-        STANDARD_CODE,
-        GROUNDED_WRITING,
-        TOP_CODE,
+        "standard-code@1",
+        "grounded-writing@1",
+        "top-code@1",
     ]
-    assert manifest_of(out).execution.max_parallel_tasks == 2
+    assert manifest_of(out).execution.max_parallel_tasks == 1
 
 
 def test_the_same_spec_twice_gives_identical_bytes(origin: Repo, tmp_path: Path) -> None:
@@ -336,9 +335,15 @@ def test_dependent_tasks_may_share_paths(origin: Repo, tmp_path: Path) -> None:
         ("src/*.py", "src/**", True),
         ("a/b", "a/c", False),
         ("**", "x/y", True),
+        ("a+b", "aab", False),
+        ("a+b", "a+b", True),
+        ("a|b*", "a", False),
+        ("a|b*", "a|bcd", True),
+        ("(*", "(x", True),
+        ("(*", "x", False),
     ],
 )
-def test_writable_patterns_overlap_when_they_can_meet(
+def test_writable_patterns_overlap_by_literal_text_and_wildcards_only(
     first: str, second: str, overlap: bool
 ) -> None:
     assert paths_overlap(first, second) is overlap
@@ -368,13 +373,144 @@ def test_a_checkout_without_origin_is_refused(repo: Repo, tmp_path: Path) -> Non
     assert not out.exists()
 
 
-def test_problems_the_validators_find_are_reported_after_writing(
+def test_a_bundle_the_validators_reject_leaves_the_directory_alone(
     origin: Repo, tmp_path: Path
 ) -> None:
-    out, result = run_init(tmp_path, origin, tasks=[task(checks=["missing"])])
-    assert result.written
-    assert result.problems == ["task api requires undefined checks: missing"]
-    assert (out / "run.yaml").is_file()
+    spec = write_spec(tmp_path / "spec", tasks=[task()])
+    out = tmp_path / "handoff"
+    assert initialize(spec, out, origin.root).problems == []
+    before = {path.name: path.read_bytes() for path in out.iterdir()}
+    bad = write_spec(tmp_path / "spec", tasks=[task(writable_paths=[".github/**"])])
+    result = initialize(bad, out, origin.root, force=True)
+    assert result.problems == [
+        "every writable path of task api is reserved, so it could write nothing"
+    ]
+    assert not result.written
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == before
+    fresh = tmp_path / "fresh"
+    assert initialize(bad, fresh, origin.root).problems == result.problems
+    assert not fresh.exists()
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".init-")]
+
+
+def test_the_staging_directory_is_removed_when_a_move_fails(
+    origin: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(source: Any, target: Any) -> None:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr("relay_cli.init.os.replace", fail)
+    with pytest.raises(OSError, match="disk gone"):
+        initialize(write_spec(tmp_path / "spec"), tmp_path / "handoff", origin.root)
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".init-")]
+
+
+def test_force_refuses_a_symlinked_out_directory(origin: Repo, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    out = tmp_path / "handoff"
+    out.symlink_to(elsewhere)
+    result = initialize(write_spec(tmp_path / "spec"), out, origin.root, force=True)
+    assert result.problems == [f"{out} is a symlink"]
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_force_refuses_a_symlinked_target_file(origin: Repo, tmp_path: Path) -> None:
+    secret = tmp_path / "victim.txt"
+    secret.write_text("keep\n")
+    out = tmp_path / "handoff"
+    out.mkdir()
+    (out / "run.yaml").symlink_to(secret)
+    result = initialize(write_spec(tmp_path / "spec"), out, origin.root, force=True)
+    assert result.problems == [f"{out / 'run.yaml'} is a symlink or not a regular file"]
+    assert secret.read_text() == "keep\n"
+
+
+def test_force_refuses_a_directory_where_a_file_goes(origin: Repo, tmp_path: Path) -> None:
+    out = tmp_path / "handoff"
+    (out / "brief.md").mkdir(parents=True)
+    result = initialize(write_spec(tmp_path / "spec"), out, origin.root, force=True)
+    assert result.problems == [f"{out / 'brief.md'} is a symlink or not a regular file"]
+
+
+def test_an_absolute_brief_path_is_refused(origin: Repo, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text("private\n")
+    out, result = run_init(tmp_path, origin, brief=str(outside))
+    assert any("brief" in problem for problem in result.problems)
+    assert not out.exists()
+
+
+def test_a_brief_that_climbs_out_of_the_spec_directory_is_refused(
+    origin: Repo, tmp_path: Path
+) -> None:
+    (tmp_path / "outside.md").write_text("private\n")
+    out, result = run_init(tmp_path, origin, brief="../outside.md")
+    assert any("brief" in problem for problem in result.problems)
+    assert not out.exists()
+
+
+def test_a_brief_symlinked_to_a_file_outside_is_refused(origin: Repo, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text("private\n")
+    spec = write_spec(tmp_path / "spec", brief="linked.md")
+    (tmp_path / "spec" / "linked.md").symlink_to(outside)
+    result = initialize(spec, tmp_path / "handoff", origin.root)
+    assert result.problems == ["the brief linked.md passes through the symlink linked.md"]
+    assert not (tmp_path / "handoff").exists()
+
+
+def test_a_brief_under_a_symlinked_directory_is_refused(origin: Repo, tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "brief.md").write_text("private\n")
+    spec = write_spec(tmp_path / "spec", brief="notes/brief.md")
+    (tmp_path / "spec" / "notes").symlink_to(tmp_path / "real")
+    result = initialize(spec, tmp_path / "handoff", origin.root)
+    assert result.problems == ["the brief notes/brief.md passes through the symlink notes"]
+
+
+def test_a_brief_named_like_a_credential_is_refused(origin: Repo, tmp_path: Path) -> None:
+    spec = write_spec(tmp_path / "spec", brief="notes/id_rsa")
+    (tmp_path / "spec" / "notes").mkdir()
+    (tmp_path / "spec" / "notes" / "id_rsa").write_text("key\n")
+    result = initialize(spec, tmp_path / "handoff", origin.root)
+    assert len(result.problems) == 1
+    assert "not a plain document" in result.problems[0]
+
+
+def test_a_context_symlink_at_head_is_refused(origin: Repo, tmp_path: Path) -> None:
+    (origin.root / "link.rs").symlink_to("/etc/hosts")
+    origin.commit("add a link")
+    _, result = run_init(tmp_path, origin, tasks=[task(context=["link.rs"])])
+    assert result.problems == ["task api: context path link.rs does not exist at HEAD"]
+
+
+def test_a_context_directory_is_refused(origin: Repo, tmp_path: Path) -> None:
+    _, result = run_init(tmp_path, origin, tasks=[task(context=["src"])])
+    assert len(result.problems) == 1
+
+
+@pytest.mark.parametrize("field", ["tasks", "checks"])
+def test_duplicate_ids_are_refused_by_name(origin: Repo, tmp_path: Path, field: str) -> None:
+    fields = (
+        {"tasks": [task("a"), task("a", writable_paths=["b/**"])]}
+        if field == "tasks"
+        else {"checks": [CHECK, copy.deepcopy(CHECK)]}
+    )
+    out, result = run_init(tmp_path, origin, **fields)
+    assert any(f"duplicate {field[:-1]} id" in problem for problem in result.problems), (
+        result.problems
+    )
+    assert not out.exists()
+
+
+def test_an_unknown_dependency_and_an_undefined_check_are_refused_by_name(
+    origin: Repo, tmp_path: Path
+) -> None:
+    _, result = run_init(tmp_path, origin, tasks=[task("a", depends_on=["ghost"])])
+    assert "task a depends on the unknown task ghost" in result.problems[0]
+    _, result = run_init(tmp_path, origin, tasks=[task("a", checks=["nope"])])
+    assert "task a names the undefined check nope" in result.problems[0]
 
 
 @pytest.mark.parametrize(
@@ -385,7 +521,23 @@ def test_problems_the_validators_find_are_reported_after_writing(
         ("git@github-personal:sean-reid/relay.git", "sean-reid/relay"),
         ("ssh://git@github.com/acme/project.git/", "acme/project"),
         ("project", None),
+        ("https://gitlab.com/group/sub/project.git", None),
+        ("git@gitlab.com:group/sub/project.git", None),
+        ("https://github.com/acme/project/extra", None),
+        ("/srv/git/acme/project.git", None),
+        ("../acme/project", None),
+        ("file:///srv/acme/project.git", None),
+        ("file://host/acme/project.git", None),
+        ("ssh://git@host.example:2222/acme/project.git", "acme/project"),
+        ("https://github.com/acme/project/", "acme/project"),
+        ("https://github.com/acme/project.git/", "acme/project"),
+        ("github-personal:acme/project", "acme/project"),
     ],
 )
 def test_the_repository_comes_from_the_remote(remote: str, name: str | None) -> None:
     assert repository_name(remote) == name
+
+
+def test_two_wildcard_segments_and_anything_after_a_double_star_count_as_overlap() -> None:
+    assert paths_overlap("a*/x", "*b/x")
+    assert paths_overlap("src/**/x.py", "src/y/z.rs")
