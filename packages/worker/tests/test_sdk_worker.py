@@ -26,7 +26,7 @@ from relay_domain.results import ResultStatus, TaskResult
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.serve import Serving
 from relay_worker import DEFAULT_ROUTES, Report, Route, RouteError, SdkWorker
-from relay_worker.models import AssignmentFile
+from relay_worker.models import AssignmentFile, ShownReport
 from relay_worker.sdk_worker import AGENT_MAIN
 
 USD = 10**9
@@ -71,7 +71,7 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
     assert sent.writable_paths == assignment.task.writable_paths
     assert (sent.model, sent.effort) == ("claude-sonnet-5-5", "medium")
     assert (sent.max_output_tokens, sent.max_turns) == (16_000, 60)
-    assert sent.result_schema == Report.model_json_schema()
+    assert sent.result_schema == ShownReport.model_json_schema()
     assert not {"candidate_commit", "artifacts"} & set(sent.result_schema["properties"])
     assert result.artifacts == ()
     assert revoked(gateway, sandbox)
@@ -265,6 +265,8 @@ def test_the_report_is_a_task_result_without_its_commit() -> None:
         "artifacts",
         "flagged",
         "budget_spent",
+        "reported_status",
+        "unsent",
     }
     for name, field in Report.model_fields.items():
         if name == "questions":

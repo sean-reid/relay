@@ -703,7 +703,7 @@ def test_work_run_builds_the_sdk_worker_and_the_container_runner_and_they_seal_t
         "relay_worker.run.prior_spend", lambda *a, **k: types.SimpleNamespace(seed=lambda g: None)
     )
     work_run(*seam(store), submit_one(), evidence=file_evidence(store), month_limit_usd=LIMIT)
-    assert isinstance(seen["worker"], SdkWorker)
+    assert isinstance(seen["worker"]._inner, SdkWorker)
     assert isinstance(seen["runner"], ContainerRunner)
     assert sealed(seen["runner"], seen["worker"])
     assert "scripted" not in seen
