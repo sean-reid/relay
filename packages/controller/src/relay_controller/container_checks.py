@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from relay_controller.check_result import (
+    MEMORY_KILLED,
     SIGNALS,
     Executed,
     Fault,
@@ -81,7 +82,7 @@ class ContainerRunner:
                 Fault.TIMED_OUT,
             )
         if finished.oom_killed:
-            return Executed(CheckOutcome.FAILED, status, "killed by the memory limit")
+            return Executed(CheckOutcome.FAILED, status, MEMORY_KILLED)
         if status in SIGNALS:
             return Executed(
                 CheckOutcome.INCONCLUSIVE,
