@@ -3,6 +3,8 @@
 from relay_controller import feedback
 from relay_controller.held import deadline_with
 from relay_controller.questions import (
+    DROPPED,
+    ask,
     blocked_question,
     owner_questions,
     resumable_tasks,
@@ -15,7 +17,6 @@ from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 
 MAX_ASKS = 2
-DROPPED = "the owner dropped the task"
 
 
 class Questioning(Session):
@@ -27,7 +28,7 @@ class Questioning(Session):
         return feedback.answers(self._held(task_id))
 
     def _ask(self, found: list[Question]) -> None:
-        self.records.ask(found)
+        ask(self.records, found)
         self.tally.asked()
 
     def _put_to_owner(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:

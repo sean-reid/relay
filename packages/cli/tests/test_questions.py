@@ -9,8 +9,9 @@ from typer.testing import CliRunner
 from bundle_fixture import Bundle
 from records_fixture import damage, submit_run
 from relay_cli.main import app
+from relay_controller.questions import ask
 from relay_domain.events import Actor, ActorKind
-from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
+from relay_domain.questions import STOP, AskedQuestion, Asker, Question, QuestionKind, raised
 from relay_store.backend import Backend, file_backend
 from relay_store.errors import StoreUnavailableError
 from relay_store.summary import refresh
@@ -248,7 +249,7 @@ def test_an_answered_question_says_so_before_the_text_is_checked(where: Where) -
 def test_dropping_a_controller_question_says_the_task_will_fail(where: Where) -> None:
     asked = raised(
         AskedQuestion(
-            kind=QuestionKind.STUCK, text="Stuck.", choices=("Try again", "Drop the task")
+            kind=QuestionKind.STUCK, text="Stuck.", choices=("Try again", "Stop this task")
         ),
         run_id=where.run_id,
         task_id="rust-implementation",
@@ -269,6 +270,34 @@ def test_a_worker_question_that_offers_the_drop_choice_prints_no_such_line(where
     code, output = where.run("answer", where.run_id, asked.question_id, "--choice", "1")
     assert code == 0
     assert "will be failed" not in output
+
+
+def test_the_last_choice_of_a_stored_worker_question_stops_the_task(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    backend = file_backend(store)
+    run_id = submit_run(backend.records, Bundle())
+    asked = raised(
+        AskedQuestion(kind=QuestionKind.CONFLICT, text=TEXT, choices=("A", "B")),
+        run_id=run_id,
+        task_id="rust-implementation",
+        attempt_id="rust-implementation-1",
+        number=1,
+        position=1,
+        asked_by=Asker.WORKER,
+        at=AT,
+    )
+    ask(backend.records, [asked])
+    listed = runner.invoke(app, ["questions", "--store", str(store)])
+    assert f"  3  {STOP}" in listed.output
+    result = runner.invoke(
+        app, ["answer", run_id, asked.question_id, "--choice", "3", "--store", str(store)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "task rust-implementation will be failed when the run is next worked" in result.output
+    (stored,) = backend.records.questions(run_id)
+    assert stored.answer == STOP
 
 
 def test_a_damaged_question_is_named_on_stderr_and_the_rest_are_listed(where: Where) -> None:

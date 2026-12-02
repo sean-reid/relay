@@ -10,7 +10,8 @@ from api_server import READ_ONLY, WRITE_ONLY, access_token, call, queue_upload
 from bundle_fixture import Bundle
 from records_fixture import T0, damage, damage_run
 from relay_domain.questions import (
-    DROP,
+    LEGACY_DROP,
+    STOP,
     AskedQuestion,
     Asker,
     Question,
@@ -215,7 +216,7 @@ def test_an_answer_is_stored_as_given_by_the_owner_and_refreshes_the_summary(
     assert cloud.records.run(run_id).state.value == "queued"
 
 
-def test_only_the_controllers_exact_drop_choice_drops_the_task(
+def test_only_the_exact_stop_choice_drops_the_task_and_the_old_one_on_the_controllers(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
     run_id = make_run(api, idp, bundle)
@@ -224,28 +225,28 @@ def test_only_the_controllers_exact_drop_choice_drops_the_task(
         run_id,
         by=Asker.CONTROLLER,
         kind=QuestionKind.STUCK,
-        choices=("Try again", DROP),
+        choices=("Try again", STOP),
         position=1,
     )
     near = ask(cloud, run_id, by=Asker.CONTROLLER, kind=QuestionKind.STUCK, position=2)
-    worker = ask(cloud, run_id, choices=(DROP, "Go on"), position=3)
-    assert answer(api, idp, run_id, near, "drop the task").json()["drops"] is False
-    assert answer(api, idp, run_id, worker, DROP).json()["drops"] is False
+    worker = ask(cloud, run_id, choices=(LEGACY_DROP, "Go on"), position=3)
+    assert answer(api, idp, run_id, near, "stop this task").json()["drops"] is False
+    assert answer(api, idp, run_id, worker, LEGACY_DROP).json()["drops"] is False
     again = answer(api, idp, run_id, stuck, "Try again").json()
     assert again["drops"] is False
 
 
-def test_the_drop_choice_answered_on_a_controller_question_says_so(
+def test_the_stop_choice_answered_on_a_question_says_so(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
     run_id = make_run(api, idp, bundle)
     stuck = ask(
-        cloud, run_id, by=Asker.CONTROLLER, kind=QuestionKind.STUCK, choices=("Try again", DROP)
+        cloud, run_id, by=Asker.CONTROLLER, kind=QuestionKind.STUCK, choices=("Try again", STOP)
     )
-    response = answer(api, idp, run_id, stuck, DROP)
+    response = answer(api, idp, run_id, stuck, STOP)
     assert response.status_code == 200
     assert response.json()["drops"] is True
-    assert cloud.records.questions(run_id)[0].answer == DROP
+    assert cloud.records.questions(run_id)[0].answer == STOP
 
 
 def test_every_refusal_stores_nothing(

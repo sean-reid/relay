@@ -26,11 +26,18 @@ from records_fixture import damage
 from relay_controller import feedback
 from relay_controller.local import carry
 from relay_controller.questions import waiting_lines, workability, workable
-from relay_controller.scripted import Step
+from relay_controller.scripted import Script, Step
 from relay_controller.session import Session
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
-from relay_domain.questions import DROP, AskedQuestion, Asker, QuestionKind
+from relay_domain.questions import (
+    LEGACY_DROP,
+    MAX_CHOICES,
+    STOP,
+    AskedQuestion,
+    Asker,
+    QuestionKind,
+)
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -137,7 +144,7 @@ def test_a_crash_after_a_question_is_stored_and_before_its_task_blocks_is_finish
 def stuck_then_drop(slice_run: Slice) -> None:
     script = altered(api=(WRONG, WRONG, *GOOD.tasks["api"]))
     slice_run.carry(script)
-    slice_run.answer(DROP)
+    slice_run.answer(STOP)
 
 
 @pytest.mark.parametrize("where", ["after the run write", "after the task fails"])
@@ -219,20 +226,120 @@ def test_a_free_text_answer_near_the_drop_choice_does_not_drop_the_task(
     script = altered(api=(WRONG, WRONG, *GOOD.tasks["api"]))
     slice_run.carry(script)
     (question,) = slice_run.questions
-    assert f'Choose "{DROP}" exactly to fail the task' in question.text
+    assert f'Choose "{STOP}" exactly to fail the task' in question.text
     slice_run.answer("drop it")
     assert slice_run.carry(script).state is RunState.PUBLISHING
     assert slice_run.states()["api"] is TaskState.ACCEPTED
 
 
-def test_a_worker_question_that_offers_the_drop_choice_does_not_drop(slice_run: Slice) -> None:
-    offer = AskedQuestion(kind=QuestionKind.SCOPE, text="Go on?", choices=(DROP, "Go on"))
+def test_a_worker_question_that_offers_the_old_drop_label_does_not_drop(
+    slice_run: Slice,
+) -> None:
+    offer = AskedQuestion(kind=QuestionKind.SCOPE, text="Go on?", choices=(LEGACY_DROP, "Go on"))
     step = Step(status=ResultStatus.BLOCKED, summary="a doubt", questions=(offer,))
     script = altered(api=(step, *GOOD.tasks["api"]))
     slice_run.carry(script)
-    slice_run.answer(DROP)
+    slice_run.answer(LEGACY_DROP)
     assert slice_run.carry(script).state is RunState.PUBLISHING
     assert slice_run.states()["api"] is TaskState.ACCEPTED
+
+
+def test_a_controller_question_stored_with_the_old_label_still_drops(slice_run: Slice) -> None:
+    script = altered(api=(WRONG, WRONG, *GOOD.tasks["api"]))
+    slice_run.carry(script)
+    (stuck,) = slice_run.questions
+    old = stuck.model_copy(update={"choices": ("Try again", LEGACY_DROP)})
+    slice_run.backend.records.answer_question(old, LEGACY_DROP, OWNER, slice_run.clock())
+    assert slice_run.carry(script).state is RunState.INCOMPLETE
+    assert slice_run.states()["api"] is TaskState.FAILED
+
+
+def offering(*choices: str) -> Script:
+    offer = AskedQuestion(kind=QuestionKind.SCOPE, text="Which way?", choices=choices)
+    step = Step(status=ResultStatus.BLOCKED, summary="a doubt", questions=(offer,))
+    return altered(api=(step, *GOOD.tasks["api"]))
+
+
+def stop_worker_question(slice_run: Slice) -> Script:
+    script = offering("Go on", "Cancel this task")
+    assert slice_run.carry(script).state is RunState.NEEDS_INPUT
+    (asked,) = slice_run.questions
+    assert asked.asked_by is Asker.WORKER
+    assert asked.choices == ("Go on", "Cancel this task", STOP)
+    slice_run.answer(STOP)
+    return script
+
+
+def assert_stopped_after_one_attempt(slice_run: Slice) -> None:
+    run = slice_run.carry(offering("Go on", "Cancel this task"))
+    assert run.state is RunState.INCOMPLETE
+    assert slice_run.states() == {
+        "api": TaskState.FAILED,
+        "cli": TaskState.ACCEPTED,
+        "guide": TaskState.CANCELLED,
+    }
+    assert [a.number for a in slice_run.backend.records.attempts(slice_run.run_id, "api")] == [1]
+    (task,) = [t for t in slice_run.backend.records.tasks(slice_run.run_id) if t.task_id == "api"]
+    assert task.blocker == "the owner dropped the task"
+    assert task.state is TaskState.FAILED
+
+
+def test_stopping_a_workers_question_fails_the_task_and_starts_no_attempt(
+    slice_run: Slice,
+) -> None:
+    stop_worker_question(slice_run)
+    assert_stopped_after_one_attempt(slice_run)
+    assert len([a for a in slice_run.seen if a.task.id == "api"]) == 1
+
+
+@pytest.mark.parametrize("where", ["after the run write", "after the task fails"])
+def test_a_stop_of_a_workers_question_interrupted_mid_resume_is_finished_by_the_next_call(
+    slice_run: Slice, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    script = stop_worker_question(slice_run)
+    with monkeypatch.context() as patched:
+        if where == "after the run write":
+            stop_at(patched, "_resume_tasks")
+        else:
+            interrupt(
+                patched, "_move", lambda _, target, *a: target is TaskState.FAILED, after=True
+            )
+        with pytest.raises(KeyboardInterrupt):
+            slice_run.carry(script)
+    assert_stopped_after_one_attempt(slice_run)
+
+
+def test_the_stop_choice_is_stored_once_and_last_on_every_question_that_is_asked(
+    slice_run: Slice,
+) -> None:
+    labels = tuple(f"Way {n}" for n in range(MAX_CHOICES))
+    assert (
+        slice_run.carry(
+            offering(
+                *labels,
+            )
+        ).state
+        is RunState.NEEDS_INPUT
+    )
+    (full,) = slice_run.questions
+    assert full.choices == (*labels, STOP)
+
+
+def test_a_worker_copy_of_the_stop_choice_is_dropped_so_the_reserved_one_stands_last(
+    slice_run: Slice,
+) -> None:
+    slice_run.carry(offering(" stop THIS task", "Go on", "Wait"))
+    (asked,) = slice_run.questions
+    assert asked.choices == ("Go on", "Wait", STOP)
+
+
+def test_a_blocked_question_of_the_controllers_offers_try_again_then_stop(
+    slice_run: Slice,
+) -> None:
+    script = altered(api=(WRONG, WRONG, *GOOD.tasks["api"]))
+    slice_run.carry(script)
+    (stuck,) = slice_run.questions
+    assert stuck.choices == ("Try again", STOP)
 
 
 def test_a_second_wait_shifts_the_deadline_by_that_wait_only(backend: Backend, repo: Repo) -> None:
@@ -369,7 +476,9 @@ def test_a_crash_after_the_only_task_is_resumed_leaves_a_queued_run(
     assert slice_run.carry(asking()).state is RunState.PUBLISHING
 
 
-@pytest.mark.parametrize("near_miss", [DROP.lower(), DROP + " ", " " + DROP, DROP.upper()])
+@pytest.mark.parametrize(
+    "near_miss", [STOP.lower(), STOP + " ", " " + STOP, STOP.upper(), LEGACY_DROP.lower()]
+)
 def test_an_answer_that_is_not_the_exact_label_does_not_fail_the_task(
     slice_run: Slice, near_miss: str
 ) -> None:
@@ -383,7 +492,7 @@ def test_an_answer_that_is_not_the_exact_label_does_not_fail_the_task(
 def test_the_exact_label_fails_the_task(slice_run: Slice) -> None:
     script = altered(api=(WRONG, WRONG, *GOOD.tasks["api"]))
     slice_run.carry(script)
-    slice_run.answer(DROP)
+    slice_run.answer(STOP)
     assert slice_run.carry(script).state is RunState.INCOMPLETE
     assert slice_run.states()["api"] is TaskState.FAILED
 

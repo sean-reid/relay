@@ -6,13 +6,14 @@ from datetime import datetime
 from relay_controller import feedback
 from relay_domain.options import lifted
 from relay_domain.questions import (
-    DROP,
+    STOP,
     TRY_AGAIN,
     AskedQuestion,
     Asker,
     Question,
     QuestionKind,
     raised,
+    with_stop,
 )
 from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
 from relay_domain.runs import RunRecord
@@ -31,8 +32,9 @@ LISTED_IDS = 20
 UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
 TEXT_LIMIT = 4000
-DROP_NOTE = (
-    f'Choose "{DROP}" exactly to fail the task; any other answer is passed to the next attempt.'
+DROPPED = "the owner dropped the task"
+STOP_NOTE = (
+    f'Choose "{STOP}" exactly to fail the task; any other answer is passed to the next attempt.'
 )
 
 
@@ -150,9 +152,9 @@ def blocked_question(
         held,
         body,
         QuestionKind.OTHER,
-        (TRY_AGAIN, DROP),
+        (TRY_AGAIN, STOP),
         at,
-        tail=DROP_NOTE,
+        tail=STOP_NOTE,
     )
 
 
@@ -242,11 +244,16 @@ def stuck_question(
         held,
         "\n".join(parts),
         QuestionKind.STUCK,
-        (TRY_AGAIN, DROP),
+        (TRY_AGAIN, STOP),
         at,
         latest.attempt_id,
-        tail=f"Try again, or drop the task?\n{DROP_NOTE}",
+        tail=f"Try again, or stop the task?\n{STOP_NOTE}",
     )
+
+
+def ask(records: Records, found: Sequence[Question]) -> None:
+    """Store questions for the owner, each with `STOP` as its last choice."""
+    records.ask([q.model_copy(update={"choices": with_stop(q.choices)}) for q in found])
 
 
 def heal(records: Records, run: RunRecord, at: datetime) -> None:
@@ -261,4 +268,4 @@ def heal(records: Records, run: RunRecord, at: datetime) -> None:
         if task.state is TaskState.BLOCKED and task.task_id not in asked
     ]
     if found:
-        records.ask(found)
+        ask(records, found)

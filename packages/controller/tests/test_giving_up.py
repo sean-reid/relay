@@ -15,7 +15,7 @@ from relay_controller.questioning import MAX_ASKS
 from relay_controller.scripted import ScriptedWorker, Step
 from relay_controller.session import Session
 from relay_controller.worker import Assignment
-from relay_domain.questions import AskedQuestion, Asker, QuestionKind
+from relay_domain.questions import STOP, AskedQuestion, Asker, QuestionKind
 from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_publish.pulltext import body
@@ -91,7 +91,7 @@ def test_a_question_that_lists_its_options_in_its_text_is_a_decision(slice_run: 
     run = slice_run.carry(altered(api=(step, *GOOD.tasks["api"])))
     assert run.state is RunState.NEEDS_INPUT
     (question,) = slice_run.questions
-    assert question.choices == ("(a) Follow the check", "(b) Follow it")
+    assert question.choices == ("(a) Follow the check", "(b) Follow it", STOP)
 
 
 def test_a_blocked_result_with_a_flagged_decision_and_no_question_is_a_failed_attempt(
@@ -239,7 +239,7 @@ def test_a_stored_result_of_the_old_shape_replays_as_an_ask(
     assert (question.kind, question.asked_by, question.choices) == (
         QuestionKind.STUCK,
         Asker.WORKER,
-        (),
+        (STOP,),
     )
     assert question.text == STUCK.text
     assert (api_record(slice_run).attempts, api_record(slice_run).semantic_attempts) == (1, 0)
@@ -348,7 +348,7 @@ def test_a_stored_flag_only_result_of_the_old_shape_replays_as_an_approval_quest
     assert run.state is RunState.NEEDS_INPUT
     (question,) = slice_run.questions
     assert (question.kind, question.asked_by) == (QuestionKind.SCOPE, Asker.CONTROLLER)
-    assert question.choices == ("Approve", "Decline")
+    assert question.choices == ("Approve", "Decline", STOP)
     assert "Also rewrite the notes format" in question.text
     assert (api_record(slice_run).attempts, api_record(slice_run).semantic_attempts) == (1, 0)
 

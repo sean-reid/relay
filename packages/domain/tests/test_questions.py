@@ -5,7 +5,9 @@ from pydantic import ValidationError
 
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import (
-    DROP,
+    LEGACY_DROP,
+    MAX_CHOICES,
+    STOP,
     AskedQuestion,
     Asker,
     Question,
@@ -14,6 +16,7 @@ from relay_domain.questions import (
     drops,
     question_id,
     raised,
+    with_stop,
 )
 from relay_domain.results import TaskResult
 
@@ -96,7 +99,7 @@ def test_a_stored_result_without_questions_still_loads() -> None:
 
 def answered_by(asked_by: Asker, answer: str) -> Question:
     held = raised(
-        asked(choices=("Try again", DROP)),
+        asked(choices=("Try again", STOP)),
         run_id=RUN,
         task_id="api",
         attempt_id="api-2",
@@ -120,20 +123,45 @@ def answered_by(asked_by: Asker, answer: str) -> Question:
 @pytest.mark.parametrize(
     ("asked_by", "answer", "drops_it"),
     [
-        (Asker.CONTROLLER, DROP, True),
-        (Asker.WORKER, DROP, False),
-        (Asker.CONTROLLER, DROP.lower(), False),
-        (Asker.CONTROLLER, DROP.upper(), False),
-        (Asker.CONTROLLER, DROP + " ", False),
-        (Asker.CONTROLLER, " " + DROP, False),
-        (Asker.CONTROLLER, "drop it", False),
-        (Asker.CONTROLLER, "Try again", False),
+        (Asker.CONTROLLER, STOP, True),
+        (Asker.WORKER, STOP, True),
+        (Asker.CONTROLLER, LEGACY_DROP, True),
+        (Asker.WORKER, LEGACY_DROP, False),
+        *[
+            (by, near, False)
+            for by in Asker
+            for near in (STOP.lower(), STOP.upper(), STOP + " ", " " + STOP, "stop it", "Try again")
+        ],
     ],
 )
-def test_only_the_exact_label_on_a_controller_question_drops_the_task(
+def test_only_the_exact_label_drops_the_task_and_the_old_one_only_on_the_controllers_question(
     asked_by: Asker, answer: str, drops_it: bool
 ) -> None:
     assert drops(answered_by(asked_by, answer)) is drops_it
+
+
+@pytest.mark.parametrize(
+    ("offered", "stored_as"),
+    [
+        ((), (STOP,)),
+        (("A", "B"), ("A", "B", STOP)),
+        ((STOP, "A"), ("A", STOP)),
+        (("A", " stop THIS task ", "B"), ("A", "B", STOP)),
+        (("A", "Cancel this task"), ("A", "Cancel this task", STOP)),
+    ],
+)
+def test_the_stop_choice_appears_once_and_last(
+    offered: tuple[str, ...], stored_as: tuple[str, ...]
+) -> None:
+    assert with_stop(offered) == stored_as
+
+
+def test_a_question_at_the_most_choices_a_worker_may_offer_still_holds_the_stop_choice() -> None:
+    labels = tuple(f"Choice {n}" for n in range(MAX_CHOICES))
+    held = stored().model_copy(update={"choices": with_stop(labels)})
+    assert Question.model_validate(held.model_dump()).choices[-1] == STOP
+    with pytest.raises(ValidationError):
+        asked(choices=with_stop(labels))
 
 
 def test_a_pending_question_drops_nothing() -> None:

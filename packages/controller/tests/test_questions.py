@@ -24,7 +24,7 @@ from relay_controller.main import main
 from relay_controller.questions import workable
 from relay_controller.scripted import Script, Step
 from relay_controller.worker import Answered, Feedback
-from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind
+from relay_domain.questions import STOP, AskedQuestion, Asker, Question, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_store.backend import Backend, file_backend
@@ -52,7 +52,7 @@ def test_a_worker_that_asks_leaves_its_question_and_the_run_waits(slice_run: Sli
         Asker.WORKER,
         True,
     )
-    assert (question.text, question.choices) == (ASKED.text, ASKED.choices)
+    assert (question.text, question.choices) == (ASKED.text, (*ASKED.choices, STOP))
     (attempt,) = slice_run.backend.records.attempts(slice_run.run_id, "api")
     assert attempt.state is AttemptState.REJECTED
     (task,) = [t for t in slice_run.backend.records.tasks(slice_run.run_id) if t.task_id == "api"]
@@ -182,7 +182,7 @@ def stuck(slice_run: Slice) -> Question:
 def test_the_same_failure_twice_asks_the_owner_instead_of_trying_again(slice_run: Slice) -> None:
     question = stuck(slice_run)
     assert (question.kind, question.asked_by) == (QuestionKind.STUCK, Asker.CONTROLLER)
-    assert question.choices == ("Try again", "Drop the task")
+    assert question.choices == ("Try again", "Stop this task")
     assert "Failing checks:\n- api-has-reach" in question.text
     assert "Failing ids:\n- exited with status 1" in question.text
     assert question.attempt_id == "api-2"
