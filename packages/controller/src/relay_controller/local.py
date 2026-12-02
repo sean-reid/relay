@@ -17,7 +17,7 @@ from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.questioning import Questioning
-from relay_controller.questions import heal, workability
+from relay_controller.questions import classified, heal, workability
 from relay_controller.session import (
     CARRIED,
     HELD,
@@ -239,6 +239,8 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         verdict = Verdict(checks=attempt.checks)
         if result is not None and result.asks:
             self._put_to_owner(record, attempt, attempt.detail)
+        elif result is not None and result.budget_spent:
+            self._out_of_budget(record, attempt.detail)
         elif verdict.passed:
             self._block(record, attempt.detail)
         elif verdict.transient:
@@ -352,6 +354,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
     def _receive(
         self, task: Task, record: TaskRecord, attempt: AttemptRecord, result: TaskResult
     ) -> None:
+        result, unsent = classified(result)
         submitted = SubmittedResult(
             run_id=self.run_id,
             task_id=task.id,
@@ -389,9 +392,15 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             self._put_to_owner(record, attempt, detail)
             return
         if result.status is ResultStatus.FAILED or result.candidate_commit is None:
-            detail = f"the worker gave up: {result.summary}"
+            detail = "\n".join(
+                [f"the worker gave up: {result.summary}"]
+                + [f"A question it did not send to the owner: {text}" for text in unsent]
+            )
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
-            self._retry_semantic(record, detail)
+            if result.budget_spent:
+                self._out_of_budget(record, detail)
+            else:
+                self._retry_semantic(record, detail)
             return
 
         record = self._move(record, TaskState.VERIFYING, "a candidate was produced")

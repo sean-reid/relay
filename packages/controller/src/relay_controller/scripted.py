@@ -11,7 +11,7 @@ from relay_domain.base import Contract
 from relay_domain.identifiers import RelativePath, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.questions import AskedQuestion
-from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
 
 
 class Step(Contract):
@@ -22,6 +22,7 @@ class Step(Contract):
     uncertainties: tuple[str, ...] = ()
     next_context: str = ""
     questions: tuple[AskedQuestion, ...] = ()
+    proposed_decisions: tuple[ProposedDecision, ...] = ()
     crash: bool = False
 
 
@@ -96,7 +97,13 @@ class ScriptedWorker:
         if step.status is ResultStatus.CANDIDATE:
             commit = self._commit(assignment.tree, f"{task_id}: {step.summary}")
         return self._result(
-            step.status, step.summary, step.uncertainties, commit, step.next_context, step.questions
+            step.status,
+            step.summary,
+            step.uncertainties,
+            commit,
+            step.next_context,
+            step.questions,
+            step.proposed_decisions,
         )
 
     @staticmethod
@@ -107,6 +114,7 @@ class ScriptedWorker:
         commit: str | None,
         next_context: str,
         questions: tuple[AskedQuestion, ...],
+        decisions: tuple[ProposedDecision, ...] = (),
     ) -> TaskResult:
         return TaskResult(
             status=status,
@@ -115,7 +123,7 @@ class ScriptedWorker:
             artifacts=(),
             checks_claimed=(),
             uncertainties=uncertainties,
-            proposed_decisions=(),
+            proposed_decisions=decisions,
             next_context=next_context,
             questions=questions,
         )

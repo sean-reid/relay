@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from relay_controller import feedback
+from relay_domain.options import lifted
 from relay_domain.questions import (
     DROP,
     TRY_AGAIN,
@@ -13,6 +14,7 @@ from relay_domain.questions import (
     QuestionKind,
     raised,
 )
+from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -23,6 +25,7 @@ from relay_store.reading import workability as workability
 from relay_store.reading import workable as workable
 from relay_store.records import Records
 
+MIN_CHOICES = 2
 LISTED_IDS = 20
 UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
@@ -30,6 +33,38 @@ TEXT_LIMIT = 4000
 DROP_NOTE = (
     f'Choose "{DROP}" exactly to fail the task; any other answer is passed to the next attempt.'
 )
+
+
+def worth_asking(asked: AskedQuestion) -> bool:
+    """Whether a question is a decision for the owner: not a stuck report, with alternatives."""
+    return asked.kind is not QuestionKind.STUCK and len(asked.choices) >= MIN_CHOICES
+
+
+def classified(result: TaskResult) -> tuple[TaskResult, tuple[str, ...]]:
+    """The result as it is stored, and the text of each question that was not sent on.
+
+    Only questions that are worth asking are kept. A result with none of them does not ask:
+    its decision flags move to `flagged`, and a blocked one becomes a failed one.
+    """
+    found = tuple(lifted(asked) for asked in result.questions)
+    kept = tuple(asked for asked in found if worth_asking(asked))
+    unsent = tuple(asked.text for asked in found if not worth_asking(asked))
+    if kept:
+        return result.model_copy(update={"questions": kept}), unsent
+    if not result.asks:
+        return result, ()
+    status = ResultStatus.FAILED if result.status is ResultStatus.BLOCKED else result.status
+    return (
+        result.model_copy(
+            update={
+                "status": status,
+                "questions": (),
+                "proposed_decisions": (),
+                "flagged": result.flagged + result.proposed_decisions,
+            }
+        ),
+        unsent,
+    )
 
 
 def waiting_lines(found: Workability, run_id: str) -> list[str]:

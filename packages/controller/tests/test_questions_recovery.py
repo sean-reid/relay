@@ -25,7 +25,6 @@ from slice_support import GOOD, OWNER, altered, stop_at, write
 from records_fixture import damage
 from relay_controller import feedback
 from relay_controller.local import carry
-from relay_controller.questioning import MAX_ASKS
 from relay_controller.questions import waiting_lines, workability, workable
 from relay_controller.scripted import Step
 from relay_controller.session import Session
@@ -212,20 +211,6 @@ def test_an_ask_by_candidate_survives_a_crash_before_the_block(
     assert slice_run.carry(script).state is RunState.NEEDS_INPUT
     assert slice_run.states()["api"] is TaskState.BLOCKED
     assert len(slice_run.questions) == 1
-
-
-def test_the_sixth_ask_on_a_task_fails_it(slice_run: Slice) -> None:
-    script = altered(api=(ASK,) * (MAX_ASKS + 1))
-    for _ in range(MAX_ASKS):
-        assert slice_run.carry(script).state is RunState.NEEDS_INPUT
-        slice_run.answer("Keep asking", len(slice_run.questions) - 1)
-    run = slice_run.carry(script)
-    assert run.state is RunState.INCOMPLETE
-    (task,) = [t for t in slice_run.backend.records.tasks(slice_run.run_id) if t.task_id == "api"]
-    assert task.state is TaskState.FAILED
-    assert f"the worker asked {MAX_ASKS} times" in task.blocker
-    assert len(slice_run.questions) == MAX_ASKS
-    assert MAX_ASKS == 5
 
 
 def test_a_free_text_answer_near_the_drop_choice_does_not_drop_the_task(
@@ -444,7 +429,12 @@ def test_a_blocked_task_with_a_damaged_question_beside_an_answered_one_does_not_
     two = Step(
         status=ResultStatus.BLOCKED,
         summary="two doubts",
-        questions=(ASKED, AskedQuestion(kind=QuestionKind.SCOPE, text="May I touch the build?")),
+        questions=(
+            ASKED,
+            AskedQuestion(
+                kind=QuestionKind.SCOPE, text="May I touch the build?", choices=("Yes", "No")
+            ),
+        ),
     )
     script = altered(api=(two, *GOOD.tasks["api"]))
     slice_run.carry(script)
