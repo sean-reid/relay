@@ -22,6 +22,7 @@ from relay_cli.remote import detail as remote_detail
 from relay_cli.remote import report as remote_report
 from relay_cli.remote import runs as remote_runs
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
+from relay_cli.remote_questions import request_publish
 from relay_cli.remote_submit import submit as remote_submit
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
@@ -85,7 +86,12 @@ def init_handoff(
         typer.Option(help="Write into a directory that is not empty, replacing only init's files."),
     ] = False,
 ) -> None:
-    """Write a handoff directory from a spec. Reads the checkout, writes only into --out."""
+    """Write a handoff directory from a spec. Reads the checkout, writes only into --out.
+
+    A check without protected_paths gets the tests and Python config files the commit has when
+    it holds out files or the project is Python; init prints a warning when it does. The Python
+    markers and these defaults are read at the repository root only.
+    """
     if not spec.is_file():
         typer.echo(f"{spec} is not a file", err=True)
         raise typer.Exit(2)
@@ -166,7 +172,7 @@ def submit(
     try:
         client = client_for(context, store, api_url, auth_dir)
         if client is not None:
-            with refused():
+            with refused("nothing was queued; run agentctl prepare again"):
                 found, created = remote_submit(client, path, idempotency_key)
             run_id, state = found["run_id"], found["state"]
         else:
@@ -251,8 +257,21 @@ def publish(
             "from the dashboard. Works on the file store or the cloud store.",
         ),
     ] = False,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
 ) -> None:
-    """Push a finished run's branch and open its pull request. Nothing is merged."""
+    """Publish a finished run. Nothing is merged.
+
+    With an API URL set and none of --store, --remote, --as owner or --requested, it asks the API.
+
+    The request is recorded, and the worker machine pushes the branch and opens the pull request.
+
+    --store, --remote, --as owner and --requested force a push from this machine instead.
+
+    Without an API URL it pushes the branch and opens the pull request from this machine too.
+
+    --requested publishes as the app every run whose owner asked for it from the dashboard.
+    """
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     if (run is not None) == requested:
         typer.echo("give a run, or --requested and no run", err=True)
@@ -260,6 +279,17 @@ def publish(
     if requested and (identity is not Identity.APP or remote is not None):
         typer.echo("--requested publishes as the app, to the repository's own remote", err=True)
         raise typer.Exit(2)
+    asks_api = not requested and remote is None and identity is Identity.APP
+    client = client_for(context, store, api_url, auth_dir) if asks_api else None
+    if client is not None:
+        assert run is not None
+        try:
+            with refused():
+                typer.echo(request_publish(client, run))
+        except (StoreError, OSError) as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(2) from None
+        return
     require_direct_store(context, store, "publish")
     try:
         refuse_option_like(remote)

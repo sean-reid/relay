@@ -19,6 +19,7 @@ from relay_domain.states import RunState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_store.backend import open_backend
 from relay_store.records import resolve
+from relay_worker.images_hygiene import list_images, prune_images
 from relay_worker.images_main import build_images
 from relay_worker.lifecycle_main import lifecycle_beat
 from relay_worker.loop_main import work_loop
@@ -155,12 +156,28 @@ def _parser() -> argparse.ArgumentParser:
         help="manage the sandbox images",
         description="Manage the sandbox images the environments name.",
     )
-    images.add_subparsers(dest="action", required=True).add_parser(
+    actions = images.add_subparsers(dest="action", required=True)
+    actions.add_parser(
         "build",
         help="build every sandbox image that is missing",
         description="Build every sandbox image the environments name unless its tag exists, "
         "and print each tag with built or present. Needs Docker, no store, and no provider "
         "key. Exits 1 when Docker does not answer or a build fails.",
+    )
+    actions.add_parser(
+        "list",
+        help="print each sandbox image, its tags, and the build cache size",
+        description="Print each sandbox image name with its tags, which tag the installed "
+        "release builds, and sizes, then the build cache size. Changes nothing. Exits 1 when "
+        "Docker does not answer.",
+    )
+    actions.add_parser(
+        "prune",
+        help="remove sandbox images the installed release no longer builds",
+        description="Remove every local image under a sandbox image name whose tag is not the "
+        "one the installed release computes, except images a container uses. Touches no other "
+        "repository. Exits 1 when Docker does not answer, a current tag cannot be computed, or "
+        "a removal fails.",
     )
     lifecycle = commands.add_parser(
         "lifecycle",
@@ -208,7 +225,8 @@ def _terminate(signum: int, frame: object) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "images":
-        return build_images()
+        actions = {"build": build_images, "list": list_images, "prune": prune_images}
+        return actions[args.action]()
     if args.command == "lifecycle":
         return lifecycle_beat(args.store)
     overrides = Overrides(args.model, args.effort, args.max_turns, args.max_output_tokens)

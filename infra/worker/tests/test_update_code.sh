@@ -47,6 +47,7 @@ case $1 in
     echo "$line"
     ;;
   images)
+    [[ $2 != prune ]] || exit 2
     if [[ $3 == --help ]]; then
       [[ ! -f $here/NO_IMAGES_CMD ]]
       exit
@@ -174,5 +175,26 @@ touch "$SSM/.broken"
 run
 check "an unreadable parameter fails" test $? -ne 0
 check "an unreadable parameter keeps current" test "$(target)" = "$RELEASES/$(sha v1.1.0)"
+
+rm "$SSM/.broken"
+fake_flock
+printf 'FROM scratch\nRUN echo seven\n' >"$SRC/images/lean/Dockerfile"
+release v1.6.0
+param /relay/host/release v1.6.0
+: >"$CALLS"
+# shellcheck disable=SC2016
+flock "$RELEASES/.images.lock" bash -c 'touch "$T/held"; while [[ ! -f $T/release ]]; do sleep 0.1; done' &
+holder=$!
+until [[ -f $T/held ]]; do sleep 0.1; done
+run &
+updater=$!
+sleep 2
+check "an update waits while a prune holds the images lock" test "$(count images-build)" -eq 0
+check "a waiting update leaves current alone" test "$(target)" = "$RELEASES/$(sha v1.1.0)"
+touch "$T/release"
+wait "$holder"
+wait "$updater"
+check "the update proceeds when the lock is released" test "$(target)" = "$RELEASES/$(sha v1.6.0)"
+check "the update built the images" test "$(count images-build)" -eq 1
 
 finish

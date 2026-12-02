@@ -20,6 +20,7 @@ def held_out_problems(
     manifest: RunManifest,
     acceptance: AcceptanceManifest,
     files: tuple[BundleFile, ...],
+    location: Path | None = None,
 ) -> list[str]:
     problems = bundle_held_out_problems(manifest, acceptance, files)
     held = [check for check in acceptance.checks if check.held_out]
@@ -27,7 +28,7 @@ def held_out_problems(
         return problems
     problems += _trusted_problems(directory, held, files)
     try:
-        problems += _source_problems(directory, repo, captured, held, files)
+        problems += _source_problems(location or directory, repo, captured, held, files)
     except (GitError, OSError) as error:
         problems.append(f"could not compare the held-out files with the source: {error}")
     return problems

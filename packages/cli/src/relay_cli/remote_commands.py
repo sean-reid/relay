@@ -44,8 +44,11 @@ def client_for(
 
 
 @contextmanager
-def refused() -> Iterator[None]:
-    """Turn what a call to the API can raise into a message and an exit code."""
+def refused(invalid_hint: str | None = None) -> Iterator[None]:
+    """Turn what a call to the API can raise into a message and an exit code.
+
+    `invalid_hint` is printed after a 422, when the command has something to tell the owner.
+    """
     try:
         yield
     except KeyboardInterrupt:
@@ -64,8 +67,8 @@ def refused() -> Iterator[None]:
         typer.echo(str(error), err=True)
         for problem in error.problems:
             typer.echo(f"problem: {problem}", err=True)
-        if error.status == 422:
-            typer.echo("nothing was queued; run agentctl prepare again", err=True)
+        if error.status == 422 and invalid_hint:
+            typer.echo(invalid_hint, err=True)
         raise typer.Exit(1 if error.status in (403, 409, 422) else 2) from None
 
 

@@ -73,6 +73,13 @@ build_images() {
   (cd "$tree" && "$tree/.venv/bin/relay-worker" images build)
 }
 
+# Blocks while a relay-disk image prune runs, then holds the lock until the swap is done.
+hold_images_lock() {
+  command -v flock >/dev/null 2>&1 || return 0
+  exec 8>"$RELEASES/.images.lock"
+  flock 8
+}
+
 drop_old() {
   local keep=$KEEP ready dir live
   live=$(current_tree)
@@ -110,8 +117,10 @@ main() {
   tree=$RELEASES/$sha
   drop_old
   [[ -f $tree/.ready ]] || build_tree "$sha" "$tree"
+  hold_images_lock
   build_images "$tree"
   swap_link "$tree" "$CURRENT"
+  exec 8>&-
   touch "$tree/.ready"
   remember "$release"
   drop_old
