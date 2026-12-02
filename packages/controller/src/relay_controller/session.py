@@ -274,8 +274,8 @@ class Session:
         category: FailureCategory,
         detail: str,
         verdict: Verdict | None = None,
-    ) -> None:
-        self._move(
+    ) -> AttemptRecord:
+        return self._move(
             attempt,
             AttemptState.REJECTED,
             detail,

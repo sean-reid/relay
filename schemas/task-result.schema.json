@@ -152,7 +152,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "`flagged` holds decisions the worker raised that the controller checked past instead of\nasking about; `budget_spent` says a limit later attempts share is used up.",
+  "description": "What the controller stores of a worker's result.\n\n`flagged` holds decisions the worker raised that the controller checked past instead of\nasking about. `reported_status` is the status the worker gave when the controller stored\nanother, and `unsent` the text of each question that was not put to the owner.\n`budget_spent` says a limit later attempts share is used up.",
   "properties": {
     "artifacts": {
       "items": {
@@ -213,6 +213,17 @@
       "title": "Questions",
       "type": "array"
     },
+    "reported_status": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResultStatus"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "status": {
       "$ref": "#/$defs/ResultStatus"
     },
@@ -238,6 +249,14 @@
         "type": "string"
       },
       "title": "Uncertainties",
+      "type": "array"
+    },
+    "unsent": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Unsent",
       "type": "array"
     }
   },

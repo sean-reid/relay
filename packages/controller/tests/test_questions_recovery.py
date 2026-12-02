@@ -177,9 +177,9 @@ def test_a_waiting_run_that_holds_a_ready_task_can_be_worked(slice_run: Slice) -
     "step",
     [
         write("src/api.txt", "reach\n", status=ResultStatus.CANDIDATE, questions=(ASKED,)),
-        Step(status=ResultStatus.FAILED, summary="could not decide", questions=(ASKED,)),
+        Step(status=ResultStatus.BLOCKED, summary="could not decide", questions=(ASKED,)),
     ],
-    ids=["candidate", "failed"],
+    ids=["candidate", "blocked"],
 )
 def test_a_result_with_questions_is_an_ask_whatever_its_status(
     slice_run: Slice, step: Step

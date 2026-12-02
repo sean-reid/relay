@@ -17,7 +17,7 @@ from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.questioning import Questioning
-from relay_controller.questions import classified, heal, workability
+from relay_controller.questions import classified, gave_up, heal, workability
 from relay_controller.session import (
     CARRIED,
     HELD,
@@ -203,6 +203,13 @@ class _Session(Stopping, Enduring, Combining, Questioning):
                 detail = f"the worker needs the owner: {last.result.summary}"
                 self._reject(last, FailureCategory.SEMANTIC, detail)
                 self._put_to_owner(record, last, detail)
+            elif (
+                last.state is AttemptState.SUBMITTED
+                and last.result
+                and last.result.candidate_commit is None
+            ):
+                rejected = self._reject(last, FailureCategory.SEMANTIC, gave_up(last.result))
+                self._after_rejection(record, rejected)
             else:
                 if not is_terminal(last.state):
                     self._abandon(last)
@@ -354,7 +361,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
     def _receive(
         self, task: Task, record: TaskRecord, attempt: AttemptRecord, result: TaskResult
     ) -> None:
-        result, unsent = classified(result)
+        result = classified(result)
         submitted = SubmittedResult(
             run_id=self.run_id,
             task_id=task.id,
@@ -392,10 +399,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             self._put_to_owner(record, attempt, detail)
             return
         if result.status is ResultStatus.FAILED or result.candidate_commit is None:
-            detail = "\n".join(
-                [f"the worker gave up: {result.summary}"]
-                + [f"A question it did not send to the owner: {text}" for text in unsent]
-            )
+            detail = gave_up(result)
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
             if result.budget_spent:
                 self._out_of_budget(record, detail)

@@ -14,7 +14,7 @@ from relay_domain.questions import (
     QuestionKind,
     raised,
 )
-from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -26,6 +26,7 @@ from relay_store.reading import workable as workable
 from relay_store.records import Records
 
 MIN_CHOICES = 2
+FLAG_CHARS = 300
 LISTED_IDS = 20
 UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
@@ -40,30 +41,52 @@ def worth_asking(asked: AskedQuestion) -> bool:
     return asked.kind is not QuestionKind.STUCK and len(asked.choices) >= MIN_CHOICES
 
 
-def classified(result: TaskResult) -> tuple[TaskResult, tuple[str, ...]]:
-    """The result as it is stored, and the text of each question that was not sent on.
+def _also_flags(asked: AskedQuestion, decisions: Sequence[ProposedDecision]) -> AskedQuestion:
+    """The question with the decisions the worker flagged beside it added to its text."""
+    tail = "\n\nThe worker also flags:\n" + "\n".join(
+        f"- {_clip(item.summary, FLAG_CHARS)} ({_clip(item.rationale, FLAG_CHARS)})"
+        for item in decisions
+    )
+    return asked.model_copy(update={"text": _clip(asked.text, TEXT_LIMIT - len(tail)) + tail})
 
-    Only questions that are worth asking are kept. A result with none of them does not ask:
-    its decision flags move to `flagged`, and a blocked one becomes a failed one.
+
+def classified(result: TaskResult) -> TaskResult:
+    """The result as it is stored.
+
+    A question is kept only if it is worth asking, and a failed result keeps none. A result left
+    with none does not ask: its decision flags move to `flagged`, and a blocked one becomes a
+    failed one. The status the worker gave and the text of every question dropped are recorded.
     """
     found = tuple(lifted(asked) for asked in result.questions)
-    kept = tuple(asked for asked in found if worth_asking(asked))
-    unsent = tuple(asked.text for asked in found if not worth_asking(asked))
+    kept = (
+        () if result.status is ResultStatus.FAILED else tuple(a for a in found if worth_asking(a))
+    )
+    unsent = tuple(asked.text for asked in found if asked not in kept)
     if kept:
-        return result.model_copy(update={"questions": kept}), unsent
+        if result.proposed_decisions:
+            kept = (_also_flags(kept[0], result.proposed_decisions), *kept[1:])
+        return result.model_copy(update={"questions": kept, "unsent": unsent})
     if not result.asks:
-        return result, ()
+        return result
     status = ResultStatus.FAILED if result.status is ResultStatus.BLOCKED else result.status
-    return (
-        result.model_copy(
-            update={
-                "status": status,
-                "questions": (),
-                "proposed_decisions": (),
-                "flagged": result.flagged + result.proposed_decisions,
-            }
-        ),
-        unsent,
+    return result.model_copy(
+        update={
+            "status": status,
+            "reported_status": result.status if status is not result.status else None,
+            "questions": (),
+            "proposed_decisions": (),
+            "flagged": result.flagged + result.proposed_decisions,
+            "unsent": unsent,
+        }
+    )
+
+
+def gave_up(result: TaskResult) -> str:
+    """The detail of an attempt whose worker could not do the task, with the questions it asked
+    that were not put to the owner."""
+    return "\n".join(
+        [f"the worker gave up: {result.summary}"]
+        + [f"A question it did not send to the owner: {text}" for text in result.unsent]
     )
 
 
