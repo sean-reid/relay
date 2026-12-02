@@ -48,14 +48,14 @@ def current_tags() -> dict[str, set[str] | None]:
 
 
 def local_images(names: Iterable[str]) -> list[Image]:
-    """Every tagged image the daemon holds under one of the sandbox image names."""
+    """Every tagged image (untagged ones are skipped) the daemon holds under one of the sandbox image names."""
     wanted = set(names)
     rows = dockerio.docker("image", "ls", "--no-trunc", "--format", "{{json .}}")
     parsed = [json.loads(row) for row in rows.splitlines() if row.strip()]
     return [
         Image(row["Repository"], row["Tag"], row["ID"], row["Size"])
         for row in parsed
-        if row["Repository"] in wanted
+        if row["Repository"] in wanted and row["Tag"] != "<none>"
     ]
 
 
@@ -115,8 +115,14 @@ def prune_images(out: Callable[[str], None] = _out, err: Callable[[str], None] =
     return status
 
 
+def _state(tags: set[str] | None, ref: str) -> str:
+    if tags is None:
+        return "unknown"
+    return "current" if ref in tags else "superseded"
+
+
 def list_images(out: Callable[[str], None] = _out, err: Callable[[str], None] = _err) -> int:
-    """Print `NAME TAG current|superseded SIZE` for every sandbox image, `NAME TAG current missing`
+    """Print `NAME TAG current|superseded|unknown SIZE` for every sandbox image, `NAME TAG current missing`
     for a current tag not built, and the build cache's size. Changes nothing."""
     if not available():
         err("Docker is not answering")
@@ -140,7 +146,7 @@ def list_images(out: Callable[[str], None] = _out, err: Callable[[str], None] = 
             if tag.split(":", 1)[1] not in have:
                 out(f"{name} {tag.split(':', 1)[1]} current missing")
         for image in (i for i in images if i.repository == name):
-            state = "current" if tags and image.ref in tags else "superseded"
+            state = _state(tags, image.ref)
             out(f"{name} {image.tag} {state} {image.size}")
     for row in usage:
         if row.get("Type") == "Build Cache":

@@ -8,7 +8,6 @@ import pytest
 from relay_controller import dockerio
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import ENVIRONMENTS
-from relay_worker import images_hygiene
 from relay_worker.images_hygiene import Image, select
 from relay_worker.main import main
 
@@ -118,14 +117,14 @@ def test_prune_removes_nothing_for_a_name_whose_tag_fails(
     monkeypatch: pytest.MonkeyPatch, current: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     failing, other = list(current)[:2]
-    real = images_hygiene.image_tag
+    real = dockerio.image_tag
 
     def broken(dockerfile: Path, name: str) -> str:
         if name == failing:
             raise OSError("the Dockerfile is gone")
         return real(dockerfile, name)
 
-    monkeypatch.setattr(images_hygiene, "image_tag", broken)
+    monkeypatch.setattr("relay_worker.images_hygiene.image_tag", broken)
     fake = install(monkeypatch, Docker([(failing, "aaaa", "1"), (other, "bbbb", "2")]))
     assert main(["images", "prune"]) == 1
     assert fake.removed == [f"{other}:bbbb"]
@@ -166,3 +165,30 @@ def test_list_marks_the_current_tag_and_prints_the_build_cache(
     assert f"{name} old0 superseded 2GB" in lines
     assert lines[-1] == "build cache 70GB (14GB reclaimable)"
     assert fake.removed == []
+
+
+def test_list_calls_every_image_unknown_when_its_current_tag_cannot_be_computed(
+    monkeypatch: pytest.MonkeyPatch, current: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    name = next(iter(current))
+
+    def broken(dockerfile: Path, name: str) -> str:
+        raise OSError("the Dockerfile is gone")
+
+    monkeypatch.setattr("relay_worker.images_hygiene.image_tag", broken)
+    install(monkeypatch, Docker([(name, "aaaa", "1")]))
+    assert main(["images", "list"]) == 0
+    out = capsys.readouterr().out
+    assert f"{name} aaaa unknown 2GB" in out.splitlines()
+    assert "superseded" not in out
+
+
+def test_an_untagged_image_under_a_sandbox_name_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch, current: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    name = next(iter(current))
+    fake = install(monkeypatch, Docker([(name, "<none>", "1"), (name, "aaaa", "2")]))
+    assert main(["images", "prune"]) == 0
+    assert fake.removed == [f"{name}:aaaa"]
+    assert main(["images", "list"]) == 0
+    assert "<none>" not in capsys.readouterr().out
