@@ -1,0 +1,274 @@
+import hashlib
+from pathlib import Path
+from typing import Any
+
+from test_init import manifest_of, run_init, task, write_spec
+from test_init import origin as origin
+
+from relay_cli.init import initialize
+from relay_cli.prepare import prepare
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.loading import load_json, load_yaml
+from repo_fixture import Repo
+
+LEAN_PROOF = Path(__file__).parents[3] / "fixtures" / "handoffs" / "lean-proof"
+STATEMENT = (LEAN_PROOF / "heldout/lean/trusted/EvenAdd.lean").read_text()
+PROOF = "Proofs/EvenAdd.lean"
+
+
+def proof_task(name: str = "even-add", **fields: Any) -> dict[str, Any]:
+    return {
+        "id": name,
+        "kind": "lean_proof",
+        "proof_file": PROOF,
+        "theorem": "even_add_even",
+    } | fields
+
+
+def lean_repo(origin: Repo, text: str = STATEMENT, path: str = PROOF) -> Repo:
+    origin.write(path, text)
+    origin.commit("add the statement")
+    return origin
+
+
+def acceptance_of(out: Path) -> dict[str, Any]:
+    return {c["id"]: c for c in load_json((out / "acceptance.json").read_text())["checks"]}
+
+
+def test_a_spec_that_states_the_lean_fixture_gives_its_manifests(
+    origin: Repo, tmp_path: Path
+) -> None:
+    fixture = load_yaml((LEAN_PROOF / "run.yaml").read_text())
+    expected = load_json((LEAN_PROOF / "acceptance.json").read_text())
+    (item,) = fixture["tasks"]
+    spec = {
+        "project_id": fixture["project_id"],
+        "target_branch": fixture["source"]["target_branch"],
+        "publication": fixture["policy"]["publication"],
+        "deadline_hours": fixture["execution"]["deadline_hours"],
+        "checks": [],
+        "tasks": [
+            proof_task(
+                item["id"],
+                goal=item["goal"],
+                tier="standard",
+                budget_usd=item["model_budget_usd"],
+            )
+        ],
+    }
+    out, result = run_init(tmp_path, lean_repo(origin), **spec)
+    assert result.problems == []
+
+    made = load_yaml((out / "run.yaml").read_text())
+    ids = {
+        f"even-add-{name}": f"proof-{name}" for name in ("builds", "statement", "axioms", "kernel")
+    }
+    (task_made,) = made["tasks"]
+    task_made["acceptance_checks"] = [ids[name] for name in task_made["acceptance_checks"]]
+    for key in ("project_id", "brief", "context", "policy", "tasks", "acceptance"):
+        assert made[key] == fixture[key], key
+    got = load_json((out / "acceptance.json").read_text())
+    for check in got["checks"]:
+        check["id"] = ids[check["id"]]
+        if "held_out" in check:
+            assert check["held_out"] == "heldout/even-add"
+            check["held_out"] = "heldout/lean"
+    assert AcceptanceManifest.model_validate(got) == AcceptanceManifest.model_validate(expected)
+    assert (out / "heldout/even-add/trusted/EvenAdd.lean").read_text() == STATEMENT
+
+
+def test_a_proof_task_needs_only_its_file_and_theorem(origin: Repo, tmp_path: Path) -> None:
+    out, result = run_init(tmp_path, lean_repo(origin), tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == []
+    manifest = manifest_of(out)
+    (made,) = manifest.tasks
+    assert made.environment == "lean@4.36.0"
+    assert made.writable_paths == (PROOF,)
+    assert made.trusted_target == "trusted/EvenAdd.lean"
+    assert made.route_policy == "small-code@1"
+    assert (
+        made.goal
+        == f"Replace the sorry in {PROOF} with a proof of even_add_even, leaving the statement as given."
+    )
+    assert str(made.model_budget_usd) == "1.00"
+    assert manifest.execution.max_parallel_tasks == 1
+    assert made.acceptance_checks[-4:] == (
+        "even-add-builds",
+        "even-add-statement",
+        "even-add-axioms",
+        "even-add-kernel",
+    )
+
+
+CHECK_ANY = {"id": "other", "argv": ["true"], "timeout_seconds": 5}
+
+
+def test_the_derived_checks_carry_the_hash_the_timeouts_and_the_environment(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(
+        tmp_path,
+        lean_repo(origin),
+        tasks=[proof_task(tier="top", build_timeout_seconds=1800, check_timeout_seconds=1200)],
+        checks=[CHECK_ANY],
+    )
+    assert result.problems == []
+    checks = acceptance_of(out)
+    digest = hashlib.sha256(STATEMENT.encode()).hexdigest()
+    assert checks["even-add-statement"] == {
+        "id": "even-add-statement",
+        "adapter": "lean_challenge",
+        "version": 1,
+        "environment": "lean@4.36.0",
+        "timeout_seconds": 1200,
+        "proof_file": PROOF,
+        "target": "trusted/EvenAdd.lean",
+        "target_sha256": digest,
+        "held_out": "heldout/even-add",
+    }
+    assert checks["even-add-builds"]["timeout_seconds"] == 1800
+    assert checks["even-add-axioms"]["allowed_axioms"] == [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ]
+    assert {checks[f"even-add-{n}"]["environment"] for n in ("builds", "axioms", "kernel")} == {
+        "lean@4.36.0"
+    }
+    assert manifest_of(out).tasks[0].route_policy == "top-code@1"
+    assert str(manifest_of(out).budget.model_usd) == "14.40"
+
+
+def test_a_proof_handoff_goes_through_prepare_without_a_toolchain(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, lean_repo(origin), tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == []
+    prepared = prepare(out, origin.root)
+    assert prepared.problems == []
+    assert prepared.ready
+    assert prepared.index is not None
+    assert "heldout/even-add/trusted/EvenAdd.lean" in [e.path for e in prepared.index.files]
+
+
+def test_the_statement_is_what_the_commit_holds_not_the_working_tree(
+    origin: Repo, tmp_path: Path
+) -> None:
+    lean_repo(origin)
+    origin.write(PROOF, STATEMENT.replace("sorry", "exact ⟨by simpa using ha.add hb, by omega⟩"))
+    out, result = run_init(tmp_path, origin, tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == []
+    assert (out / "heldout/even-add/trusted/EvenAdd.lean").read_text() == STATEMENT
+
+
+def test_two_proof_tasks_and_a_code_task_share_one_spec(origin: Repo, tmp_path: Path) -> None:
+    other = STATEMENT.replace("even_add_even", "even_mul_even")
+    lean_repo(origin)
+    lean_repo(origin, other, "Other/EvenMul.lean")
+    tasks = [
+        proof_task("one"),
+        proof_task("two", proof_file="Other/EvenMul.lean", theorem="even_mul_even"),
+        task("api", checks=["other"]),
+    ]
+    out, result = run_init(tmp_path, origin, tasks=tasks, checks=[CHECK_ANY])
+    assert result.problems == []
+    assert (out / "heldout/one/trusted/EvenAdd.lean").read_text() == STATEMENT
+    assert (out / "heldout/two/trusted/EvenMul.lean").read_text() == other
+    assert prepare(out, origin.root).ready
+
+
+def test_two_proof_files_with_one_name_cannot_share_a_trusted_path(
+    origin: Repo, tmp_path: Path
+) -> None:
+    lean_repo(origin)
+    lean_repo(origin, STATEMENT.replace("even_add_even", "even_mul_even"), "Other/EvenAdd.lean")
+    two = proof_task("two", proof_file="Other/EvenAdd.lean", theorem="even_mul_even")
+    out, result = run_init(tmp_path, origin, tasks=[proof_task("one"), two])
+    assert result.problems == [
+        "checks one-statement and two-statement land different content at trusted/EvenAdd.lean"
+    ]
+    assert not out.exists()
+
+
+def test_the_same_proof_spec_twice_gives_identical_bytes(origin: Repo, tmp_path: Path) -> None:
+    lean_repo(origin)
+    spec = write_spec(tmp_path / "spec", tasks=[proof_task()], checks=[CHECK_ANY])
+    first, second = tmp_path / "one", tmp_path / "two"
+    assert initialize(spec, first, origin.root).problems == []
+    assert initialize(spec, second, origin.root).problems == []
+    names = sorted(p.relative_to(first) for p in first.rglob("*") if p.is_file())
+    assert names == sorted(p.relative_to(second) for p in second.rglob("*") if p.is_file())
+    for name in names:
+        assert (first / name).read_bytes() == (second / name).read_bytes()
+
+
+def test_a_proof_file_without_a_sorry_is_refused(origin: Repo, tmp_path: Path) -> None:
+    lean_repo(origin, STATEMENT.replace("sorry", "exact ⟨by simpa using ha.add hb, by omega⟩"))
+    out, result = run_init(tmp_path, origin, tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == [
+        f"task even-add: {PROOF} at HEAD has no theorem even_add_even left to sorry; "
+        "the public theorems it leaves to sorry are none"
+    ]
+    assert not out.exists()
+
+
+def test_a_proof_file_without_the_named_theorem_is_refused(origin: Repo, tmp_path: Path) -> None:
+    out, result = run_init(
+        tmp_path, lean_repo(origin), tasks=[proof_task(theorem="odd_add")], checks=[CHECK_ANY]
+    )
+    assert result.problems == [
+        f"task even-add: {PROOF} at HEAD has no theorem odd_add left to sorry; "
+        "the public theorems it leaves to sorry are even_add_even"
+    ]
+    assert not out.exists()
+
+
+def test_a_proof_file_missing_at_head_is_refused(origin: Repo, tmp_path: Path) -> None:
+    origin.write(PROOF, STATEMENT)
+    out, result = run_init(tmp_path, origin, tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == [f"task even-add: proof file {PROOF} does not exist at HEAD"]
+    assert not out.exists()
+
+
+def test_a_proof_task_that_may_not_write_its_proof_file_is_refused(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(
+        tmp_path,
+        lean_repo(origin),
+        tasks=[proof_task(writable_paths=["Other/**"])],
+        checks=[CHECK_ANY],
+    )
+    assert result.problems == [f"task even-add may not write its proof file {PROOF}"]
+    assert not out.exists()
+
+
+def test_a_proof_task_that_may_write_the_trusted_target_is_refused(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(
+        tmp_path,
+        lean_repo(origin),
+        tasks=[proof_task(writable_paths=[PROOF, "trusted/**"])],
+        checks=[CHECK_ANY],
+    )
+    assert any("trusted target" in problem for problem in result.problems), result.problems
+    assert not out.exists()
+
+
+def test_a_proof_task_without_its_theorem_is_refused_by_name(origin: Repo, tmp_path: Path) -> None:
+    spec = proof_task()
+    del spec["theorem"]
+    _, result = run_init(tmp_path, lean_repo(origin), tasks=[spec], checks=[CHECK_ANY])
+    assert any("needs proof_file and theorem" in problem for problem in result.problems)
+
+
+def test_a_code_task_cannot_carry_a_proof_file(origin: Repo, tmp_path: Path) -> None:
+    _, result = run_init(tmp_path, origin, tasks=[task(proof_file=PROOF)])
+    assert any("belong to lean_proof tasks" in problem for problem in result.problems)
+
+
+def test_a_derived_check_id_cannot_be_taken_by_a_listed_check(origin: Repo, tmp_path: Path) -> None:
+    taken = CHECK_ANY | {"id": "even-add-builds"}
+    _, result = run_init(tmp_path, lean_repo(origin), tasks=[proof_task()], checks=[taken])
+    assert any("duplicate check id even-add-builds" in problem for problem in result.problems)
