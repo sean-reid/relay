@@ -11,6 +11,7 @@ from relay_domain.events import Actor, StaleVersionError
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
+from relay_publish.brokered import Invoke
 from relay_publish.github_app import ApiError, AppConfig, AppSession, configuration
 from relay_publish.publish import WORKSPACE_REPOSITORY, Published, PublishError
 from relay_publish.publish import publish as publish_run
@@ -45,7 +46,7 @@ def publish_as_app(
     """
     owned = session is None
     if session is None:
-        session = AppSession(record.repository, config or configuration())
+        session = AppSession(record.repository, config or configuration(), run_id=record.run_id)
     try:
         return publish_run(
             backend.records,
@@ -115,12 +116,12 @@ def hidden_strings(
     backend: Backend, config: AppConfig, remote: str | None
 ) -> tuple[tuple[str, str], ...]:
     """What a recorded problem must not show, with the words that stand in for each."""
-    return (
-        (str(config.key_file), "the key file"),
+    held = (
         (remote or "", "the remote"),
         (str(backend.scratch.root), "the work directory"),
         (str(Path.home()), "the home directory"),
     )
+    return held if config.function else ((str(config.key_file), "the key file"), *held)
 
 
 def publish_pending(
@@ -137,15 +138,20 @@ def publish_pending(
     clock: Callable[[], datetime],
     warn: Callable[[str], None],
     sleep: Callable[[float], None] = time.sleep,
+    invoke: Invoke | None = None,
 ) -> Attempt:
     """Publish one run as the App and record on its request what became of it.
 
     A failure is recorded as one scrubbed sentence and returned with the error that caused it;
-    nothing but a stop signal escapes. `sessions` holds one session per repository.
+    nothing but a stop signal escapes. `sessions` holds one session per repository, or one per
+    run when a token function issues the tokens, `invoke` standing in for the call to it.
     """
-    session = sessions.get(run.repository)
+    key = run.run_id if config.function else run.repository
+    session = sessions.get(key)
     if session is None:
-        session = sessions[run.repository] = AppSession(run.repository, config, sleep)
+        session = sessions[key] = AppSession(
+            run.repository, config, sleep, run_id=run.run_id, invoke=invoke
+        )
     try:
         done = publish_as_app(backend, run, actor, clock(), remote, note, config, session=session)
     except Exception as error:
@@ -153,9 +159,7 @@ def publish_pending(
             problem = MOVED
         elif isinstance(error, PublishError):
             problem = _problem(error, hidden)
-            if isinstance(error, RepositoryUnavailableError) and (
-                dead := sessions.pop(run.repository, None)
-            ):
+            if isinstance(error, RepositoryUnavailableError) and (dead := sessions.pop(key, None)):
                 dead.close()
         else:
             problem = UNEXPECTED
@@ -165,6 +169,8 @@ def publish_pending(
         except Exception as recording:
             warn(f"{run.run_id}  could not record the failure ({type(recording).__name__})")
         return Attempt(problem=problem, error=error)
+    if config.function and (finished := sessions.pop(key, None)):
+        finished.close()
     return Attempt(published=done)
 
 

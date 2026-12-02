@@ -13,6 +13,7 @@ from relay_publish.appconfig import (
     configuration,
     read_key,
 )
+from relay_publish.brokered import BrokeredTokens, Invoke, lambda_invoker
 from relay_publish.conditional import ConditionalCache
 from relay_publish.pacing import Pacer
 from relay_publish.publish import Found, PublishError, PullRequests, ranked
@@ -131,7 +132,11 @@ class GitHubApp:
 
 
 class AppSession(PullRequests):
-    """The App for one repository. The token is minted the first time something needs it."""
+    """The App for one repository. The token is minted the first time something needs it.
+
+    With a token function in the configuration the token comes from it, for `run_id`; `invoke`
+    replaces the call to it.
+    """
 
     def __init__(
         self,
@@ -141,6 +146,8 @@ class AppSession(PullRequests):
         *,
         wall: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        run_id: str | None = None,
+        invoke: Invoke | None = None,
     ) -> None:
         self._repository = repository
         self._config = config
@@ -148,7 +155,17 @@ class AppSession(PullRequests):
         self._wall = wall
         self._pacer = Pacer(sleep, monotonic)
         self._cache = ConditionalCache()
-        self._tokens = InstallationTokens(config, repository, sleep, wall=wall, pacer=self._pacer)
+        self._tokens: TokenSource
+        if config.function is None:
+            self._tokens = InstallationTokens(
+                config, repository, sleep, wall=wall, pacer=self._pacer
+            )
+        elif run_id is None:
+            raise PublishError("publishing through the token function needs the run's id")
+        else:
+            self._tokens = BrokeredTokens(
+                run_id, repository, invoke or lambda_invoker(config.function), wall=wall
+            )
         self._client: GitHubApp | None = None
 
     def __repr__(self) -> str:

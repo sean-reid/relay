@@ -1,51 +1,18 @@
 import re
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-PLATFORM = ROOT / "infra" / "platform"
-TEXT = "\n".join(path.read_text("utf-8") for path in sorted(PLATFORM.glob("worker*.tf")))
-ALL = "\n".join(path.read_text("utf-8") for path in sorted(PLATFORM.glob("*.tf")))
-POLICY = "aws_iam_policy_document"
-FLAG = re.compile(r"(count|for_each)\s*=\s*[^\n]*(var\.worker_enabled|local\.worker_count)")
-
-
-def block(kind: str, type_: str, name: str, source: str = TEXT) -> str:
-    start = source.index(f'{kind} "{type_}" "{name}"')
-    return source[start:].split("\n}\n")[0]
-
-
-def blocks(kind: str) -> list[str]:
-    return [b.split("\n}\n")[0] for b in TEXT.split(f"\n{kind} ")[1:]]
-
-
-def statements(body: str) -> dict[str, str]:
-    found = {}
-    for part in body.split("\n  statement {")[1:]:
-        found[re.search(r'sid\s*=\s*"(\w+)"', part).group(1)] = part  # type: ignore[union-attr]
-    return found
-
-
-def actions(body: str) -> set[str]:
-    match = re.search(r"actions\s*=\s*\[(.*?)\]", body, re.S)
-    assert match
-    return set(re.findall(r'"([^"]+)"', match.group(1)))
-
-
-def grants(body: str) -> dict[str, set[str]]:
-    return {sid: actions(part) for sid, part in statements(body).items()}
-
-
-def resources(body: str) -> str:
-    start = body.index("resources", body.index("actions")) if "resources" in body else -1
-    assert start >= 0
-    start = body.index("[", start)
-    depth = 0
-    for end in range(start, len(body)):
-        depth += {"[": 1, "]": -1}.get(body[end], 0)
-        if depth == 0:
-            break
-    return re.sub(r"\s+", " ", body[start : end + 1])
-
+from tf_text import (
+    ALL,
+    FLAG,
+    PLATFORM,
+    POLICY,
+    ROOT,
+    TEXT,
+    block,
+    blocks,
+    grants,
+    resources,
+    statements,
+)
 
 TABLE_ACTIONS = {
     "dynamodb:GetItem",
@@ -193,12 +160,14 @@ SESSION_MANAGER = {
 }
 LEADING = 'variable = "dynamodb:LeadingKeys"'
 NOT_NULL = 'test     = "Null"'
-SECRETS_READ_BY_THE_HOST = [
+SECRETS_READ_BY_THE_HOST = ["provider-api-key"]
+SECRETS_THE_OWNER_CREATES = [
     "provider-api-key",
     "github-app-id",
     "github-app-key",
+    "pushover-api-token",
+    "pushover-user-key",
 ]
-SECRETS_THE_OWNER_CREATES = [*SECRETS_READ_BY_THE_HOST, "pushover-api-token", "pushover-user-key"]
 
 
 def test_the_instance_role_has_exactly_these_grants() -> None:
@@ -218,6 +187,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
         "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
         "SessionManagerAgent": SESSION_MANAGER,
+        "InvokeGitHubTokenFunction": {"lambda:InvokeFunction"},
         "ReadRelayParameters": {"ssm:GetParameter"},
         "PublishOwnerNotices": {"sns:Publish"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
@@ -287,7 +257,7 @@ def test_both_buckets_are_listable_without_a_condition_so_a_missing_key_answers_
     )
 
 
-def test_the_instance_role_reads_the_three_secrets_by_name_and_no_wildcard_over_them() -> None:
+def test_the_instance_role_reads_one_secret_by_name_and_no_wildcard_over_it() -> None:
     parts = statements(block("data", POLICY, "worker"))
     assert "resources = local.worker_parameter_arns" in parts["ReadRelayParameters"]
     arns = TEXT[TEXT.index("worker_parameter_arns = concat(") :].split("\n  )\n")[0]
@@ -298,11 +268,7 @@ def test_the_instance_role_reads_the_three_secrets_by_name_and_no_wildcard_over_
     fetch = (ROOT / "infra" / "worker" / "relay-fetch-secrets").read_text("utf-8")
     read = re.findall(r'^\s*read_parameter "\$SECRETS/\$(\w+)" required$', fetch, re.M)
     names = dict(re.findall(r"^(\w+)=([\w-]+)$", fetch, re.M))
-    assert [names[variable] for variable in read] == [
-        "provider-api-key",
-        "github-app-id",
-        "github-app-key",
-    ]
+    assert [names[variable] for variable in read] == SECRETS_READ_BY_THE_HOST
     assert sorted(names[variable] for variable in read) == sorted(SECRETS_READ_BY_THE_HOST)
     worker = (PLATFORM / "worker.tf").read_text("utf-8")
     assert re.findall(r'"/relay/secrets/([\w-]+)"', worker) == SECRETS_THE_OWNER_CREATES
@@ -315,7 +281,7 @@ def test_nothing_under_the_secrets_prefix_is_a_parameter() -> None:
         for b in blocks(kind)
         if b.startswith('"aws_ssm_parameter"')
     ]
-    assert len(parameters) == 5
+    assert len(parameters) == 6
     for body in parameters:
         assert "/relay/secrets" not in body
         assert "secret" not in body.lower()
@@ -333,6 +299,7 @@ def test_the_parameters_the_owner_edits_ignore_value_changes() -> None:
     keys = re.findall(r'"(/relay/[a-z_/]+)"\s*=', TEXT)
     assert set(keys) == {
         "/relay/config/month_limit_usd",
+        "/relay/config/broker_repositories",
         "/relay/host/release",
         "/relay/host/os_release",
         "/relay/lifecycle/keep_awake",

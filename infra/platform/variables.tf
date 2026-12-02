@@ -285,3 +285,20 @@ variable "lifecycle_schedule_enabled" {
   type        = bool
   default     = false
 }
+
+variable "broker_handler" {
+  description = "Handler of the GitHub token function, which holds the GitHub App's key so the worker machine does not. It reads RELAY_TABLE_NAME and RELAY_INPUTS_BUCKET, and gets the names of three parameters, RELAY_GITHUB_APP_ID_PARAMETER, RELAY_GITHUB_APP_KEY_PARAMETER and RELAY_BROKER_REPOSITORIES_PARAMETER, which it reads at run time. The function is created from api_artifact, which carries no key-signing code, and its real package, from scripts/package-broker.sh, goes out by hand with scripts/deploy_api.py because code deployed to it can read the key. The CI deploy role has no permission on it."
+  type        = string
+  default     = "relay_broker.handler.handle"
+}
+
+variable "broker_repositories" {
+  description = "First value of /relay/config/broker_repositories, the repositories the GitHub token function may issue tokens for, each owner/name, joined by commas. Empty is stored as a single comma, since a parameter cannot be empty, and refuses every request. The owner edits the parameter by hand afterwards and this variable is ignored; the function reads it on every request, so an edit needs no deploy. The function's limits (one token per run per 10 minutes, 10 per hour in all) are not a bound against the worker machine: its role can write run records, so a caller with that role can forge publishing runs and is bounded only by this list and the hourly limit."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for name in var.broker_repositories : can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", name))])
+    error_message = "Each broker repository must be owner/name."
+  }
+}

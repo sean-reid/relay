@@ -6,8 +6,6 @@ locals {
     [for prefix in ["config", "host", "lifecycle"] : "${local.worker_parameters}/${prefix}/*"],
     [
       "${local.worker_parameters}/secrets/provider-api-key",
-      "${local.worker_parameters}/secrets/github-app-id",
-      "${local.worker_parameters}/secrets/github-app-key",
     ],
   )
   worker_table_partitions = ["RUN#*", "STORE", "OUTBOX", "LIFECYCLE"]
@@ -204,6 +202,12 @@ data "aws_iam_policy_document" "worker" {
       "ec2messages:SendReply",
     ]
     resources = ["*"]
+  }
+
+  statement {
+    sid       = "InvokeGitHubTokenFunction"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_alias.broker_live[0].arn]
   }
 
   statement {

@@ -31,11 +31,9 @@ export RELAY_BOOT_ID_FILE=$T/boot_id
 echo 5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f >"$RELAY_BOOT_ID_FILE"
 
 PROVIDER=sk-provider-SECRET-1111
-PEM=$'-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKSECRETKEYBODY\n-----END RSA PRIVATE KEY-----'
 
 param /relay/secrets/provider-api-key "$PROVIDER"
-param /relay/secrets/github-app-id 424242
-param /relay/secrets/github-app-key "$PEM"
+param /relay/config/github_token_function relay-github-token
 param /relay/config/table_name relay-main
 param /relay/config/inputs_bucket relay-inputs-abc
 param /relay/config/evidence_bucket relay-evidence-abc
@@ -51,15 +49,10 @@ mode() { ls -l "$1" | cut -c1-10; }
 run
 check "a full set succeeds" test $? -eq 0
 check "the env file is mode 0600" test "$(mode "$RELAY_RUN_DIR/env")" = -rw-------
-check "the key file is mode 0600" test "$(mode "$RELAY_RUN_DIR/github-app.pem")" = -rw-------
 check "the run directory is root:relay 0750" called "install -d -m 0750 -o root -g relaygrp $RELAY_RUN_DIR"
 check "the env file is created as relay 0600 before any text goes in" called "install -m 0600 -o relay -g relaygrp /dev/null $RELAY_RUN_DIR/env.new"
-check "the key file is created as relay 0600 before any text goes in" called "install -m 0600 -o relay -g relaygrp /dev/null $RELAY_RUN_DIR/github-app.pem.new"
 check "nothing is chowned by path" not called "chown"
-check "the key file is a regular file" test -f "$RELAY_RUN_DIR/github-app.pem" -a ! -L "$RELAY_RUN_DIR/github-app.pem"
-check "the key file holds the key" test "$(cat "$RELAY_RUN_DIR/github-app.pem")" = "$PEM"
 check "the env file names the provider key" grep -qx "RELAY_PROVIDER_API_KEY=\"$PROVIDER\"" "$RELAY_RUN_DIR/env"
-check "the env file points at the key file" grep -qx "RELAY_GITHUB_APP_KEY_FILE=\"$RELAY_RUN_DIR/github-app.pem\"" "$RELAY_RUN_DIR/env"
 check "the env file sets the scratch root" grep -qx "RELAY_WORK=\"$RELAY_DATA/work\"" "$RELAY_RUN_DIR/env"
 check "the env file names the machine for the loop lock" grep -qx 'RELAY_HOST_ID="i-0123456789abcdef0"' "$RELAY_RUN_DIR/env"
 check "the env file names the boot for the loop lock" grep -qx 'RELAY_BOOT_ID="5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f"' "$RELAY_RUN_DIR/env"
@@ -67,20 +60,24 @@ check "the metadata token goes on stdin, not an argument" not grep -q token-abc 
 check "the env file names the owner topic" grep -qx "RELAY_NOTICE_TOPIC_ARN=\"$TOPIC\"" "$RELAY_RUN_DIR/env"
 check "the env file holds no Pushover value" not grep -q PUSHOVER "$RELAY_RUN_DIR/env"
 check "the Pushover parameters are never read" not called "pushover"
+check "the env file names the token function" grep -qx 'RELAY_GITHUB_TOKEN_FUNCTION="relay-github-token"' "$RELAY_RUN_DIR/env"
+check "the env file holds no GitHub App setting" not grep -q GITHUB_APP "$RELAY_RUN_DIR/env"
+check "no GitHub App parameter is read" not grep -q github-app "$CALLS"
+check "the run directory holds the env file alone" test "$(ls "$RELAY_RUN_DIR")" = env
 check "the env file sets the store" grep -qx 'RELAY_TABLE_NAME="relay-main"' "$RELAY_RUN_DIR/env"
 check "the env file escapes quotes" grep -qxF 'RELAY_COMMIT_AS="Sean \"S\" Reid <sean@example.net>"' "$RELAY_RUN_DIR/env"
 check "the env file holds no private key text" not grep -q BEGIN "$RELAY_RUN_DIR/env"
 
-for secret in "$PROVIDER" MIIBOgIBAAJBAKSECRETKEYBODY; do
-  check "the output omits $secret" not grep -q "$secret" "$T/out"
-  check "no aws argument holds $secret" not grep -q "$secret" "$CALLS"
-done
+check "the output omits the provider key" not grep -q "$PROVIDER" "$T/out"
+check "no aws argument holds the provider key" not grep -q "$PROVIDER" "$CALLS"
 
 before=$(cat "$RELAY_RUN_DIR/env")
+echo stale >"$RELAY_RUN_DIR/github-app.pem"
 run
+check "a key file left in the run directory is removed" test ! -e "$RELAY_RUN_DIR/github-app.pem"
 check "a second run succeeds" test $? -eq 0
 check "a second run writes the same file" test "$(cat "$RELAY_RUN_DIR/env")" = "$before"
-check "a second run leaves no partial file" test "$(ls "$RELAY_RUN_DIR" | wc -l | tr -d ' ')" = 2
+check "a second run leaves no partial file" test "$(ls "$RELAY_RUN_DIR" | wc -l | tr -d ' ')" = 1
 
 # shellcheck disable=SC2016
 param /relay/config/commit_as 'Dee $HOME \\path `x` "q" $(id) <d@example.net>'
@@ -97,12 +94,13 @@ check "a refused value names its variable" grep -q RELAY_TABLE_NAME "$T/out"
 check "a refused value leaves the old env file" test "$(cat "$RELAY_RUN_DIR/env")" = "$before"
 param /relay/config/table_name relay-main
 
-rm "$SSM/_relay_config_dashboard_url" "$SSM/_relay_config_commit_as"
+rm "$SSM/_relay_config_dashboard_url" "$SSM/_relay_config_commit_as" "$SSM/_relay_config_github_token_function"
 run
 check "optional parameters may be absent" test $? -eq 0
+check "an absent token function is not written" not grep -q RELAY_GITHUB_TOKEN_FUNCTION "$RELAY_RUN_DIR/env"
 check "an absent dashboard url is not written" not grep -q RELAY_DASHBOARD_URL "$RELAY_RUN_DIR/env"
 
-for missing in secrets/provider-api-key secrets/github-app-key config/notice_topic_arn config/table_name config/region; do
+for missing in secrets/provider-api-key config/notice_topic_arn config/table_name config/region; do
   file=$SSM/_relay_$(printf %s "$missing" | tr / _)
   saved=$(cat "$file")
   rm "$file"
@@ -126,6 +124,14 @@ check "a failed fetch leaves no env file" test ! -e "$RELAY_RUN_DIR/env"
 check "the failed fetch still reaches the owner topic" test "$(notices)" -eq 1
 check "the notice names the fetch unit" grep -q 'relay-fetch-secrets.service failed' "$CALLS"
 printf '%s\n' "$saved" >"$file"
+
+printf '%s\n' relay-github-token >"$SSM/_relay_config_github_token_function"
+touch "$SSM/_relay_config_github_token_function.error"
+rm -f "$RELAY_RUN_DIR/env"
+run
+check "an unreadable token function parameter fails the unit" test $? -ne 0
+check "an unreadable token function parameter names it" grep -q "/relay/config/github_token_function" "$T/out"
+rm "$SSM/_relay_config_github_token_function.error"
 
 touch "$SSM/_relay_config_commit_as.error"
 rm -f "$RELAY_RUN_DIR/env"

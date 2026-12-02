@@ -46,6 +46,7 @@ def zip_path(tmp_path: Path) -> Path:
     path = tmp_path / "relay-api.zip"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("relay_api/__init__.py", "")
+        archive.writestr("relay_api/handler.py", "")
     return path
 
 
@@ -58,11 +59,19 @@ def argv(zip_path: Path, *extra: str) -> list[str]:
     return ["--zip", str(zip_path), "--function", FUNCTION, *extra]
 
 
-def got_alias(stub: Stubber, version: str = "7") -> None:
+def got_alias(stub: Stubber, version: str = "7", zipped: bool = True) -> None:
     stub.add_response(
         "get_alias",
         {"FunctionVersion": version, "RevisionId": "rev-1"},
         {"FunctionName": FUNCTION, "Name": "live"},
+    )
+    if zipped:
+        got_handler(stub)
+
+
+def got_handler(stub: Stubber, handler: str = "relay_api.handler.handler") -> None:
+    stub.add_response(
+        "get_function_configuration", {"Handler": handler}, {"FunctionName": FUNCTION}
     )
 
 
@@ -393,7 +402,7 @@ def test_republish_publishes_current_code_without_uploading(
     lam: Stubber, answers: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server = answers([200])
-    got_alias(lam)
+    got_alias(lam, zipped=False)
     lam.add_response(
         "get_function_configuration",
         {"LastUpdateStatus": "Successful", "CodeSha256": SHA},
@@ -411,7 +420,7 @@ def test_republish_publishes_current_code_without_uploading(
 
 def test_republish_rolls_back_too(lam: Stubber, answers: Any) -> None:
     server = answers([500])
-    got_alias(lam)
+    got_alias(lam, zipped=False)
     lam.add_response(
         "get_function_configuration",
         {"LastUpdateStatus": "Successful", "CodeSha256": SHA},
@@ -432,3 +441,77 @@ def test_zip_and_republish_together_exit_2(zip_path: Path) -> None:
     with pytest.raises(SystemExit) as raised:
         api.main(argv(zip_path, "--republish"))
     assert raised.value.code == 2
+
+
+def zip_of(tmp_path: Path, *names: str) -> Path:
+    path = tmp_path / "other.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        for name in names:
+            archive.writestr(name, "")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("handler", "names"),
+    [
+        ("relay_api.handler.handler", ("relay_broker/handler.py",)),
+        ("relay_broker.handler.handle", ("relay_api/handler.py",)),
+        ("relay_broker.handler.handle", ("relay_broker/handler.py", "relay_api/handler.py")),
+        ("relay_api.handler.handler", ("relay_api/handler.py", "relay_broker/handler.py")),
+        ("relay_lifecycle.handler.handle", ("relay_broker/handler.py",)),
+    ],
+)
+def test_a_zip_that_is_not_the_functions_package_is_refused_before_any_upload(
+    lam: Stubber, tmp_path: Path, handler: str, names: tuple[str, ...]
+) -> None:
+    got_alias(lam, zipped=False)
+    got_handler(lam, handler)
+    assert api.main(argv(zip_of(tmp_path, *names))) == 2
+
+
+def test_the_broker_zip_goes_to_the_broker_function_and_the_api_zip_to_the_api(
+    lam: Stubber, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broker = zip_of(tmp_path, "relay_broker/handler.py", "relay_publish/__init__.py")
+    got_alias(lam, zipped=False)
+    got_handler(lam, "relay_broker.handler.handle")
+    uploaded(lam, broker)
+    status(lam, "Successful")
+    published(lam)
+    lam.add_response(
+        "update_alias",
+        {},
+        {"FunctionName": FUNCTION, "Name": "live", "FunctionVersion": "8", "RevisionId": "rev-1"},
+    )
+    assert api.main(argv(broker)) == 0
+    assert "live now serves version 8" in capsys.readouterr().out
+
+
+def test_a_dry_run_makes_the_same_check(lam: Stubber, tmp_path: Path) -> None:
+    got_alias(lam, zipped=False)
+    got_handler(lam, "relay_broker.handler.handle")
+    assert api.main(argv(zip_of(tmp_path, "relay_api/handler.py"), "--dry-run")) == 2
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        "relay_api.handler.handler",
+        "relay_lifecycle.handler.handle",
+        "relay_notify.handler.handle",
+    ],
+)
+def test_the_api_zip_is_accepted_for_every_function_it_ships_in(
+    tmp_path: Path, handler: str
+) -> None:
+    class Client:
+        def get_function_configuration(self, FunctionName: str) -> dict[str, str]:  # noqa: N803
+            return {"Handler": handler}
+
+    names = (
+        "relay_api/handler.py",
+        "relay_lifecycle/handler.py",
+        "relay_notify/handler.py",
+        "relay_store/__init__.py",
+    )
+    api.require_handler(Client(), "any", zip_of(tmp_path, *names).read_bytes())
