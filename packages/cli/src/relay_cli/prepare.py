@@ -13,11 +13,13 @@ import yaml
 
 from relay_cli.held_out import held_out_problems
 from relay_cli.source import Capture, capture, write_bundle
+from relay_cli.unenforced import unenforced_warnings
 from relay_domain.acceptance import (
     AcceptanceManifest,
     CheckAdapter,
     bundle_problems,
     bundle_warnings,
+    unexecutable_problems,
 )
 from relay_domain.bundle import (
     ATTACHMENTS_DIR,
@@ -152,6 +154,7 @@ def check_bundle(
     acceptance = _load(directory / manifest.acceptance.checks_manifest, AcceptanceManifest, result)
     if acceptance is not None:
         result.problems += bundle_problems(manifest, acceptance)
+        result.problems += unexecutable_problems(acceptance)
         result.warnings += bundle_warnings(manifest, acceptance)
         result.warnings += held_out_warnings(acceptance)
         result.warnings += _path_warnings(acceptance)
@@ -167,6 +170,7 @@ def check_bundle(
         if decision.status is DecisionStatus.OPEN
     ]
     result.warnings += _budget_warnings(manifest)
+    result.warnings += unenforced_warnings(manifest)
     return acceptance
 
 
