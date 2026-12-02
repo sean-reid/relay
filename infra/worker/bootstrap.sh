@@ -15,9 +15,9 @@ DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
 DEVICE_WAIT=${RELAY_DEVICE_WAIT:-60}
 FSTAB=${RELAY_FSTAB:-/etc/fstab}
 SERVICE_USER=relay
+TIMERS=(relay-beat.timer relay-disk-check.timer relay-disk-prune.timer relay-failsafe.timer)
 ENABLED=(docker.service relay-imds-block.service chronyd.service amazon-ssm-agent.service relay-fetch-secrets.service
-  relay-update-os.service relay-update-code.service relay-sync-host.service relay-beat.timer
-  relay-disk-check.timer relay-disk-prune.timer relay-failsafe.timer)
+  relay-update-os.service relay-update-code.service relay-sync-host.service "${TIMERS[@]}")
 SRC=
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -159,6 +159,8 @@ install_files() {
 enable_units() {
   systemctl daemon-reload
   systemctl enable "${ENABLED[@]}"
+  systemctl start relay-imds-block.service
+  systemctl start "${TIMERS[@]}"
   if [[ ${RELAY_ENABLE_WORKER:-yes} == yes ]]; then
     systemctl enable relay-worker.service
     systemctl start --no-block relay-worker.service

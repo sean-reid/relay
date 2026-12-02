@@ -137,4 +137,25 @@ write_daemon_json >/dev/null 2>&1
 check "an unreadable daemon.json is refused" test $? -ne 0
 check "an unreadable daemon.json is left as it was" test "$(cat "$RELAY_DOCKER_CONFIG")" = "not json"
 
+line_of() { grep -n -- "$1" "$CALLS" | head -1 | cut -d: -f1; }
+
+: >"$CALLS"
+RELAY_ENABLE_WORKER=yes enable_units
+check "the first boot starts the metadata block" called "systemctl start relay-imds-block.service"
+for timer in relay-beat relay-disk-check relay-disk-prune relay-failsafe; do
+  check "the first boot starts $timer.timer" grep -Eq "^systemctl start .*$timer.timer" "$CALLS"
+done
+check "the first boot starts the worker without blocking" called "systemctl start --no-block relay-worker.service"
+check "the block starts before the worker" test "$(line_of 'start relay-imds-block')" -lt "$(line_of 'start --no-block relay-worker')"
+check "the first boot does not start the one-shot services by hand" not grep -Eq "^systemctl start .*relay-(update-os|update-code|sync-host|fetch-secrets).service" "$CALLS"
+
+: >"$CALLS"
+fake systemctl <<'EOF2'
+[[ $1 == start && $2 == relay-imds-block.service ]] && exit 1
+exit 0
+EOF2
+( set -e; enable_units ) >/dev/null 2>&1
+check "a block that fails to start stops the bootstrap" test $? -ne 0
+check "a block that fails to start leaves the worker stopped" not called "start --no-block relay-worker"
+
 finish
