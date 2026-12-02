@@ -15,9 +15,17 @@ def container_job() -> dict[str, Any]:
     return job
 
 
+def entries() -> list[dict[str, str]]:
+    include: list[dict[str, str]] = container_job()["strategy"]["matrix"]["include"]
+    return include
+
+
 def shards() -> dict[str, list[str]]:
-    include = container_job()["strategy"]["matrix"]["include"]
-    return {entry["shard"]: entry["paths"].split() for entry in include}
+    return {entry["shard"]: entry["paths"].split() for entry in entries()}
+
+
+def ignores() -> dict[str, list[str]]:
+    return {entry["shard"]: entry.get("ignore", "").split() for entry in entries()}
 
 
 def docker_files() -> set[str]:
@@ -34,11 +42,16 @@ def docker_files() -> set[str]:
 
 def covering(file: str) -> list[str]:
     within = {file, *(str(parent) for parent in Path(file).parents)}
-    return [name for name, paths in shards().items() if within & set(paths)]
+    skipped = ignores()
+    return [
+        name
+        for name, paths in shards().items()
+        if within & set(paths) and not within & set(skipped[name])
+    ]
 
 
 def test_every_shard_path_exists() -> None:
-    for paths in shards().values():
+    for paths in [*shards().values(), *ignores().values()]:
         for path in paths:
             assert (ROOT / path).exists(), path
 
@@ -57,6 +70,8 @@ def test_the_cap_test_runs_alone_in_the_shard_that_holds_its_file() -> None:
     assert f"--deselect {CAP}" in main["run"]
     assert "--durations=30" in main["run"]
     assert main["run"].rstrip().endswith("${{ matrix.paths }}")
+    assert main["env"] == {"IGNORE": "${{ matrix.ignore }}"}
+    assert 'for path in $IGNORE; do echo "--ignore=$path"; done' in main["run"]
     assert len(cap) == 1
     (holder,) = covering(CAP.split("::")[0])
     assert cap[0]["if"] == f"matrix.shard == '{holder}'"
