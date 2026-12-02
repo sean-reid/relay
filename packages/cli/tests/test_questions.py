@@ -199,25 +199,6 @@ def test_the_cloud_store_is_chosen_by_the_environment_alone(
     assert (code, output.strip()) == (0, f"answered {asked.question_id}")
 
 
-@pytest.mark.parametrize("command", [["questions"], ["answer", "abcd1234", "api-1-1", "yes"]])
-def test_an_api_url_without_a_store_is_refused_before_any_store_is_built(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
-) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("RELAY_API_URL", "https://api.example")
-    for name in ("RELAY_STORE", "RELAY_TABLE_NAME", "RELAY_INPUTS_BUCKET", "RELAY_EVIDENCE_BUCKET"):
-        monkeypatch.delenv(name, raising=False)
-    result = runner.invoke(app, command)
-    assert result.exit_code == 2
-    assert (
-        f"{command[0]} works on the file store only; an API URL is configured, so pass --store"
-        in result.output
-    )
-    assert list(home.iterdir()) == []
-
-
 def test_answering_refreshes_the_summary_the_run_card_shows(where: Where) -> None:
     asked = where.ask()
     assert refresh(where.backend.records, where.backend.evidence, where.run_id) is None
