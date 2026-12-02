@@ -13,6 +13,7 @@ from relay_domain.conventional import (
 )
 from relay_domain.manifest import Task
 from relay_domain.states import RunState
+from relay_publish import flagging
 from relay_store import report as reports
 
 MAX_GOAL = 500
@@ -23,10 +24,7 @@ FALLBACKS = {
 
 
 def _goal(text: str) -> str:
-    line = " ".join(text.split())
-    if len(line) <= MAX_GOAL:
-        return line
-    return line[:MAX_GOAL].rsplit(" ", 1)[0].rstrip(" ,;:") + "..."
+    return flagging.clipped(text, MAX_GOAL)
 
 
 def _accepted(data: dict[str, Any], task: Task) -> dict[str, Any] | None:
@@ -116,15 +114,8 @@ def _entry(attempt: dict[str, Any] | None) -> str:
     if (attempt.get("evidence") or {}).get("subject_replaced"):
         parts.append("The commit subject was replaced.")
     text = " ".join(parts)
-    flagged = [
-        f"- {markdown(item['summary'])} ({markdown(item['rationale'])})"
-        for item in result.get("flagged") or []
-    ]
-    if not flagged:
-        return text
-    return "\n".join(
-        [text, "", "The worker flagged these decisions; the checks passed anyway:", *flagged]
-    )
+    found = flagging.note(flagging.flags_of(result))
+    return "\n".join([text, "", *found]) if found else text
 
 
 def _cost(attempt: dict[str, Any] | None) -> str:
