@@ -1,6 +1,7 @@
 """SdkWorker against a scripted sandbox, with the real gateway launcher behind it."""
 
 import json
+import re
 import subprocess
 from collections.abc import Callable
 from decimal import Decimal
@@ -248,15 +249,14 @@ def test_a_task_with_no_route_never_reaches_the_sandbox(
     worker = make_worker(
         sandbox, routes={"grounded-writing@1": DEFAULT_ROUTES["grounded-writing@1"]}
     )
-    with pytest.raises(RouteError, match="standard-code@1"):
+    with pytest.raises(
+        RouteError,
+        match=re.escape(
+            "no route for policy standard-code@1; the known ones are grounded-writing@1"
+        ),
+    ):
         worker.work(assignment)
     assert sandbox.calls == []
-
-
-def test_the_default_routes_cover_both_fixture_policies() -> None:
-    assert set(DEFAULT_ROUTES) == {"standard-code@1", "grounded-writing@1"}
-    assert {route.model for route in DEFAULT_ROUTES.values()} == {"claude-sonnet-5-5"}
-    assert {route.effort for route in DEFAULT_ROUTES.values()} == {"medium"}
 
 
 def test_the_report_is_a_task_result_without_its_commit() -> None:

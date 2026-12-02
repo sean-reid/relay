@@ -38,13 +38,14 @@ from relay_store.backend import file_backend
 from relay_store.local import LocalStore
 from relay_worker.loop_sweep import SWEEP_EVERY, PeriodicSweep
 from relay_worker.month_hold import MONTH_ACTOR, held_for_month, month_reason
+from relay_worker.sdk_worker import STANDARD_MODEL
 
 pytestmark = pytest.mark.docker
 
 STOP_SECONDS = 90
 # An attempt makes two requests. The second is admitted only with RESERVED free after the first
-# settled, and a route of 1000 output tokens needs 10_000_000 free to start anything, so this
-# funds exactly one attempt.
+# settled, and with every route on the standard model at 1000 output tokens the loop needs
+# 10_000_000 free to start anything, so this funds exactly one attempt.
 LIMIT_NANOS = 33_200_000
 LIMIT_USD = "0.0332"
 assert ANSWERED + RESERVED <= LIMIT_NANOS < 2 * ANSWERED + 10_000_000
@@ -79,6 +80,8 @@ def start_loop(
         str(store.root),
         "--month-limit-usd",
         LIMIT_USD,
+        "--model",
+        STANDARD_MODEL,
         "--max-output-tokens",
         "1000",
         "--provider-base",

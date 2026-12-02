@@ -20,6 +20,7 @@ from relay_domain.identifiers import (
     may_write,
 )
 from relay_domain.manifest import RunManifest, Task, TaskKind
+from relay_domain.routes import route_policy_problem
 
 
 class CheckOutcome(StrEnum):
@@ -141,6 +142,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"proof task {task.id} has no challenge check against its trusted target "
                 f"{task.trusted_target}"
             )
+    problems += _route_problems(manifest)
     problems += _unwritable_problems(manifest, defined)
     problems += _lean_problems(manifest, defined)
     problems += _check_problems(acceptance, problems)
@@ -156,6 +158,11 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                         f"{check.target} of check {check.id}"
                     )
     return problems
+
+
+def _route_problems(manifest: RunManifest) -> list[str]:
+    found = (route_policy_problem(task.route_policy, f"task {task.id}") for task in manifest.tasks)
+    return [problem for problem in found if problem]
 
 
 def _shared_proof_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:

@@ -55,11 +55,13 @@ class Clock:
         self.now += by
 
 
-def ask(base_url: str, token: str, max_tokens: int = 1000) -> httpx.Response:
+def ask(
+    base_url: str, token: str, max_tokens: int = 1000, model: str = "claude-sonnet-5-5"
+) -> httpx.Response:
     return httpx.post(
         f"{base_url}/v1/messages",
         json={
-            "model": "claude-sonnet-5-5",
+            "model": model,
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": "hello"}],
         },
@@ -80,6 +82,7 @@ class Machine:
     before_post: Callable[[dict[str, Any]], None] = lambda call: None
     after_post: Callable[[dict[str, Any]], None] = lambda call: None
     servers: list[threading.Thread] = field(default_factory=list)
+    ask_ceiling: bool = False
     sandbox: ScriptedSandbox = field(init=False)
 
     def __post_init__(self) -> None:
@@ -87,13 +90,16 @@ class Machine:
 
     def _behave(self, tree: Path, out: Path) -> int | None:
         call = self.sandbox.calls[-1]
-        task = json.loads(call["files"]["assignment.json"])["task_id"]
+        assigned = json.loads(call["files"]["assignment.json"])
+        task = assigned["task_id"]
         name, text = FILES[task]
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
         (tree / name).write_text(text)
         self.before_post(call)
         base = f"http://127.0.0.1:{call['gateway_port']}"
-        ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"]).raise_for_status()
+        ceiling = assigned["max_output_tokens"] if self.ask_ceiling else 1000
+        token = call["env"]["RELAY_ATTEMPT_TOKEN"]
+        ask(base, token, ceiling, assigned["model"]).raise_for_status()
         self.after_post(call)
         (out / "session.json").write_text(json.dumps({"turns": 1, "subtype": "success"}))
         (out / "result.json").write_text(json.dumps(REPORT))

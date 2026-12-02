@@ -20,6 +20,13 @@ from relay_domain.conventional import choose
 from relay_domain.manifest import Budget, Execution, Task
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.routes import (
+    GROUNDED_WRITING,
+    SMALL_CODE,
+    STANDARD_CODE,
+    TOP_CODE,
+    known_policies,
+)
 from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
@@ -38,12 +45,18 @@ from relay_worker.request_journal import AttemptJournals, full_sync
 from relay_worker.sandbox import IN_DIR, Sandbox
 
 STANDARD_MODEL = "claude-sonnet-5-5"
+SMALL_MODEL = "claude-haiku-5-5"
+TOP_MODEL = "claude-opus-5-5"
 STANDARD_ROUTE = Route(
     model=STANDARD_MODEL, effort="medium", max_output_tokens=16_000, max_turns=60
 )
+SMALL_ROUTE = Route(model=SMALL_MODEL, effort="medium", max_output_tokens=16_000, max_turns=60)
+TOP_ROUTE = Route(model=TOP_MODEL, effort="high", max_output_tokens=32_000, max_turns=120)
 DEFAULT_ROUTES: Mapping[str, Route] = {
-    "standard-code@1": STANDARD_ROUTE,
-    "grounded-writing@1": STANDARD_ROUTE,
+    STANDARD_CODE: STANDARD_ROUTE,
+    GROUNDED_WRITING: STANDARD_ROUTE,
+    SMALL_CODE: SMALL_ROUTE,
+    TOP_CODE: TOP_ROUTE,
 }
 AGENT_MAIN = Path(__file__).with_name("agent_main.py")
 MAX_SUBJECT = 200
@@ -64,13 +77,19 @@ class MonthClosedError(Exception):
 
 
 def check_route(catalog: PriceCatalog, policy: str, route: Route) -> None:
-    """Refuse a route whose model the catalog does not price or whose effort the model lacks."""
+    """Refuse a route whose model the catalog does not price, whose effort the model lacks, or
+    whose output ceiling the model cannot honor."""
     try:
-        efforts = catalog.price(route.model).efforts or EFFORTS
+        price = catalog.price(route.model)
     except UnknownModelError as error:
         raise RouteError(f"{policy}: {error}") from error
-    if route.effort not in efforts:
+    if route.effort not in (price.efforts or EFFORTS):
         raise RouteError(f"{policy}: {route.model} has no effort {route.effort}")
+    if route.max_output_tokens > price.max_output_tokens:
+        raise RouteError(
+            f"{policy}: {route.max_output_tokens} output tokens exceeds the "
+            f"{price.max_output_tokens} {route.model} allows"
+        )
 
 
 def _subject(task: Task, report: Report) -> tuple[str, bool]:
@@ -126,7 +145,10 @@ class SdkWorker:
         task = assignment.task
         route = self._routes.get(task.route_policy)
         if route is None:
-            raise RouteError(f"no route for policy {task.route_policy}")
+            raise RouteError(
+                f"no route for policy {task.route_policy}; "
+                f"the known ones are {known_policies(list(self._routes))}"
+            )
         binding = AttemptBinding(
             run_id=assignment.run_id,
             task_id=task.id,
