@@ -1,6 +1,7 @@
 """relay-worker's `--script` option through `relay_worker.main.main`."""
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -98,7 +99,7 @@ def test_run_script_reaches_the_run_with_the_script_and_no_gateway(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.delenv("RELAY_PROVIDER_API_KEY")
-    run_id = submit("one")
+    run_id = submit("one", at=datetime.now(UTC))
     assert main(argv(machine, "run", "--script", SCRIPT, target=run_id)) == 0
     assert one_shot == []
     captured = capsys.readouterr()
@@ -113,7 +114,7 @@ def test_run_with_a_key_set_does_not_use_it(
     submit: Callable[..., str],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run_id = submit("one")
+    run_id = submit("one", at=datetime.now(UTC))
     assert main(argv(machine, "run", "--script", SCRIPT, target=run_id)) == 0
     assert one_shot == []
     assert KEY not in capsys.readouterr().err
@@ -128,7 +129,7 @@ def test_run_needs_no_key_with_a_script_and_is_refused_for_the_key_without_one(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.delenv("RELAY_PROVIDER_API_KEY")
-    run_id = submit("one")
+    run_id = submit("one", at=datetime.now(UTC))
     assert main(argv(machine, "run", "--script", SCRIPT, target=run_id)) == 0
     assert main(argv(machine, "run", target=run_id)) == 2
     assert "RELAY_PROVIDER_API_KEY is not set" in capsys.readouterr().err
