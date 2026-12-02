@@ -16,6 +16,7 @@ from api_server import RESOURCE, serve
 from relay_api.advice import Advisor
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
+from relay_api.guard import REQUEST_SECONDS
 from relay_api.nudge import Nudge, nothing
 from relay_store.backend import Backend, file_backend
 from relay_store.local import LocalStore
@@ -37,6 +38,7 @@ def local_app(
     idp: FakeIdp,
     nudge: Nudge = nothing,
     advisor: Advisor | None = None,
+    request_seconds: float = REQUEST_SECONDS,
 ) -> FastAPI:
     inputs = create_autospec(S3Inputs, instance=True)
     for name in DELEGATED:
@@ -52,15 +54,20 @@ def local_app(
         "test",
         nudge=nudge,
         advisor=advisor,
+        request_seconds=request_seconds,
     )
 
 
 @contextmanager
 def local_api(
-    root: Path, idp: FakeIdp, nudge: Nudge = nothing, advisor: Advisor | None = None
+    root: Path,
+    idp: FakeIdp,
+    nudge: Nudge = nothing,
+    advisor: Advisor | None = None,
+    request_seconds: float = REQUEST_SECONDS,
 ) -> Iterator[tuple[str, Backend, LocalStore]]:
     backend, store = local_backend(root)
-    with serve(local_app(backend, store, idp, nudge, advisor)) as url:
+    with serve(local_app(backend, store, idp, nudge, advisor, request_seconds)) as url:
         yield url, backend, store
 
 
