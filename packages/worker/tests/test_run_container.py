@@ -25,7 +25,7 @@ from relay_controller.container_start import start
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.money import format_usd, from_nanos
-from relay_domain.states import AttemptState, RunState
+from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import USAGE, FakeUpstream
@@ -341,10 +341,16 @@ def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservati
         routes=SMALL,
         api_base=api_base,
     )
-    assert record.state is RunState.NEEDS_INPUT
+    assert record.state is RunState.RUNNING
     assert len(fake.sent()) == asked
     *_, last = store.attempts(run_id, "api")
-    assert "the model budget ran out: month:" in last.detail
+    assert (last.state, last.failure_category) == (
+        AttemptState.CANCELLED,
+        FailureCategory.INFRASTRUCTURE,
+    )
+    assert "the limit for" in last.detail
+    (task,) = store.tasks(run_id)
+    assert (task.state, task.semantic_attempts) == (TaskState.READY, 0)
 
 
 def leave_a_killed_attempt(
@@ -418,14 +424,14 @@ def test_a_provisional_file_with_no_journal_blocks_its_task_and_says_why(
     )
     assert provisional.startswith(first)
     assert any("has no request journal" in w for w in warnings)
-    assert record.state is RunState.NEEDS_INPUT
+    assert record.state is RunState.FAILED
     assert fake.sent() == []
     *_, last = store.attempts(run_id, "api")
     assert last.detail.endswith(
         f"the model budget ran out: task:{run_id}/api has a limit of 1.00 USD"
     )
     newest = evidence_files(store, run_id)[-1]
-    assert (newest["outcome"], newest["refusal_reason"]) == ("blocked", "funds")
+    assert (newest["outcome"], newest["refusal_reason"]) == ("out_of_funds", "funds")
     assert left_behind() == []
 
 
@@ -493,16 +499,18 @@ def test_a_second_invocation_counts_what_an_interrupted_one_spent(
         routes=SMALL,
         api_base=api_base,
     )
-    assert record.state is RunState.NEEDS_INPUT
+    assert record.state is RunState.RUNNING
     assert len(fake.sent()) == asked
     *_, last = store.attempts(run_id, "api")
-    assert "the model budget ran out: month:" in last.detail
-    assert "has a limit of 0.022 USD" in last.detail
+    assert last.state is AttemptState.CANCELLED
+    assert "the limit for" in last.detail
+    (task,) = store.tasks(run_id)
+    assert task.state is TaskState.READY
     assert left_behind() == []
 
 
 @pytest.mark.parametrize("scope", ["month", "run", "task"])
-def test_a_limit_below_two_requests_blocks_the_attempt_and_names_its_scope(
+def test_a_limit_below_two_requests_ends_the_attempt_and_names_its_scope(
     scope: str,
     provider: tuple[FakeUpstream, str],
     store: LocalStore,
@@ -532,7 +540,7 @@ def test_a_limit_below_two_requests_blocks_the_attempt_and_names_its_scope(
         api_base=api_base,
     )
 
-    assert record.state is RunState.NEEDS_INPUT
+    assert record.state is (RunState.RUNNING if scope == "month" else RunState.FAILED)
     assert len(fake.sent()) == 1
     named, limit = {
         "month": ("month:", "0.022"),
@@ -540,10 +548,14 @@ def test_a_limit_below_two_requests_blocks_the_attempt_and_names_its_scope(
         "task": (f"task:{run_id}/api", "0.022"),
     }[scope]
     (attempt,) = store.attempts(run_id, "api")
-    assert f"the model budget ran out: {named}" in attempt.detail
-    assert f"has a limit of {limit} USD" in attempt.detail
+    if scope == "month":
+        assert attempt.state is AttemptState.CANCELLED
+        assert "the limit for" in attempt.detail
+    else:
+        assert f"the model budget ran out: {named}" in attempt.detail
+        assert f"has a limit of {limit} USD" in attempt.detail
     (evidence,) = evidence_files(store, run_id)
-    assert evidence["outcome"] == "blocked"
+    assert evidence["outcome"] == ("month_closed" if scope == "month" else "out_of_funds")
     assert evidence["requests"] == 1
     assert evidence["ledger_usd"] == str(ONE_REQUEST) == "0.011722"
     assert evidence["refusal_reason"] == "funds"

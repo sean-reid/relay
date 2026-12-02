@@ -40,5 +40,10 @@ class Assignment:
     answers: tuple[Answered, ...] = ()
 
 
+class AttemptHeldError(Exception):
+    """A worker ended its attempt for a reason that is neither the task's nor a fault: the
+    attempt is set aside and the task goes back to ready, with no count against it."""
+
+
 class Worker(Protocol):
     def work(self, assignment: Assignment) -> TaskResult: ...

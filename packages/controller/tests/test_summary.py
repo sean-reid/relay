@@ -17,6 +17,7 @@ from slice_support import (
 from bundle_fixture import built, file_evidence, seam
 from relay_controller.local import carry
 from relay_controller.scripted import Step
+from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
@@ -72,7 +73,15 @@ def test_a_rejected_attempt_and_its_retry_are_both_counted(
 def test_a_blocked_task_is_named_with_its_reason(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
-    blocked = Step(status=ResultStatus.BLOCKED, summary="which spelling of reach?")
+    blocked = Step(
+        status=ResultStatus.BLOCKED,
+        summary="which spelling of reach?",
+        questions=(
+            AskedQuestion(
+                kind=QuestionKind.OTHER, text="Which spelling?", choices=("reach", "reaches")
+            ),
+        ),
+    )
     run_id = submit_slice()
     run = carry(*seam(store), run_id, metered(file_evidence(store), altered(api=(blocked,))), clock)
     assert run.state is RunState.NEEDS_INPUT

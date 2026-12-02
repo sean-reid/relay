@@ -214,14 +214,14 @@ def test_the_retry_after_the_hold_is_an_ordinary_attempt_and_spend_is_counted_on
     assert questions(machine, *three) == []
 
 
-def test_a_task_scope_refusal_is_still_a_question_for_the_owner(
+def test_a_task_scope_refusal_fails_the_task_and_asks_nobody(
     machine: Machine, tmp_path: Path, store: LocalStore
 ) -> None:
     run_id = mid_submitter(tmp_path, store)("small", "0.015")
     machine.run(month_limit_usd=Decimal("50"), routes=SMALL_ROUTES, once=True)
     (item,) = machine.evidence(run_id)
-    assert (item["outcome"], item["refusal_scope"]) == ("blocked", f"task:{run_id}/api")
-    assert states(machine, run_id) == [RunState.NEEDS_INPUT]
-    assert len(questions(machine, run_id)) == 1
+    assert (item["outcome"], item["refusal_scope"]) == ("out_of_funds", f"task:{run_id}/api")
+    assert states(machine, run_id) == [RunState.FAILED]
+    assert questions(machine, run_id) == []
     assert not control(machine).paused
     assert month_notices(machine) == []

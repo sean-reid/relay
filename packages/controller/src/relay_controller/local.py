@@ -17,7 +17,7 @@ from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.questioning import Questioning
-from relay_controller.questions import heal, workability
+from relay_controller.questions import classified, gave_up, heal, workability
 from relay_controller.session import (
     CARRIED,
     HELD,
@@ -30,7 +30,7 @@ from relay_controller.verify import (
     Verdict,
     verify,
 )
-from relay_controller.worker import Assignment, Worker
+from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace, WorkspaceError
 from relay_domain.leases import FencedError, claim, require_acceptable_submission
 from relay_domain.manifest import Task
@@ -203,6 +203,13 @@ class _Session(Stopping, Enduring, Combining, Questioning):
                 detail = f"the worker needs the owner: {last.result.summary}"
                 self._reject(last, FailureCategory.SEMANTIC, detail)
                 self._put_to_owner(record, last, detail)
+            elif (
+                last.state is AttemptState.SUBMITTED
+                and last.result
+                and last.result.candidate_commit is None
+            ):
+                rejected = self._reject(last, FailureCategory.SEMANTIC, gave_up(last.result))
+                self._after_rejection(record, rejected)
             else:
                 if not is_terminal(last.state):
                     self._abandon(last)
@@ -239,6 +246,8 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         verdict = Verdict(checks=attempt.checks)
         if result is not None and result.asks:
             self._put_to_owner(record, attempt, attempt.detail)
+        elif result is not None and result.budget_spent:
+            self._out_of_budget(record, attempt.detail)
         elif verdict.passed:
             self._block(record, attempt.detail)
         elif verdict.transient:
@@ -331,6 +340,16 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         )
         try:
             result = self.worker.work(assignment)
+        except AttemptHeldError as error:
+            self._move(
+                attempt,
+                AttemptState.CANCELLED,
+                str(error),
+                failure_category=FailureCategory.INFRASTRUCTURE,
+                detail=str(error),
+            )
+            self._move(record, TaskState.READY, f"waiting: {error}")
+            return
         except Exception as error:
             detail = f"the worker crashed: {error}"
             self._move(
@@ -352,6 +371,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
     def _receive(
         self, task: Task, record: TaskRecord, attempt: AttemptRecord, result: TaskResult
     ) -> None:
+        result = classified(result)
         submitted = SubmittedResult(
             run_id=self.run_id,
             task_id=task.id,
@@ -389,9 +409,12 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             self._put_to_owner(record, attempt, detail)
             return
         if result.status is ResultStatus.FAILED or result.candidate_commit is None:
-            detail = f"the worker gave up: {result.summary}"
+            detail = gave_up(result)
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
-            self._retry_semantic(record, detail)
+            if result.budget_spent:
+                self._out_of_budget(record, detail)
+            else:
+                self._retry_semantic(record, detail)
             return
 
         record = self._move(record, TaskState.VERIFYING, "a candidate was produced")

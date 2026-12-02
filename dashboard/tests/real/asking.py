@@ -66,7 +66,11 @@ MANY: Script = Script(
                 status=ResultStatus.BLOCKED,
                 summary="ten things are unclear",
                 questions=tuple(
-                    AskedQuestion(kind=QuestionKind.OTHER, text=f"Question number {number}?")
+                    AskedQuestion(
+                        kind=QuestionKind.OTHER,
+                        text=f"Question number {number}?",
+                        choices=("Yes", "No"),
+                    )
                     for number in range(1, 11)
                 ),
             ),

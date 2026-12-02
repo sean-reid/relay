@@ -229,7 +229,7 @@ def _broke(assignment: Assignment) -> Assignment:
     return replace(assignment, task=task)
 
 
-def test_a_refusal_for_funds_is_a_blocked_result_not_a_crash(
+def test_a_refusal_for_funds_is_a_failed_result_that_says_the_budget_is_spent(
     make_worker: Callable[..., SdkWorker],
     gateway: Serving,
     upstream: tuple[Any, str],
@@ -260,14 +260,15 @@ def test_a_refusal_for_funds_is_a_blocked_result_not_a_crash(
     fake.requests.clear()
     sandbox = ScriptedSandbox(behave)
     result = make_worker(sandbox).work(assignment)
-    assert result.status is ResultStatus.BLOCKED
+    assert result.status is ResultStatus.FAILED
+    assert result.budget_spent
     assert result.candidate_commit is None
     scope = f"task:run-0001/{assignment.task.id}"
     assert scope in result.summary
     assert "0.000001" in result.summary
     assert fake.sent() == []
     evidence = evidence_of(tmp_path, assignment)
-    assert evidence["outcome"] == "blocked"
+    assert evidence["outcome"] == "out_of_funds"
     assert (evidence["refusal_reason"], evidence["refusal_scope"]) == ("funds", scope)
     assert evidence["refusal_limit_usd"] == "0.000001"
     assert (evidence["requests"], evidence["refused"], evidence["held_nanos"]) == (0, 1, 0)
@@ -318,10 +319,10 @@ def test_a_candidate_reported_after_a_funds_refusal_is_never_committed(
 
     sandbox = ScriptedSandbox(behave)
     result = make_worker(sandbox).work(assignment)
-    assert (result.status, result.candidate_commit) == (ResultStatus.BLOCKED, None)
+    assert (result.status, result.candidate_commit) == (ResultStatus.FAILED, None)
     assert head(assignment.tree) == before
     evidence = evidence_of(tmp_path, assignment)
-    assert (evidence["outcome"], evidence["commit"]) == ("blocked", None)
+    assert (evidence["outcome"], evidence["commit"]) == ("out_of_funds", None)
 
 
 def test_a_funds_refusal_keeps_the_error_of_a_crashed_attempt_in_the_evidence(
@@ -335,7 +336,7 @@ def test_a_funds_refusal_keeps_the_error_of_a_crashed_attempt_in_the_evidence(
 
     sandbox = ScriptedSandbox(behave)
     result = make_worker(sandbox).work(assignment)
-    assert result.status is ResultStatus.BLOCKED
+    assert result.status is ResultStatus.FAILED
     detail = evidence_of(tmp_path, assignment)["detail"]
     assert "the model budget ran out" in detail
     assert "exited with status 7" in detail

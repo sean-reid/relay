@@ -17,6 +17,7 @@ from loop_harness import Machine
 from pushover_server import Server
 from pushover_server import pushover as pushover
 from recording_channel import RecordingChannel
+from scripted import REPORT
 
 import relay_worker.main as worker_main
 from relay_controller.channels import PushoverChannel
@@ -25,6 +26,12 @@ from relay_domain.outbox import DeliveryState
 from relay_domain.states import RunState
 from relay_store.local import LocalStore
 
+QUESTION = {
+    "kind": "conflict",
+    "text": "The check wants reach and the brief wants none. Which wins?",
+    "choices": ["The check", "The brief"],
+}
+BLOCKED = REPORT | {"status": "blocked", "summary": "the check and the brief disagree"}
 BASE = "the dashboard address is https, or http on this machine"
 MONTH = date(2026, 11, 1)
 NOW = datetime(2026, 11, 10, tzinfo=UTC)
@@ -51,7 +58,8 @@ def command(store: LocalStore) -> list[str]:
 def test_a_run_that_needs_an_answer_is_told_once_through_the_channel(
     machine: Machine, tmp_path: Path, store: LocalStore
 ) -> None:
-    run_id = mid_submitter(tmp_path, store)("small", "0.015")
+    run_id = mid_submitter(tmp_path, store)("small")
+    machine.report = BLOCKED | {"questions": [QUESTION]}
     channel = RecordingChannel()
     machine.run(month_limit_usd=Decimal("50"), routes=SMALL_ROUTES, channel=channel)
     assert machine.store.run(run_id).state is RunState.NEEDS_INPUT
@@ -68,7 +76,8 @@ def test_a_run_that_needs_an_answer_is_told_once_through_the_channel(
 def test_without_a_channel_nothing_is_written_to_the_outbox(
     machine: Machine, tmp_path: Path, store: LocalStore
 ) -> None:
-    run_id = mid_submitter(tmp_path, store)("small", "0.015")
+    run_id = mid_submitter(tmp_path, store)("small")
+    machine.report = BLOCKED | {"questions": [QUESTION]}
     machine.run(month_limit_usd=Decimal("50"), routes=SMALL_ROUTES)
     assert machine.store.run(run_id).state is RunState.NEEDS_INPUT
     assert not (store.root / "outbox").exists()

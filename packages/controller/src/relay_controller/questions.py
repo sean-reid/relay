@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from relay_controller import feedback
+from relay_domain.options import lifted
 from relay_domain.questions import (
     DROP,
     TRY_AGAIN,
@@ -13,6 +14,7 @@ from relay_domain.questions import (
     QuestionKind,
     raised,
 )
+from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -23,6 +25,8 @@ from relay_store.reading import workability as workability
 from relay_store.reading import workable as workable
 from relay_store.records import Records
 
+MIN_CHOICES = 2
+FLAG_CHARS = 300
 LISTED_IDS = 20
 UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
@@ -30,6 +34,60 @@ TEXT_LIMIT = 4000
 DROP_NOTE = (
     f'Choose "{DROP}" exactly to fail the task; any other answer is passed to the next attempt.'
 )
+
+
+def worth_asking(asked: AskedQuestion) -> bool:
+    """Whether a question is a decision for the owner: not a stuck report, with alternatives."""
+    return asked.kind is not QuestionKind.STUCK and len(asked.choices) >= MIN_CHOICES
+
+
+def _also_flags(asked: AskedQuestion, decisions: Sequence[ProposedDecision]) -> AskedQuestion:
+    """The question with the decisions the worker flagged beside it added to its text."""
+    tail = "\n\nThe worker also flags:\n" + "\n".join(
+        f"- {_clip(item.summary, FLAG_CHARS)} ({_clip(item.rationale, FLAG_CHARS)})"
+        for item in decisions
+    )
+    return asked.model_copy(update={"text": _clip(asked.text, TEXT_LIMIT - len(tail)) + tail})
+
+
+def classified(result: TaskResult) -> TaskResult:
+    """The result as it is stored.
+
+    A question is kept only if it is worth asking, and a failed result keeps none. A result left
+    with none does not ask: its decision flags move to `flagged`, and a blocked one becomes a
+    failed one. The status the worker gave and the text of every question dropped are recorded.
+    """
+    found = tuple(lifted(asked) for asked in result.questions)
+    kept = (
+        () if result.status is ResultStatus.FAILED else tuple(a for a in found if worth_asking(a))
+    )
+    unsent = tuple(asked.text for asked in found if asked not in kept)
+    if kept:
+        if result.proposed_decisions:
+            kept = (_also_flags(kept[0], result.proposed_decisions), *kept[1:])
+        return result.model_copy(update={"questions": kept, "unsent": unsent})
+    if not result.asks:
+        return result
+    status = ResultStatus.FAILED if result.status is ResultStatus.BLOCKED else result.status
+    return result.model_copy(
+        update={
+            "status": status,
+            "reported_status": result.status if status is not result.status else None,
+            "questions": (),
+            "proposed_decisions": (),
+            "flagged": result.flagged + result.proposed_decisions,
+            "unsent": unsent,
+        }
+    )
+
+
+def gave_up(result: TaskResult) -> str:
+    """The detail of an attempt whose worker could not do the task, with the questions it asked
+    that were not put to the owner."""
+    return "\n".join(
+        [f"the worker gave up: {result.summary}"]
+        + [f"A question it did not send to the owner: {text}" for text in result.unsent]
+    )
 
 
 def waiting_lines(found: Workability, run_id: str) -> list[str]:

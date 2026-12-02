@@ -38,6 +38,14 @@ class ProposedDecision(Contract):
 
 
 class TaskResult(Contract):
+    """What the controller stores of a worker's result.
+
+    `flagged` holds decisions the worker raised that the controller checked past instead of
+    asking about. `reported_status` is the status the worker gave when the controller stored
+    another, and `unsent` the text of each question that was not put to the owner.
+    `budget_spent` says a limit later attempts share is used up.
+    """
+
     status: ResultStatus
     summary: str = Field(min_length=1)
     subject: str | None = None
@@ -48,6 +56,10 @@ class TaskResult(Contract):
     proposed_decisions: tuple[ProposedDecision, ...]
     next_context: str
     questions: tuple[AskedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
+    flagged: tuple[ProposedDecision, ...] = ()
+    budget_spent: bool = False
+    reported_status: ResultStatus | None = None
+    unsent: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _candidate_has_commit(self) -> Self:

@@ -42,7 +42,7 @@ SECRETS = (QUESTION, CHOICE, BLOCKER, PROBLEM, CRASH, ERROR, RECORD)
 LEAKY_ASK = Step(
     status=ResultStatus.BLOCKED,
     summary=BLOCKER,
-    questions=(AskedQuestion(kind=QuestionKind.OTHER, text=QUESTION, choices=(CHOICE,)),),
+    questions=(AskedQuestion(kind=QuestionKind.OTHER, text=QUESTION, choices=(CHOICE, "other")),),
 )
 
 
