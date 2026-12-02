@@ -1,34 +1,43 @@
 # relay
 
-Relay takes work that was scoped in an interactive coding-agent session and runs it unattended. A handoff captures the brief, the task graph, the exact source revision, the acceptance checks, and a budget. Workers on AWS carry it out, a separate verifier checks the result, and a pull request is opened once the declared checks pass on the exact revision that was checked.
+Relay runs work you scoped in a coding-agent session without you watching. You hand it a directory with a brief, acceptance checks and a budget, and it works the tasks and opens a pull request when the checks pass.
 
-It is built for one owner with several projects: general coding in Rust, Go, Python, and TypeScript, Lean proofs against a trusted target, and paper or documentation updates.
+## How it works
 
-## Status
+- A handoff directory (`run.yaml`, a brief, acceptance checks, a budget) is validated and packaged by `agentctl`.
+- A worker runs each task as an agent session in a sandbox container, behind a gateway that enforces the task, run and month budgets.
+- A task names a route policy (`small-code@1`, `standard-code@1`, `top-code@1`, `grounded-writing@1`) that picks the model tier.
+- Separate checks verify each result. Lean proofs are checked against a trusted statement.
+- Publishing opens the pull request as a GitHub App.
 
-Early. The typed handoff contract is in place: the run manifest, the acceptance checks, task results, audit events, and the state machines that govern a run. So is the core of the model gateway: LiteLLM proxy callbacks that accept only a per-attempt credential, reserve an upper bound before each request, and settle the real cost after it, backed for now by an in-memory ledger and launched in process by `relay-worker`. `agentctl prepare` packages a handoff from a checkout, capturing uncommitted work only when it is selected, and reports what stands in the way of submitting it. Submission stores a bundle and queues its run in a local directory or through the API, and a local controller can carry that run through its tasks with a scripted worker standing in for the model, or with `relay-worker`, which runs each attempt as an agent session in a container behind that gateway; the dashboard in `dashboard/` has its shell, login, Runs, Run detail, Budget, and Decisions screens and can deploy from CI.
+Environments today are a Python project profile and Lean.
 
 ## Install
 
-Requires [uv](https://docs.astral.sh/uv/).
+You need [uv](https://docs.astral.sh/uv/) and Docker.
 
 ```sh
 uv sync
+uv run relay-worker images build
 ```
 
 ## Usage
 
-Validate a handoff manifest and the acceptance checks it names:
-
 ```sh
-uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
+uv run agentctl prepare HANDOFF
+uv run agentctl submit HANDOFF
+uv run relay-worker run RUN --month-limit-usd 20
+uv run agentctl status RUN
+uv run agentctl publish RUN
 ```
 
-JSON Schemas for the manifests, results, leases, and events are published under `schemas/`. They describe shape only; rules that span fields, such as budget sums and dependency cycles, are enforced by `validate`. Regenerate them after changing a contract:
+`prepare` validates the handoff and packages it, and nothing leaves your machine. `submit` queues a run in `~/.relay/store`, or in the control API with `--api-url`. `relay-worker run` needs `RELAY_PROVIDER_API_KEY`; `relay-worker loop` works every queued run as a service. `HANDOFF` is your handoff directory, and `RUN` is the id that `submit` prints.
 
-```sh
-uv run relay-schema export schemas
-```
+The dashboard starts with `npm run dev` in `dashboard/`.
+
+## Deploy
+
+The cloud deployment is OpenTofu under `infra/`: a control API, the dashboard, and one worker machine that stops when idle and starts when there is work. `scripts/deploy_api.py` and `scripts/deploy_dashboard.py` publish the two services.
 
 ## License
 
