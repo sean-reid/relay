@@ -95,5 +95,49 @@ check "an unmounted volume is left alone" not called resize2fs
 : >"$T/dumpe2fs-fails"
 grow
 check "an unreadable filesystem is not resized" not called resize2fs
+rm "$T/dumpe2fs-fails"
+
+blocks_of 64 >"$T/fs-blocks"
+fake findmnt <<'EOF2'
+[[ -f $T/mounted ]] || exit 1
+if [[ $* == *FSTYPE* ]]; then
+  [[ -f $T/fstype-fails ]] && exit 1
+  cat "$T/mount-type"
+else
+  echo "$T/dev-data"
+fi
+EOF2
+fake blockdev <<'EOF2'
+[[ -f $T/blockdev-fails ]] && exit 1
+cat "$T/device-bytes"
+EOF2
+fake resize2fs <<'EOF2'
+[[ -f $T/resize-fails ]] && exit 1
+exit 0
+EOF2
+
+mkdir -p "$(dirname "$TREE")"
+cp -R "$WORKER_DIR" "$TREE"
+rm -rf "$TREE/tests"
+
+failed_grow() {
+  local what=$1 flag=$2
+  : >"$T/$flag"
+  rm -f "$RELAY_SBIN/relay-notify"
+  run
+  local rc=$?
+  rm -f "$T/$flag"
+  check "$what makes the sync exit non-zero" test $rc -ne 0
+  check "$what is named in the log" grep -q "the data filesystem was not grown" "$T/out"
+  check "$what still installs the files" test -x "$RELAY_SBIN/relay-notify"
+}
+failed_grow "a failed resize2fs" resize-fails
+failed_grow "a failed blockdev" blockdev-fails
+failed_grow "a failed findmnt" fstype-fails
+
+rm -f "$RELAY_SBIN/relay-notify"
+run
+check "a successful grow exits zero" test $? -eq 0
+check "a successful grow installs the files" test -x "$RELAY_SBIN/relay-notify"
 
 finish

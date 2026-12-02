@@ -33,22 +33,21 @@ place() {
 grow_data() {
   local device type size info block_size blocks
   device=$(findmnt -n -o SOURCE "$DATA_MOUNT" 2>/dev/null) || return 0
-  type=$(findmnt -n -o FSTYPE "$DATA_MOUNT")
+  type=$(findmnt -n -o FSTYPE "$DATA_MOUNT") || return 1
   [[ $type == ext4 && -e $device ]] || return 0
-  size=$(blockdev --getsize64 "$device")
+  size=$(blockdev --getsize64 "$device") || return 1
   info=$(dumpe2fs -h "$device" 2>/dev/null) || return 1
   block_size=$(awk -F: '/^Block size:/ { gsub(/ /, "", $2); print $2 }' <<<"$info")
   blocks=$(awk -F: '/^Block count:/ { gsub(/ /, "", $2); print $2 }' <<<"$info")
-  [[ $block_size =~ ^[0-9]+$ && $blocks =~ ^[0-9]+$ ]] || return 1
+  [[ $size =~ ^[0-9]+$ && $block_size =~ ^[0-9]+$ && $blocks =~ ^[0-9]+$ ]] || return 1
   if ((size / block_size > blocks)); then
     log "growing $device to $size bytes"
     resize2fs "$device"
   fi
 }
 
-main() {
+install_files() {
   local file
-  grow_data || log "the data filesystem was not grown"
   [[ -d $SRC ]] || {
     log "no $SRC, nothing to refresh"
     return 0
@@ -65,6 +64,17 @@ main() {
   if [[ $reload == yes ]]; then
     systemctl daemon-reload
   fi
+}
+
+# A failed grow still installs the files, then fails the unit so its OnFailure notice reaches the owner.
+main() {
+  local grown=0
+  grow_data || {
+    log "the data filesystem was not grown"
+    grown=1
+  }
+  install_files
+  return "$grown"
 }
 
 [[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"
