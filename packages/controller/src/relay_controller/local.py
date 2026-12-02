@@ -30,7 +30,7 @@ from relay_controller.verify import (
     Verdict,
     verify,
 )
-from relay_controller.worker import Assignment, Worker
+from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace, WorkspaceError
 from relay_domain.leases import FencedError, claim, require_acceptable_submission
 from relay_domain.manifest import Task
@@ -340,6 +340,16 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         )
         try:
             result = self.worker.work(assignment)
+        except AttemptHeldError as error:
+            self._move(
+                attempt,
+                AttemptState.CANCELLED,
+                str(error),
+                failure_category=FailureCategory.INFRASTRUCTURE,
+                detail=str(error),
+            )
+            self._move(record, TaskState.READY, f"waiting: {error}")
+            return
         except Exception as error:
             detail = f"the worker crashed: {error}"
             self._move(

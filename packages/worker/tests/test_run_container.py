@@ -345,7 +345,7 @@ def test_an_interrupt_with_a_request_in_flight_is_charged_at_least_its_reservati
     assert len(fake.sent()) == asked
     *_, last = store.attempts(run_id, "api")
     assert (last.state, last.failure_category) == (
-        AttemptState.CRASHED,
+        AttemptState.CANCELLED,
         FailureCategory.INFRASTRUCTURE,
     )
     assert "the limit for" in last.detail
@@ -502,7 +502,7 @@ def test_a_second_invocation_counts_what_an_interrupted_one_spent(
     assert record.state is RunState.RUNNING
     assert len(fake.sent()) == asked
     *_, last = store.attempts(run_id, "api")
-    assert last.state is AttemptState.CRASHED
+    assert last.state is AttemptState.CANCELLED
     assert "the limit for" in last.detail
     (task,) = store.tasks(run_id)
     assert task.state is TaskState.READY
@@ -549,7 +549,7 @@ def test_a_limit_below_two_requests_ends_the_attempt_and_names_its_scope(
     }[scope]
     (attempt,) = store.attempts(run_id, "api")
     if scope == "month":
-        assert attempt.state is AttemptState.CRASHED
+        assert attempt.state is AttemptState.CANCELLED
         assert "the limit for" in attempt.detail
     else:
         assert f"the model budget ran out: {named}" in attempt.detail

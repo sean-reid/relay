@@ -21,7 +21,7 @@ from relay_controller.local import CARRIED, carry
 from relay_controller.notices import FileNotifier, Notice
 from relay_controller.questions import heal, workability
 from relay_controller.scripted import Script
-from relay_controller.worker import Assignment, Worker
+from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
@@ -223,7 +223,7 @@ class _MonthWatch:
             return self._inner.work(assignment)
         except MonthClosedError as error:
             self._closed.append(str(error))
-            raise
+            raise AttemptHeldError(str(error)) from error
 
 
 def work_run(

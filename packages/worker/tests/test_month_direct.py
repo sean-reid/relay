@@ -1,5 +1,6 @@
 """A month's limit ends a direct run's attempt without failing or counting anything."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -8,8 +9,10 @@ from slice_support import GOOD, init_repo
 
 from relay_controller.local import carry
 from relay_controller.scripted import ScriptedWorker
-from relay_controller.worker import Assignment
+from relay_controller.worker import Assignment, Worker
+from relay_controller.workspace import Workspace
 from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_gateway.admission import (
     AttemptBinding,
@@ -38,6 +41,14 @@ class Closed(ScriptedWorker):
         raise MonthClosedError("the limit for 2026-12 is reached")
 
 
+def watching(closed: list[str]) -> Callable[[Workspace], Worker]:
+    return lambda workspace: _MonthWatch(Closed(GOOD, workspace.commit_all), closed)
+
+
+def stopping(closed: list[str]) -> Callable[[RunRecord], bool]:
+    return lambda _: bool(closed)
+
+
 def test_a_month_refusal_ends_the_run_after_one_attempt_and_fails_nothing(tmp_path: Path) -> None:
     backend = file_backend(tmp_path / "store")
     run = Slice(backend, init_repo(tmp_path / "project"), Ticking())
@@ -56,7 +67,7 @@ def test_a_month_refusal_ends_the_run_after_one_attempt_and_fails_nothing(tmp_pa
     assert closed == ["the limit for 2026-12 is reached"]
     (attempt,) = backend.records.attempts(run.run_id, "api")
     assert (attempt.state, attempt.failure_category) == (
-        AttemptState.CRASHED,
+        AttemptState.CANCELLED,
         FailureCategory.INFRASTRUCTURE,
     )
     assert "the limit for 2026-12 is reached" in attempt.detail
@@ -64,9 +75,36 @@ def test_a_month_refusal_ends_the_run_after_one_attempt_and_fails_nothing(tmp_pa
     assert (task.state, task.semantic_attempts, task.infrastructure_retries) == (
         TaskState.READY,
         0,
-        1,
+        0,
     )
     assert run.questions == ()
+
+
+def test_repeating_a_month_closed_run_never_fails_the_task(tmp_path: Path) -> None:
+    backend = file_backend(tmp_path / "store")
+    run = Slice(backend, init_repo(tmp_path / "project"), Ticking())
+    limit = backend.inputs.manifest(backend.records.run(run.run_id).input_revision)
+    repeats = limit.execution.max_infrastructure_retries + 3
+    for _ in range(repeats):
+        closed: list[str] = []
+        record = carry(
+            backend.records,
+            backend.inputs,
+            backend.scratch,
+            run.run_id,
+            watching(closed),
+            run.clock,
+            evidence=backend.evidence,
+            pace=stopping(closed),
+        )
+        assert record.state is RunState.RUNNING
+    (task,) = [t for t in backend.records.tasks(run.run_id) if t.task_id == "api"]
+    assert (task.state, task.infrastructure_retries, task.semantic_attempts) == (
+        TaskState.READY,
+        0,
+        0,
+    )
+    assert len(backend.records.attempts(run.run_id, "api")) == repeats
 
 
 @pytest.mark.parametrize(
