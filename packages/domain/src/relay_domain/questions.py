@@ -43,7 +43,15 @@ class AskedQuestion(Contract):
 
     kind: QuestionKind
     text: str = Field(min_length=1, max_length=4000)
-    choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_CHOICES)
+    choices: tuple[Choice, ...] = Field(
+        default=(),
+        max_length=MAX_CHOICES,
+        description=(
+            "One entry for each alternative the question offers, a short label of at most 80 "
+            "characters. The text says what each one leads to, one per line, starting with the "
+            "same label. Alternatives are never left only in the text."
+        ),
+    )
 
 
 class Question(Contract):

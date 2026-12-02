@@ -170,7 +170,10 @@ def test_the_prompt_says_when_to_ask_and_when_not_to(
         "Never pick a side in a conflict between a check and the brief",
         "stop with status blocked and one or more questions",
         "conflict, scope, dependency, budget, stuck, or other",
-        "at most 6",
+        "each alternative is an entry in choices",
+        "short label of at most 80 characters, six entries at most",
+        "one per line, starting with the same label",
+        "Never leave the alternatives only in the text",
     ):
         assert said in text
 
@@ -203,6 +206,30 @@ def test_a_report_with_questions_comes_back_as_the_result(
     (call,) = sandbox.calls
     sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
     assert "questions" in sent.result_schema["properties"]
+
+
+def test_a_question_with_its_options_in_the_text_is_stored_with_choices(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    text = "The check wants A and the brief wants B. (a) Follow the check (b) Follow the brief"
+    asked = {"kind": "conflict", "text": text}
+    result = make_worker(ScriptedSandbox(writes(BLOCKED | {"questions": [asked]}))).work(assignment)
+    (question,) = result.questions
+    assert question.choices == ("(a) Follow the check", "(b) Follow the brief")
+    assert question.text == (
+        "The check wants A and the brief wants B.\n(a) Follow the check\n(b) Follow the brief"
+    )
+
+
+def test_the_report_schema_tells_the_agent_that_alternatives_are_choices(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    sandbox = ScriptedSandbox(writes(BLOCKED))
+    make_worker(sandbox).work(assignment)
+    (call,) = sandbox.calls
+    sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
+    choices = sent.result_schema["$defs"]["AskedQuestion"]["properties"]["choices"]
+    assert "Alternatives are never left only in the text" in choices["description"]
 
 
 def test_a_blocked_report_without_questions_is_still_accepted(
