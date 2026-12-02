@@ -14,7 +14,7 @@ from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
 from relay_cli.remote_questions import answered, of_run, pending
 from relay_domain.events import Actor, ActorKind, StaleVersionError
-from relay_domain.questions import Question
+from relay_domain.questions import Question, drops
 from relay_store.answering import Answered, BadAnswerError, checked, find, record
 from relay_store.backend import Backend, open_backend
 from relay_store.errors import (
@@ -109,7 +109,13 @@ def chosen_text(question: Question, text: str | None, choice: int | None) -> str
             raise BadInputError(
                 f"question {question.question_id} has no choice {choice}; it has {options}"
             )
-        return question.choices[choice - 1]
+        label = question.choices[choice - 1]
+        try:
+            return checked(label)
+        except BadAnswerError as error:
+            raise BadInputError(
+                f"choice {choice} of question {question.question_id} cannot be sent: {error}"
+            ) from None
     assert text is not None
     return checked(text)
 
@@ -130,6 +136,17 @@ def give(
     )
 
 
+def stored_as_sent(
+    client: ApiClient, run_id: str, question_id: str, sent: str, refusal: RemoteError
+) -> Answered:
+    """The answer, when a retried request finds the question answered with the text sent."""
+    asked, _ = of_run(client, run_id)
+    found = next((item for item in asked if item.question_id == question_id), None)
+    if found is None or found.answer != sent:
+        raise AlreadyAnsweredError(refusal.args[0])
+    return Answered(found, drops(found), None)
+
+
 def give_remote(
     client: ApiClient, run: str, question_id: str, text: str | None, choice: int | None
 ) -> Answered:
@@ -142,11 +159,12 @@ def give_remote(
         raise UnknownQuestionError(f"run {run_id} has no question {question_id}")
     if not found.pending:
         raise AlreadyAnsweredError(f"question {question_id} was already answered")
+    sent = chosen_text(found, text, choice)
     try:
-        stored, dropped = answered(client, run_id, found, chosen_text(found, text, choice))
+        stored, dropped = answered(client, run_id, found, sent)
     except RemoteError as error:
         if error.code == "already_answered":
-            raise AlreadyAnsweredError(error.args[0]) from None
+            return stored_as_sent(client, run_id, question_id, sent, error)
         if error.code == "stale_version":
             raise StaleQuestionError(error.args[0]) from None
         raise
@@ -181,7 +199,10 @@ def questions(
         raise typer.Exit(2) from None
     typer.echo(text)
     for run_id, question_id in damaged:
-        typer.echo(f"question {question_id} of run {run_id} is damaged and was left out", err=True)
+        typer.echo(
+            f"question {shown(question_id)} of run {shown(run_id)} is damaged and was left out",
+            err=True,
+        )
 
 
 def answer(
@@ -196,11 +217,12 @@ def answer(
     api_url: ApiUrlOption = None,
     auth_dir: AuthDirOption = None,
 ) -> None:
-    """Answer a question. The run goes on when you run the controller or worker on it again.
+    """Answer a question.
 
-    Sends the answer to the API when an API URL is set and --store is not.
+    With an API URL set and no --store, the answer goes to the API, which wakes the worker.
 
-    Otherwise it stores the answer in the file store.
+    Otherwise it is stored in the file store, and the run goes on when you run the controller
+    or worker on it again.
     """
     client = client_for(context, store, api_url, auth_dir)
     if client is None:

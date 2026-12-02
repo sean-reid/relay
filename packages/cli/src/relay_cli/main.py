@@ -167,7 +167,7 @@ def submit(
     try:
         client = client_for(context, store, api_url, auth_dir)
         if client is not None:
-            with refused():
+            with refused("nothing was queued; run agentctl prepare again"):
                 found, created = remote_submit(client, path, idempotency_key)
             run_id, state = found["run_id"], found["state"]
         else:
@@ -257,13 +257,15 @@ def publish(
 ) -> None:
     """Publish a finished run. Nothing is merged.
 
-    With an API URL set and no --store, --remote, --as owner or --requested, it asks the API.
+    With an API URL set and none of --store, --remote, --as owner or --requested, it asks the API.
 
     The request is recorded, and the worker machine pushes the branch and opens the pull request.
 
-    Otherwise it pushes the run's branch from this machine, from the file store, and opens the pull request.
+    --store, --remote, --as owner and --requested force a push from this machine instead.
 
-    --requested does that for every run whose owner asked from the dashboard.
+    Without an API URL it pushes the branch and opens the pull request from this machine too.
+
+    --requested publishes as the app every run whose owner asked for it from the dashboard.
     """
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     if (run is not None) == requested:

@@ -8,6 +8,8 @@ from relay_cli.remote import ApiClient, RemoteError, detail, load
 from relay_domain.questions import Question
 from relay_store.records import LIST_LIMIT_MAX
 
+PAGE_SIZE = LIST_LIMIT_MAX
+MAX_PAGES = 200
 NOT_READABLE = "the API answered with questions this CLI cannot read; update the CLI"
 
 
@@ -27,8 +29,9 @@ def pending(client: ApiClient) -> tuple[list[Question], list[tuple[str, str]]]:
     found: list[Question] = []
     damaged: list[tuple[str, str]] = []
     before = None
-    while True:
-        params: dict[str, Any] = {"limit": LIST_LIMIT_MAX}
+    seen: set[str] = set()
+    for _ in range(MAX_PAGES):
+        params: dict[str, Any] = {"limit": PAGE_SIZE}
         if before:
             params["before"] = before
         try:
@@ -40,6 +43,12 @@ def pending(client: ApiClient) -> tuple[list[Question], list[tuple[str, str]]]:
             raise RemoteError(200, "bad_reply", NOT_READABLE) from None
         if before is None:
             return found, damaged
+        if not isinstance(before, str) or not before or before in seen:
+            raise RemoteError(200, "bad_reply", "the API's question cursor does not advance")
+        seen.add(before)
+    raise RemoteError(
+        200, "too_many_pages", f"the API listed more than {MAX_PAGES} pages of questions; stopped"
+    )
 
 
 def of_run(client: ApiClient, run_id: str) -> tuple[list[Question], list[tuple[str, str]]]:

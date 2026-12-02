@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
 from idp_fixture import FakeIdp
 from test_remote import cli, login
 from test_remote import configured as configured
@@ -16,7 +17,12 @@ import s3_server
 from api_server import READ_ONLY, access_token, make_app, serve
 from bundle_fixture import Bundle
 from records_fixture import damage, move, submit_run
+from relay_auth.netio import Reply
+from relay_auth.netio import send as real_send
+from relay_cli.remote import RemoteError
+from relay_cli.remote_commands import refused
 from relay_cli.remote_questions import of_run as original
+from relay_cli.remote_questions import pending
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, ActorKind
 from relay_domain.loading import load_yaml
@@ -351,11 +357,132 @@ def test_publish_with_a_remote_an_identity_or_requested_stays_off_the_api(
     assert "pass --store" in result.output
 
 
+def test_an_answer_stored_before_a_503_reply_is_still_this_answer(
+    configured: str, store: Backend, run: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = ask(store, run)
+    lost: list[str] = []
+
+    def lose_first_reply(method: str, url: str, **options: Any) -> Reply:
+        reply = real_send(method, url, **options)
+        if method == "POST" and url.endswith("/answer") and not lost:
+            lost.append(url)
+            return Reply(503, {"retry-after": "0"}, b"")
+        return reply
+
+    monkeypatch.setattr("relay_cli.remote.send", lose_first_reply)
+    result = cli("answer", run, asked.question_id, "mine")
+    assert (result.exit_code, result.output.strip()) == (0, f"answered {asked.question_id}")
+    assert len(lost) == 1
+    assert stored(store, run)[0].answer == "mine"
+
+
+def test_a_different_stored_answer_after_a_retry_is_still_refused(
+    configured: str, store: Backend, run: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = ask(store, run)
+    store.records.answer_question(asked, "theirs", SOMEONE, AT)
+    monkeypatch.setattr("relay_cli.questions.of_run", lambda client, run_id: ([asked], []))
+    result = cli("answer", run, asked.question_id, "mine")
+    assert result.exit_code == 1
+    assert "was already answered; the first answer stands" in result.output
+    assert stored(store, run)[0].answer == "theirs"
+
+
+def test_a_blank_choice_label_is_refused_by_name_before_anything_is_sent(
+    configured: str, store: Backend, run: str
+) -> None:
+    asked = ask(store, run, choices=("A", "   "))
+    result = cli("answer", run, asked.question_id, "--choice", "2")
+    assert result.exit_code == 2
+    assert f"choice 2 of question {asked.question_id} cannot be sent" in result.output
+    assert "nothing was queued" not in result.output
+    assert stored(store, run) == (asked,)
+
+
+@pytest.mark.parametrize("hint", [None, "try again"])
+def test_the_422_hint_is_printed_only_when_the_command_gives_one(
+    capsys: pytest.CaptureFixture[str], hint: str | None
+) -> None:
+    with pytest.raises(typer.Exit) as stopped, refused(hint):
+        raise RemoteError(422, "invalid_answer", "The answer is empty.")
+    assert stopped.value.exit_code == 1
+    err = capsys.readouterr().err
+    assert "The answer is empty." in err
+    assert ("try again" in err) == (hint is not None)
+    assert "nothing was queued" not in err
+
+
+def test_a_listing_over_several_pages_follows_the_cursor_to_the_end(
+    configured: str, store: Backend, run: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("relay_cli.remote_questions.PAGE_SIZE", 1)
+    asked = [ask(store, run, position) for position in (1, 2, 3)]
+    result = cli("questions")
+    assert result.exit_code == 0, result.output
+    found = re.findall(r"^question  (\S+)$", result.output, re.MULTILINE)
+    assert found == [item.question_id for item in asked]
+
+
+class Pages:
+    def __init__(self, cursors: list[Any]) -> None:
+        self.cursors = iter(cursors)
+
+    def json(self, method: str, path: str, **options: Any) -> Any:
+        return {"items": [], "next": next(self.cursors), "damaged": []}
+
+
+@pytest.mark.parametrize("cursors", [["a", "a"], [""], ["a", "b", "a"]])
+def test_a_cursor_that_is_empty_or_repeats_stops_the_listing(cursors: list[Any]) -> None:
+    with pytest.raises(RemoteError, match="does not advance"):
+        pending(Pages(cursors))  # type: ignore[arg-type]
+
+
+def test_a_listing_stops_at_the_page_cap_with_a_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("relay_cli.remote_questions.MAX_PAGES", 3)
+    with pytest.raises(RemoteError, match="more than 3 pages"):
+        pending(Pages(["a", "b", "c", "d"]))  # type: ignore[arg-type]
+
+
+def test_the_damaged_line_cannot_carry_control_characters(
+    configured: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "relay_cli.questions.pending", lambda client: ([], [("run\x1b[31m", "q\x07")])
+    )
+    result = cli("questions")
+    assert "\x1b" not in result.output
+    assert "\x07" not in result.output
+    assert "question q of run run[31m is damaged and was left out" in result.output
+
+
+def test_the_cloud_variables_and_an_api_url_without_a_store_take_the_api_path(
+    configured: str, store: Backend, run: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("RELAY_TABLE_NAME", "RELAY_INPUTS_BUCKET", "RELAY_EVIDENCE_BUCKET"):
+        monkeypatch.setenv(name, "unreachable")
+    monkeypatch.delenv("RELAY_STORE", raising=False)
+    asked = ask(store, run)
+    assert asked.question_id in cli("questions").output
+    answer = cli("answer", run, asked.question_id, "--choice", "1")
+    assert (answer.exit_code, stored(store, run)[0].answer) == (0, "A")
+    publishing(store, run)
+    published = cli("publish", run)
+    assert published.exit_code == 0, published.output
+    assert store.records.publish_request(run) is not None
+
+
 def test_the_help_of_each_command_names_its_modes() -> None:
     assert "Reads the API when an API URL is set and --store is not" in help_of("questions")
-    assert "Sends the answer to the API when an API URL is set" in help_of("answer")
+    answer = help_of("answer")
+    assert "the answer goes to the API, which wakes the worker" in answer
+    assert "stored in the file store, and the run goes on when you run the controller" in answer
     publish = help_of("publish")
-    assert "no --store, --remote, --as owner or --requested, it asks the API" in publish
+    assert "none of --store, --remote, --as owner or --requested, it asks the API" in publish
     assert "the worker machine pushes the branch and opens the pull request" in publish
-    assert "from this machine" in publish
+    assert "--store, --remote, --as owner and --requested force a push from this machine" in publish
+    assert "Without an API URL it pushes the branch" in publish
+    assert "--requested publishes as the app every run whose owner asked" in publish
     assert "--api-url" in help_of("questions")
