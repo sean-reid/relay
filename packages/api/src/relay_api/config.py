@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from pydantic import TypeAdapter, ValidationError
 
+from relay_api.advice import make_advisor
 from relay_api.app import create_app
 from relay_api.auth import Authenticate
 from relay_api.nudge import make_nudge
@@ -67,4 +68,5 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         version("relay-api"),
         month_limit_usd=limit,
         nudge=make_nudge(environ),
+        advisor=make_advisor(environ),
     )

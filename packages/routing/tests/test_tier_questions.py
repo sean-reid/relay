@@ -139,9 +139,7 @@ def test_a_long_brief_is_cut_at_the_limit_and_says_so() -> None:
     state = prompt_for("x" * (MAX_BRIEF_CHARS + 500), manifest).state
     assert "x" * MAX_BRIEF_CHARS in state
     assert "x" * (MAX_BRIEF_CHARS + 1) not in state
-    assert (
-        f"[cut here: {MAX_BRIEF_CHARS + 500} characters in all, {MAX_BRIEF_CHARS} shown]" in state
-    )
+    assert f"[cut here, after {MAX_BRIEF_CHARS} characters]" in state
 
 
 def test_the_largest_run_stays_inside_the_state_bound() -> None:

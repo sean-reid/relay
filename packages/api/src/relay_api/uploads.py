@@ -9,13 +9,17 @@ from fastapi import APIRouter, Header, Response
 from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter, ValidationError
 
+from relay_api.advice import WRITE_SECONDS
 from relay_api.deps import Owner, Stores
 from relay_api.errors import ApiError
 from relay_domain.base import Contract
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, ActorKind
 from relay_domain.identifiers import RelativePath, Sha256
-from relay_domain.runs import IdempotencyKey
+from relay_domain.manifest import RunManifest
+from relay_domain.runs import IdempotencyKey, RunRecord
+from relay_routing.tier_questions import MAX_BRIEF_BYTES
+from relay_store.budget import request_budget
 from relay_store.errors import (
     IdempotencyConflictError,
     StoreError,
@@ -116,8 +120,28 @@ def queue_run(
 ) -> JSONResponse:
     queued = _submit(body, stores, owner, key)
     if queued.created:
+        _advise(stores, queued.run)
         stores.nudge()
     return _answer(queued)
+
+
+def _advise(stores: Stores, run: RunRecord) -> None:
+    """Ask for and store the run's routing advice. Whatever happens, the submit goes on."""
+    if stores.advisor is None:
+        return
+    try:
+        record = stores.advisor.advise(run.run_id, run.repository, lambda: _inputs(stores, run))
+        with request_budget(WRITE_SECONDS):
+            stores.records.save_advice(record)
+    except Exception as error:
+        LOG.warning("could not store routing advice for %s: %s", run.run_id, type(error).__name__)
+
+
+def _inputs(stores: Stores, run: RunRecord) -> tuple[RunManifest, bytes]:
+    manifest = stores.inputs.manifest(run.input_revision)
+    path = stores.inputs.input_file(run.input_revision, manifest.brief)
+    with path.open("rb") as brief:
+        return manifest, brief.read(MAX_BRIEF_BYTES)
 
 
 def _submit(body: RunRequest, stores: Stores, owner: Owner, key: str) -> Submission:

@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from idp_fixture import CLIENT_ID, FakeIdp
 
 from api_server import RESOURCE, serve
+from relay_api.advice import Advisor
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
 from relay_api.nudge import Nudge, nothing
@@ -30,7 +31,13 @@ def local_backend(root: Path) -> tuple[Backend, LocalStore]:
     return backend, store
 
 
-def local_app(backend: Backend, store: LocalStore, idp: FakeIdp, nudge: Nudge = nothing) -> FastAPI:
+def local_app(
+    backend: Backend,
+    store: LocalStore,
+    idp: FakeIdp,
+    nudge: Nudge = nothing,
+    advisor: Advisor | None = None,
+) -> FastAPI:
     inputs = create_autospec(S3Inputs, instance=True)
     for name in DELEGATED:
         getattr(inputs, name).side_effect = getattr(store, name)
@@ -44,15 +51,16 @@ def local_app(backend: Backend, store: LocalStore, idp: FakeIdp, nudge: Nudge = 
         auth,
         "test",
         nudge=nudge,
+        advisor=advisor,
     )
 
 
 @contextmanager
 def local_api(
-    root: Path, idp: FakeIdp, nudge: Nudge = nothing
+    root: Path, idp: FakeIdp, nudge: Nudge = nothing, advisor: Advisor | None = None
 ) -> Iterator[tuple[str, Backend, LocalStore]]:
     backend, store = local_backend(root)
-    with serve(local_app(backend, store, idp, nudge)) as url:
+    with serve(local_app(backend, store, idp, nudge, advisor)) as url:
         yield url, backend, store
 
 

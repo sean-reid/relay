@@ -15,6 +15,7 @@ from relay_routing.jev_models import Advice, NoulAnswer, NoulCriteria, NoulQuest
 
 WORDING_VERSION = "1"
 MAX_BRIEF_CHARS = 6000
+MAX_BRIEF_BYTES = 4 * MAX_BRIEF_CHARS + 4
 MAX_GOAL_CHARS = 1500
 MAX_PATHS = 10
 MAX_PATH_CHARS = 120
@@ -37,7 +38,7 @@ def _cut(text: str, limit: int) -> str:
     text = text.strip()
     if len(text) <= limit:
         return text
-    return f"{text[:limit].rstrip()}\n[cut here: {len(text)} characters in all, {limit} shown]"
+    return f"{text[:limit].rstrip()}\n[cut here, after {limit} characters]"
 
 
 def _paths(task: Task) -> str:
