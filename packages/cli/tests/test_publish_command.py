@@ -65,7 +65,11 @@ def test_a_publish_refused_for_an_api_url_builds_no_store(
 ) -> None:
     monkeypatch.setenv("RELAY_API_URL", "https://api.example")
     monkeypatch.delenv("RELAY_STORE", raising=False)
-    for arguments in (["abcd1234"], ["--requested"]):
+    for arguments in (
+        ["abcd1234", "--as", "owner"],
+        ["abcd1234", "--remote", "x"],
+        ["--requested"],
+    ):
         result = runner.invoke(app, ["publish", *arguments])
         assert result.exit_code == 2
         assert "pass --store" in result.output

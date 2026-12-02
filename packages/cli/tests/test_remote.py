@@ -314,10 +314,10 @@ def test_an_unknown_prefix_names_the_problem(configured: str, prepared: Path) ->
     assert cli("status", "abc").exit_code == 2
 
 
-def test_publish_says_it_needs_the_file_store_when_only_an_api_is_configured(
+def test_publish_as_the_owner_says_it_needs_the_file_store_when_only_an_api_is_configured(
     configured: str, prepared: Path
 ) -> None:
-    result = cli("publish", "abcdef12")
+    result = cli("publish", "abcdef12", "--as", "owner")
     assert result.exit_code == 2
     assert "file store only" in result.output
 

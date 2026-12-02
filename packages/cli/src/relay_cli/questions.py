@@ -7,17 +7,31 @@ from typing import Annotated
 
 import typer
 
+from relay_cli.login_commands import AuthDirOption
 from relay_cli.options import RunArgument, StoreOption, require_direct_store
+from relay_cli.remote import ApiClient, RemoteError
+from relay_cli.remote import resolve as remote_resolve
+from relay_cli.remote_commands import ApiUrlOption, client_for, refused
+from relay_cli.remote_questions import answered, of_run, pending
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.questions import Question
 from relay_store.answering import Answered, BadAnswerError, checked, find, record
 from relay_store.backend import Backend, open_backend
-from relay_store.errors import AlreadyAnsweredError, StoreError, UnknownRunError
+from relay_store.errors import (
+    AlreadyAnsweredError,
+    StoreError,
+    UnknownQuestionError,
+    UnknownRunError,
+)
 from relay_store.records import LIST_LIMIT_MAX, Records, resolve
 
 
 class BadInputError(Exception):
     """What the owner typed cannot be answered; nothing was stored."""
+
+
+class StaleQuestionError(Exception):
+    """The API refused an answer because the question moved since it was read."""
 
 
 def shown(text: str) -> str:
@@ -64,13 +78,26 @@ def listing(records: Records, run: str | None) -> tuple[str, list[tuple[str, str
     """The text to print, and the (run id, question id) of questions that could not be read."""
     if run is None:
         found, damaged = pending_across_runs(records)
-        empty = "no question is waiting for an answer"
     else:
         run_id = resolve(records, run)
         found = list(records.questions(run_id))
         damaged = [(run_id, question_id) for question_id in records.damaged_questions(run_id)]
-        empty = f"run {run} asked no question"
-    return "\n\n".join(block(question) for question in found) or empty, damaged
+    return text_of(found, run), damaged
+
+
+def text_of(found: list[Question], run: str | None) -> str:
+    empty = (
+        "no question is waiting for an answer" if run is None else f"run {run} asked no question"
+    )
+    return "\n\n".join(block(question) for question in found) or empty
+
+
+def remote_listing(client: ApiClient, run: str | None) -> tuple[str, list[tuple[str, str]]]:
+    if run is None:
+        found, damaged = pending(client)
+    else:
+        found, damaged = of_run(client, remote_resolve(client, run))
+    return text_of(found, run), damaged
 
 
 def chosen_text(question: Question, text: str | None, choice: int | None) -> str:
@@ -103,6 +130,29 @@ def give(
     )
 
 
+def give_remote(
+    client: ApiClient, run: str, question_id: str, text: str | None, choice: int | None
+) -> Answered:
+    run_id = remote_resolve(client, run)
+    asked, damaged = of_run(client, run_id)
+    found = next((item for item in asked if item.question_id == question_id), None)
+    if found is None:
+        if (run_id, question_id) in damaged:
+            raise RemoteError(409, "damaged_question", f"question {question_id} is damaged")
+        raise UnknownQuestionError(f"run {run_id} has no question {question_id}")
+    if not found.pending:
+        raise AlreadyAnsweredError(f"question {question_id} was already answered")
+    try:
+        stored, dropped = answered(client, run_id, found, chosen_text(found, text, choice))
+    except RemoteError as error:
+        if error.code == "already_answered":
+            raise AlreadyAnsweredError(error.args[0]) from None
+        if error.code == "stale_version":
+            raise StaleQuestionError(error.args[0]) from None
+        raise
+    return Answered(stored, dropped, None)
+
+
 def questions(
     context: typer.Context,
     run: Annotated[
@@ -110,11 +160,22 @@ def questions(
         typer.Argument(help="Run id, or the start of one. Without it, every pending question."),
     ] = None,
     store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
 ) -> None:
-    """List the questions waiting for an answer, or every question of one run."""
-    require_direct_store(context, store, "questions")
+    """List the questions waiting for an answer, or every question of one run.
+
+    Reads the control API when an API URL is set and --store is not, else the file store.
+    """
+    client = client_for(context, store, api_url, auth_dir)
+    if client is None:
+        require_direct_store(context, store, "questions")
     try:
-        text, damaged = listing(open_backend(store).records, run)
+        if client is not None:
+            with refused():
+                text, damaged = remote_listing(client, run)
+        else:
+            text, damaged = listing(open_backend(store).records, run)
     except (StoreError, OSError, ValueError) as error:
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None
@@ -132,20 +193,32 @@ def answer(
         int | None, typer.Option("--choice", help="Number of a listed choice, in place of text.")
     ] = None,
     store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
 ) -> None:
-    """Answer a question. The run goes on when you run the controller or worker on it again."""
-    require_direct_store(context, store, "answer")
+    """Answer a question. The run goes on when you run the controller or worker on it again.
+
+    Sends the answer to the control API when an API URL is set and --store is not, else stores
+    it in the file store.
+    """
+    client = client_for(context, store, api_url, auth_dir)
+    if client is None:
+        require_direct_store(context, store, "answer")
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
     try:
-        backend = open_backend(store)
-        given = give(backend, run, question, text, choice, actor, datetime.now(UTC))
+        if client is not None:
+            with refused():
+                given = give_remote(client, run, question, text, choice)
+        else:
+            backend = open_backend(store)
+            given = give(backend, run, question, text, choice, actor, datetime.now(UTC))
     except (BadInputError, BadAnswerError, UnknownRunError) as error:
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None
     except AlreadyAnsweredError:
         typer.echo(f"question {question} was already answered; the first answer stands", err=True)
         raise typer.Exit(1) from None
-    except StaleVersionError:
+    except (StaleVersionError, StaleQuestionError):
         typer.echo(f"question {question} changed since you read it; list it again", err=True)
         raise typer.Exit(1) from None
     except (StoreError, OSError, ValueError) as error:
