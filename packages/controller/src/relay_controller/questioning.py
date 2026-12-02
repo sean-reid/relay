@@ -14,7 +14,7 @@ from relay_domain.questions import Question, drops
 from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 
-MAX_ASKS = 5
+MAX_ASKS = 2
 DROPPED = "the owner dropped the task"
 
 
@@ -37,7 +37,10 @@ class Questioning(Session):
         """
         attempts = self.records.attempts(self.run_id, record.task_id)
         if sum(feedback.asked(item) for item in attempts) > MAX_ASKS:
-            reason = f"the worker asked {MAX_ASKS} times and could not go on: {detail}"
+            reason = (
+                f"the worker asked {MAX_ASKS} times and could not go on"
+                f"{self._ran(record)}: {detail}"
+            )
             self._move(record, TaskState.FAILED, reason, blocker=reason)
             return
         self._ask(owner_questions(attempt, self.clock()))

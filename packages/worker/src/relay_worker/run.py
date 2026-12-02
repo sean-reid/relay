@@ -21,10 +21,11 @@ from relay_controller.local import CARRIED, carry
 from relay_controller.notices import FileNotifier, Notice
 from relay_controller.questions import heal, workability
 from relay_controller.scripted import Script
-from relay_controller.worker import Worker
+from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
+from relay_domain.results import TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_gateway.catalog import load_catalog
@@ -43,7 +44,7 @@ from relay_worker.recovery import Invocation, recover_attempts
 from relay_worker.request_journal import AttemptJournals
 from relay_worker.script_hold import script_problem
 from relay_worker.scripted_attempts import STARTED, ScriptedAttempts
-from relay_worker.sdk_worker import DEFAULT_ROUTES, SdkWorker, check_route
+from relay_worker.sdk_worker import DEFAULT_ROUTES, MonthClosedError, SdkWorker, check_route
 from relay_worker.spend import prior_spend
 
 
@@ -209,6 +210,22 @@ def hold_store(
         yield hold
 
 
+class _MonthWatch:
+    """Notes that the month's limit refused an attempt, so the run stops after it."""
+
+    def __init__(self, inner: Worker, closed: list[str]) -> None:
+        self._inner = inner
+        self._closed = closed
+        self.isolated = getattr(inner, "isolated", False)
+
+    def work(self, assignment: Assignment) -> TaskResult:
+        try:
+            return self._inner.work(assignment)
+        except MonthClosedError as error:
+            self._closed.append(str(error))
+            raise AttemptHeldError(str(error)) from error
+
+
 def work_run(
     records: Records,
     inputs: Inputs,
@@ -278,6 +295,7 @@ def work_run(
             sandboxes.ready(names_in(manifest, acceptance))
         except UnknownEnvironmentError as error:
             raise RefusedError(str(error)) from error
+        closed: list[str] = []
         with contextlib.ExitStack() as serve:
             if script is not None:
 
@@ -291,7 +309,7 @@ def work_run(
                 spend.seed(gateway)
 
                 def make_worker(workspace: Workspace) -> Worker:
-                    return SdkWorker(
+                    sdk = SdkWorker(
                         sandboxes,
                         gateway,
                         workspace.commit_all,
@@ -302,7 +320,9 @@ def work_run(
                         evidence=evidence,
                         routes=routes,
                         month=month,
+                        month_ends_attempt=True,
                     )
+                    return _MonthWatch(sdk, closed)
 
             result = carry(
                 records,
@@ -315,7 +335,10 @@ def work_run(
                 candidate_scan=candidate_scan,
                 evidence=evidence,
                 control=control,
+                pace=lambda _: bool(closed),
             )
+        if closed:
+            warn(f"{closed[0]} (the limit is ${month_limit_usd}); the task waits and is not failed")
         if hold is not None:
             hold.check(_now())
         return result

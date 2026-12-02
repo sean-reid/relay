@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import NamedTuple
 
+from relay_controller import feedback
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
@@ -273,8 +274,8 @@ class Session:
         category: FailureCategory,
         detail: str,
         verdict: Verdict | None = None,
-    ) -> None:
-        self._move(
+    ) -> AttemptRecord:
+        return self._move(
             attempt,
             AttemptState.REJECTED,
             detail,
@@ -287,10 +288,31 @@ class Session:
     def _retry_semantic(self, record: TaskRecord, detail: str) -> None:
         used = record.semantic_attempts + 1
         if used >= self.manifest.execution.max_semantic_attempts_per_task:
-            reason = f"attempt {used} of {used} allowed was turned down: {detail}"
+            reason = (
+                f"attempt {used} of {used} allowed was turned down{self._ran(record)}: {detail}"
+            )
             self._move(record, TaskState.FAILED, reason, semantic_attempts=used, blocker=reason)
         else:
             self._move(record, TaskState.READY, f"retrying: {detail}", semantic_attempts=used)
+
+    def _out_of_budget(self, record: TaskRecord, detail: str) -> None:
+        """Fail the task for good: the budget its later attempts would draw on is spent."""
+        reason = f"the model budget is spent, so no attempt can follow{self._ran(record)}: {detail}"
+        self._move(
+            record,
+            TaskState.FAILED,
+            reason,
+            semantic_attempts=record.semantic_attempts + 1,
+            blocker=reason,
+        )
+
+    def _ran(self, record: TaskRecord) -> str:
+        """How many attempts of the task ran, and how many of those asked the owner."""
+        attempts = self.records.attempts(self.run_id, record.task_id)
+        asked = sum(feedback.asked(attempt) for attempt in attempts)
+        noun = "attempt" if len(attempts) == 1 else "attempts"
+        said = f", {asked} asked the owner" if asked else ""
+        return f" ({len(attempts)} {noun} ran{said})"
 
     def _retry_infrastructure(self, record: TaskRecord, detail: str) -> None:
         used = record.infrastructure_retries + 1

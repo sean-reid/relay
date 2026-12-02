@@ -49,21 +49,27 @@ PROOF_NOTE = (
     "no imports or axioms. Helper lemmas above the theorem are fine. Compile it with "
     "`lean -DautoImplicit=false FILE` from the repository root; Mathlib is installed and lean "
     "already knows where it is, and the proof is complete when lean prints no error and no "
-    "warning about `sorry`. If the statement cannot be proved as written, stop and ask the "
-    "owner; do not change it."
+    "warning about `sorry`. If the statement is false or cannot be proved as written, or you "
+    "cannot find a proof, stop with status failed and say what you tried and what blocks it; do "
+    "not ask the owner and do not change the statement."
 )
 
 
 ASKING = (
     "Decide anything the task leaves open yourself, and record each choice in next_context. "
-    "Ask the owner only when a check's feedback contradicts the brief or the specification you "
-    "were given, when going on would change the task's scope or a statement the owner trusts, "
-    "when you need a dependency or tool the sandbox lacks, or when you need more budget. Never "
-    "pick a side in a conflict between a check and the brief: ask. To ask, stop with status "
-    "blocked and one or more questions. Give each a kind (conflict, scope, dependency, budget, "
-    "stuck, or other) and text the owner can answer without opening the code: what the "
-    "conflict is, both sides, and what you would do under each answer. When a question offers "
-    "alternatives, each alternative is an entry in choices with a short label of at most 80 "
+    "If you cannot do the task, cannot find a way forward, or find the statement false or "
+    "unprovable as written, do not ask: stop with status failed, say in the summary what you "
+    "tried and what blocks it, and put what the next attempt should know in next_context. "
+    "Ask the owner only for a decision that is theirs: when a check's feedback contradicts the "
+    "brief or the specification you were given, when going on would change the task's scope or "
+    "a statement the owner trusts, or when you need a dependency or tool the sandbox lacks. A "
+    "spent model budget ends the attempt, so do not ask for more. Never pick a side in a "
+    "conflict between a check and the brief: ask. "
+    "To ask, stop with status blocked and one or more questions. Give each a kind (conflict, "
+    "scope, dependency, or other) and text the owner can answer without opening the "
+    "code: what the conflict is, both sides, and what you would do under each answer. Each "
+    "question offers at least two alternatives; one without them is not a decision and is not "
+    "sent. Each alternative is an entry in choices with a short label of at most 80 "
     "characters, six entries at most, and the text explains what each choice leads to, one per "
     "line, starting with the same label. Never leave the alternatives only in the text."
 )
@@ -113,8 +119,8 @@ def prompt(assignment: dict[str, Any]) -> str:
     parts.append(ASKING)
     parts.append(
         "When you stop, answer with the structured result. Use status candidate when the work "
-        "is ready to be checked, blocked when you ask the owner, and failed when you could not "
-        "do it. Put open doubts in uncertainties and what the next attempt should know in "
+        "is ready to be checked, blocked only when you ask the owner a decision, and failed when "
+        "you could not do it. Put open doubts in uncertainties and what the next attempt should know in "
         "next_context."
     )
     return "\n\n".join(parts)

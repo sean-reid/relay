@@ -26,6 +26,7 @@ from relay_controller.scripted import ScriptedWorker, Step
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
+from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import TaskRecord
@@ -120,7 +121,15 @@ def test_a_rejection_left_unsettled_is_counted_as_a_rejection(
 def test_a_block_left_unsettled_stays_blocked(
     store: LocalStore, submit_slice: Submit, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    blocked = Step(status=ResultStatus.BLOCKED, summary="which spelling of reach?")
+    blocked = Step(
+        status=ResultStatus.BLOCKED,
+        summary="which spelling of reach?",
+        questions=(
+            AskedQuestion(
+                kind=QuestionKind.OTHER, text="Which spelling?", choices=("reach", "reaches")
+            ),
+        ),
+    )
     script = altered(api=(blocked, *GOOD.tasks["api"]))
     run_id = submit_slice()
     with monkeypatch.context() as stopped:

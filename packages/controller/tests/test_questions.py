@@ -22,10 +22,10 @@ from records_fixture import damage
 from relay_controller.local import carry
 from relay_controller.main import main
 from relay_controller.questions import workable
-from relay_controller.scripted import Script, ScriptedWorker, Step
-from relay_controller.worker import Answered, Assignment, Feedback
+from relay_controller.scripted import Script, Step
+from relay_controller.worker import Answered, Feedback
 from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind
-from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
+from relay_domain.results import ResultStatus
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_store.backend import Backend, file_backend
 from relay_store.local import LocalStore
@@ -151,7 +151,12 @@ def test_a_second_unanswered_question_keeps_its_task_waiting(slice_run: Slice) -
     two = Step(
         status=ResultStatus.BLOCKED,
         summary="two doubts",
-        questions=(ASKED, AskedQuestion(kind=QuestionKind.SCOPE, text="May I touch the build?")),
+        questions=(
+            ASKED,
+            AskedQuestion(
+                kind=QuestionKind.SCOPE, text="May I touch the build?", choices=("Yes", "No")
+            ),
+        ),
     )
     script = altered(api=(two, *GOOD.tasks["api"]))
     slice_run.carry(script)
@@ -233,57 +238,6 @@ def test_a_failing_set_that_changes_is_retried_without_asking(backend: Backend, 
     )
     assert run.state is RunState.PUBLISHING
     assert backend.records.questions(run_id) == ()
-
-
-def test_a_blocked_result_without_questions_gets_one_from_its_summary(slice_run: Slice) -> None:
-    bare = Step(status=ResultStatus.BLOCKED, summary="I need a decision about the notes format")
-    run = slice_run.carry(altered(api=(bare, *GOOD.tasks["api"])))
-    assert run.state is RunState.NEEDS_INPUT
-    (question,) = slice_run.questions
-    assert (question.kind, question.asked_by) == (QuestionKind.OTHER, Asker.CONTROLLER)
-    assert question.text == "I need a decision about the notes format"
-
-
-class Deciding(ScriptedWorker):
-    def work(self, assignment: Assignment) -> TaskResult:
-        if assignment.task.id != "api" or assignment.number > 1:
-            return super().work(assignment)
-        return TaskResult(
-            status=ResultStatus.CANDIDATE,
-            summary="done, but",
-            candidate_commit=self._commit(assignment.tree, "api: reach"),
-            artifacts=(),
-            checks_claimed=(),
-            uncertainties=(),
-            proposed_decisions=(
-                ProposedDecision(
-                    summary="Raise the model budget by 2 USD",
-                    rationale="The proof needs a longer search",
-                    changes_scope=False,
-                    changes_theorem_meaning=False,
-                    changes_budget=True,
-                ),
-            ),
-            next_context="",
-        )
-
-
-def test_a_decision_that_needs_the_owner_becomes_a_question(slice_run: Slice) -> None:
-    run = carry(
-        slice_run.backend.records,
-        slice_run.backend.inputs,
-        slice_run.backend.scratch,
-        slice_run.run_id,
-        lambda workspace: Deciding(GOOD, workspace.commit_all),
-        slice_run.clock,
-        evidence=slice_run.backend.evidence,
-    )
-    assert run.state is RunState.NEEDS_INPUT
-    (question,) = slice_run.questions
-    assert (question.kind, question.asked_by) == (QuestionKind.BUDGET, Asker.CONTROLLER)
-    assert "Raise the model budget by 2 USD" in question.text
-    assert "The proof needs a longer search" in question.text
-    assert question.choices == ("Approve", "Decline")
 
 
 def test_a_waiting_run_from_before_questions_existed_gets_one_to_answer(

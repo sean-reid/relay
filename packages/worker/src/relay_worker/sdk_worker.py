@@ -27,7 +27,7 @@ from relay_domain.routes import (
     TOP_CODE,
     known_policies,
 )
-from relay_gateway.admission import AttemptBinding, month_scope
+from relay_gateway.admission import AttemptBinding, month_scope, run_scope, task_scope
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
@@ -39,6 +39,7 @@ from relay_worker.models import (
     Evidence,
     Report,
     Route,
+    ShownReport,
     encode_evidence,
 )
 from relay_worker.request_journal import AttemptJournals, full_sync
@@ -233,9 +234,9 @@ class SdkWorker:
             self._record(assignment, route, stem, facts)
             raise closed from failure
         if refusal is not None:
-            result = _out_of_funds(refusal)
+            result = _out_of_funds(refusal, binding)
             earlier = f"; the attempt had also failed: {facts['detail']}" if failure else ""
-            facts |= {"outcome": "blocked", "detail": result.summary + earlier, "commit": None}
+            facts |= {"outcome": "out_of_funds", "detail": result.summary + earlier, "commit": None}
         elif report is not None:
             try:
                 result = self._conclude(assignment, report, facts)
@@ -272,7 +273,7 @@ class SdkWorker:
                 effort=route.effort,
                 max_output_tokens=route.max_output_tokens,
                 max_turns=route.max_turns,
-                result_schema=Report.model_json_schema(),
+                result_schema=ShownReport.model_json_schema(),
             )
             (inbox / "assignment.json").write_text(description.model_dump_json(), encoding="utf-8")
             sandbox = sandbox_of(self._sandbox, task.environment)
@@ -469,11 +470,13 @@ def _beside(stem: Path, suffix: str) -> Path:
     return stem.parent / f"{stem.name}{suffix}"
 
 
-def _out_of_funds(refusal: FundsRefusal) -> TaskResult:
+def _out_of_funds(refusal: FundsRefusal, binding: AttemptBinding) -> TaskResult:
     limit = format_usd(from_nanos(refusal.limit))
     return TaskResult(
-        status=ResultStatus.BLOCKED,
+        status=ResultStatus.FAILED,
         summary=f"the model budget ran out: {refusal.scope} has a limit of {limit} USD",
+        budget_spent=refusal.scope
+        in (task_scope(binding.run_id, binding.task_id), run_scope(binding.run_id)),
         candidate_commit=None,
         artifacts=(),
         checks_claimed=(),

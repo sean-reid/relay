@@ -1,6 +1,7 @@
 """The titles and bodies of the pull requests of a run that lands in steps.
 
-Every word comes from ids, manifest titles, states and urls. A record's free text never enters.
+Every word comes from ids, manifest titles, states and urls, except the note on flagged decisions,
+which is clipped and screened.
 """
 
 from collections.abc import Sequence
@@ -8,6 +9,7 @@ from dataclasses import dataclass
 
 from relay_domain.conventional import ChangeType, markdown, shared_type, subject
 from relay_domain.stacking import MilestoneRecord, MilestoneState, integration_branch
+from relay_publish.flagging import Flag, note
 
 EMPTY = "empty"
 STATE_WORDS = {
@@ -28,6 +30,7 @@ class MilestoneText:
     id: str
     title: str
     change_type: ChangeType = ChangeType.FEAT
+    flagged: tuple[Flag, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,11 @@ def milestone_title(milestone: MilestoneText) -> str:
     )
 
 
+def _note(milestone: MilestoneText) -> list[str]:
+    found = note(milestone.flagged)
+    return [*found, ""] if found else []
+
+
 def milestone_body(run_id: str, milestone: MilestoneText) -> str:
     return "\n".join(
         [
@@ -53,6 +61,7 @@ def milestone_body(run_id: str, milestone: MilestoneText) -> str:
             "relay lands it by pushing the merged commit to that branch, so GitHub shows it as "
             "merged without anyone pressing the button.",
             "",
+            *_note(milestone),
         ]
     )
 

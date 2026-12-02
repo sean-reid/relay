@@ -83,6 +83,7 @@ class Machine:
     after_post: Callable[[dict[str, Any]], None] = lambda call: None
     servers: list[threading.Thread] = field(default_factory=list)
     ask_ceiling: bool = False
+    report: dict[str, Any] = field(default_factory=lambda: dict(REPORT))
     sandbox: ScriptedSandbox = field(init=False)
 
     def __post_init__(self) -> None:
@@ -102,7 +103,7 @@ class Machine:
         ask(base, token, ceiling, assigned["model"]).raise_for_status()
         self.after_post(call)
         (out / "session.json").write_text(json.dumps({"turns": 1, "subtype": "success"}))
-        (out / "result.json").write_text(json.dumps(REPORT))
+        (out / "result.json").write_text(json.dumps(self.report))
         return 0
 
     def run(self, **options: Any) -> int:
