@@ -177,6 +177,7 @@ def test_the_prompt_says_when_to_ask_and_when_not_to(
         "short label of at most 80 characters, six entries at most",
         "one per line, starting with the same label",
         "Never leave the alternatives only in the text",
+        "Do not offer an option to stop or cancel the task: the owner always has one",
         "A spent model budget ends the attempt, so do not ask for more",
     ):
         assert said in text
