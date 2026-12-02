@@ -120,7 +120,7 @@ def read_scanned(log: Path) -> bytes:
         return handle.read(MAX_SCANNED_BYTES)
 
 
-def _matches(pattern: str, output: bytes) -> tuple[list[str], int]:
+def matches(pattern: str, output: bytes) -> tuple[list[str], int]:
     """Each distinct match of `pattern`, whole, within the first MiB of output, line by line.
 
     The matcher runs in a child process with a deadline, so a pattern that backtracks
@@ -165,7 +165,7 @@ def limited_feedback(check_id: str, pattern: str | None, output: bytes) -> str:
     matches of its feedback pattern, never the output."""
     lines = [f"held-out check {check_id} failed"]
     if pattern is not None:
-        shown, left = _matches(pattern, output)
+        shown, left = matches(pattern, output)
         lines += shown
         if left:
             lines.append(f"and {left} more not shown")
