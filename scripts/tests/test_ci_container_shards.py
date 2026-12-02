@@ -26,14 +26,15 @@ def docker_files() -> set[str]:
         cwd=ROOT,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     return {line.split("::")[0] for line in done.stdout.splitlines() if "::" in line}
 
 
 def covering(file: str) -> list[str]:
-    parents = {str(parent) for parent in Path(file).parents}
-    return [name for name, paths in shards().items() if parents & set(paths)]
+    within = {file, *(str(parent) for parent in Path(file).parents)}
+    return [name for name, paths in shards().items() if within & set(paths)]
 
 
 def test_every_shard_path_exists() -> None:
@@ -55,6 +56,7 @@ def test_the_cap_test_runs_alone_in_the_shard_that_holds_its_file() -> None:
     cap = [step for step in pytest_steps if step["run"].rstrip().endswith(CAP)]
     assert f"--deselect {CAP}" in main["run"]
     assert "--durations=30" in main["run"]
+    assert main["run"].rstrip().endswith("${{ matrix.paths }}")
     assert len(cap) == 1
     (holder,) = covering(CAP.split("::")[0])
     assert cap[0]["if"] == f"matrix.shard == '{holder}'"
