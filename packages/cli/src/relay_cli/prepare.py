@@ -13,6 +13,7 @@ import yaml
 
 from relay_cli.held_out import held_out_problems
 from relay_cli.source import Capture, capture, write_bundle
+from relay_cli.unenforced import unenforced_warnings
 from relay_domain.acceptance import (
     AcceptanceManifest,
     CheckAdapter,
@@ -167,6 +168,7 @@ def check_bundle(
         if decision.status is DecisionStatus.OPEN
     ]
     result.warnings += _budget_warnings(manifest)
+    result.warnings += unenforced_warnings(manifest)
     return acceptance
 
 

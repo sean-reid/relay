@@ -38,7 +38,7 @@ from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import SHELL
 from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_matches
-from relay_domain.manifest import Execution, TaskKind
+from relay_domain.manifest import PROJECT_PROFILE, Execution, TaskKind
 from relay_domain.money import format_usd
 from relay_store.gitio import GitError, git, text
 
@@ -46,7 +46,6 @@ ACCEPTANCE_FILE = "acceptance.json"
 CONTEXT_FILE = "context.json"
 WRITTEN = (RUN_FILE, ACCEPTANCE_FILE, CONTEXT_FILE, BRIEF_FILE, DECISIONS_FILE)
 INSTALL_ORDER = (BRIEF_FILE, DECISIONS_FILE, CONTEXT_FILE, ACCEPTANCE_FILE, RUN_FILE)
-PROFILE = "personal-standard@1"
 RESERVE_SHARE = Decimal("0.20")
 COMPUTE_USD = Decimal("0.50")
 OTHER_USD = Decimal("0.50")
@@ -205,7 +204,7 @@ def _manifest(
         "brief": BRIEF_FILE,
         "context": CONTEXT_FILE,
         "policy": {
-            "project_profile": PROFILE,
+            "project_profile": PROJECT_PROFILE,
             "autonomy": "routine_choices",
             "publication": spec.publication.value,
             "scope_changes": "ask_owner",

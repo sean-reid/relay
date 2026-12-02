@@ -76,3 +76,17 @@ def test_validate_refuses_an_acceptance_file_with_a_repeated_key(
     (tmp_path / "acceptance.json").write_text(text)
     assert main(["validate", str(tmp_path / "run.yaml")]) == 1
     assert "duplicate key 'adapter'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("adapter", ["document_build", "claim_map"])
+def test_validate_refuses_a_check_no_adapter_can_run(
+    tmp_path: Path, adapter: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "run.yaml").write_text((HANDOFF / "run.yaml").read_text())
+    checks = json.loads((HANDOFF / "acceptance.json").read_text())
+    next(item for item in checks["checks"] if item["id"] == "docs-build")["adapter"] = adapter
+    (tmp_path / "acceptance.json").write_text(json.dumps(checks))
+    assert main(["validate", str(tmp_path / "run.yaml")]) == 1
+    assert f"check docs-build uses the {adapter} adapter, which nothing can run" in (
+        capsys.readouterr().err
+    )
