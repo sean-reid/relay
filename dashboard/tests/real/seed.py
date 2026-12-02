@@ -14,6 +14,7 @@ own "Try again" or "Drop the task". `answer` stores an answer through the code t
 CLI share, and `work` carries a run again, as the controller does after an answer.
 """
 
+import contextlib
 import json
 import shutil
 import tempfile
@@ -24,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import yaml
 from asking import (
@@ -46,6 +48,7 @@ from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, to_nanos
+from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -76,6 +79,13 @@ BLOCKED: Script = Script(
                 status=ResultStatus.BLOCKED,
                 summary="the brief and the protected tests disagree",
                 uncertainties=("which of the two should hold",),
+                questions=(
+                    AskedQuestion(
+                        kind=QuestionKind.CONFLICT,
+                        text="The brief and the protected tests disagree. Which should hold?",
+                        choices=("Follow the tests", "Follow the brief"),
+                    ),
+                ),
             ),
         ),
     }
@@ -161,9 +171,18 @@ class Seeder:
         return run
 
     def carried(
-        self, project: str, started: datetime, script: Script = GOOD, attempts: int | None = None
+        self,
+        project: str,
+        started: datetime,
+        script: Script = GOOD,
+        attempts: int | None = None,
+        stored_as_before: bool = False,
     ) -> RunRecord:
-        """Submit, then carry with the scripted worker, as `relay-controller run --script` does."""
+        """Submit, then carry with the scripted worker, as `relay-controller run --script` does.
+
+        With `stored_as_before` the controller keeps the worker's questions as they come, so the
+        run holds one with no choices, as questions stored before choices were required do.
+        """
         run = self.submit(project, started, attempts)
         self.scripts[run.run_id] = script
         ticks = iter(range(1, 100_000))
@@ -171,7 +190,8 @@ class Seeder:
         def clock() -> datetime:
             return started + timedelta(seconds=next(ticks))
 
-        with self._git():
+        keep = mock.patch("relay_controller.local.classified", lambda result: result)
+        with self._git(), keep if stored_as_before else contextlib.nullcontext():
             return carry(
                 self.backend.records,
                 self.backend.inputs,
@@ -184,19 +204,26 @@ class Seeder:
 
     def questions(self) -> dict[str, str]:
         """Four runs that wait on the owner, oldest question first: a worker's question with
-        choices, a worker's question without, the controller's own after two identical failures,
-        and a worker's question of 3000 characters. Every one is asked by a real carry."""
+        choices, a question without (stored as before), the controller's own after two identical
+        failures, and a question of 3000 characters with one choice (stored as before). Every one
+        is asked by a real carry."""
         now = datetime.now(UTC)
         made = {
             "choices": self.carried(
                 "durations-weeks", now - 40 * MINUTE, self._asking(WORKER_ASKS)
             ),
             "plain": self.carried(
-                "iso-durations", now - 30 * MINUTE, self._asking(WORKER_ASKS_PLAIN)
+                "iso-durations",
+                now - 30 * MINUTE,
+                self._asking(WORKER_ASKS_PLAIN),
+                stored_as_before=True,
             ),
             "stuck": self.carried("durations-parse", now - 20 * MINUTE, STUCK, attempts=4),
             "long": self.carried(
-                "config-loader", now - 10 * MINUTE, self._asking(WORKER_ASKS_LONG)
+                "config-loader",
+                now - 10 * MINUTE,
+                self._asking(WORKER_ASKS_LONG),
+                stored_as_before=True,
             ),
         }
         for name, run in made.items():
