@@ -13,6 +13,7 @@ from relay_routing.jev import (
     JevClient,
     JevRequestError,
     JevUnavailableError,
+    JevUnusableError,
     NoulQuestion,
     Question,
 )
@@ -248,3 +249,22 @@ def test_ask_after_close_is_unavailable_and_sends_nothing(harness: Harness) -> N
     with pytest.raises(JevUnavailableError, match="closed"):
         client.ask(STATE, questions())
     assert harness.fake.requests == []
+
+
+@pytest.mark.parametrize("status", [401, 403, 422])
+def test_a_refusal_carries_the_status_that_caused_it(harness: Harness, status: int) -> None:
+    harness.fake.script(Reply(status=status))
+    with pytest.raises(JevRequestError) as refused:
+        harness.client().ask(STATE, questions())
+    assert refused.value.status == status
+
+
+def test_an_answer_that_breaks_the_contract_is_unusable_and_a_5xx_is_not(
+    harness: Harness,
+) -> None:
+    harness.fake.script(Reply(model="jev-0.0.1"), Reply(status=500))
+    with pytest.raises(JevUnusableError):
+        harness.client(max_attempts=1).ask(STATE, questions())
+    with pytest.raises(JevUnavailableError) as down:
+        harness.client(max_attempts=1).ask(STATE, questions())
+    assert not isinstance(down.value, JevUnusableError)

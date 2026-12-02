@@ -45,6 +45,7 @@ __all__ = [
     "JevClient",
     "JevRequestError",
     "JevUnavailableError",
+    "JevUnusableError",
     "NoulAnswer",
     "NoulCriteria",
     "NoulQuestion",
@@ -64,8 +65,16 @@ class JevUnavailableError(Exception):
     """Jev could not give a usable answer; the router falls back to its own policy."""
 
 
+class JevUnusableError(JevUnavailableError):
+    """Jev answered, but the answer breaks the contract."""
+
+
 class JevRequestError(Exception):
-    """Jev refused the request as wrong. Retrying cannot help."""
+    """Jev refused the request as wrong. Retrying cannot help. `status` is the HTTP status."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class _RetryableError(JevUnavailableError):
@@ -103,7 +112,7 @@ def input_cost_nanos(
 
 def _failure(error: sdk.TypeSafeError) -> JevUnavailableError | JevRequestError:
     if isinstance(error, sdk.TypeSafeAPIResponseValidationError):
-        return JevUnavailableError("the response did not match the expected shape")
+        return JevUnusableError("the response did not match the expected shape")
     if isinstance(error, sdk.TypeSafeAPITimeoutError):
         return _RetryableError("the request timed out")
     if isinstance(error, sdk.TypeSafeAPIConnectionError):
@@ -113,7 +122,7 @@ def _failure(error: sdk.TypeSafeError) -> JevUnavailableError | JevRequestError:
         if error.status == 429 or error.status >= 500:
             return _RetryableError(message, parse_retry_after(error.headers.get("retry-after")))
         if error.status >= 400:
-            return JevRequestError(message)
+            return JevRequestError(message, error.status)
         return JevUnavailableError(message)
     return JevUnavailableError("the request could not be sent")
 
@@ -247,15 +256,15 @@ class JevClient:
         attempts: int,
     ) -> Advice:
         if response.model != JEV_MODEL:
-            raise JevUnavailableError("the response came from a different model version")
+            raise JevUnusableError("the response came from a different model version")
         usage = response.usage
         if usage.input_tokens is None or usage.output_tokens is None:
-            raise JevUnavailableError("the response did not report token usage")
+            raise JevUnusableError("the response did not report token usage")
         if set(response.answers) != {question.id for question in questions}:
-            raise JevUnavailableError("the answers do not match the questions")
+            raise JevUnusableError("the answers do not match the questions")
         answers = [to_answer(question, response.answers[question.id]) for question in questions]
         if any(answer is None for answer in answers):
-            raise JevUnavailableError("an answer does not match its question")
+            raise JevUnusableError("an answer does not match its question")
         try:
             return Advice(
                 model=response.model,
@@ -267,5 +276,5 @@ class JevClient:
                 attempts=attempts,
             )
         except ValidationError:
-            failure = JevUnavailableError("the response reported impossible numbers")
+            failure = JevUnusableError("the response reported impossible numbers")
         raise failure

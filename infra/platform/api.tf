@@ -37,6 +37,9 @@ resource "aws_lambda_function" "api" {
         RELAY_EVIDENCE_BUCKET = aws_s3_bucket.data["evidence"].id
         RELAY_REPORTS_BUCKET  = aws_s3_bucket.data["reports"].id
         RELAY_TOPIC_ARN       = aws_sns_topic.owner.arn
+
+        RELAY_ROUTING_KEY_PARAMETER = local.routing_key_parameter
+        RELAY_ROUTING_REPOSITORIES  = join(",", var.routing_repositories)
       },
       var.month_limit_usd == null ? {} : { RELAY_MONTH_LIMIT_USD = var.month_limit_usd },
       var.worker_enabled ? { RELAY_LIFECYCLE_FUNCTION = local.lifecycle_name } : {},

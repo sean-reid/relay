@@ -12,6 +12,7 @@ PREFIXES = {
     "dashboard": ("dashboard/", "scripts/deploy_dashboard.py"),
     "api": (
         "packages/domain/",
+        "packages/routing/",
         "packages/store/",
         "packages/api/",
         "packages/lifecycle/",

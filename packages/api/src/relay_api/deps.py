@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from relay_api.advice import Advisor
 from relay_api.auth import Authenticate, Principal
 from relay_api.guard import PRINCIPAL
 from relay_api.nudge import Nudge, nothing
@@ -26,6 +27,7 @@ class Services:
     version: str
     month_limit_usd: str | None = None
     nudge: Nudge = nothing
+    advisor: Advisor | None = None
 
 
 def services(request: Request) -> Services:

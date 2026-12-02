@@ -11,6 +11,7 @@ license = { text = "MIT" }
 authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
 dependencies = [
   "relay-domain",
+  "relay-routing",
   "relay-store",
   "fastapi==0.165.0",
   "mangum==0.22.0",
@@ -25,6 +26,7 @@ relay-api = "relay_api.main:main"
 [tool.uv.sources]
 relay-auth = { workspace = true }
 relay-domain = { workspace = true }
+relay-routing = { workspace = true }
 relay-store = { workspace = true }
 
 [tool.hatch.build.targets.wheel]

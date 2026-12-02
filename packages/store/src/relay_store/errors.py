@@ -120,3 +120,7 @@ class LifecycleRaceError(StoreError):
 
 class DamagedLifecycleError(StoreError):
     pass
+
+
+class DamagedAdviceError(StoreError):
+    pass
