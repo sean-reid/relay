@@ -77,6 +77,14 @@ def _reached(item: Any, untraced: set[str]) -> set[str]:
     return seen
 
 
+_skipped: list[str] = []
+
+
+def pytest_collectreport(report: Any) -> None:
+    if report.skipped:
+        _skipped.append(report.nodeid)
+
+
 def pytest_collection_modifyitems(items: list[Any]) -> None:
     untraced: set[str] = set()
     rows = []
@@ -91,4 +99,4 @@ def pytest_collection_modifyitems(items: list[Any]) -> None:
             }
         )
     with open(os.environ["FIXTURE_REPORT"], "w", encoding="utf-8") as out:
-        json.dump({"rows": rows, "untraced": sorted(untraced)}, out)
+        json.dump({"rows": rows, "untraced": sorted(untraced), "skipped": sorted(_skipped)}, out)

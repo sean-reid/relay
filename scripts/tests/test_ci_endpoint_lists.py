@@ -57,6 +57,13 @@ def suite(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     return collect([], ROOT, tmp_path_factory.mktemp("report") / "report.json")
 
 
+def cannot_reach_an_endpoint(file: str) -> bool:
+    """A module that skips without the optional agent SDK, and names no cloud fixture."""
+    text = (ROOT / file).read_text("utf-8")
+    cloud = r"\b(dynamo\w*|s3\w*|cloud\w*|evidence_s3|evidence_bucket|table|backend)\b"
+    return 'importorskip("claude_agent_sdk")' in text and not re.search(cloud, text)
+
+
 def selects(marker: str, marks: set[str]) -> bool:
     class Names(dict[str, bool]):
         def __missing__(self, name: str) -> bool:
@@ -186,6 +193,9 @@ def covered(row: dict[str, Any], steps: list[Step]) -> bool:
 def test_every_test_that_needs_an_endpoint_runs_in_a_step_that_sets_it(
     variable: str, fixture: str, suite: dict[str, Any]
 ) -> None:
+    assert [f for f in suite["skipped"] if not cannot_reach_an_endpoint(f)] == [], (
+        "test files that could not be collected here"
+    )
     assert suite["untraced"] == [], "getfixturevalue calls whose argument cannot be read"
     steps = [step for step in workflow_steps() if variable in step.env]
     assert steps
@@ -242,6 +252,7 @@ def test_the_plugin_follows_lazy_fixtures_and_reports_the_ones_it_cannot(tmp_pat
     tree.mkdir()
     for name, text in LAZY_TREE.items():
         (tree / name).write_text(text)
+    (tree / "test_absent.py").write_text('import pytest\npytest.importorskip("no_such_module")\n')
     (tree / "test_guess.py").write_text("def test_e(guess): ...\n")
     report = collect([str(tree)], tree, tmp_path / "report.json")
     needs = {row["nodeid"].split("::")[0]: set(row["needs"]) for row in report["rows"]}
@@ -249,6 +260,8 @@ def test_the_plugin_follows_lazy_fixtures_and_reports_the_ones_it_cannot(tmp_pat
     assert needs["test_in_body.py"] == {"dynamodb_endpoint"}
     assert needs["test_params.py"] == {"dynamodb_endpoint", "s3_endpoint"}
     assert needs["test_none.py"] == set()
+    assert report["skipped"] == ["test_absent.py"]
+    assert not cannot_reach_an_endpoint("packages/api/tests/test_bearer.py")
     assert len(report["untraced"]) == 1
     assert report["untraced"][0].split(":")[0].endswith("conftest.py")
 
