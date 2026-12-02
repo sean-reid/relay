@@ -19,6 +19,7 @@ class CheckLine:
     reason: str
     seconds: float
     structure: str | None = None
+    caution: str | None = None
 
     @property
     def good(self) -> bool:
@@ -47,6 +48,7 @@ def as_json(report: Report) -> str:
             "exit_status": line.exit_status,
             "reason": line.reason,
             "seconds": line.seconds,
+            "caution": line.caution,
         }
         if line.structure is not None:
             entry["structure"] = line.structure
@@ -66,7 +68,7 @@ def as_table(report: Report) -> str:
             line.task,
             line.check,
             line.kind,
-            line.classification.value,
+            line.classification.value + ("*" if line.caution else ""),
             "-" if line.exit_status is None else str(line.exit_status),
             f"{line.seconds:.1f}",
             line.reason,
@@ -81,4 +83,5 @@ def as_table(report: Report) -> str:
         for row in rows
     ]
     verdict = "every check fails as a check" if report.proven else "not proven"
-    return "\n".join([f"commit {report.commit}", *text, "", verdict])
+    notes = [f"* {line.check}: {line.caution}" for line in report.lines if line.caution]
+    return "\n".join([f"commit {report.commit}", *text, *notes, "", verdict])

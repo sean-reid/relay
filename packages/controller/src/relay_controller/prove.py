@@ -103,6 +103,7 @@ def _line(
         verdict.status,
         verdict.reason,
         round(seconds, 2),
+        caution=verdict.caution,
     )
 
 
@@ -156,6 +157,7 @@ def _prove_task(
                 None if seen is None else seen[0],
                 by_id[item.id].detail,
                 outputs[item.id],
+                by_id[item.id].outcome,
             )
             lines.append(_line(task, item, verdict, 0.0 if seen is None else seen[1]))
     return lines
