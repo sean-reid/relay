@@ -72,6 +72,49 @@ EOF
   chmod +x "$FAKEBIN/aws"
 }
 
+# A flock that really locks: `flock [-n] [-E code] FD` and `flock [-n] [-E code] FILE COMMAND...`.
+fake_flock() {
+  cat >"$FAKEBIN/flock" <<'EOF'
+#!/bin/bash
+nb=0
+code=1
+while [[ ${1:-} == -* ]]; do
+  case $1 in
+    -n) nb=1 ;;
+    -E)
+      code=$2
+      shift
+      ;;
+  esac
+  shift
+done
+exec python3 -I -c '
+import fcntl, os, subprocess, sys
+nb, code, target, *cmd = sys.argv[1:]
+fd = int(target) if target.isdigit() else os.open(target, os.O_CREAT | os.O_RDWR)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nb == "1" else 0))
+except OSError:
+    sys.exit(int(code))
+sys.exit(0 if target.isdigit() else subprocess.run(cmd).returncode)
+' "$nb" "$code" "$@"
+EOF
+  chmod +x "$FAKEBIN/flock"
+}
+
+# A runuser that records the user and runs the command with RUNAS set to it.
+fake_runuser() {
+  cat >"$FAKEBIN/runuser" <<'EOF'
+#!/bin/bash
+echo "runuser $*" >>"$CALLS"
+[[ $1 == -u && $3 == -- ]] || exit 2
+export RUNAS=$2
+shift 3
+exec "$@"
+EOF
+  chmod +x "$FAKEBIN/runuser"
+}
+
 # shellcheck disable=SC2034
 TOPIC=arn:aws:sns:eu-west-2:123456789012:relay-owner
 # shellcheck disable=SC2034
