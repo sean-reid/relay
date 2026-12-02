@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
+from relay_domain.advice import AdviceRecord
 from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
@@ -36,7 +37,7 @@ from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import journal, local_questions
+from relay_store import journal, local_advice, local_questions
 from relay_store.claims import RUN_ID, Claim, conflict_message
 from relay_store.errors import (
     IdempotencyConflictError,
@@ -357,6 +358,13 @@ class LocalStore:
             moved = answered(held, question, answer, actor, at)
             local_questions.write(directory, moved)
         return moved
+
+    def save_advice(self, advice: AdviceRecord) -> bool:
+        with self._locked(advice.run_id):
+            return local_advice.write_once(self._run_directory(advice.run_id), advice)
+
+    def advice(self, run_id: str) -> AdviceRecord | None:
+        return local_advice.read(self._run_directory(run_id))
 
     def save_summary(self, summary: RunSummary) -> None:
         with self._locked(summary.run_id):

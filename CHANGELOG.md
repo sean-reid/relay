@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.6.0](https://github.com/sean-reid/relay/compare/v0.5.0...v0.6.0) (2026-12-02)
+
+
+### Features
+
+* add agentctl init to write a handoff from a short spec ([#162](https://github.com/sean-reid/relay/issues/162)) ([55418b2](https://github.com/sean-reid/relay/commit/55418b2d7beb8c920ffd8e55e4a5b6d0f3fadfc9))
+* add next_work, whether any run has work now or when it will ([#123](https://github.com/sean-reid/relay/issues/123)) ([9cfd745](https://github.com/sean-reid/relay/commit/9cfd745bc8baf58cb6ca079c3db8f6bf89a2aefb))
+* add the pull request calls a stacked landing needs ([#103](https://github.com/sean-reid/relay/issues/103)) ([3d2c1c2](https://github.com/sean-reid/relay/commit/3d2c1c27118def9a4c799d3a1374158153c007bc))
+* add the store's lifecycle record ([#122](https://github.com/sean-reid/relay/issues/122)) ([bf2e688](https://github.com/sean-reid/relay/commit/bf2e688cd6e633a6f502a331bafccc0c8f474fd1))
+* add the worker host's units and scripts ([#112](https://github.com/sean-reid/relay/issues/112)) ([c2ee8e7](https://github.com/sean-reid/relay/commit/c2ee8e70e4d619899d184bdac5e67a0eb9480767))
+* add the worker machine and its lifecycle function to the platform ([#131](https://github.com/sean-reid/relay/issues/131)) ([c2dbbf2](https://github.com/sean-reid/relay/commit/c2dbbf24b2d47c1c6299bebff2da9b51d1180694))
+* ask for a run to be paused, resumed or cancelled from the API and the CLI ([#88](https://github.com/sean-reid/relay/issues/88)) ([ec78721](https://github.com/sean-reid/relay/commit/ec7872125681c8503917a80bdfb318280d444dee))
+* compose notifications, send them through Pushover and record what was sent ([#90](https://github.com/sean-reid/relay/issues/90)) ([f96038b](https://github.com/sean-reid/relay/commit/f96038b272dffb2f7aea1b0e8b18ca2feb4503d9))
+* deploy the dashboard and the API from CI after a merge to main ([#124](https://github.com/sean-reid/relay/issues/124)) ([0e81701](https://github.com/sean-reid/relay/commit/0e81701d129124b3971a3624a96c5114f28a3598))
+* exit the worker loop when idle and leave a sleep record ([#142](https://github.com/sean-reid/relay/issues/142)) ([9354558](https://github.com/sean-reid/relay/commit/93545585059329a1c6e551338f2f95f5802e8887))
+* give the worker machine its own narrower role ([#141](https://github.com/sean-reid/relay/issues/141)) ([4d6e35b](https://github.com/sean-reid/relay/commit/4d6e35ba6e623ab7e6f63172ba67c4bd0a84b968))
+* hold the worker loop at the month's limit and while the provider is away ([#98](https://github.com/sean-reid/relay/issues/98)) ([c977ccf](https://github.com/sean-reid/relay/commit/c977ccfd5ef5e800f08a7f48a1d3b9869fb65a58))
+* issue the worker's GitHub tokens from a function that holds the key ([#151](https://github.com/sean-reid/relay/issues/151)) ([8a85ca2](https://github.com/sean-reid/relay/commit/8a85ca2601bb83a8a511ef8995c444028e72abcf))
+* land a run's milestones one step at a time ([#107](https://github.com/sean-reid/relay/issues/107)) ([e0f248c](https://github.com/sean-reid/relay/commit/e0f248c8f15269143dc98cf1b86b8eb6a69f65d9))
+* let a milestone fail or be rebuilt, and name its branches ([#82](https://github.com/sean-reid/relay/issues/82)) ([456625c](https://github.com/sean-reid/relay/commit/456625c571b0468aee7bf9642cf1b38b494aed59))
+* let a task's route policy choose the small or the top tier ([#153](https://github.com/sean-reid/relay/issues/153)) ([873461b](https://github.com/sean-reid/relay/commit/873461b25de369436da36d1c8b3f95f9655249bf))
+* let agentctl init write held-out files and Lean proof tasks ([#167](https://github.com/sean-reid/relay/issues/167)) ([cb5f5da](https://github.com/sean-reid/relay/commit/cb5f5da94b33350992606f08175507cb7b8f8beb))
+* let relay-worker run and loop play a script in place of a model ([#128](https://github.com/sean-reid/relay/issues/128)) ([dfe6d67](https://github.com/sean-reid/relay/commit/dfe6d67e64f32515d8211829d5668eacfb4e9920))
+* lock a store so only one loop works it ([#119](https://github.com/sean-reid/relay/issues/119)) ([c819891](https://github.com/sean-reid/relay/commit/c8198911e7a8182b62b4d7f979c228b854e8da0c))
+* pause, resume and cancel a run when its owner asks ([#92](https://github.com/sean-reid/relay/issues/92)) ([f735755](https://github.com/sean-reid/relay/commit/f735755830f654efaca3c65822675d54a703c770))
+* pause, resume and cancel runs from the dashboard ([#96](https://github.com/sean-reid/relay/issues/96)) ([9191a99](https://github.com/sean-reid/relay/commit/9191a99175b1be503cecc3ca772d05b93cc0cd07))
+* prune superseded sandbox images on the worker machine ([#168](https://github.com/sean-reid/relay/issues/168)) ([26c0244](https://github.com/sean-reid/relay/commit/26c02442203f93e266e925b7fbb6fb7a5f8da3ca))
+* reach questions, answers and publish requests from agentctl through the API ([#166](https://github.com/sean-reid/relay/issues/166)) ([5ca3911](https://github.com/sean-reid/relay/commit/5ca39119af69fb2c4e70a06e8a8f747f4ab6dbb9))
+* read the store alone into the views next_work takes ([#132](https://github.com/sean-reid/relay/issues/132)) ([a23fc4b](https://github.com/sean-reid/relay/commit/a23fc4b591f46d5abe5391592d349b4adb355b35))
+* record pause, resume and cancel requests and leave held time out of deadlines ([#84](https://github.com/sean-reid/relay/issues/84)) ([217e4fd](https://github.com/sean-reid/relay/commit/217e4fd48e22179dcb0932fc2f9cc0feb1adab0f))
+* recover a killed attempt's spend from a request journal ([#86](https://github.com/sean-reid/relay/issues/86)) ([f695448](https://github.com/sean-reid/relay/commit/f695448c2cebfda8312abbb54d4f97a6a9e52ad6))
+* retry the combined check in enduring mode, and add loop holds and an orphan sweep ([#85](https://github.com/sean-reid/relay/issues/85)) ([bcdf733](https://github.com/sean-reid/relay/commit/bcdf733365b82361f7571b234b3f48f4f1377225))
+* say when the month's limit holds the store ([#105](https://github.com/sean-reid/relay/issues/105)) ([453ec37](https://github.com/sean-reid/relay/commit/453ec374fe55513cdc12bbaa8c22b37d62692481))
+* send the worker's phone notices through the owner topic ([#148](https://github.com/sean-reid/relay/issues/148)) ([b049c4a](https://github.com/sean-reid/relay/commit/b049c4a08ac54c6770127704031ddc82588b40a3))
+* serve the dashboard on an optional custom domain ([#116](https://github.com/sean-reid/relay/issues/116)) ([8ef9ac7](https://github.com/sean-reid/relay/commit/8ef9ac7f40364523b4ec77f727f8ffbfe6b721f5))
+* show what the worker is doing and ask its starter to look after a write ([#139](https://github.com/sean-reid/relay/issues/139)) ([f626390](https://github.com/sean-reid/relay/commit/f62639010668b0c3912c22e91b8981a1e6c6140c))
+* start the worker machine when the store has work ([#140](https://github.com/sean-reid/relay/issues/140)) ([bce90e3](https://github.com/sean-reid/relay/commit/bce90e3dec5b105450d3abc1eceebbfce459614f))
+* tell the owner's phone from relay-worker loop and when the month's limit holds ([#114](https://github.com/sean-reid/relay/issues/114)) ([e63dd3b](https://github.com/sean-reid/relay/commit/e63dd3be768e2a82a1d7bb7a519afca5c1b9ed4c))
+* tell the owner's phone from the controller loop ([#100](https://github.com/sean-reid/relay/issues/100)) ([0f5d493](https://github.com/sean-reid/relay/commit/0f5d4939aba24821bdf9c038a77241fc6281d2ad))
+* work every live run with relay-worker loop ([#94](https://github.com/sean-reid/relay/issues/94)) ([277faa7](https://github.com/sean-reid/relay/commit/277faa727777d00aa4275ac44ed6962dd3fb619e))
+* write a heartbeat that says what the loop is doing, and watch it ([#110](https://github.com/sean-reid/relay/issues/110)) ([7c4185d](https://github.com/sean-reid/relay/commit/7c4185d3216eb5dcd114e83f4313e0ab06379f1d))
+
+
+### Bug Fixes
+
+* align the dashboard's header controls on phone widths ([#126](https://github.com/sean-reid/relay/issues/126)) ([4753344](https://github.com/sean-reid/relay/commit/47533444c9bf80e90b7b7b6b8819c925d906d37e))
+* **ci:** let the deploy job fetch its Python ([#125](https://github.com/sean-reid/relay/issues/125)) ([567b931](https://github.com/sean-reid/relay/commit/567b931cf6eae05effe37aa8f2bac15c812712fb))
+* **controller:** read a compressed reply from Pushover once ([#127](https://github.com/sean-reid/relay/issues/127)) ([b78d66d](https://github.com/sean-reid/relay/commit/b78d66d99ddf645946191d403e08d93a5c0dd577))
+* **infra:** keep the worker instance when it is planned while stopped ([#147](https://github.com/sean-reid/relay/issues/147)) ([7067aff](https://github.com/sean-reid/relay/commit/7067affbc02123a8be9d933a28a5b813c7f97b92))
+* **infra:** match the subject a repository with immutable subjects sends ([#130](https://github.com/sean-reid/relay/issues/130)) ([767db00](https://github.com/sean-reid/relay/commit/767db00e758ef09ab40af7678cefcf88120a030d))
+* **lifecycle:** build the clients once for an execution environment ([#150](https://github.com/sean-reid/relay/issues/150)) ([bbd042e](https://github.com/sean-reid/relay/commit/bbd042e69eb759c5af9168f64d1b678c4b2c776d))
+* lift options listed in a question's text into choices ([#165](https://github.com/sean-reid/relay/issues/165)) ([be23169](https://github.com/sean-reid/relay/commit/be2316962df4e4e7027f8f29ce98537bc521e811))
+* start the metadata block and the timers on a first boot ([#159](https://github.com/sean-reid/relay/issues/159)) ([8ebf83d](https://github.com/sean-reid/relay/commit/8ebf83d59925e4edcd3629b91463927219f3ccc2))
+* **store:** presign uploads for the region's S3 host ([#113](https://github.com/sean-reid/relay/issues/113)) ([72420ac](https://github.com/sean-reid/relay/commit/72420ac6666fd6862725e62659918df31fa7878a))
+
 ## [0.5.0](https://github.com/sean-reid/relay/compare/v0.4.0...v0.5.0) (2026-11-30)
 
 

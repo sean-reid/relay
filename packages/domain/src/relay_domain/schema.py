@@ -9,6 +9,7 @@ import yaml
 from pydantic import BaseModel
 
 from relay_domain.acceptance import AcceptanceManifest, bundle_problems
+from relay_domain.advice import AdviceRecord
 from relay_domain.bundle import BundleIndex, ContextManifest, Decision, SourceRecord
 from relay_domain.control import RunControl, StoreControl
 from relay_domain.events import Event
@@ -52,6 +53,7 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "delivery": Delivery,
     "lifecycle-record": LifecycleRecord,
     "worker-status": WorkerStatus,
+    "routing-advice": AdviceRecord,
 }
 
 

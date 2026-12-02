@@ -1,0 +1,25 @@
+Brief
+Build it.
+
+Tasks
+
+Task rust-implementation
+Kind: code
+Environment: shell@project
+Goal: Implement the agreed finite-state reachability API.
+Writable paths: src/**
+
+rust-implementation/small-code@1
+Task rust-implementation is described in the text. Suppose the smallest and cheapest model does it alone, with at most 60 turns and $4.00 of model spending. Will it produce a result that is accepted within those limits?
+true: the smallest and cheapest model produces an accepted result for task rust-implementation within 60 turns and $4.00 of model spending.
+false: the smallest and cheapest model runs out of turns or spending, or its result for task rust-implementation is not accepted.
+
+rust-implementation/standard-code@1
+Task rust-implementation is described in the text. Suppose the mid-range model does it alone, with at most 60 turns and $4.00 of model spending. Will it produce a result that is accepted within those limits?
+true: the mid-range model produces an accepted result for task rust-implementation within 60 turns and $4.00 of model spending.
+false: the mid-range model runs out of turns or spending, or its result for task rust-implementation is not accepted.
+
+rust-implementation/top-code@1
+Task rust-implementation is described in the text. Suppose the most capable model does it alone, with at most 120 turns and $4.00 of model spending. Will it produce a result that is accepted within those limits?
+true: the most capable model produces an accepted result for task rust-implementation within 120 turns and $4.00 of model spending.
+false: the most capable model runs out of turns or spending, or its result for task rust-implementation is not accepted.
