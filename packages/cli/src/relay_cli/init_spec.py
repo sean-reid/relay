@@ -127,7 +127,7 @@ class HandoffSpec(Contract):
     deadline_hours: int | None = Field(default=None, ge=1, le=720)
     brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
-    checks: tuple[CheckSpec, ...] = Field(min_length=1)
+    checks: tuple[CheckSpec, ...] = ()
 
     @model_validator(mode="after")
     def _references(self) -> Self:
