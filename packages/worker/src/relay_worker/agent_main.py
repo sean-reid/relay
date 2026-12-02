@@ -13,13 +13,17 @@ from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import (
+    AssistantMessage,
     ClaudeAgentOptions,
     ResultMessage,
     SystemMessage,
+    TextBlock,
     query,
 )
 
 EARLIER_ATTEMPTS = "earlier-attempts"
+KEPT_TEXT = 8000
+OUTPUT_LIMIT = "max_tokens"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 BLANKED = (
     "ANTHROPIC_API_KEY",
@@ -162,6 +166,25 @@ def options(assignment: dict[str, Any], env: dict[str, str]) -> ClaudeAgentOptio
     )
 
 
+class Transcript:
+    """What the assistant said, and how each of its responses ended."""
+
+    def __init__(self) -> None:
+        self.stops: dict[str, str | None] = {}
+        self.text = ""
+
+    def add(self, message: AssistantMessage) -> None:
+        key = message.message_id or f"anonymous-{len(self.stops)}"
+        self.stops[key] = message.stop_reason or self.stops.get(key)
+        said = "".join(block.text for block in message.content if isinstance(block, TextBlock))
+        if said:
+            self.text = (self.text + "\n\n" + said)[-KEPT_TEXT:]
+
+    def facts(self) -> dict[str, Any]:
+        stopped = sum(stop == OUTPUT_LIMIT for stop in self.stops.values())
+        return {"responses": len(self.stops), "output_limit_responses": stopped, "text": self.text}
+
+
 def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:
     return {
         "subtype": message.subtype,
@@ -180,17 +203,20 @@ def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:
 async def session(assignment: dict[str, Any], out: Path, env: dict[str, str]) -> int:
     tools: list[str] = []
     final: ResultMessage | None = None
+    transcript = Transcript()
     report: dict[str, Any] = {"errors": ["the session ended without a result"]}
     try:
         async for message in query(prompt=prompt(assignment), options=options(assignment, env)):
             if isinstance(message, SystemMessage) and message.subtype == "init":
                 tools = [str(name) for name in message.data.get("tools", ())]
+            elif isinstance(message, AssistantMessage):
+                transcript.add(message)
             elif isinstance(message, ResultMessage):
                 final = message
     except Exception as error:
         report = {"errors": [f"{type(error).__name__}: {error}"], "tools": tools}
     if final is not None:
-        report = summary_of(final, tools)
+        report = summary_of(final, tools) | transcript.facts()
     (out / "session.json").write_text(json.dumps(report), encoding="utf-8")
     structured = None if final is None else final.structured_output
     if not isinstance(structured, dict):

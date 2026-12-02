@@ -1,0 +1,187 @@
+"""A session that ends with no structured result is the model's failed attempt, not a crash."""
+
+import importlib.util
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from scripted import ScriptedSandbox, evidence_of
+
+from relay_controller.questions import classified
+from relay_controller.scripted import WorkerCrashError
+from relay_controller.worker import Assignment
+from relay_domain.results import ResultStatus
+from relay_worker import SdkWorker
+from relay_worker.agent_files import MAX_SESSION_TEXT
+from relay_worker.models import SessionFile
+from relay_worker.no_result import NEXT_TIME, ended_without_result, reason
+from relay_worker.sdk_worker import AGENT_MAIN
+
+FINISHED: dict[str, Any] = {
+    "subtype": "success",
+    "is_error": False,
+    "stop_reason": "stop_sequence",
+    "turns": 5,
+    "errors": [],
+    "api_error_status": None,
+    "responses": 5,
+    "output_limit_responses": 4,
+    "text": "I wrote the proof in notes.md",
+}
+
+
+def _session_of(**changes: Any) -> SessionFile:
+    return SessionFile.model_validate(FINISHED | changes)
+
+
+@pytest.mark.parametrize(
+    ("status", "changes", "verdict"),
+    [
+        (1, {}, True),
+        (1, {"subtype": "error_max_turns", "is_error": True, "errors": ["max turns"]}, True),
+        (1, {"subtype": "error_max_structured_output_retries", "is_error": True}, True),
+        (None, {}, False),
+        (0, {}, False),
+        (137, {}, False),
+        (3, {}, False),
+        (1, {"is_error": True}, False),
+        (1, {"is_error": None}, False),
+        (1, {"api_error_status": 529}, False),
+        (1, {"subtype": "error_max_turns", "api_error_status": 500}, False),
+        (1, {"errors": ["credit balance too low"]}, False),
+        (1, {"subtype": "error_during_execution", "is_error": True}, False),
+        (1, {"subtype": "error_max_budget_usd", "is_error": True}, False),
+        (1, {"subtype": None, "errors": ["ProcessError: exit 1"]}, False),
+    ],
+)
+def test_which_endings_are_the_models_and_which_are_crashes(
+    status: int | None, changes: dict[str, Any], verdict: bool
+) -> None:
+    assert ended_without_result(status, _session_of(**changes)) is verdict
+
+
+def test_a_process_with_no_session_record_is_a_crash() -> None:
+    assert ended_without_result(1, None) is False
+
+
+@pytest.mark.parametrize(
+    ("changes", "said"),
+    [
+        (
+            {},
+            "the session ended after 5 turns with no result; "
+            "4 of 5 responses stopped at the output limit",
+        ),
+        ({"output_limit_responses": 0}, "the session ended after 5 turns with no result"),
+        (
+            {"responses": None, "output_limit_responses": None},
+            "the session ended after 5 turns with no result",
+        ),
+        ({"turns": None, "output_limit_responses": 0}, "the session ended with no result"),
+        (
+            {"subtype": "error_max_turns", "output_limit_responses": 0},
+            "the session reached its turn limit after 5 turns with no result",
+        ),
+        (
+            {"subtype": "error_max_structured_output_retries", "output_limit_responses": 0},
+            "the session could not give a valid result after 5 turns",
+        ),
+    ],
+)
+def test_the_reason_says_what_the_record_holds_and_no_more(
+    changes: dict[str, Any], said: str
+) -> None:
+    assert reason(_session_of(**changes)) == said
+
+
+def _ends(
+    session: dict[str, Any] | None, status: int | None = 1
+) -> Callable[[Path, Path], int | None]:
+    def behave(tree: Path, out: Path) -> int | None:
+        if session is not None:
+            (out / "session.json").write_text(json.dumps(session))
+        return status
+
+    return behave
+
+
+def test_a_session_with_no_result_is_a_failed_attempt_with_its_reason_and_text(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    result = make_worker(ScriptedSandbox(_ends(FINISHED))).work(assignment)
+    assert result.status is ResultStatus.FAILED
+    assert result.summary == (
+        "the session ended after 5 turns with no result; "
+        "4 of 5 responses stopped at the output limit"
+    )
+    assert result.next_context == NEXT_TIME
+    assert result.candidate_commit is None
+    assert not classified(result).asks
+    evidence = evidence_of(tmp_path, assignment)
+    assert evidence["outcome"] == "failed"
+    assert evidence["detail"] == result.summary
+    assert evidence["session_text"] == FINISHED["text"]
+    assert (evidence["session_subtype"], evidence["stop_reason"]) == ("success", "stop_sequence")
+    assert (evidence["responses"], evidence["output_limit_responses"]) == (5, 4)
+
+
+def test_the_kept_text_is_its_last_characters_without_control_characters(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    text = "start" + "x" * 30_000 + "‮\x07line one\n\tline two"
+    make_worker(ScriptedSandbox(_ends(FINISHED | {"text": text}))).work(assignment)
+    kept = evidence_of(tmp_path, assignment)["session_text"]
+    assert len(kept) <= MAX_SESSION_TEXT
+    assert kept.endswith("line one\n\tline two")
+    assert "‮" not in kept
+    assert "\x07" not in kept
+    assert not kept.startswith("start")
+
+
+@pytest.mark.parametrize(
+    ("session", "status", "message"),
+    [
+        (None, 1, "status 1"),
+        (None, None, "killed after"),
+        ({"errors": ["ProcessError: the CLI exited"]}, 1, "status 1: ProcessError"),
+        (FINISHED | {"is_error": True, "api_error_status": 529}, 1, "status 1"),
+        (FINISHED, 137, "status 137"),
+    ],
+)
+def test_a_real_crash_stays_a_crash(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    session: dict[str, Any] | None,
+    status: int | None,
+    message: str,
+) -> None:
+    with pytest.raises(WorkerCrashError, match=message):
+        make_worker(ScriptedSandbox(_ends(session, status))).work(assignment)
+    assert evidence_of(tmp_path, assignment)["outcome"] == "crashed"
+
+
+def test_the_agent_counts_responses_that_stopped_at_the_output_limit_and_keeps_the_tail() -> None:
+    sdk = pytest.importorskip("claude_agent_sdk")
+    spec = importlib.util.spec_from_file_location("agent_main_with_sdk", AGENT_MAIN)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def said(text: str, message_id: str | None, stop: str | None) -> Any:
+        return sdk.AssistantMessage(
+            content=[sdk.TextBlock(text=text)], model="m", message_id=message_id, stop_reason=stop
+        )
+
+    transcript = module.Transcript()
+    transcript.add(said("a" * 9000, "m1", None))
+    transcript.add(said("tail of m1", "m1", "max_tokens"))
+    transcript.add(said("second", "m2", "end_turn"))
+    transcript.add(said("third", None, "max_tokens"))
+    facts = transcript.facts()
+    assert (facts["responses"], facts["output_limit_responses"]) == (3, 2)
+    assert len(facts["text"]) == MAX_SESSION_TEXT
+    assert facts["text"].endswith("second\n\nthird")

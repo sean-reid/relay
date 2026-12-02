@@ -42,6 +42,7 @@ from relay_worker.models import (
     ShownReport,
     encode_evidence,
 )
+from relay_worker.no_result import ended_without_result, failure, reason
 from relay_worker.request_journal import AttemptJournals, full_sync
 from relay_worker.sandbox import IN_DIR, Sandbox
 
@@ -297,9 +298,14 @@ class SdkWorker:
                     "sdk_usage": session.usage,
                     "stop_reason": session.stop_reason,
                     "session_subtype": session.subtype,
+                    "responses": session.responses,
+                    "output_limit_responses": session.output_limit_responses,
                 }
             if status is None:
                 raise WorkerCrashError(f"the agent was killed after {self._timeout} seconds")
+            if session is not None and ended_without_result(status, session):
+                facts |= {"detail": reason(session), "session_text": session.text}
+                return failure(session)
             if status != 0:
                 why = f": {'; '.join(session.errors)}" if session and session.errors else ""
                 raise WorkerCrashError(f"the agent exited with status {status}{why}")
