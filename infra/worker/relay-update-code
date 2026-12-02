@@ -46,6 +46,7 @@ smoke() {
   grep -q -- '--exit-when-idle' <<<"$help" || return 1
   grep -q -- '--min-uptime' <<<"$help" || return 1
   "$bin" images build --help >/dev/null 2>&1 || return 1
+  "$bin" images prune --help >/dev/null 2>&1 || return 1
   "$bin" lifecycle beat --help >/dev/null 2>&1
 }
 

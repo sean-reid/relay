@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# "check" sends a notice when /data is over 80 percent full; "prune" trims Docker's build cache while no attempt runs.
+# "check" sends a notice when /data is over 80 percent full; "prune" trims Docker's build cache and removes superseded sandbox images while no attempt runs.
 set -euo pipefail
 
 LIB=${RELAY_LIB:-/usr/local/lib/relay}
@@ -10,13 +10,21 @@ DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
 LIMIT_PERCENT=80
 NOTICE_GAP=${RELAY_NOTICE_GAP:-86400}
 KEEP_HOURS=168
+WORKER_BIN=${RELAY_WORKER_BIN:-$RELAY_DATA/current/.venv/bin/relay-worker}
 BUSY_UNITS=(relay-worker.service relay-update-code.service)
 STAMP=$RELAY_STATE_DIR/disk-notice.stamp
 
 used_percent() { df -P "$DATA_MOUNT" | awk 'NR == 2 { sub("%", "", $5); print $5 }'; }
 
+# The superseded sandbox images with their sizes; empty when no release is installed or Docker does not answer.
+superseded_images() {
+  [[ -x $WORKER_BIN ]] || return 0
+  bounded 15 "$WORKER_BIN" images list 2>/dev/null |
+    awk '$3 == "superseded" { printf "%s%s:%s %s", sep, $1, $2, $4; sep = ", " }' || true
+}
+
 check() {
-  local used now last=0
+  local used now last=0 held
   used=$(used_percent)
   ((used > LIMIT_PERCENT)) || return 0
   now=$(date +%s)
@@ -25,7 +33,8 @@ check() {
     return 0
   fi
   mkdir -p "$RELAY_STATE_DIR"
-  send_notice "relay disk is filling" "The data volume is over $LIMIT_PERCENT percent full."
+  held=$(superseded_images)
+  send_notice "relay disk is filling" "The data volume is over $LIMIT_PERCENT percent full.${held:+ Superseded sandbox images hold $held.}"
   echo "$now" >"$STAMP"
 }
 
@@ -37,6 +46,23 @@ prune() {
     return 0
   fi
   docker builder prune --force --filter "until=${KEEP_HOURS}h"
+  prune_images
+}
+
+# The installed release names the tags it needs, and update-code builds the next release's images before
+# it swaps, so nothing either release runs is removed. A failure is logged and the unit still succeeds.
+prune_images() {
+  local out line rc=0
+  if [[ ! -x $WORKER_BIN ]]; then
+    log "no release installed, not pruning images"
+    return 0
+  fi
+  out=$(bounded 300 "$WORKER_BIN" images prune 2>&1) || rc=$?
+  while IFS= read -r line; do
+    if [[ -n $line ]]; then log "images: $line"; fi
+  done <<<"$out"
+  if ((rc != 0)); then log "the image prune exited $rc"; fi
+  return 0
 }
 
 main() {
