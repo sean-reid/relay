@@ -5,13 +5,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from relay_controller.check_result import (
+    MEMORY_KILLED,
     SIGNALS,
     Executed,
     Fault,
     limit_line,
     sandbox_failed_line,
 )
-from relay_controller.checks import _is_regular
+from relay_controller.checks import is_regular
 from relay_controller.container import DockerSandbox, SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import LeanContainers
@@ -81,7 +82,7 @@ class ContainerRunner:
                 Fault.TIMED_OUT,
             )
         if finished.oom_killed:
-            return Executed(CheckOutcome.FAILED, status, "killed by the memory limit")
+            return Executed(CheckOutcome.FAILED, status, MEMORY_KILLED)
         if status in SIGNALS:
             return Executed(
                 CheckOutcome.INCONCLUSIVE,
@@ -92,7 +93,7 @@ class ContainerRunner:
             )
         if status != 0:
             return Executed(CheckOutcome.FAILED, status, f"exited with status {status}")
-        missing = [path for path in definition.required_outputs if not _is_regular(tree, path)]
+        missing = [path for path in definition.required_outputs if not is_regular(tree, path)]
         if missing:
             return Executed(
                 CheckOutcome.FAILED, 0, f"missing required outputs: {', '.join(missing)}"
