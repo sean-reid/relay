@@ -21,7 +21,8 @@ from relay_controller.main import main
 from relay_controller.scripted import ScriptedWorker, Step
 from relay_controller.worker import Assignment, Feedback
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import CheckOutcome
+from relay_domain import acceptance
+from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.local import LocalStore
@@ -246,6 +247,33 @@ def test_conflicting_candidates_are_both_kept_and_neither_is_dropped(
     candidate = store.candidate(run_id)
     assert candidate is not None
     assert [step.task_id for step in candidate.integrated] == ["api"]
+
+
+def test_a_check_with_no_local_verifier_stored_before_the_rule_never_passes(
+    store: LocalStore, submit_slice: Submit, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lean(checks: dict[str, Any]) -> None:
+        checks["checks"][1] = {
+            "id": "cli-present",
+            "adapter": "document_build",
+            "version": 1,
+            "environment": "shell@project",
+            "timeout_seconds": 30,
+        }
+
+    # Every store write path verifies the bundle, so the rule is lifted for the submit step only.
+    with monkeypatch.context() as lifted:
+        lifted.setattr(acceptance, "EXECUTABLE_ADAPTERS", frozenset(CheckAdapter))
+        run_id = submit_slice(acceptance=lean)
+    run = carry(*seam(store), run_id, scripted(), clock)
+    assert run.state is RunState.NEEDS_INPUT
+    (attempt,) = store.attempts(run_id, "cli")
+    assert (attempt.state, attempt.failure_category) == (
+        AttemptState.REJECTED,
+        FailureCategory.INFRASTRUCTURE,
+    )
+    assert attempt.checks[0].outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert states(store, run_id)["cli"] is TaskState.BLOCKED
 
 
 def test_checks_that_pass_alone_can_fail_on_the_combined_candidate(
