@@ -1,0 +1,379 @@
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_init import CHECK, manifest_of, run_init, task, write_spec
+from test_init import origin as origin
+from typer.testing import CliRunner
+
+from relay_cli.init import initialize
+from relay_cli.main import app
+from relay_cli.prepare import prepare
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.loading import load_json, load_yaml
+from repo_fixture import Repo
+
+HELD_OUT = Path(__file__).parents[3] / "fixtures" / "handoffs" / "held-out"
+HIDDEN = {
+    "id": "hidden",
+    "argv": ["sh", "checks/hidden.sh"],
+    "timeout_seconds": 30,
+    "held_out": "hidden",
+    "feedback_pattern": "case-[0-9]+: expected",
+}
+SCRIPT = "echo case-1: expected 2\nexit 1\n"
+
+
+def hold(tmp_path: Path, files: dict[str, str] | None = None) -> None:
+    for name, content in (files or {"checks/hidden.sh": SCRIPT}).items():
+        target = tmp_path / "spec" / "hidden" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+
+def held_spec(tmp_path: Path, **fields: Any) -> dict[str, Any]:
+    hold(tmp_path)
+    return {"checks": [CHECK, HIDDEN], "tasks": [task(checks=["has-reach", "hidden"])]} | fields
+
+
+def acceptance_of(out: Path) -> dict[str, Any]:
+    return {
+        check["id"]: check for check in load_json((out / "acceptance.json").read_text())["checks"]
+    }
+
+
+def test_a_spec_that_states_the_held_out_fixture_gives_its_manifests(
+    origin: Repo, tmp_path: Path
+) -> None:
+    fixture = load_yaml((HELD_OUT / "run.yaml").read_text())
+    checks = load_json((HELD_OUT / "acceptance.json").read_text())["checks"]
+    source = HELD_OUT / "heldout" / "iso-tests"
+    hold(tmp_path, {"checks/hidden.sh": (source / "checks" / "hidden.sh").read_text()})
+    spec = {
+        "project_id": fixture["project_id"],
+        "target_branch": fixture["source"]["target_branch"],
+        "publication": fixture["policy"]["publication"],
+        "deadline_hours": fixture["execution"]["deadline_hours"],
+        "checks": [
+            {k: c[k] for k in ("id", "argv", "timeout_seconds", "feedback_pattern") if k in c}
+            | ({"held_out": "hidden"} if "held_out" in c else {})
+            for c in checks
+        ],
+        "tasks": [
+            {
+                "id": t["id"],
+                "kind": t["kind"],
+                "goal": t["goal"],
+                "writable_paths": t["writable_paths"],
+                "checks": t["acceptance_checks"],
+                "tier": "standard",
+                "budget_usd": t["model_budget_usd"],
+            }
+            for t in fixture["tasks"]
+        ],
+    }
+    out, result = run_init(tmp_path, origin, **spec)
+    assert result.problems == []
+
+    made = load_yaml((out / "run.yaml").read_text())
+    for key in ("project_id", "brief", "context", "policy", "tasks", "acceptance"):
+        assert made[key] == fixture[key], key
+    assert made["execution"]["max_parallel_tasks"] == fixture["execution"]["max_parallel_tasks"]
+    expected = json.loads((HELD_OUT / "acceptance.json").read_text())
+    for check in expected["checks"]:
+        if "held_out" in check:
+            check["held_out"] = "heldout/api-held-out"
+    assert AcceptanceManifest.model_validate(
+        load_json((out / "acceptance.json").read_text())
+    ) == AcceptanceManifest.model_validate(expected)
+    assert (out / "heldout/api-held-out/checks/hidden.sh").read_bytes() == (
+        source / "checks" / "hidden.sh"
+    ).read_bytes()
+    assert prepare(out, origin.root).ready
+
+
+def test_a_held_out_handoff_goes_through_prepare_and_lists_the_files(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, origin, **held_spec(tmp_path))
+    assert result.problems == []
+    assert result.written
+    assert sorted(path.name for path in out.iterdir()) == [
+        "acceptance.json",
+        "brief.md",
+        "context.json",
+        "decisions.jsonl",
+        "heldout",
+        "run.yaml",
+    ]
+    assert (out / "heldout/hidden/checks/hidden.sh").read_text() == SCRIPT
+    check = acceptance_of(out)["hidden"]
+    assert check["held_out"] == "heldout/hidden"
+    assert check["feedback_pattern"] == "case-[0-9]+: expected"
+    assert manifest_of(out).execution.max_parallel_tasks == 1
+    prepared = prepare(out, origin.root)
+    assert prepared.problems == []
+    assert prepared.ready
+    assert prepared.index is not None
+    assert "heldout/hidden/checks/hidden.sh" in [entry.path for entry in prepared.index.files]
+
+
+def test_the_same_held_out_spec_twice_gives_identical_bytes(origin: Repo, tmp_path: Path) -> None:
+    spec = write_spec(tmp_path / "spec", **held_spec(tmp_path))
+    hold(tmp_path, {"checks/hidden.sh": SCRIPT, "checks/more.sh": "exit 0\n", "a.txt": "a\n"})
+    first, second = tmp_path / "one", tmp_path / "two"
+    assert initialize(spec, first, origin.root).problems == []
+    assert initialize(spec, second, origin.root).problems == []
+    names = sorted(path.relative_to(first) for path in first.rglob("*") if path.is_file())
+    assert names == sorted(path.relative_to(second) for path in second.rglob("*") if path.is_file())
+    assert len(names) == 8
+    for name in names:
+        assert (first / name).read_bytes() == (second / name).read_bytes()
+
+
+def test_os_noise_in_the_held_out_directory_is_left_out(origin: Repo, tmp_path: Path) -> None:
+    spec = held_spec(tmp_path)
+    (tmp_path / "spec" / "hidden" / ".DS_Store").write_bytes(b"\0")
+    out, result = run_init(tmp_path, origin, **spec)
+    assert result.problems == []
+    assert not (out / "heldout/hidden/.DS_Store").exists()
+
+
+def test_held_out_files_outside_the_spec_directory_are_refused(
+    origin: Repo, tmp_path: Path
+) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "x.sh").write_text("exit 0\n")
+    for name in ("../elsewhere", str(tmp_path / "elsewhere")):
+        fields = held_spec(tmp_path, checks=[CHECK, HIDDEN | {"held_out": name}])
+        out, result = run_init(tmp_path, origin, **fields)
+        assert any("held_out" in p or "held-out directory" in p for p in result.problems), (
+            result.problems
+        )
+        assert not out.exists()
+
+
+def test_a_held_out_directory_behind_a_symlink_is_refused(origin: Repo, tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "x.sh").write_text("exit 0\n")
+    (tmp_path / "spec").mkdir()
+    (tmp_path / "spec" / "hidden").symlink_to(tmp_path / "elsewhere")
+    fields = {"checks": [CHECK, HIDDEN], "tasks": [task(checks=["has-reach", "hidden"])]}
+    out, result = run_init(tmp_path, origin, **fields)
+    assert result.problems == [
+        "check hidden: the held-out directory hidden passes through the symlink hidden"
+    ]
+    assert not out.exists()
+
+
+def test_a_symlink_inside_the_held_out_directory_is_refused(origin: Repo, tmp_path: Path) -> None:
+    fields = held_spec(tmp_path)
+    (tmp_path / "outside.txt").write_text("private\n")
+    (tmp_path / "spec" / "hidden" / "link.txt").symlink_to(tmp_path / "outside.txt")
+    (tmp_path / "spec" / "hidden" / "linked").symlink_to(tmp_path)
+    out, result = run_init(tmp_path, origin, **fields)
+    assert result.problems == [
+        "check hidden: the held-out directory hidden holds the symlink link.txt",
+        "check hidden: the held-out directory hidden holds the symlink linked",
+    ]
+    assert not out.exists()
+
+
+def test_a_credential_named_file_is_never_held_out(origin: Repo, tmp_path: Path) -> None:
+    fields = held_spec(tmp_path)
+    (tmp_path / "spec" / "hidden" / "id_rsa").write_text("key\n")
+    out, result = run_init(tmp_path, origin, **fields)
+    assert len(result.problems) == 1
+    assert "id_rsa, which is not a plain file to hold out" in result.problems[0]
+    assert not out.exists()
+
+
+def test_an_empty_held_out_directory_is_refused(origin: Repo, tmp_path: Path) -> None:
+    fields = held_spec(tmp_path)
+    (tmp_path / "spec" / "hidden" / "checks" / "hidden.sh").unlink()
+    out, result = run_init(tmp_path, origin, **fields)
+    assert result.problems == ["check hidden: the held-out directory hidden holds no files"]
+    assert not out.exists()
+
+
+def test_a_held_out_file_that_lands_on_a_tracked_file_is_refused(
+    origin: Repo, tmp_path: Path
+) -> None:
+    fields = held_spec(tmp_path)
+    hold(tmp_path, {"src/lib.rs": "pub fn reach() {}\n"})
+    (tmp_path / "spec" / "hidden" / "checks" / "hidden.sh").unlink()
+    out, result = run_init(tmp_path, origin, **fields)
+    assert result.problems == [
+        "check hidden lands a file at src/lib.rs, which is in the source commit"
+    ]
+    assert not out.exists()
+
+
+def test_a_task_that_may_write_a_held_out_file_is_refused(origin: Repo, tmp_path: Path) -> None:
+    fields = held_spec(tmp_path, tasks=[task(writable_paths=["checks/**"], checks=["hidden"])])
+    out, result = run_init(tmp_path, origin, **fields)
+    assert result.problems == [
+        "task api may write checks/**, which covers checks/hidden.sh, held out by check hidden"
+    ]
+    assert not out.exists()
+
+
+def test_a_held_out_script_must_run_through_an_interpreter(origin: Repo, tmp_path: Path) -> None:
+    fields = held_spec(tmp_path, checks=[CHECK, HIDDEN | {"argv": ["checks/hidden.sh"]}])
+    _, result = run_init(tmp_path, origin, **fields)
+    assert any("must be run through an interpreter" in p for p in result.problems)
+
+
+def test_a_feedback_pattern_without_held_out_files_is_refused(origin: Repo, tmp_path: Path) -> None:
+    spec = {"checks": [CHECK | {"feedback_pattern": "x"}]}
+    out, result = run_init(tmp_path, origin, **spec)
+    assert any("a feedback pattern needs held-out files" in p for p in result.problems)
+    assert not out.exists()
+
+
+def test_a_refused_held_out_spec_leaves_an_existing_handoff_alone(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, origin, **held_spec(tmp_path))
+    assert result.problems == []
+    before = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    hold(tmp_path, {"src/lib.rs": "pub fn reach() {}\n"})
+    bad = write_spec(tmp_path / "spec", **held_spec(tmp_path))
+    refused = initialize(bad, out, origin.root, force=True)
+    assert refused.problems
+    assert {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".init-")]
+
+
+def test_force_replaces_the_held_out_directory_an_earlier_run_wrote(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, _ = run_init(tmp_path, origin, **held_spec(tmp_path))
+    (tmp_path / "spec" / "hidden" / "checks" / "hidden.sh").write_text("echo case-2: expected 3\n")
+    (out / "heldout/hidden/stale.sh").write_text("exit 0\n")
+    result = initialize(tmp_path / "spec" / "spec.yaml", out, origin.root, force=True)
+    assert result.problems == []
+    assert sorted(p.name for p in (out / "heldout/hidden").rglob("*") if p.is_file()) == [
+        "hidden.sh"
+    ]
+    assert (out / "heldout/hidden/checks/hidden.sh").read_text() == "echo case-2: expected 3\n"
+
+
+def test_a_symlinked_held_out_target_is_refused(origin: Repo, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    out = tmp_path / "handoff"
+    out.mkdir()
+    (out / "heldout").symlink_to(elsewhere)
+    spec = write_spec(tmp_path / "spec", **held_spec(tmp_path))
+    result = initialize(spec, out, origin.root, force=True)
+    assert result.problems == [f"{out / 'heldout'} is a symlink or not a directory"]
+    assert list(elsewhere.iterdir()) == []
+
+
+def python_repo(origin: Repo, *names: str) -> Repo:
+    for name in names:
+        origin.write(name, "x = 1\n")
+    origin.commit("add python files")
+    return origin
+
+
+ALL_PYTHON = (
+    "pyproject.toml",
+    "tests/test_a.py",
+    "conftest.py",
+    "pkg/conftest.py",
+    "pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+)
+
+
+def test_a_command_check_in_a_python_project_protects_the_test_and_config_files(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, *ALL_PYTHON)
+    out, result = run_init(tmp_path, origin)
+    assert result.problems == []
+    protected = [
+        "tests/**",
+        "pyproject.toml",
+        "conftest.py",
+        "**/conftest.py",
+        "pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+    ]
+    assert acceptance_of(out)["has-reach"]["protected_paths"] == protected
+    assert result.warnings == [
+        f"check has-reach gave no protected_paths, so init used {', '.join(protected)}"
+    ]
+    assert prepare(out, origin.root).ready
+
+
+def test_the_defaults_are_cut_to_what_the_commit_has(origin: Repo, tmp_path: Path) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    out, result = run_init(tmp_path, origin)
+    assert result.problems == []
+    assert acceptance_of(out)["has-reach"]["protected_paths"] == ["tests/**", "pyproject.toml"]
+
+
+def test_a_project_that_is_not_python_gets_no_defaults_for_a_plain_command(
+    origin: Repo, tmp_path: Path
+) -> None:
+    origin.write("tests/spec.rs", "fn main() {}\n")
+    origin.commit("add tests")
+    out, result = run_init(tmp_path, origin)
+    assert "protected_paths" not in acceptance_of(out)["has-reach"]
+    assert not [w for w in result.warnings if "protected_paths" in w]
+
+
+def test_a_held_out_check_gets_the_defaults_in_a_project_that_is_not_python(
+    origin: Repo, tmp_path: Path
+) -> None:
+    origin.write("tests/spec.rs", "fn main() {}\n")
+    origin.commit("add tests")
+    out, result = run_init(tmp_path, origin, **held_spec(tmp_path))
+    assert result.problems == []
+    assert acceptance_of(out)["hidden"]["protected_paths"] == ["tests/**"]
+    assert "protected_paths" not in acceptance_of(out)["has-reach"]
+
+
+def test_the_spec_overrides_the_default_protected_paths(origin: Repo, tmp_path: Path) -> None:
+    python_repo(origin, *ALL_PYTHON)
+    checks = [CHECK | {"protected_paths": ["pyproject.toml", "lib/**"]}]
+    out, result = run_init(tmp_path, origin, checks=checks)
+    assert result.problems == []
+    assert acceptance_of(out)["has-reach"]["protected_paths"] == ["pyproject.toml", "lib/**"]
+    assert result.warnings == []
+
+
+def test_the_spec_can_empty_the_default_protected_paths(origin: Repo, tmp_path: Path) -> None:
+    python_repo(origin, *ALL_PYTHON)
+    out, result = run_init(tmp_path, origin, checks=[CHECK | {"protected_paths": []}])
+    assert result.problems == []
+    assert "protected_paths" not in acceptance_of(out)["has-reach"]
+    assert any("protects no paths" in warning for warning in result.warnings)
+
+
+def test_the_help_text_names_the_default_protected_paths() -> None:
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["init", "--help"]).output)
+    assert "protected_paths" in " ".join(plain.split())
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_defaults_never_widen_what_a_task_may_not_write(
+    origin: Repo, tmp_path: Path, held: bool
+) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    fields = held_spec(tmp_path) if held else {}
+    fields["tasks"] = [
+        task(writable_paths=["tests/**"], checks=["hidden" if held else "has-reach"])
+    ]
+    out, result = run_init(tmp_path, origin, **fields)
+    assert result.problems == [
+        "every writable path of task api is protected by its own checks, so it could write nothing"
+    ]
+    assert not out.exists()

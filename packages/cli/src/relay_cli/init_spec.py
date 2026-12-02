@@ -69,7 +69,7 @@ class CheckSpec(Contract):
 class TaskSpec(Contract):
     id: Slug
     kind: TaskKind
-    goal: str = Field(min_length=1)
+    goal: str | None = Field(default=None, min_length=1)
     writable_paths: tuple[RelativeGlob, ...] = ()
     checks: tuple[Slug, ...] = ()
     proof_file: RelativePath | None = None
@@ -88,14 +88,20 @@ class TaskSpec(Contract):
                 raise ValueError(
                     f"task {self.id}: proof_file and theorem belong to lean_proof tasks"
                 )
-            if not self.writable_paths or not self.checks:
-                raise ValueError(f"task {self.id}: needs writable_paths and checks")
+            if not self.goal or not self.writable_paths or not self.checks:
+                raise ValueError(f"task {self.id}: needs a goal, writable_paths and checks")
             return self
         if self.proof_file is None or self.theorem is None:
             raise ValueError(f"task {self.id}: a lean_proof task needs proof_file and theorem")
         if len(self.id) > 63 - max(len(name) for name in PROOF_SUFFIXES) - 1:
             raise ValueError(f"task {self.id}: the id is too long to name its Lean checks")
         return self
+
+    @property
+    def goal_text(self) -> str:
+        if self.goal:
+            return self.goal
+        return f"Replace the sorry in {self.proof_file} with a proof of {self.theorem}, leaving the statement as given."
 
     @property
     def writable(self) -> tuple[str, ...]:

@@ -182,7 +182,7 @@ def _manifest(
             item["depends_on"] = list(task.depends_on)
         item |= {
             "environment": environment(task.kind),
-            "goal": task.goal,
+            "goal": task.goal_text,
             "writable_paths": list(task.writable),
             "model_budget_usd": format_usd(task.budget),
             "route_policy": route_policy(task.kind, task.tier),

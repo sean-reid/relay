@@ -298,9 +298,7 @@ def test_checks_beyond_commands_are_refused_by_name(
     assert not out.exists()
 
 
-def test_a_proof_task_without_its_file_and_theorem_is_refused(
-    origin: Repo, tmp_path: Path
-) -> None:
+def test_a_proof_task_without_its_file_and_theorem_is_refused(origin: Repo, tmp_path: Path) -> None:
     _, result = run_init(tmp_path, origin, tasks=[task(kind="lean_proof")])
     assert any("needs proof_file and theorem" in problem for problem in result.problems)
 
