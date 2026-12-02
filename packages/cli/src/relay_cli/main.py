@@ -12,6 +12,7 @@ import typer
 
 from relay_cli.config import ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
+from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
 from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_cli.prepare import prepare as prepare_bundle
@@ -72,6 +73,34 @@ app.command()(answer)
 app.command()(pause)
 app.command()(resume)
 app.command()(cancel)
+
+
+@app.command("init")
+def init_handoff(
+    spec: Annotated[Path, typer.Argument(help="YAML file stating the tasks, checks and brief.")],
+    out: Annotated[Path, typer.Option(help="Directory to write the handoff into.")],
+    repo: Annotated[Path, typer.Option(help="Checkout the handoff refers to.")] = Path(),
+    force: Annotated[
+        bool,
+        typer.Option(help="Write into a directory that is not empty, replacing only init's files."),
+    ] = False,
+) -> None:
+    """Write a handoff directory from a spec. Reads the checkout, writes only into --out."""
+    if not spec.is_file():
+        typer.echo(f"{spec} is not a file", err=True)
+        raise typer.Exit(2)
+    try:
+        result = initialize(spec, out, repo, force)
+    except OSError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
+    for warning in result.warnings:
+        typer.echo(f"warning: {warning}", err=True)
+    for problem in result.problems:
+        typer.echo(f"problem: {problem}", err=True)
+    if result.problems:
+        raise typer.Exit(1)
+    typer.echo(f"wrote {out}; next: agentctl prepare {out}")
 
 
 @app.command()
