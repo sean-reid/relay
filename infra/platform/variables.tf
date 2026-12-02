@@ -237,7 +237,7 @@ variable "worker_data_volume_gb" {
 
   validation {
     condition     = var.worker_data_volume_gb == floor(var.worker_data_volume_gb) && var.worker_data_volume_gb >= 64 && var.worker_data_volume_gb <= 500
-    error_message = "worker_data_volume_gb must be a whole number from 64 to 500; a volume cannot shrink."
+    error_message = "worker_data_volume_gb must be a whole number from 64 to 500."
   }
 }
 
