@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -109,9 +110,10 @@ def test_the_command_writes_the_handoff_and_prints_the_next_step(
 def test_the_help_text_says_what_the_command_does() -> None:
     done = CliRunner().invoke(app, ["init", "--help"])
     assert done.exit_code == 0
-    assert "Write a handoff directory from a spec" in done.output
-    assert "--out" in done.output
-    assert "--force" in done.output
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", done.output)
+    assert "Write a handoff directory from a spec" in plain
+    assert "--out" in plain
+    assert "--force" in plain
 
 
 def test_a_spec_that_states_the_local_slice_gives_its_manifests(
