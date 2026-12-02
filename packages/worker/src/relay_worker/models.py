@@ -23,13 +23,12 @@ ReportedKind = Literal[
     QuestionKind.CONFLICT,
     QuestionKind.SCOPE,
     QuestionKind.DEPENDENCY,
-    QuestionKind.BUDGET,
     QuestionKind.OTHER,
 ]
 
 
 class ReportedQuestion(AskedQuestion):
-    """A question the agent may ask the owner, of a kind that is a decision."""
+    """A question the schema offers the agent: only kinds that are a decision for the owner."""
 
     kind: ReportedKind
 
@@ -45,6 +44,13 @@ class Report(Contract):
     uncertainties: tuple[str, ...]
     proposed_decisions: tuple[ProposedDecision, ...]
     next_context: str
+    questions: tuple[AskedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
+
+
+class ShownReport(Report):
+    """The report as the schema shows it to the agent. A report is read with every kind, so a
+    question of a kind not offered is dropped by the controller, never a reason to crash."""
+
     questions: tuple[ReportedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
 
 

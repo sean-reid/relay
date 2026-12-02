@@ -15,7 +15,7 @@ from scripted import REPORT, ScriptedSandbox, writes
 from bundle_fixture import Bundle
 from records_fixture import T0, damage, make_task, move, submit_run
 from relay_controller.feedback import EARLIER_ENTRY
-from relay_controller.questions import blocked_question
+from relay_controller.questions import blocked_question, classified
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Answered, Assignment, Feedback
 from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind
@@ -171,12 +171,13 @@ def test_the_prompt_says_when_to_ask_and_when_not_to(
         "feedback contradicts the brief",
         "Never pick a side in a conflict between a check and the brief",
         "stop with status blocked and one or more questions",
-        "conflict, scope, dependency, budget, or other",
+        "conflict, scope, dependency, or other",
         "at least two alternatives",
         "Each alternative is an entry in choices",
         "short label of at most 80 characters, six entries at most",
         "one per line, starting with the same label",
         "Never leave the alternatives only in the text",
+        "A spent model budget ends the attempt, so do not ask for more",
     ):
         assert said in text
 
@@ -249,17 +250,21 @@ def test_the_report_schema_offers_no_stuck_kind(
     (call,) = sandbox.calls
     sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
     kinds = sent.result_schema["$defs"]["ReportedQuestion"]["properties"]["kind"]["enum"]
-    assert kinds == ["conflict", "scope", "dependency", "budget", "other"]
+    assert kinds == ["conflict", "scope", "dependency", "other"]
     assert "stuck" not in json.dumps(sent.result_schema)
 
 
-def test_a_report_that_uses_the_stuck_kind_is_invalid_like_any_malformed_one(
+def test_a_report_that_uses_the_stuck_kind_is_a_counted_give_up_not_a_crash(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
     stuck = {"kind": "stuck", "text": "Keep going?", "choices": ["Yes", "No"]}
     sandbox = ScriptedSandbox(writes(BLOCKED | {"questions": [stuck]}))
-    with pytest.raises(WorkerCrashError, match=r"result\.json is invalid"):
-        make_worker(sandbox).work(assignment)
+    result = make_worker(sandbox).work(assignment)
+    assert [q.kind for q in result.questions] == [QuestionKind.STUCK]
+    stored = classified(result)
+    assert (stored.status, stored.reported_status) == (ResultStatus.FAILED, ResultStatus.BLOCKED)
+    assert (stored.questions, stored.unsent) == ((), ("Keep going?",))
+    assert not stored.asks
 
 
 def test_a_blocked_report_without_questions_is_still_accepted(
