@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from bundle_fixture import Bundle
 from relay_domain.advice import TierEstimate
@@ -199,5 +200,5 @@ def test_the_answers_become_one_estimate_per_task_and_tier() -> None:
 
 @pytest.mark.parametrize("bad", [0, 1])
 def test_a_question_without_a_task_part_is_not_an_estimate(bad: int) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError):
         estimates(advice_of(NoulAnswer(id=("small-code@1", "/top-code@1")[bad], noul=0.5)))
