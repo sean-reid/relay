@@ -200,10 +200,13 @@ def machine(
 
 @pytest.fixture
 def submit(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
-    """Submit the first task of the local-slice handoff alone, as of the machine's start."""
+    """Submit the first task of the local-slice handoff alone, as of the machine's start.
+
+    A test that carries the run on the real clock passes `at`, or the run is past its deadline.
+    """
     repo = init_repo(tmp_path / "project")
 
-    def named(name: str, environment: str = "shell@project") -> str:
+    def named(name: str, environment: str = "shell@project", at: datetime = NOVEMBER) -> str:
         def only_the_first(run: dict[str, Any]) -> None:
             run["project_id"] = f"loop-{name}"
             run["tasks"] = run["tasks"][:1]
@@ -212,7 +215,7 @@ def submit(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
         def only_its_check(checks: dict[str, Any]) -> None:
             checks["checks"] = checks["checks"][:1]
 
-        return submit_local_slice(repo, store, only_the_first, only_its_check, NOVEMBER)
+        return submit_local_slice(repo, store, only_the_first, only_its_check, at)
 
     return named
 
