@@ -292,6 +292,17 @@ variable "broker_handler" {
   default     = "relay_broker.handler.handle"
 }
 
+variable "routing_repositories" {
+  description = "Repositories, each owner/name, whose runs are sent to the classification service for advice when they are submitted. A run of any other repository sends nothing. Empty by default. The advice is stored with the run and does not change how it is routed."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for name in var.routing_repositories : can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", name))])
+    error_message = "Each routing repository must be owner/name."
+  }
+}
+
 variable "broker_repositories" {
   description = "First value of /relay/config/broker_repositories, the repositories the GitHub token function may issue tokens for, each owner/name, joined by commas. Empty is stored as a single comma, since a parameter cannot be empty, and refuses every request. The owner edits the parameter by hand afterwards and this variable is ignored; the function reads it on every request, so an edit needs no deploy. The function's limits (one token per run per 10 minutes, 10 per hour in all) are not a bound against the worker machine: its role can write run records, so a caller with that role can forge publishing runs and is bounded only by this list and the hourly limit."
   type        = list(string)
