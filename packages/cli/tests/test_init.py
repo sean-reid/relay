@@ -543,3 +543,110 @@ def test_the_repository_comes_from_the_remote(remote: str, name: str | None) -> 
 def test_two_wildcard_segments_and_anything_after_a_double_star_count_as_overlap() -> None:
     assert paths_overlap("a*/x", "*b/x")
     assert paths_overlap("src/**/x.py", "src/y/z.rs")
+
+
+PINNED_RUN = """\
+schema_version: '1.0'
+project_id: project
+source:
+  repository: acme/project
+  commit: {commit}
+  target_branch: main
+brief: brief.md
+context: context.json
+policy:
+  project_profile: personal-standard@1
+  autonomy: routine_choices
+  publication: on_request
+  scope_changes: ask_owner
+  theorem_meaning_changes: ask_owner
+budget:
+  total_usd: '6.80'
+  model_usd: '4.80'
+  compute_usd: '0.50'
+  other_usd: '0.50'
+  verification_model_reserve_usd: '0.80'
+execution:
+  max_parallel_tasks: 1
+  deadline_hours: 168
+tasks:
+- id: a
+  kind: code
+  environment: shell@project
+  goal: Do the a work.
+  writable_paths:
+  - a/**
+  model_budget_usd: '3.00'
+  route_policy: standard-code@1
+  acceptance_checks:
+  - has-reach
+- id: b
+  kind: documentation
+  depends_on:
+  - a
+  environment: shell@project
+  goal: Do the b work.
+  writable_paths:
+  - b/**
+  model_budget_usd: '1.00'
+  route_policy: grounded-writing@1
+  acceptance_checks:
+  - has-reach
+acceptance:
+  checks_manifest: acceptance.json
+  require_all_tasks: true
+  require_integrated_candidate_checks: true
+  require_complete_audit: true
+"""
+PINNED_ACCEPTANCE = """\
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "has-reach",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": [
+        "grep",
+        "-q",
+        "reach",
+        "src/lib.rs"
+      ],
+      "timeout_seconds": 30
+    }
+  ]
+}
+"""
+PINNED_CONTEXT = """\
+{
+  "schema_version": "1.0",
+  "tasks": {
+    "a": [
+      {
+        "path": "src/lib.rs",
+        "sha256": "452d0a6a637901b96cd95f36922e3e3885a0e04d5e3e066e4743f0be9dd779cc"
+      }
+    ],
+    "b": []
+  }
+}
+"""
+
+
+def test_a_command_only_spec_keeps_the_bytes_it_always_gave(origin: Repo, tmp_path: Path) -> None:
+    tasks = [task("a", context=["src/lib.rs"], tier="standard"), task("b", kind="documentation")]
+    tasks[1]["depends_on"] = ["a"]
+    out, result = run_init(tmp_path, origin, tasks=tasks)
+    assert result.problems == []
+    assert sorted(path.name for path in out.iterdir()) == [
+        "acceptance.json",
+        "brief.md",
+        "context.json",
+        "decisions.jsonl",
+        "run.yaml",
+    ]
+    commit = origin.git("rev-parse", "HEAD")
+    assert (out / "run.yaml").read_text() == PINNED_RUN.format(commit=commit)
+    assert (out / "acceptance.json").read_text() == PINNED_ACCEPTANCE
+    assert (out / "context.json").read_text() == PINNED_CONTEXT
