@@ -1,24 +1,21 @@
 """A prepared handoff directory, read without writing to it."""
 
 import hashlib
+import stat
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 from relay_controller.held_out import HeldOutFiles, collect
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.bundle import (
-    INDEX_FILE,
-    RUN_FILE,
-    SOURCE_BUNDLE_FILE,
-    SOURCE_FILE,
-    BundleIndex,
-    SourceRecord,
-    content_hash,
-)
-from relay_domain.loading import explain, load_json, load_yaml
+from relay_domain.bundle import INDEX_FILE, SOURCE_BUNDLE_FILE, BundleIndex, content_hash
+from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
+from relay_store.verify import input_problems
+
+REPORT_FILES = ("preflight.md", "preflight.json")
+OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
 
 
 class NotReadyError(Exception):
@@ -41,46 +38,82 @@ class Handoff:
         return self.directory / SOURCE_BUNDLE_FILE
 
 
-def _text(path: Path) -> str:
+def _plain_file(directory: Path, relative: str) -> Path:
+    """The file at `relative` inside `directory`, reached through no symlink."""
+    path = PurePosixPath(relative)
+    if path.is_absolute() or ".." in path.parts or not path.parts:
+        raise NotReadyError(f"{relative} is not a path inside the handoff")
+    found = directory
+    for part in path.parts:
+        found = found / part
+        try:
+            mode = found.lstat().st_mode
+        except OSError as error:
+            raise NotReadyError(f"{relative} is missing") from error
+        if stat.S_ISLNK(mode):
+            raise NotReadyError(f"{relative} goes through a symlink")
+    if not stat.S_ISREG(mode):
+        raise NotReadyError(f"{relative} is not a regular file")
+    return found
+
+
+def _read(directory: Path, relative: str) -> bytes:
     try:
-        return path.read_text(encoding="utf-8")
+        return _plain_file(directory, relative).read_bytes()
     except OSError as error:
-        raise NotReadyError(f"{path.name}: {error.strerror or error}") from error
+        raise NotReadyError(f"{relative}: {error.strerror or error}") from error
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _unchanged(directory: Path, path: str, sha256: str) -> bool:
-    full = directory / path
+def _sha256(directory: Path, relative: str) -> str:
+    digest = hashlib.sha256()
     try:
-        return full.is_file() and not full.is_symlink() and _sha256(full) == sha256
-    except OSError:
-        return False
+        with _plain_file(directory, relative).open("rb") as handle:
+            while chunk := handle.read(1 << 20):
+                digest.update(chunk)
+    except OSError as error:
+        raise NotReadyError(f"{relative}: {error.strerror or error}") from error
+    return digest.hexdigest()
+
+
+def _listed_only(directory: Path, listed: set[str]) -> None:
+    """Every entry in the directory is a listed file, a report, or noise; none is a symlink."""
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory).as_posix()
+        if path.is_symlink():
+            raise NotReadyError(f"{relative} is a symlink")
+        if path.is_dir() or path.name in OS_NOISE:
+            continue
+        if relative not in listed and relative not in (INDEX_FILE, *REPORT_FILES):
+            raise NotReadyError(f"{relative} is not in {INDEX_FILE}; run prepare")
 
 
 def load_handoff(directory: Path) -> Handoff:
-    """The handoff in `directory`, if `prepare` has made it ready and nothing changed since."""
+    """The handoff in `directory`, if `prepare` made it ready and nothing changed since.
+
+    Every listed file is checked against its hash before any is read for its content, and
+    then the store's own pre-queue checks run over them.
+    """
+    directory = directory.resolve()
     if not directory.is_dir():
         raise NotReadyError(f"{directory} is not a directory")
     try:
-        manifest = RunManifest.model_validate(load_yaml(_text(directory / RUN_FILE)))
-        index = BundleIndex.model_validate(load_json(_text(directory / INDEX_FILE)))
-        source = SourceRecord.model_validate(load_json(_text(directory / SOURCE_FILE)))
-        acceptance = AcceptanceManifest.model_validate(
-            load_json(_text(directory / manifest.acceptance.checks_manifest))
-        )
+        index = BundleIndex.model_validate(load_json(_read(directory, INDEX_FILE).decode()))
     except (ValueError, yaml.YAMLError) as error:
-        raise NotReadyError(explain(error)) from error
-    if source.commit != manifest.source.commit:
-        raise NotReadyError(f"{SOURCE_FILE} pins a different commit than {RUN_FILE}; run prepare")
+        raise NotReadyError(f"{INDEX_FILE}: {explain(error)}") from error
     if content_hash(index.files) != index.content_sha256:
         raise NotReadyError(f"{INDEX_FILE} does not match its own file list; run prepare")
     for entry in index.files:
-        if not _unchanged(directory, entry.path, entry.sha256):
-            raise NotReadyError(f"{entry.path} is missing or changed since prepare")
-    if SOURCE_BUNDLE_FILE not in {entry.path for entry in index.files}:
-        raise NotReadyError(f"{INDEX_FILE} does not list {SOURCE_BUNDLE_FILE}; run prepare")
+        if _sha256(directory, entry.path) != entry.sha256:
+            raise NotReadyError(f"{entry.path} changed since prepare")
+    _listed_only(directory, {entry.path for entry in index.files})
+    manifest, problems = input_problems(index, lambda name: _read(directory, name))
+    if manifest is None or problems:
+        raise NotReadyError("; ".join(problems))
+    try:
+        acceptance = AcceptanceManifest.model_validate(
+            load_json(_read(directory, manifest.acceptance.checks_manifest).decode())
+        )
+    except ValueError as error:
+        raise NotReadyError(f"acceptance: {explain(error)}") from error
     held = collect(acceptance, index, lambda path: directory / path)
     return Handoff(directory, manifest, acceptance, held)
