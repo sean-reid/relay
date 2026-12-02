@@ -343,3 +343,17 @@ def test_old_leftovers_are_swept_and_fresh_ones_are_not(store: LocalStore, bundl
     assert fresh.is_dir()
     assert store.run(run.run_id) == run
     assert store.existing("key-1", run.input_revision) == run
+
+
+@pytest.mark.parametrize("adapter", ["document_build", "claim_map"])
+def test_a_check_no_adapter_can_run_is_refused_at_upload(
+    store: LocalStore, bundle: Bundle, adapter: str
+) -> None:
+    checks = json.loads(bundle.files["acceptance.json"])
+    next(item for item in checks["checks"] if item["id"] == "docs-build")["adapter"] = adapter
+    bundle.files["acceptance.json"] = json.dumps(checks).encode()
+    with pytest.raises(UploadError) as refused:
+        store.finalize(bundle.upload(store))
+    assert refused.value.problems == [
+        f"check docs-build uses the {adapter} adapter, which nothing can run; use a command check"
+    ]

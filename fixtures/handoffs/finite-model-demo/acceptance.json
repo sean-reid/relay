@@ -48,18 +48,22 @@
     },
     {
       "id": "docs-build",
-      "adapter": "document_build",
+      "adapter": "command",
       "version": 1,
       "environment": "shell@project",
+      "argv": ["sh", "-c", "test -s paper/main.pdf"],
       "timeout_seconds": 900,
+      "protected_paths": ["tests/**"],
       "required_outputs": ["paper/main.pdf"]
     },
     {
       "id": "claim-map",
-      "adapter": "claim_map",
+      "adapter": "command",
       "version": 1,
       "environment": "shell@project",
-      "timeout_seconds": 300
+      "argv": ["sh", "-c", "test -s docs/claims.md"],
+      "timeout_seconds": 300,
+      "protected_paths": ["tests/**"]
     }
   ]
 }

@@ -23,6 +23,7 @@ from relay_domain.milestones import MAX_MILESTONES, Milestone, milestone_problem
 from relay_domain.money import Usd
 
 PLATFORM_WORKER_CEILING = 6
+PROJECT_PROFILE = "personal-standard@1"
 
 
 class TaskKind(StrEnum):

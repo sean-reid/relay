@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from relay_domain.base import Contract
 from relay_domain.events import EntityKind, Event
 from relay_domain.states import RunState
+from relay_store import report_advice
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import FAILED, UNAVAILABLE, EvidenceStore
 from relay_store.inputs import Inputs
@@ -50,6 +51,7 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
             for task in manifest.tasks
         ],
         "candidate": _dump(candidate),
+        "advice": report_advice.view(records, run.run_id),
         "pull_request": pull_request(records.events(run.run_id)),
         "inputs": inputs.index(run.input_revision).model_dump(mode="json"),
         "events": [event.model_dump(mode="json") for event in records.events(run.run_id)],
@@ -195,6 +197,11 @@ def render(
         "",
         *_attempt_lines(report["tasks"], cell),
         *_candidate_lines(report["candidate"], line),
+        *(
+            report_advice.lines(report["advice"], _local)
+            if safe is None and "advice" in report
+            else []
+        ),
         "## Inputs",
         "",
         "| File | Bytes | sha256 |",

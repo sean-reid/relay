@@ -3161,6 +3161,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "mangum" },
     { name = "relay-domain" },
+    { name = "relay-routing" },
     { name = "relay-store" },
 ]
 
@@ -3176,6 +3177,7 @@ requires-dist = [
     { name = "mangum", specifier = "==0.22.0" },
     { name = "relay-auth", marker = "extra == 'serve'", editable = "packages/auth" },
     { name = "relay-domain", editable = "packages/domain" },
+    { name = "relay-routing", editable = "packages/routing" },
     { name = "relay-store", editable = "packages/store" },
     { name = "uvicorn", marker = "extra == 'serve'", specifier = "==0.54.0" },
 ]

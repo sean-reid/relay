@@ -3,7 +3,7 @@
 Keys, all strings in `pk` and `sk`:
 
     RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, PUBLISH, SUMMARY,
-                      QUESTION#<id>, EVENT#<sequence>
+                      ADVICE, QUESTION#<id>, EVENT#<sequence>
     KEY#<sha256 key>  CLAIM
 
 The RUN item also holds `gsi1pk` and `gsi1sk`, which place it in the index `gsi1` that lists runs
@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from relay_domain.advice import AdviceRecord
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.manifest import RunManifest
@@ -26,7 +27,13 @@ from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import dynamo_listing, dynamo_questions, dynamo_requests, dynamo_summary
+from relay_store import (
+    dynamo_advice,
+    dynamo_listing,
+    dynamo_questions,
+    dynamo_requests,
+    dynamo_summary,
+)
 from relay_store.budget import clip
 from relay_store.claims import Claim, conflict_message
 from relay_store.dynamo_io import (
@@ -330,6 +337,12 @@ class DynamoRecords:
         self, question: Question, answer: str, actor: Actor, at: datetime
     ) -> Question:
         return dynamo_questions.answer(self, question, answer, actor, at)
+
+    def save_advice(self, advice: AdviceRecord) -> bool:
+        return dynamo_advice.save(self, advice)
+
+    def advice(self, run_id: str) -> AdviceRecord | None:
+        return dynamo_advice.get(self, run_id)
 
     def save_summary(self, summary: RunSummary) -> None:
         dynamo_summary.save(self.client, self.table_name, summary, self._deadline())

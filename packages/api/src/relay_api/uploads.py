@@ -9,13 +9,17 @@ from fastapi import APIRouter, Header, Response
 from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter, ValidationError
 
+from relay_api.advice import MIN_REMAINING_SECONDS, WRITE_SECONDS, BriefError
 from relay_api.deps import Owner, Stores
 from relay_api.errors import ApiError
 from relay_domain.base import Contract
-from relay_domain.bundle import BundleIndex
+from relay_domain.bundle import BRIEF_FILE, BundleIndex
 from relay_domain.events import Actor, ActorKind
 from relay_domain.identifiers import RelativePath, Sha256
-from relay_domain.runs import IdempotencyKey
+from relay_domain.manifest import RunManifest
+from relay_domain.runs import IdempotencyKey, RunRecord
+from relay_routing.wording import MAX_BRIEF_BYTES
+from relay_store.budget import remaining, request_budget
 from relay_store.errors import (
     IdempotencyConflictError,
     StoreError,
@@ -117,7 +121,41 @@ def queue_run(
     queued = _submit(body, stores, owner, key)
     if queued.created:
         stores.nudge()
+        _advise(stores, queued.run)
     return _answer(queued)
+
+
+def _advise(stores: Stores, run: RunRecord) -> None:
+    """Ask for and store the run's routing advice, on top of the submit: at most 4 s to ask and
+    2 s to store, and only while the request has 6 s of its budget left. The worker is already
+    nudged, and whatever happens here, the submit goes on."""
+    if stores.advisor is None:
+        return
+    try:
+        left = remaining()
+        if left is not None and left < MIN_REMAINING_SECONDS:
+            LOG.info("no routing advice for %s: the request has %.1f s left", run.run_id, left)
+            return
+        record = stores.advisor.advise(run.run_id, run.repository, lambda: _inputs(stores, run))
+        left = remaining()
+        seconds = WRITE_SECONDS if left is None else min(WRITE_SECONDS, left)
+        if seconds > 0:
+            with request_budget(seconds):
+                stores.records.save_advice(record)
+    except Exception as error:
+        LOG.warning("could not store routing advice for %s: %s", run.run_id, type(error).__name__)
+
+
+def _inputs(stores: Stores, run: RunRecord) -> tuple[RunManifest, bytes]:
+    manifest = stores.inputs.manifest(run.input_revision)
+    if manifest.brief != BRIEF_FILE:
+        raise BriefError
+    try:
+        path = stores.inputs.input_file(run.input_revision, BRIEF_FILE)
+        with path.open("rb") as brief:
+            return manifest, brief.read(MAX_BRIEF_BYTES)
+    except (OSError, StoreError) as error:
+        raise BriefError from error
 
 
 def _submit(body: RunRequest, stores: Stores, owner: Owner, key: str) -> Submission:

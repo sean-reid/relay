@@ -50,7 +50,7 @@ tasks:
     kind: documentation
     depends_on: [rust-implementation, lean-proof]
     environment: shell@project
-    goal: "Document the API and explain the checked lemma and its assumptions."
+    goal: "Document the API and explain the checked lemma and its assumptions. Leave paper/main.pdf and docs/claims.md in the tree, each non-empty."
     writable_paths: ["docs/**", "paper/**"]
     model_budget_usd: "2.00"
     route_policy: grounded-writing@1

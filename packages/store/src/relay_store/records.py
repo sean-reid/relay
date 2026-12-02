@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
+from relay_domain.advice import AdviceRecord
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.identifiers import RUN_ID_PATTERN
@@ -161,6 +162,21 @@ class Records(Protocol):
 
         Raises AlreadyAnsweredError if the stored one is answered, StaleVersionError if its
         version differs from the one read, and UnknownQuestionError if there is none.
+        """
+        ...
+
+    def save_advice(self, advice: AdviceRecord) -> bool:
+        """Store the routing advice of a run that exists, once.
+
+        Returns False and changes nothing if the run has advice already. Raises UnknownRunError
+        if the run does not exist.
+        """
+        ...
+
+    def advice(self, run_id: str) -> AdviceRecord | None:
+        """The run's routing advice, or None if it has none.
+
+        Raises DamagedAdviceError if the stored record does not load.
         """
         ...
 
