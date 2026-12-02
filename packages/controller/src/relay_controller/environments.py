@@ -1,11 +1,11 @@
 """The environments a task or check names: each selects a sandbox image and its limits."""
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from relay_controller.container import DockerSandbox, build_image
+from relay_controller.container import DockerSandbox, build_image, check_variables
 from relay_controller.dockerio import IMAGES
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
@@ -24,6 +24,10 @@ class Environment:
     home_size: str
     max_output_bytes: int = 256 << 20
     build_seconds: int = 1800
+    env: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        check_variables(self.env)
 
 
 ENVIRONMENTS: dict[str, Environment] = {
@@ -76,6 +80,7 @@ class Sandboxes:
                 home_size=spec.home_size,
                 max_bytes=spec.max_output_bytes,
                 labels=self._labels,
+                variables=spec.env,
             )
         return self._built[name]  # type: ignore[no-any-return]
 
