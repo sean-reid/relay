@@ -3,6 +3,7 @@
 set -uo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
+sandbox
 
 cd "$WORKER_DIR" || exit 1
 
@@ -39,5 +40,42 @@ check "the failsafe has a timer" test -f relay-failsafe.timer
 check "the metadata block runs after Docker and again when it restarts" grep -qx 'PartOf=docker.service' relay-imds-block.service
 check "the metadata block is enabled by bootstrap" grep -q 'relay-imds-block.service' bootstrap.sh
 check "the metadata block is installed by the host sync" grep -q 'relay-imds-block)' relay-sync-host
+
+# Runs the worker's ExecStartPre lines in order, with the scripts under test, and stops at the
+# first failure the way systemd does; the loop starts only when every one succeeded.
+fake chronyc <<<'exit 0'
+fake iptables <<'EOF2'
+[[ -f $T/no-chain ]] && exit 1
+case $1 in
+  -C) [[ -f $T/rule ]] ;;
+  -I) echo "$*" >>"$T/rule" ;;
+esac
+EOF2
+start_worker() {
+  local line cmd
+  while IFS= read -r line; do
+    cmd=${line#*=}
+    cmd=${cmd#+}
+    cmd=${cmd/\/usr\/local\/sbin\//$WORKER_DIR\/}
+    cmd=${cmd/\/usr\/bin\/chronyc/chronyc}
+    # shellcheck disable=SC2086
+    $cmd || return 1
+  done < <(grep '^ExecStartPre=' relay-worker.service)
+  touch "$T/loop-started"
+}
+
+check "the worker orders itself after the metadata block" grep -qE '^After=.*\brelay-imds-block.service\b' relay-worker.service
+check "the worker wants the metadata block" grep -qE '^Wants=.*\brelay-imds-block.service\b' relay-worker.service
+check "the worker runs the rule script as root before the loop" grep -qx 'ExecStartPre=+/usr/local/sbin/relay-imds-block' relay-worker.service
+check "the rule script runs before the clock wait" test \
+  "$(grep -n 'relay-imds-block$' relay-worker.service | cut -d: -f1)" -lt "$(grep -n 'chronyc' relay-worker.service | cut -d: -f1)"
+start_worker
+check "the loop starts when the rule goes in" test -f "$T/loop-started"
+check "the rule is in place when the loop starts" grep -q -- '-d 169.254.169.254 -j DROP' "$T/rule"
+rm -f "$T/loop-started" "$T/rule"
+touch "$T/no-chain"
+start_worker
+check "a failing rule script fails the start" test $? -ne 0
+check "a failing rule script keeps the loop from starting" test ! -f "$T/loop-started"
 
 finish
