@@ -22,6 +22,7 @@ from relay_controller.scripted import ScriptedWorker, Step
 from relay_controller.worker import Assignment, Feedback
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
+from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.local import LocalStore
@@ -209,7 +210,15 @@ def test_crashes_past_the_allowance_fail_the_task(
 def test_a_blocked_worker_leaves_the_run_waiting_for_its_owner(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
-    blocked = Step(status=ResultStatus.BLOCKED, summary="which spelling of reach?")
+    blocked = Step(
+        status=ResultStatus.BLOCKED,
+        summary="which spelling of reach?",
+        questions=(
+            AskedQuestion(
+                kind=QuestionKind.OTHER, text="Which spelling?", choices=("reach", "reaches")
+            ),
+        ),
+    )
     run_id = submit_slice()
     run = carry(*seam(store), run_id, scripted(altered(api=(blocked,))), clock)
     assert run.state is RunState.NEEDS_INPUT
@@ -324,7 +333,15 @@ def test_the_command_reports_where_the_run_ended(
 def test_worker_text_in_a_rationale_cannot_break_the_history_table(
     store: LocalStore, submit_slice: Submit, clock: Clock
 ) -> None:
-    blocked = Step(status=ResultStatus.BLOCKED, summary="spell it a | b\nor c")
+    blocked = Step(
+        status=ResultStatus.BLOCKED,
+        summary="spell it a | b\nor c",
+        questions=(
+            AskedQuestion(
+                kind=QuestionKind.OTHER, text="Which spelling?", choices=("reach", "reaches")
+            ),
+        ),
+    )
     run_id = submit_slice()
     carry(*seam(store), run_id, scripted(altered(api=(blocked,))), clock)
     text = render(built(store, run_id))

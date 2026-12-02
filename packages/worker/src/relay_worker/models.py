@@ -29,7 +29,7 @@ ReportedKind = Literal[
 
 
 class ReportedQuestion(AskedQuestion):
-    """A question the agent may ask: every kind but `stuck`, which is not a decision."""
+    """A question the agent may ask the owner, of a kind that is a decision."""
 
     kind: ReportedKind
 

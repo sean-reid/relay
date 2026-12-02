@@ -173,7 +173,7 @@ def test_the_prompt_says_when_to_ask_and_when_not_to(
         "stop with status blocked and one or more questions",
         "conflict, scope, dependency, budget, or other",
         "at least two alternatives",
-        "each alternative is an entry in choices",
+        "Each alternative is an entry in choices",
         "short label of at most 80 characters, six entries at most",
         "one per line, starting with the same label",
         "Never leave the alternatives only in the text",
@@ -237,7 +237,7 @@ def test_the_report_schema_tells_the_agent_that_alternatives_are_choices(
     make_worker(sandbox).work(assignment)
     (call,) = sandbox.calls
     sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
-    choices = sent.result_schema["$defs"]["AskedQuestion"]["properties"]["choices"]
+    choices = sent.result_schema["$defs"]["ReportedQuestion"]["properties"]["choices"]
     assert "Alternatives are never left only in the text" in choices["description"]
 
 

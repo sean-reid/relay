@@ -89,7 +89,7 @@ def test_the_proof_note_comes_before_the_feedback_the_notes_the_answers_and_the_
         "statement: changed",
         "the statement uses a coercion",
         "May I add a lemma?",
-        "Ask the owner only when",
+        "Ask the owner only for a decision",
     ):
         assert note < text.index(later), later
 

@@ -263,6 +263,10 @@ def test_the_report_is_a_task_result_without_its_commit() -> None:
     assert set(Report.model_fields) == set(TaskResult.model_fields) - {
         "candidate_commit",
         "artifacts",
+        "flagged",
+        "budget_spent",
     }
     for name, field in Report.model_fields.items():
+        if name == "questions":
+            continue
         assert field.annotation == TaskResult.model_fields[name].annotation
