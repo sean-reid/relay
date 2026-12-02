@@ -12,12 +12,10 @@ from relay_controller.lean_checks import trusted_file
 from relay_controller.lean_scan import has_live_sorry
 from relay_controller.lean_steps import groups, shared_steps
 from relay_controller.prove_classify import (
-    NOT_RUNNABLE,
     Kind,
     Verdict,
     classify,
     clipped,
-    nothing_runs,
 )
 from relay_controller.prove_handoff import Handoff
 from relay_controller.prove_report import CheckLine, Report
@@ -148,8 +146,6 @@ def _prove_task(
     for item in definitions:
         if item.adapter in LEAN_ADAPTERS:
             lines.append(_lean_line(task, item, structure[item.id]))
-        elif item.adapter in NOT_RUNNABLE:
-            lines.append(_line(task, item, nothing_runs(item)))
         else:
             seen = recording.seen.get(item.id)
             verdict = classify(

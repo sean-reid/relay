@@ -9,7 +9,7 @@ from itertools import pairwise
 
 from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed
 from relay_controller.held_out import try_matches
-from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
 REASON_CHARS = 200
 PYTEST_FAILED = 1
@@ -26,7 +26,6 @@ PYTEST_BROKEN = re.compile(
 PYTEST_PROGRAMS = ("pytest", "py.test")
 PYTHONS = re.compile(r"python[0-9.]*")
 SHELLS = ("sh", "bash", "dash", "zsh")
-NOT_RUNNABLE = frozenset({CheckAdapter.DOCUMENT_BUILD, CheckAdapter.CLAIM_MAP})
 
 
 class Kind(StrEnum):
@@ -168,7 +167,3 @@ def classify(
     if status != 1 and not pytest:
         caution = f"exit status {status} is not 1, so read the output"
     return _verdict(Kind.FAILS, definition, status, executed.detail, found, caution)
-
-
-def nothing_runs(definition: CheckDefinition) -> Verdict:
-    return Verdict(Kind.WRONG_REASON, None, f"nothing can run a {definition.adapter.value} check")

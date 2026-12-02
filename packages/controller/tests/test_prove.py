@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from lean_support import PROOF_FILE, TRUSTED
-from prove_support import command, digest, prepared, replace
+from prove_support import command, digest, prepared, reindex, replace
 
 from relay_controller.main import main
 from repo_fixture import Repo
@@ -369,3 +369,19 @@ def test_a_stop_signal_removes_the_temporary_trees(
     with pytest.raises(SystemExit):
         main(["prove", str(directory)])
     assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("adapter", ["document_build", "claim_map"])
+def test_a_check_nothing_can_run_makes_the_handoff_not_ready(
+    repo: Repo, capsys: pytest.CaptureFixture[str], adapter: str
+) -> None:
+    directory = prepared(repo)
+    path = directory / "acceptance.json"
+    document = json.loads(path.read_text())
+    replace(document, "api-has-reach", adapter=adapter, argv=[])
+    path.write_text(json.dumps(document))
+    reindex(directory)
+    code, _, text = prove(directory, capsys)
+    assert code == 2
+    assert "api-has-reach" in text
+    assert adapter in text

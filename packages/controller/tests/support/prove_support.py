@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_cli.prepare import prepare
+from relay_domain.bundle import INDEX_FILE, BundleFile, BundleIndex, content_hash
 from repo_fixture import Repo
 
 HANDOFFS = Path(__file__).parents[4] / "fixtures" / "handoffs"
@@ -74,3 +75,19 @@ def digest(directory: Path) -> str:
         if path.is_file():
             total.update(path.read_bytes())
     return total.hexdigest()
+
+
+def reindex(directory: Path) -> None:
+    """Rewrite bundle.json to the hashes of the files as they are now."""
+    path = directory / INDEX_FILE
+    index = BundleIndex.model_validate_json(path.read_text())
+    files = tuple(
+        BundleFile(
+            path=entry.path,
+            sha256=hashlib.sha256((directory / entry.path).read_bytes()).hexdigest(),
+            size=(directory / entry.path).stat().st_size,
+        )
+        for entry in index.files
+    )
+    changed = index.model_copy(update={"files": files, "content_sha256": content_hash(files)})
+    path.write_text(changed.model_dump_json(indent=2))
