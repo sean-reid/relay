@@ -54,9 +54,20 @@ jobs:
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
 
   container:
+    name: container (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.python == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: controller
+            paths: packages/controller
+          - shard: worker
+            paths: packages/worker packages/store packages/cli
+          - shard: api
+            paths: packages/api scripts
     env:
       RELAY_REQUIRE_DOCKER: "1"
       RELAY_S3_ENDPOINT: http://127.0.0.1:9000
@@ -80,8 +91,9 @@ jobs:
       - run: npm ci
         working-directory: dashboard
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
-      - run: uv run pytest -q -rs -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
-      - run: uv run pytest -q -rP packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
+      - run: uv run pytest -q -rs --durations=30 -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound ${{ matrix.paths }}
+      - if: matrix.shard == 'api'
+        run: uv run pytest -q -rP packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
 
   agent:
     needs: changes
