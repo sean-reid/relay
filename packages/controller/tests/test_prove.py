@@ -1,0 +1,261 @@
+import json
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lean_support import PROOF_FILE, TRUSTED
+from prove_support import command, digest, prepared, replace
+
+from relay_controller.main import main
+from repo_fixture import Repo
+
+PYTEST = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q"]
+SECRET = "the hidden answer"
+
+
+def prove(
+    directory: Path, capsys: pytest.CaptureFixture[str], *flags: str
+) -> tuple[int, dict[str, Any], str]:
+    code = main(["prove", str(directory), "--json", *flags])
+    out = capsys.readouterr()
+    return code, json.loads(out.out) if out.out else {}, out.out + out.err
+
+
+def checks(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {c["id"]: c for task in document["tasks"] for c in task["checks"]}
+
+
+def test_every_check_failing_properly_proves_the_handoff(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo)
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)
+    assert code == 0
+    assert document["schema_version"] == "1.0"
+    assert document["commit"] == repo.git("rev-parse", "HEAD")
+    assert [task["id"] for task in document["tasks"]] == ["api", "cli", "guide"]
+    assert {c["classification"] for c in found.values()} == {"fails"}
+    assert {c["exit_status"] for c in found.values()} == {1, 2}
+    assert all(len(c["reason"]) <= 200 and c["seconds"] >= 0 for c in found.values())
+
+
+def test_the_table_lists_each_check(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    directory = prepared(repo)
+    assert main(["prove", str(directory)]) == 0
+    table = capsys.readouterr().out
+    for name in ("api-has-reach", "cli-present", "guide-covers-both", "fails"):
+        assert name in table
+
+
+def test_a_check_that_passes_now_is_refused(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    directory = prepared(
+        repo,
+        acceptance=lambda c: replace(
+            c, "api-has-reach", argv=["grep", "-q", "nothing", "src/api.txt"]
+        ),
+    )
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)
+    assert code == 1
+    assert found["api-has-reach"]["classification"] == "passes"
+    assert found["cli-present"]["classification"] == "fails"
+
+
+def test_a_failing_pytest_test_counts_as_failing(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo,
+        acceptance=lambda c: replace(c, "api-has-reach", argv=[*PYTEST, "tests/test_reach.py"]),
+        files={"tests/test_reach.py": "def test_reach():\n    assert False\n"},
+    )
+    code, document, _ = prove(directory, capsys)
+    assert code == 0
+    assert checks(document)["api-has-reach"]["exit_status"] == 1
+    assert checks(document)["api-has-reach"]["classification"] == "fails"
+
+
+def test_a_pytest_collection_error_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo,
+        acceptance=lambda c: replace(c, "api-has-reach", argv=[*PYTEST, "tests/test_reach.py"]),
+        files={"tests/test_reach.py": "def (:\n"},
+    )
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)["api-has-reach"]
+    assert code == 1
+    assert (found["classification"], found["exit_status"]) == ("wrong_reason", 2)
+
+
+def test_pytest_with_nothing_to_collect_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo, acceptance=lambda c: replace(c, "api-has-reach", argv=[*PYTEST, "tests"])
+    )
+    code, document, _ = prove(directory, capsys)
+    assert code == 1
+    assert checks(document)["api-has-reach"]["classification"] == "wrong_reason"
+
+
+def test_a_missing_program_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo, acceptance=lambda c: replace(c, "api-has-reach", argv=["relay-no-such-program"])
+    )
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)["api-has-reach"]
+    assert code == 1
+    assert (found["classification"], found["exit_status"]) == ("wrong_reason", None)
+    assert "relay-no-such-program" in found["reason"]
+
+
+def test_a_check_that_runs_out_of_time_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo,
+        acceptance=lambda c: replace(c, "api-has-reach", argv=["sleep", "30"], timeout_seconds=1),
+    )
+    code, document, _ = prove(directory, capsys)
+    assert code == 1
+    assert checks(document)["api-has-reach"]["classification"] == "wrong_reason"
+
+
+def test_held_out_checks_report_counts_and_never_content(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo, "held-out")
+    code, document, text = prove(directory, capsys)
+    found = checks(document)
+    assert code == 1
+    assert found["api-held-out"]["classification"] == "fails"
+    assert found["api-held-out"]["reason"] == "exit status 1, 3 pattern matches"
+    assert found["api-no-overlay"]["classification"] == "passes"
+    table = main(["prove", str(directory)])
+    text += capsys.readouterr().out
+    assert table == 1
+    for leaked in (SECRET, "case-1", "expected 1", "grep -q"):
+        assert leaked not in text
+
+
+def test_a_pattern_that_never_matches_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo,
+        "held-out",
+        acceptance=lambda c: replace(c, "api-held-out", feedback_pattern="never-[0-9]+"),
+    )
+    code, document, text = prove(directory, capsys)
+    found = checks(document)["api-held-out"]
+    assert code == 1
+    assert found["classification"] == "wrong_reason"
+    assert found["reason"] == "exit status 1, 0 pattern matches"
+    assert SECRET not in text
+
+
+def test_a_proof_and_a_statement_with_sorry_are_in_order(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo, "lean-proof", files={PROOF_FILE: TRUSTED.read_text(encoding="utf-8")}
+    )
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)
+    assert code == 0
+    assert {c["classification"] for c in found.values()} == {"not_executed"}
+    assert {c["structure"] for c in found.values()} == {"ok"}
+    assert "reason" in found["proof-builds"]
+
+
+def test_a_proof_without_sorry_is_not_in_order(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    done = TRUSTED.read_text(encoding="utf-8").replace("sorry", "exact ⟨by simpa, by omega⟩")
+    directory = prepared(repo, "lean-proof", files={PROOF_FILE: done})
+    code, document, _ = prove(directory, capsys)
+    assert code == 1
+    assert "has no sorry" in checks(document)["proof-builds"]["structure"]
+
+
+def test_a_missing_proof_file_is_not_in_order(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo, "lean-proof")
+    code, document, _ = prove(directory, capsys)
+    assert code == 1
+    assert "not in the pinned commit" in checks(document)["proof-builds"]["structure"]
+
+
+def test_a_directory_that_is_not_prepared_exits_two(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for directory in (empty, tmp_path / "absent"):
+        code, document, text = prove(directory, capsys)
+        assert (code, document) == (2, {})
+        assert "not a ready handoff" in text
+
+
+def test_a_handoff_changed_after_prepare_exits_two(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo)
+    (directory / "brief.md").write_text("changed\n")
+    code, _, text = prove(directory, capsys)
+    assert code == 2
+    assert "brief.md" in text
+
+
+def test_the_handoff_and_the_project_are_left_alone(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    held = prepared(repo, "held-out")
+    before = (digest(held), repo.snapshot(), repo.git("show-ref"))
+    prove(held, capsys)
+    assert (digest(held), repo.snapshot(), repo.git("show-ref")) == before
+
+
+def test_temporary_trees_are_removed(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo, "held-out")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    prove(directory, capsys)
+    assert list(scratch.iterdir()) == []
+
+
+def test_an_interrupt_removes_the_temporary_trees(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = prepared(
+        repo,
+        "held-out",
+        acceptance=lambda c: c["checks"].append(
+            command("interrupts", "sh", "-c", "kill -INT $PPID; sleep 30")
+        ),
+        touch=lambda d: _add_to_task(d, "interrupts"),
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    with pytest.raises(KeyboardInterrupt):
+        main(["prove", str(directory)])
+    assert list(scratch.iterdir()) == []
+
+
+def _add_to_task(directory: Path, check_id: str) -> None:
+    path = directory / "run.yaml"
+    path.write_text(
+        path.read_text().replace("acceptance_checks: [", f"acceptance_checks: [{check_id}, ")
+    )
