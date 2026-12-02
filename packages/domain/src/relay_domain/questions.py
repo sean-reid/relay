@@ -12,6 +12,7 @@ from relay_domain.identifiers import RunId, Slug
 MAX_CHOICES = 6
 MAX_QUESTIONS = 10
 MAX_ANSWER = 2000
+MAX_TEXT = 4000
 Choice = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 TRY_AGAIN = "Try again"
 DROP = "Drop the task"
@@ -42,8 +43,16 @@ class AskedQuestion(Contract):
     """A question as the worker writes it: text the owner can answer without opening the code."""
 
     kind: QuestionKind
-    text: str = Field(min_length=1, max_length=4000)
-    choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_CHOICES)
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
+    choices: tuple[Choice, ...] = Field(
+        default=(),
+        max_length=MAX_CHOICES,
+        description=(
+            "One entry for each alternative the question offers, a short label of at most 80 "
+            "characters. The text says what each one leads to, one per line, starting with the "
+            "same label. Alternatives are never left only in the text."
+        ),
+    )
 
 
 class Question(Contract):
@@ -59,7 +68,7 @@ class Question(Contract):
     task_id: Slug
     attempt_id: str = Field(min_length=1)
     kind: QuestionKind
-    text: str = Field(min_length=1, max_length=4000)
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
     choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_CHOICES)
     asked_by: Asker
     asked_at: UtcDatetime

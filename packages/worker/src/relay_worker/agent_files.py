@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from relay_controller.scripted import WorkerCrashError
 from relay_domain.loading import load_json
+from relay_domain.options import lifted
 from relay_worker.models import Report, SessionFile
 
 MAX_RESULT_BYTES = 1 << 20
@@ -93,7 +94,8 @@ def _session(out: Path) -> SessionFile | None:
 def _report(out: Path) -> Report:
     data = read_untrusted(out / "result.json", MAX_RESULT_BYTES)
     try:
-        return Report.model_validate(load_json(data.decode("utf-8")))
+        report = Report.model_validate(load_json(data.decode("utf-8")))
     except (ValueError, RecursionError) as error:
         detail = str(error).splitlines()[0] if isinstance(error, ValidationError) else str(error)
         raise WorkerCrashError(f"the agent's result.json is invalid: {detail}") from error
+    return report.model_copy(update={"questions": tuple(lifted(q) for q in report.questions)})

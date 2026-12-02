@@ -1,0 +1,125 @@
+import type { Locator, Page, TestInfo } from "@playwright/test";
+import { seedInlineQuestion, seedQuestions } from "./backend.ts";
+import { expect, quiesce, signIn, test } from "./helpers.ts";
+import {
+  cardOf,
+  cards,
+  field,
+  inBoth,
+  overflow,
+  posts,
+  send,
+  sentBlock,
+  tall,
+} from "./questions-parts.ts";
+
+const choiceButtons = (card: Locator) => card.locator(".choices button");
+
+/** Each choice sits alone on its row: same left edge, one below the next, none cut off. */
+async function onePerRow(card: Locator): Promise<void> {
+  const boxes = await choiceButtons(card).evaluateAll((all) =>
+    all.map((el) => {
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      return { left, right, top, bottom, clipped: el.scrollWidth > el.clientWidth };
+    }),
+  );
+  expect(boxes.length).toBeGreaterThan(1);
+  for (const [at, box] of boxes.entries()) {
+    expect(box.left).toBeCloseTo(boxes[0]?.left ?? 0, 0);
+    expect(box.right).toBeCloseTo(boxes[0]?.right ?? 0, 0);
+    expect(box.clipped).toBe(false);
+    if (at > 0) expect(box.top).toBeGreaterThanOrEqual(boxes[at - 1]?.bottom ?? 0);
+  }
+}
+
+async function cardShots(page: Page, card: Locator, info: TestInfo, name: string): Promise<void> {
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await card.screenshot({ path: `screenshots/${info.project.name}/${name}-${scheme}.png` });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+}
+
+test.describe("a question with choices", () => {
+  test.beforeEach(async () => {
+    await seedQuestions();
+  });
+
+  test("shows each as a tall button on its own row, and a tap fills the answer @layout", async ({
+    page,
+  }, info) => {
+    await page.clock.install();
+    const sent = posts(page);
+    await signIn(page, "/questions");
+    const card = cardOf(page, "durations-weeks");
+    await expect(choiceButtons(card)).toHaveText([
+      "Follow the tests",
+      "Follow the brief",
+      "Cancel this task",
+    ]);
+    for (const button of await choiceButtons(card).all()) await tall(button);
+    await onePerRow(card);
+    expect((await overflow(page, "article.question")).page).toBeLessThanOrEqual(0);
+    await cardShots(page, card, info, "question-choices-card");
+
+    await choiceButtons(card).nth(1).click();
+    await expect(field(card)).toHaveValue("Follow the brief");
+    await expect(send(card)).toBeFocused();
+    await quiesce(page);
+    expect(sent).toHaveLength(0);
+
+    await send(card).click();
+    await expect(sentBlock(card)).toBeVisible();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]?.postData() ?? "{}")).toEqual({
+      answer: "Follow the brief",
+      expected_version: 0,
+    });
+  });
+});
+
+test.describe("a question that lists its options in its text", () => {
+  test.beforeEach(async () => {
+    await seedInlineQuestion();
+  });
+
+  test("shows the options as buttons and as lines of the text @layout", async ({ page }, info) => {
+    await page.clock.install();
+    const sent = posts(page);
+    await signIn(page, "/questions");
+    await expect(cards(page)).toHaveCount(1);
+    const card = cardOf(page, "lean-proof");
+
+    const lines = (await card.locator(".q-text").first().innerText()).split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toMatch(/^I compiled the file .* Options:$/);
+    expect(lines.slice(1).map((line) => line.slice(0, 3))).toEqual(["(a)", "(b)", "(c)"]);
+
+    await expect(choiceButtons(card)).toHaveCount(3);
+    const labels = await choiceButtons(card).allInnerTexts();
+    expect(labels.map((label) => label.slice(0, 3))).toEqual(["(a)", "(b)", "(c)"]);
+    for (const [at, label] of labels.entries()) {
+      expect(label.length).toBeLessThanOrEqual(80);
+      expect(lines[at + 1]?.startsWith(label)).toBe(true);
+    }
+    for (const button of await choiceButtons(card).all()) await tall(button);
+    await onePerRow(card);
+    expect((await overflow(page, "article.question")).page).toBeLessThanOrEqual(0);
+    await inBoth(page, info, "question-choices-inline");
+    await cardShots(page, card, info, "question-choices-inline-card");
+
+    await choiceButtons(card).nth(2).click();
+    await expect(field(card)).toHaveValue(labels[2] ?? "");
+    await expect(send(card)).toBeFocused();
+    await quiesce(page);
+    expect(sent).toHaveLength(0);
+
+    await send(card).click();
+    await expect(sentBlock(card)).toBeVisible();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]?.postData() ?? "{}")).toEqual({
+      answer: labels[2],
+      expected_version: 0,
+    });
+  });
+});

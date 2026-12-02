@@ -1,0 +1,503 @@
+{
+  "about": "Cases for lifting inline options into choices, read by the Python and the dashboard tests. A case with no choices comes back as it was.",
+  "cases": [
+    {
+      "name": "the question from the incident",
+      "text": "I compiled the file and lean reports that the theorem as stated cannot be proved: the hypothesis h0 is satisfied by the zero function, and for it the conclusion fails at n = 2, so no proof of this statement exists. The brief says to leave the statement exactly as written, and the check requires a proof with no sorry, so the two cannot both hold. Options: (a) Confirm the statement should stay as written. I would keep looking for a proof and report back if I find none within the budget. (b) Supply a different or weaker statement. I would prove that one instead, and the file's statement would change. (c) Point me to a known formal proof of the original. I would adapt it and compile it here.",
+      "lifted": "I compiled the file and lean reports that the theorem as stated cannot be proved: the hypothesis h0 is satisfied by the zero function, and for it the conclusion fails at n = 2, so no proof of this statement exists. The brief says to leave the statement exactly as written, and the check requires a proof with no sorry, so the two cannot both hold. Options:\n(a) Confirm the statement should stay as written. I would keep looking for a proof and report back if I find none within the budget.\n(b) Supply a different or weaker statement. I would prove that one instead, and the file's statement would change.\n(c) Point me to a known formal proof of the original. I would adapt it and compile it here.",
+      "choices": [
+        "(a) Confirm the statement should stay as written",
+        "(b) Supply a different or weaker statement",
+        "(c) Point me to a known formal proof of the original"
+      ]
+    },
+    {
+      "name": "parenthesised letters",
+      "text": "Which way? (a) Keep it (b) Drop it",
+      "lifted": "Which way?\n(a) Keep it\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "bare letters",
+      "text": "Which way? a) Keep it b) Drop it",
+      "lifted": "Which way?\na) Keep it\nb) Drop it",
+      "choices": [
+        "a) Keep it",
+        "b) Drop it"
+      ]
+    },
+    {
+      "name": "parenthesised numbers",
+      "text": "Pick one: (1) Keep it (2) Drop it (3) Wait",
+      "lifted": "Pick one:\n(1) Keep it\n(2) Drop it\n(3) Wait",
+      "choices": [
+        "(1) Keep it",
+        "(2) Drop it",
+        "(3) Wait"
+      ]
+    },
+    {
+      "name": "numbers with a dot",
+      "text": "Pick one: 1. Keep it 2. Drop it",
+      "lifted": "Pick one:\n1. Keep it\n2. Drop it",
+      "choices": [
+        "1. Keep it",
+        "2. Drop it"
+      ]
+    },
+    {
+      "name": "numbers with a bracket",
+      "text": "Pick one: 1) Keep it 2) Drop it",
+      "lifted": "Pick one:\n1) Keep it\n2) Drop it",
+      "choices": [
+        "1) Keep it",
+        "2) Drop it"
+      ]
+    },
+    {
+      "name": "options already on their own lines",
+      "text": "Pick one:\n\n1. Keep it\n\n2. Drop it\n",
+      "lifted": "Pick one:\n1. Keep it\n2. Drop it",
+      "choices": [
+        "1. Keep it",
+        "2. Drop it"
+      ]
+    },
+    {
+      "name": "no lead",
+      "text": "(a) Keep it (b) Drop it",
+      "lifted": "(a) Keep it\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "trailing words stay with the last option",
+      "text": "Pick: (a) Keep it (b) Drop it. Tell me soon.",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it. Tell me soon.",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a label cut at a word boundary",
+      "text": "Pick: (a) Confirm the statement should stay as written and that the proof must be found for exactly that statement, however long it takes (b) Stop",
+      "lifted": "Pick:\n(a) Confirm the statement should stay as written and that the proof must be found for exactly that statement, however long it takes\n(b) Stop",
+      "choices": [
+        "(a) Confirm the statement should stay as written and that the proof must be…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a single long word is cut at 80",
+      "text": "Pick: (a) xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (b) Stop",
+      "lifted": "Pick:\n(a) xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n(b) Stop",
+      "choices": [
+        "(a) xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a label ends at the first sentence",
+      "text": "Pick: (a) Keep it all. Then rerun. (b) Stop now",
+      "lifted": "Pick:\n(a) Keep it all. Then rerun.\n(b) Stop now",
+      "choices": [
+        "(a) Keep it all",
+        "(b) Stop now"
+      ]
+    },
+    {
+      "name": "a question mark ends a sentence and stays",
+      "text": "Pick: (a) Keep it? Maybe later. (b) Stop",
+      "lifted": "Pick:\n(a) Keep it? Maybe later.\n(b) Stop",
+      "choices": [
+        "(a) Keep it?",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a period in an abbreviation, a number or a file name does not end a sentence",
+      "text": "Pick: (a) Use e.g. Rust for lib.rs and version 2.5 as it is. Then stop. (b) Skip",
+      "lifted": "Pick:\n(a) Use e.g. Rust for lib.rs and version 2.5 as it is. Then stop.\n(b) Skip",
+      "choices": [
+        "(a) Use e.g. Rust for lib.rs and version 2.5 as it is",
+        "(b) Skip"
+      ]
+    },
+    {
+      "name": "a lower-case word after a period does not start a sentence",
+      "text": "Pick: (a) Keep it as v1. and then rerun the tests for the whole suite. (b) Skip",
+      "lifted": "Pick:\n(a) Keep it as v1. and then rerun the tests for the whole suite.\n(b) Skip",
+      "choices": [
+        "(a) Keep it as v1. and then rerun the tests for the whole suite",
+        "(b) Skip"
+      ]
+    },
+    {
+      "name": "a long sentence is cut at its last comma that fits",
+      "text": "Pick: (a) Keep the statement as it is, and I will look for a proof in the library for as long as the budget allows. (b) Stop",
+      "lifted": "Pick:\n(a) Keep the statement as it is, and I will look for a proof in the library for as long as the budget allows.\n(b) Stop",
+      "choices": [
+        "(a) Keep the statement as it is",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a long sentence is cut before an opening parenthesis",
+      "text": "Pick: (a) Rewrite the parser to accept lower-case letters (and then rerun every protected test in the suite today) (b) Stop",
+      "lifted": "Pick:\n(a) Rewrite the parser to accept lower-case letters (and then rerun every protected test in the suite today)\n(b) Stop",
+      "choices": [
+        "(a) Rewrite the parser to accept lower-case letters",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a pause with fewer than three words before it is not used",
+      "text": "Pick: (a) Yes, I would go and rewrite every single one of the protected tests in the whole suite today. (b) Stop",
+      "lifted": "Pick:\n(a) Yes, I would go and rewrite every single one of the protected tests in the whole suite today.\n(b) Stop",
+      "choices": [
+        "(a) Yes, I would go and rewrite every single one of the protected tests in the…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "options with the same first sentence still get distinct labels",
+      "text": "Pick: (a) Keep it. Reason one. (b) Keep it. Reason two.",
+      "lifted": "Pick:\n(a) Keep it. Reason one.\n(b) Keep it. Reason two.",
+      "choices": [
+        "(a) Keep it",
+        "(b) Keep it"
+      ]
+    },
+    {
+      "name": "six options",
+      "text": "Pick: (a) A1 (b) B1 (c) C1 (d) D1 (e) E1 (f) F1",
+      "lifted": "Pick:\n(a) A1\n(b) B1\n(c) C1\n(d) D1\n(e) E1\n(f) F1",
+      "choices": [
+        "(a) A1",
+        "(b) B1",
+        "(c) C1",
+        "(d) D1",
+        "(e) E1",
+        "(f) F1"
+      ]
+    },
+    {
+      "name": "seven options are left alone",
+      "text": "Pick: (a) A1 (b) B1 (c) C1 (d) D1 (e) E1 (f) F1 (g) G1",
+      "lifted": "Pick: (a) A1 (b) B1 (c) C1 (d) D1 (e) E1 (f) F1 (g) G1",
+      "choices": []
+    },
+    {
+      "name": "one marker is left alone",
+      "text": "Should I do (a) the first thing now?",
+      "lifted": "Should I do (a) the first thing now?",
+      "choices": []
+    },
+    {
+      "name": "markers out of order are left alone",
+      "text": "Pick: (b) Drop it (a) Keep it",
+      "lifted": "Pick: (b) Drop it (a) Keep it",
+      "choices": []
+    },
+    {
+      "name": "a list that does not start at the first marker",
+      "text": "Pick: (b) Drop it (c) Keep it",
+      "lifted": "Pick: (b) Drop it (c) Keep it",
+      "choices": []
+    },
+    {
+      "name": "a marker with no text is left alone",
+      "text": "Pick: (a) (b) Drop it",
+      "lifted": "Pick: (a) (b) Drop it",
+      "choices": []
+    },
+    {
+      "name": "a marker inside a word is left alone",
+      "text": "Use foo(a) then bar(b) and baz(c) here",
+      "lifted": "Use foo(a) then bar(b) and baz(c) here",
+      "choices": []
+    },
+    {
+      "name": "markers inside code spans are left alone",
+      "text": "Run `(a) one (b) two` and then `1. x 2. y` please",
+      "lifted": "Run `(a) one (b) two` and then `1. x 2. y` please",
+      "choices": []
+    },
+    {
+      "name": "markers inside a code fence are left alone",
+      "text": "Run this:\n```\n1. one\n2. two\n```\nand tell me.",
+      "lifted": "Run this:\n```\n1. one\n2. two\n```\nand tell me.",
+      "choices": []
+    },
+    {
+      "name": "decimals are not markers",
+      "text": "The ratio is 1.5 and then 2.5 overall.",
+      "lifted": "The ratio is 1.5 and then 2.5 overall.",
+      "choices": []
+    },
+    {
+      "name": "two styles at once are left alone",
+      "text": "Pick: (a) Keep it (b) Drop it. Or: 1. wait 2. stop",
+      "lifted": "Pick: (a) Keep it (b) Drop it. Or: 1. wait 2. stop",
+      "choices": []
+    },
+    {
+      "name": "plain text",
+      "text": "The check wants A and the brief wants B.",
+      "lifted": "The check wants A and the brief wants B.",
+      "choices": []
+    },
+    {
+      "name": "numbered steps in prose are left alone",
+      "text": "Step 1. Run X. Step 2. Run Y",
+      "lifted": "Step 1. Run X. Step 2. Run Y",
+      "choices": []
+    },
+    {
+      "name": "parenthesised numbers in prose are left alone",
+      "text": "Lemma (1) bounds x. Lemma (2) bounds y.",
+      "lifted": "Lemma (1) bounds x. Lemma (2) bounds y.",
+      "choices": []
+    },
+    {
+      "name": "letters in prose are left alone",
+      "text": "Pick either a) the fix or b) the test",
+      "lifted": "Pick either a) the fix or b) the test",
+      "choices": []
+    },
+    {
+      "name": "theorem labels in a lead do not stop the options",
+      "text": "By Lemma (1) and Lemma (2) the bound holds. Pick: (a) Keep it (b) Drop it",
+      "lifted": "By Lemma (1) and Lemma (2) the bound holds. Pick:\n(a) Keep it\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a first marker after a colon, then plain words",
+      "text": "Options: a) keep b) drop",
+      "lifted": "Options:\na) keep\nb) drop",
+      "choices": [
+        "a) keep",
+        "b) drop"
+      ]
+    },
+    {
+      "name": "a first marker at the start of a line",
+      "text": "Pick one\n1) Keep it\n2) Drop it",
+      "lifted": "Pick one\n1) Keep it\n2) Drop it",
+      "choices": [
+        "1) Keep it",
+        "2) Drop it"
+      ]
+    },
+    {
+      "name": "a first marker after a semicolon",
+      "text": "Choose; (a) Keep it (b) Drop it",
+      "lifted": "Choose;\n(a) Keep it\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a closing part after a blank line stays outside the last option",
+      "text": "Pick: (a) Keep it (b) Drop it.\n\nWhich one do you want?",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it.\n\nWhich one do you want?",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a closing part after a blank line need not be a question",
+      "text": "Pick: (a) Keep it (b) Drop it\n\nTell me soon.",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it\n\nTell me soon.",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a final question stays outside the last option",
+      "text": "Pick: (a) Keep it (b) Drop it. Which one do you want?",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it.\n\nWhich one do you want?",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a last option that is one question stays whole",
+      "text": "Pick: (a) Keep it (b) Which one do you want?",
+      "lifted": "Pick:\n(a) Keep it\n(b) Which one do you want?",
+      "choices": [
+        "(a) Keep it",
+        "(b) Which one do you want?"
+      ]
+    },
+    {
+      "name": "non-ASCII text and an uppercase letter after a stop",
+      "text": "Quelle voie ? (a) Garder le fichier. Élément suivant. (b) Écarter tout",
+      "lifted": "Quelle voie ?\n(a) Garder le fichier. Élément suivant.\n(b) Écarter tout",
+      "choices": [
+        "(a) Garder le fichier",
+        "(b) Écarter tout"
+      ]
+    },
+    {
+      "name": "a titlecase letter after a period does not start a sentence",
+      "text": "Pick: (a) Keep it. ǅ end of it all (b) Stop",
+      "lifted": "Pick:\n(a) Keep it. ǅ end of it all\n(b) Stop",
+      "choices": [
+        "(a) Keep it. ǅ end of it all",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a no-break space is whitespace",
+      "text": "Pick: (a) Keep it (b) Stop",
+      "lifted": "Pick:\n(a) Keep it\n(b) Stop",
+      "choices": [
+        "(a) Keep it",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "U+0085 is not whitespace, so it joins words",
+      "text": "Pick: (a) Keepit (b) Stop",
+      "lifted": "Pick:\n(a) Keepit\n(b) Stop",
+      "choices": [
+        "(a) Keepit",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "U+001C before a marker is not whitespace",
+      "text": "Pick:\u001c(a) Keep it (b) Stop",
+      "lifted": "Pick:\u001c(a) Keep it (b) Stop",
+      "choices": []
+    },
+    {
+      "name": "U+FEFF before a marker is not whitespace",
+      "text": "Pick:﻿(a) Keep it (b) Stop",
+      "lifted": "Pick:﻿(a) Keep it (b) Stop",
+      "choices": []
+    },
+    {
+      "name": "an emoji just before the cut",
+      "text": "Pick: (a) ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 end (b) Stop",
+      "lifted": "Pick:\n(a) ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 end\n(b) Stop",
+      "choices": [
+        "(a) ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀 ab😀…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "Windows line endings",
+      "text": "Pick:\r\n(a) Keep it\r\n(b) Drop it\r\n",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "Windows line endings around a closing part",
+      "text": "Pick: (a) Keep it (b) Drop it\r\n\r\nSoon?",
+      "lifted": "Pick:\n(a) Keep it\n(b) Drop it\n\nSoon?",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "tabs",
+      "text": "Pick:\t(a)\tKeep\tit\t(b)\tStop",
+      "lifted": "Pick:\n(a) Keep it\n(b) Stop",
+      "choices": [
+        "(a) Keep it",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "double spaces inside an option collapse",
+      "text": "Pick: (a) Keep   it  now (b) Drop  it",
+      "lifted": "Pick:\n(a) Keep it now\n(b) Drop it",
+      "choices": [
+        "(a) Keep it now",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a blank line inside an option collapses",
+      "text": "Pick: (a) Keep it\n\nand rerun (b) Drop it",
+      "lifted": "Pick:\n(a) Keep it and rerun\n(b) Drop it",
+      "choices": [
+        "(a) Keep it and rerun",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "an option that is only punctuation is left alone",
+      "text": "Pick: (a) ... (b) Drop it",
+      "lifted": "Pick: (a) ... (b) Drop it",
+      "choices": []
+    },
+    {
+      "name": "a last option that is only punctuation is left alone",
+      "text": "Pick: (a) Keep it (b) ?!",
+      "lifted": "Pick: (a) Keep it (b) ?!",
+      "choices": []
+    },
+    {
+      "name": "a label has no trailing space",
+      "text": "Pick: (a) Keep it . Then stop (b) Drop it",
+      "lifted": "Pick:\n(a) Keep it . Then stop\n(b) Drop it",
+      "choices": [
+        "(a) Keep it",
+        "(b) Drop it"
+      ]
+    },
+    {
+      "name": "a colon in a URL is not a pause",
+      "text": "Pick: (a) Fetch http://example.com/a and run it twice and then rerun it all and then check every single result (b) Stop",
+      "lifted": "Pick:\n(a) Fetch http://example.com/a and run it twice and then rerun it all and then check every single result\n(b) Stop",
+      "choices": [
+        "(a) Fetch http://example.com/a and run it twice and then rerun it all and then…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a parenthesis in a call is not a pause",
+      "text": "Pick: (a) Call f(x) when the input is empty and then call g(y) when it is not empty and then stop everything (b) Stop",
+      "lifted": "Pick:\n(a) Call f(x) when the input is empty and then call g(y) when it is not empty and then stop everything\n(b) Stop",
+      "choices": [
+        "(a) Call f(x) when the input is empty and then call g(y) when it is not empty…",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a comma after a call is a pause",
+      "text": "Pick: (a) Call f(x) when the input is empty and then call g(y) when it is not, which is rare (b) Stop",
+      "lifted": "Pick:\n(a) Call f(x) when the input is empty and then call g(y) when it is not, which is rare\n(b) Stop",
+      "choices": [
+        "(a) Call f(x) when the input is empty and then call g(y) when it is not",
+        "(b) Stop"
+      ]
+    },
+    {
+      "name": "a lift that would pass 4000 characters is left alone",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: (a) Keep it (b) Drop it. Which one?",
+      "lifted": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: (a) Keep it (b) Drop it. Which one?",
+      "choices": []
+    }
+  ]
+}

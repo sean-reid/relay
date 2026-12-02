@@ -1,6 +1,7 @@
 import type { WaitingQuestion } from "../api/types.ts";
 import { h } from "../dom.ts";
 import { relativeTime, shortId } from "../format.ts";
+import { withLiftedOptions } from "../questions/options.ts";
 import { runPath } from "../router.ts";
 import { swallowRepeat } from "../publish/state.ts";
 import {
@@ -37,7 +38,8 @@ export interface QuestionCard {
 
 /** One waiting question and the form that answers it. The form is built once and kept across polls. */
 export function questionCard(item: WaitingQuestion, now: number, hooks: CardHooks): QuestionCard {
-  const { question, run } = item;
+  const { run } = item;
+  const question = withLiftedOptions(item.question);
   const key = questionKey(question);
   const id = questionAnchor(question);
   const asked = h("span", {}, "");

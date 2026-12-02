@@ -62,8 +62,10 @@ ASKING = (
     "pick a side in a conflict between a check and the brief: ask. To ask, stop with status "
     "blocked and one or more questions. Give each a kind (conflict, scope, dependency, budget, "
     "stuck, or other) and text the owner can answer without opening the code: what the "
-    "conflict is, both sides, and what you would do under each answer. Add choices, short "
-    "labels and at most 6, when the answer is one of a few."
+    "conflict is, both sides, and what you would do under each answer. When a question offers "
+    "alternatives, each alternative is an entry in choices with a short label of at most 80 "
+    "characters, six entries at most, and the text explains what each choice leads to, one per "
+    "line, starting with the same label. Never leave the alternatives only in the text."
 )
 
 

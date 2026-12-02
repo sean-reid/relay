@@ -146,6 +146,10 @@ export interface Asked {
  * of 3000 characters. Rebuilt for every test because the tests answer them. */
 export const seedQuestions = (): Promise<Asked> => seeded<Asked>("questions");
 
+/** One run whose worker's question lists its options in the text and has no choices. */
+export const seedInlineQuestion = (): Promise<{ inline: string }> =>
+  seeded<{ inline: string }>("questions-inline");
+
 /** One run whose worker asked ten questions at once. */
 export const seedManyQuestions = (): Promise<{ many: string }> =>
   seeded<{ many: string }>("questions-many");

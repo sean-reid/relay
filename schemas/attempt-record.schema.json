@@ -31,6 +31,7 @@
       "properties": {
         "choices": {
           "default": [],
+          "description": "One entry for each alternative the question offers, a short label of at most 80 characters. The text says what each one leads to, one per line, starting with the same label. Alternatives are never left only in the text.",
           "items": {
             "maxLength": 80,
             "minLength": 1,

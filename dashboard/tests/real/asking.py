@@ -30,6 +30,21 @@ WORKER_ASKS_PLAIN = Step(
         ),
     ),
 )
+INLINE_TEXT = (
+    "I compiled the file and lean reports that the theorem as stated cannot be proved: the "
+    "hypothesis h0 is satisfied by the zero function, and for it the conclusion fails at n = 2, "
+    "so no proof of this statement exists. The brief says to leave the statement exactly as "
+    "written, and the check requires a proof with no sorry, so the two cannot both hold. "
+    "Options: (a) Confirm the statement should stay as written. I would keep looking for a "
+    "proof and report back if I find none within the budget. (b) Supply a different or weaker "
+    "statement. I would prove that one instead, and the file's statement would change. "
+    "(c) Point me to a known formal proof of the original. I would adapt it and compile it here."
+)
+WORKER_ASKS_INLINE = Step(
+    status=ResultStatus.BLOCKED,
+    summary="the statement cannot be proved as written",
+    questions=(AskedQuestion(kind=QuestionKind.CONFLICT, text=INLINE_TEXT),),
+)
 LONG_PARAGRAPH = (
     "The configuration loader reads three files in turn and the second one overrides the first "
     f"where they disagree, but the brief says the first wins. {'A' * 120} Which order should "
