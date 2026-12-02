@@ -85,7 +85,11 @@ def init_handoff(
         typer.Option(help="Write into a directory that is not empty, replacing only init's files."),
     ] = False,
 ) -> None:
-    """Write a handoff directory from a spec. Reads the checkout, writes only into --out."""
+    """Write a handoff directory from a spec. Reads the checkout, writes only into --out.
+
+    A check without protected_paths gets the tests and Python config files the commit has when
+    it holds out files or the project is Python; init prints a warning when it does.
+    """
     if not spec.is_file():
         typer.echo(f"{spec} is not a file", err=True)
         raise typer.Exit(2)

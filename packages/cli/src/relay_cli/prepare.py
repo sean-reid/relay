@@ -130,7 +130,7 @@ def prepare(
     (directory / SOURCE_FILE).write_text(_dump(record.model_dump(mode="json")))
 
     held = held_out_prefixes(acceptance) if acceptance is not None else ()
-    files = _list_files(directory, result, held)
+    files = list_files(directory, result, held)
     if acceptance is not None:
         result.problems += held_out_problems(directory, repo, captured, manifest, acceptance, files)
     if result.problems:
@@ -271,7 +271,7 @@ def _budget_warnings(manifest: RunManifest) -> list[str]:
     return warnings
 
 
-def _list_files(directory: Path, result: Prepared, held: tuple[str, ...]) -> tuple[BundleFile, ...]:
+def list_files(directory: Path, result: Prepared, held: tuple[str, ...]) -> tuple[BundleFile, ...]:
     assert result.manifest is not None
     manifest = result.manifest
     expected = {

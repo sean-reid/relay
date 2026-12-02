@@ -284,9 +284,8 @@ def test_an_unknown_tier_is_refused(origin: Repo, tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("extra", "named"),
     [
-        ({"held_out": "heldout"}, "held-out files"),
-        ({"kind": "lean_build"}, "Lean checks"),
-        ({"kind": "lean_challenge"}, "Lean checks"),
+        ({"kind": "lean_build"}, "Lean checks are derived"),
+        ({"kind": "lean_challenge"}, "Lean checks are derived"),
         ({"kind": "mystery"}, "unknown check kind"),
     ],
 )
@@ -299,9 +298,11 @@ def test_checks_beyond_commands_are_refused_by_name(
     assert not out.exists()
 
 
-def test_a_proof_task_is_refused(origin: Repo, tmp_path: Path) -> None:
+def test_a_proof_task_without_its_file_and_theorem_is_refused(
+    origin: Repo, tmp_path: Path
+) -> None:
     _, result = run_init(tmp_path, origin, tasks=[task(kind="lean_proof")])
-    assert any("proof tasks" in problem for problem in result.problems)
+    assert any("needs proof_file and theorem" in problem for problem in result.problems)
 
 
 def test_tasks_that_may_write_the_same_files_are_refused(origin: Repo, tmp_path: Path) -> None:
