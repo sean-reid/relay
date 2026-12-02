@@ -147,6 +147,7 @@ for timer in relay-beat relay-disk-check relay-disk-prune relay-failsafe; do
 done
 check "the first boot starts the worker without blocking" called "systemctl start --no-block relay-worker.service"
 check "the block starts before the worker" test "$(line_of 'start relay-imds-block')" -lt "$(line_of 'start --no-block relay-worker')"
+check "the worker is enabled before anything is started" test "$(line_of 'enable relay-worker.service')" -lt "$(line_of 'systemctl start ')"
 check "the first boot does not start the one-shot services by hand" not grep -Eq "^systemctl start .*relay-(update-os|update-code|sync-host|fetch-secrets).service" "$CALLS"
 
 : >"$CALLS"
@@ -157,5 +158,6 @@ EOF2
 ( set -e; enable_units ) >/dev/null 2>&1
 check "a block that fails to start stops the bootstrap" test $? -ne 0
 check "a block that fails to start leaves the worker stopped" not called "start --no-block relay-worker"
+check "a block that fails to start leaves the worker enabled" called "systemctl enable relay-worker.service"
 
 finish

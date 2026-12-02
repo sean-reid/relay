@@ -159,10 +159,12 @@ install_files() {
 enable_units() {
   systemctl daemon-reload
   systemctl enable "${ENABLED[@]}"
+  if [[ ${RELAY_ENABLE_WORKER:-yes} == yes ]]; then
+    systemctl enable relay-worker.service
+  fi
   systemctl start "${TIMERS[@]}"
   systemctl start relay-imds-block.service
   if [[ ${RELAY_ENABLE_WORKER:-yes} == yes ]]; then
-    systemctl enable relay-worker.service
     systemctl start --no-block relay-worker.service
   fi
 }
