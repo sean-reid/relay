@@ -6,7 +6,7 @@ resource "aws_lambda_function" "lifecycle" {
   runtime       = var.api_runtime
   handler       = var.lifecycle_handler
   architectures = ["arm64"]
-  memory_size   = 256
+  memory_size   = 512
   timeout       = 30
   publish       = true
 

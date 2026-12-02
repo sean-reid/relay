@@ -7,7 +7,8 @@ import pytest
 import relay_lifecycle.handler as handler
 from relay_domain.lifecycle import HostUpdate, Sleep
 from relay_lifecycle.aws import Aws
-from relay_lifecycle.connection import ManifestInputs
+from relay_lifecycle.connection import ManifestInputs, open_store, store_clients
+from relay_store.dynamo import DynamoRecords
 from relay_store.errors import StoreError
 from rig_fixture import Rig
 
@@ -79,3 +80,34 @@ def test_a_tick_that_changes_nothing_writes_nothing(rig: Rig) -> None:
     record = rig.store.lifecycle.read()
     assert record is not None
     assert record.version == 0
+
+
+def test_a_second_invocation_keeps_the_clients_and_reads_what_was_written_since(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in rig.environ.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(handler, "clients", lambda: Aws(rig.ec2, rig.ssm, rig.sns))
+    rig.parameters()
+    rig.instance("stopped", rig.now - timedelta(days=1))
+    assert handler.handle({"source": "schedule"}, None)["start"] is False
+    _, held = handler._held[0]
+    rig.submit()
+    rig.parameters()
+    rig.instance("stopped", rig.now - timedelta(days=1))
+    rig.start_accepted()
+    second = handler.handle({"source": "schedule"}, None)
+    assert (second["start"], second["started"], second["runs"]) == (True, True, 1)
+    assert handler._held[0][1] is held
+    assert len(handler._held) == 1
+    for stub in rig.stubs:
+        stub.assert_no_pending_responses()
+
+
+def test_a_store_opened_over_kept_clients_reads_through_them(rig: Rig) -> None:
+    held = store_clients(rig.environ)
+    store = open_store(rig.environ, held)
+    assert isinstance(store.records, DynamoRecords)
+    assert store.records.client is held.dynamodb
+    assert store.inputs.client is held.s3
+    assert store.lifecycle.read() is None

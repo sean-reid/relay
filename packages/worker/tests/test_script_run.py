@@ -81,7 +81,7 @@ def test_the_provider_key_is_gone_from_every_child_process_of_a_scripted_run(
             environments.append(dict(kwargs.get("env") or os.environ))
             super().__init__(*args, **kwargs)
 
-    run_id = submit("one")
+    run_id = submit("one", at=datetime.now(UTC))
     monkeypatch.setattr(subprocess, "Popen", Recording)
     assert os.environ["RELAY_PROVIDER_API_KEY"] == KEY
     assert main(argv(machine, "run", "--script", SCRIPT, target=run_id)) == 0
@@ -103,7 +103,7 @@ def test_an_unscripted_run_starts_exactly_one_gateway(
         return 0
 
     monkeypatch.setattr(run_module, "DockerSandbox", lambda image: ScriptedSandbox(writes))
-    run_id = submit("live")
+    run_id = submit("live", at=datetime.now(UTC))
     status = main(argv(machine, "run", "--provider-base", machine.api_base, target=run_id))
     assert status == 0
     assert len(one_shot) == 1
