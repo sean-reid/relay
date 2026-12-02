@@ -4,7 +4,8 @@ import { shortId } from "../format.ts";
 
 export const MAX_ANSWER = 2000;
 export const NEAR_LIMIT = 1800;
-export const DROP = "Drop the task";
+export const STOP = "Stop this task";
+export const LEGACY_DROP = "Drop the task";
 const BADGE_CAP = 9;
 /** A count past the cap, for when pages remain unread and none held a question. */
 export const MANY = BADGE_CAP + 1;
@@ -56,9 +57,9 @@ export function countLine(text: string): string | null {
   return length > MAX_ANSWER ? `${used}, ${length - MAX_ANSWER} too many` : used;
 }
 
-/** Whether sending `text` fails the task: the controller's own question, answered with exactly the drop choice. */
+/** Whether sending `text` fails the task: exactly the stop choice, or on the controller's question the label it carried before. */
 export function dropsTask(question: Pick<Question, "asked_by">, text: string): boolean {
-  return question.asked_by === "controller" && text === DROP;
+  return text === STOP || (question.asked_by === "controller" && text === LEGACY_DROP);
 }
 
 export function dropWarning(taskId: string): string {

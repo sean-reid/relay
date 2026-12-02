@@ -126,7 +126,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
         h(
           "button",
           {
-            class: "btn choice",
+            class: dropsTask(question, text) ? "btn choice danger" : "btn choice",
             type: "button",
             "data-key": `choice:${key}:${index}`,
             onclick: () => {

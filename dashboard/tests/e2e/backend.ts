@@ -142,7 +142,7 @@ export interface Asked {
 }
 
 /** Four runs waiting on the owner, each asked by a real carry, oldest question first: a worker's
- * question with choices, one without, the controller's own "Try again" or "Drop the task", and one
+ * question with choices, one without, the controller's own "Try again" or "Stop this task", and one
  * of 3000 characters. Rebuilt for every test because the tests answer them. */
 export const seedQuestions = (): Promise<Asked> => seeded<Asked>("questions");
 

@@ -867,6 +867,10 @@ a.card:hover {
   overflow-wrap: anywhere;
 }
 
+.btn.choice.danger {
+  margin-top: 8px;
+}
+
 .label {
   display: block;
   font-size: 13px;

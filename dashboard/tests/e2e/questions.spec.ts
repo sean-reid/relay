@@ -66,7 +66,12 @@ test("the tab lists waiting questions oldest first and the tab bar counts them @
     `/runs/${ids.choices}`,
   );
   await expect(cardOf(page, "durations-parse")).toContainText("Task is stuck");
-  for (const name of ["Follow the tests", "Follow the brief", "Cancel this task"]) {
+  for (const name of [
+    "Follow the tests",
+    "Follow the brief",
+    "Cancel this task",
+    "Stop this task",
+  ]) {
     await tall(first.getByRole("button", { name }));
   }
   await tall(send(first));
@@ -185,7 +190,7 @@ test("Send needs 1 to 2000 characters and the count shows near the limit", async
   await expect(send(card)).toBeDisabled();
 });
 
-test("the drop choice warns before sending, and sending it fails the task when next worked @layout", async ({
+test("the stop choice on the controller's question warns before sending, and sending it fails the task when next worked @layout", async ({
   page,
 }, info) => {
   const sent = posts(page);
@@ -197,8 +202,8 @@ test("the drop choice warns before sending, and sending it fails the task when n
   await expect(field(card)).toHaveValue("Try again");
   await expect(warning).toBeHidden();
 
-  await card.getByRole("button", { name: "Drop the task" }).click();
-  await expect(field(card)).toHaveValue("Drop the task");
+  await card.getByRole("button", { name: "Stop this task" }).click();
+  await expect(field(card)).toHaveValue("Stop this task");
   await expect(warning).toBeVisible();
   await expect(warning).toHaveText("Sending this fails the task api when the run is next worked.");
   const above = await warning.boundingBox();
@@ -207,11 +212,11 @@ test("the drop choice warns before sending, and sending it fails the task when n
   await expect(send(card)).toHaveAttribute("aria-describedby", /warning/);
   await inBoth(page, info, "questions-4-drop");
 
-  await field(card).fill("Drop the task, please");
+  await field(card).fill("Stop this task, please");
   await expect(warning).toBeHidden();
-  await field(card).fill("drop the task");
+  await field(card).fill("stop this task");
   await expect(warning).toBeHidden();
-  await field(card).fill("Drop the task");
+  await field(card).fill("Stop this task");
   await expect(warning).toBeVisible();
 
   await send(card).click();
@@ -223,6 +228,51 @@ test("the drop choice warns before sending, and sending it fails the task when n
   await page.goto(`/runs/${ids.stuck}`);
   await expect(page.getByRole("region", { name: "State" })).toContainText("incomplete");
   await expect(page.locator("article.card", { hasText: "Answered by" })).toContainText("failed");
+});
+
+test("the stop choice on a worker's question warns, also when typed, and sending it fails the task @layout", async ({
+  page,
+}, info) => {
+  const sent = posts(page);
+  await signIn(page, "/questions");
+  const card = cardOf(page, "durations-weeks");
+  const warning = card.locator(".warning");
+  await expect(warning).toBeHidden();
+  await card.getByRole("button", { name: "Cancel this task" }).click();
+  await expect(warning).toBeHidden();
+
+  await card.getByRole("button", { name: "Stop this task" }).click();
+  await expect(field(card)).toHaveValue("Stop this task");
+  await expect(warning).toBeVisible();
+  await expect(warning).toHaveText("Sending this fails the task api when the run is next worked.");
+  await expect(send(card)).toHaveAttribute("aria-describedby", /warning/);
+  await inBoth(page, info, "questions-5-stop-warning");
+
+  await field(card).fill("Stop this task, please");
+  await expect(warning).toBeHidden();
+  await field(card).fill("");
+  await field(card).pressSequentially("Stop this task");
+  await expect(warning).toBeVisible();
+
+  await send(card).click();
+  await expect(sentBlock(card)).toContainText(DROPPED);
+  expect(((await (await sent[0]?.response())?.json()) as { drops: boolean }).drops).toBe(true);
+
+  expect(await runWorked(ids.choices)).toBe("incomplete");
+  await page.goto(`/runs/${ids.choices}`);
+  await expect(page.getByRole("region", { name: "State" })).toContainText("incomplete");
+});
+
+test("a question stored without the stop choice still warns when its label is typed", async ({
+  page,
+}) => {
+  await signIn(page, "/questions");
+  const card = cardOf(page, "iso-durations");
+  await expect(card.locator(".warning")).toBeHidden();
+  await field(card).fill("Stop this task");
+  await expect(card.locator(".warning")).toBeVisible();
+  await field(card).fill("Yes, accept lower-case unit letters.");
+  await expect(card.locator(".warning")).toBeHidden();
 });
 
 test("any other answer to the controller's question goes on to the next attempt", async ({
