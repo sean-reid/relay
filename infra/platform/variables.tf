@@ -230,6 +230,17 @@ variable "worker_instance_type" {
   }
 }
 
+variable "worker_data_volume_gb" {
+  description = "Size in GB of the worker's data volume, which holds Docker's data root (the sandbox images and build cache) and the release trees. Raising it grows the volume in place; it can never be lowered."
+  type        = number
+  default     = 64
+
+  validation {
+    condition     = var.worker_data_volume_gb == floor(var.worker_data_volume_gb) && var.worker_data_volume_gb >= 64 && var.worker_data_volume_gb <= 500
+    error_message = "worker_data_volume_gb must be a whole number from 64 to 500; a volume cannot shrink."
+  }
+}
+
 variable "worker_release" {
   description = "Full commit SHA (40 lowercase hex characters) of this repository that the worker's first boot installs; the boot checks out exactly that commit and powers off if HEAD differs. It is also the first value of /relay/host/release. Required when worker_enabled is true. Afterwards the owner changes the parameter by hand, and later updates on the box accept a tag or a SHA there."
   type        = string
