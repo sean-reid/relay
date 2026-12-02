@@ -23,9 +23,9 @@ def _number(found: str) -> int:
 _STYLES: tuple[tuple[re.Pattern[str], Callable[[str], int]], ...] = (
     (re.compile(r"(?<!\S)\(([a-z])\)(?=\s)"), _letter),
     (re.compile(r"(?<!\S)([a-z])\)(?=\s)"), _letter),
-    (re.compile(r"(?<!\S)\((\d{1,3})\)(?=\s)"), _number),
-    (re.compile(r"(?<!\S)(\d{1,3})\.(?=\s)"), _number),
-    (re.compile(r"(?<!\S)(\d{1,3})\)(?=\s)"), _number),
+    (re.compile(r"(?<!\S)\(([0-9]{1,3})\)(?=\s)"), _number),
+    (re.compile(r"(?<!\S)([0-9]{1,3})\.(?=\s)"), _number),
+    (re.compile(r"(?<!\S)([0-9]{1,3})\)(?=\s)"), _number),
 )
 
 
