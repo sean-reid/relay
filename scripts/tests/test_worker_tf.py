@@ -156,6 +156,10 @@ def test_the_lifecycle_role_has_exactly_these_grants() -> None:
         '[ aws_ssm_parameter.worker_hand_edited["/relay/config/month_limit_usd"].arn,'
         " aws_ssm_parameter.worker_instance_id[0].arn, ]"
     )
+    assert resources(parts["ReadInputManifests"]) == (
+        '[ "${aws_s3_bucket.data["inputs"].arn}/inputs/*/manifest.json",'
+        ' "${aws_s3_bucket.data["inputs"].arn}/inputs/*/bundle.json", ]'
+    )
     assert resources(parts["WriteLifecycleRecord"]) == "[aws_dynamodb_table.main.arn]"
     assert resources(parts["PublishOwnerNotices"]) == "[aws_sns_topic.owner.arn]"
     assert 'test     = "ForAllValues:StringEquals"' in parts["WriteLifecycleRecord"]
