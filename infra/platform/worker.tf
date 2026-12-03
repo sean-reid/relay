@@ -116,7 +116,7 @@ resource "aws_ebs_volume" "worker_data" {
   count = local.worker_count
 
   availability_zone = local.worker_zone
-  size              = 64
+  size              = var.worker_data_volume_gb
   type              = "gp3"
   encrypted         = true
 
