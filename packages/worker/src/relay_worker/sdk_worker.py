@@ -303,7 +303,11 @@ class SdkWorker:
                 }
             if status is None:
                 raise WorkerCrashError(f"the agent was killed after {self._timeout} seconds")
-            if session is not None and ended_without_result(status, session):
+            if (
+                session is not None
+                and not os.path.lexists(out / "result.json")
+                and ended_without_result(status, session)
+            ):
                 facts |= {"detail": reason(session), "session_text": session.text}
                 return failure(session)
             if status != 0:

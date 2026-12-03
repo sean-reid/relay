@@ -44,6 +44,7 @@ def agent_main(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
         "AssistantMessage",
         "ClaudeAgentOptions",
         "ResultMessage",
+        "StreamEvent",
         "SystemMessage",
         "TextBlock",
         "query",

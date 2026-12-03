@@ -10,6 +10,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from local_sandbox import LocalSandbox
@@ -17,6 +18,7 @@ from scripted import agent_answers, evidence_of
 
 from relay_controller.worker import Assignment
 from relay_domain.results import ResultStatus
+from relay_gateway import fake_provider
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import USAGE, FakeUpstream
@@ -156,3 +158,41 @@ def test_a_session_with_no_structured_answer_is_a_failed_attempt(
     assert evidence["outcome"] == "failed"
     assert evidence["session_text"] == "All done.\n\nAll done."
     assert (evidence["responses"], evidence["output_limit_responses"]) == (2, 0)
+
+
+def test_responses_that_stop_at_the_output_limit_are_counted(
+    scripted: FakeUpstream,
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = fake_provider._sse
+
+    def limited(event: str, data: dict[str, Any]) -> bytes:
+        if event == "message_start":
+            data = {"message": data["message"] | {"stop_reason": None}}
+        if event == "message_delta" and cut[0]:
+            data = {**data, "delta": {**data["delta"], "stop_reason": "max_tokens"}}
+        return real(event, data)
+
+    cut = [False]
+
+    def answer(body: dict[str, Any]) -> list[dict[str, Any]]:
+        turns = sum(message["role"] == "assistant" for message in body["messages"])
+        cut[0] = turns < 2
+        return [{"type": "text", "text": "Half a thought" if cut[0] else "Done."}]
+
+    monkeypatch.setattr(fake_provider, "_sse", limited)
+    scripted.responder = answer
+    assignment = replace(assignment, attempt_id="api-limited")
+    route = DEFAULT_ROUTES["standard-code@1"].model_copy(update={"max_turns": 3})
+    worker = make_worker(LocalSandbox(), routes={assignment.task.route_policy: route})
+    result = worker.work(assignment)
+    assert result.summary == (
+        "the session ended after 4 turns with no result; "
+        "2 of 4 responses stopped at the output limit"
+    )
+    assert len(scripted.sent()) == 4
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["responses"], evidence["output_limit_responses"]) == (4, 2)
