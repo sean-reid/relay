@@ -20,7 +20,7 @@ MESSAGE_CHARS = 2000
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DROPPED = {"Cc", "Cf", "Zl", "Zp"}
 AXIOM_NAMES = {"sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler", "other"}
-MAX_EXPORT_BYTES = 256 << 20
+MAX_EXPORT_BYTES = 512 << 20
 TOO_LARGE = (
     f"export: too large, the limit is {MAX_EXPORT_BYTES >> 20} MiB",
     "the proof's dependencies are too large to verify; prove it with lighter lemmas",

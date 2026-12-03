@@ -11,9 +11,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-MAX_BYTES = 256 << 20
+MAX_BYTES = 512 << 20
 MAX_LINE_BYTES = 4 << 20
-MAX_RECORDS = 20_000_000
+MAX_RECORDS = 10_000_000
 MAX_CONSTANTS = 500_000
 MAX_LITERAL_CHARS = 1 << 20
 MAX_NAME_PARTS = 256
