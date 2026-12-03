@@ -12,6 +12,7 @@ from relay_domain.pushover import PUSHOVER, UndeliveredError
 from relay_notify.pushover import TIMEOUT_SECONDS, deliver
 
 log = logging.getLogger("relay_notify")
+DROPPED = "a notice was dropped"
 
 
 class Notifier:
@@ -55,9 +56,9 @@ class Notifier:
                     retry = retry or error
                     continue
                 self._secrets = None
-                log.error("a notice was dropped: %s", error)
+                log.error("%s: %s", DROPPED, error)
             except (ClientError, BotoCoreError) as error:
-                log.error("the Pushover parameters could not be read (%s)", type(error).__name__)
+                log.warning("the Pushover parameters could not be read (%s)", type(error).__name__)
                 retry = retry or error
         if retry is not None:
             raise retry

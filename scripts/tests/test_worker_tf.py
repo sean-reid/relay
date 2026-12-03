@@ -456,6 +456,26 @@ def test_the_owner_topic_feeds_the_function_and_the_function_s_alarms_reach_emai
     assert len((PLATFORM / "notify.tf").read_text("utf-8").split("aws_sns_topic_subscription")) == 2
 
 
+def test_a_failed_delivery_trips_the_errors_alarm_and_the_dropped_alarm_counts_only_drops() -> None:
+    errors = block("resource", "aws_cloudwatch_metric_alarm", "notify_errors")
+    assert 'namespace           = "AWS/Lambda"' in errors
+    assert 'metric_name         = "Errors"' in errors
+    filtered = block("resource", "aws_cloudwatch_log_metric_filter", "notify_dropped")
+    assert (
+        'pattern        = "{ $.level = \\"ERROR\\" && $.message = \\"a notice was dropped*\\" }"'
+        in filtered
+    )
+    dropped = block("resource", "aws_cloudwatch_metric_alarm", "notify_dropped")
+    assert 'metric_name         = "NoticesDropped"' in dropped
+    assert 'namespace           = "relay/notify"' in dropped
+    assert "threshold           = 0" in dropped
+    service = (ROOT / "packages" / "notify" / "src" / "relay_notify" / "service.py").read_text(
+        "utf-8"
+    )
+    assert 'DROPPED = "a notice was dropped"' in service
+    assert "a notice was dropped" in filtered
+
+
 def test_the_machine_learns_the_topic_from_a_parameter_it_can_read_without_the_secrets() -> None:
     parameter = block("resource", "aws_ssm_parameter", "worker_notice_topic")
     assert 'name  = "/relay/config/notice_topic_arn"' in parameter

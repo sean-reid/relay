@@ -195,7 +195,7 @@ resource "aws_cloudwatch_log_metric_filter" "notify_dropped" {
 
   name           = "${local.notify_name}-dropped"
   log_group_name = aws_cloudwatch_log_group.notify[0].name
-  pattern        = "{ $.level = \"ERROR\" }"
+  pattern        = "{ $.level = \"ERROR\" && $.message = \"a notice was dropped*\" }"
 
   metric_transformation {
     name          = "NoticesDropped"
