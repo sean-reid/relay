@@ -12,7 +12,7 @@ from relay_domain.events import (
     StaleVersionError,
 )
 from relay_domain.states import AttemptState, RunState, TaskState
-from relay_domain.tasks import AttemptRecord, TaskRecord, advance
+from relay_domain.tasks import AttemptRecord, TaskRecord, advance, attempt_route_policy
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
@@ -97,3 +97,25 @@ def test_an_illegal_move_and_a_state_of_another_record_are_refused() -> None:
         _advance(_task(), TaskState.ACCEPTED)
     with pytest.raises(TypeError):
         _advance(_task(), RunState.RUNNING)
+
+
+def test_records_stored_without_the_route_fields_load_with_defaults() -> None:
+    for record in (_task(), _attempt()):
+        stored = record.model_dump_json(exclude={"route_policy", "rung"})
+        assert "rung" not in stored
+        loaded = type(record).model_validate_json(stored)
+        assert loaded.rung == 0
+        assert getattr(loaded, "route_policy", None) is None
+
+
+def test_the_route_fields_survive_a_round_trip() -> None:
+    attempt = _attempt().model_copy(update={"route_policy": "top-code@1", "rung": 1})
+    again = AttemptRecord.model_validate_json(attempt.model_dump_json())
+    assert (again.route_policy, again.rung) == ("top-code@1", 1)
+
+
+def test_an_attempt_is_reported_under_its_own_policy_before_its_tasks() -> None:
+    bare = _attempt()
+    assert attempt_route_policy(bare, "standard-code@1") == "standard-code@1"
+    own = bare.model_copy(update={"route_policy": "top-code@1"})
+    assert attempt_route_policy(own, "standard-code@1") == "top-code@1"
