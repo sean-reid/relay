@@ -24,6 +24,8 @@ from relay_cli.remote import runs as remote_runs
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
 from relay_cli.remote_questions import request_publish
 from relay_cli.remote_submit import submit as remote_submit
+from relay_cli.review import build as build_review
+from relay_cli.review_text import render as render_review
 from relay_cli.scope import scope as scope_handoff
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
@@ -189,6 +191,26 @@ def scope(
     if result.problems or result.path is None:
         raise typer.Exit(1)
     typer.echo(f"wrote {result.path}; run agentctl prepare {path} again so the bundle lists it")
+
+
+@app.command()
+def review(
+    path: Annotated[Path, typer.Argument(help="Prepared handoff directory.")],
+    repo: Annotated[
+        Path | None, typer.Option(help="Checkout to compare the pinned commit with.")
+    ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the same content as JSON.")
+    ] = False,
+) -> None:
+    """Show everything a submit agrees to, on one screen. Writes nothing and calls nothing.
+
+    Exits 0 when the handoff is prepared, current, and has no problems or open decisions, 1 when
+    it is current but blocked, 2 when it is not prepared or has changed since prepare.
+    """
+    data = build_review(path, repo)
+    typer.echo(json.dumps(data, indent=2) if as_json else render_review(data), nl=as_json)
+    raise typer.Exit(data["exit_code"])
 
 
 @app.command()
