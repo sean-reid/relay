@@ -56,6 +56,8 @@ def main(root: str, api_base: str, run_id: str, number: str, scenario: str) -> N
     assignment = Assignment(
         run_id=run_id,
         task=task,
+        route_policy=task.route_policy,
+        rung=0,
         attempt_id=f"{task.id}-{number}",
         number=int(number),
         base_commit="b" * 40,

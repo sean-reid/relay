@@ -1,7 +1,7 @@
 """Task, attempt, and candidate records, and the versioned move every record makes."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Literal, overload
 from uuid import UUID
 
 from pydantic import Field
@@ -9,7 +9,7 @@ from pydantic import Field
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.base import Contract
 from relay_domain.events import Actor, Event, StaleVersionError, UtcDatetime, transition
-from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug
+from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug, VersionedRef
 from relay_domain.leases import Lease
 from relay_domain.results import TaskResult
 from relay_domain.runs import RunRecord
@@ -45,6 +45,7 @@ class TaskRecord(Contract):
     lease: Lease | None = None
     accepted_commit: CommitId | None = None
     blocker: str = ""
+    rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
 
 
@@ -64,7 +65,18 @@ class AttemptRecord(Contract):
     checks: tuple[CheckRecord, ...] = ()
     failure_category: FailureCategory | None = None
     detail: str = ""
+    route_policy: VersionedRef | None = None
+    rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
+
+
+@overload
+def attempt_route_policy(attempt: AttemptRecord, task_policy: str) -> str: ...
+@overload
+def attempt_route_policy(attempt: AttemptRecord, task_policy: str | None) -> str | None: ...
+def attempt_route_policy(attempt: AttemptRecord, task_policy: str | None) -> str | None:
+    """The policy the attempt ran under: its own, else its task's manifest policy."""
+    return attempt.route_policy or task_policy
 
 
 class Integration(Contract):

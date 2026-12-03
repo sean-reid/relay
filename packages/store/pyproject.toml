@@ -13,7 +13,7 @@ dependencies = [
   "relay-domain",
   "pydantic>=2.14.4",
   "pyyaml>=6.0.2",
-  "boto3==1.44.12",
+  "boto3==1.44.15",
 ]
 
 [tool.uv.sources]

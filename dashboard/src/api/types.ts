@@ -72,6 +72,8 @@ export interface AttemptRecord {
   state: string;
   failure_category: string | null;
   detail: string;
+  route_policy?: string;
+  rung?: number;
   checks: CheckRecord[];
   evidence?: AttemptEvidence | null;
 }

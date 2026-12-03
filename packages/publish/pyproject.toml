@@ -13,7 +13,7 @@ dependencies = [
   "relay-domain",
   "relay-store",
   "cryptography>=50.0.2",
-  "httpx2==2.16.2",
+  "httpx2==2.17.0",
 ]
 
 [tool.uv.sources]

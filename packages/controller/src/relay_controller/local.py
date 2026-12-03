@@ -38,7 +38,7 @@ from relay_domain.manifest import Task
 from relay_domain.results import ResultStatus, SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState, is_terminal
-from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.gitio import GitError
@@ -320,6 +320,8 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             holder=HOLDER,
             fencing_token=lease.fencing_token,
             base_commit=base,
+            route_policy=task.route_policy,
+            rung=record.rung,
             updated_at=now,
         )
         self.records.create(attempt)
@@ -332,6 +334,8 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             task=task,
             attempt_id=attempt.attempt_id,
             number=number,
+            route_policy=attempt_route_policy(attempt, task.route_policy),
+            rung=attempt.rung,
             base_commit=base,
             tree=tree,
             brief=self.brief,
