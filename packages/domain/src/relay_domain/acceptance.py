@@ -192,7 +192,16 @@ def _unexecutable_problems(acceptance: AcceptanceManifest) -> list[str]:
 
 
 def _route_problems(manifest: RunManifest) -> list[str]:
-    found = (route_policy_problem(task.route_policy, f"task {task.id}") for task in manifest.tasks)
+    found = [route_policy_problem(task.route_policy, f"task {task.id}") for task in manifest.tasks]
+    escalation = manifest.execution.escalation
+    if escalation is not None:
+        found.append(route_policy_problem(escalation.to, "execution.escalation"))
+        found += [
+            f"task {task.id} already runs on {escalation.to}, which is the tier "
+            "execution.escalation moves tasks to"
+            for task in manifest.tasks
+            if task.route_policy == escalation.to
+        ]
     return [problem for problem in found if problem]
 
 
