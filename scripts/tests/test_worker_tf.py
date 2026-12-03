@@ -107,7 +107,27 @@ def test_the_data_volume_survives_destroy_and_is_encrypted() -> None:
     volume = block("resource", "aws_ebs_volume", "worker_data")
     assert "prevent_destroy = true" in volume
     assert re.search(r"encrypted\s*=\s*true", volume)
-    assert re.search(r"size\s*=\s*64\b", volume)
+    assert re.search(r"size\s*=\s*var\.worker_data_volume_gb\b", volume)
+
+
+def test_the_data_volume_size_is_a_bounded_variable_that_grows_in_place() -> None:
+    variable = ALL[ALL.index('variable "worker_data_volume_gb"') :].split("\n}\n")[0]
+    assert re.search(r"type\s*=\s*number", variable)
+    assert re.search(r"default\s*=\s*64\b", variable)
+    condition = re.search(r"condition\s*=\s*(.*)", variable)
+    assert condition
+    assert "== floor(var.worker_data_volume_gb)" in condition.group(1)
+    assert re.search(r">=\s*64\b", condition.group(1))
+    assert re.search(r"<=\s*500\b", condition.group(1))
+    volume = block("resource", "aws_ebs_volume", "worker_data")
+    assert volume.count("lifecycle {") == 1
+    assert "replace_triggered_by" not in volume
+    assert "create_before_destroy" not in volume
+    attachment = block("resource", "aws_volume_attachment", "worker_data")
+    assert "size" not in attachment
+    instance = block("resource", "aws_instance", "worker")
+    assert "ebs_block_device" not in instance
+    assert "worker_data_volume_gb" not in instance
 
 
 def test_the_zone_needs_no_opt_in_and_is_an_output() -> None:

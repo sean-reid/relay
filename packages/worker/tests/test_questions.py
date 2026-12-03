@@ -40,7 +40,15 @@ BLOCKED = REPORT | {"status": "blocked", "summary": "The check contradicts the b
 def agent_main(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     """The sandbox script, loaded under a stand-in for the SDK it imports and never calls."""
     stand_in = types.ModuleType("claude_agent_sdk")
-    for name in ("ClaudeAgentOptions", "ResultMessage", "SystemMessage", "query"):
+    for name in (
+        "AssistantMessage",
+        "ClaudeAgentOptions",
+        "ResultMessage",
+        "StreamEvent",
+        "SystemMessage",
+        "TextBlock",
+        "query",
+    ):
         setattr(stand_in, name, object)
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", stand_in)
     spec = importlib.util.spec_from_file_location("agent_main_under_test", AGENT_MAIN)

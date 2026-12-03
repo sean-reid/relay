@@ -10,6 +10,7 @@ from relay_controller.candidate_scan import parse_command
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
 from relay_controller.loop_main import add_loop_options, loop
+from relay_controller.prove_main import add_prove_options, prove_command
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
 from relay_controller.watch_main import add_watch_options, watch
@@ -82,7 +83,14 @@ def main(argv: list[str] | None = None) -> int:
         help="write a fresh summary for every run; without it a run that already has one is "
         "left as it is",
     )
+    proving = commands.add_parser(
+        "prove",
+        help="run each check of a prepared handoff on its pinned commit and show that it fails",
+    )
+    add_prove_options(proving)
     args = parser.parse_args(argv)
+    if args.command == "prove":
+        return prove_command(args)
     if args.command == "summarise":
         try:
             return 1 if backfill(open_backend(args.store), args.all) else 0

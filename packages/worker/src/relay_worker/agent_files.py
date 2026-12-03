@@ -17,6 +17,7 @@ MAX_RESULT_BYTES = 1 << 20
 MAX_SESSION_BYTES = 1 << 20
 MAX_TEXT = 300
 MAX_ERRORS = 5
+MAX_SESSION_TEXT = 8000
 USAGE_KEYS = (
     "input_tokens",
     "output_tokens",
@@ -54,6 +55,19 @@ def clean_text(value: object, cap: int = MAX_TEXT) -> str | None:
     return "".join(c for c in value if unicodedata.category(c) not in ("Cc", "Cf"))[:cap]
 
 
+def _long_text(value: object) -> str:
+    """The last `MAX_SESSION_TEXT` characters of a string, with line breaks and tabs kept and
+    other control and format characters dropped."""
+    if not isinstance(value, str):
+        return ""
+    kept = "".join(c for c in value if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf"))
+    return kept[-MAX_SESSION_TEXT:]
+
+
+def _flag(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
 def _count(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
@@ -80,6 +94,11 @@ def _session(out: Path) -> SessionFile | None:
     return SessionFile(
         subtype=clean_text(data.get("subtype"), 80),
         stop_reason=clean_text(data.get("stop_reason"), 80),
+        is_error=_flag(data.get("is_error")),
+        api_error_status=_count(data.get("api_error_status")),
+        responses=_count(data.get("responses")),
+        output_limit_responses=_count(data.get("output_limit_responses")),
+        text=_long_text(data.get("text")),
         turns=_count(data.get("turns")),
         total_cost_usd=_cost(data.get("total_cost_usd")),
         usage={key: count for key, count in counts.items() if count is not None},

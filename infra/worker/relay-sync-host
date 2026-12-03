@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Installs the host scripts, units and Docker drop-in from a release tree's infra/worker, changed files only.
+# Installs the host scripts, units and Docker drop-in from a release tree's infra/worker, changed files only, and grows the data filesystem to fill its volume.
 set -euo pipefail
 
 SRC=${1:-${RELAY_DATA:-/data/relay}/current/infra/worker}
+DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
 SBIN=${RELAY_SBIN:-/usr/local/sbin}
 LIBDIR=${RELAY_LIBDIR:-/usr/local/lib/relay}
 UNIT_DIR=${RELAY_UNIT_DIR:-/etc/systemd/system}
@@ -28,7 +29,24 @@ place() {
   log "installed $to"
 }
 
-main() {
+# Grows the ext4 filesystem on the mounted data volume when the device is larger; online, never formats.
+grow_data() {
+  local device type size info block_size blocks
+  device=$(findmnt -n -o SOURCE "$DATA_MOUNT" 2>/dev/null) || return 0
+  type=$(findmnt -n -o FSTYPE "$DATA_MOUNT") || return 1
+  [[ $type == ext4 && -e $device ]] || return 0
+  size=$(blockdev --getsize64 "$device") || return 1
+  info=$(dumpe2fs -h "$device" 2>/dev/null) || return 1
+  block_size=$(awk -F: '/^Block size:/ { gsub(/ /, "", $2); print $2 }' <<<"$info")
+  blocks=$(awk -F: '/^Block count:/ { gsub(/ /, "", $2); print $2 }' <<<"$info")
+  [[ $size =~ ^[0-9]+$ && $block_size =~ ^[0-9]+$ && $blocks =~ ^[0-9]+$ ]] || return 1
+  if ((size / block_size > blocks)); then
+    log "growing $device to $size bytes"
+    resize2fs "$device"
+  fi
+}
+
+install_files() {
   local file
   [[ -d $SRC ]] || {
     log "no $SRC, nothing to refresh"
@@ -46,6 +64,17 @@ main() {
   if [[ $reload == yes ]]; then
     systemctl daemon-reload
   fi
+}
+
+# A failed grow still installs the files, then fails the unit so its OnFailure notice reaches the owner.
+main() {
+  local grown=0
+  grow_data || {
+    log "the data filesystem was not grown"
+    grown=1
+  }
+  install_files
+  return "$grown"
 }
 
 [[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"

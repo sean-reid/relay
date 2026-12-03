@@ -28,7 +28,7 @@ class LeanRunner(Protocol):
         ...
 
 
-def _trusted(challenge: CheckDefinition, held_out: HeldOutFiles | None) -> Path | None:
+def trusted_file(challenge: CheckDefinition, held_out: HeldOutFiles | None) -> Path | None:
     """The challenge's trusted file as the bundle gave it, if it still has the pinned hash."""
     source = (held_out or {}).get(challenge.id, {}).get(challenge.target or "")
     if source is None:
@@ -82,7 +82,7 @@ def run_lean_checks(
     found: dict[str, Executed] = {}
     for group in groups(definitions, owners):
         steps = shared_steps(group)
-        trusted = None if steps is None else _trusted(steps.challenge, held_out)
+        trusted = None if steps is None else trusted_file(steps.challenge, held_out)
         if steps is None or trusted is None:
             unavailable = Executed(
                 CheckOutcome.ENVIRONMENT_ERROR, None, "the trusted file was not available"
