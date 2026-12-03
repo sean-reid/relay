@@ -13,7 +13,7 @@ from pydantic import TypeAdapter, ValidationError
 from relay_auth.netio import TooLargeError, send
 from relay_cli.prepare import added_files
 from relay_cli.remote import ApiClient, RemoteError, wait_seconds
-from relay_cli.submit import SubmitError, default_key, read_index
+from relay_cli.submit import SubmitError, check_gates, default_key, read_index
 from relay_domain.bundle import BundleFile
 from relay_domain.runs import IdempotencyKey
 
@@ -30,6 +30,8 @@ def submit(
     directory: Path,
     key: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    approve_ceiling: str | None = None,
+    allow_unproven: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Upload exactly the files `bundle.json` lists and queue the run. Returns the run and
     whether this call created it."""
@@ -41,6 +43,7 @@ def submit(
         raise SubmitError(
             ["the idempotency key is 1 to 255 printable characters with no spaces"]
         ) from None
+    check_gates(directory, index, approve_ceiling, allow_unproven)
     try:
         found = client.json(
             "GET", "/runs/lookup", params={"key": key, "content_sha256": index.content_sha256}

@@ -1,0 +1,133 @@
+"""What a submit needs approved first: a ceiling over the approval line, a handoff not proven."""
+
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from relay_cli.bundle_read import verify
+from relay_cli.prepare import RUN_APPROVAL_USD
+from relay_cli.text import shown
+from relay_domain.bundle import RUN_FILE, BundleIndex
+from relay_domain.loading import explain, load_json, load_yaml
+from relay_domain.manifest import RunManifest
+from relay_domain.proof import (
+    SCOPING_FILE,
+    ScopedCheck,
+    ScopingRecord,
+    Strength,
+    scoping_problems,
+)
+
+APPROVE_FLAG = "--approve-ceiling"
+UNPROVEN_FLAG = "--allow-unproven"
+WHY = {
+    "passes": "passes on the pinned commit, so it shows nothing is missing",
+    "wrong_reason": "fails, but not for the missing work",
+    "not_executed": "did not run",
+}
+
+
+def gross_ceiling(manifest: RunManifest) -> Decimal:
+    return manifest.budget.total_usd
+
+
+def over_line(ceiling: Decimal) -> bool:
+    return ceiling > RUN_APPROVAL_USD
+
+
+def read_scoping(
+    kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str
+) -> tuple[ScopingRecord | None, dict[str, Any]]:
+    """The scoping record when it describes this handoff, and how the screen reports it."""
+    data = kept.get(SCOPING_FILE)
+    if data is None:
+        return None, {"state": "absent", "reasons": []}
+    faults = scoping_problems(data, manifest, acceptance_sha256)
+    if not faults:
+        try:
+            record = ScopingRecord.model_validate(load_json(data.decode("utf-8")))
+            return record, {"state": "current", "reasons": []}
+        except ValueError as error:
+            faults = [f"{SCOPING_FILE}: {explain(error)}"]
+    return None, {"state": "other_handoff", "reasons": [shown(item) for item in faults]}
+
+
+def _why(check: ScopedCheck) -> str:
+    return f"check {check.id} {WHY.get(check.classification, check.classification)}"
+
+
+def unproven_tasks(record: ScopingRecord | None) -> dict[str, str]:
+    """Each task of a record that did not prove the handoff, with why, from the record alone."""
+    if record is None or record.proven:
+        return {}
+    found: dict[str, str] = {}
+    for task in record.tasks:
+        reasons = [_why(check) for check in task.checks if check.strength is Strength.UNPROVEN]
+        if reasons:
+            found[task.id] = "; ".join(reasons)
+    return found
+
+
+def _amount(text: str) -> Decimal | None:
+    try:
+        value = Decimal(text.strip().removeprefix("$"))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def approval_problems(ceiling: Decimal, approved: str | None) -> list[str]:
+    figure = f"the gross ceiling is ${ceiling}"
+    pass_it = f"pass {APPROVE_FLAG} {ceiling}"
+    if approved is None:
+        if over_line(ceiling):
+            return [
+                f"{figure}, over the ${RUN_APPROVAL_USD} approval line; "
+                f"to approve it, add {APPROVE_FLAG} {ceiling}"
+            ]
+        return []
+    given = _amount(approved)
+    typed = f"{APPROVE_FLAG} {shown(approved)}"
+    if given is None:
+        return [f"{typed} is not an amount; {figure}; {pass_it}"]
+    if given != ceiling:
+        return [f"{typed} does not match: {figure}, you approved ${given}; {pass_it}"]
+    return []
+
+
+def proof_problems(record: ScopingRecord | None, allowed: bool) -> list[str]:
+    if allowed or record is None or record.proven:
+        return []
+    tasks = ", ".join(unproven_tasks(record)) or "none named"
+    return [
+        f"the scoping record says the proof did not prove this handoff (unproven tasks: {tasks}); "
+        f"to submit it anyway, add {UNPROVEN_FLAG}"
+    ]
+
+
+def flags(ceiling: Decimal, record: ScopingRecord | None) -> str:
+    """The flags a submit of this handoff needs, each with a leading space."""
+    out = f" {APPROVE_FLAG} {ceiling}" if over_line(ceiling) else ""
+    if record is not None and not record.proven:
+        out += f" {UNPROVEN_FLAG}"
+    return out
+
+
+def gate_problems(
+    directory: Path, index: BundleIndex, approved: str | None, allow_unproven: bool
+) -> list[str]:
+    """Why a submit of this directory is refused, decided on the bytes the index lists."""
+    kept, reasons = verify(directory, index)
+    if reasons:
+        return reasons
+    try:
+        manifest = RunManifest.model_validate(load_yaml(kept[RUN_FILE].decode("utf-8")))
+        checks = manifest.acceptance.checks_manifest
+        digest = next(entry.sha256 for entry in index.files if entry.path == checks)
+    except (KeyError, StopIteration, ValueError) as error:
+        return [f"{RUN_FILE}: {explain(error)}"]
+    record, _ = read_scoping(kept, manifest, digest)
+    return [
+        *approval_problems(gross_ceiling(manifest), approved),
+        *proof_problems(record, allow_unproven),
+    ]

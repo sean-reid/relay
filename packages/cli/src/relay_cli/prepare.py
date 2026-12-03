@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from relay_cli.held_out import held_out_problems
+from relay_cli.repository import repository_problems
 from relay_cli.source import Capture, capture, write_bundle
 from relay_cli.unenforced import unenforced_warnings
 from relay_domain.acceptance import (
@@ -66,6 +67,7 @@ class Prepared:
     decisions: tuple[Decision, ...] = ()
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    reported: bool = False
 
     @property
     def ready(self) -> bool:
@@ -81,10 +83,15 @@ def prepare(
 ) -> Prepared:
     """Capture the source, validate every bundle file, and write the index and the report."""
     result = Prepared(directory=directory)
-    for stale in (INDEX_FILE, SOURCE_FILE, SOURCE_BUNDLE_FILE):
-        (directory / stale).unlink(missing_ok=True)
     run_path = directory / RUN_FILE
     manifest = load_manifest(run_path, result)
+    if manifest is not None:
+        result.problems += repository_problems(repo, manifest.source.repository)
+        if result.problems:
+            result.manifest = manifest
+            return result
+    for stale in (INDEX_FILE, SOURCE_FILE, SOURCE_BUNDLE_FILE):
+        (directory / stale).unlink(missing_ok=True)
     if manifest is None:
         return _finish(result)
 
@@ -359,6 +366,7 @@ def _finish(result: Prepared) -> Prepared:
     report = summarize(result)
     (result.directory / "preflight.json").write_text(_dump(report))
     (result.directory / "preflight.md").write_text(render(report))
+    result.reported = True
     return result
 
 

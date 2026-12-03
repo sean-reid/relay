@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
+from relay_cli.gates import gate_problems
 from relay_cli.prepare import added_files
 from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor
@@ -23,6 +24,18 @@ class SubmitError(Exception):
         self.problems = problems
 
 
+class GateError(SubmitError):
+    """The handoff is refused until its owner approves what the problems name."""
+
+
+def check_gates(
+    directory: Path, index: BundleIndex, approve_ceiling: str | None, allow_unproven: bool
+) -> None:
+    problems = gate_problems(directory, index, approve_ceiling, allow_unproven)
+    if problems:
+        raise GateError(problems)
+
+
 def default_key(index: BundleIndex) -> str:
     """Without a key of the owner's choosing, the same bundle is the same submission."""
     return f"bundle-{index.content_sha256}"
@@ -35,6 +48,8 @@ def submit(
     actor: Actor,
     now: datetime,
     key: str | None = None,
+    approve_ceiling: str | None = None,
+    allow_unproven: bool = False,
 ) -> Submission:
     """Upload exactly the files `bundle.json` lists, have the store verify them, and queue."""
     index = read_index(directory)
@@ -45,6 +60,7 @@ def submit(
         raise SubmitError(
             ["the idempotency key is 1 to 255 printable characters with no spaces"]
         ) from None
+    check_gates(directory, index, approve_ceiling, allow_unproven)
     queued = records.existing(key, index.content_sha256)
     if queued is not None:
         return Submission(run=queued, created=False)

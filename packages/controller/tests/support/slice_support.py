@@ -45,6 +45,7 @@ def _template() -> Path:
             made = Repo(Path(_TEMPLATE.name) / "repo")
             made.root.mkdir(parents=True)
             made.git("init", "--quiet")
+            made.git("remote", "add", "origin", "git@github.com:OWNER/REPO.git")
             made.write("README.md", "# demo\n")
             made.write("src/api.txt", "nothing yet\n")
             made.commit("initial")

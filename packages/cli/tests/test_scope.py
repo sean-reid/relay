@@ -67,7 +67,7 @@ def prove(directory: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str
 
 def build(repo: Repo, tmp_path: Path, plan: dict[str, Any]) -> tuple[Path, Path]:
     """A prepared handoff over `repo` and the file holding what prove printed for it."""
-    repo.git("remote", "add", "origin", "git@github.com:acme/project.git")
+    repo.git("remote", "set-url", "origin", "git@github.com:acme/project.git")
     repo.write("tests/check.sh", "exit 1\n")
     repo.commit("add the check")
     (tmp_path / "spec").mkdir()

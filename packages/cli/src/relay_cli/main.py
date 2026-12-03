@@ -14,20 +14,26 @@ from relay_cli.config import ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
-from relay_cli.options import RunArgument, StoreOption, require_direct_store
+from relay_cli.options import (
+    RunArgument,
+    StoreOption,
+    absolute,
+    prepare_command,
+    require_direct_store,
+)
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.questions import answer, questions
 from relay_cli.remote import ApiClient
 from relay_cli.remote import detail as remote_detail
 from relay_cli.remote import report as remote_report
 from relay_cli.remote import runs as remote_runs
-from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
+from relay_cli.remote_commands import ApiUrlOption, client_for, destination, refused, run_line
 from relay_cli.remote_questions import request_publish
 from relay_cli.remote_submit import submit as remote_submit
 from relay_cli.review import build as build_review
 from relay_cli.review_text import render as render_review
 from relay_cli.scope import scope as scope_handoff
-from relay_cli.submit import SubmitError
+from relay_cli.submit import GateError, SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
@@ -95,6 +101,7 @@ def init_handoff(
     it holds out files or the project is Python; init prints a warning when it does. The Python
     markers and these defaults are read at the repository root only.
     """
+    spec, out, repo = absolute(spec), absolute(out), absolute(repo)
     if not spec.is_file():
         typer.echo(f"{spec} is not a file", err=True)
         raise typer.Exit(2)
@@ -109,7 +116,7 @@ def init_handoff(
         typer.echo(f"problem: {problem}", err=True)
     if result.problems:
         raise typer.Exit(1)
-    typer.echo(f"wrote {out}; next: agentctl prepare {out}")
+    typer.echo(f"wrote {out}; next: {prepare_command(out, repo)}")
 
 
 @app.command()
@@ -134,7 +141,12 @@ def prepare(
         ),
     ] = None,
 ) -> None:
-    """Validate and package a handoff. Nothing leaves this machine and nothing runs."""
+    """Validate and package a handoff. Nothing leaves this machine and nothing runs.
+
+    --repo must be the top of a checkout whose origin is the repository run.yaml names; a
+    different checkout is refused before anything is written.
+    """
+    path, repo = absolute(path), absolute(repo)
     if not (path / "run.yaml").is_file():
         typer.echo(f"{path} has no run.yaml", err=True)
         raise typer.Exit(2)
@@ -148,7 +160,8 @@ def prepare(
         typer.echo(f"warning: {warning}", err=True)
     for problem in result.problems:
         typer.echo(f"problem: {problem}", err=True)
-    typer.echo(f"report: {path / 'preflight.md'}")
+    if result.reported:
+        typer.echo(f"report: {path / 'preflight.md'}")
     if not result.ready or result.index is None:
         raise typer.Exit(1)
     typer.echo(f"ready  content sha256 {result.index.content_sha256}")
@@ -173,9 +186,10 @@ def scope(
 ) -> None:
     """Record how the handoff was scoped, as attachments/scoping.json. Nothing is sent anywhere.
 
-    The proof must describe the handoff as it is now. Run agentctl prepare again afterwards, so
-    the bundle lists the record.
+    The proof must describe the handoff as it is now. Run agentctl prepare DIR --repo REPO
+    again afterwards, so the bundle lists the record.
     """
+    path, proof = absolute(path), absolute(proof)
     if not (path / "run.yaml").is_file():
         typer.echo(f"{path} has no run.yaml", err=True)
         raise typer.Exit(2)
@@ -190,15 +204,23 @@ def scope(
         typer.echo(f"warning: {result.notice}", err=True)
     if result.problems or result.path is None:
         raise typer.Exit(1)
-    typer.echo(f"wrote {result.path}; run agentctl prepare {path} again so the bundle lists it")
+    again = prepare_command(path, None)
+    typer.echo(f"wrote {result.path}; run {again} again so the bundle lists it")
 
 
 @app.command()
 def review(
+    context: typer.Context,
     path: Annotated[Path, typer.Argument(help="Prepared handoff directory.")],
     repo: Annotated[
-        Path | None, typer.Option(help="Checkout to compare the pinned commit with.")
+        Path | None,
+        typer.Option(
+            help="Checkout to compare with: it must be the top of a checkout of the repository "
+            "run.yaml names, at the pinned commit."
+        ),
     ] = None,
+    store: StoreOption = None,
+    api_url: ApiUrlOption = None,
     as_json: Annotated[
         bool, typer.Option("--json", help="Print the same content as JSON.")
     ] = False,
@@ -207,13 +229,20 @@ def review(
 
     Every listed file is read once and checked against bundle.json, then the store's own
     pre-queue checks run over the same bytes, so a directory submit would refuse is not shown.
+    The screen says where a submit from this shell would go, by the settings submit reads, and
+    prints the submit command with the flags it needs. It reads no token and makes no request.
 
-    Exit 0: prepared, current, nothing open. Exit 1: current, with an open decision in
-    decisions.jsonl; prepare never leaves an index beside one, so this only follows a hand edit
-    of the decisions, the index and preflight.json together. Exit 2: not prepared, changed since prepare, refused by the store's
+    Exit 0: prepared, current, nothing open. Exit 1: prepared and current, with something the
+    owner has to settle first: a scoping record whose proof did not prove the handoff (submit
+    then needs --allow-unproven), or an open decision in decisions.jsonl, which only follows a
+    hand edit of the decisions, the index and preflight.json together. Exit 2: not prepared,
+    changed since prepare, built from another repository than --repo, refused by the store's
     checks, or unreadable; no screen is printed, only why, and any open decisions.
     """
-    data = build_review(path, repo)
+    path = absolute(path)
+    repo = absolute(repo) if repo is not None else None
+    store = absolute(store) if store is not None else None
+    data = build_review(path, repo, destination(context, store, api_url))
     typer.echo(json.dumps(data, indent=2) if as_json else render_review(data), nl=as_json)
     raise typer.Exit(data["exit_code"])
 
@@ -233,25 +262,60 @@ def submit(
             "to queue an unchanged bundle again."
         ),
     ] = None,
+    approve_ceiling: Annotated[
+        str | None,
+        typer.Option(
+            help="The gross ceiling, as agentctl review prints it, e.g. 27.20. Required when it is "
+            "over the $25 approval line, and checked against it whenever given."
+        ),
+    ] = None,
+    allow_unproven: Annotated[
+        bool,
+        typer.Option(help="Submit a handoff whose scoping record says the proof did not prove it."),
+    ] = False,
 ) -> None:
-    """Store a prepared bundle unchanged and queue it as a run."""
+    """Store a prepared bundle unchanged and queue it as a run.
+
+    Refused, before anything is stored or sent, when the gross ceiling is over the approval line
+    and --approve-ceiling does not equal it, or when the scoping record is not proven and
+    --allow-unproven is not given. A handoff with no scoping record is not held to the second.
+    """
+    path = absolute(path)
+    store = absolute(store) if store is not None else None
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
+    again = prepare_command(path, None)
     try:
         client = client_for(context, store, api_url, auth_dir)
         if client is not None:
-            with refused("nothing was queued; run agentctl prepare again"):
-                found, created = remote_submit(client, path, idempotency_key)
+            with refused(f"nothing was queued; run {again} again"):
+                found, created = remote_submit(
+                    client,
+                    path,
+                    idempotency_key,
+                    approve_ceiling=approve_ceiling,
+                    allow_unproven=allow_unproven,
+                )
             run_id, state = found["run_id"], found["state"]
         else:
             backend = _open(store)
             result = submit_bundle(
-                path, backend.records, backend.inputs, actor, datetime.now(UTC), idempotency_key
+                path,
+                backend.records,
+                backend.inputs,
+                actor,
+                datetime.now(UTC),
+                idempotency_key,
+                approve_ceiling,
+                allow_unproven,
             )
             run_id, state, created = result.run.run_id, result.run.state.value, result.created
     except SubmitError as error:
         for problem in error.problems:
             typer.echo(f"problem: {problem}", err=True)
-        typer.echo("nothing was queued; run agentctl prepare again", err=True)
+        if isinstance(error, GateError):
+            typer.echo("nothing was queued", err=True)
+        else:
+            typer.echo(f"nothing was queued; run {again} again", err=True)
         raise typer.Exit(1) from None
     except IdempotencyConflictError as error:
         typer.echo(str(error), err=True)

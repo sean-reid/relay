@@ -1,5 +1,7 @@
 """Arguments and options several agentctl commands take."""
 
+import os
+import shlex
 from pathlib import Path
 from typing import Annotated
 
@@ -14,6 +16,17 @@ StoreOption = Annotated[
     ),
 ]
 RunArgument = Annotated[str, typer.Argument(help="Run id, or the start of one.")]
+
+
+def absolute(path: Path) -> Path:
+    """The path from the root, with no `..`, so a command that runs elsewhere reads the same file."""
+    return Path(os.path.abspath(path))
+
+
+def prepare_command(path: Path, repo: Path | None) -> str:
+    """The prepare command for a hint; REPO stands in where the checkout is not known."""
+    where = shlex.quote(str(repo)) if repo is not None else "REPO"
+    return f"agentctl prepare {shlex.quote(str(path))} --repo {where}"
 
 
 def require_direct_store(context: typer.Context, store: Path | None, command: str) -> None:

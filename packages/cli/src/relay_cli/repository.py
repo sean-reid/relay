@@ -1,0 +1,49 @@
+"""Which repository a checkout is, from its origin remote, and whether it is the one a handoff names."""
+
+import re
+from pathlib import Path
+
+from relay_store.gitio import GitError, git, text
+
+_URL_REMOTE = re.compile(
+    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@\s]+@)?[^/@:\s]+(?::\d+)?"
+    r"/(?P<owner>[^/\s]+)/(?P<name>[^/\s]+?)(?:\.git)?/?"
+)
+_SCP_REMOTE = re.compile(
+    r"(?:[^/@:\s]+@)?[^/@:\s]{2,}:(?P<owner>[^/:\s]+)/(?P<name>[^/:\s]+?)(?:\.git)?/?"
+)
+
+
+def repository_name(remote: str) -> str | None:
+    """OWNER/NAME of a remote written as scheme://host/owner/name or host:owner/name, else None."""
+    text_ = remote.strip()
+    url = _URL_REMOTE.fullmatch(text_)
+    if url is not None and url.group("scheme").lower() == "file":
+        return None
+    found = url or _SCP_REMOTE.fullmatch(text_)
+    return f"{found.group('owner')}/{found.group('name')}" if found else None
+
+
+def origin_url(repo: Path) -> str | None:
+    found = git(repo, "remote", "get-url", "origin", check=False)
+    return found.stdout.decode(errors="replace").strip() if found.returncode == 0 else None
+
+
+def repository_problems(repo: Path, recorded: str) -> list[str]:
+    """Why `repo` is not the top of a checkout of `recorded`, as one problem, or none."""
+    flag = f"pass --repo with a checkout of {recorded}"
+    try:
+        top = Path(text(repo, "rev-parse", "--show-toplevel")).resolve()
+    except GitError:
+        return [f"--repo {repo} is not a git work tree; {flag}"]
+    if top != repo.resolve():
+        return [f"--repo {repo} is not the top of a git work tree (that is {top}); {flag}"]
+    remote = origin_url(repo)
+    if remote is None:
+        return [f"--repo {repo} has no origin remote, so it cannot be {recorded}; {flag}"]
+    found = repository_name(remote)
+    if found is None:
+        return [f"--repo {repo} has an origin that is not an owner/name remote; {flag}"]
+    if found.casefold() != recorded.casefold():
+        return [f"--repo {repo} is a checkout of {found}, but run.yaml names {recorded}; {flag}"]
+    return []

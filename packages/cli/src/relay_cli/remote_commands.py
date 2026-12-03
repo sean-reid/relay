@@ -5,12 +5,15 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import typer
 
 from relay_cli.auth import AuthConfig, AuthError, ConfigError, LoginRequiredError, access_token
+from relay_cli.config import CliConfig
 from relay_cli.login_commands import settings_for, token_store
 from relay_cli.remote import ApiClient, RemoteError
+from relay_store.local import default_root
 
 ApiUrlOption = Annotated[
     str | None,
@@ -23,14 +26,35 @@ ApiUrlOption = Annotated[
 ]
 
 
+def api_settings(
+    context: typer.Context, store: Path | None, api_url: str | None
+) -> CliConfig | None:
+    """The settings of the API a command talks to, None when it works on the file store."""
+    if store is not None:
+        return None
+    settings = settings_for(context, api_url=api_url)
+    return settings if settings.api_url else None
+
+
+def destination(context: typer.Context, store: Path | None, api_url: str | None) -> dict[str, Any]:
+    """Where a submit from this shell goes: the API's host, or a file store's path."""
+    settings = api_settings(context, store, api_url)
+    if store is not None:
+        again = ["--store", str(store)]
+    else:
+        again = ["--api-url", api_url] if api_url else []
+    if settings is None or not settings.api_url:
+        return {"kind": "store", "path": str(store or default_root()), "flags": again}
+    host = urlsplit(settings.api_url).hostname
+    return {"kind": "api", "host": host or "an address that has no host", "flags": again}
+
+
 def client_for(
     context: typer.Context, store: Path | None, api_url: str | None, auth_dir: Path | None
 ) -> ApiClient | None:
     """A client for the API when one is configured and no file store was named, else None."""
-    if store is not None:
-        return None
-    settings = settings_for(context, api_url=api_url)
-    if not settings.api_url:
+    settings = api_settings(context, store, api_url)
+    if settings is None or not settings.api_url:
         return None
     try:
         config = AuthConfig.create(

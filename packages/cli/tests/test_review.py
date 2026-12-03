@@ -567,7 +567,7 @@ STRONG_SPEC = {
 def test_a_handoff_proved_without_allow_unproven_shows_strong_and_adequate(
     repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo.git("remote", "add", "origin", "git@github.com:acme/project.git")
+    repo.git("remote", "set-url", "origin", "git@github.com:acme/project.git")
     repo.write("tests/check.sh", "exit 1\n")
     repo.commit("add the check")
     spec = tmp_path / "spec"
