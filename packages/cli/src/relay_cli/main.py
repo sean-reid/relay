@@ -205,8 +205,13 @@ def review(
 ) -> None:
     """Show everything a submit agrees to, on one screen. Writes nothing and calls nothing.
 
-    Exits 0 when the handoff is prepared, current, and has no problems or open decisions, 1 when
-    it is current but blocked, 2 when it is not prepared or has changed since prepare.
+    Every listed file is read once and checked against bundle.json, then the store's own
+    pre-queue checks run over the same bytes, so a directory submit would refuse is not shown.
+
+    Exit 0: prepared, current, nothing open. Exit 1: current, with an open decision in
+    decisions.jsonl; prepare never leaves an index beside one, so this only follows a hand edit
+    of the decisions, the index and preflight.json together. Exit 2: not prepared, changed since prepare, refused by the store's
+    checks, or unreadable; no screen is printed, only why, and any open decisions.
     """
     data = build_review(path, repo)
     typer.echo(json.dumps(data, indent=2) if as_json else render_review(data), nl=as_json)

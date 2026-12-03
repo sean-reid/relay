@@ -1,29 +1,36 @@
 """What an owner agrees to by submitting a prepared handoff, as one data structure."""
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
-from relay_cli.prepare import RUN_APPROVAL_USD, Prepared, added_files, load_manifest, scoping_check
+from relay_cli.bundle_read import plain, read_text, verify
+from relay_cli.prepare import RUN_APPROVAL_USD, acceptance_warnings, added_files, manifest_warnings
 from relay_cli.text import shown
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.bundle import (
     DECISIONS_FILE,
     INDEX_FILE,
-    RUN_FILE,
     SOURCE_FILE,
     BundleIndex,
+    Decision,
     DecisionStatus,
     SourceRecord,
-    content_hash,
     parse_decisions,
 )
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest, Task, publishes_automatically
-from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, ScopingRecord, Strength
+from relay_domain.proof import (
+    SCOPING_FILE,
+    TIERS,
+    ScopedTask,
+    ScopingRecord,
+    Strength,
+    scoping_problems,
+)
 from relay_domain.routes import CODE_TIERS
 from relay_store.gitio import GitError, text
+from relay_store.verify import input_problems
 
 SCHEMA_VERSION = "1.0"
 PREFLIGHT_FILE = "preflight.json"
@@ -38,76 +45,77 @@ PROVE_STEPS = (
 )
 
 
-def _hashed(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(1 << 20):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _stale(directory: Path, index: BundleIndex, repo: Path | None) -> list[str]:
-    """Why the directory is no longer what `prepare` indexed; the same test `prove` applies."""
-    reasons = []
-    if content_hash(index.files) != index.content_sha256:
-        reasons.append(f"{INDEX_FILE} does not match its own file list")
-    for entry in index.files:
-        path = directory / entry.path
-        try:
-            if path.is_symlink() or not path.is_file():
-                reasons.append(f"{entry.path} is missing or not a plain file")
-            elif _hashed(path) != entry.sha256:
-                reasons.append(f"{entry.path} changed since prepare")
-        except OSError as error:
-            reasons.append(f"{entry.path}: {error.strerror or error}")
-    reasons += added_files(directory, index)
-    if repo is not None:
-        try:
-            record = SourceRecord.model_validate(
-                load_json((directory / SOURCE_FILE).read_text("utf-8"))
-            )
-            head = text(repo, "rev-parse", "HEAD")
-        except (OSError, ValueError, GitError) as error:
-            reasons.append(f"could not compare with the repository: {explain(error)}")
-        else:
-            if head != record.base_commit:
-                reasons.append(
-                    f"the repository is at {head}, the bundle was prepared at {record.base_commit}"
-                )
-    return reasons
-
-
-def _report(directory: Path) -> dict[str, Any] | None:
+def _head_problem(record: SourceRecord, repo: Path) -> str | None:
     try:
-        found = json.loads((directory / PREFLIGHT_FILE).read_text("utf-8"))
+        head = text(repo, "rev-parse", "HEAD")
+    except GitError as error:
+        return f"could not compare with the repository: {explain(error)}"
+    if head != record.base_commit:
+        return f"the repository is at {head}, the bundle was prepared at {record.base_commit}"
+    return None
+
+
+def _preflight(directory: Path, index: BundleIndex) -> tuple[list[str], list[str]]:
+    """The warnings only `prepare` can know, when its report describes this bundle."""
+    try:
+        found = json.loads(read_text(directory / PREFLIGHT_FILE))
+        bundle = found["bundle"]
+        warnings = found["warnings"]
+        ok = found["ready"] is True and bundle["content_sha256"] == index.content_sha256
+        ok = ok and isinstance(warnings, list) and all(isinstance(item, str) for item in warnings)
+    except (OSError, ValueError, KeyError, TypeError):
+        ok, warnings = False, []
+    if not ok:
+        return [], [f"{PREFLIGHT_FILE} does not describe this bundle; run agentctl prepare"]
+    return warnings, []
+
+
+def _loose_decisions(directory: Path) -> list[dict[str, str]]:
+    """Open decisions in `decisions.jsonl` as the file stands, for a directory not current."""
+    try:
+        found, _ = parse_decisions(read_text(directory / DECISIONS_FILE))
     except (OSError, ValueError):
-        return None
-    return found if isinstance(found, dict) else None
+        return []
+    return _open(found)
 
 
-def _not_current(reasons: list[str], report: dict[str, Any] | None) -> dict[str, Any]:
-    reported = [] if report is None else report.get("problems", [])
+def _open(decisions: list[Decision] | tuple[Decision, ...]) -> list[dict[str, str]]:
+    return [
+        {"id": item.id, "summary": shown(item.summary)}
+        for item in decisions
+        if item.status is DecisionStatus.OPEN
+    ]
+
+
+def _not_current(directory: Path, reasons: list[str]) -> dict[str, Any]:
+    reported: list[str] = []
+    try:
+        found = json.loads(read_text(directory / PREFLIGHT_FILE))
+        reported = [str(item) for item in found.get("problems", [])]
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "not_current",
         "exit_code": 2,
         "reasons": [shown(item) for item in reasons],
-        "prepare_problems": [shown(str(item)) for item in reported],
+        "open_decisions": _loose_decisions(directory),
+        "prepare_problems": [shown(item) for item in reported],
     }
 
 
-def _scoping(directory: Path, manifest: RunManifest) -> tuple[ScopingRecord | None, dict[str, Any]]:
-    if not (directory / SCOPING_FILE).is_file():
+def _scoping(
+    kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str
+) -> tuple[ScopingRecord | None, dict[str, Any]]:
+    data = kept.get(SCOPING_FILE)
+    if data is None:
         return None, {"state": "absent", "reasons": []}
-    faults = scoping_check(directory, manifest)
+    faults = scoping_problems(data, manifest, acceptance_sha256)
     if not faults:
         try:
-            text_ = (directory / SCOPING_FILE).read_text("utf-8")
-            return ScopingRecord.model_validate(load_json(text_)), {
-                "state": "current",
-                "reasons": [],
-            }
-        except (OSError, ValueError) as error:
+            record = ScopingRecord.model_validate(load_json(data.decode("utf-8")))
+            return record, {"state": "current", "reasons": []}
+        except ValueError as error:
             faults = [f"{SCOPING_FILE}: {explain(error)}"]
     return None, {"state": "other_handoff", "reasons": [shown(item) for item in faults]}
 
@@ -132,7 +140,7 @@ def _task(
                 "kind": kinds.get(check_id, "unknown"),
                 "classification": item.classification if item else None,
                 "strength": item.strength.value if item else None,
-                "caution": item.caution if item else None,
+                "caution": shown(item.caution) if item and item.caution else None,
             }
         )
     return {
@@ -166,70 +174,100 @@ def _money(manifest: RunManifest) -> dict[str, Any]:
     }
 
 
-def _read(
-    directory: Path, manifest: RunManifest
-) -> tuple[SourceRecord, AcceptanceManifest, list[Any]]:
-    source = SourceRecord.model_validate(load_json((directory / SOURCE_FILE).read_text("utf-8")))
-    checks = directory / manifest.acceptance.checks_manifest
-    acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
-    decisions, _ = parse_decisions((directory / DECISIONS_FILE).read_text("utf-8"))
-    return source, acceptance, list(decisions)
+def _choices(tasks: list[dict[str, Any]]) -> dict[str, int] | None:
+    if not all(task["chosen_by"] for task in tasks):
+        return None
+    return {
+        kind: sum(1 for t in tasks if t["chosen_by"] == kind)
+        for kind in ("owner", "default", "advice")
+    }
 
 
-def build(directory: Path, repo: Path | None = None) -> dict[str, Any]:
-    """The whole screen as JSON-ready data; `exit_code` says how the command ends."""
-    return {"directory": str(directory)} | _build(directory, repo)
+def _where(
+    manifest: RunManifest, source: SourceRecord, index: BundleIndex, repo: Path | None
+) -> dict[str, Any]:
+    brief = next(entry for entry in index.files if entry.path == manifest.brief)
+    return {
+        "project": manifest.project_id,
+        "repository": manifest.source.repository,
+        "target_branch": manifest.source.target_branch,
+        "commit": source.commit,
+        "checkpoint": source.checkpoint,
+        "base_commit": source.base_commit,
+        "content_sha256": index.content_sha256,
+        "brief": {"path": brief.path, "bytes": brief.size},
+        "head_compared": repo is not None,
+    }
 
 
 def _build(directory: Path, repo: Path | None) -> dict[str, Any]:
-    report = _report(directory)
     try:
-        index = BundleIndex.model_validate(load_json((directory / INDEX_FILE).read_text("utf-8")))
-    except FileNotFoundError:
-        return _not_current([f"{directory} is not prepared: {INDEX_FILE} is missing"], report)
-    except (OSError, ValueError) as error:
-        return _not_current([f"{INDEX_FILE}: {explain(error)}"], report)
-    reasons = _stale(directory, index, repo)
-    if report is None:
-        reasons.append(f"{PREFLIGHT_FILE} is missing or unreadable")
-    manifest = load_manifest(directory / RUN_FILE, Prepared(directory))
-    if manifest is None:
-        reasons.append(f"{RUN_FILE} cannot be read")
-    if reasons or manifest is None or report is None:
-        return _not_current(reasons, report)
+        index_path = plain(directory, INDEX_FILE)
+    except ValueError:
+        return _not_current(directory, [f"{directory} is not prepared: {INDEX_FILE} is missing"])
     try:
-        source, acceptance, decisions = _read(directory, manifest)
+        index = BundleIndex.model_validate(load_json(read_text(index_path)))
     except (OSError, ValueError) as error:
-        return _not_current([explain(error)], report)
-    record, proof = _scoping(directory, manifest)
+        return _not_current(directory, [f"{INDEX_FILE}: {explain(error)}"])
+    kept, reasons = verify(directory, index)
+    if not reasons:
+        reasons += added_files(directory, index)
+    if not reasons and repo is not None:
+        record = SourceRecord.model_validate(load_json(kept[SOURCE_FILE].decode("utf-8")))
+        reasons += [found for found in [_head_problem(record, repo)] if found]
+    if reasons:
+        return _not_current(directory, reasons)
+    manifest, problems = input_problems(index, lambda name: _bytes(kept, name))
+    found, _ = parse_decisions(kept.get(DECISIONS_FILE, b"").decode("utf-8", "replace"))
+    open_decisions = _open(found)
+    blocking = {
+        f"decision {item.id} is still open: {item.summary}"
+        for item in found
+        if item.status is DecisionStatus.OPEN
+    }
+    problems = [item for item in problems if item not in blocking]
+    if manifest is None or problems:
+        return _not_current(directory, problems)
+    warnings, reasons = _preflight(directory, index)
+    if reasons:
+        return _not_current(directory, reasons)
+    return _screen(directory, repo, index, kept, manifest, open_decisions, warnings)
+
+
+def _bytes(kept: dict[str, bytes], name: str) -> bytes:
+    if name not in kept:
+        raise ValueError(f"{name} is too large to read")
+    return kept[name]
+
+
+def _screen(
+    directory: Path,
+    repo: Path | None,
+    index: BundleIndex,
+    kept: dict[str, bytes],
+    manifest: RunManifest,
+    open_decisions: list[dict[str, str]],
+    prepared_warnings: list[str],
+) -> dict[str, Any]:
+    source = SourceRecord.model_validate(load_json(kept[SOURCE_FILE].decode("utf-8")))
+    checks_file = manifest.acceptance.checks_manifest
+    acceptance = AcceptanceManifest.model_validate(load_json(kept[checks_file].decode("utf-8")))
+    checks_sha = next(entry.sha256 for entry in index.files if entry.path == checks_file)
+    record, proof = _scoping(kept, manifest, checks_sha)
     scoped = {task.id: task for task in record.tasks} if record else {}
     kinds = {check.id: check.adapter.value for check in acceptance.checks}
     attempts = manifest.execution.max_semantic_attempts_per_task
     tasks = [_task(task, attempts, scoped.get(task.id), kinds) for task in manifest.tasks]
-    brief = next(entry for entry in index.files if entry.path == manifest.brief)
-    open_decisions = [
-        {"id": item.id, "summary": shown(item.summary)}
-        for item in decisions
-        if item.status is DecisionStatus.OPEN
-    ]
-    problems = [shown(str(item)) for item in report.get("problems", [])]
-    blocked = bool(problems or open_decisions)
+    own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]
+    warnings = [*own, *(item for item in prepared_warnings if item not in own)]
     money = _money(manifest)
     mode = manifest.policy.publication
+    sandbox = manifest.policy.sandbox_deployment_profile
     return {
         "schema_version": SCHEMA_VERSION,
-        "status": "blocked" if blocked else "ready",
-        "exit_code": 1 if blocked else 0,
-        "where": {
-            "project": manifest.project_id,
-            "repository": manifest.source.repository,
-            "target_branch": manifest.source.target_branch,
-            "commit": source.commit,
-            "checkpoint": source.checkpoint,
-            "base_commit": source.base_commit,
-            "content_sha256": index.content_sha256,
-            "brief": {"path": brief.path, "bytes": brief.size},
-        },
+        "status": "blocked" if open_decisions else "ready",
+        "exit_code": 1 if open_decisions else 0,
+        "where": _where(manifest, source, index, repo),
         "proof": proof,
         "tasks": tasks,
         "money": money,
@@ -238,19 +276,40 @@ def _build(directory: Path, repo: Path | None) -> dict[str, Any]:
             "opens_pull_request_at_once": publishes_automatically(mode),
             "deadline_hours": manifest.execution.deadline_hours,
             "max_attempt_hours": manifest.execution.max_attempt_hours,
+            "sandbox_deployment": sandbox,
+            "milestones": [
+                {
+                    "id": item.id,
+                    "title": shown(item.title),
+                    "tasks": list(item.tasks),
+                    "depends_on": list(item.depends_on),
+                }
+                for item in manifest.milestones
+            ],
         },
         "open": {
             "decisions": open_decisions,
-            "problems": problems,
-            "warnings": [shown(str(item)) for item in report.get("warnings", [])],
+            "warnings": [shown(item) for item in warnings],
         },
         "advice": ADVICE,
         "agreeing": {
             "tasks": len(tasks),
             "tiers": sorted({t["tier"]["name"] if t["tier"] else t["route_policy"] for t in tasks}),
+            "tiers_chosen_by": _choices(tasks),
             "gross_ceiling_usd": money["gross_ceiling_usd"],
             "publication": mode.value,
+            "sandbox_deployment": sandbox,
+            "milestones": len(manifest.milestones),
             "weak_or_unproven_tasks": sum(1 for t in tasks if t["strength"] in (*UNPROVEN, None)),
         },
         "prove_steps": [step.format(dir=directory) for step in PROVE_STEPS],
     }
+
+
+def build(directory: Path, repo: Path | None = None) -> dict[str, Any]:
+    """The whole screen as JSON-ready data; `exit_code` says how the command ends."""
+    try:
+        data = _build(directory, repo)
+    except Exception as error:
+        data = _not_current(directory, [f"review could not read this directory: {explain(error)}"])
+    return {"directory": str(directory)} | data
