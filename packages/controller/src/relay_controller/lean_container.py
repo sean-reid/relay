@@ -14,11 +14,14 @@ from relay_controller.lean_steps import (
     EXIT_BUDGET_SPENT,
     EXIT_COMPILE_FAILED,
     EXIT_EXPORT_FAILED,
+    EXIT_EXPORT_TOO_LARGE,
     EXIT_TRUSTED_UNUSABLE,
+    MAX_EXPORT_BYTES,
     PHASE_LINE,
     Ended,
     Plan,
     Step,
+    clip_messages,
     parse_verdict,
     results,
 )
@@ -28,7 +31,8 @@ DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
 EXPORT = "proof.export"
 MAX_PROOF_BYTES = 1 << 20
-MAX_EXPORT_BYTES = 256 << 20
+EXPORT_LOG = "export.log"
+MAX_EXPORT_LOG_BYTES = 4096
 MAX_VERDICT_BYTES = 4096
 
 
@@ -54,7 +58,7 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
         return Step(Ended.PASSED, 0)
     if status == EXIT_TRUSTED_UNUSABLE:
         return Step(Ended.BROKEN, status, "the trusted file is not usable")
-    if status in (EXIT_COMPILE_FAILED, EXIT_EXPORT_FAILED):
+    if status in (EXIT_COMPILE_FAILED, EXIT_EXPORT_FAILED, EXIT_EXPORT_TOO_LARGE):
         return Step(Ended.FAILED, status)
     return Step(Ended.BROKEN, status, f"the {what} stopped with status {status}")
 
@@ -81,6 +85,17 @@ def _by_phase(step: Step, candidate_ran: bool) -> Step:
         return Step(Ended.SIGNALLED, status, f"killed by signal {status - 128}", status - 128)
     detail = f"the build stopped with status {status} while it compiled the proof"
     return Step(Ended.FAILED, status, detail)
+
+
+def _write_export_log(root: Path, out: Path, size: int | None) -> None:
+    """What the verify checks' log says when the export failed: the size it reached and the
+    exporter's last messages, cleaned like the compiler's."""
+    lines = [f"export size: {size} bytes, limit {MAX_EXPORT_BYTES} bytes"] if size else []
+    report = _regular(out, EXPORT_LOG)
+    if report is not None:
+        with report.open("rb") as handle:
+            lines += ["exporter messages:", clip_messages(handle.read(MAX_EXPORT_LOG_BYTES))]
+    (root / EXPORT_LOG).write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
 
 
 class LeanContainers:
@@ -114,6 +129,8 @@ class LeanContainers:
                 verify,
                 verdict,
             )
+            if export is None and (root / EXPORT_LOG).is_file():
+                verify_log.write_bytes((root / EXPORT_LOG).read_bytes())
             for item in definitions:
                 building = item.adapter is CheckAdapter.LEAN_BUILD
                 shutil.copyfile(build_log if building else verify_log, logs[item.id])
@@ -170,11 +187,16 @@ class LeanContainers:
         if step.ended in (Ended.BROKEN, Ended.OUT_OF_MEMORY):
             step = _by_phase(step, _candidate_phase(log))
         built = _regular(out, EXPORT)
-        if step.status == EXIT_EXPORT_FAILED:
-            return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)
+        size = built.stat().st_size if built is not None else None
+        exporting = step.status in (EXIT_EXPORT_FAILED, EXIT_EXPORT_TOO_LARGE)
+        if exporting or step.ended is Ended.PASSED:
+            reached = size is not None and size >= MAX_EXPORT_BYTES
+            if reached or exporting:
+                _write_export_log(root, out, size)
+                return None, Step(Ended.PASSED, EXIT_EXPORT_TOO_LARGE if reached else step.status)
         if step.ended is not Ended.PASSED:
             return None, step
-        if built is None or built.stat().st_size > MAX_EXPORT_BYTES:
+        if built is None:
             return None, Step(Ended.PASSED, EXIT_EXPORT_FAILED)
         kept = root / EXPORT
         shutil.copyfile(built, kept)

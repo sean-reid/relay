@@ -3,7 +3,10 @@ from lean_support import ALL
 
 from relay_controller.check_result import Executed, Fault, limit_line
 from relay_controller.lean_steps import (
+    EXIT_EXPORT_TOO_LARGE,
+    MAX_EXPORT_BYTES,
     STANDARD_AXIOMS,
+    TOO_LARGE,
     Ended,
     Step,
     clip_messages,
@@ -66,14 +69,16 @@ def test_each_failed_property_fails_only_its_own_check_with_a_fixed_line(
     assert [k for k, (o, _) in found.items() if o is not CheckOutcome.PASSED] == [failing]
 
 
-@pytest.mark.parametrize("reason", ["malformed", "too_large"])
+@pytest.mark.parametrize(
+    ("reason", "line"),
+    [("malformed", "export: malformed"), ("too_large", "\n".join(TOO_LARGE))],
+)
 def test_an_unreadable_export_fails_the_challenge_and_leaves_the_checker_unrun(
-    reason: str,
+    reason: str, line: str
 ) -> None:
     verdict = parse_verdict(f"export={reason}\n")
     found = results(ALL, PASSED, b"", True, PASSED, verdict)
-    shown = reason.replace("_", " ")
-    assert found["lean-challenge"] == Executed(CheckOutcome.FAILED, 0, f"export: {shown}")
+    assert found["lean-challenge"] == Executed(CheckOutcome.FAILED, 0, line)
     assert found["lean-axioms"][0] is CheckOutcome.NOT_RUN
     assert found["lean-recheck"][0] is CheckOutcome.NOT_RUN
 
@@ -112,6 +117,19 @@ def test_a_build_that_compiled_but_left_no_export_fails_the_challenge_alone() ->
     found = results(ALL, Step(Ended.PASSED, 5), b"", False, None, None)
     assert found["lean-build"][0] is CheckOutcome.PASSED
     assert found["lean-challenge"] == Executed(CheckOutcome.FAILED, 5, "export: failed")
+    assert found["lean-axioms"][0] is CheckOutcome.NOT_RUN
+
+
+def test_a_build_whose_export_reached_the_size_limit_says_so_and_still_fails_the_challenge() -> (
+    None
+):
+    build = Step(Ended.PASSED, EXIT_EXPORT_TOO_LARGE)
+    found = results(ALL, build, b"", False, None, None)
+    detail = f"export: too large, the limit is {MAX_EXPORT_BYTES >> 20} MiB"
+    assert found["lean-challenge"].outcome is CheckOutcome.FAILED
+    assert found["lean-challenge"].detail.splitlines()[0] == detail
+    assert "lighter lemmas" in found["lean-challenge"].detail
+    assert found["lean-build"][0] is CheckOutcome.PASSED
     assert found["lean-axioms"][0] is CheckOutcome.NOT_RUN
 
 
