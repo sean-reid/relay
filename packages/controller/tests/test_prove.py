@@ -35,7 +35,7 @@ def test_every_check_failing_properly_proves_the_handoff(
     code, document, _ = prove(directory, capsys)
     found = checks(document)
     assert code == 0
-    assert document["schema_version"] == "1.0"
+    assert document["schema_version"] == "2.0"
     assert document["commit"] == repo.git("rev-parse", "HEAD")
     assert [task["id"] for task in document["tasks"]] == ["api", "cli", "guide"]
     assert {c["classification"] for c in found.values()} == {"fails"}

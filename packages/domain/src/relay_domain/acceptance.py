@@ -171,8 +171,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
 def _guard_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
     """One problem for each task whose checks are all regression guards."""
     return [
-        f"task {task.id} has only regression guards, which pass now; "
-        "give it a check that fails now"
+        f"task {task.id} has only regression guards, which pass now; give it a check that fails now"
         for task in manifest.tasks
         if task.acceptance_checks
         and all(

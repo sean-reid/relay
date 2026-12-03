@@ -28,6 +28,8 @@ class Handoff:
     manifest: RunManifest
     acceptance: AcceptanceManifest
     held_out: HeldOutFiles
+    acceptance_sha256: str
+    manifest_sha256: str
 
     @property
     def commit(self) -> str:
@@ -116,4 +118,12 @@ def load_handoff(directory: Path) -> Handoff:
     except ValueError as error:
         raise NotReadyError(f"acceptance: {explain(error)}") from error
     held = collect(acceptance, index, lambda path: directory / path)
-    return Handoff(directory, manifest, acceptance, held)
+    listed = {entry.path: entry.sha256 for entry in index.files}
+    return Handoff(
+        directory,
+        manifest,
+        acceptance,
+        held,
+        listed[manifest.acceptance.checks_manifest],
+        index.manifest_sha256,
+    )
