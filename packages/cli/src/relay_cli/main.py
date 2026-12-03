@@ -165,6 +165,9 @@ def scope(
             "every task; TASK=VALUE sets one. Repeatable (default: default)."
         ),
     ] = None,
+    allow_unproven: Annotated[
+        bool, typer.Option(help="Record a handoff the proof did not prove, and say which tasks.")
+    ] = False,
 ) -> None:
     """Record how the handoff was scoped, as attachments/scoping.json. Nothing is sent anywhere.
 
@@ -175,12 +178,14 @@ def scope(
         typer.echo(f"{path} has no run.yaml", err=True)
         raise typer.Exit(2)
     try:
-        result = scope_handoff(path, proof, list(chosen_by or ()))
+        result = scope_handoff(path, proof, list(chosen_by or ()), allow_unproven)
     except OSError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
     for problem in result.problems:
         typer.echo(f"problem: {problem}", err=True)
+    if result.notice:
+        typer.echo(f"warning: {result.notice}", err=True)
     if result.problems or result.path is None:
         raise typer.Exit(1)
     typer.echo(f"wrote {result.path}; run agentctl prepare {path} again so the bundle lists it")

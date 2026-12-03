@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from relay_domain.proof import SCOPING_FILE, SCOPING_MAX_BYTES, ScopingRecord
 from repo_fixture import Repo
 
 runner = CliRunner()
-SPEC = {
+SPEC: dict[str, Any] = {
     "brief": "brief.md",
     "tasks": [
         {
@@ -39,7 +40,7 @@ SPEC = {
     "checks": [
         {
             "id": "has-reach",
-            "argv": ["grep", "-q", "reach-two", "src/lib.rs"],
+            "argv": ["sh", "tests/check.sh"],
             "timeout_seconds": 30,
             "protected_paths": ["tests/**"],
         },
@@ -64,19 +65,32 @@ def prove(directory: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str
     return code, capsys.readouterr().out
 
 
-@pytest.fixture
-def made(repo: Repo, tmp_path: Path) -> tuple[Path, Path]:
+def build(repo: Repo, tmp_path: Path, plan: dict[str, Any]) -> tuple[Path, Path]:
     """A prepared handoff over `repo` and the file holding what prove printed for it."""
     repo.git("remote", "add", "origin", "git@github.com:acme/project.git")
+    repo.write("tests/check.sh", "exit 1\n")
+    repo.commit("add the check")
     (tmp_path / "spec").mkdir()
     (tmp_path / "spec" / "brief.md").write_text("# Goal\n\nShip it.\n")
     spec = tmp_path / "spec" / "spec.yaml"
-    spec.write_text(yaml.safe_dump(SPEC, sort_keys=False))
+    spec.write_text(yaml.safe_dump(plan, sort_keys=False))
     out = tmp_path / "handoff"
     assert agentctl("init", str(spec), "--out", str(out), "--repo", str(repo.root))[0] == 0
     code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
     assert code == 0, output
     return out, tmp_path / "proof.json"
+
+
+@pytest.fixture
+def made(repo: Repo, tmp_path: Path) -> tuple[Path, Path]:
+    return build(repo, tmp_path, SPEC)
+
+
+@pytest.fixture
+def unproven(repo: Repo, tmp_path: Path) -> tuple[Path, Path]:
+    checks = [dict(c) for c in SPEC["checks"]]
+    checks[2] = {"id": "has-guide", "argv": ["test", "-s", "README.md"], "timeout_seconds": 30}
+    return build(repo, tmp_path, SPEC | {"checks": checks})
 
 
 def scope(directory: Path, proof: Path, *flags: str) -> tuple[int, str]:
@@ -91,7 +105,7 @@ def test_the_whole_order_init_prepare_prove_scope_prepare_prove(
     proof.write_text(printed)
     assert code == 0
     document = json.loads(printed)
-    assert document["schema_version"] == "2.0"
+    assert document["schema_version"] == "3.0"
     assert {t["id"]: t["strength"] for t in document["tasks"]} == {
         "api": "adequate",
         "docs": "weak",
@@ -152,7 +166,7 @@ def test_the_record_holds_the_scoping_and_nothing_of_the_checks(
         "exit_status": 0,
         "caution": None,
     }
-    for leaked in ("reach-two", "grep", "README", "docs/guide.md", "seconds", 'reason":'):
+    for leaked in ("check.sh", "README", "docs/guide.md", "seconds", 'reason":'):
         assert leaked not in text.replace("strength_reason", "")
 
 
@@ -230,3 +244,152 @@ def test_a_missing_proof_file_is_refused(made: tuple[Path, Path]) -> None:
     code, output = scope(out, proof)
     assert code == 1
     assert "problem: " in output
+
+
+def test_two_choices_for_one_task_are_refused_and_not_merged(
+    made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    proof.write_text(prove(out, capsys)[1])
+    code, output = scope(out, proof, "--chosen-by", "api=owner", "--chosen-by", "api=advice")
+    assert code == 1
+    assert "the task api more than once" in output
+    assert not (out / SCOPING_FILE).exists()
+
+
+def test_a_proof_that_did_not_prove_the_handoff_needs_the_flag(
+    unproven: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = unproven
+    code, printed = prove(out, capsys)
+    proof.write_text(printed)
+    assert code == 1
+    refused, output = scope(out, proof)
+    assert refused == 1
+    assert "tasks docs" in output
+    assert not (out / SCOPING_FILE).exists()
+    allowed = runner.invoke(app, ["scope", str(out), "--proof", str(proof), "--allow-unproven"])
+    assert allowed.exit_code == 0, allowed.output
+    assert "warning: recording a handoff that is not proven; unproven tasks: docs" in allowed.output
+    assert json.loads((out / SCOPING_FILE).read_text())["proven"] is False
+
+
+def test_a_proof_larger_than_the_limit_is_refused(made: tuple[Path, Path]) -> None:
+    out, proof = made
+    proof.write_bytes(b" " * ((4 << 20) + 1))
+    code, output = scope(out, proof)
+    assert code == 1
+    assert "larger than 4 MiB" in output
+
+
+def test_a_pipe_in_place_of_the_proof_is_refused_without_blocking(
+    made: tuple[Path, Path],
+) -> None:
+    out, proof = made
+    os.mkfifo(proof)
+    code, output = scope(out, proof)
+    assert code == 1
+    assert "not a regular file" in output
+
+
+def test_a_symlinked_attachments_directory_is_refused(
+    made: tuple[Path, Path], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    out, proof = made
+    proof.write_text(prove(out, capsys)[1])
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (out / "attachments").symlink_to(elsewhere)
+    code, output = scope(out, proof)
+    assert code == 2
+    assert "symlink" in output
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["acceptance.json", "run.yaml"])
+def test_a_symlinked_manifest_file_is_refused(
+    made: tuple[Path, Path], capsys: pytest.CaptureFixture[str], tmp_path: Path, name: str
+) -> None:
+    out, proof = made
+    proof.write_text(prove(out, capsys)[1])
+    moved = tmp_path / f"moved-{name}"
+    (out / name).rename(moved)
+    (out / name).symlink_to(moved)
+    code, output = scope(out, proof)
+    assert code in (1, 2)
+    assert "symlink" in output
+    assert not (out / SCOPING_FILE).exists()
+
+
+def _edited(proof: Path, change: Any) -> None:
+    document = json.loads(proof.read_text())
+    change(document)
+    proof.write_text(json.dumps(document))
+
+
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        (lambda d: d["tasks"].append(d["tasks"][0]), "lists a task twice"),
+        (lambda d: d["tasks"][0]["checks"].append(d["tasks"][0]["checks"][0]), "lists a check"),
+        (
+            lambda d: d["tasks"][0]["checks"][0].update(strength="strong", classification="passes"),
+            "is not strong",
+        ),
+        (lambda d: d["tasks"][0]["checks"][0].update(caution="x" * 301), "300"),
+        (lambda d: d["tasks"][0]["checks"][0].update(kind="free text"), "kind"),
+        (lambda d: d.update(proven=False), "proven does not agree"),
+        (lambda d: d["tasks"][0].update(strength="strong"), "weakest proving"),
+        (lambda d: d.update(held_out_sha256={"has-reach": "0" * 64}), "held-out files"),
+        (lambda d: d["tasks"].pop(), "does not cover"),
+    ],
+)
+def test_a_hand_edited_proof_is_refused(
+    made: tuple[Path, Path], capsys: pytest.CaptureFixture[str], change: Any, named: str
+) -> None:
+    out, proof = made
+    proof.write_text(prove(out, capsys)[1])
+    _edited(proof, change)
+    code, output = scope(out, proof)
+    assert code == 1
+    assert named in output
+    assert not (out / SCOPING_FILE).exists()
+
+
+def test_prepare_refuses_a_record_after_the_acceptance_file_changes(
+    repo: Repo, made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    proof.write_text(prove(out, capsys)[1])
+    assert scope(out, proof)[0] == 0
+    path = out / "acceptance.json"
+    path.write_text(path.read_text() + "\n")
+    code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
+    assert code == 1
+    assert "attachments/scoping.json describes acceptance.json sha256" in output
+    assert "run relay-controller prove and agentctl scope again" in output
+
+
+def test_prepare_refuses_a_record_after_the_commit_moves(
+    repo: Repo, made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    proof.write_text(prove(out, capsys)[1])
+    assert scope(out, proof)[0] == 0
+    repo.write("src/more.txt", "more\n")
+    repo.commit("move on")
+    code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
+    assert code == 1
+    assert "describes commit" in output
+
+
+def test_prepare_refuses_a_record_that_is_not_one(
+    repo: Repo, made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    proof.write_text(prove(out, capsys)[1])
+    assert scope(out, proof)[0] == 0
+    (out / SCOPING_FILE).write_text("{}")
+    code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
+    assert code == 1
+    assert "attachments/scoping.json:" in output

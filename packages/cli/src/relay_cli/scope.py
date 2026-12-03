@@ -3,13 +3,14 @@
 import contextlib
 import hashlib
 import os
+import stat
 import tempfile
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import cast, get_args
 
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.bundle import ATTACHMENTS_DIR
+from relay_domain.bundle import ATTACHMENTS_DIR, INDEX_FILE, RUN_FILE, BundleFile, BundleIndex
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest, Task
@@ -23,6 +24,8 @@ from relay_domain.proof import (
     ScopedCheck,
     ScopedTask,
     ScopingRecord,
+    coverage,
+    held_out_digests,
 )
 
 PROOF_MAX_BYTES = 4 << 20
@@ -33,6 +36,7 @@ DEFAULT_CHOICE: ChosenBy = "default"
 @dataclass
 class Scoped:
     problems: list[str] = field(default_factory=list)
+    notice: str | None = None
     path: Path | None = None
 
 
@@ -45,37 +49,72 @@ def parse_choices(items: list[str]) -> tuple[ChosenBy, dict[str, ChosenBy], list
         name, found, choice = item.rpartition("=")
         if choice not in CHOICES:
             problems.append(f"--chosen-by {item}: the choices are {', '.join(CHOICES)}")
-        elif found:
-            per_task[name] = cast(ChosenBy, choice)
-        else:
+        elif not found:
             whole.append(cast(ChosenBy, choice))
+        elif name in per_task:
+            problems.append(f"--chosen-by names the task {name} more than once")
+        else:
+            per_task[name] = cast(ChosenBy, choice)
     if len(whole) > 1:
         problems.append("--chosen-by names the whole handoff more than once")
     return (whole[0] if whole else DEFAULT_CHOICE), per_task, problems
 
 
 def _read_proof(path: Path) -> tuple[ProofDocument | None, str | None]:
+    """The proof in `path`, read as a regular file and never past the limit."""
     try:
-        if path.stat().st_size > PROOF_MAX_BYTES:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None, f"{path} is not a regular file"
+            data = handle.read(PROOF_MAX_BYTES + 1)
+        if len(data) > PROOF_MAX_BYTES:
             return None, f"{path} is larger than {PROOF_MAX_BYTES >> 20} MiB"
-        return ProofDocument.model_validate(load_json(path.read_text(encoding="utf-8"))), None
+        return ProofDocument.model_validate(load_json(data.decode("utf-8"))), None
     except (OSError, ValueError) as error:
         return None, f"{path}: {explain(error)}"
 
 
-def _read_handoff(directory: Path) -> tuple[RunManifest | None, str, list[str]]:
+def _plain(directory: Path, relative: str) -> Path:
+    """`relative` inside `directory`, reached through no symlink."""
+    found = directory
+    for part in PurePosixPath(relative).parts:
+        found = found / part
+        if found.is_symlink():
+            raise OSError(f"{relative} goes through a symlink")
+    return found
+
+
+def _read_handoff(
+    directory: Path,
+) -> tuple[RunManifest | None, AcceptanceManifest | None, str, list[str]]:
     try:
         manifest = RunManifest.model_validate(
-            load_yaml((directory / "run.yaml").read_text(encoding="utf-8"))
+            load_yaml(_plain(directory, RUN_FILE).read_text(encoding="utf-8"))
         )
-        raw = (directory / manifest.acceptance.checks_manifest).read_bytes()
-        AcceptanceManifest.model_validate(load_json(raw.decode("utf-8")))
+        raw = _plain(directory, manifest.acceptance.checks_manifest).read_bytes()
+        acceptance = AcceptanceManifest.model_validate(load_json(raw.decode("utf-8")))
     except (OSError, ValueError) as error:
-        return None, "", [f"{directory}: {explain(error)}"]
-    return manifest, hashlib.sha256(raw).hexdigest(), []
+        return None, None, "", [f"{directory}: {explain(error)}"]
+    return manifest, acceptance, hashlib.sha256(raw).hexdigest(), []
 
 
-def _mismatches(proof: ProofDocument, manifest: RunManifest, acceptance_sha256: str) -> list[str]:
+def _indexed(directory: Path) -> tuple[BundleFile, ...]:
+    """The files `prepare` listed, none when it has not run."""
+    try:
+        text = _plain(directory, INDEX_FILE).read_text(encoding="utf-8")
+        return BundleIndex.model_validate(load_json(text)).files
+    except (OSError, ValueError):
+        return ()
+
+
+def _mismatches(
+    proof: ProofDocument,
+    manifest: RunManifest,
+    acceptance: AcceptanceManifest,
+    acceptance_sha256: str,
+    files: tuple[BundleFile, ...],
+) -> list[str]:
     problems = [
         f"the proof is for {what} {theirs}, but the handoff has {ours}"
         for what, theirs, ours in (
@@ -85,9 +124,12 @@ def _mismatches(proof: ProofDocument, manifest: RunManifest, acceptance_sha256: 
         )
         if theirs != ours
     ]
-    proved = {task.id: {check.id for check in task.checks} for task in proof.tasks}
-    wanted = {task.id: set(task.acceptance_checks) for task in manifest.tasks}
-    if proved != wanted:
+    if proof.held_out_sha256 != held_out_digests(acceptance, files):
+        problems.append(
+            "the proof's held-out files are not the ones bundle.json lists; run prepare and prove"
+        )
+    proved = [(task.id, tuple(sorted(check.id for check in task.checks))) for task in proof.tasks]
+    if sorted(proved) != sorted(coverage(manifest)):
         problems.append("the proof does not cover the tasks and checks of the handoff")
     return problems
 
@@ -135,22 +177,35 @@ def _write(directory: Path, data: bytes) -> Path:
     return target
 
 
-def scope(directory: Path, proof_path: Path, choices: list[str]) -> Scoped:
+def scope(
+    directory: Path, proof_path: Path, choices: list[str], allow_unproven: bool = False
+) -> Scoped:
     """Check that the proof describes `directory` as it is now, then write the scoping record."""
     result = Scoped()
     chosen, per_task, result.problems = parse_choices(choices)
     proof, why = _read_proof(proof_path)
     if why is not None:
         result.problems.append(why)
-    manifest, acceptance_sha256, faults = _read_handoff(directory)
+    manifest, acceptance, acceptance_sha256, faults = _read_handoff(directory)
     result.problems += faults
-    if proof is None or manifest is None:
+    if proof is None or manifest is None or acceptance is None:
         return result
-    result.problems += _mismatches(proof, manifest, acceptance_sha256)
+    files = _indexed(directory)
+    result.problems += _mismatches(proof, manifest, acceptance, acceptance_sha256, files)
     known = {task.id for task in manifest.tasks}
     result.problems += [
         f"--chosen-by names the unknown task {name}" for name in sorted(set(per_task) - known)
     ]
+    open_tasks = [task.id for task in proof.tasks if not all(check.ok for check in task.checks)]
+    if not proof.proven:
+        listing = ", ".join(open_tasks)
+        if not allow_unproven:
+            result.problems.append(
+                f"the proof does not prove the handoff (tasks {listing}); "
+                "fix them, or pass --allow-unproven to record it anyway"
+            )
+        else:
+            result.notice = f"recording a handoff that is not proven; unproven tasks: {listing}"
     if result.problems:
         return result
     record = ScopingRecord(
