@@ -4,6 +4,8 @@ from relay_controller import feedback
 from relay_controller.held import deadline_with
 from relay_controller.questions import (
     DROPPED,
+    STOPPED_CLOSED,
+    STOPPED_CLOSER,
     ask,
     blocked_question,
     owner_questions,
@@ -15,6 +17,7 @@ from relay_controller.worker import Answered
 from relay_domain.questions import Question, drops
 from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.errors import AlreadyAnsweredError, DamagedQuestionError
 
 MAX_ASKS = 2
 
@@ -99,6 +102,18 @@ class Questioning(Session):
         if self.record.state in (RunState.QUEUED, RunState.RUNNING):
             self._resume_tasks()
 
+    def _close_open(self, task_id: str) -> None:
+        """Answer, as the controller, the questions of a stopped task that are still open, so
+        none counts as waiting on the owner."""
+        for question in self._held(task_id):
+            if question.pending:
+                try:
+                    self.records.answer_question(
+                        question, STOPPED_CLOSED, STOPPED_CLOSER, self.clock()
+                    )
+                except (AlreadyAnsweredError, DamagedQuestionError):
+                    continue
+
     def _resume_tasks(self) -> None:
         """Move each blocked task whose questions are all answered to ready, or fail it."""
         _, resumable, _ = resumable_tasks(self.records, self.run_id)
@@ -108,6 +123,7 @@ class Questioning(Session):
         tasks = self._tasks()
         for task_id in resumable:
             if any(drops(question) for question in self._held(task_id)):
+                self._close_open(task_id)
                 self._move(tasks[task_id], TaskState.FAILED, DROPPED, blocker=DROPPED)
             else:
                 self._move(tasks[task_id], TaskState.READY, "every question on it was answered")

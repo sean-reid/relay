@@ -141,6 +141,26 @@ def test_a_run_whose_only_failure_the_owner_stopped_is_told_without_urgency(shop
     assert not message.urgent
 
 
+def test_a_failure_deciding_whether_the_owner_stopped_the_run_still_sends_it_urgently(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: object) -> bool:
+        raise OSError("the store is down")
+
+    monkeypatch.setattr("relay_controller.stopped._stopped", broken)
+    asking(shop)
+    channel = RecordingChannel()
+    start(shop, channel)
+    run = shop.submit("asks", at=shop.wall())
+    shop.until(lambda: waiting(shop, run), channel=channel)
+    (question,) = [q for q in shop.records.questions(run) if q.pending]
+    shop.records.answer_question(question, STOP, OWNER, shop.wall())
+    shop.until(lambda: shop.state(run) is RunState.INCOMPLETE, channel=channel)
+    settle(shop, channel)
+    (message,) = about(channel, Kind.RUN_FAILED)
+    assert message.urgent
+
+
 def stuck_state(shop: Shop, run_id: str) -> Callable[[], bool]:
     return lambda: bool(state_file(shop)["runs"].get(run_id, {}).get("publish", {}).get("stuck"))
 

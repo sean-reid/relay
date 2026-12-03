@@ -94,7 +94,7 @@ def test_an_answer_over_http_lets_the_controller_finish_the_run(
     (item,) = run.waiting()
     assert item["run"]["run_id"] == run.run_id
     assert item["run"]["state"] == "needs_input"
-    assert item["question"]["choices"] == ["The check", "The brief"]
+    assert item["question"]["choices"] == ["The check", "The brief", STOP]
 
     done = run.answer(item, "The brief")
     assert done.status_code == 200, done.text
