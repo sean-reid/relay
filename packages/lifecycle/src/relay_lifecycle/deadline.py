@@ -1,7 +1,7 @@
 """One deadline for a whole tick, enforced through every client's own timeouts.
 
-The function's limit is 30 seconds. A tick gets 24 of them: one connect timeout can run past the
-deadline, and the log line and the return need the rest.
+The function's limit is 30 seconds. A tick gets 24 of them: a connect timeout and the sleep before
+a retry can run past the deadline, and the log line and the return need the rest.
 """
 
 from collections.abc import Iterator
@@ -28,18 +28,21 @@ def tick_budget(seconds: float | None = None) -> Iterator[None]:
         yield
 
 
-def clamp_read_timeout(*, context: dict[str, Any], **_: object) -> None:
-    """Cap the read timeout of the call about to be made by the time left in the budget."""
-    left = remaining()
-    if left is None:
-        return
-    configured = getattr(context.get("client_config"), "read_timeout", None)
-    context["read_timeout"] = left if configured is None else min(left, configured)
-
-
-def refuse_late_call(**kwargs: Any) -> None:
-    """Refuse a call that would start with less than `MIN_CALL_SECONDS` left, and cap the rest."""
+def refuse_late_call(**_: object) -> None:
+    """Refuse a call that would start with less than `MIN_CALL_SECONDS` left."""
     left = remaining()
     if left is not None and left < MIN_CALL_SECONDS:
         raise TickDeadlineError("the tick ran out of time")
-    clamp_read_timeout(**kwargs)
+
+
+def bound_attempt(*, request: Any, **_: object) -> None:
+    """Before each attempt of a call, retries included: refuse it when the budget is spent, and
+    cap its read timeout by the time left."""
+    left = remaining()
+    if left is None:
+        return
+    if left < MIN_CALL_SECONDS:
+        raise TickDeadlineError("the tick ran out of time")
+    context = request.context
+    configured = getattr(context.get("client_config"), "read_timeout", None)
+    context["read_timeout"] = left if configured is None else min(left, configured)

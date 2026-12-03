@@ -1,8 +1,6 @@
 """A tick has one deadline, and every call, whichever is slow, ends inside it."""
 
-import socket
 import time
-from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -10,11 +8,12 @@ import boto3
 import pytest
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError
+from retry_server import serving
 
 import relay_lifecycle.deadline as deadline
 import relay_lifecycle.handler as handler
 from records_fixture import T0
-from relay_lifecycle.aws import clients
+from relay_lifecycle.aws import bounded, clients
 from relay_lifecycle.deadline import TickDeadlineError, refuse_late_call
 from relay_store.budget import request_budget
 from relay_store.errors import StoreError
@@ -39,32 +38,45 @@ def stall(client: Any, operation: str, seconds: float) -> None:
     )
 
 
-@pytest.fixture
-def hung_endpoint() -> Iterator[str]:
-    """A server that accepts a connection and never answers."""
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen(4)
-    yield f"http://127.0.0.1:{server.getsockname()[1]}"
-    server.close()
-
-
-def test_a_call_ends_by_the_time_left_and_not_by_the_clients_read_timeout(
-    hung_endpoint: str,
-) -> None:
+def ssm_at(url: str) -> Any:
     client = boto3.session.Session().client(
         "ssm",
-        endpoint_url=hung_endpoint,
+        endpoint_url=url,
         region_name="us-east-1",
         aws_access_key_id="fakeaccesskey",
         aws_secret_access_key="fakesecretkey",
-        config=Config(connect_timeout=1, read_timeout=30, retries={"total_max_attempts": 1}),
+        config=Config(connect_timeout=1, read_timeout=30, retries={"total_max_attempts": 2}),
     )
-    client.meta.events.register("before-call.*.*", refuse_late_call)
-    began = time.monotonic()
-    with request_budget(0.6), pytest.raises(BotoCoreError):
-        client.get_parameter(Name="x")
-    assert time.monotonic() - began < 3
+    return bounded(client)
+
+
+@pytest.fixture
+def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("botocore.retryhandler.random.random", lambda: 0.0)
+
+
+def test_a_call_that_fails_once_is_retried_and_answered(no_backoff: None) -> None:
+    with serving(["drop", "answer"]) as server, request_budget(5.0):
+        found = ssm_at(server.url).get_parameter(Name="x")
+    assert found["Parameter"]["Value"] == "v"
+
+
+def test_a_hung_attempt_ends_by_the_time_left_and_no_retry_outlives_it(no_backoff: None) -> None:
+    with serving(["hang", "answer"]) as server:
+        began = time.monotonic()
+        with request_budget(0.8), pytest.raises((BotoCoreError, TickDeadlineError)):
+            ssm_at(server.url).get_parameter(Name="x")
+        assert time.monotonic() - began < 2
+
+
+def test_each_attempt_is_cut_by_what_is_left_after_the_ones_before(no_backoff: None) -> None:
+    with serving(["drop", "hang"]) as server:
+        client = ssm_at(server.url)
+        client.meta.events.register_first("before-send.*.*", lambda **_: time.sleep(0.5))
+        began = time.monotonic()
+        with request_budget(1.2), pytest.raises((BotoCoreError, TickDeadlineError)):
+            client.get_parameter(Name="x")
+        assert time.monotonic() - began < 1.9
 
 
 def test_a_call_with_no_time_left_is_not_made() -> None:

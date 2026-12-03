@@ -1,4 +1,4 @@
-"""The EC2, SSM, and SNS calls a tick makes: short timeouts, one attempt, and the tick's deadline."""
+"""The EC2, SSM, and SNS calls a tick makes: short timeouts, two attempts, and the tick's deadline."""
 
 import re
 from dataclasses import dataclass
@@ -8,10 +8,10 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_lifecycle.deadline import refuse_late_call
+from relay_lifecycle.deadline import bound_attempt, refuse_late_call
 from relay_lifecycle.decide import Instance, State
 
-CONFIG = Config(connect_timeout=1, read_timeout=3, retries={"total_max_attempts": 1})
+CONFIG = Config(connect_timeout=1, read_timeout=3, retries={"total_max_attempts": 2})
 GONE = {"InvalidInstanceID.NotFound", "InvalidInstanceID.Malformed"}
 WRONG_STATE = "IncorrectInstanceState"
 
@@ -74,6 +74,7 @@ def _code(text: str) -> str:
 def bounded(client: Any) -> Any:
     """`client` with each call held to the tick's deadline."""
     client.meta.events.register("before-call.*.*", refuse_late_call)
+    client.meta.events.register("before-send.*.*", bound_attempt)
     return client
 
 
