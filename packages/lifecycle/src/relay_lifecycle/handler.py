@@ -15,8 +15,9 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_domain.lifecycle import LifecycleRecord
 from relay_domain.work import NOT_HELD
-from relay_lifecycle.aws import Aws, clients
+from relay_lifecycle.aws import Aws, Started, clients
 from relay_lifecycle.connection import Store, StoreClients, open_store, store_clients
+from relay_lifecycle.deadline import TickDeadlineError, tick_budget
 from relay_lifecycle.decide import (
     Clear,
     Decision,
@@ -32,7 +33,7 @@ from relay_lifecycle.decide import (
 )
 from relay_lifecycle.parking import newest_owner_acts
 from relay_store.backend import BUCKET, TABLE
-from relay_store.budget import request_budget
+from relay_store.budget import remaining, request_budget
 from relay_store.errors import DamagedLifecycleError, StoreError
 from relay_store.work_view import StoreViews, store_views
 
@@ -41,6 +42,8 @@ LIMIT_PARAMETER = "RELAY_MONTH_LIMIT_PARAMETER"
 TOPIC = "RELAY_TOPIC_ARN"
 SOURCES = ("schedule", "api")
 STORE_SECONDS = 12.0
+HOLD_BACK_SECONDS = 8.0
+MIN_STORE_SECONDS = 2.0
 FAILURES = (StoreError, ValueError, OSError, BotoCoreError)
 LOG = logging.getLogger("relay_lifecycle")
 
@@ -57,14 +60,15 @@ def _clients() -> tuple[Aws, StoreClients]:
 
 def handle(event: Mapping[str, Any], context: Any) -> dict[str, Any]:
     source = event.get("source")
-    aws, held = _clients()
-    return tick(
-        os.environ,
-        aws,
-        open_store(os.environ, held),
-        datetime.now(UTC),
-        source if source in SOURCES else "unknown",
-    )
+    with tick_budget():
+        aws, held = _clients()
+        return tick(
+            os.environ,
+            aws,
+            open_store(os.environ, held),
+            datetime.now(UTC),
+            source if source in SOURCES else "unknown",
+        )
 
 
 def tick(
@@ -72,10 +76,19 @@ def tick(
 ) -> dict[str, Any]:
     """One look at the instance and the store, and what it led to. Returns what it saw and did.
 
-    The order is read, decide, start, then alert. A failure of the store ends in an incomplete
-    reading, so a stopped machine still starts, and is raised once the start call was made. A
-    failure to describe the instance starts nothing and is raised at once.
+    The order is read, decide, start, then alert, all inside one deadline (`TICK_SECONDS`). A
+    failure of the store ends in an incomplete reading, so a stopped machine still starts, and is
+    raised once the start call was made. A failure to describe the instance, or too little time
+    left to read the store, starts nothing and is raised at once. A start or an alert that the
+    deadline cuts off is raised after the facts are logged; the next tick repeats it.
     """
+    with tick_budget():
+        return _tick(environ, aws, store, now, source)
+
+
+def _tick(
+    environ: Mapping[str, str], aws: Aws, store: Store, now: datetime, source: str
+) -> dict[str, Any]:
     for name in (INSTANCE_PARAMETER, LIMIT_PARAMETER, TOPIC, TABLE, BUCKET):
         if not environ.get(name):
             raise StoreError(f"{name} is not set")
@@ -83,33 +96,45 @@ def tick(
     try:
         instance_id = aws.parameter(environ[INSTANCE_PARAMETER])
         instance = aws.instance(instance_id)
-    except (ClientError, BotoCoreError) as error:
+    except (ClientError, BotoCoreError, TickDeadlineError) as error:
         _log_problem("instance", error)
         raise
     try:
         limit = parse_limit(aws.parameter(environ[LIMIT_PARAMETER]))
-    except (ClientError, BotoCoreError) as error:
+    except (ClientError, BotoCoreError, TickDeadlineError) as error:
         _log_problem("limit", error)
         limit = None
-    with request_budget(STORE_SECONDS):
+    left = remaining()
+    assert left is not None
+    spare = left - HOLD_BACK_SECONDS
+    if spare < MIN_STORE_SECONDS:
+        late = TickDeadlineError("too little time was left to read the store")
+        _log_problem("store", late)
+        raise late
+    with request_budget(min(STORE_SECONDS, spare)):
         record, trust = _record(store, problems)
         views, acts = _store(store, instance, record, now, problems)
     decision = decide(instance, record, views, acts, limit, now)
     notice = decision.notice if trust == "ok" else None
-    started, refused = False, None
+    started, refusal = False, None
     if decision.start:
         assert instance_id is not None
-        result = aws.start(instance_id)
-        refused, started = result.error, result.error is None
+        try:
+            result = aws.start(instance_id)
+        except TickDeadlineError as error:
+            _log_problem("start", error)
+            problems.append(error)
+            result = Started("tick_deadline", True)
+        refusal, started = result.error, result.error is None
         if started and trust == "ok":
             notice = cleared(record)
         elif not started and not result.settles and trust == "ok":
-            text = f"relay worker could not be started: EC2 refused with {refused}."
-            notice = failed_start(record, refused or "unknown", text, now)
+            text = f"relay worker could not be started: EC2 refused with {refusal}."
+            notice = failed_start(record, refusal or "unknown", text, now)
     facts = _facts(source, instance_id, instance, decision, record, views, limit, now)
     facts |= {
         "started": started,
-        "start_error": refused,
+        "start_error": refusal,
         "notice": _name(notice),
         "lifecycle": trust,
         "problems": [type(problem).__name__ for problem in problems],

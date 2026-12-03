@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from relay_domain.manifest import RunManifest
+from relay_lifecycle.deadline import clamp_read_timeout
 from relay_store.backend import BUCKET, DYNAMODB_ENDPOINT, S3_ENDPOINT, TABLE, endpoint_override
 from relay_store.budget import clip
 from relay_store.clients import Limits, dynamodb_client, s3_client
@@ -23,7 +24,7 @@ from relay_store.records import Records
 from relay_store.s3 import S3Inputs
 from relay_store.s3_uploads import inputs_prefix, require_hash
 
-LIMITS = Limits(connect=1, read=3, attempts=2)
+LIMITS = Limits(connect=1, read=3, attempts=1)
 CALL_SECONDS = 5.0
 
 
@@ -71,6 +72,7 @@ def store_clients(environ: Mapping[str, str]) -> StoreClients:
     )
     for client in clients:
         client.meta.events.register("before-call.*.*", _within_budget)
+        client.meta.events.register("before-call.*.*", clamp_read_timeout)
     return clients
 
 
