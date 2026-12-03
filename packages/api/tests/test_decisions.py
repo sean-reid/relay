@@ -81,6 +81,19 @@ def test_decisions_list_attempts_newest_first_with_the_contract_fields(
     assert accepted["at"].endswith("Z")
 
 
+def test_an_attempt_reports_the_policy_it_ran_under_not_its_tasks(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run_id = queued(api, idp, bundle, "run-escalated")
+    attempted(cloud, run_id, 1, AttemptState.REJECTED, route_policy="standard-code@1")
+    attempted(cloud, run_id, 2, AttemptState.ACCEPTED, minutes=10, route_policy="top-code@1")
+    items = decisions(api, idp, f"/runs/{run_id}/decisions").json()["items"]
+    assert {item["number"]: item["route_policy"] for item in items} == {
+        1: "standard-code@1",
+        2: "top-code@1",
+    }
+
+
 def test_an_attempt_without_evidence_has_null_model_and_usage(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
