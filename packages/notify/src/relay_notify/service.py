@@ -11,7 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_domain import notice, pushover
 from relay_domain.pushover import PUSHOVER, Notice, UndeliveredError
-from relay_notify.cap import Admitted, Cap, CapBusyError, CapError, Dropped
+from relay_notify.cap import Admitted, Announce, Cap, CapBusyError, CapError, Dropped
 from relay_notify.pushover import TIMEOUT_SECONDS, deliver
 
 log = logging.getLogger("relay_notify")
@@ -93,8 +93,12 @@ class Notifier:
         try:
             deliver(self._url, pushover.form(token, user, found), self._timeout)
         except Exception:
-            if slot is not None and self._cap is not None:
-                self._cap.release(found.urgent, slot.at)
+            if (
+                slot is not None
+                and self._cap is not None
+                and not self._cap.release(found.urgent, slot.at)
+            ):
+                log.warning("a slot in the notice count could not be given back")
             raise
         log.info("a notice was delivered")
 
@@ -111,17 +115,23 @@ class Notifier:
             return None
 
     def _drop(self, dropped: Dropped, token: str, user: str) -> None:
-        until = datetime.fromtimestamp(dropped.until, UTC).strftime("%H:%M")
-        log.error("%s: over the cap until %s UTC", DROPPED, until)
-        if dropped.announce:
-            self._announce(until, token, user)
+        until = datetime.fromtimestamp(dropped.until, UTC)
+        kind = "an urgent notice" if dropped.urgent else "a notice"
+        log.error("%s: %s is over the cap until %s", DROPPED, kind, _when(until, False))
+        if dropped.announce is not None:
+            self._announce(dropped.announce, token, user)
 
-    def _announce(self, until: str, token: str, user: str) -> None:
-        text = Notice(notice.DEFAULT_TITLE, f"notices are being dropped until {until} UTC", True)
+    def _announce(self, due: Announce, token: str, user: str) -> None:
+        until = _when(datetime.fromtimestamp(due.until, UTC), due.day)
+        who = "notices, urgent ones too, are" if due.urgent else "ordinary notices are"
+        text = Notice(notice.DEFAULT_TITLE, f"{who} being dropped until {until}", due.urgent)
         try:
             deliver(self._url, pushover.form(token, user, text), self._timeout)
         except UndeliveredError as error:
             log.warning("the notice that notices are being dropped was not delivered: %s", error)
+            return
+        if self._cap is not None and not self._cap.told(due.marker, int(self._clock())):
+            log.warning("the notice that notices are being dropped could not be recorded")
 
     def _credentials(self) -> tuple[str, str]:
         if self._secrets is None:
@@ -132,3 +142,8 @@ class Notifier:
     def _read(self, name: str) -> str:
         reply = self._ssm.get_parameter(Name=name, WithDecryption=True)
         return str(reply["Parameter"]["Value"]).strip()
+
+
+def _when(at: datetime, day: bool) -> str:
+    """`at` as the notice and the log give it: the time, and the date when the day's cap is it."""
+    return f"{at:%H:%M} UTC on {at.day} {at:%b}" if day else f"{at:%H:%M} UTC"
