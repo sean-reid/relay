@@ -408,7 +408,9 @@ class Failing:
         raise self.error
 
 
-def test_a_notice_the_topic_refuses_for_good_does_not_keep_the_loop_up(shop: Shop, exit_: Exit) -> None:
+def test_a_notice_the_topic_refuses_for_good_does_not_keep_the_loop_up(
+    shop: Shop, exit_: Exit
+) -> None:
     shop.submit("one")
     channel = Failing(ChannelError("denied", permanent=True, code="InvalidParameter"))
     assert exit_.loop(channel=channel) == IDLE

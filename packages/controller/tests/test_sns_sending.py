@@ -197,14 +197,13 @@ def test_a_later_process_tries_a_dropped_notice_again_and_it_goes_once_the_cause
     rig: Rig,
 ) -> None:
     due = [message(1)]
-    for _ in range(60):
+    for _ in range(5):
         rig.stubber.add_client_error("publish", "AccessDenied", "no", 403)
+    rig.stubber.add_response("publish", {"MessageId": "m-1"})
     with rig.stubber:
         while not rig.sender.settled(due) and rig.now < START + timedelta(hours=2):
             rig.sender.send(due)
             rig.now += timedelta(minutes=1)
-        rig.stubber._queue.clear()
-        rig.stubber.add_response("publish", {"MessageId": "m-1"})
         rig.now += timedelta(hours=3)
         later = restarted(rig)
         later.send(due)
@@ -264,9 +263,11 @@ def test_a_drop_is_not_said_for_a_delivery_another_process_has_sent(rig: Rig) ->
     for number in range(MAX_TRIES - 1):
         outbox.record(key, kind, Failed("ChannelError"), START + timedelta(seconds=number))
     rig.now = START + timedelta(minutes=20)
-    rig.stubber.client.meta.events.register(
-        "before-parameter-build.sns.Publish", lambda **_: outbox.record(key, kind, Sent(), rig.now)
-    )
+
+    def sent_elsewhere(**_: object) -> None:
+        outbox.record(key, kind, Sent(), rig.now)
+
+    rig.stubber.client.meta.events.register("before-parameter-build.sns.Publish", sent_elsewhere)
     rig.stubber.add_client_error("publish", "InternalError", "down", 500)
     with rig.stubber:
         rig.sender.send(due)
