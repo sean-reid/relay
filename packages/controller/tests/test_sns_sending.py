@@ -9,9 +9,9 @@ from botocore.stub import Stubber
 from loop_support import Heard
 
 from relay_controller.messages import Ident, Kind, Message, compose, run_key
-from relay_controller.sending import Sender
+from relay_controller.sending import MAX_TRIES, Sender
 from relay_controller.sns_channel import SnsChannel
-from relay_domain.outbox import DeliveryState
+from relay_domain.outbox import DeliveryState, Failed
 from relay_domain.states import RunState
 from relay_store.backend import file_backend
 
@@ -111,17 +111,82 @@ def test_three_refusals_in_a_row_stop_the_sender_and_the_notice_names_the_topic(
     assert "token" not in notice.reason
 
 
-def test_a_role_mid_change_does_not_stop_the_sender_and_the_notice_goes_once_it_may_publish(
+def test_a_denied_publish_settles_at_once_and_says_its_code_but_not_the_message(rig: Rig) -> None:
+    due = [message(1)]
+    rig.stubber.add_client_error("publish", "AuthorizationError", "not allowed", 403)
+    with rig.stubber:
+        rig.sender.send(due)
+    assert rig.state(due[0]) is DeliveryState.FAILED
+    assert rig.sender.settled(due)
+    (line,) = [said for said in rig.said if "undeliverable" in said]
+    assert "AuthorizationError" in line
+    assert due[0].title not in line
+    assert due[0].body not in line
+
+
+def test_a_denied_message_is_not_published_again(rig: Rig) -> None:
+    due = [message(1)]
+    rig.stubber.add_client_error("publish", "AccessDenied", "not allowed", 403)
+    with rig.stubber:
+        rig.sender.send(due)
+        rig.now += timedelta(hours=1)
+        rig.sender.send(due)
+    rig.stubber.assert_no_pending_responses()
+    assert len([said for said in rig.said if "undeliverable" in said]) == 1
+
+
+def count_publishes(rig: Rig) -> list[int]:
+    calls: list[int] = []
+    rig.stubber.client.meta.events.register(
+        "before-parameter-build.sns.Publish", lambda **_: calls.append(1)
+    )
+    return calls
+
+
+def test_a_notice_that_keeps_failing_is_dropped_thirty_minutes_after_its_first_try(
     rig: Rig,
 ) -> None:
     due = [message(1)]
-    for _ in range(3):
-        rig.stubber.add_client_error("publish", "AuthorizationError", "not allowed", 403)
-    rig.stubber.add_response("publish", {"MessageId": "m-1"})
+    calls = count_publishes(rig)
+    for _ in range(60):
+        rig.stubber.add_client_error("publish", "InternalError", "down", 500)
     with rig.stubber:
-        for _ in range(4):
+        while not rig.sender.settled(due) and rig.now < START + timedelta(hours=2):
             rig.sender.send(due)
-            assert rig.heard.notices == []
-            rig.now += timedelta(hours=1)
-    assert rig.state(due[0]) is DeliveryState.SENT
+            rig.now += timedelta(minutes=1)
     assert rig.sender.settled(due)
+    assert START + timedelta(minutes=30) <= rig.now < START + timedelta(minutes=32)
+    assert len(calls) == 5
+    assert len([said for said in rig.said if "undeliverable" in said]) == 1
+
+
+def test_a_notice_whose_twentieth_try_fails_is_dropped(rig: Rig) -> None:
+    due = [message(1)]
+    for number in range(MAX_TRIES - 1):
+        rig.backend.outbox.record(
+            due[0].key, due[0].kind.value, Failed("ChannelError"), START + timedelta(seconds=number)
+        )
+    rig.now = START + timedelta(minutes=20)
+    rig.stubber.add_client_error("publish", "InternalError", "down", 500)
+    with rig.stubber:
+        rig.sender.send(due)
+    assert rig.sender.settled(due)
+    assert rig.backend.outbox.get(due[0].key).tries == MAX_TRIES  # type: ignore[union-attr]
+
+
+def test_a_drop_is_remembered_across_a_restart(rig: Rig, tmp_path: Path) -> None:
+    due = [message(1)]
+    with rig.stubber:
+        while not rig.sender.settled(due):
+            rig.stubber.add_client_error("publish", "InternalError", "down", 500)
+            rig.sender.send(due)
+            rig.now += timedelta(minutes=1)
+    again = Sender(
+        rig.backend.outbox,
+        SnsChannel(TOPIC, client=rig.stubber.client),
+        rig.heard,
+        lambda: rig.now,
+        rig.said.append,
+    )
+    again.send(due)
+    assert again.settled(due)

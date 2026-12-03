@@ -97,14 +97,44 @@ def test_a_message_outside_the_limits_is_refused_for_good_before_any_publish() -
     assert raised.value.__context__ is None
 
 
-@pytest.mark.parametrize("code", ["NotFound", "InvalidParameter", "InvalidParameterValue"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "NotFound",
+        "InvalidParameter",
+        "InvalidParameterValue",
+        "AuthorizationError",
+        "AccessDenied",
+        "AccessDeniedException",
+        "KMSAccessDenied",
+    ],
+)
 def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
     channel, stubber = topic()
     stubber.add_client_error("publish", code, "no", 400)
     with stubber, pytest.raises(ChannelError) as raised:
         channel.send(failed_run())
     assert raised.value.permanent
+    assert raised.value.code == code
     assert code in str(raised.value)
+
+
+def test_a_403_with_a_code_nobody_listed_is_a_denial() -> None:
+    channel, stubber = topic()
+    stubber.add_client_error("publish", "SomethingNew", "no", 403)
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(failed_run())
+    assert raised.value.permanent
+    assert raised.value.code == "SomethingNew"
+
+
+def test_what_the_service_says_in_its_code_is_not_carried_unless_it_is_a_name() -> None:
+    channel, stubber = topic()
+    stubber.add_client_error("publish", "AccessDenied: arn:aws:iam::1:role/x", "no", 403)
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(failed_run())
+    assert raised.value.code is None
+    assert "arn" not in str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -114,9 +144,8 @@ def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
         "InternalError",
         "ServiceUnavailable",
         "KMSThrottling",
-        "AuthorizationError",
-        "AccessDenied",
-        "AccessDeniedException",
+        "ThrottledException",
+        "RequestTimeout",
     ],
 )
 def test_any_other_service_error_may_pass(code: str) -> None:

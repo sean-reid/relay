@@ -31,6 +31,8 @@ FIRST_WAIT = 60
 LONGEST_WAIT = 900
 STORE_SECONDS = 3.0
 REFUSALS_IN_A_ROW = 3
+MAX_TRIES = 20
+MAX_TRYING = timedelta(minutes=30)
 DEFAULT_CAUSE = "the token and user key"
 
 
@@ -50,8 +52,9 @@ class Sender:
     """Sends the messages due this cycle through one channel and records each outcome.
 
     At most `PER_CYCLE` sends a cycle, urgent first and then oldest. A failure that may pass backs
-    every send off in memory, for the service's `retry_after` or a doubling wait. A refusal closes
-    that one message for good; `REFUSALS_IN_A_ROW` with no send accepted between them stop sending
+    every send off in memory, for the service's `retry_after` or a doubling wait, until the message
+    has failed `MAX_TRIES` times or `MAX_TRYING` after its first try, when it is dropped as
+    undeliverable. A refusal closes that one message for good;`REFUSALS_IN_A_ROW` with no send accepted between them stop sending
     for the process and write one notice. At most `PER_WINDOW` messages in ten minutes and
     `PER_DAY` in a day go out, counted from this process's sends alone since the outbox lists no
     deliveries by time; an urgent message goes up to twice that. The outbox calls of a cycle share
@@ -178,7 +181,21 @@ class Sender:
         if delivery.state is not DeliveryState.FAILED or delivery.error == REFUSED:
             self._closed.add(message.key)
             return False
+        if self._exhausted(delivery, now):
+            self._give_up(message.key, delivery)
+            return False
         return delivery.last_tried_at + wait_after(delivery.tries) <= now
+
+    @staticmethod
+    def _exhausted(delivery: Delivery, now: datetime) -> bool:
+        return delivery.tries >= MAX_TRIES or now - delivery.first_tried_at >= MAX_TRYING
+
+    def _give_up(self, key: str, delivery: Delivery) -> None:
+        self._closed.add(key)
+        self._say(
+            f"loop: a notification was dropped as undeliverable after {delivery.tries} tries "
+            f"({delivery.error})"
+        )
 
     def _allowed(self, message: Message, now: datetime) -> bool:
         while self._sends and self._sends[0] <= now - DAY:
@@ -211,6 +228,10 @@ class Sender:
         refused = error is not None and error.permanent
         if refused:
             self._closed.add(message.key)
+            self._say(
+                "loop: a notification was dropped as undeliverable "
+                f"({getattr(error, 'code', None) or word})"
+            )
             self._refusals += 1
             if self._refusals >= REFUSALS_IN_A_ROW:
                 self._stopped = True
@@ -224,9 +245,12 @@ class Sender:
             self._say(f"loop: a notification was not sent ({word}); next try in {wait}")
         try:
             with self._store():
-                self._outbox.record(message.key, message.kind.value, Failed(word), now)
+                kept = self._outbox.record(message.key, message.kind.value, Failed(word), now)
         except DamagedOutboxError:
             self._skip(message.key)
+        else:
+            if not refused and self._exhausted(kept, now):
+                self._give_up(message.key, kept)
         return refused and not self._stopped
 
     def _tell(self, now: datetime) -> None:
