@@ -79,6 +79,10 @@ def test_a_process_with_no_session_record_is_a_crash() -> None:
             {"responses": None, "output_limit_responses": None},
             "the session ended after 5 turns with no result",
         ),
+        (
+            {"turns": 1, "output_limit_responses": 0},
+            "the session ended after 1 turn with no result",
+        ),
         ({"turns": None, "output_limit_responses": 0}, "the session ended with no result"),
         (
             {"subtype": "error_max_turns", "output_limit_responses": 0},

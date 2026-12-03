@@ -29,7 +29,8 @@ def ended_without_result(status: int | None, session: SessionFile | None) -> boo
 
 def reason(session: SessionFile) -> str:
     """What happened, in words, from what the session record holds."""
-    turns = "" if session.turns is None else f" after {session.turns} turns"
+    count = session.turns
+    turns = "" if count is None else f" after {count} turn{'' if count == 1 else 's'}"
     if session.subtype == "error_max_turns":
         said = f"the session reached its turn limit{turns} with no result"
     elif session.subtype == "error_max_structured_output_retries":

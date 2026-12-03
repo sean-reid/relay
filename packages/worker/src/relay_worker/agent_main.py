@@ -176,9 +176,9 @@ class Transcript:
     def add(self, message: AssistantMessage) -> None:
         key = message.message_id or f"anonymous-{len(self.stops)}"
         self.stops[key] = message.stop_reason or self.stops.get(key)
-        said = "".join(block.text for block in message.content if isinstance(block, TextBlock))
+        said = "".join(b.text for b in message.content if isinstance(b, TextBlock)).strip()
         if said:
-            self.text = (self.text + "\n\n" + said)[-KEPT_TEXT:]
+            self.text = f"{self.text}\n\n{said}".strip()[-KEPT_TEXT:]
 
     def facts(self) -> dict[str, Any]:
         stopped = sum(stop == OUTPUT_LIMIT for stop in self.stops.values())

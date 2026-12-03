@@ -15,7 +15,6 @@ import pytest
 from local_sandbox import LocalSandbox
 from scripted import agent_answers, evidence_of
 
-from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.results import ResultStatus
 from relay_gateway.catalog import load_catalog
@@ -139,15 +138,21 @@ def test_a_session_that_ends_blocked_hands_back_its_question_and_the_prompt_carr
     assert "Never pick a side in a conflict between a check and the brief" in first
 
 
-def test_a_session_with_no_structured_answer_is_a_crash(
+def test_a_session_with_no_structured_answer_is_a_failed_attempt(
     scripted: FakeUpstream,
     make_worker: Callable[..., SdkWorker],
     assignment: Assignment,
+    tmp_path: Path,
 ) -> None:
     scripted.responder = lambda body: [{"type": "text", "text": "All done."}]
     assignment = replace(assignment, attempt_id="api-silent")
     route = DEFAULT_ROUTES["standard-code@1"].model_copy(update={"max_turns": 3})
     worker = make_worker(LocalSandbox(), routes={assignment.task.route_policy: route})
-    with pytest.raises(WorkerCrashError, match="exited with status 1"):
-        worker.work(assignment)
+    result = worker.work(assignment)
+    assert result.status is ResultStatus.FAILED
+    assert result.summary.startswith("the session ended after 2 turns with no result")
     assert len(scripted.sent()) == 2
+    evidence = evidence_of(tmp_path, assignment)
+    assert evidence["outcome"] == "failed"
+    assert evidence["session_text"] == "All done.\n\nAll done."
+    assert (evidence["responses"], evidence["output_limit_responses"]) == (2, 0)
