@@ -2,6 +2,7 @@
 
 import dataclasses
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -13,7 +14,7 @@ from cloud_fixtures import dynamo as dynamo
 from relay_controller.heartbeat import Beacon, Heartbeat
 from relay_controller.idling import IDLE, IdleExit, Sleeping
 from relay_controller.lifebeat import EVERY, LifeBeats
-from relay_domain.lifecycle import Parked, Why, still_parked
+from relay_domain.lifecycle import HostUpdate, Parked, Stopped, Why, still_parked
 from relay_store.backend import Backend, file_backend
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_lifecycle import DynamoLifecycle
@@ -25,7 +26,7 @@ from relay_worker.idle_exit import LockLostError, idle_exit, woke
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 RUN = "0194f5a0-0000-7000-8000-000000000001"
 LIMIT = Decimal("40.00")
-ENVIRONMENT = {"RELAY_RELEASE": "v1.4.0", "RELAY_HOST_UPDATE": "os_failed"}
+ENVIRONMENT = {"RELAY_RELEASE": "v1.4.0"}
 DAY = timedelta(days=1)
 
 
@@ -68,7 +69,9 @@ def sleeping(parked: tuple[Parked, ...] = (), wake_at: datetime | None = None) -
     return Sleeping(wake_at, at(-86400), parked)
 
 
-def exit_for(backend: Backend, lock_lost: bool = False) -> IdleExit:
+def exit_for(
+    backend: Backend, lock_lost: bool = False, stopped: Callable[[], None] | None = None
+) -> IdleExit:
     return idle_exit(
         backend,
         after=60.0,
@@ -78,6 +81,8 @@ def exit_for(backend: Backend, lock_lost: bool = False) -> IdleExit:
         flush=lambda: None,
         lock_lost=lambda now: lock_lost,
         environ=ENVIRONMENT,
+        host_update=HostUpdate.OS_FAILED,
+        stopped=stopped,
     )
 
 
@@ -280,3 +285,78 @@ def test_the_one_shot_beat_fails_when_the_store_refuses_a_beat_dated_before_the_
     assert lifecycle_main.lifecycle_beat(None, lambda: at(100), said.append) == 0
     assert lifecycle_main.lifecycle_beat(None, lambda: at(10), said.append) == 1
     assert said == ["the store refused the beat (LifecycleTimeError)"]
+
+
+def test_the_stopped_beat_follows_the_sleep_and_says_the_loop_stopped_idle(
+    backend: Backend,
+) -> None:
+    beats = LifeBeats(backend.lifecycle, lambda: at(101), print)
+    beats(write_heartbeat(backend.scratch.root, at(50)))
+    heartbeat = write_heartbeat(backend.scratch.root, at(99), stopped=True, idle=True)
+    beats(heartbeat)
+    exit_for(backend, stopped=beats.stopped).record(sleeping(), at(100))
+    record = backend.lifecycle.read()
+    assert record is not None
+    assert record.sleep is not None
+    assert record.beat is not None
+    assert (record.beat.stopped, record.beat.at) == (Stopped.IDLE, at(101))
+    assert (record.beat.cycle, record.beat.boot) == (3, "boot-1")
+    assert record.version == 2
+
+
+def test_a_stopped_loop_that_was_not_idle_leaves_no_stopped_beat(backend: Backend) -> None:
+    beats = LifeBeats(backend.lifecycle, lambda: at(101), print)
+    beats(write_heartbeat(backend.scratch.root, at(99), stopped=True, idle=False))
+    beats.stopped()
+    assert backend.lifecycle.read() is None
+
+
+def test_no_stopped_beat_is_written_once_the_store_lock_is_lost(backend: Backend) -> None:
+    told: list[str] = []
+    with pytest.raises(LockLostError):
+        exit_for(backend, lock_lost=True, stopped=lambda: told.append("stopped")).record(
+            sleeping(), at(100)
+        )
+    assert told == []
+
+
+def test_the_beat_names_the_host_id_and_falls_back_to_the_host_name(
+    backend: Backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heartbeat = write_heartbeat(backend.scratch.root, at(0))
+    hosts: list[str] = []
+    for named in ("i-0abc", "", "has space"):
+        monkeypatch.setenv("RELAY_HOST_ID", named)
+        LifeBeats(backend.lifecycle, lambda: at(10 + len(hosts)), print)(heartbeat)
+        stored = backend.lifecycle.read()
+        assert stored is not None
+        assert stored.beat is not None
+        hosts.append(stored.beat.host)
+    assert hosts == ["i-0abc", "mac", "mac"]
+
+
+def test_a_start_up_phase_is_beaten_for_until_its_limit_and_no_longer(
+    backend: Backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written: list[Heartbeat] = []
+    Beacon(
+        backend.scratch.root,
+        lambda: at(0),
+        print,
+        os.getpid(),
+        host="mac",
+        started_at=at(0),
+        observer=written.append,
+    ).starting("sweeping leftover containers")
+    assert written[0].step == "start"
+    monkeypatch.setattr(lifecycle_main, "open_backend", lambda store: backend)
+    monkeypatch.setattr(lifecycle_main, "this_host", lambda: "mac")
+    said: list[str] = []
+    assert lifecycle_main.lifecycle_beat(None, lambda: at(29 * 60), said.append) == 0
+    record = backend.lifecycle.read()
+    assert record is not None
+    assert record.beat is not None
+    assert (record.beat.at, record.beat.step, record.beat.cycle) == (at(29 * 60), "start", 0)
+    assert lifecycle_main.lifecycle_beat(None, lambda: at(31 * 60), said.append) == 0
+    assert backend.lifecycle.read() == record
+    assert said == ["no live loop: loop stopped: silent past its own limit"]

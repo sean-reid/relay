@@ -19,10 +19,31 @@ from relay_domain.events import UtcDatetime
 LOOP = Path("loop")
 STATE = LOOP / "state.json"
 HEARTBEAT = LOOP / "heartbeat.json"
+STARTING = "start"
 
 
 class StateError(ControllerError):
     pass
+
+
+def ran_before(root: Path) -> bool:
+    """Whether a loop got past its start here: a heartbeat is there that is not a start-up one,
+    or a start-up one written over such a heartbeat."""
+    try:
+        found = json.loads((root / HEARTBEAT).read_text("utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    if not isinstance(found, dict):
+        return True
+    return found.get("step") != STARTING or found.get("resumed") is True
+
+
+def may_beat_early(root: Path) -> bool:
+    """Whether a start-up heartbeat may be written under `root`: it never hides the evidence
+    that the loop ran here before the cutover was lost."""
+    return (root / STATE).exists() or not ran_before(root)
 
 
 def write_atomically(path: Path, text: str) -> None:
@@ -115,7 +136,7 @@ class LoopState:
         try:
             text = path.read_text("utf-8")
         except FileNotFoundError:
-            if (root / HEARTBEAT).exists():
+            if ran_before(root):
                 raise StateError(
                     f"{path} is missing, but the loop has run here before; restore it, "
                     "or the cutover would move and old runs would be published"

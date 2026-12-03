@@ -19,10 +19,11 @@ from relay_controller.heartbeat_limits import (
     MAX_LIMIT,
     PUBLISH_LIMIT,
     REQUEST_LIMIT,
+    START_LIMIT,
     UNREAD_ATTEMPT,
     UNREAD_VERIFICATION,
 )
-from relay_controller.loop_state import HEARTBEAT, write_atomically
+from relay_controller.loop_state import HEARTBEAT, STARTING, write_atomically
 from relay_controller.loop_steps import Step
 from relay_domain.events import UtcDatetime
 from relay_domain.lifecycle import HOST_PATTERN
@@ -75,6 +76,7 @@ class Heartbeat(BaseModel):
     idle: bool | None = None
     started_at: UtcDatetime | None = None
     boot: str | None = None
+    resumed: bool | None = None
 
 
 class Beacon:
@@ -92,11 +94,13 @@ class Beacon:
         host: str | None = None,
         started_at: datetime | None = None,
         boot: str | None = None,
+        resumed: bool = False,
         observer: Callable[[Heartbeat], None] | None = None,
     ) -> None:
         self._path = root / HEARTBEAT
         self._started_at = started_at
         self._boot = boot
+        self._resumed = resumed
         self._observer = observer
         self._clock = clock
         self._say = say
@@ -116,6 +120,11 @@ class Beacon:
     def hold(self, cycle: int, last: str, run_id: str) -> None:
         """Before the caller's hook is asked about a run; it may build an image."""
         self._write(self._clock(), cycle, last, HOLD_LIMIT, HOLD, run_id)
+
+    def starting(self, phase: str, limit: float = START_LIMIT) -> None:
+        """Before a start-up phase, which may take `limit`; the loop has no cycle yet. A beacon
+        made `resumed` marks every start-up heartbeat as written over a loop that ran before."""
+        self._write(self._clock(), 0, f"starting: {phase}", limit, STARTING)
 
     def between(self, cycle: int, last: str) -> None:
         """After a cycle's work, before the next step."""
@@ -160,6 +169,7 @@ class Beacon:
                 idle=idle,
                 started_at=self._started_at,
                 boot=self._boot,
+                resumed=True if self._resumed and step == STARTING else None,
             )
             fields = {
                 name: value.isoformat() if isinstance(value, datetime) else value

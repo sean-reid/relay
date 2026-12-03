@@ -129,8 +129,9 @@ def _parser() -> argparse.ArgumentParser:
         "it finish and then stops, a second interrupts it. Exits 3 when the gateway stops serving, "
         "2 when it refuses to start, 4 when another loop took over the store, 5 when it could not "
         "confirm the store lock, 10 when it stopped for want of work (see --exit-when-idle), "
-        "11 when another loop already holds the store lock, and 1 when it stopped for want of "
-        "work but could not record that in the store. When the month's limit is reached the "
+        "11 when another loop already holds the store lock, 12 when it could not clear the "
+        "lifecycle record at the start, and 1 when it stopped for want of work but could not "
+        "record that in the store. When the month's limit is reached the "
         "whole store is paused until the next UTC month, or until you start again with a larger "
         "--month-limit-usd.",
     )

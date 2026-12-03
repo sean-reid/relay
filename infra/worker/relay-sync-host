@@ -8,7 +8,7 @@ SBIN=${RELAY_SBIN:-/usr/local/sbin}
 LIBDIR=${RELAY_LIBDIR:-/usr/local/lib/relay}
 UNIT_DIR=${RELAY_UNIT_DIR:-/etc/systemd/system}
 DROPIN_DIR=${RELAY_DROPIN_DIR:-/etc/systemd/system/docker.service.d}
-SCRIPTS=(relay-after-stop relay-fetch-secrets relay-update-os relay-update-code relay-sync-host relay-notify relay-disk relay-failsafe relay-imds-block)
+SCRIPTS=(relay-after-stop relay-record-update relay-fetch-secrets relay-update-os relay-update-code relay-sync-host relay-notify relay-disk relay-failsafe relay-imds-block)
 
 log() { printf 'relay-sync-host: %s\n' "$*" >&2; }
 

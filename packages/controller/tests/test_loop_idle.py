@@ -3,8 +3,9 @@
 import json
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,14 +29,14 @@ from relay_controller.idling import (
 )
 from relay_controller.loop_listing import list_runs
 from relay_controller.loop_state import LoopState
-from relay_controller.parking import unparked_work
+from relay_controller.parking import parked_runs, unparked_work
 from relay_controller.watching import Verdict, Watcher, judge, read
-from relay_domain.lifecycle import Parked, Why
+from relay_domain.lifecycle import PARKED_LIMIT, Parked, Why
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_domain.work import month_end
 from relay_store.errors import StoreUnavailableError
-from relay_store.work_view import store_views
+from relay_store.work_view import StoredView, store_views
 
 IDLE_AFTER = 600.0
 HOST = "this-mac"
@@ -354,6 +355,42 @@ def test_more_parked_runs_than_the_cap_keep_the_loop_up_and_it_says_so_once(
     assert exit_.loop(stop=lambda: elapsed(shop) >= IDLE_AFTER + 300, before_carry=both) == 0
     assert exit_.left == []
     assert len([line for line in exit_.said if "more than 1 runs are parked" in line]) == 1
+
+
+@pytest.mark.parametrize(("runs", "kept"), [(PARKED_LIMIT, True), (PARKED_LIMIT + 1, False)])
+def test_the_cap_on_parked_runs_holds_at_its_real_value(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, runs: int, kept: bool
+) -> None:
+    """The real `parked_runs` over a store listing of `runs` live runs, each a copy of one real
+    run's view; a loop of that many real runs takes about six minutes a case."""
+    assert PARKED_LIMIT == 500
+    backend = shop.backend
+    shop.submit("one")
+    real = store_views(shop.records, backend.inputs, backend.control, T0, backend.scratch)
+    (one,) = real.views
+    ids = [f"{number:032x}" for number in range(runs)]
+    listed = tuple(StoredView(run_id, 0, one.view) for run_id in ids)
+    monkeypatch.setattr(
+        "relay_controller.parking.store_views", lambda *args: replace(real, views=listed)
+    )
+    held = {run_id: replace(one.view, carry_held_until=T0 + timedelta(hours=2)) for run_id in ids}
+    loop = SimpleNamespace(
+        backend=backend,
+        clock=lambda: T0,
+        state=SimpleNamespace(cutover_at=T0 - timedelta(days=1)),
+        judged=lambda done: SimpleNamespace(views=held),
+    )
+    said: list[str] = []
+    found = parked_runs(loop, None, lambda key, line: said.append(line))  # type: ignore[arg-type]
+    if kept:
+        assert found is not None
+        assert len(found) == PARKED_LIMIT
+        assert said == []
+    else:
+        assert found is None
+        assert said == [
+            f"loop: more than {PARKED_LIMIT} runs are parked, so the loop does not exit idle"
+        ]
 
 
 def test_a_listing_that_fails_only_on_the_final_decision_is_not_idle_that_time(

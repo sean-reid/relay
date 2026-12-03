@@ -20,12 +20,11 @@ from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import upload_missing
 
 RELEASE_VARIABLE = "RELAY_RELEASE"
-HOST_UPDATE_VARIABLE = "RELAY_HOST_UPDATE"
 NO_RELEASE = "0.0.0"
 WAKE_TRIES = 3
 WAKE_PAUSE = 2.0
 
-__all__ = ["HOST_UPDATE_VARIABLE", "RELEASE_VARIABLE", "flushing", "idle_exit", "woke"]
+__all__ = ["RELEASE_VARIABLE", "flushing", "idle_exit", "woke"]
 
 
 class LockLostError(Exception):
@@ -46,14 +45,6 @@ def release_of(environ: Mapping[str, str], prefix: Path | None = None) -> str:
     with contextlib.suppress(metadata.PackageNotFoundError):
         candidates.append(metadata.version("relay-worker"))
     return next((name for name in candidates if re.fullmatch(RELEASE_PATTERN, name)), NO_RELEASE)
-
-
-def host_update_of(environ: Mapping[str, str]) -> HostUpdate:
-    """What the host's update units left in the environment; `ok` when they left nothing usable."""
-    try:
-        return HostUpdate(environ.get(HOST_UPDATE_VARIABLE, HostUpdate.OK.value))
-    except ValueError:
-        return HostUpdate.OK
 
 
 def woke(
@@ -115,11 +106,14 @@ def idle_exit(
     lock_lost: Callable[[datetime], bool],
     warn: Callable[[str], None] = print,
     environ: Mapping[str, str] = os.environ,
+    host_update: HostUpdate = HostUpdate.OK,
+    stopped: Callable[[], None] | None = None,
 ) -> IdleExit:
     """The idle exit with the sleep record it writes: the loop's own facts, this process's
-    release and limit, and what the host's update units reported. It writes nothing once the
-    store's loop lock is lost, and takes the sleep back when the store shows work it does not
-    park, which a run submitted during the flush does."""
+    release and limit, and `host_update`, what the host's update units reported. It writes
+    nothing once the store's loop lock is lost, and takes the sleep back when the store shows
+    work it does not park, which a run submitted during the flush does. Once the sleep stands,
+    `stopped` writes the beat marked stopped; it never raises."""
 
     def record(sleeping: Sleeping, now: datetime) -> None:
         if lock_lost(now):
@@ -133,7 +127,7 @@ def idle_exit(
                 release=release_of(environ),
                 limit_usd=month_limit_usd,
                 status=IDLE,
-                host_update=host_update_of(environ),
+                host_update=host_update,
             ),
             now,
         )
@@ -143,5 +137,7 @@ def idle_exit(
             except Exception as error:
                 warn(f"loop: the sleep was not taken back ({type(error).__name__})")
             raise WorkAppearedError("a run needs the loop")
+        if stopped is not None:
+            stopped()
 
     return IdleExit(after, min_uptime, started, flush, record)

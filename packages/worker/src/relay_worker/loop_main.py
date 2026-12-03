@@ -1,6 +1,7 @@
 """`relay-worker loop`: one process per store that works every live run until it is stopped."""
 
 import contextlib
+import os
 import signal
 import sys
 import threading
@@ -16,6 +17,7 @@ from relay_controller.checks import CheckRunner
 from relay_controller.container import SandboxError, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes, names_in
+from relay_controller.heartbeat_limits import START_LIMIT
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.idling import IDLE, NOT_RECORDED
 from relay_controller.lifebeat import LifeBeats
@@ -38,8 +40,10 @@ from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.loop_lock_hold import LoopLockHold
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import Behind, upload_missing
+from relay_worker.host_update import host_update_of
 from relay_worker.idle_exit import flushing, idle_exit, woke
 from relay_worker.loop_holds import BeforeCarry, DockerHold, first_hold
+from relay_worker.loop_start import StartBeats
 from relay_worker.loop_sweep import PeriodicSweep
 from relay_worker.loop_worker import LoopWorker
 from relay_worker.models import Route
@@ -61,6 +65,7 @@ from relay_worker.standby import Standby
 
 GATEWAY_DIED = 3
 STORE_HELD = 11
+WAKE_FAILED = 12
 INTERRUPTED = 130
 
 
@@ -202,22 +207,22 @@ def work_loop(
     """Work the store's live runs until stopped; returns the exit status.
 
     Zero after a clean stop (the first Ctrl-C finishes the attempt in progress), 130 after an
-    interrupt (SIGTERM, or a second Ctrl-C, interrupts the attempt in progress), and 2 when the
+    interrupt (SIGTERM, or a second Ctrl-C, interrupts the attempt in progress), and 3 when the
     gateway stopped serving, 4 after another loop took over the store's loop lock, 5 after
-    that lock expired without a confirmed renewal, and 11 when another loop already holds it at
-    the start. A second worker on this scratch directory, or anything else that makes the start
-    unsafe, raises.
+    that lock expired without a confirmed renewal, 11 when another loop already holds it at
+    the start, and 12 when the lifecycle record could not be cleared at the start. A second
+    worker on this scratch directory, or anything else that makes the start unsafe, raises.
 
     With `exit_when_idle` seconds the loop exits 10 after that long with nothing to do and
     nothing due within 20 minutes, no sooner than `min_uptime` seconds after it started: it
     uploads the evidence the store lacks, closes the publisher and the gateway, marks its
-    heartbeat stopped for idleness, writes the lifecycle record's sleep, and gives up the store's
-    loop lock last. When the sleep cannot be written it exits 1 instead. Starting,
-    in order: the store's worker lock; the store-wide loop lock, then the lifecycle record's
-    wake; a sweep of this store's
-    leftover containers and networks; recovery of killed attempts' spend and the upload of local
-    evidence; the evidence tallied, with damaged evidence refusing the start; the gateway,
-    seeded, as soon as Docker answers; then the loop.
+    heartbeat stopped for idleness, writes the lifecycle record's sleep, then a beat marked
+    stopped, and gives up the store's loop lock last. When the sleep cannot be written it exits
+    1 instead. Starting, in order: the store's worker lock; the store-wide loop lock, then the
+    lifecycle record's wake, then a beat before each phase; a sweep of
+    this store's leftover containers and networks; recovery of killed attempts' spend and the
+    upload of local evidence; the evidence tallied, with damaged evidence refusing the start;
+    the gateway, seeded, as soon as Docker answers; then the loop.
 
     With a `channel` the owner's phone is told what needs them, as the controller's loop does.
     Runs wait, with a notice, while Docker is away, while the provider is away or refuses the
@@ -248,8 +253,16 @@ def work_loop(
             contextlib.ExitStack() as stack,
             stopping(stopped, (signal.SIGINT,)),
         ):
+            lifebeats = LifeBeats(backend.lifecycle, clock, warn)
+            starting = StartBeats(scratch.root, clock, warn, lifebeats)
             if not woke(backend.lifecycle, clock, warn, sleep or pause):
-                return NOT_RECORDED
+                warn(
+                    "loop: the lifecycle record could not be cleared, so the loop exits "
+                    f"{WAKE_FAILED} to be started again"
+                )
+                return WAKE_FAILED
+            host_update = host_update_of(os.environ, warn)
+            starting("sweeping leftover containers")
             labels = sandbox_labels(scratch.root)
             swept = True
             try:
@@ -257,7 +270,9 @@ def work_loop(
             except SandboxError as error:
                 swept = False
                 warn(f"Docker is not answering, so leftover containers were not swept: {error}")
+            starting("recovering killed attempts", START_LIMIT)
             recover_attempts(scratch, warn, held)
+            starting("uploading and counting evidence", START_LIMIT)
             behind: Behind = upload_missing(FileEvidence(scratch), evidence)
             month = clock().strftime("%Y-%m")
             totals = tally(evidence.read_every(), month, warn, ignore_damaged_evidence, behind)
@@ -299,6 +314,7 @@ def work_loop(
                 holds.insert(1, provider_hold)
             if script is not None:
                 holds.insert(0, ScriptHold(backend.inputs, evidence, script, warn))
+            starting("starting the gateway")
             if available():
                 gateway.get()
             month_hold.start(clock())
@@ -359,8 +375,11 @@ def work_loop(
                     ),
                     lock_lost=store_lock.check,
                     warn=warn,
+                    host_update=host_update,
+                    stopped=lifebeats.stopped,
                 )
             )
+            starting("first cycle")
             try:
                 status = run_loop(
                     backend,
@@ -380,7 +399,7 @@ def work_loop(
                     before_carry=first_hold(*holds),
                     idle=idle,
                     monotonic=monotonic,
-                    on_beat=LifeBeats(backend.lifecycle, clock, warn),
+                    on_beat=lifebeats,
                 )
             finally:
                 publisher.close()
