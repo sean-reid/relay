@@ -1,7 +1,6 @@
 """Read the questions a run asked its owner, and answer them."""
 
 import getpass
-import unicodedata
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -13,6 +12,7 @@ from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
 from relay_cli.remote_questions import answered, of_run, pending
+from relay_cli.text import shown
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.questions import Question, drops, typed_answer
 from relay_store.answering import Answered, BadAnswerError, checked, find, record
@@ -32,13 +32,6 @@ class BadInputError(Exception):
 
 class StaleQuestionError(Exception):
     """The API refused an answer because the question moved since it was read."""
-
-
-def shown(text: str) -> str:
-    """Text with the control characters a terminal would act on taken out."""
-    return "".join(
-        char for char in text if char in "\n\t" or unicodedata.category(char) not in ("Cc", "Cf")
-    )
 
 
 def block(question: Question) -> str:

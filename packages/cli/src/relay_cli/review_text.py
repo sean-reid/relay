@@ -1,0 +1,232 @@
+"""The review screen as plain text, wrapped at 100 columns, from the data `review.build` returns."""
+
+import shlex
+import textwrap
+from typing import Any
+
+from relay_cli.text import shown
+
+WIDTH = 100
+INDENT = "  "
+PUBLISH = (
+    "Nothing is merged. A pull request is opened at once, once the run's checks pass.",
+    "Nothing is merged. A pull request is opened only when you ask for one.",
+)
+AUTO_MERGE = "auto_merge_after_checks"
+HAND_TYPED = "The path holds characters that were not shown; type the command by hand."
+
+
+def _wrap(text: str, first: str = "", rest: str | None = None) -> list[str]:
+    rest = first if rest is None else rest
+    out: list[str] = []
+    for paragraph in text.splitlines() or [""]:
+        indent = first if not out else rest
+        out += textwrap.wrap(
+            paragraph,
+            WIDTH,
+            initial_indent=indent,
+            subsequent_indent=rest,
+            break_long_words=False,
+            break_on_hyphens=False,
+        ) or [indent]
+    return out
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def _field(label: str, value: str) -> list[str]:
+    return _wrap(f"{label}: {value}", INDENT, INDENT * 2)
+
+
+def _publish(publication: dict[str, Any]) -> str:
+    return PUBLISH[0 if publication["opens_pull_request_at_once"] else 1]
+
+
+def _task(task: dict[str, Any]) -> list[str]:
+    tier = task["tier"]
+    if tier is None:
+        route = f"{task['route_policy']} (no tier limits)"
+    else:
+        route = f"{task['route_policy']}, tier {tier['name']}, up to {tier['max_turns']} turns"
+    if task["chosen_by"]:
+        route += f", chosen by {task['chosen_by']}"
+    lines = [f"task {task['id']}  {task['kind']}"]
+    if task["strength"]:
+        lines += _field("strength", f"{task['strength']}, {task['strength_reason']}")
+    lines += _wrap(f"goal: {task['goal']}", INDENT, INDENT * 2)
+    lines += _field("depends on", ", ".join(task["depends_on"]) or "none")
+    lines += _field("writable", ", ".join(task["writable_paths"]))
+    lines += _field("environment", task["environment"])
+    lines += _field("route", route)
+    lines += _field("model budget", f"${task['model_budget_usd']}")
+    lines += _field("attempts allowed", str(task["attempts_allowed"]))
+    for check in task["checks"]:
+        state = (
+            f"{check['classification']}, {check['strength']}"
+            if check["classification"]
+            else "not proven"
+        )
+        line = f"check {check['id']}  {check['kind']}  {state}"
+        if check["caution"]:
+            line += f"; caution: {check['caution']}"
+        lines += _wrap(line, INDENT, INDENT * 2)
+    return lines
+
+
+def _proof(proof: dict[str, Any], steps: list[str]) -> list[str]:
+    if proof["state"] == "current":
+        return [f"{INDENT}scoping record is current; strengths are on each task"]
+    lines: list[str] = []
+    if proof["state"] == "other_handoff":
+        lines += _wrap("The scoping record describes another handoff, so it is ignored:", INDENT)
+        lines += [line for reason in proof["reasons"] for line in _wrap(reason, INDENT * 2)]
+    lines += _wrap("This handoff has not been proved. To prove it, run:", INDENT)
+    lines += [f"{INDENT * 2}{step}" for step in steps]
+    lines.append(f"{INDENT * 2}agentctl prepare again")
+    return lines
+
+
+def _money(money: dict[str, Any]) -> list[str]:
+    line = (
+        f"model ${money['model_usd']} (reserve ${money['verification_reserve_usd']}), "
+        f"compute ${money['compute_usd']}, other ${money['other_usd']}"
+    )
+    over = "over" if money["over_approval_line"] else "not over"
+    ceiling = (
+        f"gross ceiling ${money['gross_ceiling_usd']}, {over} the ${money['approval_line_usd']}"
+    )
+    return [*_wrap(line, INDENT, INDENT * 2), f"{INDENT}{ceiling} approval line"]
+
+
+def _sandbox(profile: str | None) -> str:
+    if profile is None:
+        return "not authorized"
+    return f"{profile} (the name selects nothing and changes no behaviour)"
+
+
+def _milestones(publication: dict[str, Any]) -> list[str]:
+    found = publication["milestones"]
+    if not found:
+        return []
+    lines = _wrap(
+        "Pull requests are stacked: each milestone gets one pull request into an integration "
+        "branch, and one index pull request goes from that branch into the target branch.",
+        INDENT,
+    )
+    for item in found:
+        after = f", after {', '.join(item['depends_on'])}" if item["depends_on"] else ""
+        text = f"milestone {item['id']} ({item['title']}): {', '.join(item['tasks'])}{after}"
+        lines += _wrap(text, INDENT * 2, INDENT * 3)
+    return lines
+
+
+def _where(where: dict[str, Any]) -> list[str]:
+    kind = "a checkpoint of uncommitted work" if where["checkpoint"] else "the committed tree"
+    if not where["head_compared"]:
+        compared = "repository not compared"
+    elif where["checkpoint"]:
+        compared = (
+            "repository HEAD matches the commit the checkpoint was made on; "
+            "working-tree changes since prepare are not detected"
+        )
+    else:
+        compared = "repository HEAD matches the pinned commit"
+    return [
+        f"{INDENT}project {where['project']}, repository {where['repository']}, "
+        f"target branch {where['target_branch']}",
+        f"{INDENT}source {where['commit'][:12]} ({where['commit']}), {kind}",
+        f"{INDENT}{compared}",
+        f"{INDENT}bundle hash {where['content_sha256']}",
+        f"{INDENT}brief {where['brief']['path']}, {where['brief']['bytes']} bytes",
+    ]
+
+
+def _questions(found: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    if found["decisions"]:
+        lines += ["", "OPEN DECISIONS", f"{INDENT}each one blocks submit"]
+        for item in found["decisions"]:
+            lines += _wrap(f"decision {item['id']}: {item['summary']}", INDENT, INDENT * 2)
+    if found["warnings"]:
+        lines += ["", "WARNINGS"]
+        for item in found["warnings"]:
+            lines += _wrap(item, INDENT, INDENT * 2)
+    return lines or ["", f"{INDENT}no open decisions, problems or warnings"]
+
+
+def _section(title: str, body: list[str]) -> list[str]:
+    return ["", title, *body]
+
+
+def _choices(chosen: dict[str, int] | None) -> str:
+    if chosen is None:
+        return "unknown, no scoping record"
+    return (
+        f"{chosen['owner']} by owner, {chosen['default']} by default, {chosen['advice']} by advice"
+    )
+
+
+def _agreeing(agree: dict[str, Any], publication: dict[str, Any], command: str) -> list[str]:
+    sentence = _publish(publication)
+    if agree["publication"] == AUTO_MERGE:
+        sentence += f" {AUTO_MERGE} does not merge."
+    return [
+        f"{INDENT}{_count(agree['tasks'], 'task')}",
+        f"{INDENT}tiers: {', '.join(agree['tiers'])}",
+        f"{INDENT}tiers chosen: {_choices(agree['tiers_chosen_by'])}",
+        f"{INDENT}ceiling ${agree['gross_ceiling_usd']}",
+        *_wrap(f"publication: {sentence}", INDENT, INDENT * 2),
+        *_field("sandbox deployment", _sandbox(agree["sandbox_deployment"])),
+        f"{INDENT}{_count(agree['milestones'], 'milestone')}",
+        f"{INDENT}{_count(agree['weak_or_unproven_tasks'], 'weak or unproven task')}",
+        "",
+        f"{INDENT}{command}",
+    ]
+
+
+def _not_current(data: dict[str, Any], directory: str) -> str:
+    lines = [f"not current: {reason}" for reason in data["reasons"]]
+    out = [line for text in lines for line in _wrap(text)]
+    if data["open_decisions"]:
+        out += ["", "OPEN DECISIONS", f"{INDENT}each one blocks submit"]
+        for item in data["open_decisions"]:
+            out += _wrap(f"decision {item['id']}: {item['summary']}", INDENT, INDENT * 2)
+    if data["prepare_problems"]:
+        out += ["", "PROBLEMS"]
+        for item in data["prepare_problems"]:
+            out += _wrap(f"prepare reported: {item}", INDENT, INDENT * 2)
+    out += ["", f"run agentctl prepare {shlex.quote(directory)} and review again"]
+    return "\n".join(out) + "\n"
+
+
+def render(data: dict[str, Any]) -> str:
+    """The screen, or the reasons there is none."""
+    directory = shown(data["directory"])
+    note = [] if directory == data["directory"] else [HAND_TYPED]
+    if data["status"] == "not_current":
+        return _not_current(data, directory).rstrip("\n") + "\n" + "".join(f"{x}\n" for x in note)
+    pub = data["publication"]
+    sentence = _wrap(_publish(pub), INDENT)
+    lines = [f"REVIEW  {directory}", *note]
+    lines += _section("WHAT AND WHERE", _where(data["where"]))
+    steps = [shown(step) for step in data["prove_steps"]]
+    lines += _section("PROOF", _proof(data["proof"], steps))
+    lines += _section("TASKS", [x for task in data["tasks"] for x in [*_task(task), ""]][:-1])
+    lines += _section("MONEY", _money(data["money"]))
+    lines += _section(
+        "PUBLICATION",
+        [
+            *sentence,
+            *_field("sandbox deployment", _sandbox(pub["sandbox_deployment"])),
+            *_milestones(pub),
+            f"{INDENT}deadline {_count(pub['deadline_hours'], 'hour')}, one attempt at most "
+            f"{_count(pub['max_attempt_hours'], 'hour')}",
+        ],
+    )
+    lines += _questions(data["open"])
+    lines += _section("ADVICE", _wrap(data["advice"].capitalize() + ".", INDENT))
+    command = f"agentctl submit {shlex.quote(directory)}"
+    lines += _section("YOU ARE AGREEING TO", _agreeing(data["agreeing"], pub, command))
+    return "\n".join(lines) + "\n"

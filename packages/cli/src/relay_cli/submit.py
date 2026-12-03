@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
-from relay_cli.prepare import OS_NOISE, REPORT_FILES
+from relay_cli.prepare import added_files
 from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor
 from relay_domain.loading import explain
@@ -79,16 +79,3 @@ def read_index(directory: Path) -> BundleIndex:
         raise SubmitError([f"{directory} has no {INDEX_FILE}"]) from None
     except ValueError as error:
         raise SubmitError([f"{INDEX_FILE}: {explain(error)}"]) from None
-
-
-def added_files(directory: Path, index: BundleIndex) -> list[str]:
-    listed = {entry.path for entry in index.files}
-    problems = []
-    for path in sorted(directory.rglob("*")):
-        relative = path.relative_to(directory).as_posix()
-        if path.is_dir() and not path.is_symlink():
-            continue
-        if relative in (INDEX_FILE, *REPORT_FILES) or path.name in OS_NOISE or relative in listed:
-            continue
-        problems.append(f"{relative} was added after the bundle was prepared")
-    return problems
