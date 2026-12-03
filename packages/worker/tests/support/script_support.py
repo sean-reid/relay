@@ -29,8 +29,7 @@ def one_shot(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(run_module, "available", lambda: True)
     monkeypatch.setattr(run_module, "bind_address", lambda: "127.0.0.1")
-    monkeypatch.setattr(run_module, "build_image", lambda: "relay-python:test")
-    monkeypatch.setattr(run_module, "DockerSandbox", lambda image: object())
+    monkeypatch.setattr(run_module, "build_image", lambda *a: "relay-python:test")
     monkeypatch.setattr(run_module, "ContainerRunner", lambda sandboxes: LOCAL)
 
     @contextlib.contextmanager

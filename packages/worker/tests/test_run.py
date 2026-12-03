@@ -21,6 +21,7 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.environments import Sandboxes
 from relay_controller.identity import CommitIdentity
 from relay_controller.local import carry
 from relay_controller.session import ControllerError, sealed
@@ -529,7 +530,7 @@ def test_the_store_lock_is_free_again_after_the_run_returns_and_after_it_raises(
     def serving(**options: Any) -> Iterator[Gateway]:
         yield Gateway()
 
-    monkeypatch.setattr("relay_worker.run.build_image", lambda: "relay-python:test")
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "relay-python:test")
     monkeypatch.setattr("relay_worker.run.serving", serving)
     outcomes: list[Any] = [None, RuntimeError("the controller failed")]
 
@@ -572,8 +573,7 @@ def test_work_run_hands_the_identity_to_carry(
         yield object()
 
     monkeypatch.setattr("relay_worker.run.serving", no_gateway)
-    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
-    monkeypatch.setattr("relay_worker.run.DockerSandbox", lambda image: object())
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda: Sandboxes(object()))
     monkeypatch.setattr("relay_worker.run.carry", stop)
     monkeypatch.setattr(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
@@ -631,8 +631,7 @@ def test_work_run_hands_the_candidate_scan_to_carry(
         yield object()
 
     monkeypatch.setattr("relay_worker.run.serving", no_gateway)
-    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
-    monkeypatch.setattr("relay_worker.run.DockerSandbox", lambda image: object())
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda: Sandboxes(object()))
     monkeypatch.setattr("relay_worker.run.carry", stop)
     monkeypatch.setattr(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
@@ -696,7 +695,7 @@ def test_work_run_builds_the_sdk_worker_and_the_container_runner_and_they_seal_t
     def serve(**kwargs: Any) -> Iterator[Serving]:
         yield gateway
 
-    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "image")
     monkeypatch.setattr("relay_worker.run.carry", carried)
     monkeypatch.setattr("relay_worker.run.serving", serve)
     monkeypatch.setattr(
@@ -775,7 +774,7 @@ def test_the_summary_counts_evidence_that_lives_in_the_evidence_store_not_in_scr
     def serve(**kwargs: Any) -> Iterator[Serving]:
         yield gateway
 
-    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "image")
     monkeypatch.setattr("relay_worker.run.carry", carried)
     monkeypatch.setattr("relay_worker.run.serving", serve)
     monkeypatch.setattr(
