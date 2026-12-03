@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from relay_controller.container import DockerSandbox, build_image, check_variables
@@ -28,11 +29,23 @@ class Environment:
 
     def __post_init__(self) -> None:
         check_variables(self.env)
+        object.__setattr__(self, "env", MappingProxyType(dict(self.env)))
+
+
+def declare(name: str, *args: Any, **options: Any) -> Environment:
+    """An environment for the table, a refusal of its variables naming `name`."""
+    try:
+        return Environment(*args, **options)
+    except ValueError as error:
+        raise ValueError(f"the environment {name} is wrong: {error}") from None
 
 
 ENVIRONMENTS: dict[str, Environment] = {
-    "shell@project": Environment(IMAGES / "python", "relay-python", "2g", "512m", "256m"),
-    "lean@4.36.0": Environment(
+    "shell@project": declare(
+        "shell@project", IMAGES / "python", "relay-python", "2g", "512m", "256m"
+    ),
+    "lean@4.36.0": declare(
+        "lean@4.36.0",
         IMAGES / "lean",
         "relay-lean-sandbox",
         "10g",

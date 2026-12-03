@@ -10,8 +10,7 @@ from relay_controller import container
 from relay_controller.container import DockerSandbox, _environment, check_variables
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.container_start import Finished
-from relay_controller.environments import ENVIRONMENTS, Environment, Sandboxes
-from relay_domain.environments import ENVIRONMENT_NAMES
+from relay_controller.environments import ENVIRONMENTS, Environment, Sandboxes, declare
 
 DECLARED = {"GOFLAGS": "-mod=mod", "CARGO_HOME": "/tmp/cargo"}
 
@@ -19,10 +18,6 @@ DECLARED = {"GOFLAGS": "-mod=mod", "CARGO_HOME": "/tmp/cargo"}
 def spec(env: dict[str, Any]) -> Environment:
     shell = ENVIRONMENTS["shell@project"]
     return Environment(shell.image_dir, "relay-test", "1g", "64m", "64m", env=env)
-
-
-def test_the_two_lists_of_environment_names_are_the_same() -> None:
-    assert set(ENVIRONMENTS) == set(ENVIRONMENT_NAMES)
 
 
 def test_the_real_environments_declare_nothing() -> None:
@@ -41,7 +36,11 @@ def test_the_real_environments_declare_nothing() -> None:
         ({"RELAY_ANYTHING": "x"}, "RELAY_ namespace"),
         ({"A": "one\ntwo"}, "newline or a NUL"),
         ({"A": "one\0two"}, "newline or a NUL"),
-        ({"A": 1}, "not a string"),
+        ({"A": "one\r"}, "carriage return"),
+        ({"A": "\ud800"}, "cannot be encoded as UTF-8"),
+        ({"\ud800": "x"}, "cannot be encoded as UTF-8"),
+        ({1: "x"}, "must both be strings"),
+        ({"A": 1}, "must both be strings"),
         ({f"V{i}": "x" for i in range(33)}, "32 variables"),
         ({"A": "x" * 4096}, "4096 bytes"),
     ],
@@ -53,6 +52,51 @@ def test_a_wrong_declaration_is_refused_when_the_environment_is_built(
         spec(variables)
     with pytest.raises(ValueError, match=match):
         DockerSandbox("image", variables=variables)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "ld_preload",
+        "HTTP_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "BASH_ENV",
+        "ENV",
+        "DOCKER_HOST",
+        "DOCKER_CONFIG",
+    ],
+)
+def test_a_name_that_changes_what_the_checks_load_or_reach_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="so it is refused"):
+        check_variables({name: "x"})
+
+
+@pytest.mark.parametrize("name", ["GOFLAGS", "CARGO_HOME", "ENVIRONMENT", "LDFLAGS", "PROXYCHAINS"])
+def test_a_name_that_only_looks_like_a_dangerous_one_is_allowed(name: str) -> None:
+    check_variables({name: "x"})
+
+
+def test_a_refusal_in_the_table_names_the_environment() -> None:
+    image = ENVIRONMENTS["shell@project"].image_dir
+    with pytest.raises(ValueError, match=r"the environment go@1\.22 is wrong: PATH is set"):
+        declare("go@1.22", image, "i", "1g", "1m", "1m", env={"PATH": "x"})
+
+
+def test_the_declared_mapping_cannot_change_after_validation() -> None:
+    source = {"GOFLAGS": "-mod=mod"}
+    built = spec(source)
+    source["PATH"] = "/evil"
+    assert dict(built.env) == {"GOFLAGS": "-mod=mod"}
+    with pytest.raises(TypeError):
+        built.env["PATH"] = "/evil"  # type: ignore[index]
 
 
 def test_the_bounds_are_inclusive() -> None:
