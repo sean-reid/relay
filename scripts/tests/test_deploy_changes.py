@@ -24,6 +24,12 @@ NONE = {"dashboard": False, "api": False}
         (["packages/store/src/relay_store/s3.py"], NONE | {"api": True}),
         (["packages/domain/src/relay_domain/run.py"], NONE | {"api": True}),
         (["uv.lock"], NONE | {"api": True}),
+        (["version.txt"], NONE | {"api": True}),
+        (["version.txt.bak", "docs/version.txt"], NONE),
+        (["pyproject.toml.orig", "dashboard.md", "packages/apix/a.py"], NONE),
+        (["uv.lock.bak", "scripts/package-api.sh.orig", "scripts/deploy_api.pyc"], NONE),
+        (["scripts/deploy_dashboard.py.bak", "dashboard-notes.md"], NONE),
+        (["version.txt", ".release-please-manifest.json", "CHANGELOG.md"], NONE | {"api": True}),
         (["scripts/package-api.sh"], NONE | {"api": True}),
         (["scripts/deploy_api.py"], NONE | {"api": True}),
         (["packages/worker/src/relay_worker/loop.py"], NONE),
@@ -82,3 +88,21 @@ def test_the_api_prefixes_cover_every_package_the_zip_holds() -> None:
 
 def test_an_unknown_argument_exits_2() -> None:
     assert run("", "--nope").returncode == 2
+
+
+def test_every_package_in_the_zip_reads_the_version_file() -> None:
+    script = (ROOT / "scripts" / "package-api.sh").read_text("utf-8")
+    match = re.search(r"for package in ([a-z ]+); do", script)
+    assert match
+    for package in match.group(1).split():
+        project = tomllib.loads((ROOT / "packages" / package / "pyproject.toml").read_text("utf-8"))
+        assert project["tool"]["hatch"]["version"]["path"] == "../../version.txt"
+    assert "version.txt" in deploy_changes.PREFIXES["api"]
+
+
+def test_the_dashboard_build_does_not_read_the_version_file() -> None:
+    assert "version.txt" not in deploy_changes.PREFIXES["dashboard"]
+    for path in (ROOT / "dashboard").rglob("*"):
+        parts = set(path.relative_to(ROOT).parts)
+        if path.is_file() and not parts & {"node_modules", "dist", "playwright-report"}:
+            assert "version.txt" not in path.read_text("utf-8", errors="ignore"), path

@@ -39,6 +39,7 @@ def signalled_line(check_id: str, number: int) -> str:
     return f"{check_id} was stopped by signal {number}"
 
 
+MEMORY_KILLED = "killed by the memory limit"
 SANDBOX_FAILED = "the sandbox failed"
 
 
