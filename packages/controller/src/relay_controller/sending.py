@@ -31,6 +31,8 @@ FIRST_WAIT = 60
 LONGEST_WAIT = 900
 STORE_SECONDS = 3.0
 REFUSALS_IN_A_ROW = 3
+MAX_TRIES = 20
+MAX_TRYING = timedelta(minutes=30)
 DEFAULT_CAUSE = "the token and user key"
 
 
@@ -50,8 +52,11 @@ class Sender:
     """Sends the messages due this cycle through one channel and records each outcome.
 
     At most `PER_CYCLE` sends a cycle, urgent first and then oldest. A failure that may pass backs
-    every send off in memory, for the service's `retry_after` or a doubling wait. A refusal closes
-    that one message for good; `REFUSALS_IN_A_ROW` with no send accepted between them stop sending
+    every send off in memory, for the service's `retry_after` or a doubling wait, until the message
+    has failed `MAX_TRIES` times in all or this process has failed at it for `MAX_TRYING`, when
+    it is dropped as undeliverable for this process only: its stored delivery stays failed, and a
+    later process tries it once more before any bound applies. A refusal closes that one message
+    for good; `REFUSALS_IN_A_ROW` with no send accepted between them stop sending
     for the process and write one notice. At most `PER_WINDOW` messages in ten minutes and
     `PER_DAY` in a day go out, counted from this process's sends alone since the outbox lists no
     deliveries by time; an urgent message goes up to twice that. The outbox calls of a cycle share
@@ -74,6 +79,7 @@ class Sender:
         self._clock = clock
         self._say = say
         self._closed: set[str] = set()
+        self._trying: dict[str, datetime] = {}
         self._unrecorded: dict[str, tuple[str, datetime]] = {}
         self._sends: deque[datetime] = deque()
         self._failures = 0
@@ -178,7 +184,26 @@ class Sender:
         if delivery.state is not DeliveryState.FAILED or delivery.error == REFUSED:
             self._closed.add(message.key)
             return False
+        if self._trying_too_long(message.key, now):
+            self._give_up(message.key, delivery)
+            return False
         return delivery.last_tried_at + wait_after(delivery.tries) <= now
+
+    def _trying_too_long(self, key: str, now: datetime) -> bool:
+        """Whether this process has been failing to send `key` for `MAX_TRYING`."""
+        began = self._trying.get(key)
+        return began is not None and now - began >= MAX_TRYING
+
+    def _give_up(self, key: str, delivery: Delivery) -> None:
+        """Stop trying `key` in this process; the stored delivery stays failed for a later one."""
+        if key in self._closed:
+            return
+        self._closed.add(key)
+        if delivery.state is DeliveryState.FAILED:
+            self._say(
+                f"loop: a notification was dropped as undeliverable after {delivery.tries} tries "
+                f"({delivery.error})"
+            )
 
     def _allowed(self, message: Message, now: datetime) -> bool:
         while self._sends and self._sends[0] <= now - DAY:
@@ -211,6 +236,10 @@ class Sender:
         refused = error is not None and error.permanent
         if refused:
             self._closed.add(message.key)
+            self._say(
+                "loop: a notification was dropped as undeliverable "
+                f"({getattr(error, 'code', None) or word})"
+            )
             self._refusals += 1
             if self._refusals >= REFUSALS_IN_A_ROW:
                 self._stopped = True
@@ -218,15 +247,19 @@ class Sender:
                 self._tell(now)
         else:
             self._failures += 1
+            self._trying.setdefault(message.key, now)
             retry = None if error is None else error.retry_after
             wait = timedelta(seconds=retry) if retry is not None else wait_after(self._failures)
             self._not_before = now + wait
             self._say(f"loop: a notification was not sent ({word}); next try in {wait}")
         try:
             with self._store():
-                self._outbox.record(message.key, message.kind.value, Failed(word), now)
+                kept = self._outbox.record(message.key, message.kind.value, Failed(word), now)
         except DamagedOutboxError:
             self._skip(message.key)
+        else:
+            if not refused and (kept.tries >= MAX_TRIES or self._trying_too_long(message.key, now)):
+                self._give_up(message.key, kept)
         return refused and not self._stopped
 
     def _tell(self, now: datetime) -> None:

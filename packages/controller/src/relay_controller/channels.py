@@ -26,16 +26,22 @@ type Post = Callable[[str, Mapping[str, str], float, threading.Event], httpx2.Re
 class ChannelError(Exception):
     """A message was not sent. `permanent` means sending it again will fail the same way.
 
-    `retry_after` is the wait in seconds the service asked for. The text never holds a
-    credential or what the service said back.
+    `retry_after` is the wait in seconds the service asked for and `code` the service's error
+    code, when it gave one. The text never holds a credential or what the service said back.
     """
 
     def __init__(
-        self, message: str, *, retry_after: float | None = None, permanent: bool = False
+        self,
+        message: str,
+        *,
+        retry_after: float | None = None,
+        permanent: bool = False,
+        code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.retry_after = retry_after
         self.permanent = permanent
+        self.code = code
 
 
 class Channel(Protocol):

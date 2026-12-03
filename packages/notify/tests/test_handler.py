@@ -115,6 +115,7 @@ def test_a_refusal_that_will_not_pass_is_logged_and_dropped_without_a_secret(
     assert len(pushover.seen) == 1
     (dropped,) = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert str(status) in dropped.getMessage()
+    assert dropped.getMessage().startswith("a notice was dropped")
     hidden(caplog)
 
 
@@ -136,6 +137,7 @@ def test_a_failure_that_may_pass_raises_so_the_topic_retries(
     with ssm[1], pytest.raises(UndeliveredError) as raised:
         notifier(ssm, pushover.base_url).process({"Records": [record("t", "b")]})
     assert not raised.value.permanent
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
     hidden(caplog, raised.value, repr(raised.value))
 
 
@@ -195,7 +197,8 @@ def test_parameters_that_cannot_be_read_raise_and_nothing_is_posted(
     with ssm[1], pytest.raises(ClientError):
         notifier(ssm, pushover.base_url).process({"Records": [record("t", "b")]})
     assert pushover.seen == []
-    assert [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
 def test_a_missing_second_parameter_raises_and_the_first_is_not_kept(

@@ -5,11 +5,13 @@ from typing import Any
 import boto3
 import pytest
 from botocore.stub import Stubber
+from botocore.validate import validate_parameters
 
 import relay_controller.loop_main as loop_main
-from relay_controller.channels import ChannelError, PushoverChannel, error_word
+from relay_controller.channels import ChannelError, PushoverChannel, error_word, notice_of
 from relay_controller.messages import Ident, Kind, Message, compose, run_key
 from relay_controller.sns_channel import SnsChannel, sns_from_environment
+from relay_domain import notice as contract
 from relay_domain.states import RunState
 
 TOPIC = "arn:aws:sns:eu-west-2:123456789012:relay-owner"
@@ -97,14 +99,63 @@ def test_a_message_outside_the_limits_is_refused_for_good_before_any_publish() -
     assert raised.value.__context__ is None
 
 
-@pytest.mark.parametrize("code", ["NotFound", "InvalidParameter", "InvalidParameterValue"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "NotFound",
+        "InvalidParameter",
+        "InvalidParameterValue",
+        "NotFoundException",
+        "ValidationError",
+        "ValidationException",
+    ],
+)
 def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
     channel, stubber = topic()
     stubber.add_client_error("publish", code, "no", 400)
     with stubber, pytest.raises(ChannelError) as raised:
         channel.send(failed_run())
     assert raised.value.permanent
+    assert raised.value.code == code
     assert code in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("AuthorizationError", 403),
+        ("AccessDenied", 403),
+        ("AccessDeniedException", 400),
+        ("SomethingNew", 403),
+        ("Throttling", 403),
+        ("ExpiredToken", 400),
+        ("RequestExpired", 400),
+        ("InvalidClientTokenId", 403),
+        ("SignatureDoesNotMatch", 403),
+        ("KMSAccessDenied", 400),
+        ("KMSDisabled", 400),
+        ("EndpointDisabled", 400),
+    ],
+)
+def test_a_denial_or_a_credential_or_key_state_may_pass_and_keeps_its_code(
+    code: str, status: int
+) -> None:
+    channel, stubber = topic()
+    stubber.add_client_error("publish", code, "no", status)
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(failed_run())
+    assert not raised.value.permanent
+    assert raised.value.code == code
+    assert error_word(raised.value) == "ChannelError"
+
+
+def test_what_the_service_says_in_its_code_is_not_carried_unless_it_is_a_name() -> None:
+    channel, stubber = topic()
+    stubber.add_client_error("publish", "AccessDenied: arn:aws:iam::1:role/x", "no", 403)
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(failed_run())
+    assert raised.value.code is None
+    assert "arn" not in str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -114,9 +165,8 @@ def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
         "InternalError",
         "ServiceUnavailable",
         "KMSThrottling",
-        "AuthorizationError",
-        "AccessDenied",
-        "AccessDeniedException",
+        "ThrottledException",
+        "RequestTimeout",
     ],
 )
 def test_any_other_service_error_may_pass(code: str) -> None:
@@ -195,3 +245,46 @@ def test_a_bad_dashboard_address_stops_the_loop_before_it_starts(
     monkeypatch.setenv("RELAY_DASHBOARD_URL", "ftp://x.example")
     with pytest.raises(ValueError, match="https"):
         loop_main.channel_from_environment()
+
+
+def titled(title: str) -> Message:
+    return Message(**{**failed_run().__dict__, "title": title})
+
+
+def publish_parameters(message: Message) -> dict[str, Any]:
+    notice = notice_of(message, DASHBOARD)
+    return {
+        "TopicArn": TOPIC,
+        "Subject": notice.title,
+        "Message": notice.body,
+        "MessageAttributes": contract.attributes(notice),
+    }
+
+
+def publish_shape() -> Any:
+    client = boto3.client("sns", region_name="eu-west-2")
+    return client.meta.service_model.operation_model("Publish").input_shape
+
+
+def test_a_subject_at_the_limit_passes_the_publish_models_own_validation_and_the_stubber() -> None:
+    at_limit = titled("r" * contract.MAX_SUBJECT)
+    params = publish_parameters(at_limit)
+    validate_parameters(params, publish_shape())
+    channel, stubber = topic()
+    stubber.add_response("publish", {"MessageId": "m-1"}, params)
+    with stubber:
+        channel.send(at_limit)
+    stubber.assert_no_pending_responses()
+
+
+def test_a_subject_over_the_limit_is_refused_here_because_the_model_has_no_length_bound() -> None:
+    over = titled("r" * (contract.MAX_SUBJECT + 1))
+    subject = publish_shape().members["Subject"]
+    validate_parameters(publish_parameters(over), publish_shape())
+    assert "max" not in subject.metadata
+    assert "100 characters" in subject.documentation
+    channel, stubber = topic()
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(over)
+    assert raised.value.permanent
+    stubber.assert_no_pending_responses()

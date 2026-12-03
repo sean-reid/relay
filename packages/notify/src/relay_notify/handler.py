@@ -8,6 +8,7 @@ import boto3
 from botocore.config import Config
 
 from relay_domain.pushover import PUSHOVER
+from relay_notify.cap import Cap
 from relay_notify.service import Notifier
 
 TOKEN_PARAMETER = "RELAY_PUSHOVER_TOKEN_PARAMETER"
@@ -20,17 +21,21 @@ CONFIG = Config(
 )
 BASE_URL = "RELAY_PUSHOVER_BASE_URL"
 LINK_PREFIX = "RELAY_LINK_PREFIX"
+TABLE = "RELAY_TABLE_NAME"
 
 
 @functools.cache
 def notifier() -> Notifier:
     ssm = boto3.client("ssm", config=CONFIG)
+    table = os.environ.get(TABLE)
+    cap = Cap(boto3.client("dynamodb", config=CONFIG), table) if table else None
     return Notifier(
         ssm,
         os.environ[TOKEN_PARAMETER],
         os.environ[USER_PARAMETER],
         base_url=os.environ.get(BASE_URL, PUSHOVER),
         link_prefix=os.environ.get(LINK_PREFIX, ""),
+        cap=cap,
     )
 
 

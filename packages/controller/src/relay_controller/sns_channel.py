@@ -23,17 +23,19 @@ from relay_domain.pushover import Notice, retry_after_seconds
 
 TOPIC_VARIABLE = "RELAY_NOTICE_TOPIC_ARN"
 _ARN = re.compile(r"arn:aws[a-z-]*:sns:([a-z0-9-]+):[0-9]{12}:[A-Za-z0-9_-]{1,256}")
-# Codes the topic gives for a request that no retry will change. A denied caller is not one: a
-# role is briefly short of its permission while an apply changes it.
+# Codes that mean the request itself is wrong, so sending it again cannot help. Access,
+# credentials, keys, signatures, throttling, and anything unknown may pass.
 _PERMANENT = frozenset(
     {
         "InvalidParameter",
         "InvalidParameterValue",
         "NotFound",
+        "NotFoundException",
         "ValidationError",
-        "EndpointDisabled",
+        "ValidationException",
     }
 )
+_CODE = re.compile(r"[A-Za-z0-9_.]{1,64}")
 
 
 class SnsChannel:
@@ -41,7 +43,7 @@ class SnsChannel:
 
     `topic_arn` is the topic's. `dashboard` is the address links point at; without it a message
     goes without one. The outcomes are `PushoverChannel`'s: a notice outside the limits, or a
-    request the topic will always refuse, is permanent; everything else, a denied caller included,
+    request the topic will always refuse is permanent; everything else, a denied caller included,
     may pass.
     """
 
@@ -111,13 +113,20 @@ class SnsChannel:
 
 
 def _refusal(error: ClientError) -> ChannelError:
-    code = str(error.response.get("Error", {}).get("Code", ""))
+    given = str(error.response.get("Error", {}).get("Code", ""))
+    code = given if _CODE.fullmatch(given) else None
+    meta = error.response.get("ResponseMetadata", {})
     if code in _PERMANENT:
-        return ChannelError(f"the notice topic refused the message ({code})", permanent=True)
-    headers: Mapping[str, str] = error.response.get("ResponseMetadata", {}).get("HTTPHeaders", {})
+        return ChannelError(
+            f"the notice topic refused the message ({code})",
+            permanent=True,
+            code=code,
+        )
+    headers: Mapping[str, str] = meta.get("HTTPHeaders", {})
     return ChannelError(
         "the notice topic could not take the message",
         retry_after=retry_after_seconds(headers.get("retry-after")),
+        code=code,
     )
 
 

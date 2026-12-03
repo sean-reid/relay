@@ -396,3 +396,35 @@ def test_a_run_that_appears_between_the_two_reads_keeps_the_loop_up_that_time(
     assert exit_.loop() == IDLE
     assert any("changed while the loop decided" in line for line in exit_.said)
     assert shop.state(appeared[0]) is RunState.COMPLETED_WITH_PR
+
+
+class Failing:
+    def __init__(self, error: ChannelError) -> None:
+        self.error = error
+        self.tries = 0
+
+    def send(self, message: object) -> None:
+        self.tries += 1
+        raise self.error
+
+
+def test_a_notice_the_topic_refuses_for_good_does_not_keep_the_loop_up(
+    shop: Shop, exit_: Exit
+) -> None:
+    shop.submit("one")
+    channel = Failing(ChannelError("denied", permanent=True, code="InvalidParameter"))
+    assert exit_.loop(channel=channel) == IDLE
+    assert channel.tries == 1
+    assert elapsed(shop) < 60 + exit_.after + 60
+    assert any("InvalidParameter" in line for line in exit_.said)
+
+
+def test_a_notice_that_keeps_failing_holds_the_loop_up_for_half_an_hour_and_no_longer(
+    shop: Shop, exit_: Exit
+) -> None:
+    shop.submit("one")
+    channel = Failing(ChannelError("the service is away"))
+    exit_.after = 120.0
+    assert exit_.loop(channel=channel) == IDLE
+    assert 30 * 60 <= elapsed(shop) < 30 * 60 + exit_.after + 120
+    assert channel.tries < 20
