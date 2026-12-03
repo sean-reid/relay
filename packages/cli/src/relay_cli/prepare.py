@@ -154,9 +154,7 @@ def check_bundle(
     acceptance = _load(directory / manifest.acceptance.checks_manifest, AcceptanceManifest, result)
     if acceptance is not None:
         result.problems += bundle_problems(manifest, acceptance)
-        result.warnings += bundle_warnings(manifest, acceptance)
-        result.warnings += held_out_warnings(acceptance)
-        result.warnings += _path_warnings(acceptance)
+        result.warnings += acceptance_warnings(manifest, acceptance)
     result.problems += scoping_check(directory, manifest)
     context = _load(directory / manifest.context, ContextManifest, result)
     if context is not None:
@@ -169,9 +167,21 @@ def check_bundle(
         for decision in result.decisions
         if decision.status is DecisionStatus.OPEN
     ]
-    result.warnings += _budget_warnings(manifest)
-    result.warnings += unenforced_warnings(manifest)
+    result.warnings += manifest_warnings(manifest)
     return acceptance
+
+
+def acceptance_warnings(manifest: RunManifest, acceptance: AcceptanceManifest) -> list[str]:
+    """What is worth saying about the checks, from the two files alone."""
+    return [
+        *bundle_warnings(manifest, acceptance),
+        *held_out_warnings(acceptance),
+        *_path_warnings(acceptance),
+    ]
+
+
+def manifest_warnings(manifest: RunManifest) -> list[str]:
+    return [*_budget_warnings(manifest), *unenforced_warnings(manifest)]
 
 
 def scoping_check(directory: Path, manifest: RunManifest) -> list[str]:
