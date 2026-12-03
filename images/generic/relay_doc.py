@@ -62,6 +62,8 @@ source), lines over {MAX_LINE_CHARS} characters and binary files are refused, an
 stops after {SECONDS} seconds. Only `build` runs another program, and that is pandoc.
 
 Headings are Markdown ATX headings (# Title); a heading inside a fenced code block is not one.
+
+claims cannot show that a source supports the meaning of a claim; see claims --help.
 """
 
 CLAIMS_HELP = f"""\
