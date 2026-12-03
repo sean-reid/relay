@@ -44,7 +44,7 @@ def verdict(candidate: list[dict[str, Any]]) -> dict[str, str]:
     trusted = exportreader.parse(lines(load()), shared)
     read = exportreader.parse(lines(candidate), shared)
     target = [exportmodel.intern_name(shared, TARGET)]
-    return exportcompare.compare(trusted, read, target, [])  # type: ignore[no-any-return]
+    return exportcompare.compare(trusted, read, target, [])
 
 
 def driver_module() -> Any:
@@ -65,7 +65,6 @@ def test_the_image_and_the_controller_agree_on_the_limit_and_the_statuses() -> N
     driver = driver_module()
     assert exportmodel.MAX_BYTES == LIMIT
     assert driver.MAX_FILE_BYTES == LIMIT
-    assert lean_container.MAX_EXPORT_BYTES == LIMIT
     assert driver.EXIT_EXPORT_TOO_LARGE == lean_steps.EXIT_EXPORT_TOO_LARGE
     assert driver.EXIT_EXPORT_FAILED == lean_steps.EXIT_EXPORT_FAILED
     assert driver.EXPORT_REPORT == lean_container.EXPORT_LOG

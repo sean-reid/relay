@@ -1,23 +1,50 @@
 """The one switch for tests that need the real Lean image, and the guard that keeps it honest."""
 
 import os
-from collections.abc import Iterable
+import tempfile
+from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from relay_controller.environments import Sandboxes
+from relay_controller.dockerio import docker, image_exists, image_tag
+from relay_controller.environments import Sandboxes, environment
 
 SWITCH = "RELAY_LEAN_IMAGE_TESTS"
 SKIP_REASON = f"needs the Lean image; set {SWITCH}=1 to run"
 FIXTURE = "lean_sandboxes"
 MARKER = "lean_image"
+BASE = "RELAY_LEAN_BASE_IMAGE"
+LEAN = "lean@4.36.0"
+
+
+def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -> str:
+    """Tag `tag` as `base` with the image scripts of this checkout copied over its own, after
+    `replacements` are applied to their text. Tests only: it stands in for a rebuild of the
+    image when nothing but those scripts changed."""
+    spec = environment(LEAN)
+    with tempfile.TemporaryDirectory(prefix="relay-derive-") as scratch:
+        context = Path(scratch)
+        for path in (spec.image_dir / "relay-lean").glob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            for old, new in (replacements or {}).items():
+                text = text.replace(old, new)
+            (context / path.name).write_text(text, encoding="utf-8")
+        (context / "Dockerfile").write_text(f"FROM {base}\nCOPY *.py /opt/relay-lean/\n")
+        docker("build", "--quiet", "--tag", tag, str(context), timeout=600)
+    return tag
 
 
 def sandboxes() -> Sandboxes:
     """Sandboxes whose Lean image is built on first use, or a skip unless the switch is set."""
     if os.environ.get(SWITCH) != "1":
         pytest.skip(SKIP_REASON)
+    base = os.environ.get(BASE)
+    spec = environment(LEAN)
+    tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
+    if base and not image_exists(tag):
+        derive(base, tag)
     return Sandboxes()
 
 
