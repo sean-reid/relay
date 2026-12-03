@@ -9,6 +9,7 @@ OnFailure=relay-notify@%n.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/relay-update-os
+ExecStopPost=+/usr/local/sbin/relay-record-update os
 TimeoutStartSec=480
 
 [Install]

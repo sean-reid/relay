@@ -33,7 +33,7 @@ run "${IDLE[@]}"
 check "status 10 powers off without blocking" called "systemctl poweroff --no-block"
 check "status 10 does not schedule a start" not called "systemd-run"
 
-for status in 0 2 3 11 130; do
+for status in 0 1 2 3 11 12 130; do
   run SERVICE_RESULT=success EXIT_CODE=exited EXIT_STATUS=$status
   check "status $status does nothing" not called "poweroff"
 done
