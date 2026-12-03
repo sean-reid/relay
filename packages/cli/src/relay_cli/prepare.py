@@ -157,7 +157,7 @@ def check_bundle(
         result.warnings += bundle_warnings(manifest, acceptance)
         result.warnings += held_out_warnings(acceptance)
         result.warnings += _path_warnings(acceptance)
-    result.problems += _scoping_problems(directory, manifest)
+    result.problems += scoping_check(directory, manifest)
     context = _load(directory / manifest.context, ContextManifest, result)
     if context is not None:
         result.problems += _context_problems(context, manifest, repo, commit)
@@ -174,7 +174,7 @@ def check_bundle(
     return acceptance
 
 
-def _scoping_problems(directory: Path, manifest: RunManifest) -> list[str]:
+def scoping_check(directory: Path, manifest: RunManifest) -> list[str]:
     """A scoping record, when one is attached, must describe this manifest and acceptance file."""
     record = directory / SCOPING_FILE
     if not record.is_file():
@@ -330,6 +330,19 @@ def list_files(directory: Path, result: Prepared, held: tuple[str, ...]) -> tupl
             BundleFile(path=relative, sha256=hashlib.sha256(data).hexdigest(), size=len(data))
         )
     return tuple(files)
+
+
+def added_files(directory: Path, index: BundleIndex) -> list[str]:
+    listed = {entry.path for entry in index.files}
+    problems = []
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory).as_posix()
+        if path.is_dir() and not path.is_symlink():
+            continue
+        if relative in (INDEX_FILE, *REPORT_FILES) or path.name in OS_NOISE or relative in listed:
+            continue
+        problems.append(f"{relative} was added after the bundle was prepared")
+    return problems
 
 
 def _finish(result: Prepared) -> Prepared:
