@@ -13,13 +13,18 @@ from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import (
+    AssistantMessage,
     ClaudeAgentOptions,
     ResultMessage,
+    StreamEvent,
     SystemMessage,
+    TextBlock,
     query,
 )
 
 EARLIER_ATTEMPTS = "earlier-attempts"
+KEPT_TEXT = 8000
+OUTPUT_LIMIT = "max_tokens"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 BLANKED = (
     "ANTHROPIC_API_KEY",
@@ -156,10 +161,42 @@ def options(assignment: dict[str, Any], env: dict[str, str]) -> ClaudeAgentOptio
         setting_sources=["project"],
         settings=json.dumps({"attribution": {"commit": "", "pr": ""}}),
         strict_mcp_config=True,
+        include_partial_messages=True,
         max_turns=assignment["max_turns"],
         output_format={"type": "json_schema", "schema": assignment["result_schema"]},
         env=env,
     )
+
+
+class Transcript:
+    """What the assistant said, and how each of its responses ended.
+
+    An assistant message carries no stop reason, so the endings come from the stream events.
+    """
+
+    def __init__(self) -> None:
+        self.stops: list[str | None] = []
+        self.text = ""
+
+    def add(self, message: AssistantMessage) -> None:
+        said = "".join(b.text for b in message.content if isinstance(b, TextBlock)).strip()
+        if said:
+            self.text = f"{self.text}\n\n{said}".strip()[-KEPT_TEXT:]
+
+    def stream(self, event: StreamEvent) -> None:
+        kind = event.event.get("type")
+        if event.parent_tool_use_id is not None:
+            return
+        if kind == "message_start":
+            self.stops.append(None)
+        elif kind == "message_delta" and self.stops:
+            delta = event.event.get("delta")
+            stop = delta.get("stop_reason") if isinstance(delta, dict) else None
+            self.stops[-1] = stop if isinstance(stop, str) else None
+
+    def facts(self) -> dict[str, Any]:
+        stopped = sum(stop == OUTPUT_LIMIT for stop in self.stops)
+        return {"responses": len(self.stops), "output_limit_responses": stopped, "text": self.text}
 
 
 def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:
@@ -180,23 +217,36 @@ def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:
 async def session(assignment: dict[str, Any], out: Path, env: dict[str, str]) -> int:
     tools: list[str] = []
     final: ResultMessage | None = None
+    transcript = Transcript()
     report: dict[str, Any] = {"errors": ["the session ended without a result"]}
+    raised: str | None = None
     try:
         async for message in query(prompt=prompt(assignment), options=options(assignment, env)):
             if isinstance(message, SystemMessage) and message.subtype == "init":
                 tools = [str(name) for name in message.data.get("tools", ())]
+            elif isinstance(message, AssistantMessage):
+                transcript.add(message)
+            elif isinstance(message, StreamEvent):
+                transcript.stream(message)
             elif isinstance(message, ResultMessage):
                 final = message
     except Exception as error:
-        report = {"errors": [f"{type(error).__name__}: {error}"], "tools": tools}
+        raised = f"{type(error).__name__}: {error}"
+        report = {"errors": [raised], "tools": tools}
     if final is not None:
-        report = summary_of(final, tools)
-    (out / "session.json").write_text(json.dumps(report), encoding="utf-8")
+        report = summary_of(final, tools) | transcript.facts()
+        if raised is not None:
+            report["errors"] = [*report["errors"], raised]
     structured = None if final is None else final.structured_output
-    if not isinstance(structured, dict):
-        return 1
-    (out / "result.json").write_text(json.dumps(structured), encoding="utf-8")
-    return 0
+    status = 0 if isinstance(structured, dict) else 1
+    if isinstance(structured, dict):
+        try:
+            (out / "result.json").write_text(json.dumps(structured), encoding="utf-8")
+        except OSError as error:
+            status = 1
+            report["errors"] = [*report["errors"], f"result.json was not written: {error}"]
+    (out / "session.json").write_text(json.dumps(report), encoding="utf-8")
+    return status
 
 
 def main() -> int:
