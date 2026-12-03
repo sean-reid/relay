@@ -3,6 +3,8 @@
 import asyncio
 import importlib.util
 import json
+import sys
+import types
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -181,98 +183,116 @@ def test_a_real_crash_stays_a_crash(
     assert evidence_of(tmp_path, assignment)["outcome"] == "crashed"
 
 
-def _agent_main() -> Any:
-    pytest.importorskip("claude_agent_sdk")
-    spec = importlib.util.spec_from_file_location("agent_main_with_sdk", AGENT_MAIN)
+class _Stand:
+    """A stand-in for an SDK message: whatever it is given, and None for the rest."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.__dict__.update(fields)
+
+    def __getattr__(self, name: str) -> Any:
+        return None
+
+
+def _stand_in_sdk() -> types.ModuleType:
+    sdk = types.ModuleType("claude_agent_sdk")
+    for name in ("AssistantMessage", "ResultMessage", "StreamEvent", "SystemMessage", "TextBlock"):
+        setattr(sdk, name, type(name, (_Stand,), {}))
+    for name in ("ClaudeAgentOptions", "query"):
+        setattr(sdk, name, object)
+    return sdk
+
+
+@pytest.fixture
+def agent(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    """The real agent_main.py under a stand-in for the SDK it imports."""
+    sdk = _stand_in_sdk()
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", sdk)
+    spec = importlib.util.spec_from_file_location("agent_main_stand_in", AGENT_MAIN)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "prompt", lambda assignment: "")
+    monkeypatch.setattr(module, "options", lambda assignment, env: None)
     return module
 
 
-def test_the_agent_counts_responses_that_stopped_at_the_output_limit_and_keeps_the_tail() -> None:
-    import claude_agent_sdk as sdk
-
-    transcript = _agent_main().Transcript()
-
-    def event(kind: str, **fields: Any) -> Any:
-        return sdk.StreamEvent(uuid="u", session_id="s", event={"type": kind, **fields})
-
-    def ends(stop: str) -> Any:
-        return event("message_delta", delta={"stop_reason": stop})
-
-    for stop in ("max_tokens", "end_turn", "max_tokens"):
-        transcript.stream(event("message_start"))
-        transcript.stream(ends(stop))
-    transcript.stream(event("message_start"))
-    side = sdk.StreamEvent(
-        uuid="u", session_id="s", event={"type": "message_start"}, parent_tool_use_id="t"
-    )
-    transcript.stream(side)
-    for text in ("a" * 9000, "second", "third"):
-        block = sdk.TextBlock(text=text)
-        transcript.add(sdk.AssistantMessage(content=[block], model="m"))
-    facts = transcript.facts()
-    assert (facts["responses"], facts["output_limit_responses"]) == (4, 2)
-    assert len(facts["text"]) == MAX_SESSION_TEXT
-    assert facts["text"].endswith("second\n\nthird")
-
-
-def _finished_then(error: Exception | None, structured: Any) -> Callable[..., Any]:
-    import claude_agent_sdk as sdk
+def _finished_then(agent: types.ModuleType, error: Exception | None, structured: Any) -> None:
+    sdk = sys.modules["claude_agent_sdk"]
 
     async def query(**_: Any) -> Any:
         yield sdk.ResultMessage(
             subtype="success",
-            duration_ms=1,
-            duration_api_ms=1,
             is_error=False,
             num_turns=2,
-            session_id="s",
             structured_output=structured,
             errors=[],
         )
         if error is not None:
             raise error
 
-    return query
+    agent.__dict__["query"] = query
 
 
-def _run_session(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, query: Callable[..., Any]
-) -> tuple[int, dict[str, Any]]:
-    module = _agent_main()
-    monkeypatch.setattr(module, "query", query)
-    monkeypatch.setattr(module, "prompt", lambda assignment: "")
-    monkeypatch.setattr(module, "options", lambda assignment, env: None)
-    status = asyncio.run(module.session({}, tmp_path, {}))
-    return status, json.loads((tmp_path / "session.json").read_text())
+def _run_session(agent: types.ModuleType, out: Path) -> tuple[int, dict[str, Any]]:
+    status = asyncio.run(agent.session({}, out, {}))
+    return status, json.loads((out / "session.json").read_text())
 
 
 def test_an_error_raised_after_the_final_message_is_kept_in_the_session_record(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    agent: types.ModuleType, tmp_path: Path
 ) -> None:
-    query = _finished_then(RuntimeError("the CLI exited with code 1"), None)
-    status, written = _run_session(monkeypatch, tmp_path, query)
+    _finished_then(agent, RuntimeError("the CLI exited with code 1"), None)
+    status, written = _run_session(agent, tmp_path)
     assert status == 1
     assert written["errors"] == ["RuntimeError: the CLI exited with code 1"]
     assert ended_without_result(status, _session(tmp_path)) is False
 
 
 def test_a_finished_session_with_no_error_is_recorded_clean(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    agent: types.ModuleType, tmp_path: Path
 ) -> None:
-    status, written = _run_session(monkeypatch, tmp_path, _finished_then(None, None))
+    _finished_then(agent, None, None)
+    status, written = _run_session(agent, tmp_path)
     assert (status, written["errors"]) == (1, [])
     assert ended_without_result(status, _session(tmp_path)) is True
 
 
-def test_a_result_that_cannot_be_written_is_a_crash_not_the_models_failure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_structured_result_is_written_and_exits_zero(
+    agent: types.ModuleType, tmp_path: Path
+) -> None:
+    _finished_then(agent, None, {"status": "failed"})
+    status, _ = _run_session(agent, tmp_path)
+    assert status == 0
+    assert json.loads((tmp_path / "result.json").read_text()) == {"status": "failed"}
+
+
+def test_a_result_that_cannot_be_written_is_a_crash_with_the_error_recorded(
+    agent: types.ModuleType, tmp_path: Path
 ) -> None:
     (tmp_path / "result.json").mkdir()
-    status, written = _run_session(monkeypatch, tmp_path, _finished_then(None, {"status": "x"}))
+    _finished_then(agent, None, {"status": "failed"})
+    status, written = _run_session(agent, tmp_path)
     assert status == 1
     assert "result.json was not written" in written["errors"][0]
     assert ended_without_result(status, _session(tmp_path)) is False
+
+
+def test_the_agent_counts_stream_endings_and_keeps_the_tail_of_what_was_said(
+    agent: types.ModuleType,
+) -> None:
+    sdk = sys.modules["claude_agent_sdk"]
+    transcript = agent.Transcript()
+    for stop in ("max_tokens", "end_turn", "max_tokens"):
+        transcript.stream(sdk.StreamEvent(event={"type": "message_start"}))
+        transcript.stream(
+            sdk.StreamEvent(event={"type": "message_delta", "delta": {"stop_reason": stop}})
+        )
+    transcript.stream(sdk.StreamEvent(event={"type": "message_start"}))
+    transcript.stream(sdk.StreamEvent(event={"type": "message_start"}, parent_tool_use_id="t"))
+    for text in ("a" * 9000, "second", "third"):
+        transcript.add(sdk.AssistantMessage(content=[sdk.TextBlock(text=text)]))
+    facts = transcript.facts()
+    assert (facts["responses"], facts["output_limit_responses"]) == (4, 2)
+    assert len(facts["text"]) == MAX_SESSION_TEXT
+    assert facts["text"].endswith("second\n\nthird")
