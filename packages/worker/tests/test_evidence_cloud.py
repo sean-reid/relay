@@ -15,6 +15,7 @@ from scripted import REPORT, ScriptedSandbox
 from slice_support import init_repo, submit_slice_to
 
 import s3_server
+from relay_controller.environments import Sandboxes
 from relay_controller.local import carry
 from relay_domain.manifest import RunManifest
 from relay_domain.states import RunState
@@ -176,7 +177,7 @@ def _no_docker(monkeypatch: pytest.MonkeyPatch, seeded: dict[str, int]) -> Itera
     monkeypatch.setattr("relay_worker.run.available", lambda: True)
     monkeypatch.setattr("relay_worker.run.bind_address", lambda: "172.17.0.1")
     monkeypatch.setattr("relay_worker.run.build_image", lambda *a, **k: "image")
-    monkeypatch.setattr("relay_worker.run.DockerSandbox", lambda image: None)
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda: Sandboxes(None))
     monkeypatch.setattr("relay_worker.run.serving", serving)
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
     yield
