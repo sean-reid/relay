@@ -13,7 +13,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from relay_controller.candidate_scan import CandidateScan
-from relay_controller.container import DockerSandbox, available, bind_address, build_image
+from relay_controller.container import available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes, UnknownEnvironmentError, names_in
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
@@ -46,6 +46,11 @@ from relay_worker.script_hold import script_problem
 from relay_worker.scripted_attempts import STARTED, ScriptedAttempts
 from relay_worker.sdk_worker import DEFAULT_ROUTES, MonthClosedError, SdkWorker, check_route
 from relay_worker.spend import prior_spend
+
+
+def make_sandboxes() -> Sandboxes:
+    """Sandboxes built from each environment's spec; images build when first needed."""
+    return Sandboxes(build=build_image)
 
 
 def _stderr(message: str) -> None:
@@ -288,7 +293,7 @@ def work_run(
             ignore_damaged_evidence,
             behind,
         )
-        sandboxes = Sandboxes(DockerSandbox(build_image()))
+        sandboxes = make_sandboxes()
         checks = inputs.input_file(record.input_revision, manifest.acceptance.checks_manifest)
         acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
         try:
