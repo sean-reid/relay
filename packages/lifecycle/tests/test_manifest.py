@@ -8,12 +8,20 @@ from typing import Any
 
 import pytest
 import yaml
+from botocore.exceptions import ClientError
 
 from bundle_fixture import Bundle
 from records_fixture import OWNER, T0
 from relay_domain.loading import load_yaml
 from relay_domain.work import MONTH_ACTOR
-from relay_lifecycle.connection import ManifestInputs, ManifestRefusedError
+from relay_lifecycle.connection import (
+    INDEX_BYTES,
+    MANIFEST_BYTES,
+    ManifestInputs,
+    ManifestRefusedError,
+    ManifestUnverifiedError,
+)
+from relay_lifecycle.decide import REFUSED, run_tag
 from relay_store.errors import UnknownInputsError
 from relay_store.s3 import S3Inputs
 from rig_fixture import Rig
@@ -108,9 +116,10 @@ def two_hours(manifest: dict[str, Any]) -> None:
     manifest["execution"]["deadline_hours"] = 2
 
 
-def owing_a_stop(rig: Rig) -> tuple[str, str]:
-    """A queued run past its two hour deadline when the month hold began: work, and its manifest
-    is read to know it."""
+def month_held(rig: Rig, hours: int = 3) -> tuple[str, str]:
+    """A queued run with a two hour deadline and a month hold that began `hours` after it was
+    submitted. Past the deadline the run owes its stop; before it, the run waits. Either way its
+    manifest is read."""
     bundle = Bundle()
     manifest = load_yaml(bundle.files["run.yaml"].decode())
     two_hours(manifest)
@@ -123,7 +132,7 @@ def owing_a_stop(rig: Rig) -> tuple[str, str]:
         OWNER,
         T0,
     ).run
-    rig.store.control.set_store(True, MONTH_ACTOR, T0 + timedelta(hours=3))
+    rig.store.control.set_store(True, MONTH_ACTOR, T0 + timedelta(hours=hours))
     return run.run_id, revision
 
 
@@ -136,13 +145,13 @@ def stopped_tick(rig: Rig, minutes: int = 0, accepted: bool = False) -> dict[str
 
 
 def test_a_run_that_owes_its_stop_starts_the_machine(rig: Rig) -> None:
-    owing_a_stop(rig)
+    month_held(rig)
     found = stopped_tick(rig, accepted=True)
     assert (found["start"], found["started"], found["refused"]) == (True, True, [])
 
 
 def test_a_run_whose_manifest_fails_the_check_starts_nothing_and_alerts_once(rig: Rig) -> None:
-    run_id, revision = owing_a_stop(rig)
+    run_id, revision = month_held(rig)
     write(
         rig.store.inputs,
         revision,
@@ -158,14 +167,14 @@ def test_a_run_whose_manifest_fails_the_check_starts_nothing_and_alerts_once(rig
     assert run_id in message
     alert = rig.alert()
     assert alert is not None
-    assert alert.key == f"manifest_refused:{run_id}"
+    assert alert.key == REFUSED + run_tag(run_id)
     again = stopped_tick(rig, minutes=5)
     assert (again["start"], again["notice"]) == (False, None)
     assert rig.messages() == []
 
 
-def test_a_machine_that_cannot_read_the_index_still_starts(rig: Rig) -> None:
-    run_id, revision = owing_a_stop(rig)
+def test_a_run_whose_index_is_gone_is_damaged_and_still_starts_the_machine(rig: Rig) -> None:
+    run_id, revision = month_held(rig)
     rig.store.inputs.client.delete_object(
         Bucket=rig.store.inputs.bucket, Key=key(revision, "bundle.json")
     )
@@ -175,7 +184,7 @@ def test_a_machine_that_cannot_read_the_index_still_starts(rig: Rig) -> None:
 
 
 def test_a_repaired_manifest_is_believed_again_and_the_alert_is_cleared(rig: Rig) -> None:
-    run_id, revision = owing_a_stop(rig)
+    run_id, revision = month_held(rig)
     kept = read(rig.store.inputs, revision, "manifest.json")
     write(rig.store.inputs, revision, "manifest.json", other_hours(kept))
     rig.message()
@@ -186,3 +195,44 @@ def test_a_repaired_manifest_is_believed_again_and_the_alert_is_cleared(rig: Rig
     assert (found["start"], found["refused"], found["notice"]) == (True, [], "clear")
     assert rig.alert() is None
     assert run_id
+
+
+def deny_index(rig: Rig, status: int, code: str) -> None:
+    def refuse(params: dict[str, Any], **_: object) -> None:
+        if params["url_path"].endswith("/bundle.json"):
+            body = {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}
+            raise ClientError(body, "GetObject")  # type: ignore[arg-type]
+
+    rig.store.inputs.client.meta.events.register("before-call.s3.GetObject", refuse)
+
+
+@pytest.mark.parametrize(("status", "code"), [(403, "AccessDenied"), (500, "InternalError")])
+def test_a_run_whose_index_cannot_be_read_starts_nothing_and_fails_the_tick(
+    rig: Rig, status: int, code: str
+) -> None:
+    month_held(rig, hours=1)
+    deny_index(rig, status, code)
+    with pytest.raises(ManifestUnverifiedError):
+        stopped_tick(rig, accepted=True)
+    assert "StartInstances" not in rig.operations
+    assert rig.messages() == []
+
+
+def test_a_run_that_needs_no_manifest_is_unchanged_while_the_index_cannot_be_read(
+    rig: Rig,
+) -> None:
+    rig.submit()
+    deny_index(rig, 403, "AccessDenied")
+    found = stopped_tick(rig, accepted=True)
+    assert (found["start"], found["started"], found["damaged"]) == (True, True, 0)
+
+
+@pytest.mark.parametrize("name", ["bundle.json", "manifest.json"])
+def test_an_object_over_its_cap_is_refused_unread(s3: S3Inputs, tmp_path: Path, name: str) -> None:
+    revision = kept_bundle(s3)
+    cap = INDEX_BYTES if name == "bundle.json" else MANIFEST_BYTES
+    write(s3, revision, name, b" " * (cap + 1))
+    checked = inputs_over(s3, tmp_path)
+    with pytest.raises(ManifestRefusedError, match="over"):
+        checked.manifest(revision)
+    assert checked.refused == {revision}

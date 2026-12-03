@@ -18,7 +18,7 @@ from decide_fixture import (
 )
 
 from relay_domain.lifecycle import AlertKind
-from relay_lifecycle.decide import REFUSED, Clear, Decision, Instance, Raise, State, decide
+from relay_lifecycle.decide import REFUSED, Clear, Decision, Instance, Raise, State, decide, run_tag
 
 FAILED = alert(AlertKind.START_FAILED, "start_failed:UnauthorizedOperation")
 SILENCE = alert(AlertKind.NO_HEARTBEAT, KEY)
@@ -82,14 +82,14 @@ def test_a_running_machine_that_is_silent_keeps_its_alert() -> None:
 
 RUN = "a" * 64
 OTHER = "b" * 64
-REFUSAL = alert(AlertKind.START_FAILED, REFUSED + RUN)
+REFUSAL = alert(AlertKind.START_FAILED, REFUSED + run_tag(RUN))
 
 
 def test_a_refused_manifest_alerts_once_naming_the_run_and_starts_nothing() -> None:
     found = decide(STOPPED, record(sleep()), IDLE, {}, LIMIT, NOW, refused=(RUN,))
     assert found.start is False
     assert isinstance(found.notice, Raise)
-    assert (found.notice.kind, found.notice.key) == (AlertKind.START_FAILED, REFUSED + RUN)
+    assert (found.notice.kind, found.notice.key) == (AlertKind.START_FAILED, REFUSED + run_tag(RUN))
     assert RUN in found.notice.text
     held = record(sleep(), alert=REFUSAL)
     assert decide(STOPPED, held, IDLE, {}, LIMIT, NOW, refused=(RUN,)).notice is None
@@ -111,11 +111,24 @@ def test_a_refusal_is_cleared_when_the_run_is_gone_and_survives_a_machine_coming
     assert decide(run_of(State.RUNNING, 5), held, None, {}, LIMIT, NOW).notice is None
 
 
-def test_a_new_refused_run_alerts_again() -> None:
-    held = record(sleep(), alert=REFUSAL)
-    found = decide(STOPPED, held, IDLE, {}, LIMIT, NOW, refused=(OTHER,))
+def test_a_second_refused_run_alerts_again_naming_both_and_losing_one_does_not() -> None:
+    first = decide(STOPPED, record(sleep()), IDLE, {}, LIMIT, NOW, refused=(RUN,))
+    assert isinstance(first.notice, Raise)
+    held = record(sleep(), alert=alert(AlertKind.START_FAILED, first.notice.key))
+    both = decide(STOPPED, held, IDLE, {}, LIMIT, NOW, refused=(RUN, OTHER))
+    assert isinstance(both.notice, Raise)
+    assert RUN in both.notice.text
+    assert OTHER in both.notice.text
+    assert both.notice.key != first.notice.key
+    held = record(sleep(), alert=alert(AlertKind.START_FAILED, both.notice.key))
+    assert decide(STOPPED, held, IDLE, {}, LIMIT, NOW, refused=(OTHER,)).notice is None
+    assert decide(STOPPED, held, IDLE, {}, LIMIT, NOW, refused=(RUN, OTHER)).notice is None
+
+
+def test_the_alert_says_how_to_repair_the_manifest() -> None:
+    found = decide(STOPPED, record(sleep()), IDLE, {}, LIMIT, NOW, refused=(RUN,))
     assert isinstance(found.notice, Raise)
-    assert found.notice.key == REFUSED + OTHER
+    assert "Uploading the same bundle again rewrites the stored manifest." in found.notice.text
 
 
 def test_the_alert_names_a_few_runs_and_counts_the_rest() -> None:

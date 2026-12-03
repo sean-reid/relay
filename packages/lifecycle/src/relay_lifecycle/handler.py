@@ -17,7 +17,13 @@ from botocore.exceptions import BotoCoreError, ClientError
 from relay_domain.lifecycle import LifecycleRecord
 from relay_domain.work import NOT_HELD
 from relay_lifecycle.aws import Aws, Started, clients
-from relay_lifecycle.connection import Store, StoreClients, open_store, store_clients
+from relay_lifecycle.connection import (
+    ManifestUnverifiedError,
+    Store,
+    StoreClients,
+    open_store,
+    store_clients,
+)
 from relay_lifecycle.deadline import TickDeadlineError, tick_budget
 from relay_lifecycle.decide import (
     Clear,
@@ -176,13 +182,18 @@ def _store(
     if not needs_views(instance, record, now):
         return None, {}, ()
     store.inputs.refused.clear()
+    store.inputs.unverified.clear()
     try:
         found = store_views(store.records, store.inputs, store.control, now)
     except FAILURES as error:
         _log_problem("store", error)
         problems.append(error)
         return StoreViews((), NOT_HELD, listed=False), {}, ()
-    views, refused = _without_refused(store, found)
+    views, refused, unverified = _without_refused(store, found)
+    if unverified:
+        problems.append(
+            ManifestUnverifiedError(f"{unverified} runs have a manifest that could not be checked")
+        )
     if record is None or record.sleep is None:
         return views, {}, refused
     try:
@@ -194,21 +205,30 @@ def _store(
     return views, acts, refused
 
 
-def _without_refused(store: Store, views: StoreViews) -> tuple[StoreViews, tuple[str, ...]]:
-    """Move the runs whose manifest failed its check out of `damaged`: they are not work, and
-    nothing about them is believed."""
-    if not store.inputs.refused:
-        return views, ()
-    refused: list[str] = []
+def _without_refused(store: Store, views: StoreViews) -> tuple[StoreViews, tuple[str, ...], int]:
+    """Move the runs whose manifest failed its check or could not be read to check it out of
+    `damaged`, so neither starts the machine. Returns the refused run ids and the number that
+    could not be checked."""
+    refused = store.inputs.refused
+    unverified = store.inputs.unverified
+    if not refused and not unverified:
+        return views, (), 0
+    named: list[str] = []
     damaged: list[str] = []
+    cannot = 0
     for run_id in views.damaged:
         try:
             revision = store.records.run(run_id).input_revision
         except FAILURES:
             damaged.append(run_id)
             continue
-        (refused if revision in store.inputs.refused else damaged).append(run_id)
-    return replace(views, damaged=tuple(damaged)), tuple(refused)
+        if revision in refused:
+            named.append(run_id)
+        elif revision in unverified:
+            cannot += 1
+        else:
+            damaged.append(run_id)
+    return replace(views, damaged=tuple(damaged)), tuple(named), cannot
 
 
 def _tell(aws: Aws, store: Store, topic: str, notice: Notice | None, now: datetime) -> None:

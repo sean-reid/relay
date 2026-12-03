@@ -4,6 +4,7 @@ Nothing here reads or writes. The handler gathers the instance, the lifecycle re
 views, and the owner's latest acts; this module only decides.
 """
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -21,6 +22,7 @@ RUNNING_FOR: Final = timedelta(minutes=20)
 BEAT_WITHIN: Final = timedelta(minutes=10)
 REFUSED: Final = "manifest_refused:"
 REFUSED_NAMED: Final = 5
+REFUSED_KEYED: Final = 8
 
 
 class State(StrEnum):
@@ -234,13 +236,21 @@ def _settled(
     held = None if record is None else record.alert
     if not refused:
         return Clear() if held is not None else None
-    key = REFUSED + min(refused)
-    if held is not None and held.key == key:
+    tags = sorted({run_tag(run_id) for run_id in refused})[:REFUSED_KEYED]
+    kept = set() if held is None else set(held.key.removeprefix(REFUSED).split("."))
+    if held is not None and held.key.startswith(REFUSED) and set(tags) <= kept:
         return None
     shown = sorted(refused)[:REFUSED_NAMED]
     more = f" and {len(refused) - len(shown)} more" if len(refused) > len(shown) else ""
-    text = f"relay ignores run {', '.join(shown)}{more}: its manifest does not match its index."
-    return Raise(AlertKind.START_FAILED, key, f"{text} Checked {_stamp(now)}.")
+    text = (
+        f"relay ignores run {', '.join(shown)}{more}: its manifest does not match its index. "
+        "Uploading the same bundle again rewrites the stored manifest."
+    )
+    return Raise(AlertKind.START_FAILED, REFUSED + ".".join(tags), f"{text} Checked {_stamp(now)}.")
+
+
+def run_tag(run_id: str) -> str:
+    return hashlib.sha256(run_id.encode()).hexdigest()[:8]
 
 
 def _stamp(when: datetime) -> str:
