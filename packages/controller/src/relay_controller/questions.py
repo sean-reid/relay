@@ -4,15 +4,18 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from relay_controller import feedback
+from relay_domain.events import Actor, ActorKind
 from relay_domain.options import lifted
 from relay_domain.questions import (
-    DROP,
+    STOP,
     TRY_AGAIN,
     AskedQuestion,
     Asker,
     Question,
     QuestionKind,
     raised,
+    with_stop,
+    without_stop,
 )
 from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
 from relay_domain.runs import RunRecord
@@ -31,14 +34,22 @@ LISTED_IDS = 20
 UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
 TEXT_LIMIT = 4000
-DROP_NOTE = (
-    f'Choose "{DROP}" exactly to fail the task; any other answer is passed to the next attempt.'
+DROPPED = "the owner dropped the task"
+STOPPED_CLOSER = Actor(kind=ActorKind.CONTROLLER, id="stop")
+STOPPED_CLOSED = (
+    "The controller closed this question because the owner stopped the task. "
+    "The owner did not answer it."
+)
+STOP_NOTE = (
+    f'Choose "{STOP}" exactly to fail the task; any other answer is passed to the next attempt.'
 )
 
 
 def worth_asking(asked: AskedQuestion) -> bool:
-    """Whether a question is a decision for the owner: not a stuck report, with alternatives."""
-    return asked.kind is not QuestionKind.STUCK and len(asked.choices) >= MIN_CHOICES
+    """Whether a question is a decision for the owner: not a stuck report, with alternatives.
+
+    A worker's own copy of the reserved stop choice is not an alternative."""
+    return asked.kind is not QuestionKind.STUCK and len(without_stop(asked.choices)) >= MIN_CHOICES
 
 
 def _also_flags(asked: AskedQuestion, decisions: Sequence[ProposedDecision]) -> AskedQuestion:
@@ -150,9 +161,9 @@ def blocked_question(
         held,
         body,
         QuestionKind.OTHER,
-        (TRY_AGAIN, DROP),
+        (TRY_AGAIN, STOP),
         at,
-        tail=DROP_NOTE,
+        tail=STOP_NOTE,
     )
 
 
@@ -242,11 +253,16 @@ def stuck_question(
         held,
         "\n".join(parts),
         QuestionKind.STUCK,
-        (TRY_AGAIN, DROP),
+        (TRY_AGAIN, STOP),
         at,
         latest.attempt_id,
-        tail=f"Try again, or drop the task?\n{DROP_NOTE}",
+        tail=f"Try again, or stop the task?\n{STOP_NOTE}",
     )
+
+
+def ask(records: Records, found: Sequence[Question]) -> None:
+    """Store questions for the owner, each with `STOP` as its last choice."""
+    records.ask([q.model_copy(update={"choices": with_stop(q.choices)}) for q in found])
 
 
 def heal(records: Records, run: RunRecord, at: datetime) -> None:
@@ -261,4 +277,4 @@ def heal(records: Records, run: RunRecord, at: datetime) -> None:
         if task.state is TaskState.BLOCKED and task.task_id not in asked
     ]
     if found:
-        records.ask(found)
+        ask(records, found)

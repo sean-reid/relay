@@ -17,7 +17,7 @@ from slice_support import GOOD, altered, init_repo, scripted, submit_slice_to
 from api_server import call
 from relay_controller.local import carry
 from relay_controller.scripted import Script
-from relay_domain.questions import DROP
+from relay_domain.questions import STOP
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, TaskState
 from relay_store.backend import Backend
@@ -94,7 +94,7 @@ def test_an_answer_over_http_lets_the_controller_finish_the_run(
     (item,) = run.waiting()
     assert item["run"]["run_id"] == run.run_id
     assert item["run"]["state"] == "needs_input"
-    assert item["question"]["choices"] == ["The check", "The brief"]
+    assert item["question"]["choices"] == ["The check", "The brief", STOP]
 
     done = run.answer(item, "The brief")
     assert done.status_code == 200, done.text
@@ -113,16 +113,16 @@ def test_an_answer_over_http_lets_the_controller_finish_the_run(
     assert [(a.number, a.state.value) for a in attempts] == [(1, "rejected"), (2, "accepted")]
 
 
-def test_the_drop_choice_over_http_fails_the_task_when_the_run_is_next_worked(
+def test_the_stop_choice_over_http_fails_the_task_when_the_run_is_next_worked(
     worked: Callable[..., Worked],
 ) -> None:
     run = worked(attempts_of(4))
     assert run.carry(STUCK).state is RunState.NEEDS_INPUT
     (item,) = run.waiting()
     assert item["question"]["asked_by"] == "controller"
-    assert item["question"]["choices"] == ["Try again", DROP]
+    assert item["question"]["choices"] == ["Try again", STOP]
 
-    done = run.answer(item, DROP)
+    done = run.answer(item, STOP)
     assert done.status_code == 200, done.text
     assert done.json()["drops"] is True
     assert {t.task_id: t.state for t in run.cloud.records.tasks(run.run_id)}["api"] is not (
@@ -132,7 +132,7 @@ def test_the_drop_choice_over_http_fails_the_task_when_the_run_is_next_worked(
     assert run.carry(STUCK).state is RunState.INCOMPLETE
     states = {t.task_id: t.state for t in run.cloud.records.tasks(run.run_id)}
     assert states["api"] is TaskState.FAILED
-    assert run.detail()["questions"][0]["answer"] == DROP
+    assert run.detail()["questions"][0]["answer"] == STOP
 
 
 def test_any_other_answer_goes_on_to_the_next_attempt(worked: Callable[..., Worked]) -> None:

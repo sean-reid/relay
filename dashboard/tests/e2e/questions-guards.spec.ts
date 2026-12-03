@@ -98,7 +98,7 @@ test("a choice pressed while the answer is in flight changes nothing", async ({ 
   await expect.poll(held.sent).toBe(1);
   await expect(sendButton(card)).toHaveAttribute("aria-busy", "true");
 
-  await pickChoice(page, "durations-weeks", "Cancel this task");
+  await pickChoice(page, "durations-weeks", "Accept both forms");
   await expect(field(card)).toHaveValue("Follow the tests");
   await expect(sendButton(card)).toHaveAttribute("aria-busy", "true");
   await quiesce(page);
@@ -106,7 +106,7 @@ test("a choice pressed while the answer is in flight changes nothing", async ({ 
 
   held.release();
   await expect(sentBlock(card)).toContainText("Follow the tests");
-  await expect(sentBlock(card)).not.toContainText("Cancel this task");
+  await expect(sentBlock(card)).not.toContainText("Accept both forms");
   expect(sent).toHaveLength(1);
   expect(JSON.parse(sent[0]?.postData() ?? "{}")).toMatchObject({ answer: "Follow the tests" });
 });

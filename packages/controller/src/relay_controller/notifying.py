@@ -18,8 +18,10 @@ from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.messages import Key, Message
 from relay_controller.notices import Notifier
 from relay_controller.sending import STORE_SECONDS, Sender
+from relay_controller.stopped import owner_stopped
 from relay_domain.manifest import publishes_automatically
 from relay_domain.publishing import PublishRequest
+from relay_domain.questions import drops
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
 from relay_store.backend import Backend
@@ -51,6 +53,7 @@ class Telling:
         self._said: set[str] = set()
         self._due: dict[str, Message] = {}
         self._reached: dict[tuple[str, int], datetime | None] = {}
+        self._stops: dict[tuple[str, int], bool] = {}
         self._limits: dict[str, tuple[bool, int]] = {}
         self._damaged: dict[str, Sequence[Message]] = {}
 
@@ -93,7 +96,11 @@ class Telling:
             return
         cutover = self._at()
         project = run.project_id
-        self._add("run", run_id, lambda: detecting.ended(run, project, cutover))
+        self._add(
+            "run",
+            run_id,
+            lambda: detecting.ended(run, project, cutover, partial(self._stopped, run)),
+        )
         if run.state is RunState.NEEDS_INPUT:
             self._add("question", run_id, lambda: self._questions(run, cutover))
         if run.state is RunState.PUBLISHING:
@@ -120,7 +127,19 @@ class Telling:
         return self._cutover is not None and self._sender.settled(list(self._due.values()))
 
     def _ended(self, run: RunRecord) -> None:
-        self._add("run", run.run_id, partial(detecting.ended, run, run.project_id, self._at()))
+        self._add(
+            "run",
+            run.run_id,
+            partial(detecting.ended, run, run.project_id, self._at(), partial(self._stopped, run)),
+        )
+
+    def _stopped(self, run: RunRecord) -> bool:
+        """Whether the owner's stops alone ended the run. Read once for each version of a run,
+        so a run that ended is not read again on every cycle."""
+        key = (run.run_id, run.version)
+        if key not in self._stops:
+            self._stops[key] = owner_stopped(self._backend.records, run)
+        return self._stops[key]
 
     def _month(self) -> Iterable[Message]:
         control = read_store(self._backend.control)
@@ -156,7 +175,9 @@ class Telling:
             )
 
     def _questions(self, run: RunRecord, cutover: datetime) -> Iterable[Message]:
-        pending = [q for q in self._backend.records.questions(run.run_id) if q.pending]
+        held = self._backend.records.questions(run.run_id)
+        stopped = {q.task_id for q in held if drops(q)}
+        pending = [q for q in held if q.pending and q.task_id not in stopped]
         return detecting.questions(run, run.project_id, pending, cutover)
 
     def _request(self, run: RunRecord) -> PublishRequest | None:

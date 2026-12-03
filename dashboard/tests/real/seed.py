@@ -10,7 +10,7 @@ Attempt evidence is written directly to the evidence store as JSON, not by a wor
 
 The questions scenarios are made by the same carry path: a scripted worker that ends its step
 blocked with questions, and a worker that fails twice the same way so the controller asks its
-own "Try again" or "Drop the task". `answer` stores an answer through the code the API and the
+own "Try again" or "Stop this task". `answer` stores an answer through the code the API and the
 CLI share, and `work` carries a run again, as the controller does after an answer.
 """
 
@@ -180,8 +180,9 @@ class Seeder:
     ) -> RunRecord:
         """Submit, then carry with the scripted worker, as `relay-controller run --script` does.
 
-        With `stored_as_before` the controller keeps the worker's questions as they come, so the
-        run holds one with no choices, as questions stored before choices were required do.
+        With `stored_as_before` the controller keeps the worker's questions as they come and adds
+        no stop choice, so the run holds one with no choices, as questions stored before choices
+        were required do.
         """
         run = self.submit(project, started, attempts)
         self.scripts[run.run_id] = script
@@ -190,8 +191,7 @@ class Seeder:
         def clock() -> datetime:
             return started + timedelta(seconds=next(ticks))
 
-        keep = mock.patch("relay_controller.local.classified", lambda result: result)
-        with self._git(), keep if stored_as_before else contextlib.nullcontext():
+        with self._git(), self._as_before() if stored_as_before else contextlib.nullcontext():
             return carry(
                 self.backend.records,
                 self.backend.inputs,
@@ -201,6 +201,15 @@ class Seeder:
                 clock,
                 evidence=self.backend.evidence,
             )
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _as_before() -> Iterator[None]:
+        with (
+            mock.patch("relay_controller.local.classified", lambda result: result),
+            mock.patch("relay_controller.questions.with_stop", lambda choices: choices),
+        ):
+            yield
 
     def questions(self) -> dict[str, str]:
         """Four runs that wait on the owner, oldest question first: a worker's question with

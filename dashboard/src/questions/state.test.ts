@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client.ts";
 import {
-  DROP,
+  LEGACY_DROP,
+  STOP,
+  typedAnswer,
   MAX_ANSWER,
   NEAR_LIMIT,
   announcement,
@@ -60,11 +62,34 @@ describe("the answer text", () => {
 });
 
 describe("the drop warning", () => {
-  it("applies to the controller's question answered with exactly the drop choice", () => {
-    expect(dropsTask({ asked_by: "controller" }, DROP)).toBe(true);
-    expect(dropsTask({ asked_by: "worker" }, DROP)).toBe(false);
-    for (const near of ["drop the task", `${DROP} `, ` ${DROP}`, DROP.toUpperCase(), "Drop"]) {
-      expect(dropsTask({ asked_by: "controller" }, near), near).toBe(false);
+  it("applies to the stop choice on any question and to the old label on the controller's", () => {
+    for (const asked_by of ["controller", "worker"] as const) {
+      expect(dropsTask({ asked_by }, STOP)).toBe(true);
+    }
+    expect(dropsTask({ asked_by: "controller" }, LEGACY_DROP)).toBe(true);
+    expect(dropsTask({ asked_by: "worker" }, LEGACY_DROP)).toBe(false);
+  });
+
+  it("needs the exact label", () => {
+    for (const near of ["stop this task", `${STOP} `, ` ${STOP}`, STOP.toUpperCase(), "Stop"]) {
+      for (const asked_by of ["controller", "worker"] as const) {
+        expect(dropsTask({ asked_by }, near), near).toBe(false);
+      }
+    }
+    expect(dropsTask({ asked_by: "controller" }, LEGACY_DROP.toLowerCase())).toBe(false);
+  });
+});
+
+describe("a typed stop", () => {
+  it("is sent as the exact label when it differs only in case and surrounding whitespace", () => {
+    for (const typed of ["stop this task", " STOP THIS TASK\n", "\u00a0Stop this task"]) {
+      expect(typedAnswer(typed), typed).toBe(STOP);
+    }
+  });
+
+  it("leaves any other text as typed", () => {
+    for (const typed of ["please stop this task", "stop this task.", "Drop the task", "  hello "]) {
+      expect(typedAnswer(typed), typed).toBe(typed);
     }
   });
 });

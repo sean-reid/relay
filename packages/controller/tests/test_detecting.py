@@ -126,6 +126,16 @@ def test_a_run_that_ended_is_told_by_its_state(state: RunState, kind: Kind, urge
     assert detecting.ended(run(state, BEFORE), PROJECT, CUTOVER) == []
 
 
+@pytest.mark.parametrize(("stopped", "urgent"), [(True, False), (False, True)])
+def test_a_failed_run_is_not_urgent_when_the_owner_stopped_what_failed(
+    stopped: bool, urgent: bool
+) -> None:
+    (message,) = detecting.ended(run(RunState.INCOMPLETE), PROJECT, CUTOVER, lambda: stopped)
+    assert (message.kind, message.urgent) == (Kind.RUN_FAILED, urgent)
+    (finished,) = detecting.ended(run(RunState.MERGED), PROJECT, CUTOVER, lambda: True)
+    assert finished.kind is Kind.RUN_FINISHED
+
+
 def test_a_cancelled_or_live_run_is_not_announced_as_ended() -> None:
     for state in (RunState.CANCELLED, RunState.RUNNING, RunState.PAUSED):
         assert detecting.ended(run(state), PROJECT, CUTOVER) == []

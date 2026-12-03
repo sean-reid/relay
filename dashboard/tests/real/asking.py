@@ -16,7 +16,7 @@ WORKER_ASKS = Step(
                 "The brief says a duration may mix weeks with other units, but two protected "
                 "tests reject P1W2D. Which should hold?"
             ),
-            choices=("Follow the tests", "Follow the brief", "Cancel this task"),
+            choices=("Follow the tests", "Follow the brief", "Accept both forms"),
         ),
     ),
 )

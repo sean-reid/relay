@@ -10,12 +10,14 @@ from relay_domain.events import Actor, UtcDatetime
 from relay_domain.identifiers import RunId, Slug
 
 MAX_CHOICES = 6
+MAX_STORED_CHOICES = MAX_CHOICES + 1
 MAX_QUESTIONS = 10
 MAX_ANSWER = 2000
 MAX_TEXT = 4000
 Choice = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 TRY_AGAIN = "Try again"
-DROP = "Drop the task"
+STOP = "Stop this task"
+LEGACY_DROP = "Drop the task"
 QUESTION_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,79}$"
 QuestionId = Annotated[str, StringConstraints(pattern=QUESTION_ID_PATTERN)]
 
@@ -69,7 +71,7 @@ class Question(Contract):
     attempt_id: str = Field(min_length=1)
     kind: QuestionKind
     text: str = Field(min_length=1, max_length=MAX_TEXT)
-    choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_CHOICES)
+    choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_STORED_CHOICES)
     asked_by: Asker
     asked_at: UtcDatetime
     state: QuestionState = QuestionState.PENDING
@@ -93,13 +95,34 @@ class Question(Contract):
 
 
 def drops(question: Question) -> bool:
-    """Whether the owner answered a question of the controller's with exactly the choice that
-    drops the task."""
-    return (
-        question.asked_by is Asker.CONTROLLER
-        and question.state is QuestionState.ANSWERED
-        and question.answer == DROP
+    """Whether the owner answered with exactly the choice that stops the task, or, for a question
+    of the controller's, with the label it carried before `STOP`."""
+    if question.state is not QuestionState.ANSWERED:
+        return False
+    return question.answer == STOP or (
+        question.asked_by is Asker.CONTROLLER and question.answer == LEGACY_DROP
     )
+
+
+def is_stop(text: str) -> bool:
+    """Whether `text` is `STOP` apart from case and surrounding whitespace."""
+    return text.strip().casefold() == STOP.casefold()
+
+
+def without_stop(choices: tuple[str, ...]) -> tuple[str, ...]:
+    """The choices that are not a copy of `STOP`."""
+    return tuple(choice for choice in choices if not is_stop(choice))
+
+
+def with_stop(choices: tuple[str, ...]) -> tuple[str, ...]:
+    """The choices with any copy of `STOP` removed and `STOP` added last."""
+    return (*without_stop(choices), STOP)
+
+
+def typed_answer(text: str) -> str:
+    """What an owner's typed answer is sent as: `STOP` when it is that apart from case and
+    surrounding whitespace, else the text as given."""
+    return STOP if is_stop(text) else text
 
 
 def question_id(task_id: str, number: int, position: int) -> str:

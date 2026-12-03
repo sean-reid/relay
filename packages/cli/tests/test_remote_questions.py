@@ -190,7 +190,7 @@ def test_dropping_a_controller_question_says_the_task_will_fail(
 ) -> None:
     asked = raised(
         AskedQuestion(
-            kind=QuestionKind.STUCK, text="Stuck.", choices=("Try again", "Drop the task")
+            kind=QuestionKind.STUCK, text="Stuck.", choices=("Try again", "Stop this task")
         ),
         run_id=run,
         task_id="rust-implementation",

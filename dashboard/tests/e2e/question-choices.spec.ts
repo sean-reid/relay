@@ -55,12 +55,14 @@ test.describe("a question with choices", () => {
     await expect(choiceButtons(card)).toHaveText([
       "Follow the tests",
       "Follow the brief",
-      "Cancel this task",
+      "Accept both forms",
+      "Stop this task",
     ]);
     for (const button of await choiceButtons(card).all()) await tall(button);
     await onePerRow(card);
     expect((await overflow(page, "article.question")).page).toBeLessThanOrEqual(0);
     await cardShots(page, card, info, "question-choices-card");
+    await cardShots(page, card, info, "question-stop-card");
 
     await choiceButtons(card).nth(1).click();
     await expect(field(card)).toHaveValue("Follow the brief");
@@ -75,6 +77,47 @@ test.describe("a question with choices", () => {
       answer: "Follow the brief",
       expected_version: 0,
     });
+  });
+});
+
+test.describe("the stop choice", () => {
+  test.beforeEach(async () => {
+    await seedQuestions();
+  });
+
+  test("is the last button, set apart as the destructive one, on a worker's question @layout", async ({
+    page,
+  }) => {
+    await signIn(page, "/questions");
+    const card = cardOf(page, "durations-weeks");
+    const stop = choiceButtons(card).last();
+    await expect(stop).toHaveText("Stop this task");
+    await expect(stop).toHaveClass(/danger/);
+    await expect(choiceButtons(card).first()).not.toHaveClass(/danger/);
+    const looks = await choiceButtons(card).evaluateAll((all) =>
+      all.map((el) => {
+        const { color, borderTopColor, backgroundColor } = getComputedStyle(el);
+        return { color, borderTopColor, backgroundColor };
+      }),
+    );
+    const [first, ...rest] = looks;
+    const last = rest.pop();
+    expect(last?.color).not.toBe(first?.color);
+    expect(last?.borderTopColor).toBe(last?.color);
+    expect(last?.backgroundColor).toBe(first?.backgroundColor);
+    expect(rest.every((look) => look.color === first?.color)).toBe(true);
+    await tall(stop);
+    await onePerRow(card);
+  });
+
+  test("is not added to a question stored without it, and nothing there looks like it", async ({
+    page,
+  }) => {
+    await signIn(page, "/questions");
+    const old = cardOf(page, "config-loader");
+    await expect(choiceButtons(old)).toHaveText(["First wins"]);
+    await expect(old.locator(".danger")).toHaveCount(0);
+    await expect(choiceButtons(cardOf(page, "iso-durations"))).toHaveCount(0);
   });
 });
 
@@ -95,8 +138,9 @@ test.describe("a question that lists its options in its text", () => {
     expect(lines[0]).toMatch(/^I compiled the file .* Options:$/);
     expect(lines.slice(1).map((line) => line.slice(0, 3))).toEqual(["(a)", "(b)", "(c)"]);
 
-    await expect(choiceButtons(card)).toHaveCount(3);
-    const labels = await choiceButtons(card).allInnerTexts();
+    await expect(choiceButtons(card)).toHaveCount(4);
+    await expect(choiceButtons(card).last()).toHaveText("Stop this task");
+    const labels = (await choiceButtons(card).allInnerTexts()).slice(0, 3);
     expect(labels.map((label) => label.slice(0, 3))).toEqual(["(a)", "(b)", "(c)"]);
     for (const [at, label] of labels.entries()) {
       expect(label.length).toBeLessThanOrEqual(80);

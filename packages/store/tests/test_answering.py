@@ -6,7 +6,15 @@ import pytest
 from bundle_fixture import Bundle
 from records_fixture import OWNER, T0, submit_run
 from relay_domain.events import StaleVersionError
-from relay_domain.questions import DROP, AskedQuestion, Asker, Question, QuestionKind, raised
+from relay_domain.questions import (
+    LEGACY_DROP,
+    STOP,
+    AskedQuestion,
+    Asker,
+    Question,
+    QuestionKind,
+    raised,
+)
 from relay_store.answering import BadAnswerError, checked, find, record
 from relay_store.errors import AlreadyAnsweredError, UnknownQuestionError
 from relay_store.evidence import EvidenceStore
@@ -15,7 +23,7 @@ from relay_store.records import Records
 
 def asked(run_id: str, by: Asker = Asker.WORKER) -> Question:
     return raised(
-        AskedQuestion(kind=QuestionKind.STUCK, text="Go on?", choices=("Try again", DROP)),
+        AskedQuestion(kind=QuestionKind.STUCK, text="Go on?", choices=("Try again", STOP)),
         run_id=run_id,
         task_id="rust-implementation",
         attempt_id="rust-implementation-1",
@@ -72,18 +80,19 @@ def test_recording_stores_the_answer_says_whether_it_drops_and_refreshes_the_sum
 ) -> None:
     kept = asked(run_id, Asker.CONTROLLER)
     records.ask([kept])
-    done = record(records, evidence_s3, kept, DROP, OWNER, T0)
+    done = record(records, evidence_s3, kept, STOP, OWNER, T0)
     assert (done.drops, done.problem) == (True, None)
-    assert done.question.answer == DROP
+    assert done.question.answer == STOP
     assert records.summaries([run_id])[run_id].blocker is None
 
 
-def test_a_worker_question_with_the_drop_text_does_not_drop(
+def test_the_stop_choice_drops_on_a_worker_question_and_the_old_label_does_not(
     records: Records, run_id: str, evidence_s3: EvidenceStore
 ) -> None:
-    question = asked(run_id)
-    records.ask([question])
-    assert record(records, evidence_s3, question, DROP, OWNER, T0).drops is False
+    first, second = asked(run_id), asked(run_id).model_copy(update={"question_id": "api-1-2"})
+    records.ask([first, second])
+    assert record(records, evidence_s3, first, STOP, OWNER, T0).drops is True
+    assert record(records, evidence_s3, second, LEGACY_DROP, OWNER, T0).drops is False
 
 
 def test_a_failed_summary_refresh_is_reported_and_the_answer_stands(

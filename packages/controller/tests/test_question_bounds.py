@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from relay_controller import feedback
-from relay_controller.questions import DROP_NOTE, blocked_question, stuck_question
+from relay_controller.questions import STOP_NOTE, blocked_question, stuck_question
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import AskedQuestion, Asker, QuestionKind, raised
@@ -169,7 +169,7 @@ def test_a_stuck_question_lists_at_most_five_uncertainties_of_300_characters() -
     assert "and 2 more" in shown
 
 
-def test_a_stuck_question_keeps_the_drop_instruction_whole_however_long_the_rest_is() -> None:
+def test_a_stuck_question_keeps_the_stop_instruction_whole_however_long_the_rest_is() -> None:
     lines = [f"{n:03d}" + "x" * 197 for n in range(20)]
     both = (check("alpha", *lines),)
     tell = tuple("u" * 400 for _ in range(5))
@@ -177,16 +177,16 @@ def test_a_stuck_question_keeps_the_drop_instruction_whole_however_long_the_rest
         task(), attempt(2, both), attempt(3, both, uncertainties=tell), [], AT
     )
     assert len(question.text) <= 4000
-    assert question.text.endswith(f"Try again, or drop the task?\n{DROP_NOTE}")
-    assert question.choices == ("Try again", "Drop the task")
+    assert question.text.endswith(f"Try again, or stop the task?\n{STOP_NOTE}")
+    assert question.choices == ("Try again", "Stop this task")
 
 
-def test_a_blocked_question_keeps_the_drop_instruction_whole_for_a_long_detail() -> None:
+def test_a_blocked_question_keeps_the_stop_instruction_whole_for_a_long_detail() -> None:
     question = blocked_question(task(), "d" * 6000, [], AT)
     assert len(question.text) <= 4000
-    assert question.text.endswith(f"\n{DROP_NOTE}")
+    assert question.text.endswith(f"\n{STOP_NOTE}")
     assert question.text.startswith("Task api is blocked: ddd")
-    assert question.choices == ("Try again", "Drop the task")
+    assert question.choices == ("Try again", "Stop this task")
 
 
 def outcome(check_id: str, result: CheckOutcome, detail: str) -> CheckRecord:

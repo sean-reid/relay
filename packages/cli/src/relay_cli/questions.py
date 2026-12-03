@@ -14,7 +14,7 @@ from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
 from relay_cli.remote_questions import answered, of_run, pending
 from relay_domain.events import Actor, ActorKind, StaleVersionError
-from relay_domain.questions import Question, drops
+from relay_domain.questions import Question, drops, typed_answer
 from relay_store.answering import Answered, BadAnswerError, checked, find, record
 from relay_store.backend import Backend, open_backend
 from relay_store.errors import (
@@ -117,7 +117,7 @@ def chosen_text(question: Question, text: str | None, choice: int | None) -> str
                 f"choice {choice} of question {question.question_id} cannot be sent: {error}"
             ) from None
     assert text is not None
-    return checked(text)
+    return checked(typed_answer(text))
 
 
 def give(

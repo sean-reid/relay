@@ -76,7 +76,8 @@ ASKING = (
     "question offers at least two alternatives; one without them is not a decision and is not "
     "sent. Each alternative is an entry in choices with a short label of at most 80 "
     "characters, six entries at most, and the text explains what each choice leads to, one per "
-    "line, starting with the same label. Never leave the alternatives only in the text."
+    "line, starting with the same label. Never leave the alternatives only in the text. "
+    "Do not offer an option to stop or cancel the task: the owner always has one."
 )
 
 

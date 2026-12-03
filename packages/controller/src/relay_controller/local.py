@@ -25,6 +25,7 @@ from relay_controller.session import (
     ControllerError,
     run_branch,
 )
+from relay_controller.stopped import DEPENDANT_CANCELLED
 from relay_controller.stopping import EXPIRING, Stopping
 from relay_controller.verify import (
     Verdict,
@@ -508,6 +509,6 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         failed = [task_id for task_id, record in tasks.items() if record.state is TaskState.FAILED]
         for record in tasks.values():
             if record.state in (TaskState.PENDING, TaskState.READY):
-                self._move(record, TaskState.CANCELLED, "a task it depends on failed")
+                self._move(record, TaskState.CANCELLED, DEPENDANT_CANCELLED)
         target = RunState.INCOMPLETE if TaskState.ACCEPTED in states else RunState.FAILED
         return self._move_run(target, self._reason_ended(failed))
