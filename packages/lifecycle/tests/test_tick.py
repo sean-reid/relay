@@ -267,3 +267,24 @@ def test_a_damaged_lifecycle_record_still_starts_the_machine_then_fails_loudly(r
     with pytest.raises(DamagedLifecycleError):
         rig.tick()
     assert "StartInstances" in rig.operations
+
+
+def test_a_failure_that_comes_back_after_it_cleared_alerts_again(rig: Rig) -> None:
+    slept(rig)
+    rig.parameters()
+    rig.instance("terminated", LAUNCHED)
+    rig.message()
+    assert rig.tick()["notice"] == "raise start_failed"
+    rig.parameters()
+    rig.instance("terminated", LAUNCHED)
+    assert rig.tick(rig.now + timedelta(minutes=5))["notice"] is None
+    rig.parameters()
+    rig.instance("stopped", LAUNCHED)
+    assert rig.tick(rig.now + timedelta(hours=1))["notice"] == "clear"
+    assert rig.alert() is None
+    assert rig.messages() == []
+    rig.parameters()
+    rig.instance("terminated", LAUNCHED)
+    rig.message()
+    assert rig.tick(rig.now + timedelta(days=7))["notice"] == "raise start_failed"
+    assert len(rig.messages()) == 1

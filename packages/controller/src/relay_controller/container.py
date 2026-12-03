@@ -37,7 +37,12 @@ __all__ = [
 HOME = "/home/sandbox"
 PATH = "/usr/local/bin:/usr/bin:/bin"
 RESERVED = frozenset({"HOME", "PATH", "RELAY_IN", "RELAY_OUT", "RELAY_GATEWAY_URL", "HOSTNAME"})
+MAX_VARIABLES = 32
+MAX_VARIABLE_BYTES = 4096
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DANGEROUS = re.compile(
+    r"LD_.*|.*_PROXY|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|BASH_ENV|ENV|DOCKER_.*", re.IGNORECASE
+)
 FILE_NAME = re.compile(r"[A-Za-z0-9._-]+")
 RESOLVE = (
     'ex() { [ -f "$1" ] && [ $((0$(stat -L -c %a "$1") & 0111)) -ne 0 ]; };'
@@ -77,7 +82,7 @@ def _user() -> str:
     return f"{uid}:{gid}"
 
 
-def _environment(env: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:
+def _check(env: Mapping[str, str]) -> None:
     for name, value in env.items():
         if not NAME.fullmatch(name):
             raise ValueError(f"{name!r} is not an environment variable name")
@@ -85,7 +90,47 @@ def _environment(env: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, 
             raise ValueError(f"{name} is set by the sandbox")
         if "\n" in value or "\0" in value:
             raise ValueError(f"the value of {name} holds a newline or a NUL")
-    return {"HOME": HOME, "PATH": PATH, **extra, **env}
+
+
+def check_variables(variables: Mapping[str, str]) -> None:
+    """Refuse variables an environment may not declare: a name or value that is not a string
+    UTF-8 can encode, a bad name, a value with a newline, carriage return or NUL, a name the
+    sandbox sets or that starts with RELAY_, more than 32 variables or 4,096 bytes. Names that
+    redirect what the trusted checks load or reach (DANGEROUS) are refused too: a preloaded
+    library, a changed library or Python path, a startup script, a proxy or the Docker client
+    would let an image change what a verifier runs or where it connects."""
+    for name, value in variables.items():
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise ValueError(f"{name!r} and its value must both be strings")
+        for text in (name, value):
+            try:
+                text.encode()
+            except UnicodeEncodeError:
+                raise ValueError(f"{name!r} or its value cannot be encoded as UTF-8") from None
+    _check(variables)
+    for name, value in variables.items():
+        if name.startswith("RELAY_"):
+            raise ValueError(f"{name} is in the RELAY_ namespace, which the sandbox owns")
+        if DANGEROUS.fullmatch(name):
+            raise ValueError(f"{name} changes what the checks load or reach, so it is refused")
+        if "\r" in value:
+            raise ValueError(f"the value of {name} holds a carriage return")
+    if len(variables) > MAX_VARIABLES:
+        raise ValueError(
+            f"an environment may declare {MAX_VARIABLES} variables, not {len(variables)}"
+        )
+    size = sum(len(k.encode()) + len(v.encode()) for k, v in variables.items())
+    if size > MAX_VARIABLE_BYTES:
+        raise ValueError(
+            f"an environment's variables may total {MAX_VARIABLE_BYTES} bytes, not {size}"
+        )
+
+
+def _environment(
+    env: Mapping[str, str], extra: Mapping[str, str], declared: Mapping[str, str]
+) -> dict[str, str]:
+    _check(env)
+    return {"HOME": HOME, "PATH": PATH, **declared, **extra, **env}
 
 
 class DockerSandbox:
@@ -101,9 +146,12 @@ class DockerSandbox:
         max_entries: int = 20_000,
         max_log_bytes: int = 16 << 20,
         labels: Mapping[str, str] | None = None,
+        variables: Mapping[str, str] | None = None,
     ) -> None:
         if image.startswith("-"):
             raise ValueError(f"{image!r} is not an image name")
+        check_variables(variables or {})
+        self._variables = dict(variables or {})
         self._image = image
         self._memory = memory
         self._tmp_size = tmp_size
@@ -164,7 +212,7 @@ class DockerSandbox:
                 raise ValueError(f"{name!r} is not a file name")
             mounts.append(_Mount(source, f"/relay/in/{name}", False))
         extra = {"RELAY_IN": "/relay/in", "RELAY_OUT": "/relay/out"}
-        environment = _environment(env, extra)
+        environment = _environment(env, extra, self._variables)
         with tempfile.TemporaryDirectory(prefix="relay-sandbox-") as scratch:
             copy = Path(scratch, "work")
             sandbox_tree.stage(tree, copy)
@@ -207,7 +255,7 @@ class DockerSandbox:
             return self._launch(
                 argv,
                 [_Mount(tree, "/work", True)],
-                _environment(env, {}),
+                _environment(env, {}, self._variables),
                 "none",
                 timeout_seconds,
                 log,
@@ -222,7 +270,7 @@ class DockerSandbox:
             finished = self._launch(
                 ["sh", "-c", RESOLVE, "sh", program],
                 [_Mount(tree, "/work", True)],
-                _environment({}, {}),
+                _environment({}, {}, self._variables),
                 "none",
                 60,
                 Path(scratch, "log"),

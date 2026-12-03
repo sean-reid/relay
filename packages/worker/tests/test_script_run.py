@@ -21,6 +21,7 @@ from spend_support import leave
 
 from bundle_fixture import seam
 from relay_controller.checks import LOCAL
+from relay_controller.environments import Sandboxes
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step, WorkerCrashError
 from relay_controller.session import ControllerError
@@ -102,7 +103,7 @@ def test_an_unscripted_run_starts_exactly_one_gateway(
         (out / "result.json").write_text(json.dumps(REPORT))
         return 0
 
-    monkeypatch.setattr(run_module, "DockerSandbox", lambda image: ScriptedSandbox(writes))
+    monkeypatch.setattr(run_module, "make_sandboxes", lambda: Sandboxes(ScriptedSandbox(writes)))
     run_id = submit("live", at=datetime.now(UTC))
     status = main(argv(machine, "run", "--provider-base", machine.api_base, target=run_id))
     assert status == 0
