@@ -649,3 +649,42 @@ def test_a_command_only_spec_keeps_the_bytes_it_always_gave(origin: Repo, tmp_pa
     assert (out / "run.yaml").read_text() == PINNED_RUN.format(commit=commit)
     assert (out / "acceptance.json").read_text() == PINNED_ACCEPTANCE
     assert (out / "context.json").read_text() == PINNED_CONTEXT
+
+
+def test_a_regression_guard_is_written_only_when_the_spec_sets_it(
+    origin: Repo, tmp_path: Path
+) -> None:
+    guard = {
+        "id": "still-builds",
+        "argv": ["true"],
+        "timeout_seconds": 30,
+        "regression_guard": True,
+    }
+    out, result = run_init(
+        tmp_path,
+        origin,
+        tasks=[task(checks=["has-reach", "still-builds"])],
+        checks=[CHECK, guard],
+    )
+    assert result.problems == []
+    written = {c["id"]: c for c in json.loads((out / "acceptance.json").read_text())["checks"]}
+    assert "regression_guard" not in written["has-reach"]
+    assert written["still-builds"]["regression_guard"] is True
+    assert prepare(out, origin.root).ready
+
+
+def test_a_task_of_only_regression_guards_is_refused_by_init_and_by_prepare(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, origin, checks=[CHECK | {"regression_guard": True}])
+    assert len(result.problems) == 1
+    assert "task api has only regression guards" in result.problems[0]
+    assert not out.exists()
+    ready, _ = run_init(tmp_path / "again", origin)
+    path = ready / "acceptance.json"
+    data = json.loads(path.read_text())
+    data["checks"][0]["regression_guard"] = True
+    path.write_text(json.dumps(data))
+    refused = prepare(ready, origin.root)
+    assert not refused.ready
+    assert any("task api has only regression guards" in p for p in refused.problems)
