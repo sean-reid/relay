@@ -393,14 +393,23 @@ def test_the_worker_role_cannot_read_the_pushover_values_and_publishes_only_to_t
     assert "sns:" not in controller
 
 
-def test_the_notify_role_reads_exactly_two_parameters_and_nothing_else() -> None:
+def test_the_notify_role_reads_two_parameters_and_counts_in_its_own_partition_only() -> None:
     policy = block("data", POLICY, "notify")
     parts = statements(policy)
     assert grants(policy) == {
         "WriteOwnLogs": {"logs:CreateLogStream", "logs:PutLogEvents"},
         "ReadTheTwoPushoverParameters": {"ssm:GetParameter"},
+        "CountForwardedNotices": {"dynamodb:GetItem", "dynamodb:PutItem"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
     }
+    count = parts["CountForwardedNotices"]
+    assert resources(count) == "[aws_dynamodb_table.main.arn]"
+    assert 'test     = "ForAllValues:StringEquals"' in count
+    assert 'variable = "dynamodb:LeadingKeys"' in count
+    assert 'values   = ["NOTIFY"]' in count
+    assert 'test     = "Null"' in count
+    assert 'values   = ["false"]' in count
+    assert "BROKER" not in count
     assert "resources = local.pushover_parameter_arns" in parts["ReadTheTwoPushoverParameters"]
     assert (
         resources(parts["WriteOwnLogs"])
@@ -409,7 +418,7 @@ def test_the_notify_role_reads_exactly_two_parameters_and_nothing_else() -> None
     kms = parts["DecryptParametersWithTheDefaultKey"]
     assert 'variable = "kms:ViaService"' in kms
     assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
-    for banned in ("dynamodb", "s3:", "ec2:", "sns:", "lambda:", "*"):
+    for banned in ("s3:", "ec2:", "sns:", "lambda:", "*"):
         assert banned not in policy.replace("log-stream:*", "")
     attached = [
         b
@@ -430,6 +439,7 @@ def test_the_notify_function_holds_parameter_names_not_values_and_only_the_dashb
     assert "RELAY_PUSHOVER_TOKEN_PARAMETER = local.pushover_token_parameter" in function
     assert "RELAY_PUSHOVER_USER_PARAMETER  = local.pushover_user_parameter" in function
     assert function.count(" = local.pushover_") == 2
+    assert "RELAY_TABLE_NAME               = aws_dynamodb_table.main.name" in function
     assert "data.aws_ssm_parameter" not in function
     ignored = "ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]"
     assert ignored in function

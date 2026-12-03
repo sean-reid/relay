@@ -1,14 +1,17 @@
 """Reads the topic's records and posts each to Pushover, holding the two credentials only in memory."""
 
 import logging
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_domain import notice, pushover
-from relay_domain.pushover import PUSHOVER, UndeliveredError
+from relay_domain.pushover import PUSHOVER, Notice, UndeliveredError
+from relay_notify.cap import Admitted, Cap, CapBusyError, CapError, Dropped
 from relay_notify.pushover import TIMEOUT_SECONDS, deliver
 
 log = logging.getLogger("relay_notify")
@@ -23,6 +26,9 @@ class Notifier:
     dropped, and the next record reads the parameters again. Anything that may pass raises after
     every record has been tried, so the topic retries the delivery. A link that does not start
     with `link_prefix` is left off the notice; with no prefix every link is.
+
+    With a `cap`, a message over it is dropped, and the first drop in each window forwards one
+    notice saying until when. A count that cannot be used lets the message through.
     """
 
     def __init__(
@@ -34,7 +40,11 @@ class Notifier:
         base_url: str = PUSHOVER,
         link_prefix: str = "",
         timeout: float = TIMEOUT_SECONDS,
+        cap: Cap | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
+        self._cap = cap
+        self._clock = clock
         self._prefix = link_prefix
         self._ssm = ssm
         self._names = (token_parameter, user_parameter)
@@ -57,6 +67,9 @@ class Notifier:
                     continue
                 self._secrets = None
                 log.error("%s: %s", DROPPED, error)
+            except CapBusyError as error:
+                log.warning("the notice count was busy, so a message waits for its retry")
+                retry = retry or error
             except (ClientError, BotoCoreError) as error:
                 log.warning("the Pushover parameters could not be read (%s)", type(error).__name__)
                 retry = retry or error
@@ -73,8 +86,42 @@ class Notifier:
         if found.link is not None and not (self._prefix and found.link.startswith(self._prefix)):
             found = replace(found, link=None)
         token, user = self._credentials()
-        deliver(self._url, pushover.form(token, user, found), self._timeout)
+        slot = self._take(found)
+        if isinstance(slot, Dropped):
+            self._drop(slot, token, user)
+            return
+        try:
+            deliver(self._url, pushover.form(token, user, found), self._timeout)
+        except Exception:
+            if slot is not None and self._cap is not None:
+                self._cap.release(found.urgent, slot.at)
+            raise
         log.info("a notice was delivered")
+
+    def _take(self, found: Notice) -> Admitted | Dropped | None:
+        """The cap's verdict on `found`; None when there is no cap or its count cannot be used."""
+        if self._cap is None:
+            return None
+        try:
+            return self._cap.admit(found.urgent, int(self._clock()))
+        except CapBusyError:
+            raise
+        except (CapError, BotoCoreError) as error:
+            log.warning("the notice count could not be used (%s)", type(error).__name__)
+            return None
+
+    def _drop(self, dropped: Dropped, token: str, user: str) -> None:
+        until = datetime.fromtimestamp(dropped.until, UTC).strftime("%H:%M")
+        log.error("%s: over the cap until %s UTC", DROPPED, until)
+        if dropped.announce:
+            self._announce(until, token, user)
+
+    def _announce(self, until: str, token: str, user: str) -> None:
+        text = Notice(notice.DEFAULT_TITLE, f"notices are being dropped until {until} UTC", True)
+        try:
+            deliver(self._url, pushover.form(token, user, text), self._timeout)
+        except UndeliveredError as error:
+            log.warning("the notice that notices are being dropped was not delivered: %s", error)
 
     def _credentials(self) -> tuple[str, str]:
         if self._secrets is None:

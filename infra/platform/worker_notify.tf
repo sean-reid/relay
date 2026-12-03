@@ -50,6 +50,24 @@ data "aws_iam_policy_document" "notify" {
   }
 
   statement {
+    sid       = "CountForwardedNotices"
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+    resources = [aws_dynamodb_table.main.arn]
+
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["NOTIFY"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["false"]
+    }
+  }
+
+  statement {
     sid       = "DecryptParametersWithTheDefaultKey"
     actions   = ["kms:Decrypt"]
     resources = [data.aws_kms_alias.worker_ssm[0].target_key_arn]
@@ -101,6 +119,7 @@ resource "aws_lambda_function" "notify" {
       RELAY_PUSHOVER_TOKEN_PARAMETER = local.pushover_token_parameter
       RELAY_PUSHOVER_USER_PARAMETER  = local.pushover_user_parameter
       RELAY_LINK_PREFIX              = "${local.dashboard_origin}/"
+      RELAY_TABLE_NAME               = aws_dynamodb_table.main.name
     }
   }
 

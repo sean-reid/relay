@@ -41,9 +41,16 @@ def read_secrets(stubber: Stubber, times: int = 1) -> None:
 LINK_PREFIX = "https://relay.example.com/"
 
 
-def notifier(ssm: tuple[Any, Stubber], base_url: str, link_prefix: str = LINK_PREFIX) -> Notifier:
+def notifier(
+    ssm: tuple[Any, Stubber], base_url: str, link_prefix: str = LINK_PREFIX, **options: Any
+) -> Notifier:
     return Notifier(
-        ssm[0], TOKEN_PARAMETER, USER_PARAMETER, base_url=base_url, link_prefix=link_prefix
+        ssm[0],
+        TOKEN_PARAMETER,
+        USER_PARAMETER,
+        base_url=base_url,
+        link_prefix=link_prefix,
+        **options,
     )
 
 
