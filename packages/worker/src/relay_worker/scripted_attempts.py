@@ -69,6 +69,7 @@ class ScriptedAttempts:
             task_id=assignment.task.id,
             attempt_id=assignment.attempt_id,
             number=assignment.number,
+            rung=assignment.rung,
             model=SCRIPTED,
             effort=SCRIPTED,
             max_output_tokens=0,

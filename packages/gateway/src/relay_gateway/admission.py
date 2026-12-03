@@ -26,6 +26,14 @@ def task_scope(run_id: str, task_id: str) -> str:
     return f"task:{run_id}/{task_id}"
 
 
+def pool_scope(run_id: str) -> str:
+    return f"pool:{run_id}"
+
+
+def escalated_scope(run_id: str, task_id: str) -> str:
+    return f"escalated:{run_id}/{task_id}"
+
+
 ATTEMPT_PREFIX = "attempt:"
 
 
@@ -52,6 +60,7 @@ class AttemptBinding(Contract):
     month: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}$")
     model: str = Field(min_length=1)
     max_output_tokens: int = Field(ge=1)
+    rung: int = Field(default=0, ge=0)
 
     @property
     def attempt_scope(self) -> str:
@@ -59,12 +68,14 @@ class AttemptBinding(Contract):
 
     @property
     def scopes(self) -> tuple[str, ...]:
-        return (
-            month_scope(self.month),
-            run_scope(self.run_id),
-            task_scope(self.run_id, self.task_id),
-            self.attempt_scope,
-        )
+        """The month, the run's funds, the task's funds, and the attempt, in that order. An
+        escalated attempt draws on the run's escalation pool and the task's escalated budget
+        in place of the run and task scopes."""
+        if self.rung:
+            funds = (pool_scope(self.run_id), escalated_scope(self.run_id, self.task_id))
+        else:
+            funds = (run_scope(self.run_id), task_scope(self.run_id, self.task_id))
+        return (month_scope(self.month), *funds, self.attempt_scope)
 
 
 class RefusedError(Exception):
