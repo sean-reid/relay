@@ -2,17 +2,23 @@
 
 import hashlib
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from test_review import make, prepare, slice_repo, tree_digest
+from test_review import make, prepare, reindex, slice_repo, tree_digest
 from typer.testing import CliRunner
 
 import relay_cli.remote_submit as remote_submit
+from relay_cli.gates import approval_problems
 from relay_cli.main import app
+from relay_cli.options import absolute
 from relay_cli.remote import ApiClient
+from relay_cli.remote_submit import put_file
+from relay_cli.repository import repository_problems
 from relay_cli.submit import SubmitError
 from relay_controller.main import main as controller
+from relay_domain.bundle import BundleIndex
 from repo_fixture import Repo
 
 runner = CliRunner()
@@ -119,7 +125,10 @@ def test_review_help_states_the_exit_codes_it_uses() -> None:
     _, output = agentctl("review", "--help")
     flat = squashed(output)
     assert "Exit 1: prepared and current" in flat
-    assert "did not prove the handoff" in flat
+    assert "needs_approval" in flat
+    assert "status unproven" in flat
+    assert "first of blocked, needs_approval, unproven" in flat
+    assert "Exit 0: prepared, current, and a submit needs no flag" in flat
 
 
 # submit gates
@@ -277,14 +286,155 @@ def test_the_cloud_path_passes_a_gate_that_is_approved(
     assert calls == []
 
 
-def test_a_bundle_changed_since_prepare_is_refused_by_the_upload_not_gated_on_stale_bytes(
+def test_a_new_run_from_a_changed_directory_is_refused_and_says_to_prepare(
     repo: Repo, prepared: Path, tmp_path: Path
 ) -> None:
     over_the_line(repo, prepared)
     edit(prepared / "run.yaml", 'total_usd: "27.20"', 'total_usd: "1.00"')
-    code, output = agentctl("submit", str(prepared), "--store", str(tmp_path / "store"))
+    store = tmp_path / "store"
+    code, output = agentctl("submit", str(prepared), "--store", str(store))
     assert code == 1
-    assert "run.yaml changed after the bundle was prepared" in output
+    flat = squashed(output)
+    assert "the directory changed since prepare: run.yaml changed since prepare" in flat
+    assert f"run agentctl prepare {prepared} --repo REPO again" in flat
+    assert queued(store) == []
+
+
+def moved_behind_a_symlink(directory: Path, name: str, outside: Path) -> None:
+    """Put the real file or directory elsewhere and leave a symlink to it under the same name."""
+    outside.mkdir(parents=True, exist_ok=True)
+    (directory / name).rename(outside / Path(name).name)
+    (directory / name).symlink_to(outside / Path(name).name)
+
+
+def test_a_listed_file_behind_a_symlink_is_refused_not_gated_open_on_the_file_store(
+    repo: Repo, prepared: Path, tmp_path: Path
+) -> None:
+    over_the_line(repo, prepared)
+    moved_behind_a_symlink(prepared, "run.yaml", tmp_path / "elsewhere")
+    store = tmp_path / "store"
+    code, output = agentctl("submit", str(prepared), "--store", str(store))
+    assert code == 1
+    assert "run.yaml goes through a symlink" in output
+    assert queued(store) == []
+
+
+def test_a_scoping_record_behind_a_symlinked_directory_is_refused_on_the_file_store(
+    unproven: Path, tmp_path: Path
+) -> None:
+    moved_behind_a_symlink(unproven, "attachments", tmp_path / "elsewhere")
+    store = tmp_path / "store"
+    code, output = agentctl("submit", str(unproven), "--store", str(store))
+    assert code == 1
+    assert "goes through a symlink" in output
+    assert queued(store) == []
+
+
+def test_a_changed_directory_is_refused_on_the_cloud_path_before_any_request(
+    repo: Repo, prepared: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    over_the_line(repo, prepared)
+    moved_behind_a_symlink(prepared, "run.yaml", tmp_path / "elsewhere")
+    configure_api(monkeypatch)
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the gate must decide before any request")
+
+    monkeypatch.setattr(ApiClient, "call", fail)
+    monkeypatch.setattr(ApiClient, "json", fail)
+    code, output = agentctl("submit", str(prepared))
+    assert code == 1
+    assert "run.yaml goes through a symlink" in output
+
+
+def test_a_scoping_record_behind_a_symlink_is_refused_on_the_cloud_path(
+    unproven: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved_behind_a_symlink(unproven, "attachments", tmp_path / "elsewhere")
+    configure_api(monkeypatch)
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the gate must decide before any request")
+
+    monkeypatch.setattr(ApiClient, "call", fail)
+    monkeypatch.setattr(ApiClient, "json", fail)
+    code, output = agentctl("submit", str(unproven))
+    assert code == 1
+    assert "goes through a symlink" in output
+
+
+@pytest.mark.parametrize("size", [300_000, 5 << 20])
+def test_a_listed_scoping_record_that_cannot_be_read_is_refused(
+    unproven: Path, tmp_path: Path, size: int
+) -> None:
+    record = unproven / "attachments" / "scoping.json"
+    record.write_text(record.read_text() + " " * size)
+    reindex(unproven)
+    store = tmp_path / "store"
+    code, output = agentctl("submit", str(unproven), "--store", str(store), "--allow-unproven")
+    assert code == 1
+    assert "the scoping record does not describe this handoff" in output
+    assert queued(store) == []
+
+
+def test_a_replay_on_the_file_store_answers_without_the_directory_and_changes_nothing(
+    repo: Repo, prepared: Path, tmp_path: Path
+) -> None:
+    over_the_line(repo, prepared)
+    store = tmp_path / "store"
+    flags = ("--approve-ceiling", "27.20")
+    first = agentctl("submit", str(prepared), "--store", str(store), *flags)
+    assert first[0] == 0, first[1]
+    (prepared / "brief.md").write_text("changed after submit\n")
+    before = tree_digest(store)
+    again = agentctl("submit", str(prepared), "--store", str(store))
+    assert again[0] == 0, again[1]
+    assert "(already submitted)" in again[1]
+    assert tree_digest(store) == before
+
+
+def test_a_new_key_from_a_changed_directory_never_queues_a_run(
+    repo: Repo, prepared: Path, tmp_path: Path
+) -> None:
+    over_the_line(repo, prepared)
+    store = tmp_path / "store"
+    flags = ("--approve-ceiling", "27.20")
+    assert agentctl("submit", str(prepared), "--store", str(store), *flags)[0] == 0
+    (prepared / "brief.md").write_text("changed after submit\n")
+    before = tree_digest(store)
+    code, output = agentctl(
+        "submit", str(prepared), "--store", str(store), "--idempotency-key", "again", *flags
+    )
+    assert code == 1
+    assert "the directory changed since prepare" in output
+    assert tree_digest(store) == before
+    assert len(queued(store)) == 1
+
+
+def test_the_file_store_upload_refuses_a_listed_file_behind_a_symlink(
+    repo: Repo, prepared: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import relay_cli.submit as submit_module
+
+    monkeypatch.setattr(submit_module, "check_gates", lambda *args, **kwargs: None)
+    moved_behind_a_symlink(prepared, "brief.md", tmp_path / "elsewhere")
+    store = tmp_path / "store"
+    code, output = agentctl("submit", str(prepared), "--store", str(store))
+    assert code == 1
+    assert "brief.md is a symlink or goes through one" in output
+    assert queued(store) == []
+
+
+def test_the_api_upload_refuses_a_listed_file_behind_a_symlink(
+    prepared: Path, tmp_path: Path
+) -> None:
+    moved_behind_a_symlink(prepared, "brief.md", tmp_path / "elsewhere")
+    index = BundleIndex.model_validate_json((prepared / "bundle.json").read_text())
+    entry = next(item for item in index.files if item.path == "brief.md")
+    client = ApiClient("http://127.0.0.1:1", lambda: "unused")
+    signed = {"url": "http://127.0.0.1:1/never", "headers": {}}
+    problem = put_file(client, prepared, "0" * 32, entry, signed, lambda seconds: None)
+    assert problem == "brief.md is a symlink or goes through one"
 
 
 # prepare takes the repository the handoff names
@@ -404,7 +554,7 @@ def test_relative_paths_from_a_third_directory_work_in_every_command(
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     slice_repo(repo)
-    out = make(repo, tmp_path)
+    make(repo, tmp_path)
     third = tmp_path / "third"
     third.mkdir()
     monkeypatch.chdir(third)
@@ -415,12 +565,12 @@ def test_relative_paths_from_a_third_directory_work_in_every_command(
     Path("proof.json").write_text(capsys.readouterr().out)
     code, output = agentctl("scope", handoff, "--proof", "proof.json", "--allow-unproven")
     assert code == 0, output
-    assert str(out) in output
+    assert f"{third}/../handoff/attachments/scoping.json" in output
     code, output = agentctl("prepare", handoff, "--repo", project)
     assert code == 0, output
     code, output = agentctl("review", handoff, "--repo", project)
     assert code in (0, 1), output
-    assert f"REVIEW  {out}" in output
+    assert f"REVIEW  {third}/../handoff" in output
     flags = json.loads(agentctl("review", handoff, "--json")[1])["agreeing"]["submit_flags"]
     code, output = agentctl("submit", handoff, "--store", "../store", *flags)
     assert code == 0, output
@@ -444,7 +594,7 @@ def test_init_resolves_a_relative_repo_and_prints_the_full_prepare_command(
     monkeypatch.chdir(third)
     code, output = agentctl("init", "../spec/spec.yaml", "--out", "../out", "--repo", "../project")
     assert code == 0, output
-    assert f"next: agentctl prepare {tmp_path / 'out'} --repo {repo.root}" in output
+    assert f"next: agentctl prepare {third}/../out --repo {third}/../project" in output
     code, output = agentctl("prepare", "../out", "--repo", "../project")
     assert code == 0, output
 
@@ -507,19 +657,39 @@ def test_the_screen_lists_commands_protection_brief_and_where_a_submit_goes(
     assert f"agentctl submit {prepared} --store {store}" in output
 
 
-def test_the_screen_names_the_api_host_and_nothing_else_of_the_url(
-    prepared: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:secret@api.example.invalid:8443/v1/private?token=abc",
+        "https://api.example.invalid/v1?token=abc",
+        "https://api.example.invalid/v1#frag-secret",
+        "https://:secret@api.example.invalid/v1",
+    ],
+)
+def test_the_screen_never_prints_userinfo_query_or_fragment_of_the_url(
+    prepared: Path, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
     def fail(*args: object, **kwargs: object) -> None:
         raise AssertionError("review must not call the API")
 
     monkeypatch.setattr(ApiClient, "call", fail)
     monkeypatch.setattr(ApiClient, "json", fail)
-    url = "https://user:secret@api.example.invalid:8443/v1/private?token=abc"
-    output = agentctl("review", str(prepared), "--api-url", url)[1]
+    code, output = agentctl("review", str(prepared), "--api-url", url)
+    assert code == 0, output
+    shown_json = agentctl("review", str(prepared), "--api-url", url, "--json")[1]
+    for text in (output, shown_json):
+        for secret in ("secret", "token=abc", "frag-secret", "user:", "--api-url"):
+            assert secret not in text
     assert "goes to the cloud API at api.example.invalid" in output
-    assert "secret" not in output.split("YOU ARE AGREEING TO")[0]
-    assert "token=abc" not in output.split("YOU ARE AGREEING TO")[0]
+    assert "comes from this shell's settings" in squashed(output)
+    assert json.loads(shown_json)["agreeing"]["submit_flags"] == []
+
+
+def test_a_plain_api_url_is_repeated_in_the_printed_command(prepared: Path) -> None:
+    url = "https://api.example.invalid/v1"
+    output = agentctl("review", str(prepared), "--api-url", url)[1]
+    assert f"agentctl submit {prepared} --api-url {url}" in output
+    assert "comes from this shell's settings" not in output
 
 
 def test_the_default_destination_is_the_file_store(prepared: Path) -> None:
@@ -587,3 +757,107 @@ def test_a_checkpoint_ref_is_made_for_a_clean_tree(repo: Repo, prepared: Path) -
     assert repo.git("for-each-ref", "refs/relay/checkpoints") == (
         f"{head} commit\trefs/relay/checkpoints/{head}"
     )
+
+
+def test_review_over_the_line_needs_approval_and_exits_one(
+    repo: Repo, prepared: Path, tmp_path: Path
+) -> None:
+    over_the_line(repo, prepared)
+    code, output = agentctl("review", str(prepared))
+    assert code == 1
+    assert "the ceiling is over the approval line; submit needs --approve-ceiling" in output
+    assert f"agentctl submit {prepared} --approve-ceiling 27.20" in output
+    document = json.loads(agentctl("review", str(prepared), "--json")[1])
+    assert document["status"] == "needs_approval"
+    assert document["exit_code"] == 1
+    assert document["settle"] == ["approve_ceiling"]
+
+
+def test_review_states_both_when_over_the_line_and_unproven(
+    repo: Repo, prepared: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edit(prepared / "run.yaml", 'total_usd: "6.00"', 'total_usd: "27.20"')
+    scope_unproven(repo, prepared, tmp_path, capsys)
+    code, output = agentctl("review", str(prepared))
+    assert code == 1
+    assert "submit needs --approve-ceiling" in output
+    assert "submit needs --allow-unproven" in output
+    document = json.loads(agentctl("review", str(prepared), "--json")[1])
+    assert document["status"] == "needs_approval"
+    assert document["settle"] == ["approve_ceiling", "allow_unproven"]
+
+
+@pytest.mark.parametrize(
+    ("given", "accepted"),
+    [
+        ("27.2", True),
+        ("$27.20", True),
+        (" 27.20 ", True),
+        ("2.72e1", True),
+        ("NaN", False),
+        ("Infinity", False),
+        ("-27.20", False),
+        ("27,20", False),
+        ("", False),
+    ],
+)
+def test_the_amount_is_accepted_only_when_numerically_equal(given: str, accepted: bool) -> None:
+    assert (approval_problems(Decimal("27.20"), given) == []) is accepted
+
+
+@pytest.mark.parametrize(
+    ("remote", "recorded"),
+    [
+        ("git@alias:owner/name.git", "owner/name"),
+        ("ssh://git@host:22/owner/name", "owner/name"),
+        ("https://host/owner/name/", "owner/name"),
+        ("git@github.com:OWNER/name.git", "owner/name"),
+        ("https://host/owner/name.git/", "owner/name"),
+    ],
+)
+def test_every_common_origin_form_names_the_repository(
+    repo: Repo, remote: str, recorded: str
+) -> None:
+    repo.git("remote", "set-url", "origin", remote)
+    assert repository_problems(repo.root, recorded) == []
+
+
+def test_a_linked_worktree_of_the_right_repository_is_accepted(
+    prepared: Path, repo: Repo, tmp_path: Path
+) -> None:
+    linked = tmp_path / "linked"
+    repo.git("worktree", "add", "--detach", str(linked))
+    code, output = agentctl("prepare", str(prepared), "--repo", str(linked))
+    assert code == 0, output
+
+
+def test_a_repo_reached_through_a_symlink_is_accepted(
+    prepared: Path, repo: Repo, tmp_path: Path
+) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(repo.root)
+    code, output = agentctl("prepare", str(prepared), "--repo", str(link))
+    assert code == 0, output
+    assert agentctl("review", str(prepared), "--repo", str(link))[0] == 0
+
+
+def test_the_refusal_text_removes_control_characters_from_the_origin_and_the_path(
+    prepared: Path, tmp_path: Path
+) -> None:
+    other = other_repository(tmp_path, "odd\x1b[2Jdir", "git@github.com:acme/el\x1b[2Jse.git")
+    code, output = agentctl("prepare", str(prepared), "--repo", str(other.root))
+    assert code != 0
+    assert "\x1b" not in output
+    assert "acme/el[2Jse" in output
+    assert "odd[2Jdir" in output
+
+
+def test_a_relative_path_keeps_its_dotdot_so_a_symlink_resolves_as_the_shell_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tmp_path / "real" / "deep"
+    real.mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.chdir(tmp_path)
+    assert absolute(Path("link/../x")) == tmp_path / "link" / ".." / "x"
+    assert absolute(Path("link/..")).resolve() == (tmp_path / "real").resolve()

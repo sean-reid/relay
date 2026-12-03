@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
+from relay_cli.bundle_read import open_plain, removed
 from relay_cli.gates import gate_problems
 from relay_cli.prepare import added_files
 from relay_domain.bundle import INDEX_FILE, BundleIndex
@@ -60,10 +61,10 @@ def submit(
         raise SubmitError(
             ["the idempotency key is 1 to 255 printable characters with no spaces"]
         ) from None
-    check_gates(directory, index, approve_ceiling, allow_unproven)
     queued = records.existing(key, index.content_sha256)
     if queued is not None:
         return Submission(run=queued, created=False)
+    check_gates(directory, index, approve_ceiling, allow_unproven)
 
     problems = added_files(directory, index)
     if problems:
@@ -72,8 +73,14 @@ def submit(
     try:
         for entry in index.files:
             try:
-                with (directory / entry.path).open("rb") as file:
+                with open_plain(directory, entry.path) as file:
                     inputs.put(upload_id, entry.path, file)
+            except ValueError as error:
+                problems.append(
+                    f"{entry.path} was removed after the bundle was prepared"
+                    if removed(error)
+                    else f"{entry.path} is a symlink or goes through one"
+                )
             except FileNotFoundError:
                 problems.append(f"{entry.path} was removed after the bundle was prepared")
             except UploadError:

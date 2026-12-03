@@ -124,8 +124,11 @@ def test_a_file_changed_after_prepare_is_reported_and_nothing_is_queued(
     (prepared / "attachments" / "notes.pdf").write_bytes(b"shorter")
     result = cli("submit", str(prepared))
     assert result.exit_code == 1
-    assert "problem: brief.md changed after the bundle was prepared" in result.output
-    assert "problem: attachments/notes.pdf changed after the bundle was prepared" in result.output
+    assert "the directory changed since prepare: brief.md changed since prepare" in result.output
+    assert (
+        "the directory changed since prepare: attachments/notes.pdf changed since prepare"
+        in result.output
+    )
     assert cloud.records.runs().runs == ()
     assert uploads_left(cloud) == []
 

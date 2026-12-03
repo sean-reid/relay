@@ -5,15 +5,15 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.bundle_read import plain, read_text, verify
 from relay_cli.gates import (
     flags,
     gross_ceiling,
-    over_line,
     read_scoping,
     unproven_tasks,
 )
-from relay_cli.prepare import RUN_APPROVAL_USD, acceptance_warnings, added_files, manifest_warnings
+from relay_cli.prepare import acceptance_warnings, added_files, manifest_warnings
 from relay_cli.repository import repository_problems
 from relay_cli.text import shown
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
@@ -29,7 +29,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest, Task, publishes_automatically
-from relay_domain.proof import TIERS, ScopedTask, Strength
+from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
 from relay_store.gitio import GitError, text
 from relay_store.verify import input_problems
@@ -285,7 +285,8 @@ def _screen(
     checks_file = manifest.acceptance.checks_manifest
     acceptance = AcceptanceManifest.model_validate(load_json(kept[checks_file].decode("utf-8")))
     checks_sha = next(entry.sha256 for entry in index.files if entry.path == checks_file)
-    record, proof = read_scoping(kept, manifest, checks_sha)
+    listed = any(entry.path == SCOPING_FILE for entry in index.files)
+    record, proof = read_scoping(kept, manifest, checks_sha, listed)
     unproven = unproven_tasks(record)
     proof["proven"] = record.proven if record else None
     proof["unproven_tasks"] = [{"id": key, "reason": shown(why)} for key, why in unproven.items()]
@@ -301,16 +302,23 @@ def _screen(
     money = _money(manifest)
     mode = manifest.policy.publication
     sandbox = manifest.policy.sandbox_deployment_profile
-    status = (
-        "blocked"
-        if open_decisions
-        else "unproven"
-        if unproven or proof["proven"] is False
-        else "ready"
-    )
+    settle = [
+        *(["open_decision"] if open_decisions else []),
+        *(["approve_ceiling"] if money["over_approval_line"] else []),
+        *(["allow_unproven"] if proof["proven"] is False else []),
+    ]
+    status = "ready"
+    for need, name in (
+        ("allow_unproven", "unproven"),
+        ("approve_ceiling", "needs_approval"),
+        ("open_decision", "blocked"),
+    ):
+        if need in settle:
+            status = name
     return {
         "schema_version": SCHEMA_VERSION,
         "status": status,
+        "settle": settle,
         "exit_code": 0 if status == "ready" else 1,
         "where": _where(manifest, source, index, kept, repo, destination),
         "proof": proof,
@@ -346,6 +354,7 @@ def _screen(
             "sandbox_deployment": sandbox,
             "milestones": len(manifest.milestones),
             "weak_or_unproven_tasks": sum(1 for t in tasks if t["strength"] in (*UNPROVEN, None)),
+            "settle": settle,
             "submit_flags": shlex.split(flags(gross_ceiling(manifest), record))
             + (destination or {}).get("flags", []),
         },

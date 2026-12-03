@@ -151,7 +151,10 @@ def _destination(found: dict[str, Any] | None) -> str:
     if found is None:
         return "a submit from this shell: destination not determined"
     if found["kind"] == "api":
-        return f"a submit from this shell goes to the cloud API at {shown(found['host'])}"
+        text = f"a submit from this shell goes to the cloud API at {shown(found['host'])}"
+        if found["url_hidden"]:
+            text += ". The API URL comes from this shell's settings and is not repeated here"
+        return text
     return f"a submit from this shell goes to the local store at {shown(found['path'])}"
 
 
@@ -226,6 +229,11 @@ def _agreeing(
         *_field("sandbox deployment", _sandbox(agree["sandbox_deployment"])),
         f"{INDENT}{_count(agree['milestones'], 'milestone')}",
         f"{INDENT}{_count(agree['weak_or_unproven_tasks'], 'weak or unproven task')}",
+        *(
+            [f"{INDENT}the ceiling is over the approval line; submit needs --approve-ceiling"]
+            if "approve_ceiling" in agree["settle"]
+            else []
+        ),
         *(
             [f"{INDENT}the proof did not prove this handoff; submit needs --allow-unproven"]
             if proof["proven"] is False

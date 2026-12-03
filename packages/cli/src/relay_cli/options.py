@@ -1,6 +1,5 @@
 """Arguments and options several agentctl commands take."""
 
-import os
 import shlex
 from pathlib import Path
 from typing import Annotated
@@ -19,8 +18,9 @@ RunArgument = Annotated[str, typer.Argument(help="Run id, or the start of one.")
 
 
 def absolute(path: Path) -> Path:
-    """The path from the root, with no `..`, so a command that runs elsewhere reads the same file."""
-    return Path(os.path.abspath(path))
+    """The path from the root with every component kept, `..` included, so the file the shell
+    would open through a symlink is the file a command that runs elsewhere opens."""
+    return path.absolute()
 
 
 def prepare_command(path: Path, repo: Path | None) -> str:

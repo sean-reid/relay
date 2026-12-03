@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
+import relay_cli.submit as submit_module
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_domain.bundle import BundleIndex
@@ -103,6 +104,26 @@ def test_files_changed_since_prepare_are_refused(prepared: Path, store: LocalSto
     (prepared / "acceptance.json").unlink()
     result = _submit(prepared, store)
     assert result.exit_code == 1
+    assert "the directory changed since prepare: acceptance.json is missing" in result.output
+    assert "the directory changed since prepare: brief.md changed since prepare" in result.output
+    assert f"run agentctl prepare {prepared} --repo REPO again" in result.output
+    assert _runs(store) == []
+    assert not (store.root / "inputs").exists()
+
+
+@pytest.fixture
+def ungated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip the gate so the upload's own checks of the files are what refuses."""
+    monkeypatch.setattr(submit_module, "check_gates", lambda *args, **kwargs: None)
+
+
+def test_the_upload_refuses_files_changed_since_prepare(
+    prepared: Path, store: LocalStore, ungated: None
+) -> None:
+    (prepared / "brief.md").write_text("# Goal\n\nEdited after prepare.\n")
+    (prepared / "acceptance.json").unlink()
+    result = _submit(prepared, store)
+    assert result.exit_code == 1
     assert "problem: acceptance.json was removed after the bundle was prepared" in result.output
     assert "problem: brief.md changed after the bundle was prepared" in result.output
     assert f"nothing was queued; run agentctl prepare {prepared} --repo REPO again" in result.output
@@ -192,12 +213,12 @@ def test_the_store_location_comes_from_the_environment(
 
 
 def test_an_upload_that_fails_midway_leaves_nothing_behind(
-    prepared: Path, store: LocalStore
+    prepared: Path, store: LocalStore, ungated: None
 ) -> None:
     (prepared / "brief.md").unlink()
     (prepared / "brief.md").mkdir()
     result = _submit(prepared, store)
-    assert result.exit_code == 2
+    assert result.exit_code == 1
     assert "brief.md" in result.output
     assert not any((store.root / "uploads").iterdir())
     assert _runs(store) == []

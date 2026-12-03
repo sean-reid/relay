@@ -86,10 +86,15 @@ def proved(repo: Repo, out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[
     prepare(repo, out)
 
 
+def is_path_line(line: str) -> bool:
+    """A line that is only an absolute path, which is never cut."""
+    return len(line.split()) == 1 and line.strip().startswith("/")
+
+
 def fits(output: str, directory: Path) -> bool:
     """No line is past the width, except one that holds a path, which is not cut."""
     return all(
-        len(line) <= WIDTH or str(directory) in line or len(line.split()) == 1
+        len(line) <= WIDTH or str(directory) in line or is_path_line(line)
         for line in output.splitlines()
     )
 

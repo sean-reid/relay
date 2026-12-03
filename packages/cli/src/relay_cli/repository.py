@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 
+from relay_cli.text import shown
 from relay_store.gitio import GitError, git, text
 
 _URL_REMOTE = re.compile(
@@ -31,19 +32,24 @@ def origin_url(repo: Path) -> str | None:
 
 def repository_problems(repo: Path, recorded: str) -> list[str]:
     """Why `repo` is not the top of a checkout of `recorded`, as one problem, or none."""
-    flag = f"pass --repo with a checkout of {recorded}"
+    named, flag = shown(str(repo)), f"pass --repo with a checkout of {shown(recorded)}"
     try:
         top = Path(text(repo, "rev-parse", "--show-toplevel")).resolve()
     except GitError:
-        return [f"--repo {repo} is not a git work tree; {flag}"]
+        return [f"--repo {named} is not a git work tree; {flag}"]
     if top != repo.resolve():
-        return [f"--repo {repo} is not the top of a git work tree (that is {top}); {flag}"]
+        return [
+            f"--repo {named} is not the top of a git work tree (that is {shown(str(top))}); {flag}"
+        ]
     remote = origin_url(repo)
     if remote is None:
-        return [f"--repo {repo} has no origin remote, so it cannot be {recorded}; {flag}"]
+        return [f"--repo {named} has no origin remote, so it cannot be {shown(recorded)}; {flag}"]
     found = repository_name(remote)
     if found is None:
-        return [f"--repo {repo} has an origin that is not an owner/name remote; {flag}"]
+        return [f"--repo {named} has an origin that is not an owner/name remote; {flag}"]
     if found.casefold() != recorded.casefold():
-        return [f"--repo {repo} is a checkout of {found}, but run.yaml names {recorded}; {flag}"]
+        return [
+            f"--repo {named} is a checkout of {shown(found)}, "
+            f"but run.yaml names {shown(recorded)}; {flag}"
+        ]
     return []

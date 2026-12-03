@@ -4,8 +4,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.bundle_read import verify
-from relay_cli.prepare import RUN_APPROVAL_USD
+from relay_cli.options import prepare_command
 from relay_cli.text import shown
 from relay_domain.bundle import RUN_FILE, BundleIndex
 from relay_domain.loading import explain, load_json, load_yaml
@@ -31,15 +32,16 @@ def gross_ceiling(manifest: RunManifest) -> Decimal:
     return manifest.budget.total_usd
 
 
-def over_line(ceiling: Decimal) -> bool:
-    return ceiling > RUN_APPROVAL_USD
-
-
 def read_scoping(
-    kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str
+    kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str, listed: bool = False
 ) -> tuple[ScopingRecord | None, dict[str, Any]]:
-    """The scoping record when it describes this handoff, and how the screen reports it."""
+    """The scoping record when it describes this handoff, and how the screen reports it.
+
+    A record the index lists but that was too large to keep is not absent.
+    """
     data = kept.get(SCOPING_FILE)
+    if data is None and listed:
+        return None, {"state": "other_handoff", "reasons": [f"{SCOPING_FILE} is too large to read"]}
     if data is None:
         return None, {"state": "absent", "reasons": []}
     faults = scoping_problems(data, manifest, acceptance_sha256)
@@ -118,19 +120,26 @@ def gate_problems(
 ) -> list[str]:
     """Why a submit of this directory is refused, decided on the bytes the index lists.
 
-    A directory that no longer matches its index has no bytes to decide on; the upload refuses
-    it, since the store holds every listed file to its hash.
+    A directory that no longer matches its index, or a scoping record that does not describe
+    this handoff, is refused: there is nothing trustworthy to decide on.
     """
+    again = f"run {prepare_command(directory, None)} again"
     kept, reasons = verify(directory, index)
     if reasons:
-        return []
+        return [f"the directory changed since prepare: {shown(item)}; {again}" for item in reasons]
     try:
         manifest = RunManifest.model_validate(load_yaml(kept[RUN_FILE].decode("utf-8")))
         checks = manifest.acceptance.checks_manifest
         digest = next(entry.sha256 for entry in index.files if entry.path == checks)
     except (KeyError, StopIteration, ValueError) as error:
-        return [f"{RUN_FILE}: {explain(error)}"]
-    record, _ = read_scoping(kept, manifest, digest)
+        return [f"{RUN_FILE}: {explain(error)}; {again}"]
+    listed = any(entry.path == SCOPING_FILE for entry in index.files)
+    record, found = read_scoping(kept, manifest, digest, listed)
+    if found["state"] == "other_handoff":
+        return [
+            f"the scoping record does not describe this handoff: {item}"
+            for item in found["reasons"]
+        ]
     return [
         *approval_problems(gross_ceiling(manifest), approved),
         *proof_problems(record, allow_unproven),

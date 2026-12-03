@@ -36,17 +36,37 @@ def api_settings(
     return settings if settings.api_url else None
 
 
+def _repeatable(url: str) -> bool:
+    """Whether the URL can be printed in a command: no userinfo, query or fragment."""
+    try:
+        found = urlsplit(url)
+    except ValueError:
+        return False
+    return "@" not in found.netloc and not found.query and not found.fragment
+
+
 def destination(context: typer.Context, store: Path | None, api_url: str | None) -> dict[str, Any]:
     """Where a submit from this shell goes: the API's host, or a file store's path."""
     settings = api_settings(context, store, api_url)
+    hidden = False
     if store is not None:
         again = ["--store", str(store)]
+    elif api_url and _repeatable(api_url):
+        again = ["--api-url", api_url]
     else:
-        again = ["--api-url", api_url] if api_url else []
+        again, hidden = [], bool(api_url)
     if settings is None or not settings.api_url:
         return {"kind": "store", "path": str(store or default_root()), "flags": again}
-    host = urlsplit(settings.api_url).hostname
-    return {"kind": "api", "host": host or "an address that has no host", "flags": again}
+    try:
+        host = urlsplit(settings.api_url).hostname
+    except ValueError:
+        host = None
+    return {
+        "kind": "api",
+        "host": host or "an address that has no host",
+        "flags": again,
+        "url_hidden": hidden,
+    }
 
 
 def client_for(

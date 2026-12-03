@@ -11,6 +11,7 @@ from typing import Any
 
 import yaml
 
+from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.held_out import held_out_problems
 from relay_cli.repository import repository_problems
 from relay_cli.source import Capture, capture, write_bundle
@@ -46,7 +47,6 @@ from relay_store.gitio import GitError, git
 
 REPORT_FILES = ("preflight.md", "preflight.json")
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
-RUN_APPROVAL_USD = Decimal("25")
 PUBLICATION_LINES = {
     Publication.AUTO_MERGE_AFTER_CHECKS.value: (
         "relay opens the pull request after checks and does not merge it"
@@ -406,7 +406,7 @@ def summarize(result: Prepared) -> dict[str, Any]:
                 for task in manifest.tasks
             ],
             "gross_ceiling_usd": str(total),
-            "needs_run_approval": total > RUN_APPROVAL_USD,
+            "needs_run_approval": over_line(total),
             "publication": manifest.policy.publication.value,
             "sandbox_deployment": manifest.policy.sandbox_deployment_profile,
         }
@@ -468,7 +468,9 @@ def render(report: dict[str, Any]) -> str:
     run = report.get("run")
     if run:
         merge = PUBLICATION_LINES[run["publication"]]
-        approval = " (above $25, needs approval)" if run["needs_run_approval"] else ""
+        approval = (
+            f" (above ${RUN_APPROVAL_USD}, needs approval)" if run["needs_run_approval"] else ""
+        )
         lines += [
             "## Run",
             "",

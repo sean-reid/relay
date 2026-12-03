@@ -232,12 +232,16 @@ def review(
     The screen says where a submit from this shell would go, by the settings submit reads, and
     prints the submit command with the flags it needs. It reads no token and makes no request.
 
-    Exit 0: prepared, current, nothing open. Exit 1: prepared and current, with something the
-    owner has to settle first: a scoping record whose proof did not prove the handoff (submit
-    then needs --allow-unproven), or an open decision in decisions.jsonl, which only follows a
-    hand edit of the decisions, the index and preflight.json together. Exit 2: not prepared,
-    changed since prepare, built from another repository than --repo, refused by the store's
-    checks, or unreadable; no screen is printed, only why, and any open decisions.
+    Exit 0: prepared, current, and a submit needs no flag beyond the ones for the store. Exit 1:
+    prepared and current, with something the owner has to settle before a submit: the gross
+    ceiling is over the approval line (status needs_approval, submit needs --approve-ceiling),
+    the scoping record's proof did not prove the handoff (status unproven, submit needs
+    --allow-unproven), or an open decision in decisions.jsonl (status blocked; prepare never
+    leaves an index beside one, so this follows only a hand edit). When more than one applies
+    the screen states each, the status is the first of blocked, needs_approval, unproven, and
+    "settle" in --json lists them all. Exit 2: not prepared, changed since prepare, built from
+    another repository than --repo, refused by the store's checks, or unreadable; no screen is
+    printed, only why, and any open decisions.
     """
     path = absolute(path)
     repo = absolute(repo) if repo is not None else None
@@ -279,6 +283,8 @@ def submit(
     Refused, before anything is stored or sent, when the gross ceiling is over the approval line
     and --approve-ceiling does not equal it, or when the scoping record is not proven and
     --allow-unproven is not given. A handoff with no scoping record is not held to the second.
+    A directory that no longer matches bundle.json is refused; the one exception is the file
+    store, where a replay of a bundle already queued is answered without reading the directory.
     """
     path = absolute(path)
     store = absolute(store) if store is not None else None
