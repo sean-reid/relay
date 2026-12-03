@@ -593,3 +593,46 @@ def test_a_handoff_proved_without_allow_unproven_shows_strong_and_adequate(
     assert "  strength: adequate, " in output
     assert "0 weak or unproven tasks" in output
     assert "tiers chosen: 2 by owner, 0 by default, 0 by advice" in output
+
+
+def escalating(out: Path, pool: str, task: str) -> None:
+    run = load_yaml((out / "run.yaml").read_text())
+    run["execution"]["escalation"] = {"to": "top-code@1", "task_budget_usd": task}
+    run["budget"]["escalation_model_usd"] = pool
+    (out / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+
+
+@pytest.mark.parametrize(
+    ("pool", "ceiling", "over"),
+    [("12.00", "$18.00", "not over"), ("20.00", "$26.00", "over")],
+)
+def test_the_review_screen_counts_the_escalation_pool_in_the_ceiling_and_shows_it(
+    repo: Repo, tmp_path: Path, pool: str, ceiling: str, over: str
+) -> None:
+    slice_repo(repo)
+    out = make(repo, tmp_path)
+    escalating(out, pool, "10.00")
+    prepare(repo, out)
+    code, output = agentctl("review", str(out), "--repo", str(repo.root))
+    assert code == 0, output
+    lines = output.splitlines()
+    shown = f"escalation pool ${pool} for top-code@1, $10.00 per task"
+    assert any(line.strip() == shown for line in lines)
+    assert f"gross ceiling {ceiling}, {over} the $25 approval line" in output
+    code, document = agentctl("review", str(out), "--repo", str(repo.root), "--json")
+    assert code == 0, document
+    money = json.loads(document)["money"]
+    assert money["gross_ceiling_usd"] == ceiling.removeprefix("$")
+    assert money["over_approval_line"] is (over == "over")
+    assert money["escalation"] == {"pool_usd": pool, "to": "top-code@1", "task_budget_usd": "10.00"}
+    assert f"ceiling {ceiling}" in output
+
+
+def test_the_review_screen_of_a_handoff_without_the_block_has_no_pool_line(
+    prepared: Path, repo: Repo
+) -> None:
+    code, output = agentctl("review", str(prepared), "--repo", str(repo.root))
+    assert code == 0, output
+    assert "escalation pool" not in output
+    code, document = agentctl("review", str(prepared), "--repo", str(repo.root), "--json")
+    assert "escalation" not in json.loads(document)["money"]

@@ -5,7 +5,13 @@ from pathlib import Path
 from typing import Any
 
 from relay_cli.bundle_read import plain, read_text, verify
-from relay_cli.prepare import RUN_APPROVAL_USD, acceptance_warnings, added_files, manifest_warnings
+from relay_cli.prepare import (
+    RUN_APPROVAL_USD,
+    acceptance_warnings,
+    added_files,
+    escalation_money,
+    manifest_warnings,
+)
 from relay_cli.text import shown
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.bundle import (
@@ -163,15 +169,19 @@ def _task(
 
 def _money(manifest: RunManifest) -> dict[str, Any]:
     budget = manifest.budget
-    return {
+    ceiling = budget.gross_ceiling_usd
+    money: dict[str, Any] = {
         "model_usd": str(budget.model_usd),
         "verification_reserve_usd": str(budget.verification_model_reserve_usd),
         "compute_usd": str(budget.compute_usd),
         "other_usd": str(budget.other_usd),
-        "gross_ceiling_usd": str(budget.total_usd),
+        "gross_ceiling_usd": str(ceiling),
         "approval_line_usd": str(RUN_APPROVAL_USD),
-        "over_approval_line": budget.total_usd > RUN_APPROVAL_USD,
+        "over_approval_line": ceiling > RUN_APPROVAL_USD,
     }
+    if pool := escalation_money(manifest):
+        money["escalation"] = pool
+    return money
 
 
 def _choices(tasks: list[dict[str, Any]]) -> dict[str, int] | None:

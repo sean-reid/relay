@@ -87,7 +87,9 @@ class Budget(Contract):
     @property
     def gross_ceiling_usd(self) -> Decimal:
         """The most the run can cost: its total plus the escalation pool, which the total does not hold."""
-        return self.total_usd + (self.escalation_model_usd or Decimal(0))
+        if self.escalation_model_usd is None:
+            return self.total_usd
+        return self.total_usd + self.escalation_model_usd
 
     @model_validator(mode="after")
     def _parts_fit(self) -> Self:

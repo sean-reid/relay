@@ -97,7 +97,15 @@ def _money(money: dict[str, Any]) -> list[str]:
     ceiling = (
         f"gross ceiling ${money['gross_ceiling_usd']}, {over} the ${money['approval_line_usd']}"
     )
-    return [*_wrap(line, INDENT, INDENT * 2), f"{INDENT}{ceiling} approval line"]
+    pool = money.get("escalation")
+    pooled = (
+        [
+            f"{INDENT}escalation pool ${pool['pool_usd']} for {pool['to']}, ${pool['task_budget_usd']} per task"
+        ]
+        if pool
+        else []
+    )
+    return [*_wrap(line, INDENT, INDENT * 2), *pooled, f"{INDENT}{ceiling} approval line"]
 
 
 def _sandbox(profile: str | None) -> str:
