@@ -105,7 +105,7 @@ def test_files_changed_since_prepare_are_refused(prepared: Path, store: LocalSto
     assert result.exit_code == 1
     assert "problem: acceptance.json was removed after the bundle was prepared" in result.output
     assert "problem: brief.md changed after the bundle was prepared" in result.output
-    assert "nothing was queued; run agentctl prepare again" in result.output
+    assert f"nothing was queued; run agentctl prepare {prepared} --repo REPO again" in result.output
     assert _runs(store) == []
     assert not (store.root / "inputs").exists()
     assert not any((store.root / "uploads").iterdir())

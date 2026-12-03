@@ -89,7 +89,7 @@ def proved(repo: Repo, out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[
 def fits(output: str, directory: Path) -> bool:
     """No line is past the width, except one that holds a path, which is not cut."""
     return all(
-        len(line) <= WIDTH or str(directory) in line or "local store at" in line
+        len(line) <= WIDTH or str(directory) in line or len(line.split()) == 1
         for line in output.splitlines()
     )
 
