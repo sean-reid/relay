@@ -12,7 +12,7 @@ from rig_fixture import INSTANCE, Rig
 
 ROOT = Path(__file__).resolve().parents[3]
 POLICY = ROOT / "infra" / "platform" / "worker_lifecycle.tf"
-MANIFEST_KEY = re.compile(r"^inputs/[0-9a-f]{64}/manifest\.json$")
+INPUT_KEY = re.compile(r"^inputs/[0-9a-f]{64}/(manifest|bundle)\.json$")
 TRANSACTED = {
     "Put": "dynamodb:PutItem",
     "Update": "dynamodb:UpdateItem",
@@ -54,7 +54,7 @@ def actions_of(name: str, params: dict[str, Any]) -> set[str]:
             assert item[kind]["Item"]["pk"] == {"S": "LIFECYCLE"}
         return found
     if name in ("GetObject", "HeadObject"):
-        assert MANIFEST_KEY.match(params["Key"]), params["Key"]
+        assert INPUT_KEY.match(params["Key"]), params["Key"]
     if name == "PutItem":
         assert params["Item"]["pk"] == {"S": "LIFECYCLE"}
     return {SERVICE[name]}

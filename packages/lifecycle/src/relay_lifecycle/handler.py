@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -112,8 +113,8 @@ def _tick(
         raise late
     with request_budget(min(STORE_SECONDS, spare)):
         record, trust = _record(store, problems)
-        views, acts = _store(store, instance, record, now, problems)
-    decision = decide(instance, record, views, acts, limit, now)
+        views, acts, refused = _store(store, instance, record, now, problems)
+    decision = decide(instance, record, views, acts, limit, now, refused)
     notice = decision.notice if trust == "ok" else None
     started, refusal = False, None
     if decision.start:
@@ -131,6 +132,7 @@ def _tick(
             text = f"relay worker could not be started: EC2 refused with {refusal}."
             notice = failed_start(record, refusal or "unknown", text, now)
     facts = _facts(source, instance_id, instance, decision, record, views, limit, now)
+    facts["refused"] = list(refused)
     facts |= {
         "started": started,
         "start_error": refusal,
@@ -168,25 +170,45 @@ def _store(
     record: LifecycleRecord | None,
     now: datetime,
     problems: list[Exception],
-) -> tuple[StoreViews | None, dict[str, datetime | None]]:
-    """The views the decision needs, or None. A store that cannot be read gives an incomplete
-    listing, which reads as work."""
+) -> tuple[StoreViews | None, dict[str, datetime | None], tuple[str, ...]]:
+    """The views the decision needs, or None, the owner's acts, and the runs whose manifest was
+    refused. A store that cannot be read gives an incomplete listing, which reads as work."""
     if not needs_views(instance, record, now):
-        return None, {}
+        return None, {}, ()
+    store.inputs.refused.clear()
     try:
-        views = store_views(store.records, store.inputs, store.control, now)
+        found = store_views(store.records, store.inputs, store.control, now)
     except FAILURES as error:
         _log_problem("store", error)
         problems.append(error)
-        return StoreViews((), NOT_HELD, listed=False), {}
+        return StoreViews((), NOT_HELD, listed=False), {}, ()
+    views, refused = _without_refused(store, found)
     if record is None or record.sleep is None:
-        return views, {}
+        return views, {}, refused
     try:
-        return views, newest_owner_acts(store.records, store.control, record.sleep, views, now)
+        acts = newest_owner_acts(store.records, store.control, record.sleep, views, now)
     except FAILURES as error:
         _log_problem("owner acts", error)
         problems.append(error)
-        return views, {}
+        acts = {}
+    return views, acts, refused
+
+
+def _without_refused(store: Store, views: StoreViews) -> tuple[StoreViews, tuple[str, ...]]:
+    """Move the runs whose manifest failed its check out of `damaged`: they are not work, and
+    nothing about them is believed."""
+    if not store.inputs.refused:
+        return views, ()
+    refused: list[str] = []
+    damaged: list[str] = []
+    for run_id in views.damaged:
+        try:
+            revision = store.records.run(run_id).input_revision
+        except FAILURES:
+            damaged.append(run_id)
+            continue
+        (refused if revision in store.inputs.refused else damaged).append(run_id)
+    return replace(views, damaged=tuple(damaged)), tuple(refused)
 
 
 def _tell(aws: Aws, store: Store, topic: str, notice: Notice | None, now: datetime) -> None:

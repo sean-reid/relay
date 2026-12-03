@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from relay_domain.bundle import INDEX_FILE
+from relay_domain.hashing import manifest_hash
 from relay_domain.manifest import RunManifest
 from relay_lifecycle.deadline import clamp_read_timeout
 from relay_store.backend import BUCKET, DYNAMODB_ENDPOINT, S3_ENDPOINT, TABLE, endpoint_override
@@ -17,32 +19,71 @@ from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
 from relay_store.dynamo_lifecycle import DynamoLifecycle
-from relay_store.errors import StoreError, StoreUnavailableError
+from relay_store.errors import StoreError, StoreUnavailableError, UnknownInputsError
 from relay_store.lifecycle import LifecycleRecords
 from relay_store.local import MANIFEST_FILE
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
-from relay_store.s3_uploads import inputs_prefix, require_hash
+from relay_store.s3_errors import ObjectMissingError
+from relay_store.s3_uploads import inputs_prefix, parse_index, require_hash
 
 LIMITS = Limits(connect=1, read=3, attempts=1)
 CALL_SECONDS = 5.0
 
 
-class ManifestInputs(S3Inputs):
-    """Inputs that read a revision's manifest and nothing else under it.
+class ManifestRefusedError(StoreError):
+    """A manifest that does not match the bundle index its revision was kept with."""
 
-    `manifest` skips the bundle index and the check of the manifest against it, since the role
-    this runs under can read `inputs/*/manifest.json` only. No other method is used.
+
+class ManifestInputs(S3Inputs):
+    """Inputs that read a revision's index and manifest and nothing else under it.
+
+    `manifest` believes a manifest only when the revision's index describes that revision and
+    records the manifest's hash. A revision that fails is added to `refused`. No other method is
+    used.
     """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.refused: set[str] = set()
 
     def manifest(self, content_sha256: str) -> RunManifest:
         require_hash(content_sha256)
-        with self._objects.bounded():
-            data = self._objects.get(inputs_prefix(content_sha256) + MANIFEST_FILE)
         try:
-            return RunManifest.model_validate_json(data)
+            return self._checked(content_sha256)
+        except ManifestRefusedError:
+            self.refused.add(content_sha256)
+            raise
+
+    def _checked(self, content_sha256: str) -> RunManifest:
+        kept = inputs_prefix(content_sha256)
+        with self._objects.bounded():
+            held = self._objects.read(kept + INDEX_FILE)
+            if held is None:
+                raise UnknownInputsError(f"no inputs {content_sha256}")
+            try:
+                index = parse_index(held)
+            except StoreError as error:
+                raise ManifestRefusedError(
+                    f"the index under {content_sha256} is damaged"
+                ) from error
+            if index.content_sha256 != content_sha256:
+                raise ManifestRefusedError(f"the index under {content_sha256} describes others")
+            try:
+                data = self._objects.get(kept + MANIFEST_FILE)
+            except ObjectMissingError as error:
+                raise ManifestRefusedError(
+                    f"the manifest under {content_sha256} is gone"
+                ) from error
+        try:
+            manifest = RunManifest.model_validate_json(data)
         except ValueError as error:
-            raise StoreError(f"the manifest under {content_sha256} is damaged") from error
+            raise ManifestRefusedError(f"the manifest under {content_sha256} is damaged") from error
+        if manifest_hash(manifest) != index.manifest_sha256:
+            raise ManifestRefusedError(
+                f"the manifest under {content_sha256} is not the indexed one"
+            )
+        return manifest
 
 
 def _within_budget(**_: object) -> None:
