@@ -1,7 +1,7 @@
 """Task, attempt, and candidate records, and the versioned move every record makes."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Literal, overload
 from uuid import UUID
 
 from pydantic import Field
@@ -70,7 +70,11 @@ class AttemptRecord(Contract):
     updated_at: UtcDatetime
 
 
-def attempt_route_policy(attempt: AttemptRecord, task_policy: str) -> str:
+@overload
+def attempt_route_policy(attempt: AttemptRecord, task_policy: str) -> str: ...
+@overload
+def attempt_route_policy(attempt: AttemptRecord, task_policy: str | None) -> str | None: ...
+def attempt_route_policy(attempt: AttemptRecord, task_policy: str | None) -> str | None:
     """The policy the attempt ran under: its own, else its task's manifest policy."""
     return attempt.route_policy or task_policy
 

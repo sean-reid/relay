@@ -40,7 +40,7 @@ def run_decisions(stores: Services, run: RunRecord) -> list[Dated]:
                 "attempt_id": attempt.attempt_id,
                 "number": attempt.number,
                 "state": attempt.state.value,
-                "route_policy": policy and attempt_route_policy(attempt, policy),
+                "route_policy": attempt_route_policy(attempt, policy),
                 "model": used["model"],
                 "effort": used["effort"],
                 "chosen_by": CHOSEN_BY,

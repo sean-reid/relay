@@ -119,3 +119,5 @@ def test_an_attempt_is_reported_under_its_own_policy_before_its_tasks() -> None:
     assert attempt_route_policy(bare, "standard-code@1") == "standard-code@1"
     own = bare.model_copy(update={"route_policy": "top-code@1"})
     assert attempt_route_policy(own, "standard-code@1") == "top-code@1"
+    assert attempt_route_policy(own, None) == "top-code@1"
+    assert attempt_route_policy(bare, None) is None
