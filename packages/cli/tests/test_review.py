@@ -87,8 +87,11 @@ def proved(repo: Repo, out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[
 
 
 def fits(output: str, directory: Path) -> bool:
-    """No line is past the width, except one that holds the directory's path, which is not cut."""
-    return all(len(line) <= WIDTH or str(directory) in line for line in output.splitlines())
+    """No line is past the width, except one that holds a path, which is not cut."""
+    return all(
+        len(line) <= WIDTH or str(directory) in line or "local store at" in line
+        for line in output.splitlines()
+    )
 
 
 def headings(output: str) -> list[str]:
@@ -249,7 +252,8 @@ def test_json_and_text_come_from_one_structure(prepared: Path, repo: Repo) -> No
     code, printed = agentctl("review", str(prepared), "--json")
     document = json.loads(printed)
     assert code == document["exit_code"] == 0
-    assert document == json.loads(json.dumps(build(prepared)))
+    destination = json.loads(printed)["where"]["destination"]
+    assert document == json.loads(json.dumps(build(prepared, None, destination)))
     assert render(document) == agentctl("review", str(prepared))[1]
     assert set(document) >= {
         "schema_version",

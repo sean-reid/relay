@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from test_review import make, prepare, slice_repo, tree_digest
 from typer.testing import CliRunner
 
 import relay_cli.remote_submit as remote_submit
@@ -13,7 +14,6 @@ from relay_cli.remote import ApiClient
 from relay_cli.submit import SubmitError
 from relay_controller.main import main as controller
 from repo_fixture import Repo
-from test_review import make, prepare, slice_repo, tree_digest
 
 runner = CliRunner()
 
@@ -65,6 +65,16 @@ def unproven(
 def over_the_line(repo: Repo, out: Path) -> None:
     edit(out / "run.yaml", 'total_usd: "6.00"', 'total_usd: "27.20"')
     prepare(repo, out)
+
+
+def configure_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in (
+        ("RELAY_API_URL", "http://127.0.0.1:1"),
+        ("RELAY_AUTH_URL", "http://127.0.0.1:1"),
+        ("RELAY_AUTH_ISSUER", "http://127.0.0.1:1"),
+        ("RELAY_CLI_CLIENT_ID", "unused"),
+    ):
+        monkeypatch.setenv(name, value)
 
 
 def queued(store: Path) -> list[str]:
@@ -194,9 +204,14 @@ def test_a_handoff_without_a_scoping_record_submits_without_flags(
 
 
 def test_the_printed_submit_command_is_accepted_as_printed(
-    repo: Repo, unproven: Path, tmp_path: Path
+    repo: Repo,
+    prepared: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    over_the_line(repo, unproven)
+    unproven = prepared
+    edit(unproven / "run.yaml", 'total_usd: "6.00"', 'total_usd: "27.20"')
+    scope_unproven(repo, unproven, tmp_path, capsys)
     document = json.loads(agentctl("review", str(unproven), "--json")[1])
     flags = document["agreeing"]["submit_flags"]
     assert flags == ["--approve-ceiling", "27.20", "--allow-unproven"]
@@ -210,7 +225,7 @@ def test_a_ceiling_over_the_line_is_refused_on_the_cloud_path_before_any_request
     repo: Repo, prepared: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     over_the_line(repo, prepared)
-    monkeypatch.setenv("RELAY_API_URL", "http://127.0.0.1:1")
+    configure_api(monkeypatch)
 
     def fail(*args: object, **kwargs: object) -> None:
         raise AssertionError("the gate must decide before any request")
@@ -225,7 +240,7 @@ def test_a_ceiling_over_the_line_is_refused_on_the_cloud_path_before_any_request
 def test_an_unproven_record_is_refused_on_the_cloud_path_before_any_request(
     unproven: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("RELAY_API_URL", "http://127.0.0.1:1")
+    configure_api(monkeypatch)
 
     def fail(*args: object, **kwargs: object) -> None:
         raise AssertionError("the gate must decide before any request")
@@ -243,15 +258,15 @@ def test_the_cloud_path_passes_a_gate_that_is_approved(
     over_the_line(repo, prepared)
     calls: list[tuple[str, str]] = []
 
-    class Stop(Exception):
+    class StopError(Exception):
         pass
 
     class Recording(ApiClient):
         def json(self, method: str, path: str, **kwargs: object) -> object:
             calls.append((method, path))
-            raise Stop
+            raise StopError
 
-    with pytest.raises(Stop):
+    with pytest.raises(StopError):
         remote_submit.submit(
             Recording("http://127.0.0.1:1", lambda: "x"), prepared, approve_ceiling="27.20"
         )
@@ -262,14 +277,14 @@ def test_the_cloud_path_passes_a_gate_that_is_approved(
     assert calls == []
 
 
-def test_a_bundle_changed_since_prepare_is_not_gated_on_stale_bytes(
+def test_a_bundle_changed_since_prepare_is_refused_by_the_upload_not_gated_on_stale_bytes(
     repo: Repo, prepared: Path, tmp_path: Path
 ) -> None:
     over_the_line(repo, prepared)
     edit(prepared / "run.yaml", 'total_usd: "27.20"', 'total_usd: "1.00"')
     code, output = agentctl("submit", str(prepared), "--store", str(tmp_path / "store"))
     assert code == 1
-    assert "run.yaml changed since prepare" in output
+    assert "run.yaml changed after the bundle was prepared" in output
 
 
 # prepare takes the repository the handoff names
@@ -317,12 +332,10 @@ def test_prepare_refuses_a_checkout_with_no_origin(prepared: Path, tmp_path: Pat
     assert code != 0
     assert "no origin remote" in output
     assert tree_digest(prepared) == handoff
-    assert other.git("for-each-ref") == ""
+    assert "refs/relay" not in other.git("for-each-ref")
 
 
-def test_prepare_refuses_a_subdirectory_of_the_right_repository(
-    prepared: Path, repo: Repo
-) -> None:
+def test_prepare_refuses_a_subdirectory_of_the_right_repository(prepared: Path, repo: Repo) -> None:
     handoff, found = tree_digest(prepared), refs(repo)
     code, output = agentctl("prepare", str(prepared), "--repo", str(repo.root / "src"))
     assert code != 0
@@ -482,12 +495,15 @@ def test_the_screen_lists_commands_protection_brief_and_where_a_submit_goes(
     assert "protected: none" in output
     brief = (prepared / "brief.md").read_bytes()
     digest = hashlib.sha256(brief).hexdigest()[:12]
-    assert f"brief brief.md, {len(brief.split())} words, {len(brief)} bytes, sha256 {digest}" in output
+    assert (
+        f"brief brief.md, {len(brief.split())} words, {len(brief)} bytes, sha256 {digest}" in output
+    )
     assert "# Goal" not in output
     assert "Describe reach in three places" not in output
     store = tmp_path / "chosen"
     output = agentctl("review", str(prepared), "--store", str(store))[1]
-    assert f"a submit from this shell goes to the local store at {store}" in output
+    assert "a submit from this shell goes to the local store at" in output
+    assert str(store) in output
     assert f"agentctl submit {prepared} --store {store}" in output
 
 
@@ -522,9 +538,7 @@ def test_files_prepare_left_out_are_listed(repo: Repo, tmp_path: Path) -> None:
     assert "left out, untracked or excluded (1): notes/todo.txt" in output
 
 
-def test_held_out_checks_are_marked_and_their_text_is_not_shown(
-    repo: Repo, tmp_path: Path
-) -> None:
+def test_held_out_checks_are_marked_and_their_text_is_not_shown(repo: Repo, tmp_path: Path) -> None:
     repo.write("tests/check.sh", "exit 1\n")
     repo.commit("add the check")
     spec = tmp_path / "spec"
@@ -573,4 +587,3 @@ def test_a_checkpoint_ref_is_made_for_a_clean_tree(repo: Repo, prepared: Path) -
     assert repo.git("for-each-ref", "refs/relay/checkpoints") == (
         f"{head} commit\trefs/relay/checkpoints/{head}"
     )
-

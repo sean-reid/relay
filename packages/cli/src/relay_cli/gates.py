@@ -116,10 +116,14 @@ def flags(ceiling: Decimal, record: ScopingRecord | None) -> str:
 def gate_problems(
     directory: Path, index: BundleIndex, approved: str | None, allow_unproven: bool
 ) -> list[str]:
-    """Why a submit of this directory is refused, decided on the bytes the index lists."""
+    """Why a submit of this directory is refused, decided on the bytes the index lists.
+
+    A directory that no longer matches its index has no bytes to decide on; the upload refuses
+    it, since the store holds every listed file to its hash.
+    """
     kept, reasons = verify(directory, index)
     if reasons:
-        return reasons
+        return []
     try:
         manifest = RunManifest.model_validate(load_yaml(kept[RUN_FILE].decode("utf-8")))
         checks = manifest.acceptance.checks_manifest

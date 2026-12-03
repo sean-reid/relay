@@ -369,6 +369,7 @@ def test_a_secret_is_never_context(origin: Repo, tmp_path: Path) -> None:
 
 
 def test_a_checkout_without_origin_is_refused(repo: Repo, tmp_path: Path) -> None:
+    repo.git("remote", "remove", "origin")
     out, result = run_init(tmp_path, repo)
     assert result.problems == ["the checkout has no origin remote to take the repository from"]
     assert not out.exists()
