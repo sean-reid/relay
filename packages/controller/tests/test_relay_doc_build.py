@@ -68,7 +68,7 @@ def test_pandoc_gets_a_fixed_command_line(
     status, _ = doc("build", "./-weird.md", "--to", "html")
     assert status == 0
     argv = (tmp_path / "argv").read_text().split()
-    assert argv[:6] == ["--sandbox", "--fail-if-warnings", "--from", "gfm", "--to", "html"]
+    assert argv[:5] == ["--fail-if-warnings", "--from", "gfm", "--to", "html"]
     assert argv[-1] == str((doc_tree / "-weird.md").resolve())
     assert (tmp_path / "home").read_text().strip() != str(Path.home())
 

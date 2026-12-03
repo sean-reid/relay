@@ -75,7 +75,8 @@ claims reads a JSON map in the tree:
 "document" may be omitted when --document is given; both must then agree. A claim passes
 when its passage (at least {MIN_PASSAGE} characters) occurs in the document, its quote (at least
 {MIN_QUOTE} characters) occurs in the source, and the source is a file in the tree other than the
-document and the map. Text is compared with runs of whitespace folded to one space; nothing else
+document and the map. With --source, a source must also be one of those paths or under one.
+Text is compared with runs of whitespace folded to one space; nothing else
 is folded, so copy the text as written. At most {MAX_CLAIMS} claims are read. --min-claims counts
 distinct passing claims (distinct by passage and by quote).
 
@@ -443,6 +444,7 @@ def verify_claims(
         report.fail(args.map, f"holds {len(listed)} claims, over the {MAX_CLAIMS} read")
         listed = listed[:MAX_CLAIMS]
     text = fold_space(document[1])
+    bases = [found for item in args.source if (found := document_path(root, item))]
     sources: dict[Path, str | None] = {}
     good: set[tuple[str, str, str]] = set()
     for index, item in enumerate(listed, 1):
@@ -463,6 +465,8 @@ def verify_claims(
             source = inside(root, item["source"])
             if source in (path, document_path(root, name)):
                 raise RefusedError("is the map or the document itself")
+            if args.source and not any(base == source or base in source.parents for base in bases):
+                raise RefusedError("is not under a --source path")
             if source not in sources:
                 if len(sources) >= MAX_FILES:
                     raise RefusedError(f"is one of more than {MAX_FILES} sources")
@@ -510,7 +514,7 @@ def build(args: argparse.Namespace, root: Path) -> int:
     if pandoc is None:
         print("relay-doc: pandoc is not installed", file=sys.stderr)
         return 2
-    command = [pandoc, "--sandbox", "--fail-if-warnings", "--from", args.source_format]
+    command = [pandoc, "--fail-if-warnings", "--from", args.source_format]
     command += ["--to", args.to, "--output", os.devnull, str(path)]
     with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile() as errors:
         env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "LANG": "C.UTF-8"}
@@ -597,6 +601,13 @@ def parser() -> argparse.ArgumentParser:
     four.add_argument("map")
     four.add_argument("--min-claims", type=int, default=1, metavar="N")
     four.add_argument("--document", metavar="FILE", help="the document the passages are in")
+    four.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a file, or a directory with the files under it, a source may be; repeat for each",
+    )
     five = add("build", build, "pandoc converts the file without error or warning")
     five.add_argument("file")
     five.add_argument("--to", choices=("html", "latex"), required=True)

@@ -4,13 +4,13 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends gcc g++ make libc6-dev git pandoc \
     && rm -rf /var/lib/apt/lists/*
 
-COPY relay_doc.py /usr/local/bin/relay-doc
-
-RUN chmod 0755 /usr/local/bin/relay-doc \
-    && pip install --no-cache-dir pytest==9.2.0 claude-agent-sdk==0.2.189 \
+RUN pip install --no-cache-dir pytest==9.2.0 claude-agent-sdk==0.2.189 \
     && useradd --uid 1000 --create-home --shell /bin/sh sandbox \
     && mkdir /work \
     && chown sandbox:sandbox /work
+
+COPY relay_doc.py /usr/local/bin/relay-doc
+RUN chmod 0755 /usr/local/bin/relay-doc
 
 USER sandbox
 WORKDIR /work

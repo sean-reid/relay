@@ -172,3 +172,27 @@ def test_a_negative_minimum_is_a_usage_error(doc: Run, flag: list[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         doc("claims", "claims.json", *flag)
     assert stopped.value.code == 2
+
+
+def test_source_paths_limit_where_a_quote_may_come_from(doc: Run, doc_tree: Path) -> None:
+    setup(doc_tree)
+    write(doc_tree, "docs/note.md", SOURCE)
+    base = ["claims", "claims.json", "--document", "doc.md"]
+    assert doc(*base, "--source", "src")[0] == 0
+    assert doc(*base, "--source", "src/queue.txt", "--source", "lib")[0] == 0
+    write(doc_tree, "claims.json", claim_map(PASSAGE, QUOTE, "docs/note.md"))
+    status, out = doc(*base, "--source", "src")
+    assert (status, "is not under a --source path" in out) == (1, True)
+    assert doc(*base)[0] == 0
+    status, out = doc(*base, "--source", "sr")
+    assert (status, "is not under a --source path" in out) == (1, True)
+
+
+def test_the_help_says_what_the_check_cannot_show(capsys: pytest.CaptureFixture[str]) -> None:
+    import relay_doc
+
+    with pytest.raises(SystemExit) as stopped:
+        relay_doc.main(["claims", "--help"])
+    assert stopped.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "cannot show that the source supports the claim's meaning" in text
