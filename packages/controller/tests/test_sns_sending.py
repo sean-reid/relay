@@ -143,7 +143,7 @@ def count_publishes(rig: Rig) -> list[int]:
     return calls
 
 
-def test_a_notice_that_keeps_failing_is_dropped_thirty_minutes_after_its_first_try(
+def test_a_notice_whose_tries_span_thirty_minutes_is_dropped(
     rig: Rig,
 ) -> None:
     due = [message(1)]
@@ -156,7 +156,7 @@ def test_a_notice_that_keeps_failing_is_dropped_thirty_minutes_after_its_first_t
             rig.now += timedelta(minutes=1)
     assert rig.sender.settled(due)
     assert START + timedelta(minutes=30) <= rig.now < START + timedelta(minutes=32)
-    assert len(calls) == 5
+    assert len(calls) == 6
     assert len([said for said in rig.said if "undeliverable" in said]) == 1
 
 

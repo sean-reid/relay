@@ -53,7 +53,7 @@ class Sender:
 
     At most `PER_CYCLE` sends a cycle, urgent first and then oldest. A failure that may pass backs
     every send off in memory, for the service's `retry_after` or a doubling wait, until the message
-    has failed `MAX_TRIES` times or `MAX_TRYING` after its first try, when it is dropped as
+    has failed `MAX_TRIES` times or its tries span `MAX_TRYING`, when it is dropped as
     undeliverable. A refusal closes that one message for good;`REFUSALS_IN_A_ROW` with no send accepted between them stop sending
     for the process and write one notice. At most `PER_WINDOW` messages in ten minutes and
     `PER_DAY` in a day go out, counted from this process's sends alone since the outbox lists no
@@ -181,14 +181,17 @@ class Sender:
         if delivery.state is not DeliveryState.FAILED or delivery.error == REFUSED:
             self._closed.add(message.key)
             return False
-        if self._exhausted(delivery, now):
+        if self._exhausted(delivery):
             self._give_up(message.key, delivery)
             return False
         return delivery.last_tried_at + wait_after(delivery.tries) <= now
 
     @staticmethod
-    def _exhausted(delivery: Delivery, now: datetime) -> bool:
-        return delivery.tries >= MAX_TRIES or now - delivery.first_tried_at >= MAX_TRYING
+    def _exhausted(delivery: Delivery) -> bool:
+        return (
+            delivery.tries >= MAX_TRIES
+            or delivery.last_tried_at - delivery.first_tried_at >= MAX_TRYING
+        )
 
     def _give_up(self, key: str, delivery: Delivery) -> None:
         self._closed.add(key)
@@ -249,7 +252,7 @@ class Sender:
         except DamagedOutboxError:
             self._skip(message.key)
         else:
-            if not refused and self._exhausted(kept, now):
+            if not refused and self._exhausted(kept):
                 self._give_up(message.key, kept)
         return refused and not self._stopped
 
