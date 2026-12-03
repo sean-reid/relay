@@ -5,6 +5,7 @@ import importlib.util
 import sys
 import types
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -13,13 +14,15 @@ import pytest
 from scripted import ScriptedSandbox, writes
 
 from bundle_fixture import file_evidence, seam
-from relay_controller.environments import Sandboxes, sandbox_of
+from relay_controller.environments import ENVIRONMENTS, Sandboxes, sandbox_of
 from relay_controller.worker import Assignment
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import TaskKind
 from relay_domain.runs import RunRecord
 from relay_store.local import LocalStore
 from relay_worker import SdkWorker
+from relay_worker import run as run_module
+from relay_worker.loop_main import make_sandboxes
 from relay_worker.models import AssignmentFile
 from relay_worker.run import RefusedError, work_run
 
@@ -30,7 +33,15 @@ AGENT_MAIN = Path(__file__).parents[1] / "src" / "relay_worker" / "agent_main.py
 def agent_prompt(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], str]:
     """`prompt` from the real agent_main.py, with a stand-in for the SDK it imports."""
     stub = types.ModuleType("claude_agent_sdk")
-    for name in ("ClaudeAgentOptions", "ResultMessage", "SystemMessage", "query"):
+    for name in (
+        "AssistantMessage",
+        "ClaudeAgentOptions",
+        "ResultMessage",
+        "StreamEvent",
+        "SystemMessage",
+        "TextBlock",
+        "query",
+    ):
         setattr(stub, name, object)
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", stub)
     spec = importlib.util.spec_from_file_location("agent_main_under_test", AGENT_MAIN)
@@ -152,8 +163,7 @@ def stub_run(monkeypatch: pytest.MonkeyPatch, sandbox: Any) -> dict[str, Any]:
     monkeypatch.setattr("relay_worker.run.bind_address", lambda: "172.17.0.1")
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
     monkeypatch.setattr("relay_worker.run.serving", no_gateway)
-    monkeypatch.setattr("relay_worker.run.build_image", lambda: "image")
-    monkeypatch.setattr("relay_worker.run.DockerSandbox", lambda image: sandbox)
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda: Sandboxes(sandbox))
     monkeypatch.setattr("relay_worker.run.carry", stop)
     monkeypatch.setattr(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
@@ -221,3 +231,38 @@ def test_the_environments_of_the_checks_are_built_with_those_of_the_tasks(
             month_limit_usd=Decimal("5"),
         )
     assert asked == [["lean@4.36.0", "shell@project"]]
+
+
+def declare_on_shell(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    declared = {"GOFLAGS": "-mod=mod"}
+    shell = ENVIRONMENTS["shell@project"]
+    monkeypatch.setitem(ENVIRONMENTS, "shell@project", replace(shell, env=declared))
+    return declared
+
+
+def test_the_sandbox_a_run_builds_for_shell_carries_the_variables_the_table_declares(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = run_module.make_sandboxes
+    seen = stub_run(monkeypatch, object())
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", real)
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "image")
+    declared = declare_on_shell(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        work_run(
+            *seam(store),
+            submit_one(),
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("5"),
+        )
+    assert seen["runner"]._sandboxes.get("shell@project")._variables == declared
+
+
+def test_the_sandbox_the_loop_builds_for_shell_carries_the_variables_the_table_declares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("relay_worker.loop_main.build_image", lambda *a: "image")
+    declared = declare_on_shell(monkeypatch)
+    assert make_sandboxes({}).get("shell@project")._variables == declared

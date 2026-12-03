@@ -15,7 +15,7 @@ from bundle_fixture import Bundle
 from cloud_fixtures import _client as dynamodb_client
 from records_fixture import OWNER, T0
 from relay_domain.lifecycle import Alert
-from relay_lifecycle.aws import Aws
+from relay_lifecycle.aws import Aws, bounded
 from relay_lifecycle.connection import Store, open_store
 from relay_lifecycle.handler import INSTANCE_PARAMETER, LIMIT_PARAMETER, TOPIC, tick
 
@@ -138,7 +138,7 @@ def rig(cloud_settings: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> Iter
         TOPIC: TOPIC_ARN,
     }
     store = open_store(environ)
-    ec2, ssm, sns = _client("ec2"), _client("ssm"), _client("sns")
+    ec2, ssm, sns = bounded(_client("ec2")), bounded(_client("ssm")), bounded(_client("sns"))
     stubs = (Stubber(ec2), Stubber(ssm), Stubber(sns))
     made = Rig(store, environ, ec2, ssm, sns, stubs)
     for stub in stubs:

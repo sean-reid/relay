@@ -338,7 +338,7 @@ def test_a_store_that_is_away_for_less_than_the_ttl_does_not_stop_the_loop(
 def one_shot(setup: Setup, monkeypatch: pytest.MonkeyPatch, submit: Callable[..., str]) -> str:
     monkeypatch.setattr("relay_worker.run.available", lambda: True)
     monkeypatch.setattr("relay_worker.run.bind_address", lambda: "127.0.0.1")
-    monkeypatch.setattr("relay_worker.run.build_image", lambda: "relay-python:test")
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "relay-python:test")
 
     @contextlib.contextmanager
     def serving(**options: Any) -> Iterator[Any]:

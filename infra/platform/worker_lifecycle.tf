@@ -84,9 +84,12 @@ data "aws_iam_policy_document" "lifecycle_worker" {
   }
 
   statement {
-    sid       = "ReadInputManifests"
-    actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.data["inputs"].arn}/inputs/*/manifest.json"]
+    sid     = "ReadInputManifests"
+    actions = ["s3:GetObject"]
+    resources = [
+      "${aws_s3_bucket.data["inputs"].arn}/inputs/*/manifest.json",
+      "${aws_s3_bucket.data["inputs"].arn}/inputs/*/bundle.json",
+    ]
   }
 
   statement {

@@ -87,6 +87,11 @@ class SessionFile(Contract):
 
     subtype: str | None = None
     stop_reason: str | None = None
+    is_error: bool | None = None
+    api_error_status: int | None = None
+    responses: int | None = None
+    output_limit_responses: int | None = None
+    text: str = ""
     turns: int | None = None
     total_cost_usd: float | None = None
     usage: dict[str, int] = Field(default_factory=dict)

@@ -134,7 +134,7 @@ def test_a_loop_that_finishes_exits_with_zero_and_gives_the_lock_up(
 def one_shot(monkeypatch: pytest.MonkeyPatch, submit: Callable[..., str]) -> str:
     monkeypatch.setattr("relay_worker.run.available", lambda: True)
     monkeypatch.setattr("relay_worker.run.bind_address", lambda: "127.0.0.1")
-    monkeypatch.setattr("relay_worker.run.build_image", lambda: "relay-python:test")
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "relay-python:test")
 
     @contextlib.contextmanager
     def serving(**options: Any) -> Iterator[Any]:

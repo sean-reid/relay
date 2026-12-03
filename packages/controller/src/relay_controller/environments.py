@@ -1,11 +1,12 @@
 """The environments a task or check names: each selects a sandbox image and its limits."""
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
-from relay_controller.container import DockerSandbox, build_image
+from relay_controller.container import DockerSandbox, build_image, check_variables
 from relay_controller.dockerio import IMAGES
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
@@ -24,11 +25,27 @@ class Environment:
     home_size: str
     max_output_bytes: int = 256 << 20
     build_seconds: int = 1800
+    env: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        check_variables(self.env)
+        object.__setattr__(self, "env", MappingProxyType(dict(self.env)))
+
+
+def declare(name: str, *args: Any, **options: Any) -> Environment:
+    """An environment for the table, a refusal of its variables naming `name`."""
+    try:
+        return Environment(*args, **options)
+    except ValueError as error:
+        raise ValueError(f"the environment {name} is wrong: {error}") from None
 
 
 ENVIRONMENTS: dict[str, Environment] = {
-    "shell@project": Environment(IMAGES / "python", "relay-python", "2g", "512m", "256m"),
-    "lean@4.36.0": Environment(
+    "shell@project": declare(
+        "shell@project", IMAGES / "python", "relay-python", "2g", "512m", "256m"
+    ),
+    "lean@4.36.0": declare(
+        "lean@4.36.0",
         IMAGES / "lean",
         "relay-lean-sandbox",
         "10g",
@@ -76,6 +93,7 @@ class Sandboxes:
                 home_size=spec.home_size,
                 max_bytes=spec.max_output_bytes,
                 labels=self._labels,
+                variables=spec.env,
             )
         return self._built[name]  # type: ignore[no-any-return]
 

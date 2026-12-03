@@ -45,6 +45,9 @@ class Evidence(Contract):
     sdk_usage: dict[str, int] = Field(default_factory=dict)
     stop_reason: str | None = None
     session_subtype: str | None = None
+    responses: int | None = None
+    output_limit_responses: int | None = None
+    session_text: str = ""
     log: str = ""
 
     @property
