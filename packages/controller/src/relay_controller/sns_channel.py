@@ -23,32 +23,18 @@ from relay_domain.pushover import Notice, retry_after_seconds
 
 TOPIC_VARIABLE = "RELAY_NOTICE_TOPIC_ARN"
 _ARN = re.compile(r"arn:aws[a-z-]*:sns:([a-z0-9-]+):[0-9]{12}:[A-Za-z0-9_-]{1,256}")
-# Codes no retry will change: a caller that is not allowed, a topic that is not there, a request
-# or key the service will always refuse. Throttling, 5xx, timeouts, and anything unknown may pass.
+# Codes that mean the request itself is wrong, so sending it again cannot help. Access,
+# credentials, keys, signatures, throttling, and anything unknown may pass.
 _PERMANENT = frozenset(
     {
-        "AccessDenied",
-        "AccessDeniedException",
-        "AuthorizationError",
-        "EndpointDisabled",
-        "InvalidClientTokenId",
         "InvalidParameter",
         "InvalidParameterValue",
-        "InvalidSecurity",
-        "KMSAccessDenied",
-        "KMSDisabled",
-        "KMSInvalidState",
-        "KMSNotFound",
-        "KMSOptInRequired",
         "NotFound",
         "NotFoundException",
-        "SignatureDoesNotMatch",
-        "UnrecognizedClientException",
         "ValidationError",
         "ValidationException",
     }
 )
-_DENIED_STATUS = 403
 _CODE = re.compile(r"[A-Za-z0-9_.]{1,64}")
 
 
@@ -57,7 +43,7 @@ class SnsChannel:
 
     `topic_arn` is the topic's. `dashboard` is the address links point at; without it a message
     goes without one. The outcomes are `PushoverChannel`'s: a notice outside the limits, or a
-    request the topic will always refuse, a denied caller included, is permanent; everything else
+    request the topic will always refuse is permanent; everything else, a denied caller included,
     may pass.
     """
 
@@ -130,9 +116,9 @@ def _refusal(error: ClientError) -> ChannelError:
     given = str(error.response.get("Error", {}).get("Code", ""))
     code = given if _CODE.fullmatch(given) else None
     meta = error.response.get("ResponseMetadata", {})
-    if code in _PERMANENT or meta.get("HTTPStatusCode") == _DENIED_STATUS:
+    if code in _PERMANENT:
         return ChannelError(
-            f"the notice topic refused the message ({code or 'denied'})",
+            f"the notice topic refused the message ({code})",
             permanent=True,
             code=code,
         )

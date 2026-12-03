@@ -408,13 +408,13 @@ class Failing:
         raise self.error
 
 
-def test_a_notice_the_topic_denies_does_not_keep_the_loop_up(shop: Shop, exit_: Exit) -> None:
+def test_a_notice_the_topic_refuses_for_good_does_not_keep_the_loop_up(shop: Shop, exit_: Exit) -> None:
     shop.submit("one")
-    channel = Failing(ChannelError("denied", permanent=True, code="AuthorizationError"))
+    channel = Failing(ChannelError("denied", permanent=True, code="InvalidParameter"))
     assert exit_.loop(channel=channel) == IDLE
     assert channel.tries == 1
     assert elapsed(shop) < 60 + exit_.after + 60
-    assert any("AuthorizationError" in line for line in exit_.said)
+    assert any("InvalidParameter" in line for line in exit_.said)
 
 
 def test_a_notice_that_keeps_failing_holds_the_loop_up_for_half_an_hour_and_no_longer(

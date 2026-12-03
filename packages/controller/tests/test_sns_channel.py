@@ -105,10 +105,9 @@ def test_a_message_outside_the_limits_is_refused_for_good_before_any_publish() -
         "NotFound",
         "InvalidParameter",
         "InvalidParameterValue",
-        "AuthorizationError",
-        "AccessDenied",
-        "AccessDeniedException",
-        "KMSAccessDenied",
+        "NotFoundException",
+        "ValidationError",
+        "ValidationException",
     ],
 )
 def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
@@ -121,13 +120,33 @@ def test_a_refusal_the_topic_will_always_give_will_not_pass(code: str) -> None:
     assert code in str(raised.value)
 
 
-def test_a_403_with_a_code_nobody_listed_is_a_denial() -> None:
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("AuthorizationError", 403),
+        ("AccessDenied", 403),
+        ("AccessDeniedException", 400),
+        ("SomethingNew", 403),
+        ("Throttling", 403),
+        ("ExpiredToken", 400),
+        ("RequestExpired", 400),
+        ("InvalidClientTokenId", 403),
+        ("SignatureDoesNotMatch", 403),
+        ("KMSAccessDenied", 400),
+        ("KMSDisabled", 400),
+        ("EndpointDisabled", 400),
+    ],
+)
+def test_a_denial_or_a_credential_or_key_state_may_pass_and_keeps_its_code(
+    code: str, status: int
+) -> None:
     channel, stubber = topic()
-    stubber.add_client_error("publish", "SomethingNew", "no", 403)
+    stubber.add_client_error("publish", code, "no", status)
     with stubber, pytest.raises(ChannelError) as raised:
         channel.send(failed_run())
-    assert raised.value.permanent
-    assert raised.value.code == "SomethingNew"
+    assert not raised.value.permanent
+    assert raised.value.code == code
+    assert error_word(raised.value) == "ChannelError"
 
 
 def test_what_the_service_says_in_its_code_is_not_carried_unless_it_is_a_name() -> None:
