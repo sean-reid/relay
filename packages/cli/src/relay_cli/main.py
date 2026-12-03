@@ -94,6 +94,9 @@ def init_handoff(
     A check without protected_paths gets the tests and Python config files the commit has when
     it holds out files or the project is Python; init prints a warning when it does. The Python
     markers and these defaults are read at the repository root only.
+
+    A documentation task with a document block (path, sections, word bounds, optionally a claims
+    map and its sources) runs in generic@1 and gets one relay-doc check for each.
     """
     if not spec.is_file():
         typer.echo(f"{spec} is not a file", err=True)
