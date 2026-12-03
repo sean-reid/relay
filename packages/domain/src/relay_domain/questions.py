@@ -104,11 +104,25 @@ def drops(question: Question) -> bool:
     )
 
 
+def is_stop(text: str) -> bool:
+    """Whether `text` is `STOP` apart from case and surrounding whitespace."""
+    return text.strip().casefold() == STOP.casefold()
+
+
+def without_stop(choices: tuple[str, ...]) -> tuple[str, ...]:
+    """The choices that are not a copy of `STOP`."""
+    return tuple(choice for choice in choices if not is_stop(choice))
+
+
 def with_stop(choices: tuple[str, ...]) -> tuple[str, ...]:
-    """The choices with any copy of `STOP` (ignoring case and surrounding space) removed and
-    `STOP` added last."""
-    kept = tuple(choice for choice in choices if choice.strip().casefold() != STOP.casefold())
-    return (*kept, STOP)
+    """The choices with any copy of `STOP` removed and `STOP` added last."""
+    return (*without_stop(choices), STOP)
+
+
+def typed_answer(text: str) -> str:
+    """What an owner's typed answer is sent as: `STOP` when it is that apart from case and
+    surrounding whitespace, else the text as given."""
+    return STOP if is_stop(text) else text
 
 
 def question_id(task_id: str, number: int, position: int) -> str:

@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from relay_domain.questions import Question
+from relay_domain.questions import Question, drops
 from relay_domain.runs import RunRecord
 from relay_domain.states import CARRIED, RunState, TaskState
 from relay_domain.tasks import TaskRecord
@@ -32,18 +32,22 @@ def resumable_in(
     tasks: Iterable[TaskRecord], questions: Iterable[Question], damaged_ids: Iterable[str]
 ) -> tuple[tuple[Question, ...], tuple[str, ...], tuple[tuple[str, str], ...]]:
     """The pending questions of the blocked tasks, the blocked tasks with every question
-    answered, and the damaged questions of blocked tasks."""
+    answered or one answered with a stop, and the damaged questions of blocked tasks.
+
+    A task with a question answered with a stop is resumable at once, and its other questions
+    wait on no one."""
     task_list = tuple(tasks)
     blocked = {task.task_id for task in task_list if task.state is TaskState.BLOCKED}
     asked = [q for q in questions if q.task_id in blocked]
+    stopped = {q.task_id for q in asked if drops(q)}
     damaged = tuple(
         (task_of(question_id), question_id)
         for question_id in damaged_ids
-        if task_of(question_id) in blocked
+        if task_of(question_id) in blocked and task_of(question_id) not in stopped
     )
-    waiting = tuple(question for question in asked if question.pending)
+    waiting = tuple(q for q in asked if q.pending and q.task_id not in stopped)
     stalled = {question.task_id for question in waiting} | {task for task, _ in damaged}
-    return waiting, tuple(sorted({q.task_id for q in asked} - stalled)), damaged
+    return waiting, tuple(sorted(({q.task_id for q in asked} - stalled) | stopped)), damaged
 
 
 def workability_of(

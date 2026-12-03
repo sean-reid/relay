@@ -300,6 +300,25 @@ def test_the_last_choice_of_a_stored_worker_question_stops_the_task(
     assert stored.answer == STOP
 
 
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [
+        ("stop this task\n", STOP),
+        (" STOP THIS TASK ", STOP),
+        ("please stop this task", "please stop this task"),
+    ],
+)
+def test_a_typed_stop_is_stored_as_the_exact_label_and_other_text_as_given(
+    where: Where, typed: str, stored: str
+) -> None:
+    asked = where.ask()
+    code, output = where.run("answer", where.run_id, asked.question_id, typed)
+    assert code == 0
+    assert ("will be failed" in output) is (stored == STOP)
+    (done,) = where.backend.records.questions(where.run_id)
+    assert done.answer == stored
+
+
 def test_a_damaged_question_is_named_on_stderr_and_the_rest_are_listed(where: Where) -> None:
     sound, broken = where.ask(1, 0), where.ask(2, 1)
     damage(where.backend.records, broken)

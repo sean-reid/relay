@@ -16,7 +16,9 @@ from relay_domain.questions import (
     drops,
     question_id,
     raised,
+    typed_answer,
     with_stop,
+    without_stop,
 )
 from relay_domain.results import TaskResult
 
@@ -166,3 +168,27 @@ def test_a_question_at_the_most_choices_a_worker_may_offer_still_holds_the_stop_
 
 def test_a_pending_question_drops_nothing() -> None:
     assert drops(stored().model_copy(update={"asked_by": Asker.CONTROLLER})) is False
+
+
+def test_a_copy_with_a_non_breaking_space_is_removed_and_a_look_alike_stays() -> None:
+    assert with_stop(("A", "\u00a0Stop this task\u00a0")) == ("A", STOP)
+    assert with_stop(("Stop this task!", "A")) == ("Stop this task!", "A", STOP)
+    assert without_stop(("Stop  this task", STOP)) == ("Stop  this task",)
+
+
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        ("stop this task ", STOP),
+        ("STOP THIS TASK\n", STOP),
+        ("\u00a0Stop this task", STOP),
+        (STOP, STOP),
+        ("Please stop this task", "Please stop this task"),
+        ("stop this task.", "stop this task."),
+        ("Drop the task", "Drop the task"),
+    ],
+)
+def test_a_typed_stop_is_sent_as_the_exact_label_and_nothing_else_changes(
+    typed: str, sent: str
+) -> None:
+    assert typed_answer(typed) == sent
