@@ -120,11 +120,11 @@ def read_scanned(log: Path) -> bytes:
         return handle.read(MAX_SCANNED_BYTES)
 
 
-def _matches(pattern: str, output: bytes) -> tuple[list[str], int]:
+def try_matches(pattern: str, output: bytes) -> tuple[list[str], int] | None:
     """Each distinct match of `pattern`, whole, within the first MiB of output, line by line.
 
-    The matcher runs in a child process with a deadline, so a pattern that backtracks
-    without end gives no matches instead of stopping verification.
+    The matcher runs in a child process with a deadline. None means it gave no answer: the
+    pattern backtracked past the deadline or the child failed.
     """
     if not output:
         return [], 0
@@ -142,11 +142,16 @@ def _matches(pattern: str, output: bytes) -> tuple[list[str], int]:
             check=False,
         )
         if done.returncode != 0:
-            return [], 0
+            return None
         shown, left = json.loads(done.stdout)
     except (subprocess.TimeoutExpired, OSError, ValueError):
-        return [], 0
+        return None
     return [str(item) for item in shown], int(left)
+
+
+def matches(pattern: str, output: bytes) -> tuple[list[str], int]:
+    """`try_matches`, where no answer is no matches, so a runaway pattern cannot stop verification."""
+    return try_matches(pattern, output) or ([], 0)
 
 
 def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> str:
@@ -165,7 +170,7 @@ def limited_feedback(check_id: str, pattern: str | None, output: bytes) -> str:
     matches of its feedback pattern, never the output."""
     lines = [f"held-out check {check_id} failed"]
     if pattern is not None:
-        shown, left = _matches(pattern, output)
+        shown, left = matches(pattern, output)
         lines += shown
         if left:
             lines.append(f"and {left} more not shown")

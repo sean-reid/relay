@@ -19,6 +19,7 @@ PREFIXES = {
         "packages/notify/",
         "pyproject.toml",
         "uv.lock",
+        "version.txt",
         "scripts/package-api.sh",
         "scripts/deploy_api.py",
     ),
@@ -26,11 +27,14 @@ PREFIXES = {
 
 
 def needed(paths: Iterable[str]) -> dict[str, bool]:
-    """The parts whose published files these changed paths can alter."""
+    """The parts whose published files these changed paths can alter.
+
+    An entry ending in a slash is a directory; any other entry is one file, matched exactly.
+    """
     found = dict.fromkeys(PREFIXES, False)
     for path in paths:
         for part, prefixes in PREFIXES.items():
-            if path.startswith(prefixes):
+            if any(path.startswith(p) if p.endswith("/") else path == p for p in prefixes):
                 found[part] = True
     return found
 

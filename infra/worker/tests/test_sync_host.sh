@@ -5,7 +5,7 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 sandbox
 
-export RELAY_SBIN=$T/sbin RELAY_LIBDIR=$T/lib RELAY_UNIT_DIR=$T/units RELAY_DROPIN_DIR=$T/dropin
+export RELAY_DATA_MOUNT=$T/mnt RELAY_SBIN=$T/sbin RELAY_LIBDIR=$T/lib RELAY_UNIT_DIR=$T/units RELAY_DROPIN_DIR=$T/dropin
 TREE=$RELAY_DATA/current/infra/worker
 mkdir -p "$(dirname "$TREE")"
 cp -R "$WORKER_DIR" "$TREE"
@@ -52,5 +52,92 @@ check "a release missing a script fails" test $? -ne 0
 rm -rf "$RELAY_DATA/current"
 run
 check "no release tree is a quiet no-op" test $? -eq 0
+
+DEV=$T/dev-data
+touch "$DEV"
+fake findmnt <<'EOF2'
+[[ -f $T/mounted ]] || exit 1
+if [[ $* == *FSTYPE* ]]; then cat "$T/mount-type"; else echo "$T/dev-data"; fi
+EOF2
+fake blockdev <<'EOF2'
+cat "$T/device-bytes"
+EOF2
+fake dumpe2fs <<'EOF2'
+[[ -f $T/dumpe2fs-fails ]] && exit 1
+printf 'Block count:              %s\nBlock size:               4096\n' "$(cat "$T/fs-blocks")"
+EOF2
+fake resize2fs <<<'exit 0'
+grow() {
+  : >"$CALLS"
+  ( . "$WORKER_DIR/relay-sync-host"; grow_data ) >"$T/out" 2>&1
+}
+blocks_of() { echo $(($1 * 1024 * 1024 * 1024 / 4096)); }
+
+: >"$T/mounted"
+echo ext4 >"$T/mount-type"
+echo $((100 * 1024 * 1024 * 1024)) >"$T/device-bytes"
+blocks_of 64 >"$T/fs-blocks"
+grow
+check "a larger device grows the filesystem" called "resize2fs $DEV"
+blocks_of 100 >"$T/fs-blocks"
+grow
+check "a filesystem that fills the device is left alone" not called resize2fs
+check "a filesystem that fills the device logs nothing" test ! -s "$T/out"
+echo xfs >"$T/mount-type"
+blocks_of 64 >"$T/fs-blocks"
+grow
+check "another filesystem type is left alone" not called resize2fs
+echo ext4 >"$T/mount-type"
+rm "$T/mounted"
+grow
+check "an unmounted volume is left alone" not called resize2fs
+: >"$T/mounted"
+: >"$T/dumpe2fs-fails"
+grow
+check "an unreadable filesystem is not resized" not called resize2fs
+rm "$T/dumpe2fs-fails"
+
+blocks_of 64 >"$T/fs-blocks"
+fake findmnt <<'EOF2'
+[[ -f $T/mounted ]] || exit 1
+if [[ $* == *FSTYPE* ]]; then
+  [[ -f $T/fstype-fails ]] && exit 1
+  cat "$T/mount-type"
+else
+  echo "$T/dev-data"
+fi
+EOF2
+fake blockdev <<'EOF2'
+[[ -f $T/blockdev-fails ]] && exit 1
+cat "$T/device-bytes"
+EOF2
+fake resize2fs <<'EOF2'
+[[ -f $T/resize-fails ]] && exit 1
+exit 0
+EOF2
+
+mkdir -p "$(dirname "$TREE")"
+cp -R "$WORKER_DIR" "$TREE"
+rm -rf "$TREE/tests"
+
+failed_grow() {
+  local what=$1 flag=$2
+  : >"$T/$flag"
+  rm -f "$RELAY_SBIN/relay-notify"
+  run
+  local rc=$?
+  rm -f "$T/$flag"
+  check "$what makes the sync exit non-zero" test $rc -ne 0
+  check "$what is named in the log" grep -q "the data filesystem was not grown" "$T/out"
+  check "$what still installs the files" test -x "$RELAY_SBIN/relay-notify"
+}
+failed_grow "a failed resize2fs" resize-fails
+failed_grow "a failed blockdev" blockdev-fails
+failed_grow "a failed findmnt" fstype-fails
+
+rm -f "$RELAY_SBIN/relay-notify"
+run
+check "a successful grow exits zero" test $? -eq 0
+check "a successful grow installs the files" test -x "$RELAY_SBIN/relay-notify"
 
 finish
