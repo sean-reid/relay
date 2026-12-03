@@ -5,11 +5,13 @@ from typing import Any
 import boto3
 import pytest
 from botocore.stub import Stubber
+from botocore.validate import validate_parameters
 
 import relay_controller.loop_main as loop_main
-from relay_controller.channels import ChannelError, PushoverChannel, error_word
+from relay_controller.channels import ChannelError, PushoverChannel, error_word, notice_of
 from relay_controller.messages import Ident, Kind, Message, compose, run_key
 from relay_controller.sns_channel import SnsChannel, sns_from_environment
+from relay_domain import notice as contract
 from relay_domain.states import RunState
 
 TOPIC = "arn:aws:sns:eu-west-2:123456789012:relay-owner"
@@ -224,3 +226,46 @@ def test_a_bad_dashboard_address_stops_the_loop_before_it_starts(
     monkeypatch.setenv("RELAY_DASHBOARD_URL", "ftp://x.example")
     with pytest.raises(ValueError, match="https"):
         loop_main.channel_from_environment()
+
+
+def titled(title: str) -> Message:
+    return Message(**{**failed_run().__dict__, "title": title})
+
+
+def publish_parameters(message: Message) -> dict[str, Any]:
+    notice = notice_of(message, DASHBOARD)
+    return {
+        "TopicArn": TOPIC,
+        "Subject": notice.title,
+        "Message": notice.body,
+        "MessageAttributes": contract.attributes(notice),
+    }
+
+
+def publish_shape() -> Any:
+    client = boto3.client("sns", region_name="eu-west-2")
+    return client.meta.service_model.operation_model("Publish").input_shape
+
+
+def test_a_subject_at_the_limit_passes_the_publish_models_own_validation_and_the_stubber() -> None:
+    at_limit = titled("r" * contract.MAX_SUBJECT)
+    params = publish_parameters(at_limit)
+    validate_parameters(params, publish_shape())
+    channel, stubber = topic()
+    stubber.add_response("publish", {"MessageId": "m-1"}, params)
+    with stubber:
+        channel.send(at_limit)
+    stubber.assert_no_pending_responses()
+
+
+def test_a_subject_over_the_limit_is_refused_here_because_the_model_has_no_length_bound() -> None:
+    over = titled("r" * (contract.MAX_SUBJECT + 1))
+    subject = publish_shape().members["Subject"]
+    validate_parameters(publish_parameters(over), publish_shape())
+    assert "max" not in subject.metadata
+    assert "100 characters" in subject.documentation
+    channel, stubber = topic()
+    with stubber, pytest.raises(ChannelError) as raised:
+        channel.send(over)
+    assert raised.value.permanent
+    stubber.assert_no_pending_responses()
