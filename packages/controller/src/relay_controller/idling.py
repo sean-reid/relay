@@ -101,7 +101,7 @@ class Idling:
         except Exception as error:
             self._say(
                 f"loop: the sleep record was not written ({type(error).__name__}), "
-                "so the loop exits to be started again"
+                f"so the loop exits {NOT_RECORDED} to be started again"
             )
             return NOT_RECORDED
         return IDLE

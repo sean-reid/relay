@@ -6,7 +6,14 @@ from pathlib import Path
 import pytest
 
 from relay_controller.enduring import backoff
-from relay_controller.loop_state import HEARTBEAT, STATE, LoopState, StateError
+from relay_controller.loop_state import (
+    HEARTBEAT,
+    STATE,
+    LoopState,
+    StateError,
+    may_beat_early,
+    ran_before,
+)
 from relay_store.local import LocalStore
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -44,6 +51,28 @@ def test_a_missing_state_file_where_the_loop_has_run_refuses(tmp_path: Path) -> 
     with pytest.raises(StateError, match="missing"):
         LoopState.open(tmp_path, T0 + timedelta(days=1))
     assert not (tmp_path / STATE).exists()
+
+
+def test_a_first_start_after_start_up_beats_only_is_still_a_first_start(tmp_path: Path) -> None:
+    beat = tmp_path / HEARTBEAT
+    beat.parent.mkdir()
+    beat.write_text('{"step": "start", "cycle": 0}')
+    assert may_beat_early(tmp_path)
+    assert LoopState.open(tmp_path, T0).cutover_at == T0
+
+
+def test_start_up_beats_never_overwrite_the_trace_of_a_loop_that_ran_before(
+    tmp_path: Path,
+) -> None:
+    assert may_beat_early(tmp_path)
+    LoopState.open(tmp_path, T0)
+    (tmp_path / HEARTBEAT).write_text('{"step": null, "cycle": 4}')
+    assert may_beat_early(tmp_path)
+    (tmp_path / STATE).unlink()
+    assert not may_beat_early(tmp_path)
+    (tmp_path / HEARTBEAT).write_text("{")
+    assert not may_beat_early(tmp_path)
+    assert ran_before(tmp_path)
 
 
 def test_step_failures_double_from_thirty_seconds_to_an_hour_and_survive_a_restart(

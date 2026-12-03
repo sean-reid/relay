@@ -26,6 +26,7 @@ from relay_controller.heartbeat_limits import (
     MAX_LIMIT,
     PUBLISH_LIMIT,
     REQUEST_LIMIT,
+    START_LIMIT,
     CarryLimits,
     carry_seconds,
 )
@@ -101,6 +102,20 @@ def test_the_checks_of_a_run_are_part_of_its_carry_limit() -> None:
     assert short == 2 * HOUR + HOUR
     long = carry_seconds(manifest, slice_acceptance(timeout=2 * HOUR))
     assert long == 2 * HOUR + 2 * 3 * 2 * HOUR + SHELL_BUILD
+
+
+def test_a_start_up_phase_is_announced_with_its_own_limit_before_any_cycle(
+    tmp_path: Path, writes: list[dict[str, Any]]
+) -> None:
+    told: list[Any] = []
+    Beacon(tmp_path, lambda: START, print, 4242, host="mac", observer=told.append).starting(
+        "sweeping leftover containers"
+    )
+    (beat,) = writes
+    assert (beat["step"], beat["cycle"], beat["limit_seconds"]) == ("start", 0, START_LIMIT)
+    assert beat["last"] == "starting: sweeping leftover containers"
+    assert beat["step_started_at"] == beat["at"]
+    assert [each.step for each in told] == ["start"]
 
 
 def test_a_carry_limit_is_never_more_than_48_hours() -> None:
