@@ -4,9 +4,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from relay_controller.prove_classify import Kind, clipped
-from relay_domain.proof import Strength
+from relay_domain.proof import PROVING, Strength
 
-PROVING = {Strength.WEAK: 0, Strength.ADEQUATE: 1, Strength.STRONG: 2}
 MARK_A_GUARD = (
     "mark it a regression guard and pair it with a check that fails now, "
     "or fix the check so it fails"
@@ -15,14 +14,16 @@ MARK_A_GUARD = (
 
 @dataclass(frozen=True)
 class Facts:
-    """What decides one check's strength; `exposed` is a program the worker may write."""
+    """What decides one check's strength. `exposed` and `unknown` are the reasons from
+    prove_exposure; `covered` says protected patterns cover every tree path the check names."""
 
     kind: Kind
     guard: bool = False
     structure_ok: bool = False
     held_out: bool = False
-    protected: bool = False
-    exposed: bool = False
+    covered: bool = False
+    exposed: str | None = None
+    unknown: str | None = None
     caution: bool = False
 
 
@@ -58,14 +59,22 @@ def _fails(facts: Facts) -> Judgement:
             advice="drop regression_guard, or fix the check so it passes now",
         )
     if facts.caution:
-        return Judgement(Strength.WEAK, True, "its failing exit status is unusual")
-    if not facts.protected:
-        return Judgement(Strength.WEAK, True, "no protected paths, so the worker could edit it")
+        return Judgement(
+            Strength.WEAK, True, "it fails with an exit status other than 1, so read its output"
+        )
+    if facts.exposed is not None:
+        return Judgement(Strength.WEAK, True, f"{facts.exposed}, and no protected path covers it")
+    if facts.unknown is not None:
+        return Judgement(Strength.WEAK, True, f"it cannot be told what it runs: {facts.unknown}")
     if facts.held_out:
-        return Judgement(Strength.STRONG, True, "held-out files and protected paths")
-    if facts.exposed:
-        return Judgement(Strength.WEAK, True, "it runs a path the worker may write")
-    return Judgement(Strength.ADEQUATE, True, "protected paths cover what it runs")
+        return Judgement(
+            Strength.STRONG, True, "held-out files, and nothing it runs is the worker's to change"
+        )
+    if facts.covered:
+        return Judgement(
+            Strength.ADEQUATE, True, "protected paths cover every file it runs or reads"
+        )
+    return Judgement(Strength.WEAK, True, "no file it runs or reads in the tree is protected")
 
 
 def judge_check(facts: Facts, task_fails: bool) -> Judgement:

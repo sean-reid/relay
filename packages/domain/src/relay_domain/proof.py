@@ -1,21 +1,31 @@
 """The proof `relay-controller prove --json` prints and the scoping record `agentctl scope` keeps."""
 
+import hashlib
+from collections.abc import Sequence
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, StringConstraints, model_validator
 
+from relay_domain.acceptance import AcceptanceManifest, CheckAdapter
 from relay_domain.base import Contract
+from relay_domain.bundle import BundleFile
+from relay_domain.hashing import manifest_hash
+from relay_domain.held_out import landings
 from relay_domain.identifiers import CommitId, Sha256, Slug
-from relay_domain.manifest import TaskKind
+from relay_domain.loading import explain, load_json
+from relay_domain.manifest import RunManifest, TaskKind
 from relay_domain.money import Usd
 from relay_domain.routes import SMALL_CODE, STANDARD_CODE, TOP_CODE
 
-PROOF_SCHEMA_VERSION = "2.0"
+PROOF_SCHEMA_VERSION = "3.0"
 SCOPING_SCHEMA_VERSION = "1.0"
 SCOPING_FILE = "attachments/scoping.json"
 SCOPING_MAX_BYTES = 256 * 1024
-REASON_CHARS = 300
+TEXT_CHARS = 300
+MAX_TASKS = 200
+MAX_CHECKS_PER_TASK = 50
+AGAIN = "run relay-controller prove and agentctl scope again"
 
 TIERS = {SMALL_CODE: "small", STANDARD_CODE: "standard", TOP_CODE: "top"}
 
@@ -28,63 +38,142 @@ class Strength(StrEnum):
     UNPROVEN = "unproven"
 
 
+PROVING = {Strength.WEAK: 0, Strength.ADEQUATE: 1, Strength.STRONG: 2}
 Classification = Literal["fails", "passes", "wrong_reason", "not_executed"]
 Tier = Literal["small", "standard", "top"]
 ChosenBy = Literal["owner", "default", "advice"]
+Text = Annotated[str, StringConstraints(max_length=TEXT_CHARS, pattern=r"^[^\x00-\x1f\x7f]*$")]
+ExitStatus = Annotated[int, Field(ge=-255, le=255)]
+
+
+def _allowed(classification: str, guard: bool) -> set[Strength]:
+    if classification == "fails" and not guard:
+        return set(PROVING)
+    if classification == "passes" and guard:
+        return {Strength.GUARD, Strength.UNPROVEN}
+    return {Strength.UNPROVEN}
+
+
+def _contradiction(
+    classification: str, strength: Strength, guard: bool, caution: str | None, ok: bool | None
+) -> str | None:
+    if classification == "not_executed" and guard:
+        return "a check that was not executed is not a guard"
+    if strength not in _allowed(classification, guard):
+        return f"a {classification} check that is{'' if guard else ' not'} a guard is not {strength.value}"
+    if caution is not None and (classification != "fails" or strength is Strength.STRONG):
+        return "a caution belongs to a failing check that is not strong"
+    if (
+        ok is not None
+        and classification != "not_executed"
+        and ok != (strength is not Strength.UNPROVEN)
+    ):
+        return "ok does not agree with the strength"
+    return None
 
 
 class ProofCheck(Contract):
     id: Slug
-    kind: str
+    kind: CheckAdapter
     classification: Classification
     strength: Strength
     guard: bool
-    exit_status: int | None
-    reason: str = Field(max_length=REASON_CHARS)
-    seconds: float = Field(ge=0)
-    caution: str | None
-    advice: str | None
-    structure: str | None = None
+    ok: bool
+    exit_status: ExitStatus | None
+    reason: Text
+    seconds: float = Field(ge=0, le=1e7)
+    caution: Text | None
+    advice: Text | None
+    structure: Text | None = None
+
+    @model_validator(mode="after")
+    def _agree(self) -> Self:
+        found = _contradiction(
+            self.classification, self.strength, self.guard, self.caution, self.ok
+        )
+        if found is not None:
+            raise ValueError(f"check {self.id}: {found}")
+        return self
+
+
+def _weakest(strengths: Sequence[Strength]) -> Strength:
+    proving = [item for item in strengths if item in PROVING]
+    return min(proving, key=lambda item: PROVING[item]) if proving else Strength.UNPROVEN
 
 
 class ProofTask(Contract):
     id: Slug
     strength: Strength
-    strength_reason: str = Field(max_length=REASON_CHARS)
-    checks: tuple[ProofCheck, ...]
+    strength_reason: Text
+    checks: tuple[ProofCheck, ...] = Field(min_length=1, max_length=MAX_CHECKS_PER_TASK)
+
+    @model_validator(mode="after")
+    def _agree(self) -> Self:
+        ids = [check.id for check in self.checks]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"task {self.id} lists a check twice")
+        if self.strength is not _weakest([check.strength for check in self.checks]):
+            raise ValueError(f"task {self.id}: its strength is not its weakest proving check's")
+        return self
 
 
 class ProofDocument(Contract):
     """What `relay-controller prove --json` prints, and `agentctl scope` reads."""
 
-    schema_version: Literal["2.0"]
+    schema_version: Literal["3.0"]
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
+    held_out_sha256: dict[Slug, Sha256]
     proven: bool
-    tasks: tuple[ProofTask, ...]
+    tasks: tuple[ProofTask, ...] = Field(min_length=1, max_length=MAX_TASKS)
+
+    @model_validator(mode="after")
+    def _agree(self) -> Self:
+        ids = [task.id for task in self.tasks]
+        if len(set(ids)) != len(ids):
+            raise ValueError("the proof lists a task twice")
+        if self.proven != all(check.ok for task in self.tasks for check in task.checks):
+            raise ValueError("proven does not agree with the checks")
+        return self
 
 
 class ScopedCheck(Contract):
     id: Slug
-    kind: str
+    kind: CheckAdapter
     classification: Classification
     strength: Strength
     guard: bool
-    exit_status: int | None
-    caution: str | None
+    exit_status: ExitStatus | None
+    caution: Text | None
+
+    @model_validator(mode="after")
+    def _agree(self) -> Self:
+        found = _contradiction(self.classification, self.strength, self.guard, self.caution, None)
+        if found is not None:
+            raise ValueError(f"check {self.id}: {found}")
+        return self
 
 
 class ScopedTask(Contract):
     id: Slug
     kind: TaskKind
     tier: Tier | None
-    route_policy: str
+    route_policy: str = Field(max_length=TEXT_CHARS)
     model_budget_usd: Usd
     chosen_by: ChosenBy
     strength: Strength
-    strength_reason: str = Field(max_length=REASON_CHARS)
-    checks: tuple[ScopedCheck, ...]
+    strength_reason: Text
+    checks: tuple[ScopedCheck, ...] = Field(min_length=1, max_length=MAX_CHECKS_PER_TASK)
+
+    @model_validator(mode="after")
+    def _agree(self) -> Self:
+        ids = [check.id for check in self.checks]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"task {self.id} lists a check twice")
+        if self.strength is not _weakest([check.strength for check in self.checks]):
+            raise ValueError(f"task {self.id}: its strength is not its weakest proving check's")
+        return self
 
 
 class ScopingRecord(Contract):
@@ -95,4 +184,50 @@ class ScopingRecord(Contract):
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
     proven: bool
-    tasks: tuple[ScopedTask, ...]
+    tasks: tuple[ScopedTask, ...] = Field(min_length=1, max_length=MAX_TASKS)
+
+    @model_validator(mode="after")
+    def _unique(self) -> Self:
+        ids = [task.id for task in self.tasks]
+        if len(set(ids)) != len(ids):
+            raise ValueError("the record lists a task twice")
+        return self
+
+
+def held_out_digests(acceptance: AcceptanceManifest, files: Sequence[BundleFile]) -> dict[str, str]:
+    """For each held-out check, one digest over the sorted hashes of its files in the index."""
+    found: dict[str, str] = {}
+    for check in acceptance.checks:
+        if check.held_out is None:
+            continue
+        hashes = sorted(entry.sha256 for entry in landings(check, files).values())
+        found[check.id] = hashlib.sha256("\n".join(hashes).encode()).hexdigest()
+    return found
+
+
+def coverage(manifest: RunManifest) -> list[tuple[str, tuple[str, ...]]]:
+    """Each task and the sorted ids of its checks, in manifest order."""
+    return [(task.id, tuple(sorted(task.acceptance_checks))) for task in manifest.tasks]
+
+
+def scoping_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str) -> list[str]:
+    """Why a scoping record describes some other handoff than `manifest`, or is not a record."""
+    if len(data) > SCOPING_MAX_BYTES:
+        return [f"{SCOPING_FILE} is over {SCOPING_MAX_BYTES} bytes; {AGAIN}"]
+    try:
+        record = ScopingRecord.model_validate(load_json(data.decode("utf-8")))
+    except ValueError as error:
+        return [f"{SCOPING_FILE}: {explain(error)}; {AGAIN}"]
+    problems = [
+        f"{SCOPING_FILE} describes {what} {theirs}, not {ours}; {AGAIN}"
+        for what, theirs, ours in (
+            ("commit", record.commit, manifest.source.commit),
+            ("acceptance.json sha256", record.acceptance_sha256, acceptance_sha256),
+            ("manifest hash", record.manifest_sha256, manifest_hash(manifest)),
+        )
+        if theirs != ours
+    ]
+    held = [(task.id, tuple(sorted(check.id for check in task.checks))) for task in record.tasks]
+    if sorted(held) != sorted(coverage(manifest)):
+        problems.append(f"{SCOPING_FILE} does not cover the tasks and checks of the run; {AGAIN}")
+    return problems

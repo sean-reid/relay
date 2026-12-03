@@ -12,6 +12,7 @@ from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.bundle import INDEX_FILE, SOURCE_BUNDLE_FILE, BundleIndex, content_hash
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
+from relay_domain.proof import SCOPING_FILE, held_out_digests, scoping_problems
 from relay_store.verify import input_problems
 
 REPORT_FILES = ("preflight.md", "preflight.json")
@@ -30,6 +31,7 @@ class Handoff:
     held_out: HeldOutFiles
     acceptance_sha256: str
     manifest_sha256: str
+    held_out_sha256: dict[str, str]
 
     @property
     def commit(self) -> str:
@@ -119,6 +121,12 @@ def load_handoff(directory: Path) -> Handoff:
         raise NotReadyError(f"acceptance: {explain(error)}") from error
     held = collect(acceptance, index, lambda path: directory / path)
     listed = {entry.path: entry.sha256 for entry in index.files}
+    if SCOPING_FILE in listed:
+        faults = scoping_problems(
+            _read(directory, SCOPING_FILE), manifest, listed[manifest.acceptance.checks_manifest]
+        )
+        if faults:
+            raise NotReadyError("; ".join(faults))
     return Handoff(
         directory,
         manifest,
@@ -126,4 +134,5 @@ def load_handoff(directory: Path) -> Handoff:
         held,
         listed[manifest.acceptance.checks_manifest],
         index.manifest_sha256,
+        held_out_digests(acceptance, index.files),
     )

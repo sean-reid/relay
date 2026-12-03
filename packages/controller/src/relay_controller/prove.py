@@ -1,7 +1,7 @@
 """Run every check of a prepared handoff on its pinned commit and say how each one fails."""
 
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,10 +18,11 @@ from relay_controller.prove_classify import (
     classify,
     clipped,
 )
+from relay_controller.prove_exposure import exposure
 from relay_controller.prove_handoff import Handoff
 from relay_controller.prove_report import CheckLine, Report, TaskLine
 from relay_controller.prove_strength import Facts, judge_task
-from relay_controller.verify import candidate_programs, checked
+from relay_controller.verify import checked
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.manifest import Task
@@ -161,28 +162,29 @@ def _prove_task(
     return lines
 
 
-def _facts(task: Task, handoff: Handoff, item: CheckDefinition, line: CheckLine) -> Facts:
-    exposed = item.id in candidate_programs(
-        task, [item], handoff.acceptance.checks, handoff.held_out
-    )
+def _facts(
+    task: Task, handoff: Handoff, item: CheckDefinition, line: CheckLine, tracked: Collection[str]
+) -> Facts:
+    found = exposure(task, item, handoff.acceptance.checks, handoff.held_out, tracked)
     return Facts(
         line.classification,
         guard=item.regression_guard,
         structure_ok=line.structure == "ok",
         held_out=item.held_out is not None,
-        protected=bool(item.protected_paths),
-        exposed=exposed,
+        covered=found.covered,
+        exposed=found.exposed,
+        unknown=found.unknown,
         caution=line.caution is not None,
     )
 
 
 def _judged(
-    task: Task, handoff: Handoff, lines: list[CheckLine]
+    task: Task, handoff: Handoff, lines: list[CheckLine], tracked: Collection[str]
 ) -> tuple[list[CheckLine], TaskLine]:
     """`lines` with their strength, guard flag and verdict set, and the task's weakest strength."""
     definitions = [handoff.acceptance.check(line.check) for line in lines]
     facts = [
-        (line.check, _facts(task, handoff, item, line))
+        (line.check, _facts(task, handoff, item, line, tracked))
         for item, line in zip(definitions, lines, strict=True)
     ]
     judgements, strength, reason = judge_task(facts)
@@ -204,9 +206,17 @@ def prove(handoff: Handoff, scratch: Path, runner: CheckRunner = LOCAL) -> Repor
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
     logs = scratch / "logs"
-    report = Report(handoff.commit, handoff.acceptance_sha256, handoff.manifest_sha256)
+    report = Report(
+        handoff.commit,
+        handoff.acceptance_sha256,
+        handoff.manifest_sha256,
+        handoff.held_out_sha256,
+    )
+    tracked = frozenset(workspace.paths(handoff.commit))
     for task in handoff.manifest.tasks:
-        lines, found = _judged(task, handoff, _prove_task(task, handoff, workspace, runner, logs))
+        lines, found = _judged(
+            task, handoff, _prove_task(task, handoff, workspace, runner, logs), tracked
+        )
         report.lines.extend(lines)
         report.tasks[task.id] = found
     return report

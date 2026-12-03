@@ -14,9 +14,10 @@ from relay_domain.proof import (
 
 HEADERS = ("task", "check", "kind", "result", "strength", "status", "seconds", "reason")
 LEGEND = (
-    "strong: fails now, holds out files, and protects paths",
-    "adequate: fails now, and protected paths cover what it runs",
-    "weak: fails now, but the worker could edit what it runs, or its status is unusual",
+    "strong: fails now with its held-out files, and nothing it runs is the worker's to change",
+    "adequate: fails now, and protected paths cover every file it runs or reads",
+    "weak: fails now, but it runs or reads a file the worker may write, or what it runs "
+    "cannot be told, or no file it runs is protected, or its exit status is not 1",
     "guard: a regression guard that passes now beside a check that fails now",
     "unproven: a Lean check not executed, or a check that did not fail as a check",
 )
@@ -50,6 +51,7 @@ class Report:
     commit: str
     acceptance_sha256: str
     manifest_sha256: str
+    held_out_sha256: dict[str, str]
     lines: list[CheckLine] = field(default_factory=list)
     tasks: dict[str, TaskLine] = field(default_factory=dict)
 
@@ -64,6 +66,7 @@ def document(report: Report) -> ProofDocument:
         commit=report.commit,
         acceptance_sha256=report.acceptance_sha256,
         manifest_sha256=report.manifest_sha256,
+        held_out_sha256=report.held_out_sha256,
         proven=report.proven,
         tasks=tuple(
             ProofTask(
@@ -77,6 +80,7 @@ def document(report: Report) -> ProofDocument:
                         classification=line.classification.value,
                         strength=line.strength,
                         guard=line.guard,
+                        ok=line.ok,
                         exit_status=line.exit_status,
                         reason=line.reason,
                         seconds=line.seconds,
@@ -130,8 +134,7 @@ def as_table(report: Report) -> str:
     verdict = "every check fails as a check" if report.proven else "not proven"
     notes = [f"* {line.check}: {line.caution}" for line in report.lines if line.caution]
     weak = [
-        f"! task {task} is weak, so the worker could satisfy it without doing the work: "
-        f"{found.reason}"
+        f"! task {task} is weak: {found.reason}"
         for task, found in report.tasks.items()
         if found.strength is Strength.WEAK
     ]

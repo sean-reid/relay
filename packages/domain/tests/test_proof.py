@@ -1,0 +1,134 @@
+import copy
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from relay_domain.proof import ProofDocument, ScopingRecord
+
+SHA = "a" * 64
+
+
+def check(name: str = "one", **fields: Any) -> dict[str, Any]:
+    return {
+        "id": name,
+        "kind": "command",
+        "classification": "fails",
+        "strength": "weak",
+        "guard": False,
+        "ok": True,
+        "exit_status": 1,
+        "reason": "exit status 1",
+        "seconds": 0.1,
+        "caution": None,
+        "advice": None,
+    } | fields
+
+
+def document(**fields: Any) -> dict[str, Any]:
+    task = {"id": "api", "strength": "weak", "strength_reason": "one: why", "checks": [check()]}
+    return {
+        "schema_version": "3.0",
+        "commit": "1" * 40,
+        "acceptance_sha256": SHA,
+        "manifest_sha256": SHA,
+        "held_out_sha256": {},
+        "proven": True,
+        "tasks": [task],
+    } | fields
+
+
+def test_a_consistent_document_loads() -> None:
+    assert ProofDocument.model_validate(document()).proven
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"classification": "passes", "strength": "strong"},
+        {"classification": "passes", "strength": "guard", "guard": False},
+        {"classification": "wrong_reason", "strength": "weak"},
+        {"strength": "guard"},
+        {"strength": "unproven"},
+        {"guard": True},
+        {"strength": "strong", "caution": "exit status 2 is not 1"},
+        {"classification": "passes", "strength": "unproven", "caution": "x"},
+        {"classification": "not_executed", "strength": "unproven", "guard": True, "ok": True},
+        {"ok": False},
+        {"kind": "anything"},
+        {"caution": "x" * 301},
+        {"reason": "two\nlines"},
+        {"exit_status": 4000},
+    ],
+)
+def test_a_check_that_contradicts_itself_is_refused(fields: dict[str, Any]) -> None:
+    data = document()
+    data["tasks"][0]["checks"][0].update(fields)
+    with pytest.raises(ValidationError):
+        ProofDocument.model_validate(data)
+
+
+def test_a_guard_and_a_refused_guard_are_consistent() -> None:
+    guard = check("g", classification="passes", strength="guard", guard=True, exit_status=0)
+    broken = check("b", classification="wrong_reason", strength="unproven", guard=True, ok=False)
+    data = document()
+    data["tasks"][0]["checks"] += [guard]
+    ProofDocument.model_validate(data)
+    data["tasks"][0]["checks"] += [broken]
+    with pytest.raises(ValidationError, match="proven does not agree"):
+        ProofDocument.model_validate(data)
+    data["proven"] = False
+    assert not ProofDocument.model_validate(data).proven
+
+
+def test_the_lists_are_bounded() -> None:
+    data = document()
+    data["tasks"][0]["checks"] = [check(f"c{n}") for n in range(51)]
+    with pytest.raises(ValidationError, match="at most 50"):
+        ProofDocument.model_validate(data)
+    many = document()
+    many["tasks"] = [copy.deepcopy(many["tasks"][0]) | {"id": f"t{n}"} for n in range(201)]
+    with pytest.raises(ValidationError, match="at most 200"):
+        ProofDocument.model_validate(many)
+
+
+def test_a_task_names_its_weakest_proving_check() -> None:
+    data = document()
+    data["tasks"][0]["checks"].append(check("two", strength="adequate"))
+    ProofDocument.model_validate(data)
+    data["tasks"][0]["strength"] = "adequate"
+    with pytest.raises(ValidationError, match="weakest proving"):
+        ProofDocument.model_validate(data)
+
+
+def test_a_record_lists_each_task_once() -> None:
+    task = {
+        "id": "api",
+        "kind": "code",
+        "tier": "small",
+        "route_policy": "small-code@1",
+        "model_budget_usd": "1.00",
+        "chosen_by": "default",
+        "strength": "weak",
+        "strength_reason": "one: why",
+        "checks": [
+            {
+                key: value
+                for key, value in check().items()
+                if key
+                in ("id", "kind", "classification", "strength", "guard", "exit_status", "caution")
+            }
+        ],
+    }
+    record = {
+        "schema_version": "1.0",
+        "commit": "1" * 40,
+        "acceptance_sha256": SHA,
+        "manifest_sha256": SHA,
+        "proven": True,
+        "tasks": [task],
+    }
+    ScopingRecord.model_validate(record)
+    record["tasks"] = [task, task]
+    with pytest.raises(ValidationError, match="twice"):
+        ScopingRecord.model_validate(record)
