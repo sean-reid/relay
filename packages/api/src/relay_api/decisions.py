@@ -10,6 +10,7 @@ from relay_api.deps import Services, Stores
 from relay_api.pool import fan_out
 from relay_api.runs import DEFAULT_LIMIT, Limit, known_run
 from relay_domain.runs import RunRecord
+from relay_domain.tasks import attempt_route_policy
 from relay_store.report import attempt_evidence
 
 router = APIRouter()
@@ -30,6 +31,7 @@ def run_decisions(stores: Services, run: RunRecord) -> list[Dated]:
     rows: list[Dated] = []
     for task in stores.records.tasks(run.run_id):
         for attempt in stores.records.attempts(run.run_id, task.task_id):
+            policy = policies.get(attempt.task_id)
             used = metered.get((attempt.task_id, attempt.attempt_id), NO_EVIDENCE)
             row = {
                 "run_id": run.run_id,
@@ -38,7 +40,7 @@ def run_decisions(stores: Services, run: RunRecord) -> list[Dated]:
                 "attempt_id": attempt.attempt_id,
                 "number": attempt.number,
                 "state": attempt.state.value,
-                "route_policy": policies.get(attempt.task_id),
+                "route_policy": policy and attempt_route_policy(attempt, policy),
                 "model": used["model"],
                 "effort": used["effort"],
                 "chosen_by": CHOSEN_BY,

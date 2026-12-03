@@ -112,7 +112,14 @@ def test_free_text_cannot_break_a_table_row_or_the_status_layout(
     assert "    which of a | b? the second\n" in status(report)
 
 
-def _attempt(store: LocalStore, run_id: str, input_revision: str, number: int) -> None:
+def _attempt(
+    store: LocalStore,
+    run_id: str,
+    input_revision: str,
+    number: int,
+    route_policy: str | None = None,
+    rung: int = 0,
+) -> None:
     task = "rust-implementation"
     if number == 1:
         store.create(
@@ -139,6 +146,8 @@ def _attempt(store: LocalStore, run_id: str, input_revision: str, number: int) -
             holder="local-worker",
             fencing_token=number,
             base_commit="1" * 40,
+            route_policy=route_policy,
+            rung=rung,
             updated_at=T0,
         )
     )
@@ -270,6 +279,35 @@ def test_model_and_effort_cells_are_made_safe_on_request(store: LocalStore, bund
     assert "</details>" not in text
     assert "\\<\\/details\\> | \\[x\\]\\(http\\:\\/\\/e\\.invalid\\) |" in text
     assert "</details>" in render(built(store, run_id))
+
+
+def test_an_attempt_is_reported_under_the_policy_it_ran_on(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
+    _attempt(store, run.run_id, run.input_revision, 1)
+    _attempt(store, run.run_id, run.input_revision, 2, "top-code@1", 1)
+    report = built(store, run.run_id)
+    (task,) = [item for item in report["tasks"] if item["attempts"]]
+    own = {item["number"]: (item["route_policy"], item["rung"]) for item in task["attempts"]}
+    assert own == {1: (task["route_policy"], 0), 2: ("top-code@1", 1)}
+    assert task["record"]["rung"] == 0
+    text = render(report)
+    assert "| Route policy | Rung |" in text
+    assert "| top-code@1 | 1 |" in text
+
+
+def test_the_rung_stays_off_the_report_table_while_every_attempt_is_on_rung_zero(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    run_id = _two_attempts(store, bundle)
+    report = built(store, run_id)
+    assert "Rung" not in render(report)
+    assert all(
+        attempt["rung"] == 0 and attempt["route_policy"]
+        for task in report["tasks"]
+        for attempt in task["attempts"]
+    )
 
 
 def _candidate(run_id: str, *, integrated: bool, moved: bool = True) -> CandidateRecord:
