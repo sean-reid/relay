@@ -11,8 +11,9 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from relay_auth.netio import TooLargeError, send
+from relay_cli.prepare import added_files
 from relay_cli.remote import ApiClient, RemoteError, wait_seconds
-from relay_cli.submit import SubmitError, added_files, default_key, read_index
+from relay_cli.submit import SubmitError, default_key, read_index
 from relay_domain.bundle import BundleFile
 from relay_domain.runs import IdempotencyKey
 
