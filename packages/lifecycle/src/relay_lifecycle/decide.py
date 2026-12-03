@@ -4,7 +4,7 @@ Nothing here reads or writes. The handler gathers the instance, the lifecycle re
 views, and the owner's latest acts; this module only decides.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -19,6 +19,8 @@ START_AHEAD: Final = timedelta(minutes=4)
 PARK_CAP: Final = timedelta(hours=1)
 RUNNING_FOR: Final = timedelta(minutes=20)
 BEAT_WITHIN: Final = timedelta(minutes=10)
+REFUSED: Final = "manifest_refused:"
+REFUSED_NAMED: Final = 5
 
 
 class State(StrEnum):
@@ -65,11 +67,15 @@ type Notice = Raise | Clear
 
 @dataclass(frozen=True)
 class Decision:
+    """`notice` is what to tell the owner now; `started` is what to tell them once the start the
+    decision asks for has been accepted."""
+
     start: bool
     reason: Reason
     notice: Notice | None = None
     due: Due | None = None
     parked: int = 0
+    started: Notice | None = None
 
 
 def parse_limit(text: str | None) -> Decimal | None:
@@ -98,11 +104,14 @@ def decide(
     acts: Mapping[str, datetime | None],
     limit: Decimal | None,
     now: datetime,
+    refused: Sequence[str] = (),
 ) -> Decision:
     """The decision for one tick.
 
     `acts` holds the newest owner act of each run the sleep record parked; a run missing from it
-    counts as acted on. `views` is required when `needs_views` says so.
+    counts as acted on. `views` is required when `needs_views` says so. `refused` names the runs
+    whose manifest failed its check: they are absent from `views`, count for nothing, and are
+    alerted once.
     """
     match instance.state:
         case State.SHUTTING_DOWN | State.TERMINATED | State.NONE:
@@ -112,9 +121,9 @@ def decide(
         case State.PENDING:
             return Decision(False, Reason.UP, cleared(record))
         case State.RUNNING:
-            return _running(instance, record, views, acts, now)
+            return _running(instance, record, views, acts, now, refused)
     assert views is not None, "a stopped machine is decided on the store's views"
-    return _stopped(record, views, acts, limit, now)
+    return _stopped(record, views, acts, limit, now, refused)
 
 
 def _running(
@@ -123,6 +132,7 @@ def _running(
     views: StoreViews | None,
     acts: Mapping[str, datetime | None],
     now: datetime,
+    refused: Sequence[str],
 ) -> Decision:
     if not needs_views(instance, record, now):
         return Decision(False, Reason.UP, cleared(record))
@@ -134,7 +144,7 @@ def _running(
     if not kept.complete:
         return Decision(False, Reason.UP, None, due, parked)
     if not due.now:
-        return Decision(False, Reason.UP, cleared(record), due, parked)
+        return Decision(False, Reason.UP, _settled(record, refused, now), due, parked)
     key = f"no_heartbeat:{instance.launched_at.strftime('%Y%m%dT%H%M%SZ')}"
     if record is not None and record.alert is not None and record.alert.key == key:
         return Decision(False, Reason.UP, None, due, parked)
@@ -153,16 +163,18 @@ def _stopped(
     acts: Mapping[str, datetime | None],
     limit: Decimal | None,
     now: datetime,
+    refused: Sequence[str],
 ) -> Decision:
     sleep = None if record is None else record.sleep
     kept, parked = _without_parked(views, sleep, acts, now)
     due = kept.due(sleep.cutover_at if sleep else now, now)
+    settled = _settled(record, refused, now)
     if due.now or (due.at is not None and due.at <= now + START_AHEAD):
-        return Decision(True, Reason.WORK, None, due, parked)
+        return Decision(True, Reason.WORK, None, due, parked, settled)
     raised = sleep is not None and limit is not None and limit != sleep.limit_usd
     if views.month.holding(now) and raised:
-        return Decision(True, Reason.MONTH_LIMIT, None, due, parked)
-    return Decision(False, Reason.NO_WORK, None, due, parked)
+        return Decision(True, Reason.MONTH_LIMIT, None, due, parked, settled)
+    return Decision(False, Reason.NO_WORK, settled, due, parked)
 
 
 def _without_parked(
@@ -208,7 +220,27 @@ def _fresh(record: LifecycleRecord | None, now: datetime) -> bool:
 
 
 def cleared(record: LifecycleRecord | None) -> Clear | None:
-    return Clear() if record is not None and record.alert is not None else None
+    """Clear the held alert, unless it names a refused manifest: only a read of the store can say
+    that run is gone."""
+    held = None if record is None else record.alert
+    return Clear() if held is not None and not held.key.startswith(REFUSED) else None
+
+
+def _settled(
+    record: LifecycleRecord | None, refused: Sequence[str], now: datetime
+) -> Notice | None:
+    """What the owner is told when the store has been read: the refused runs once, else any held
+    alert is cleared, since the condition it named is over."""
+    held = None if record is None else record.alert
+    if not refused:
+        return Clear() if held is not None else None
+    key = REFUSED + min(refused)
+    if held is not None and held.key == key:
+        return None
+    shown = sorted(refused)[:REFUSED_NAMED]
+    more = f" and {len(refused) - len(shown)} more" if len(refused) > len(shown) else ""
+    text = f"relay ignores run {', '.join(shown)}{more}: its manifest does not match its index."
+    return Raise(AlertKind.START_FAILED, key, f"{text} Checked {_stamp(now)}.")
 
 
 def _stamp(when: datetime) -> str:

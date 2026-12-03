@@ -25,7 +25,6 @@ from relay_lifecycle.decide import (
     Notice,
     Raise,
     alert_of,
-    cleared,
     decide,
     failed_start,
     needs_views,
@@ -127,7 +126,7 @@ def _tick(
             result = Started("tick_deadline", True)
         refusal, started = result.error, result.error is None
         if started and trust == "ok":
-            notice = cleared(record)
+            notice = decision.started
         elif not started and not result.settles and trust == "ok":
             text = f"relay worker could not be started: EC2 refused with {refusal}."
             notice = failed_start(record, refusal or "unknown", text, now)
