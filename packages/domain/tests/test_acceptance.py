@@ -246,3 +246,39 @@ def test_the_cross_task_warning_needs_a_certain_cover(
     assert len(bundle_warnings(manifest, AcceptanceManifest.model_validate(acceptance_data))) == 1
     acceptance_data["checks"][0]["protected_paths"] = ["tests/*"]
     assert bundle_warnings(manifest, AcceptanceManifest.model_validate(acceptance_data)) == []
+
+
+def test_a_regression_guard_defaults_to_false_and_is_absent_from_older_files(
+    acceptance_data: dict[str, Any],
+) -> None:
+    assert all("regression_guard" not in check for check in acceptance_data["checks"])
+    acceptance = AcceptanceManifest.model_validate(acceptance_data)
+    assert not any(check.regression_guard for check in acceptance.checks)
+
+
+def test_only_a_command_check_may_be_a_regression_guard(acceptance_data: dict[str, Any]) -> None:
+    acceptance_data["checks"][1]["regression_guard"] = True
+    with pytest.raises(ValidationError, match="is not a command check"):
+        AcceptanceManifest.model_validate(acceptance_data)
+
+
+def test_a_task_whose_checks_are_all_regression_guards_is_refused_by_name(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    acceptance_data["checks"][0]["regression_guard"] = True
+    manifest = RunManifest.model_validate(run_data)
+    acceptance = AcceptanceManifest.model_validate(acceptance_data)
+    assert bundle_problems(manifest, acceptance) == [
+        "task rust-implementation has only regression guards, which pass now; "
+        "give it a check that fails now"
+    ]
+
+
+def test_a_guard_beside_another_check_is_accepted(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    run_data["tasks"][0]["acceptance_checks"] = ["rust-tests", "docs-build"]
+    acceptance_data["checks"][0]["regression_guard"] = True
+    manifest = RunManifest.model_validate(run_data)
+    acceptance = AcceptanceManifest.model_validate(acceptance_data)
+    assert not [p for p in bundle_problems(manifest, acceptance) if "regression" in p]
