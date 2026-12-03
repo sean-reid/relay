@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""Checks on a Markdown document: headings, length, links, quoted sources, and a pandoc build."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from urllib.parse import unquote
+
+MAX_DOC_BYTES = 2 << 20
+MAX_MAP_BYTES = 1 << 20
+MAX_SOURCE_BYTES = 4 << 20
+MAX_LINE_CHARS = 100_000
+MAX_FILES = 200
+MAX_CLAIMS = 500
+MAX_REQUIRED = 200
+MAX_REPORTED = 50
+MAX_MESSAGE = 200
+MIN_QUOTE = 20
+MIN_PASSAGE = 10
+SECONDS = 60
+PANDOC_SECONDS = 30
+EXTERNAL = {"http", "https", "mailto", "tel"}
+
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+OPENER = re.compile(r"^ {0,3}(#{1,6})(?=[ \t]|$)")
+SPAN = re.compile(r"`+")
+LINK_TEXT = re.compile(r"\[([^\]\[]{0,500})\]\([^()]{0,2000}\)")
+COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+PLAIN = r"(?:[^\s()<>]|\([^\s()<>]{0,200}\)){0,2000}"
+DESTINATION = re.compile(
+    r"\]\([ \t]{0,10}(<[^<>\n]{0,2000}>|"
+    + PLAIN
+    + r")(?:[ \t]+[\"'][^\"'\n]{0,500}[\"'])?[ \t]{0,10}\)"
+)
+REFERENCE = re.compile(r"\[([^\]\[]{0,500})\]\[([^\]\[]{0,200})\]")
+DEFINITION = re.compile(r"^ {0,3}\[([^\]\[]{1,200})\]:[ \t]*(<[^<>\n]{0,2000}>|\S{1,2000})")
+AUTOLINK = re.compile(r"<((?:https?|mailto):[^<>\s]{1,2000})>")
+HTML_TARGET = re.compile(r"\b(?:href|src)\s*=\s*[\"']([^\"'<>\s]{1,2000})[\"']")
+HTML_ANCHOR = re.compile(r"<a\s[^>]{0,200}?\b(?:id|name)\s*=\s*[\"']([^\"']{1,200})[\"']")
+SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
+
+HELP = f"""\
+Checks on a Markdown document. Each failure is one line on stdout:
+
+  FAIL <check> <file>[:<line>]: <message>
+
+A pass prints one line starting with OK. Exit status: 0 the document passes, 1 it fails a
+criterion (a missing or unreadable file counts), 2 a usage error or a broken environment.
+
+Every path is read inside the directory the program runs in; a path that leaves it through
+.. or a symlink is refused. Files over {MAX_DOC_BYTES} bytes ({MAX_SOURCE_BYTES} for a quoted
+source), lines over {MAX_LINE_CHARS} characters and binary files are refused, and the program
+stops after {SECONDS} seconds. Only `build` runs another program, and that is pandoc.
+
+Headings are Markdown ATX headings (# Title); a heading inside a fenced code block is not one.
+"""
+
+CLAIMS_HELP = f"""\
+claims reads a JSON map in the tree:
+
+  {{"document": "docs/guide.md",
+   "claims": [{{"passage": "text of the document",
+               "quote": "text of the source",
+               "source": "src/lib.rs"}}]}}
+
+"document" may be omitted when --document is given; both must then agree. A claim passes
+when its passage (at least {MIN_PASSAGE} characters) occurs in the document, its quote (at least
+{MIN_QUOTE} characters) occurs in the source, and the source is a file in the tree other than the
+document and the map. Text is compared with runs of whitespace folded to one space; nothing else
+is folded, so copy the text as written. At most {MAX_CLAIMS} claims are read. --min-claims counts
+distinct passing claims (distinct by passage and by quote).
+
+This cannot show that the source supports the claim's meaning. It shows only that the quote is
+really in the source and the passage is really in the document.
+"""
+
+
+class RefusedError(Exception):
+    pass
+
+
+class OutOfTimeError(Exception):
+    pass
+
+
+class Report:
+    def __init__(self, check: str) -> None:
+        self.check = check
+        self.failures: list[str] = []
+        self.notes: list[str] = []
+
+    def fail(self, where: str, message: str) -> None:
+        self.failures.append(f"FAIL {self.check} {clean(where)}: {clean(message)}")
+
+    def note(self, where: str, text: str) -> None:
+        self.notes.append(f"UNCHECKED {self.check} {clean(where)}: {clean(text)}")
+
+    def finish(self, summary: str) -> int:
+        for lines, noun in ((self.notes, "unchecked links"), (self.failures, "failures")):
+            for line in lines[:MAX_REPORTED]:
+                print(line)
+            if len(lines) > MAX_REPORTED:
+                prefix = "FAIL" if noun == "failures" else "UNCHECKED"
+                print(f"{prefix} {self.check} -: {len(lines) - MAX_REPORTED} more {noun} not shown")
+        if self.failures:
+            return 1
+        print(f"OK {self.check} {clean(summary)}")
+        return 0
+
+
+def clean(text: str) -> str:
+    return "".join(c if c.isprintable() else "?" for c in text)[:MAX_MESSAGE]
+
+
+def inside(root: Path, name: str, base: Path | None = None) -> Path:
+    """`name` resolved from `base` (the root by default), refused unless it lies in `root`."""
+    try:
+        resolved = ((base or root) / name).resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise RefusedError("cannot be resolved") from None
+    if resolved != root and root not in resolved.parents:
+        raise RefusedError("is outside the tree")
+    return resolved
+
+
+def read(path: Path, limit: int) -> str:
+    if not path.exists():
+        raise RefusedError("does not exist")
+    if not path.is_file():
+        raise RefusedError("is not a regular file")
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(limit + 1)
+    except OSError:
+        raise RefusedError("cannot be read") from None
+    if len(data) > limit:
+        raise RefusedError(f"is larger than {limit} bytes")
+    if b"\0" in data:
+        raise RefusedError("is not a text file")
+    text = data.decode("utf-8", errors="replace")
+    if any(len(line) > MAX_LINE_CHARS for line in text.split("\n")):
+        raise RefusedError(f"has a line over {MAX_LINE_CHARS} characters")
+    return text
+
+
+def shown(root: Path, path: Path) -> str:
+    return path.relative_to(root).as_posix() if path != root else "."
+
+
+def load(
+    report: Report, root: Path, name: str, limit: int = MAX_DOC_BYTES
+) -> tuple[Path, str] | None:
+    try:
+        path = inside(root, name)
+        return path, read(path, limit)
+    except RefusedError as error:
+        report.fail(name, str(error))
+        return None
+
+
+def outside_fences(text: str) -> Iterator[tuple[int, str]]:
+    """Each (line number, line) that is not inside a fenced code block or a fence itself."""
+    fence = ""
+    for number, raw in enumerate(text.split("\n"), 1):
+        line = raw.rstrip("\r")
+        found = FENCE.match(line)
+        if not fence:
+            if found and not (found.group(1)[0] == "`" and "`" in found.group(2)):
+                fence = found.group(1)
+            else:
+                yield number, line
+        elif (
+            found
+            and found.group(1)[0] == fence[0]
+            and len(found.group(1)) >= len(fence)
+            and not found.group(2).strip()
+        ):
+            fence = ""
+
+
+def heading(line: str) -> tuple[int, str] | None:
+    found = OPENER.match(line)
+    if not found:
+        return None
+    rest = line[found.end() :].strip(" \t")
+    bare = rest.rstrip("#")
+    if not bare:
+        rest = ""
+    elif bare[-1] in " \t":
+        rest = bare.rstrip(" \t")
+    return len(found.group(1)), rest
+
+
+def headings(body: list[tuple[int, str]]) -> list[tuple[int, int, str]]:
+    """(index into body, level, title) of each ATX heading."""
+    found = []
+    for index, (_, line) in enumerate(body):
+        parsed = heading(line)
+        if parsed:
+            found.append((index, *parsed))
+    return found
+
+
+def slug(title: str) -> str:
+    plain = LINK_TEXT.sub(r"\1", title).lower()
+    return re.sub(r"[^\w\- ]", "", plain).replace(" ", "-")
+
+
+def anchors_of(text: str) -> set[str]:
+    body = list(outside_fences(text))
+    seen: Counter[str] = Counter()
+    found: set[str] = set()
+    for _, _, title in headings(body):
+        name = slug(title)
+        found.add(name if seen[name] == 0 else f"{name}-{seen[name]}")
+        seen[name] += 1
+    for _, line in body:
+        found.update(match.group(1) for match in HTML_ANCHOR.finditer(line))
+    return found
+
+
+def mask_spans(line: str) -> str:
+    """`line` with inline code spans blanked."""
+    runs = list(SPAN.finditer(line))
+    chars = list(line)
+    index = 0
+    while index < len(runs):
+        size = len(runs[index].group())
+        close = next((n for n in range(index + 1, len(runs)) if len(runs[n].group()) == size), None)
+        if close is None:
+            index += 1
+            continue
+        chars[runs[index].start() : runs[close].end()] = " " * (
+            runs[close].end() - runs[index].start()
+        )
+        index = close + 1
+    return "".join(chars)
+
+
+def words_of(lines: list[str]) -> int:
+    text = COMMENT.sub(" ", "\n".join(lines))
+    text = re.sub(r"\]\(" + PLAIN + r"\)", "]", text)
+    return sum(1 for token in text.split() if any(c.isalnum() for c in token))
+
+
+def sections(args: argparse.Namespace, root: Path) -> int:
+    report = Report("sections")
+    loaded = load(report, root, args.file)
+    if loaded:
+        titles = [title for _, _, title in headings(list(outside_fences(loaded[1])))]
+        at = 0
+        for need in args.require:
+            if need not in titles:
+                report.fail(args.file, f"missing heading {need!r}")
+            elif args.order:
+                if need in titles[at:]:
+                    at = titles.index(need, at) + 1
+                else:
+                    report.fail(args.file, f"heading {need!r} is out of order")
+    return report.finish(f"{args.file} has {len(args.require)} required headings")
+
+
+def section_lines(body: list[tuple[int, str]], title: str) -> list[str] | str:
+    """The lines under the one heading titled `title`, or why there is no such section."""
+    found = headings(body)
+    named = [item for item in found if item[2] == title]
+    if not named:
+        return f"no section titled {title!r}"
+    if len(named) > 1:
+        return f"{len(named)} headings are titled {title!r}, so the section is ambiguous"
+    index, level, _ = named[0]
+    end = next((i for i, lvl, _ in found if i > index and lvl <= level), len(body))
+    return [line for _, line in body[index + 1 : end]]
+
+
+def words(args: argparse.Namespace, root: Path) -> int:
+    report = Report("words")
+    loaded = load(report, root, args.file)
+    if loaded:
+        body = list(outside_fences(loaded[1]))
+        lines: list[str] | str = [line for _, line in body]
+        if args.section is not None:
+            lines = section_lines(body, args.section)
+        if isinstance(lines, str):
+            report.fail(args.file, lines)
+        else:
+            count = words_of(lines)
+            what = args.file if args.section is None else f"{args.file} section {args.section!r}"
+            if args.min is not None and count < args.min:
+                report.fail(args.file, f"{what} has {count} words, under the minimum {args.min}")
+            if args.max is not None and count > args.max:
+                report.fail(args.file, f"{what} has {count} words, over the maximum {args.max}")
+    return report.finish(f"{args.file} is within bounds")
+
+
+class Links:
+    def __init__(self, report: Report, root: Path) -> None:
+        self.report = report
+        self.root = root
+        self.texts: dict[Path, str | None] = {}
+        self.anchors: dict[Path, set[str] | None] = {}
+        self.checked = 0
+
+    def text(self, path: Path, where: str) -> str | None:
+        if path not in self.texts:
+            if len(self.texts) >= MAX_FILES:
+                self.report.fail(where, f"more than {MAX_FILES} files to read")
+                return None
+            try:
+                self.texts[path] = read(path, MAX_DOC_BYTES)
+            except RefusedError as error:
+                self.report.fail(where, f"{shown(self.root, path)} {error}")
+                self.texts[path] = None
+        return self.texts[path]
+
+    def anchor_set(self, path: Path, where: str) -> set[str] | None:
+        if path not in self.anchors:
+            text = self.text(path, where)
+            self.anchors[path] = None if text is None else anchors_of(text)
+        return self.anchors[path]
+
+    def check(self, source: Path, where: str, destination: str) -> None:
+        self.checked += 1
+        dest = destination[1:-1] if destination.startswith("<") else destination
+        if not dest:
+            self.report.fail(where, "empty link destination")
+            return
+        scheme = SCHEME.match(dest)
+        if scheme or dest.startswith("//"):
+            if scheme and scheme.group(1).lower() not in EXTERNAL:
+                self.report.fail(where, f"unsupported link scheme {scheme.group(1)!r}")
+            else:
+                self.report.note(where, dest)
+            return
+        path, _, fragment = dest.partition("#")
+        path = unquote(path.partition("?")[0])
+        fragment = unquote(fragment)
+        base = self.root if path.startswith("/") else source.parent
+        try:
+            target = inside(self.root, path.lstrip("/"), base) if path else source
+        except RefusedError as error:
+            self.report.fail(where, f"link {dest!r} {error}")
+            return
+        if not target.exists():
+            self.report.fail(where, f"link {dest!r} has no such file")
+        elif fragment:
+            if not target.is_file():
+                self.report.fail(where, f"link {dest!r} points into a directory")
+                return
+            found = self.anchor_set(target, where)
+            if found is not None and fragment not in found and fragment.lower() not in found:
+                self.report.fail(where, f"link {dest!r} has no heading or anchor {fragment!r}")
+
+    def scan(self, name: str) -> None:
+        loaded = load(self.report, self.root, name)
+        if not loaded:
+            return
+        path, text = loaded
+        self.texts[path] = text
+        definitions: dict[str, str] = {}
+        uses: list[tuple[int, str]] = []
+        for number, line in outside_fences(text):
+            defined = DEFINITION.match(line)
+            if defined:
+                definitions.setdefault(fold(defined.group(1)), defined.group(2))
+                continue
+            masked = mask_spans(line)
+            where = f"{name}:{number}"
+            for match in DESTINATION.finditer(masked):
+                self.check(path, where, match.group(1))
+            for match in HTML_TARGET.finditer(masked):
+                self.check(path, where, match.group(1))
+            for match in AUTOLINK.finditer(masked):
+                self.checked += 1
+                self.report.note(where, match.group(1))
+            uses += [(number, fold(m.group(2) or m.group(1))) for m in REFERENCE.finditer(masked)]
+        for number, label in uses:
+            if label not in definitions:
+                self.report.fail(f"{name}:{number}", f"reference [{label}] is not defined")
+        for destination in dict.fromkeys(
+            definitions[label] for _, label in uses if label in definitions
+        ):
+            self.check(path, name, destination)
+
+
+def fold(label: str) -> str:
+    return " ".join(label.split()).casefold()
+
+
+def links(args: argparse.Namespace, root: Path) -> int:
+    report = Report("links")
+    walker = Links(report, root)
+    for name in args.files:
+        walker.scan(name)
+    external = len(report.notes)
+    return report.finish(f"{walker.checked} links checked, {external} external left unchecked")
+
+
+def claims(args: argparse.Namespace, root: Path) -> int:
+    report = Report("claims")
+    loaded = load(report, root, args.map, MAX_MAP_BYTES)
+    if loaded:
+        verify_claims(args, root, report, *loaded)
+    return report.finish(f"{args.map} holds at least {args.min_claims} supported claims")
+
+
+def verify_claims(
+    args: argparse.Namespace, root: Path, report: Report, path: Path, raw: str
+) -> None:
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        report.fail(args.map, "is not valid JSON")
+        return
+    listed = data.get("claims") if isinstance(data, dict) else None
+    if not isinstance(listed, list):
+        report.fail(args.map, 'is not an object with a "claims" list')
+        return
+    named = data.get("document")
+    if named is not None and not isinstance(named, str):
+        report.fail(args.map, '"document" is not a string')
+        return
+    if args.document and named and args.document != named:
+        report.fail(args.map, f"names the document {named!r}, not {args.document!r}")
+        return
+    name: str = args.document or named or ""
+    if not name:
+        report.fail(args.map, 'names no document: give "document" or --document')
+        return
+    document = load(report, root, name)
+    if not document:
+        return
+    if len(listed) > MAX_CLAIMS:
+        report.fail(args.map, f"holds {len(listed)} claims, over the {MAX_CLAIMS} read")
+        listed = listed[:MAX_CLAIMS]
+    text = fold_space(document[1])
+    sources: dict[Path, str | None] = {}
+    good: set[tuple[str, str, str]] = set()
+    for index, item in enumerate(listed, 1):
+        where = f"{args.map}[{index}]"
+        keys = ("passage", "quote", "source")
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in keys):
+            report.fail(where, "needs the strings passage, quote and source")
+            continue
+        passage, quote = fold_space(item["passage"]), fold_space(item["quote"])
+        ok = True
+        if len(passage) < MIN_PASSAGE or len(quote) < MIN_QUOTE:
+            report.fail(where, f"passage needs {MIN_PASSAGE} characters and quote {MIN_QUOTE}")
+            continue
+        if passage not in text:
+            report.fail(where, f"passage {passage[:60]!r} is not in {name}")
+            ok = False
+        try:
+            source = inside(root, item["source"])
+            if source in (path, document_path(root, name)):
+                raise RefusedError("is the map or the document itself")
+            if source not in sources:
+                if len(sources) >= MAX_FILES:
+                    raise RefusedError(f"is one of more than {MAX_FILES} sources")
+                sources[source] = fold_space(read(source, MAX_SOURCE_BYTES))
+        except RefusedError as error:
+            report.fail(where, f"source {item['source']!r} {error}")
+            continue
+        if quote not in (sources[source] or ""):
+            report.fail(where, f"quote {quote[:60]!r} is not in {item['source']}")
+            ok = False
+        if ok:
+            good.add((passage, quote, item["source"]))
+    distinct = min(len({p for p, _, _ in good}), len({(q, s) for _, q, s in good}))
+    if distinct < args.min_claims:
+        report.fail(
+            args.map, f"has {distinct} supported claims, under the minimum {args.min_claims}"
+        )
+
+
+def document_path(root: Path, name: str | None) -> Path | None:
+    try:
+        return inside(root, name) if name else None
+    except RefusedError:
+        return None
+
+
+def fold_space(text: str) -> str:
+    return " ".join(text.split())
+
+
+def build(args: argparse.Namespace, root: Path) -> int:
+    report = Report("build")
+    try:
+        path = inside(root, args.file)
+        if not path.exists():
+            raise RefusedError("does not exist")
+        if not path.is_file():
+            raise RefusedError("is not a regular file")
+        if path.stat().st_size > MAX_DOC_BYTES:
+            raise RefusedError(f"is larger than {MAX_DOC_BYTES} bytes")
+    except (RefusedError, OSError) as error:
+        report.fail(args.file, str(error) if isinstance(error, RefusedError) else "cannot be read")
+        return report.finish("")
+    pandoc = shutil.which("pandoc")
+    if pandoc is None:
+        print("relay-doc: pandoc is not installed", file=sys.stderr)
+        return 2
+    command = [pandoc, "--sandbox", "--fail-if-warnings", "--from", args.source_format]
+    command += ["--to", args.to, "--output", os.devnull, str(path)]
+    with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile() as errors:
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "LANG": "C.UTF-8"}
+        try:
+            done = subprocess.run(
+                command,
+                cwd=root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=errors,
+                timeout=PANDOC_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            report.fail(args.file, f"pandoc ran over {PANDOC_SECONDS} seconds")
+            return report.finish("")
+        except OSError as error:
+            print(f"relay-doc: cannot run pandoc: {error}", file=sys.stderr)
+            return 2
+        errors.seek(0)
+        said = errors.read(65536).decode("utf-8", errors="replace").strip().splitlines()
+    if done.returncode != 0:
+        report.fail(
+            args.file, f"pandoc exited {done.returncode}: {said[0] if said else 'no message'}"
+        )
+    return report.finish(f"{args.file} converts to {args.to} without warnings")
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(
+        prog="relay-doc",
+        description=HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = top.add_subparsers(dest="command", required=True)
+
+    def add(
+        name: str, run: Callable[..., int], text: str, epilog: str = ""
+    ) -> argparse.ArgumentParser:
+        item = sub.add_parser(
+            name,
+            help=text,
+            description=text,
+            epilog=epilog,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        item.set_defaults(run=run)
+        return item
+
+    one = add("sections", sections, "every required heading is present, optionally in order")
+    one.add_argument("file")
+    one.add_argument(
+        "--require",
+        action="append",
+        required=True,
+        metavar="TITLE",
+        help="exact heading text after trimming; repeat for each",
+    )
+    one.add_argument(
+        "--order", action="store_true", help="the headings must appear in the order given"
+    )
+    two = add("words", words, "the word count of the file or of one section is within bounds")
+    two.add_argument("file")
+    two.add_argument("--min", type=int, metavar="N")
+    two.add_argument("--max", type=int, metavar="N")
+    two.add_argument(
+        "--section",
+        metavar="TITLE",
+        help="count only under this heading, to the next heading of the same or a higher level",
+    )
+    three = add(
+        "links",
+        links,
+        "relative links resolve inside the tree; external links are listed, not fetched",
+    )
+    three.add_argument("files", nargs="+", metavar="file")
+    four = add(
+        "claims",
+        claims,
+        "every quoted claim is in its source file and its passage in the document",
+        CLAIMS_HELP,
+    )
+    four.add_argument("map")
+    four.add_argument("--min-claims", type=int, default=1, metavar="N")
+    four.add_argument("--document", metavar="FILE", help="the document the passages are in")
+    five = add("build", build, "pandoc converts the file without error or warning")
+    five.add_argument("file")
+    five.add_argument("--to", choices=("html", "latex"), required=True)
+    five.add_argument(
+        "--from", dest="source_format", choices=("gfm", "markdown", "commonmark"), default="gfm"
+    )
+    return top
+
+
+def validated(args: argparse.Namespace, top: argparse.ArgumentParser) -> None:
+    if args.command == "sections" and (
+        len(args.require) > MAX_REQUIRED or any(not title.strip() for title in args.require)
+    ):
+        top.error(f"give between 1 and {MAX_REQUIRED} non-empty --require titles")
+    if args.command == "words":
+        if args.min is None and args.max is None:
+            top.error("give --min, --max or both")
+        if None not in (args.min, args.max) and args.min > args.max:
+            top.error("--min is over --max")
+    if args.command == "claims" and args.min_claims < 0:
+        top.error("--min-claims is negative")
+
+
+def main(argv: list[str] | None = None) -> int:
+    top = parser()
+    args = top.parse_args(argv)
+    validated(args, top)
+
+    def expired(signum: int, frame: object) -> None:
+        raise OutOfTimeError
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(SECONDS)
+    try:
+        return int(args.run(args, Path.cwd().resolve()))
+    except OutOfTimeError:
+        print(f"FAIL {args.command} -: relay-doc ran over {SECONDS} seconds")
+        return 1
+    except Exception as error:
+        print(f"relay-doc: internal error: {type(error).__name__}", file=sys.stderr)
+        return 2
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
