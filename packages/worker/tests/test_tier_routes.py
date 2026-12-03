@@ -73,9 +73,7 @@ def test_the_route_follows_the_assignment_not_the_manifest_task(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
     sandbox = ScriptedSandbox(writes())
-    routes = {
-        policy: route for policy, route in DEFAULT_ROUTES.items() if policy != "small-code@1"
-    }
+    routes = {policy: route for policy, route in DEFAULT_ROUTES.items() if policy != "small-code@1"}
     worker = make_worker(sandbox, routes=routes)
     with pytest.raises(RouteError, match="no route for policy small-code@1"):
         worker.work(replace(assignment, route_policy="small-code@1"))
