@@ -254,3 +254,106 @@ def test_the_spec_models_validate_on_their_own() -> None:
     )
     assert task.writable == ("a.md",)
     assert task.check_ids == ("t-sections", "t-links", "t-build")
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({"document": {"path": "-guide.md"}}, "begins with '-'"),
+        ({"document": CLAIMS | {"claims": "-claims.json"}}, "begins with '-'"),
+        (
+            {"document": {"path": "docs/guide.md", "claims": "src/m.json", "sources": ["src"]}},
+            "the claims map src/m.json lies under the source src",
+        ),
+        (
+            {"document": CLAIMS | {"path": "lib/guide.md"}},
+            "the document lib/guide.md lies under the source lib",
+        ),
+        ({"document": {"sections": [" Install"]}}, "leading or trailing whitespace"),
+        ({"document": {"sections": ["Install "]}}, "leading or trailing whitespace"),
+        ({"document": {"sections": ["In\tstall"]}}, "control character"),
+        ({"document": {"sections": ["In\x1bstall"]}}, "control character"),
+    ],
+)
+def test_a_document_task_whose_checks_could_never_pass_is_refused(
+    origin: Repo, tmp_path: Path, fields: dict[str, Any], reason: str
+) -> None:
+    assert reason in " ".join(refused(tmp_path, origin, **fields))
+
+
+def test_a_given_map_must_name_the_specs_document(origin: Repo, tmp_path: Path) -> None:
+    given = CLAIMS | {"claims_given": True}
+    item = {"passage": "p", "quote": "q", "source": "src/queue.txt"}
+    origin.write("docs/claims.json", json.dumps({"document": "docs/other.md", "claims": [item]}))
+    origin.commit("map for another document")
+    problems = refused(tmp_path, origin, document=given)
+    assert "names the document 'docs/other.md', not 'docs/guide.md'" in " ".join(problems)
+    origin.write("docs/claims.json", json.dumps({"document": "docs/guide.md", "claims": [item]}))
+    origin.commit("map for this one")
+    _, result = initialized(tmp_path, origin, document=given)
+    assert result.problems == []
+
+
+def test_a_spec_with_no_document_task_reads_no_tree_for_documents(
+    origin: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import relay_cli.init_writing as writing
+
+    def fail(repo: Path) -> frozenset[str]:
+        raise AssertionError("the tree was read")
+
+    monkeypatch.setattr(writing, "head_paths", fail)
+    _, result = run_init(tmp_path, origin)
+    assert result.problems == []
+
+
+def test_writable_paths_beyond_the_document_and_its_map_are_warned_about(
+    origin: Repo, tmp_path: Path
+) -> None:
+    _, result = initialized(
+        tmp_path, origin, document=CLAIMS, writable_paths=["docs/**", "docs/guide.md"]
+    )
+    wide = [w for w in result.warnings if "beyond its document" in w]
+    assert wide == [
+        "task guide may write docs/** beyond its document and claims map; "
+        "a linked file it can write can satisfy an anchor"
+    ]
+    _, result = initialized(tmp_path, origin, document=CLAIMS)
+    assert not [w for w in result.warnings if "beyond its document" in w]
+
+
+def test_an_existing_document_makes_links_and_build_regression_guards(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = initialized(tmp_path, origin)
+    assert result.problems == []
+    assert not any("regression_guard" in c for c in acceptance_of(out).values())
+    origin.write("docs/guide.md", "# Overview\n")
+    origin.commit("start the document")
+    out, result = initialized(tmp_path / "again", origin)
+    assert result.problems == []
+    found = acceptance_of(out)
+    guards = {name for name, c in found.items() if c.get("regression_guard")}
+    assert guards == {"guide-links", "guide-build"}
+    assert prepare(out, origin.root).ready
+
+
+def test_prepare_does_not_look_for_relay_doc_on_the_host_and_says_what_proving_needs(
+    origin: Repo, tmp_path: Path
+) -> None:
+    check = {"id": "extra", "argv": ["no-such-program-here"], "timeout_seconds": 5}
+    both, again = run_init(
+        tmp_path / "two",
+        writing_repo(origin),
+        tasks=[writing_task(checks=["extra"])],
+        checks=[check],
+    )
+    assert again.problems == []
+    warnings = prepare(both, origin.root).warnings
+    assert [w for w in warnings if "relay-doc" in w and "not on this PATH" in w] == []
+    assert [w for w in warnings if "no-such-program-here" in w and "not on this PATH" in w]
+    notes = [w for w in warnings if "generic@1" in w]
+    assert notes == [
+        "relay-controller prove runs checks on this machine, so proving the generic@1 "
+        "checks needs relay-doc and pandoc on this PATH"
+    ]

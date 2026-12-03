@@ -1,6 +1,7 @@
 """The relay-doc checks a document task derives, and the sources they trust."""
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,15 @@ from relay_domain.environments import GENERIC
 from relay_domain.identifiers import glob_covers
 
 PROGRAM = "relay-doc"
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What init decides for a document task beyond its spec: the protected paths of its checks,
+    and whether the document already exists at the commit."""
+
+    pins: tuple[str, ...]
+    exists: bool
 
 
 def source_pins(task: TaskSpec, paths: frozenset[str]) -> tuple[list[str], list[str]]:
@@ -36,10 +46,16 @@ def _given_map_problems(repo: Path, task: TaskSpec) -> list[str]:
     if blob is None:
         return [f"{who}: the claims map {document.claims} is not a regular file at HEAD"]
     try:
-        listed = json.loads(blob).get("claims")
-        found = [item["source"] for item in listed]
+        data = json.loads(blob)
+        found = [item["source"] for item in data["claims"]]
     except (ValueError, AttributeError, TypeError, KeyError):
         return [f"{who}: the claims map {document.claims} is not a list of claims with sources"]
+    named = data.get("document")
+    if named is not None and named != document.path:
+        return [
+            f"{who}: the claims map {document.claims} names the document {named!r}, "
+            f"not {document.path!r}"
+        ]
     return [
         f"{who}: the claims map {document.claims} cites {source!r}, outside the task's sources"
         for source in dict.fromkeys(found)
@@ -48,11 +64,14 @@ def _given_map_problems(repo: Path, task: TaskSpec) -> list[str]:
     ]
 
 
-def document_pins(repo: Path, spec: HandoffSpec) -> tuple[dict[str, tuple[str, ...]], list[str]]:
-    """The protected paths of each document task's checks, and what stops the task being written."""
+def document_plans(repo: Path, spec: HandoffSpec) -> tuple[dict[str, Plan], list[str], list[str]]:
+    """A plan for each document task, what stops a task being written, and warnings."""
+    if not any(task.document for task in spec.tasks):
+        return {}, [], []
     paths = head_paths(repo)
-    pins: dict[str, tuple[str, ...]] = {}
+    plans: dict[str, Plan] = {}
     problems: list[str] = []
+    warnings: list[str] = []
     for task in spec.tasks:
         document = task.document
         if document is None:
@@ -60,15 +79,18 @@ def document_pins(repo: Path, spec: HandoffSpec) -> tuple[dict[str, tuple[str, .
         sources, missing = source_pins(task, paths)
         problems += [f"task {task.id}: the source {name} is not in the commit" for name in missing]
         problems += _given_map_problems(repo, task)
-        protected = [
-            *sources,
-            *([document.claims] if document.claims_given and document.claims else []),
-        ]
-        pins[task.id] = tuple(protected)
-    return pins, problems
+        given = [document.claims] if document.claims_given and document.claims else []
+        plans[task.id] = Plan((*sources, *given), document.path in paths)
+        extra = [name for name in task.writable_paths if name not in document.written]
+        if extra:
+            warnings.append(
+                f"task {task.id} may write {', '.join(extra)} beyond its document and claims map; "
+                "a linked file it can write can satisfy an anchor"
+            )
+    return plans, problems, warnings
 
 
-def document_checks(task: TaskSpec, protected: tuple[str, ...]) -> list[dict[str, Any]]:
+def document_checks(task: TaskSpec, plan: Plan) -> list[dict[str, Any]]:
     """The relay-doc command checks of a document task, in the order the task lists them."""
     document = task.document
     if document is None:
@@ -107,7 +129,9 @@ def document_checks(task: TaskSpec, protected: tuple[str, ...]) -> list[dict[str
             "argv": [PROGRAM, *argv[name]],
             "timeout_seconds": task.check_timeout_seconds,
         }
-        if protected:
-            item["protected_paths"] = list(protected)
+        if plan.pins:
+            item["protected_paths"] = list(plan.pins)
+        if plan.exists and name in ("links", "build"):
+            item["regression_guard"] = True
         checks.append(item)
     return checks

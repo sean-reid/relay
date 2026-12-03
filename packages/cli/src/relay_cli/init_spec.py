@@ -99,8 +99,18 @@ class DocumentSpec(Contract):
     def _supported(self) -> Self:
         if not self.path.endswith(MARKDOWN):
             raise ValueError(f"the document {self.path} is not a Markdown file (.md)")
-        if any(not title.strip() or "\n" in title for title in self.sections):
-            raise ValueError("a section title is empty or has a newline")
+        for title in self.sections:
+            if not title.strip():
+                raise ValueError("a section title is empty")
+            if title != title.strip():
+                raise ValueError(f"the section title {title!r} has leading or trailing whitespace")
+            if not title.isprintable():
+                raise ValueError(f"the section title {title!r} has a control character")
+        for name in (self.path, self.claims or ""):
+            if name.startswith("-"):
+                raise ValueError(
+                    f"the path {name} begins with '-', which relay-doc reads as a flag"
+                )
         low, high = self.min_words, self.max_words
         if low is not None and high is not None and low > high:
             raise ValueError("min_words is over max_words")
@@ -112,6 +122,14 @@ class DocumentSpec(Contract):
                 raise ValueError("a claims map needs sources: the files its quotes may come from")
             if self.claims == self.path:
                 raise ValueError("the claims map and the document are the same file")
+            for source in self.sources:
+                for what, name in (("document", self.path), ("claims map", self.claims)):
+                    mapped = what == "document" or not self.claims_given
+                    if mapped and (name == source or name.startswith(f"{source}/")):
+                        raise ValueError(
+                            f"the {what} {name} lies under the source {source}, "
+                            "which the checks protect, so the task could never write it"
+                        )
         return self
 
     @property

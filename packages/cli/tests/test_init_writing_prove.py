@@ -104,7 +104,7 @@ def test_a_document_that_does_not_exist_yet_fails_every_check_for_the_right_reas
     assert printed["claims"].startswith("1\nFAIL claims docs/claims.json: does not exist")
 
 
-def test_a_stub_document_fails_what_it_lacks_and_passes_what_it_never_had_to_have(
+def test_a_stub_document_fails_what_it_lacks_and_guards_what_it_already_has(
     handoff: tuple[Path, Repo],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -115,7 +115,6 @@ def test_a_stub_document_fails_what_it_lacks_and_passes_what_it_never_had_to_hav
     repo.commit("stub")
     shim = launcher(tmp_path / "bin")
     monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
-    # the handoff pins the commit it was made at, so make it again at the stub
     stubbed, result = run_init(
         tmp_path / "again", repo, tasks=[writing_task(document=CLAIMS)], checks=[]
     )
@@ -131,7 +130,11 @@ def test_a_stub_document_fails_what_it_lacks_and_passes_what_it_never_had_to_hav
         "claims": "fails",
         "build": "passes" if pandoc else "fails",
     }
-    assert code == 1
-    if not pandoc:
+    assert found["guide-links"]["strength"] == "guard"
+    if pandoc:
+        assert found["guide-build"]["strength"] == "guard"
+        assert code == 0
+    else:
         assert found["guide-build"]["exit_status"] == 2
-        assert found["guide-build"]["caution"] is not None
+        assert found["guide-build"]["strength"] == "unproven"
+        assert code == 1

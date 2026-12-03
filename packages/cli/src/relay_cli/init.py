@@ -31,7 +31,7 @@ from relay_cli.init_lean import (
     trusted_target,
 )
 from relay_cli.init_spec import HandoffSpec, TaskSpec, read_spec, route_policy, task_environment
-from relay_cli.init_writing import document_checks, document_pins
+from relay_cli.init_writing import Plan, document_checks, document_plans
 from relay_cli.prepare import Prepared, check_bundle, list_files, load_manifest
 from relay_cli.source import Capture, looks_secret
 from relay_domain.acceptance import CheckAdapter, certainly_covers
@@ -255,7 +255,7 @@ def _acceptance(
     spec: HandoffSpec,
     protection: dict[str, tuple[str, ...]],
     statements: dict[str, bytes],
-    documents: dict[str, tuple[str, ...]],
+    documents: dict[str, Plan],
 ) -> dict[str, Any]:
     checks = []
     for check in spec.checks:
@@ -403,8 +403,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems
     result.problems += _strays(out, held_dirs(spec), held)
-    documents, problems = document_pins(repo, spec)
+    documents, problems, notes = document_plans(repo, spec)
     result.problems += problems
+    result.warnings += notes
     if result.problems or repository is None or branch is None or brief is None:
         return result
 
