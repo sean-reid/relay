@@ -13,7 +13,9 @@ CONTROL_LIMIT = 15 * 60.0
 REQUEST_LIMIT = 15 * 60.0
 PUBLISH_LIMIT = 30 * 60.0
 BETWEEN_LIMIT = 10 * 60.0
+# a hung start-up phase is beaten for this long, so the not-beating alert follows it by up to 40 minutes
 START_LIMIT = 30 * 60.0
+QUICK_START_LIMIT = 10 * 60.0
 IDLE_MARGIN = 10 * 60.0
 HOLD_MARGIN = 30 * 60.0
 CARRY_FLOOR = HOUR

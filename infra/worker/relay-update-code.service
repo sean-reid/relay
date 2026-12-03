@@ -13,7 +13,7 @@ User=relay
 Group=relay
 Environment=HOME=/data/relay/home
 ExecStart=/usr/local/sbin/relay-update-code
-ExecStopPost=+/usr/local/sbin/relay-record-update code
+ExecStopPost=-+/usr/local/sbin/relay-record-update code
 TimeoutStartSec=15000
 
 [Install]

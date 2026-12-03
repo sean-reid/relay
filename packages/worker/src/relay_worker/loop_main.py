@@ -17,6 +17,7 @@ from relay_controller.checks import CheckRunner
 from relay_controller.container import SandboxError, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes, names_in
+from relay_controller.heartbeat_limits import START_LIMIT
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.idling import IDLE, NOT_RECORDED
 from relay_controller.lifebeat import LifeBeats
@@ -218,7 +219,7 @@ def work_loop(
     heartbeat stopped for idleness, writes the lifecycle record's sleep, then a beat marked
     stopped, and gives up the store's loop lock last. When the sleep cannot be written it exits
     1 instead. Starting, in order: the store's worker lock; the store-wide loop lock, then the
-    first beat and the lifecycle record's wake, with a beat before each later phase; a sweep of
+    lifecycle record's wake, then a beat before each phase; a sweep of
     this store's leftover containers and networks; recovery of killed attempts' spend and the
     upload of local evidence; the evidence tallied, with damaged evidence refusing the start;
     the gateway, seeded, as soon as Docker answers; then the loop.
@@ -254,7 +255,6 @@ def work_loop(
         ):
             lifebeats = LifeBeats(backend.lifecycle, clock, warn)
             starting = StartBeats(scratch.root, clock, warn, lifebeats)
-            starting("clearing the last sleep")
             if not woke(backend.lifecycle, clock, warn, sleep or pause):
                 warn(
                     "loop: the lifecycle record could not be cleared, so the loop exits "
@@ -270,9 +270,9 @@ def work_loop(
             except SandboxError as error:
                 swept = False
                 warn(f"Docker is not answering, so leftover containers were not swept: {error}")
-            starting("recovering killed attempts")
+            starting("recovering killed attempts", START_LIMIT)
             recover_attempts(scratch, warn, held)
-            starting("uploading and counting evidence")
+            starting("uploading and counting evidence", START_LIMIT)
             behind: Behind = upload_missing(FileEvidence(scratch), evidence)
             month = clock().strftime("%Y-%m")
             totals = tally(evidence.read_every(), month, warn, ignore_damaged_evidence, behind)

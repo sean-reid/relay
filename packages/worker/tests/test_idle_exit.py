@@ -246,6 +246,8 @@ def test_a_start_that_cannot_clear_the_record_exits_before_any_cycle(
     assert machine.clock.slept == [2.0, 2.0]
     assert "run_loop" not in machine.order
     assert any("exits 12 to be started again" in line for line in machine.said)
+    assert not (machine.store.root / "loop" / "heartbeat.json").exists()
+    assert LocalLifecycle(machine.store).read() is None
     assert machine.store.run(run_id).state.value == "queued"
 
 
@@ -293,7 +295,7 @@ def test_the_release_comes_from_the_tree_the_current_link_points_at(tmp_path: Pa
     assert release_of({}, tmp_path / "current" / ".venv") == sha
 
 
-def test_the_first_beat_is_written_before_any_start_up_work_and_each_phase_beats(
+def test_the_first_beat_follows_the_wake_and_comes_before_any_start_up_work_and_each_phase_beats(
     machine: Machine, waiting: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     waiting("one")
@@ -306,6 +308,10 @@ def test_the_first_beat_is_written_before_any_start_up_work_and_each_phase_beats
         stored = None if record is None or record.beat is None else record.beat.step
         seen[name] = (stored, file["step"], file["last"], file["limit_seconds"], file["cycle"])
 
+    def first_call(name: str) -> None:
+        if name not in seen:
+            look(name)
+
     def watching(owner: Any, name: str, label: str) -> None:
         real = getattr(owner, name)
 
@@ -315,19 +321,34 @@ def test_the_first_beat_is_written_before_any_start_up_work_and_each_phase_beats
 
         monkeypatch.setattr(owner, name, call)
 
-    watching(LocalLifecycle, "woke", "wake")
+    real_available = loop_main.available
+
+    def available() -> bool:
+        first_call("gateway")
+        return real_available()
+
+    monkeypatch.setattr(loop_main, "available", available)
+    real_woke = LocalLifecycle.woke
+
+    def woke(self: LocalLifecycle, at: datetime) -> Any:
+        heartbeat_file[0] = (machine.store.root / "loop" / "heartbeat.json").exists()
+        return real_woke(self, at)
+
+    heartbeat_file = [True]
+    monkeypatch.setattr(LocalLifecycle, "woke", woke)
     for name in ("sweep", "recover_attempts", "upload_missing", "run_loop"):
         watching(loop_main, name, name)
     assert idle(machine) == 10
+    assert heartbeat_file == [False]
     starting = {
-        "wake": ("start", "clearing the last sleep"),
-        "sweep": ("start", "sweeping leftover containers"),
-        "recover_attempts": ("start", "recovering killed attempts"),
-        "upload_missing": ("start", "uploading and counting evidence"),
-        "run_loop": ("start", "first cycle"),
+        "sweep": ("sweeping leftover containers", 600),
+        "recover_attempts": ("recovering killed attempts", 1800),
+        "upload_missing": ("uploading and counting evidence", 1800),
+        "gateway": ("starting the gateway", 600),
+        "run_loop": ("first cycle", 600),
     }
-    for label, (stored, phase) in starting.items():
-        assert seen[label] == (stored, "start", f"starting: {phase}", 1800, 0), label
+    for label, (phase, limit) in starting.items():
+        assert seen[label] == ("start", "start", f"starting: {phase}", limit, 0), label
 
 
 def test_the_stopped_beat_the_store_refuses_is_told_and_the_exit_still_records_the_sleep(

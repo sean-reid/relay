@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs as root after an update unit stops: leaves "ok" or "failed" in /run/relay/update-<os|code>.result for the worker to read.
+# Runs as root after an update unit stops and never fails it: leaves "ok" or "failed" in /run/relay/update-<os|code>.result for the worker to read.
 set -euo pipefail
 
 LIB=${RELAY_LIB:-/usr/local/lib/relay}
@@ -8,19 +8,34 @@ LIB=${RELAY_LIB:-/usr/local/lib/relay}
 
 RELAY_GROUP=${RELAY_GROUP:-relay}
 
+# Creates the file with its owner, group and mode before any text goes in, then moves it into place.
+write_result() {
+  local path=$RELAY_RUN_DIR/update-$1.result
+  install -d -m 0750 -o root -g "$RELAY_GROUP" "$RELAY_RUN_DIR" &&
+    rm -f "$path.new" &&
+    install -m 0640 -o root -g "$RELAY_GROUP" /dev/null "$path.new" &&
+    printf '%s\n' "$2" >"$path.new" &&
+    mv -f "$path.new" "$path"
+}
+
+# Never fails the unit it records: a result that cannot be written is told and left missing.
 main() {
   local kind=${1:-} result=failed
-  [[ $kind == os || $kind == code ]] || die "usage: relay-record-update os|code"
+  if [[ $kind != os && $kind != code ]]; then
+    log "usage: relay-record-update os|code"
+    return 0
+  fi
   if [[ -z ${SERVICE_RESULT:-} ]]; then
     log "not run by systemd, nothing to record"
     return 0
   fi
   [[ $SERVICE_RESULT != success ]] || result=ok
-  umask 027
-  install -d -m 0750 -g "$RELAY_GROUP" "$RELAY_RUN_DIR"
-  printf '%s\n' "$result" >"$RELAY_RUN_DIR/update-$kind.result.new"
-  mv -f "$RELAY_RUN_DIR/update-$kind.result.new" "$RELAY_RUN_DIR/update-$kind.result"
-  log "the $kind update: $result"
+  if write_result "$kind" "$result"; then
+    log "the $kind update: $result"
+  else
+    log "cannot record the $kind update result"
+  fi
+  return 0
 }
 
 [[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"

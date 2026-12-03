@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from relay_controller.enduring import backoff
+from relay_controller.heartbeat import Beacon
 from relay_controller.loop_state import (
     HEARTBEAT,
     STATE,
@@ -73,6 +74,30 @@ def test_start_up_beats_never_overwrite_the_trace_of_a_loop_that_ran_before(
     (tmp_path / HEARTBEAT).write_text("{")
     assert not may_beat_early(tmp_path)
     assert ran_before(tmp_path)
+
+
+def test_a_loop_that_ran_many_cycles_is_still_known_after_start_up_beats_overwrite_its_heartbeat(
+    tmp_path: Path,
+) -> None:
+    LoopState.open(tmp_path, T0)
+    ran = Beacon(tmp_path, lambda: T0, print, 1)
+    ran.between(40, "carry")
+    assert ran_before(tmp_path)
+    for phase in ("sweeping", "recovering"):
+        Beacon(tmp_path, lambda: T0, print, 1, resumed=ran_before(tmp_path)).starting(phase)
+        found = json.loads((tmp_path / HEARTBEAT).read_text())
+        assert (found["step"], found["resumed"]) == ("start", True)
+        assert ran_before(tmp_path)
+    (tmp_path / STATE).unlink()
+    assert not may_beat_early(tmp_path)
+    with pytest.raises(StateError, match="missing"):
+        LoopState.open(tmp_path, T0 + timedelta(days=1))
+
+
+def test_start_up_beats_over_no_earlier_loop_are_not_marked_resumed(tmp_path: Path) -> None:
+    Beacon(tmp_path, lambda: T0, print, 1, resumed=ran_before(tmp_path)).starting("sweeping")
+    assert "resumed" not in json.loads((tmp_path / HEARTBEAT).read_text())
+    assert not ran_before(tmp_path)
 
 
 def test_step_failures_double_from_thirty_seconds_to_an_hour_and_survive_a_restart(

@@ -27,14 +27,17 @@ class StateError(ControllerError):
 
 
 def ran_before(root: Path) -> bool:
-    """Whether a loop got past its start here: a heartbeat is there that is not a start-up one."""
+    """Whether a loop got past its start here: a heartbeat is there that is not a start-up one,
+    or a start-up one written over such a heartbeat."""
     try:
         found = json.loads((root / HEARTBEAT).read_text("utf-8"))
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
         return True
-    return not isinstance(found, dict) or found.get("step") != STARTING
+    if not isinstance(found, dict):
+        return True
+    return found.get("step") != STARTING or found.get("resumed") is True
 
 
 def may_beat_early(root: Path) -> bool:
