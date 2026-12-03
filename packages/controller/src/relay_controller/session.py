@@ -1,6 +1,7 @@
 """The records, workspace, and moves a controller session shares across its steps."""
 
 import sys
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
 from typing import NamedTuple
@@ -20,6 +21,8 @@ from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.events import Actor
 from relay_domain.loading import load_json
+from relay_domain.manifest import Escalation, Task
+from relay_domain.money import to_nanos
 from relay_domain.runs import RunRecord
 from relay_domain.states import CARRIED as CARRIED
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
@@ -285,15 +288,62 @@ class Session:
             checks=verdict.checks if verdict else (),
         )
 
+    def _limit(self, record: TaskRecord) -> int:
+        """The semantic attempts the task may use on its rung."""
+        found = self.manifest.execution.escalation
+        if record.rung and found is not None:
+            return found.max_attempts
+        return self.manifest.execution.max_semantic_attempts_per_task
+
+    def _escalation(self, record: TaskRecord) -> Escalation | None:
+        """The escalation block when the task is on rung 0 and has a dearer tier to move to."""
+        found = self.manifest.execution.escalation
+        if found is None or record.rung != 0:
+            return None
+        return None if found.to == self.manifest.task(record.task_id).route_policy else found
+
+    def _pool_has_room(self, found: Escalation) -> bool:
+        """Whether what every rung 1 attempt of the run settled, plus one whole escalated task
+        budget, fits in the escalation pool."""
+        pool = self.manifest.budget.escalation_model_usd
+        settled = sum(
+            self.tally.settled.get(attempt.attempt_id, 0)
+            for task in self.manifest.tasks
+            for attempt in self.records.attempts(self.run_id, task.id)
+            if attempt.rung > 0
+        )
+        return pool is not None and settled + to_nanos(found.task_budget_usd) <= to_nanos(pool)
+
+    def _route_policy(self, record: TaskRecord, task: Task) -> str:
+        found = self.manifest.execution.escalation
+        return found.to if record.rung and found is not None else task.route_policy
+
+    def _escalate(self, record: TaskRecord, found: Escalation, why: str) -> None:
+        """Send the task back to ready on rung 1, with its semantic attempts counted afresh."""
+        self._move(
+            record,
+            TaskState.READY,
+            f"escalating to {found.to}: {why}",
+            rung=1,
+            semantic_attempts=0,
+        )
+
     def _retry_semantic(self, record: TaskRecord, detail: str) -> None:
         used = record.semantic_attempts + 1
-        if used >= self.manifest.execution.max_semantic_attempts_per_task:
-            reason = (
-                f"attempt {used} of {used} allowed was turned down{self._ran(record)}: {detail}"
-            )
-            self._move(record, TaskState.FAILED, reason, semantic_attempts=used, blocker=reason)
-        else:
+        if used < self._limit(record):
             self._move(record, TaskState.READY, f"retrying: {detail}", semantic_attempts=used)
+            return
+        found = self._escalation(record)
+        if found is not None and self._pool_has_room(found):
+            self._escalate(
+                record, found, f"attempt {used} of {used} allowed was turned down: {detail}"
+            )
+            return
+        spent = "; the escalation pool is spent" if found is not None else ""
+        reason = (
+            f"attempt {used} of {used} allowed was turned down{self._ran(record)}{spent}: {detail}"
+        )
+        self._move(record, TaskState.FAILED, reason, semantic_attempts=used, blocker=reason)
 
     def _out_of_budget(self, record: TaskRecord, detail: str) -> None:
         """Fail the task for good: the budget its later attempts would draw on is spent."""
@@ -307,12 +357,15 @@ class Session:
         )
 
     def _ran(self, record: TaskRecord) -> str:
-        """How many attempts of the task ran, and how many of those asked the owner."""
+        """How many attempts of the task ran, on each rung once it escalated, and how many of
+        those asked the owner."""
         attempts = self.records.attempts(self.run_id, record.task_id)
         asked = sum(feedback.asked(attempt) for attempt in attempts)
         noun = "attempt" if len(attempts) == 1 else "attempts"
+        rungs = Counter(attempt.rung for attempt in attempts)
+        split = f": {rungs[0]} on rung 0, {rungs[1]} on rung 1" if rungs[1] else ""
         said = f", {asked} asked the owner" if asked else ""
-        return f" ({len(attempts)} {noun} ran{said})"
+        return f" ({len(attempts)} {noun} ran{split}{said})"
 
     def _retry_infrastructure(self, record: TaskRecord, detail: str) -> None:
         used = record.infrastructure_retries + 1
