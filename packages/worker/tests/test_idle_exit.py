@@ -321,7 +321,7 @@ def test_the_first_beat_follows_the_wake_and_comes_before_any_start_up_work_and_
 
         monkeypatch.setattr(owner, name, call)
 
-    real_available = loop_main.available
+    real_available = loop_main.available  # type: ignore[attr-defined]
 
     def available() -> bool:
         first_call("gateway")
