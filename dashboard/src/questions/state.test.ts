@@ -3,6 +3,7 @@ import { ApiError } from "../api/client.ts";
 import {
   LEGACY_DROP,
   STOP,
+  typedAnswer,
   MAX_ANSWER,
   NEAR_LIMIT,
   announcement,
@@ -76,6 +77,20 @@ describe("the drop warning", () => {
       }
     }
     expect(dropsTask({ asked_by: "controller" }, LEGACY_DROP.toLowerCase())).toBe(false);
+  });
+});
+
+describe("a typed stop", () => {
+  it("is sent as the exact label when it differs only in case and surrounding whitespace", () => {
+    for (const typed of ["stop this task", " STOP THIS TASK\n", "\u00a0Stop this task"]) {
+      expect(typedAnswer(typed), typed).toBe(STOP);
+    }
+  });
+
+  it("leaves any other text as typed", () => {
+    for (const typed of ["please stop this task", "stop this task.", "Drop the task", "  hello "]) {
+      expect(typedAnswer(typed), typed).toBe(typed);
+    }
   });
 });
 

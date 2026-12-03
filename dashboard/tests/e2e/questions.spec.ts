@@ -69,7 +69,7 @@ test("the tab lists waiting questions oldest first and the tab bar counts them @
   for (const name of [
     "Follow the tests",
     "Follow the brief",
-    "Cancel this task",
+    "Accept both forms",
     "Stop this task",
   ]) {
     await tall(first.getByRole("button", { name }));
@@ -214,8 +214,6 @@ test("the stop choice on the controller's question warns before sending, and sen
 
   await field(card).fill("Stop this task, please");
   await expect(warning).toBeHidden();
-  await field(card).fill("stop this task");
-  await expect(warning).toBeHidden();
   await field(card).fill("Stop this task");
   await expect(warning).toBeVisible();
 
@@ -238,7 +236,7 @@ test("the stop choice on a worker's question warns, also when typed, and sending
   const card = cardOf(page, "durations-weeks");
   const warning = card.locator(".warning");
   await expect(warning).toBeHidden();
-  await card.getByRole("button", { name: "Cancel this task" }).click();
+  await card.getByRole("button", { name: "Accept both forms" }).click();
   await expect(warning).toBeHidden();
 
   await card.getByRole("button", { name: "Stop this task" }).click();
@@ -261,6 +259,26 @@ test("the stop choice on a worker's question warns, also when typed, and sending
   expect(await runWorked(ids.choices)).toBe("incomplete");
   await page.goto(`/runs/${ids.choices}`);
   await expect(page.getByRole("region", { name: "State" })).toContainText("incomplete");
+});
+
+test("the stop label typed in another case or with spaces warns and is sent as the exact label", async ({
+  page,
+}) => {
+  const sent = posts(page);
+  await signIn(page, "/questions");
+  const card = cardOf(page, "durations-weeks");
+  await field(card).fill("  stop THIS task\n");
+  await expect(card.locator(".warning")).toBeVisible();
+  await field(card).fill("please stop this task");
+  await expect(card.locator(".warning")).toBeHidden();
+  await field(card).fill("  stop THIS task\n");
+  await send(card).click();
+  await expect(sentBlock(card)).toContainText(DROPPED);
+  expect(JSON.parse(sent[0]?.postData() ?? "{}")).toEqual({
+    answer: "Stop this task",
+    expected_version: 0,
+  });
+  expect(((await (await sent[0]?.response())?.json()) as { drops: boolean }).drops).toBe(true);
 });
 
 test("a question stored without the stop choice still warns when its label is typed", async ({

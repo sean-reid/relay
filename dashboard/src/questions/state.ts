@@ -57,6 +57,11 @@ export function countLine(text: string): string | null {
   return length > MAX_ANSWER ? `${used}, ${length - MAX_ANSWER} too many` : used;
 }
 
+/** What a typed answer is sent as: the stop label when it is that apart from case and surrounding whitespace, else the text as typed. */
+export function typedAnswer(text: string): string {
+  return text.trim().toLowerCase() === STOP.toLowerCase() ? STOP : text;
+}
+
 /** Whether sending `text` fails the task: exactly the stop choice, or on the controller's question the label it carried before. */
 export function dropsTask(question: Pick<Question, "asked_by">, text: string): boolean {
   return text === STOP || (question.asked_by === "controller" && text === LEGACY_DROP);

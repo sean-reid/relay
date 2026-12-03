@@ -55,7 +55,7 @@ test.describe("a question with choices", () => {
     await expect(choiceButtons(card)).toHaveText([
       "Follow the tests",
       "Follow the brief",
-      "Cancel this task",
+      "Accept both forms",
       "Stop this task",
     ]);
     for (const button of await choiceButtons(card).all()) await tall(button);
@@ -95,10 +95,17 @@ test.describe("the stop choice", () => {
     await expect(stop).toHaveClass(/danger/);
     await expect(choiceButtons(card).first()).not.toHaveClass(/danger/);
     const looks = await choiceButtons(card).evaluateAll((all) =>
-      all.map((el) => getComputedStyle(el).backgroundColor),
+      all.map((el) => {
+        const { color, borderTopColor, backgroundColor } = getComputedStyle(el);
+        return { color, borderTopColor, backgroundColor };
+      }),
     );
-    expect(looks.at(-1)).not.toBe(looks[0]);
-    expect(new Set(looks.slice(0, -1)).size).toBe(1);
+    const [first, ...rest] = looks;
+    const last = rest.pop();
+    expect(last?.color).not.toBe(first?.color);
+    expect(last?.borderTopColor).toBe(last?.color);
+    expect(last?.backgroundColor).toBe(first?.backgroundColor);
+    expect(rest.every((look) => look.color === first?.color)).toBe(true);
     await tall(stop);
     await onePerRow(card);
   });
@@ -111,12 +118,6 @@ test.describe("the stop choice", () => {
     await expect(choiceButtons(old)).toHaveText(["First wins"]);
     await expect(old.locator(".danger")).toHaveCount(0);
     await expect(choiceButtons(cardOf(page, "iso-durations"))).toHaveCount(0);
-  });
-
-  test("is not marked on a worker's own look-alike", async ({ page }) => {
-    await signIn(page, "/questions");
-    const card = cardOf(page, "durations-weeks");
-    await expect(card.getByRole("button", { name: "Cancel this task" })).not.toHaveClass(/danger/);
   });
 });
 

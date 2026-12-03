@@ -869,6 +869,10 @@ a.card:hover {
 
 .btn.choice.danger {
   margin-top: 8px;
+  border-width: 2px;
+  border-color: var(--badge-bg);
+  background: var(--surface);
+  color: var(--badge-bg);
 }
 
 .label {

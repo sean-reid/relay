@@ -13,6 +13,7 @@ import {
   questionAnchor,
   questionKey,
   sentLine,
+  typedAnswer,
   verdict,
   type CardState,
 } from "../questions/state.ts";
@@ -88,7 +89,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     const line = countLine(text);
     count.textContent = line ?? "";
     count.hidden = line === null;
-    const drops = dropsTask(question, text);
+    const drops = dropsTask(question, typedAnswer(text));
     warning.textContent = drops ? dropWarning(question.task_id) : "";
     warning.hidden = !drops;
     field.setAttribute("aria-invalid", String(verdict(text) === "long"));
@@ -180,7 +181,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     version: question.version,
     runId: question.run_id,
     questionId: question.question_id,
-    text: () => field.value,
+    text: () => typedAnswer(field.value),
     update(next, at) {
       card.version = next.question.version;
       prose.measure();
@@ -197,7 +198,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
           { class: "sent", tabindex: "-1", "data-key": `sent:${key}` },
           h("p", { class: "t" }, sentLine(next.drops)),
           h("p", { class: "m" }, "Your answer"),
-          h("p", { class: "q-text" }, field.value),
+          h("p", { class: "q-text" }, typedAnswer(field.value)),
         );
         area.replaceChildren(done);
         done.focus({ preventScroll: true });
