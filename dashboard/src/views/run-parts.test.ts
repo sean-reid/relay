@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AttemptRecord } from "../api/types.ts";
-import { repeatsBlocker } from "./run-parts.ts";
+import { attemptWho, repeatsBlocker } from "./run-parts.ts";
 
 function attempt(category: string | null, detail: string): AttemptRecord {
   return {
@@ -29,5 +29,18 @@ describe("repeatsBlocker", () => {
   it("keeps a detail when the task has no blocker, and has nothing to repeat when empty", () => {
     expect(repeatsBlocker(attempt("semantic", "pytest failed"), "")).toBe(false);
     expect(repeatsBlocker(attempt("semantic", ""), blocker)).toBe(false);
+  });
+});
+
+describe("attemptWho", () => {
+  it("shows nothing about the rung on rung 0 or when the record has none", () => {
+    expect(attemptWho(attempt(null, ""))).toEqual(["Attempt 1"]);
+    expect(attemptWho({ ...attempt(null, ""), rung: 0, route_policy: "standard-code@1" })).toEqual([
+      "Attempt 1",
+    ]);
+  });
+
+  it("names the rung above 0", () => {
+    expect(attemptWho({ ...attempt(null, ""), rung: 1 })).toEqual(["Attempt 1", "rung 1"]);
   });
 });

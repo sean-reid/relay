@@ -41,12 +41,19 @@ export function repeatsBlocker(attempt: AttemptRecord, blocker: string): boolean
   return withoutCategory(attempt.detail, category) === withoutCategory(blocker, category);
 }
 
+/** The attempt's heading parts; the rung shows only above 0. */
+export function attemptWho(attempt: AttemptRecord): string[] {
+  const evidence = attempt.evidence;
+  const rung = attempt.rung ? `rung ${attempt.rung}` : null;
+  return [`Attempt ${attempt.number}`, rung, evidence?.model, evidence?.effort].filter(
+    (part): part is string => typeof part === "string" && part !== "",
+  );
+}
+
 function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
   const lines: Child[] = [];
   const evidence = attempt.evidence;
-  const who = [`Attempt ${attempt.number}`, evidence?.model, evidence?.effort].filter(
-    (part): part is string => typeof part === "string" && part !== "",
-  );
+  const who = attemptWho(attempt);
   lines.push(
     h(
       "li",

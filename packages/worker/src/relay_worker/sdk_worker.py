@@ -145,10 +145,10 @@ class SdkWorker:
 
     def work(self, assignment: Assignment) -> TaskResult:
         task = assignment.task
-        route = self._routes.get(task.route_policy)
+        route = self._routes.get(assignment.route_policy)
         if route is None:
             raise RouteError(
-                f"no route for policy {task.route_policy}; "
+                f"no route for policy {assignment.route_policy}; "
                 f"the known ones are {known_policies(list(self._routes))}"
             )
         binding = AttemptBinding(

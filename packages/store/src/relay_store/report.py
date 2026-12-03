@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from relay_domain.base import Contract
 from relay_domain.events import EntityKind, Event
 from relay_domain.states import RunState
+from relay_domain.tasks import attempt_route_policy
 from relay_store import report_advice
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import FAILED, UNAVAILABLE, EvidenceStore
@@ -43,6 +44,7 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
                 "attempts": [
                     {
                         **attempt.model_dump(mode="json"),
+                        "route_policy": attempt_route_policy(attempt, task.route_policy),
                         "evidence": metered.get((attempt.task_id, attempt.attempt_id)),
                     }
                     for attempt in records.attempts(run.run_id, task.id)
@@ -231,6 +233,9 @@ def _attempt_lines(tasks: list[dict[str, Any]], cell: Callable[[str], str]) -> l
         return []
     metered = any(attempt["evidence"] for attempt in attempts)
     heads = ["Attempt", "State", "Base", "Candidate", "Checks", "Why"]
+    escalated = any(attempt["rung"] for attempt in attempts)
+    if escalated:
+        heads += ["Route policy", "Rung"]
     if metered:
         heads += [
             "Model",
@@ -251,6 +256,7 @@ def _attempt_lines(tasks: list[dict[str, Any]], cell: Callable[[str], str]) -> l
             f"| {attempt['attempt_id']} | {attempt['state']} | `{attempt['base_commit']}` "
             f"| {_commit(attempt['result'] and attempt['result']['candidate_commit'])} "
             f"| {cell(_checks(attempt['checks']))} | {cell(attempt['detail'])} |"
+            + (f" {attempt['route_policy']} | {attempt['rung']} |" if escalated else "")
             + (_metered(attempt["evidence"], cell) if metered else "")
             for attempt in attempts
         ),

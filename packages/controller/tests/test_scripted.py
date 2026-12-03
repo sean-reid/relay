@@ -40,6 +40,8 @@ def _assign(tree: Path, number: int = 1, task: Task | None = None) -> Assignment
     return Assignment(
         run_id="run-0001",
         task=task or _task(),
+        route_policy=(task or _task()).route_policy,
+        rung=0,
         attempt_id=f"attempt-{number}",
         number=number,
         base_commit="b" * 40,

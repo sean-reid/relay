@@ -193,6 +193,8 @@ def test_a_killed_attempt_is_recovered_and_the_task_goes_on(
         assignment = Assignment(
             run_id=RUN,
             task=manifest.tasks[0],
+            route_policy=manifest.tasks[0].route_policy,
+            rung=0,
             attempt_id=f"{task}-{KILLED + 1}",
             number=KILLED + 1,
             base_commit="b" * 40,

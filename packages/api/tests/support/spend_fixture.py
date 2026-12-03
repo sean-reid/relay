@@ -71,6 +71,7 @@ def attempted(
     final: AttemptState = AttemptState.ACCEPTED,
     task_id: str = "rust-implementation",
     minutes: int = 0,
+    route_policy: str | None = None,
 ) -> None:
     """Attempt `number` of the task, moved to `final`. The task record is made on the first."""
     held = {task.task_id for task in cloud.records.tasks(run_id)}
@@ -79,6 +80,6 @@ def attempted(
         if task_id in held
         else make_task(cloud.records, run_id, task_id)
     )
-    attempt = make_attempt(cloud.records, task, number)
+    attempt = make_attempt(cloud.records, task, number, route_policy)
     for step, target in enumerate((AttemptState.RUNNING, AttemptState.SUBMITTED, final)):
         attempt = move(cloud.records, attempt, target, minutes=minutes + step)

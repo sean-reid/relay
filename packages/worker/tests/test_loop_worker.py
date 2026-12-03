@@ -77,6 +77,8 @@ def assign(store: LocalStore, run_id: str, tree: Path) -> Assignment:
     return Assignment(
         run_id=run_id,
         task=task,
+        route_policy=task.route_policy,
+        rung=0,
         attempt_id=f"{task.id}-1",
         number=1,
         base_commit="b" * 40,

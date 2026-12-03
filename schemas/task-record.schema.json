@@ -95,6 +95,12 @@
       "title": "Run Id",
       "type": "string"
     },
+    "rung": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Rung",
+      "type": "integer"
+    },
     "schema_version": {
       "const": "1.0",
       "title": "Schema Version",

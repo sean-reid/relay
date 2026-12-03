@@ -37,7 +37,13 @@ def make_task(records: Records, run_id: str, task_id: str = "rust-implementation
     return record
 
 
-def make_attempt(records: Records, task: TaskRecord, number: int) -> AttemptRecord:
+def make_attempt(
+    records: Records,
+    task: TaskRecord,
+    number: int,
+    route_policy: str | None = None,
+    rung: int = 0,
+) -> AttemptRecord:
     record = AttemptRecord(
         schema_version="1.0",
         run_id=task.run_id,
@@ -50,6 +56,8 @@ def make_attempt(records: Records, task: TaskRecord, number: int) -> AttemptReco
         holder="local-worker",
         fencing_token=number,
         base_commit=COMMIT,
+        route_policy=route_policy,
+        rung=rung,
         updated_at=T0,
     )
     records.create(record)

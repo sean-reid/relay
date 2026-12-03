@@ -174,6 +174,8 @@ def attempt_of(store: LocalStore, run_id: str, tree: Path) -> Assignment:
     return Assignment(
         run_id=run_id,
         task=manifest.tasks[0],
+        route_policy=manifest.tasks[0].route_policy,
+        rung=0,
         attempt_id="api-1",
         number=1,
         base_commit="b" * 40,
