@@ -24,6 +24,7 @@ from relay_cli.remote import runs as remote_runs
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused, run_line
 from relay_cli.remote_questions import request_publish
 from relay_cli.remote_submit import submit as remote_submit
+from relay_cli.scope import scope as scope_handoff
 from relay_cli.submit import SubmitError
 from relay_cli.submit import submit as submit_bundle
 from relay_domain.events import Actor, ActorKind, StaleVersionError
@@ -149,6 +150,45 @@ def prepare(
     if not result.ready or result.index is None:
         raise typer.Exit(1)
     typer.echo(f"ready  content sha256 {result.index.content_sha256}")
+
+
+@app.command()
+def scope(
+    path: Annotated[Path, typer.Argument(help="Handoff directory that prepare made ready.")],
+    proof: Annotated[
+        Path, typer.Option(help="Output of relay-controller prove --json for this handoff.")
+    ],
+    chosen_by: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Who chose the tiers: owner, default (small first) or advice. A bare value covers "
+            "every task; TASK=VALUE sets one. Repeatable (default: default)."
+        ),
+    ] = None,
+    allow_unproven: Annotated[
+        bool, typer.Option(help="Record a handoff the proof did not prove, and say which tasks.")
+    ] = False,
+) -> None:
+    """Record how the handoff was scoped, as attachments/scoping.json. Nothing is sent anywhere.
+
+    The proof must describe the handoff as it is now. Run agentctl prepare again afterwards, so
+    the bundle lists the record.
+    """
+    if not (path / "run.yaml").is_file():
+        typer.echo(f"{path} has no run.yaml", err=True)
+        raise typer.Exit(2)
+    try:
+        result = scope_handoff(path, proof, list(chosen_by or ()), allow_unproven)
+    except OSError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
+    for problem in result.problems:
+        typer.echo(f"problem: {problem}", err=True)
+    if result.notice:
+        typer.echo(f"warning: {result.notice}", err=True)
+    if result.problems or result.path is None:
+        raise typer.Exit(1)
+    typer.echo(f"wrote {result.path}; run agentctl prepare {path} again so the bundle lists it")
 
 
 @app.command()

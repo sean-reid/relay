@@ -72,9 +72,12 @@ class CheckDefinition(Contract):
     held_out: RelativePath | None = None
     proof_file: RelativePath | None = None
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
+    regression_guard: bool = False
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
+        if self.regression_guard and self.adapter is not CheckAdapter.COMMAND:
+            raise ValueError(f"check {self.id} is a regression guard but is not a command check")
         if self.held_out is not None and self.adapter not in HOLDS_OUT:
             raise ValueError(f"check {self.id} holds out files but is not a command or challenge")
         if self.adapter is CheckAdapter.LEAN_CHALLENGE and self.held_out is None:
@@ -145,6 +148,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"proof task {task.id} has no challenge check against its trusted target "
                 f"{task.trusted_target}"
             )
+    problems += _guard_problems(manifest, defined)
     problems += _unexecutable_problems(acceptance)
     problems += _route_problems(manifest)
     problems += _unwritable_problems(manifest, defined)
@@ -162,6 +166,19 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                         f"{check.target} of check {check.id}"
                     )
     return problems
+
+
+def _guard_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
+    """One problem for each task whose checks are all regression guards."""
+    return [
+        f"task {task.id} has only regression guards, which pass now; give it a check that fails now"
+        for task in manifest.tasks
+        if task.acceptance_checks
+        and all(
+            check_id in defined and defined[check_id].regression_guard
+            for check_id in task.acceptance_checks
+        )
+    ]
 
 
 def _unexecutable_problems(acceptance: AcceptanceManifest) -> list[str]:

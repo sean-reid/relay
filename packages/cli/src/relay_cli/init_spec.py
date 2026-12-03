@@ -53,6 +53,7 @@ class CheckSpec(Contract):
     protected_paths: tuple[RelativeGlob, ...] | None = None
     held_out: RelativePath | None = None
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
+    regression_guard: bool = False
 
     @model_validator(mode="after")
     def _supported(self) -> Self:

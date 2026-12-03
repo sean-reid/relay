@@ -91,6 +91,11 @@
           "title": "Protected Paths",
           "type": "array"
         },
+        "regression_guard": {
+          "default": false,
+          "title": "Regression Guard",
+          "type": "boolean"
+        },
         "required_outputs": {
           "default": [],
           "items": {

@@ -4,9 +4,23 @@ import json
 from dataclasses import dataclass, field
 
 from relay_controller.prove_classify import Kind
+from relay_domain.proof import (
+    PROOF_SCHEMA_VERSION,
+    ProofCheck,
+    ProofDocument,
+    ProofTask,
+    Strength,
+)
 
-SCHEMA_VERSION = "1.0"
-HEADERS = ("task", "check", "kind", "result", "status", "seconds", "reason")
+HEADERS = ("task", "check", "kind", "result", "strength", "status", "seconds", "reason")
+LEGEND = (
+    "strong: fails now with its held-out files, and nothing it runs is the worker's to change",
+    "adequate: fails now, and protected paths cover every file it runs or reads",
+    "weak: fails now, but it runs or reads a file the worker may write, or what it runs "
+    "cannot be told, or no file it runs is protected, or its exit status is not 1",
+    "guard: a regression guard that passes now beside a check that fails now",
+    "unproven: a Lean check not executed, or a check that did not fail as a check",
+)
 
 
 @dataclass(frozen=True)
@@ -20,46 +34,80 @@ class CheckLine:
     seconds: float
     structure: str | None = None
     caution: str | None = None
+    guard: bool = False
+    strength: Strength = Strength.UNPROVEN
+    ok: bool = False
+    advice: str | None = None
 
-    @property
-    def good(self) -> bool:
-        if self.classification is Kind.NOT_EXECUTED:
-            return self.structure == "ok"
-        return self.classification is Kind.FAILS
+
+@dataclass(frozen=True)
+class TaskLine:
+    strength: Strength
+    reason: str
 
 
 @dataclass(frozen=True)
 class Report:
     commit: str
+    acceptance_sha256: str
+    manifest_sha256: str
+    held_out_sha256: dict[str, str]
     lines: list[CheckLine] = field(default_factory=list)
+    tasks: dict[str, TaskLine] = field(default_factory=dict)
 
     @property
     def proven(self) -> bool:
-        return all(line.good for line in self.lines)
+        return all(line.ok for line in self.lines)
+
+
+def document(report: Report) -> ProofDocument:
+    return ProofDocument(
+        schema_version=PROOF_SCHEMA_VERSION,
+        commit=report.commit,
+        acceptance_sha256=report.acceptance_sha256,
+        manifest_sha256=report.manifest_sha256,
+        held_out_sha256=report.held_out_sha256,
+        proven=report.proven,
+        tasks=tuple(
+            ProofTask(
+                id=task,
+                strength=found.strength,
+                strength_reason=found.reason,
+                checks=tuple(
+                    ProofCheck(
+                        id=line.check,
+                        kind=line.kind,
+                        classification=line.classification.value,
+                        strength=line.strength,
+                        guard=line.guard,
+                        ok=line.ok,
+                        exit_status=line.exit_status,
+                        reason=line.reason,
+                        seconds=line.seconds,
+                        caution=line.caution,
+                        advice=line.advice,
+                        structure=line.structure,
+                    )
+                    for line in report.lines
+                    if line.task == task
+                ),
+            )
+            for task, found in report.tasks.items()
+        ),
+    )
 
 
 def as_json(report: Report) -> str:
-    tasks: dict[str, list[dict[str, object]]] = {}
-    for line in report.lines:
-        entry: dict[str, object] = {
-            "id": line.check,
-            "kind": line.kind,
-            "classification": line.classification.value,
-            "exit_status": line.exit_status,
-            "reason": line.reason,
-            "seconds": line.seconds,
-            "caution": line.caution,
-        }
-        if line.structure is not None:
-            entry["structure"] = line.structure
-        tasks.setdefault(line.task, []).append(entry)
-    document = {
-        "schema_version": SCHEMA_VERSION,
-        "commit": report.commit,
-        "proven": report.proven,
-        "tasks": [{"id": task, "checks": checks} for task, checks in tasks.items()],
-    }
-    return json.dumps(document, indent=2)
+    data = document(report).model_dump(mode="json")
+    for task in data["tasks"]:
+        for check in task["checks"]:
+            if check["structure"] is None:
+                del check["structure"]
+    return json.dumps(data, indent=2)
+
+
+def _reason(line: CheckLine) -> str:
+    return line.reason if line.advice is None else f"{line.reason}; next: {line.advice}"
 
 
 def as_table(report: Report) -> str:
@@ -69,9 +117,10 @@ def as_table(report: Report) -> str:
             line.check,
             line.kind,
             line.classification.value + ("*" if line.caution else ""),
+            line.strength.value,
             "-" if line.exit_status is None else str(line.exit_status),
             f"{line.seconds:.1f}",
-            line.reason,
+            _reason(line),
         )
         for line in report.lines
     ]
@@ -84,4 +133,9 @@ def as_table(report: Report) -> str:
     ]
     verdict = "every check fails as a check" if report.proven else "not proven"
     notes = [f"* {line.check}: {line.caution}" for line in report.lines if line.caution]
-    return "\n".join([f"commit {report.commit}", *text, *notes, "", verdict])
+    weak = [
+        f"! task {task} is weak: {found.reason}"
+        for task, found in report.tasks.items()
+        if found.strength is Strength.WEAK
+    ]
+    return "\n".join([f"commit {report.commit}", *text, *notes, *weak, "", *LEGEND, "", verdict])

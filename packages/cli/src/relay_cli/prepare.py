@@ -40,6 +40,7 @@ from relay_domain.hashing import manifest_hash
 from relay_domain.held_out import held_out_prefixes, held_out_warnings, within
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
+from relay_domain.proof import SCOPING_FILE, scoping_problems
 from relay_store.gitio import GitError, git
 
 REPORT_FILES = ("preflight.md", "preflight.json")
@@ -156,6 +157,7 @@ def check_bundle(
         result.warnings += bundle_warnings(manifest, acceptance)
         result.warnings += held_out_warnings(acceptance)
         result.warnings += _path_warnings(acceptance)
+    result.problems += _scoping_problems(directory, manifest)
     context = _load(directory / manifest.context, ContextManifest, result)
     if context is not None:
         result.problems += _context_problems(context, manifest, repo, commit)
@@ -170,6 +172,18 @@ def check_bundle(
     result.warnings += _budget_warnings(manifest)
     result.warnings += unenforced_warnings(manifest)
     return acceptance
+
+
+def _scoping_problems(directory: Path, manifest: RunManifest) -> list[str]:
+    """A scoping record, when one is attached, must describe this manifest and acceptance file."""
+    record = directory / SCOPING_FILE
+    if not record.is_file():
+        return []
+    try:
+        raw = (directory / manifest.acceptance.checks_manifest).read_bytes()
+        return scoping_problems(record.read_bytes(), manifest, hashlib.sha256(raw).hexdigest())
+    except OSError as error:
+        return [f"{SCOPING_FILE}: {error}"]
 
 
 def _dump(data: Any) -> str:
