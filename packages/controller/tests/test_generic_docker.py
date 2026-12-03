@@ -25,6 +25,7 @@ cd /work && git init -q && git status -s >/dev/null && rm -rf /work/.git
 pandoc -f markdown -t html note.md | grep -q '<h1'
 python -c "import claude_agent_sdk, pytest, sys; assert sys.version_info[:2] == (3, 12)"
 test -x /usr/local/bin/relay-doc
+test "$(stat -c %U /usr/local/bin/relay-doc)" = root && test ! -w /usr/local/bin/relay-doc
 ! python -c "import socket; socket.create_connection(('1.1.1.1', 53), 2)" 2>/dev/null
 echo "$PATH"
 """

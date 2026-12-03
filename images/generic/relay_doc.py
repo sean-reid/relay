@@ -2,16 +2,18 @@
 """Checks on a Markdown document: headings, length, links, quoted sources, and a pandoc build."""
 
 import argparse
+import bisect
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -34,17 +36,91 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 OPENER = re.compile(r"^ {0,3}(#{1,6})(?=[ \t]|$)")
 SPAN = re.compile(r"`+")
 LINK_TEXT = re.compile(r"\[([^\]\[]{0,500})\]\([^()]{0,2000}\)")
-COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+BLOCK_TAGS = frozenset(
+    [
+        "address",
+        "article",
+        "aside",
+        "base",
+        "basefont",
+        "blockquote",
+        "body",
+        "caption",
+        "center",
+        "col",
+        "colgroup",
+        "dd",
+        "details",
+        "dialog",
+        "dir",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "frame",
+        "frameset",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "header",
+        "hr",
+        "html",
+        "iframe",
+        "legend",
+        "li",
+        "link",
+        "main",
+        "menu",
+        "menuitem",
+        "nav",
+        "noframes",
+        "ol",
+        "optgroup",
+        "option",
+        "p",
+        "param",
+        "search",
+        "section",
+        "summary",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "title",
+        "tr",
+        "track",
+        "ul",
+    ]
+)
+RAW_TAGS = ("pre", "script", "style", "textarea")
+BLOCK_OPEN = re.compile(r"^ {0,3}</?([A-Za-z][A-Za-z0-9-]*)(?=[ \t]|/?>|$)")
+SINGLE_TAG = re.compile(
+    r"^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[^<>]{0,500})?/?>|</[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$"
+)
 PLAIN = r"(?:[^\s()<>]|\([^\s()<>]{0,200}\)){0,2000}"
 DESTINATION = re.compile(
-    r"\]\([ \t]{0,10}(<[^<>\n]{0,2000}>|"
+    r"\]\([ \t\n]{0,10}(<[^<>\n]{0,2000}>|"
     + PLAIN
-    + r")(?:[ \t]+[\"'][^\"'\n]{0,500}[\"'])?[ \t]{0,10}\)"
+    + r")(?:[ \t\n]+[\"'][^\"']{0,500}[\"'])?[ \t\n]{0,10}\)"
 )
 REFERENCE = re.compile(r"\[([^\]\[]{0,500})\]\[([^\]\[]{0,200})\]")
-DEFINITION = re.compile(r"^ {0,3}\[([^\]\[]{1,200})\]:[ \t]*(<[^<>\n]{0,2000}>|\S{1,2000})")
+DEFINITION = re.compile(
+    r"^ {0,3}\[([^\]\[]{1,200})\]:[ \t]*(<[^<>\n]{0,2000}>|\S{1,2000})", re.MULTILINE
+)
 AUTOLINK = re.compile(r"<((?:https?|mailto):[^<>\s]{1,2000})>")
-HTML_TARGET = re.compile(r"\b(?:href|src)\s*=\s*[\"']([^\"'<>\s]{1,2000})[\"']")
+HTML_TARGET = re.compile(
+    r"\b(?:href|src)\s*=\s*(?:\"([^\"<>\n]{1,2000})\"|'([^'<>\n]{1,2000})'|([^\s\"'<>=`]{1,2000}))"
+)
 HTML_ANCHOR = re.compile(r"<a\s[^>]{0,200}?\b(?:id|name)\s*=\s*[\"']([^\"']{1,200})[\"']")
 SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
 
@@ -61,7 +137,10 @@ Every path is read inside the directory the program runs in; a path that leaves 
 source), lines over {MAX_LINE_CHARS} characters and binary files are refused, and the program
 stops after {SECONDS} seconds. Only `build` runs another program, and that is pandoc.
 
-Headings are Markdown ATX headings (# Title); a heading inside a fenced code block is not one.
+Headings are Markdown ATX headings (# Title). Every subcommand reads the document with the same
+ranges blanked: a leading YAML block, <!-- comments -->, fenced code and raw HTML blocks (a line
+that opens a block-level tag such as <div> runs to the next blank line). A heading or an anchor
+there does not exist; raw HTML is not parsed for headings.
 
 claims cannot show that a source supports the meaning of a claim; see claims --help.
 """
@@ -80,7 +159,8 @@ when its passage (at least {MIN_PASSAGE} characters) occurs in the document, its
 document and the map. With --source, a source must also be one of those paths or under one.
 Text is compared with runs of whitespace folded to one space; nothing else
 is folded, so copy the text as written. At most {MAX_CLAIMS} claims are read. --min-claims counts
-distinct passing claims (distinct by passage and by quote).
+passing claims after merging any whose passages overlap in the document or whose quotes overlap
+within one source.
 
 This cannot show that the source supports the claim's meaning. It shows only that the quote is
 really in the source and the passage is really in the document.
@@ -135,11 +215,29 @@ def inside(root: Path, name: str, base: Path | None = None) -> Path:
     return resolved
 
 
-def read(path: Path, limit: int) -> str:
-    if not path.exists():
+def kind(path: Path) -> str:
+    """'file', 'dir', 'other', 'missing' or 'denied' for `path`, without raising."""
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except OSError:
+        return "denied"
+    return "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
+
+
+def check_file(path: Path) -> None:
+    found = kind(path)
+    if found == "missing":
         raise RefusedError("does not exist")
-    if not path.is_file():
+    if found == "denied":
+        raise RefusedError("cannot be read: permission denied")
+    if found != "file":
         raise RefusedError("is not a regular file")
+
+
+def read(path: Path, limit: int) -> str:
+    check_file(path)
     try:
         with path.open("rb") as handle:
             data = handle.read(limit + 1)
@@ -170,24 +268,126 @@ def load(
         return None
 
 
-def outside_fences(text: str) -> Iterator[tuple[int, str]]:
-    """Each (line number, line) that is not inside a fenced code block or a fence itself."""
+def mask_code_spans(text: str) -> str:
+    """`text` with inline code spans blanked. A backslash before a backtick makes it a literal
+    that cannot open a span; a span does not cross a blank line."""
+    chars = list(text)
+    start = 0
+    for boundary in [*re.finditer(r"\n[ \t]*\n", text), None]:
+        end = len(text) if boundary is None else boundary.start()
+        runs: list[tuple[int, int, int, int]] = []
+        for run in SPAN.finditer(text, start, end):
+            slashes = 0
+            while run.start() - slashes > start and text[run.start() - slashes - 1] == "\\":
+                slashes += 1
+            size = run.end() - run.start()
+            escaped = slashes % 2
+            runs.append((run.start() + escaped, run.end(), size - escaped, size))
+        index = 0
+        while index < len(runs):
+            begin, _, opening, _ = runs[index]
+            close = next(
+                (n for n in range(index + 1, len(runs)) if opening > 0 and runs[n][3] == opening),
+                None,
+            )
+            if close is None:
+                index += 1
+                continue
+            for at in range(begin, runs[close][1]):
+                if chars[at] != "\n":
+                    chars[at] = " "
+            index = close + 1
+        start = end
+    return "".join(chars)
+
+
+def blank_comments(line: str, inside_comment: bool) -> tuple[str, bool]:
+    """`line` with comment text blanked, and whether a comment is still open at its end."""
+    spans = mask_code_spans(line)
+    out: list[str] = []
+    pos = 0
+    while pos < len(line):
+        if inside_comment:
+            end = line.find("-->", pos)
+            if end < 0:
+                out.append(" " * (len(line) - pos))
+                return "".join(out), True
+            out.append(" " * (end + 3 - pos))
+            pos, inside_comment = end + 3, False
+        else:
+            begin = spans.find("<!--", pos)
+            if begin < 0:
+                break
+            out.append(line[pos:begin] + "    ")
+            pos, inside_comment = begin + 4, True
+    out.append(line[pos:])
+    return "".join(out), inside_comment
+
+
+def front_matter_lines(lines: list[str]) -> int:
+    """How many leading lines form a YAML block."""
+    if lines and lines[0].rstrip() == "---":
+        for number in range(1, len(lines)):
+            if lines[number].rstrip() in ("---", "..."):
+                return number + 1
+    return 0
+
+
+def mask_document(text: str, keep_html: bool = False) -> str:
+    """`text` with what a renderer does not show as document text blanked, line numbers kept:
+    a leading YAML block, comments, fenced code, and raw HTML blocks. Every subcommand reads a
+    document through this and nothing else; `keep_html` leaves the raw HTML blocks readable, for
+    the targets and anchors they hold."""
+    lines = text.split("\n")
+    out = list(lines)
+    first = front_matter_lines(lines)
+    for number in range(first):
+        out[number] = ""
     fence = ""
-    for number, raw in enumerate(text.split("\n"), 1):
-        line = raw.rstrip("\r")
+    block = ""
+    commented = False
+    after_blank = True
+    for number in range(first, len(lines)):
+        line = lines[number].rstrip("\r")
         found = FENCE.match(line)
-        if not fence:
-            if found and not (found.group(1)[0] == "`" and "`" in found.group(2)):
-                fence = found.group(1)
-            else:
-                yield number, line
-        elif (
-            found
-            and found.group(1)[0] == fence[0]
-            and len(found.group(1)) >= len(fence)
-            and not found.group(2).strip()
-        ):
-            fence = ""
+        if fence:
+            out[number] = ""
+            if (
+                found
+                and found.group(1)[0] == fence[0]
+                and len(found.group(1)) >= len(fence)
+                and not found.group(2).strip()
+            ):
+                fence = ""
+            continue
+        if block:
+            out[number] = line if keep_html else ""
+            if (block == "blank" and not line.strip()) or (
+                block != "blank" and f"</{block}" in line.lower()
+            ):
+                block = ""
+            after_blank = not line.strip()
+            continue
+        line, commented = blank_comments(line, commented)
+        found = FENCE.match(line)
+        opening = BLOCK_OPEN.match(line)
+        name = opening.group(1).lower() if opening else ""
+        if found and not (found.group(1)[0] == "`" and "`" in found.group(2)):
+            fence = found.group(1)
+            line = ""
+        elif name in RAW_TAGS and line.lstrip().startswith("<" + name):
+            block = "" if f"</{name}" in line.lower() else name
+            line = line if keep_html else ""
+        elif name in BLOCK_TAGS or (after_blank and SINGLE_TAG.match(line)):
+            block = "blank"
+            line = line if keep_html else ""
+        out[number] = line
+        after_blank = not line.strip()
+    return "\n".join(out)
+
+
+def body_of(text: str) -> list[tuple[int, str]]:
+    return list(enumerate(mask_document(text).split("\n"), 1))
 
 
 def heading(line: str) -> tuple[int, str] | None:
@@ -219,39 +419,20 @@ def slug(title: str) -> str:
 
 
 def anchors_of(text: str) -> set[str]:
-    body = list(outside_fences(text))
+    masked = mask_document(text)
     seen: Counter[str] = Counter()
     found: set[str] = set()
-    for _, _, title in headings(body):
+    for _, _, title in headings(list(enumerate(masked.split("\n"), 1))):
         name = slug(title)
         found.add(name if seen[name] == 0 else f"{name}-{seen[name]}")
         seen[name] += 1
-    for _, line in body:
-        found.update(match.group(1) for match in HTML_ANCHOR.finditer(line))
+    shown_html = mask_code_spans(mask_document(text, keep_html=True))
+    found.update(match.group(1) for match in HTML_ANCHOR.finditer(shown_html))
     return found
 
 
-def mask_spans(line: str) -> str:
-    """`line` with inline code spans blanked."""
-    runs = list(SPAN.finditer(line))
-    chars = list(line)
-    index = 0
-    while index < len(runs):
-        size = len(runs[index].group())
-        close = next((n for n in range(index + 1, len(runs)) if len(runs[n].group()) == size), None)
-        if close is None:
-            index += 1
-            continue
-        chars[runs[index].start() : runs[close].end()] = " " * (
-            runs[close].end() - runs[index].start()
-        )
-        index = close + 1
-    return "".join(chars)
-
-
 def words_of(lines: list[str]) -> int:
-    text = COMMENT.sub(" ", "\n".join(lines))
-    text = re.sub(r"\]\(" + PLAIN + r"\)", "]", text)
+    text = re.sub(r"\]\(" + PLAIN + r"\)", "]", "\n".join(lines))
     return sum(1 for token in text.split() if any(c.isalnum() for c in token))
 
 
@@ -259,7 +440,7 @@ def sections(args: argparse.Namespace, root: Path) -> int:
     report = Report("sections")
     loaded = load(report, root, args.file)
     if loaded:
-        titles = [title for _, _, title in headings(list(outside_fences(loaded[1])))]
+        titles = [title for _, _, title in headings(body_of(loaded[1]))]
         at = 0
         for need in args.require:
             if need not in titles:
@@ -289,7 +470,7 @@ def words(args: argparse.Namespace, root: Path) -> int:
     report = Report("words")
     loaded = load(report, root, args.file)
     if loaded:
-        body = list(outside_fences(loaded[1]))
+        body = body_of(loaded[1])
         lines: list[str] | str = [line for _, line in body]
         if args.section is not None:
             lines = section_lines(body, args.section)
@@ -353,10 +534,13 @@ class Links:
         except RefusedError as error:
             self.report.fail(where, f"link {dest!r} {error}")
             return
-        if not target.exists():
+        state = kind(target)
+        if state == "denied":
+            self.report.fail(where, f"link {dest!r} cannot be read: permission denied")
+        elif state == "missing":
             self.report.fail(where, f"link {dest!r} has no such file")
         elif fragment:
-            if not target.is_file():
+            if state != "file":
                 self.report.fail(where, f"link {dest!r} points into a directory")
                 return
             found = self.anchor_set(target, where)
@@ -369,30 +553,27 @@ class Links:
             return
         path, text = loaded
         self.texts[path] = text
+        masked = mask_code_spans(mask_document(text, keep_html=True))
+        starts = [0] + [m.end() for m in re.finditer("\n", masked)]
+
+        def where(offset: int) -> str:
+            return f"{name}:{bisect.bisect_right(starts, offset)}"
+
         definitions: dict[str, str] = {}
-        uses: list[tuple[int, str]] = []
-        for number, line in outside_fences(text):
-            defined = DEFINITION.match(line)
-            if defined:
-                definitions.setdefault(fold(defined.group(1)), defined.group(2))
-                continue
-            masked = mask_spans(line)
-            where = f"{name}:{number}"
-            for match in DESTINATION.finditer(masked):
-                self.check(path, where, match.group(1))
-            for match in HTML_TARGET.finditer(masked):
-                self.check(path, where, match.group(1))
-            for match in AUTOLINK.finditer(masked):
-                self.checked += 1
-                self.report.note(where, match.group(1))
-            uses += [(number, fold(m.group(2) or m.group(1))) for m in REFERENCE.finditer(masked)]
-        for number, label in uses:
+        for match in DEFINITION.finditer(masked):
+            definitions.setdefault(fold(match.group(1)), match.group(2))
+            self.check(path, where(match.start()), match.group(2))
+        for match in DESTINATION.finditer(masked):
+            self.check(path, where(match.start()), match.group(1))
+        for match in HTML_TARGET.finditer(masked):
+            self.check(path, where(match.start()), next(g for g in match.groups() if g))
+        for match in AUTOLINK.finditer(masked):
+            self.checked += 1
+            self.report.note(where(match.start()), match.group(1))
+        for match in REFERENCE.finditer(masked):
+            label = fold(match.group(2) or match.group(1))
             if label not in definitions:
-                self.report.fail(f"{name}:{number}", f"reference [{label}] is not defined")
-        for destination in dict.fromkeys(
-            definitions[label] for _, label in uses if label in definitions
-        ):
-            self.check(path, name, destination)
+                self.report.fail(where(match.start()), f"reference [{label}] is not defined")
 
 
 def fold(label: str) -> str:
@@ -445,10 +626,10 @@ def verify_claims(
     if len(listed) > MAX_CLAIMS:
         report.fail(args.map, f"holds {len(listed)} claims, over the {MAX_CLAIMS} read")
         listed = listed[:MAX_CLAIMS]
-    text = fold_space(document[1])
+    text = fold_space(mask_document(document[1]))
     bases = [found for item in args.source if (found := document_path(root, item))]
-    sources: dict[Path, str | None] = {}
-    good: set[tuple[str, str, str]] = set()
+    sources: dict[Path, str] = {}
+    spans: list[tuple[tuple[int, int], Path, tuple[int, int]]] = []
     for index, item in enumerate(listed, 1):
         where = f"{args.map}[{index}]"
         keys = ("passage", "quote", "source")
@@ -456,13 +637,12 @@ def verify_claims(
             report.fail(where, "needs the strings passage, quote and source")
             continue
         passage, quote = fold_space(item["passage"]), fold_space(item["quote"])
-        ok = True
         if len(passage) < MIN_PASSAGE or len(quote) < MIN_QUOTE:
             report.fail(where, f"passage needs {MIN_PASSAGE} characters and quote {MIN_QUOTE}")
             continue
-        if passage not in text:
+        ok = passage in text
+        if not ok:
             report.fail(where, f"passage {passage[:60]!r} is not in {name}")
-            ok = False
         try:
             source = inside(root, item["source"])
             if source in (path, document_path(root, name)):
@@ -476,16 +656,37 @@ def verify_claims(
         except RefusedError as error:
             report.fail(where, f"source {item['source']!r} {error}")
             continue
-        if quote not in (sources[source] or ""):
+        if quote not in sources[source]:
             report.fail(where, f"quote {quote[:60]!r} is not in {item['source']}")
             ok = False
         if ok:
-            good.add((passage, quote, item["source"]))
-    distinct = min(len({p for p, _, _ in good}), len({(q, s) for _, q, s in good}))
-    if distinct < args.min_claims:
+            at, there = text.find(passage), sources[source].find(quote)
+            spans.append(((at, at + len(passage)), source, (there, there + len(quote))))
+    counted = merged(spans)
+    if counted < args.min_claims:
         report.fail(
-            args.map, f"has {distinct} supported claims, under the minimum {args.min_claims}"
+            args.map, f"has {counted} supported claims, under the minimum {args.min_claims}"
         )
+
+
+def merged(spans: list[tuple[tuple[int, int], Path, tuple[int, int]]]) -> int:
+    """How many groups remain once claims whose passages overlap in the document, or whose quotes
+    overlap in one source, are merged."""
+    parent = list(range(len(spans)))
+
+    def root(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for one in range(len(spans)):
+        for two in range(one):
+            (a, b), (c, d) = spans[one][0], spans[two][0]
+            (e, f), (g, h) = spans[one][2], spans[two][2]
+            if (a < d and c < b) or (spans[one][1] == spans[two][1] and e < h and g < f):
+                parent[root(one)] = root(two)
+    return len({root(index) for index in range(len(spans))})
 
 
 def document_path(root: Path, name: str | None) -> Path | None:
@@ -503,10 +704,7 @@ def build(args: argparse.Namespace, root: Path) -> int:
     report = Report("build")
     try:
         path = inside(root, args.file)
-        if not path.exists():
-            raise RefusedError("does not exist")
-        if not path.is_file():
-            raise RefusedError("is not a regular file")
+        check_file(path)
         if path.stat().st_size > MAX_DOC_BYTES:
             raise RefusedError(f"is larger than {MAX_DOC_BYTES} bytes")
     except (RefusedError, OSError) as error:
@@ -516,6 +714,7 @@ def build(args: argparse.Namespace, root: Path) -> int:
     if pandoc is None:
         print("relay-doc: pandoc is not installed", file=sys.stderr)
         return 2
+    # pandoc --sandbox stays off: Debian's pandoc 3.1.11 reads its translations from data files
     command = [pandoc, "--fail-if-warnings", "--from", args.source_format]
     command += ["--to", args.to, "--output", os.devnull, str(path)]
     with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile() as errors:
