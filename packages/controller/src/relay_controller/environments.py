@@ -43,32 +43,34 @@ def declare(name: str, *args: Any, **options: Any) -> Environment:
 
 SHELL_NOTE = (
     "You have Python 3.12 and pytest on PATH, and the standard library. There is no compiler, "
-    "make, git or pandoc. There is no network, and nothing can be installed or fetched. The "
-    "root filesystem is read-only. You can write in the tree, in /tmp (512 MB) and in "
-    "/home/sandbox (256 MB); the last two are empty when the attempt starts and are discarded "
-    "when it ends. Memory is limited to 2 GB. The tree has no .git, so there is no git history."
+    "make, git or pandoc on PATH. There is no network, and nothing can be installed or "
+    "fetched. The root filesystem is read-only. You can write in the tree, where your task "
+    "allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty and are "
+    "discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
+    "limited to 2 GB. The tree has no .git."
 )
 
 GENERIC_NOTE = (
     "You have Python 3.12, pytest, gcc, g++, make, git and pandoc on PATH, and relay-doc for "
-    "Markdown: sections (required headings are present), words (the word count is in bounds), "
-    "links (relative links resolve inside the tree), claims (each quoted claim is in its source "
-    "file) and build (pandoc converts the file without warnings). There is no network, and "
+    "Markdown: sections (required headings exist), words (the count is in bounds), links "
+    "(relative links resolve), claims (quoted claims are in their source files) and build "
+    "(pandoc converts without warnings; give --to html or latex). There is no network, and "
     "nothing can be installed or fetched. The root filesystem is read-only. You can write in "
-    "the tree, in /tmp (512 MB) and in /home/sandbox (256 MB); the last two are "
-    "discarded when the attempt ends. Memory is limited to 2 GB. The tree has no .git; git "
-    "init works for a scratch repository in /tmp, and a .git left in the tree is refused."
+    "the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which "
+    "start empty and are discarded when the attempt ends. Memory, counting what you put in "
+    "/tmp and home, is limited to 2 GB. The tree has no .git. Use git only on a scratch "
+    "repository in /tmp: a .git created in the tree throws the whole attempt away."
 )
 
 LEAN_NOTE = (
     "You have Lean 4.36.0 with Mathlib. lean is on PATH and already knows where Mathlib is: "
-    "compile one file with lean -DautoImplicit=false FILE from the repository root. Mathlib is "
-    "prebuilt; lake is not installed, so do not try to rebuild it or build the project. Python "
-    "3.12 and pytest are also on PATH; there is no other compiler, make, git or pandoc. There "
-    "is no network, and nothing can be installed or fetched. The root filesystem is read-only. "
-    "You can write in the tree, in /tmp (2 GB) and in /home/sandbox (256 MB); the last "
-    "two are discarded when the attempt ends. Memory is limited to 10 GB. The tree has no "
-    ".git, so there is no git history."
+    "compile one file with lean -DautoImplicit=false FILE from the repository root. lake is not "
+    "on PATH; do not build the project or rebuild Mathlib. Python 3.12 and pytest are on PATH; "
+    "there is no C compiler, make, git or pandoc on PATH. There is no network, and nothing can "
+    "be installed or fetched. The root filesystem is read-only. You can write in the tree, "
+    "where your task allows, and in /tmp (2 GB) and /home/sandbox (256 MB), which start empty "
+    "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, "
+    "is limited to 10 GB. The tree has no .git."
 )
 
 ENVIRONMENTS: dict[str, Environment] = {

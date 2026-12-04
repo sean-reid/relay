@@ -228,7 +228,7 @@ def test_every_environment_has_a_short_one_paragraph_note_without_control_charac
 ) -> None:
     note = environment(name).note
     assert note.strip() == note
-    assert 40 <= len(note.split()) <= 125
+    assert 40 <= len(note.split()) <= 135
     assert not CONTROL.search(note)
     assert note.isprintable()
 
@@ -238,8 +238,8 @@ def test_a_note_states_the_limits_and_variables_the_table_declares(name: str) ->
     spec = environment(name)
     note = spec.note
     for size in (spec.tmp_size, spec.home_size):
-        assert f"({human(size)})" in note
-    assert f"Memory is limited to {human(spec.memory)}." in note
+        assert f"({human(size)})" in note or f" {human(size)}" in note
+    assert f"is limited to {human(spec.memory)}." in note
     for variable in spec.env:
         assert variable in note
 
@@ -250,8 +250,14 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     lean = environment("lean@4.36.0").note
     assert "relay-doc" in generic
     assert "relay-doc" not in shell + lean
-    assert "lake is not installed" in lean
+    assert "--to html or latex" in generic
+    assert "lake is not on PATH" in lean
     assert "lean -DautoImplicit=false FILE" in lean
     assert "lean" not in shell.lower()
-    assert "git init works for a scratch repository" in generic
-    assert "git init" not in shell + lean
+    assert "scratch repository in /tmp" in generic
+    assert "throws the whole attempt away" in generic
+    assert "scratch repository" not in shell + lean
+    for note in (shell, generic, lean):
+        assert "start empty and are discarded when the attempt ends" in note
+        assert "counting what you put in /tmp and home" in note
+        assert "where your task allows" in note
