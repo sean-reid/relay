@@ -97,17 +97,20 @@ def init_handoff(
 ) -> None:
     """Write a handoff directory from a spec. Reads the checkout, writes only into --out.
 
-    A check without protected_paths gets the tests and Python config files the commit has when
-    it holds out files or the project is Python; init prints a warning when it does. The Python
-    markers and these defaults are read at the repository root only.
+    A check outside a Go task without protected_paths gets the tests and Python config files the
+    commit has when it holds out files or the project is Python; init prints a warning when it
+    does. The Python markers and these defaults are read at the repository root only.
 
     A documentation task with a document block (path, sections, word bounds, optionally a claims
     map and its sources) runs in generic@1 and gets one relay-doc check for each.
 
     A code task with language: go runs in go@1.27, and so do the listed checks it names. A
-    check of such a task without protected_paths gets go.mod, go.sum, vendor/** and
-    **/*_test.go as far as the commit has them. Each task still lists its own checks; init
-    derives none for it.
+    check of such a task without protected_paths gets go.mod, go.sum, go.work, go.work.sum and
+    vendor/** at any depth, whether or not the commit has them, and **/*_test.go and
+    **/testdata/** when the commit has such files. A check runs the task's own code inside the
+    test process, so code the task may write can end that process early or print what it likes;
+    hold out a check whose result must not depend only on that process. Each task still lists
+    its own checks; init derives none for it.
 
     A top-level escalate_to (small, standard or top) lets a code task on a cheaper tier move to
     that tier once its attempts run out; documentation tasks and tasks already on or above it

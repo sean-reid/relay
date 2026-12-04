@@ -1,6 +1,7 @@
 """`language: go` in a spec: the environment, the default protected paths, and nothing else."""
 
 import copy
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,10 +10,14 @@ import yaml
 from go_handoff import SPEC, go_repo, write_spec
 from go_support import HELD_OUT
 from test_init import manifest_of
+from typer.testing import CliRunner
 
 from relay_cli.init import initialize
+from relay_cli.init_files import GO_MODULE_FILES, go_protected
 from relay_cli.init_spec import read_spec
+from relay_cli.main import app
 from relay_cli.prepare import prepare
+from relay_domain.identifiers import glob_covers
 from relay_domain.loading import load_json, load_yaml
 from repo_fixture import Repo
 
@@ -62,18 +67,20 @@ def test_the_defaults_cover_the_module_files_the_vendor_tree_and_committed_tests
 ) -> None:
     out = tmp_path / "handoff"
     made = initialize(spec_in(tmp_path), out, go.root)
-    pinned = ["go.mod", "vendor/**", "**/*_test.go"]
+    pinned = [*GO_MODULE_FILES, "**/*_test.go"]
     assert {c["id"]: c["protected_paths"] for c in acceptance_checks(out)} == {
         "unit": pinned,
         "held": pinned,
     }
     assert made.warnings == [
-        f"check {name} gave no protected_paths, so init used go.mod, vendor/**, **/*_test.go"
+        f"check {name} gave no protected_paths, so init used {', '.join(pinned)}"
         for name in ("unit", "held")
     ]
 
 
-def test_a_commit_without_vendor_or_tests_gets_only_what_it_has(repo: Repo, tmp_path: Path) -> None:
+def test_a_commit_without_vendor_or_tests_still_gets_the_module_files(
+    repo: Repo, tmp_path: Path
+) -> None:
     repo.write("go.mod", "module example.test/bare\n\ngo 1.27\n")
     repo.write("go.sum", "")
     repo.write("bare.go", "package bare\n")
@@ -86,7 +93,7 @@ def test_a_commit_without_vendor_or_tests_gets_only_what_it_has(repo: Repo, tmp_
     out = tmp_path / "handoff"
     assert initialize(spec_in(tmp_path, only_unit), out, repo.root).problems == []
     (check,) = acceptance_checks(out)
-    assert check["protected_paths"] == ["go.mod", "go.sum"]
+    assert check["protected_paths"] == list(GO_MODULE_FILES)
 
 
 def test_stated_protected_paths_replace_the_defaults(go: Repo, tmp_path: Path) -> None:
@@ -98,7 +105,7 @@ def test_stated_protected_paths_replace_the_defaults(go: Repo, tmp_path: Path) -
     assert made.problems == []
     checks = {c["id"]: c for c in acceptance_checks(out)}
     assert checks["unit"]["protected_paths"] == ["go.mod"]
-    assert checks["held"]["protected_paths"] == ["go.mod", "vendor/**", "**/*_test.go"]
+    assert checks["held"]["protected_paths"] == [*GO_MODULE_FILES, "**/*_test.go"]
 
 
 def test_without_language_the_same_spec_runs_in_the_shell_environment(
@@ -158,3 +165,66 @@ def test_a_check_named_by_a_go_task_and_a_task_in_another_language_is_refused(
 def test_the_golden_checks_are_the_ones_the_acceptance_file_loads() -> None:
     checks = load_json((GOLDEN / "acceptance.json").read_text())["checks"]
     assert [c["environment"] for c in checks] == ["go@1.27", "go@1.27"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"{where}{name}"
+        for where in ("", "cmd/shout/", "a/b/c/")
+        for name in ("go.mod", "go.sum", "go.work", "go.work.sum", "vendor/m/x.go")
+    ]
+    + ["vendor/modules.txt", "cmd/vendor/example.test/x/x.go"],
+)
+def test_the_module_files_are_protected_at_any_depth_even_when_the_commit_lacks_them(
+    path: str,
+) -> None:
+    assert any(glob_covers(pattern, path) for pattern in go_protected(frozenset({"toy.go"})))
+
+
+@pytest.mark.parametrize(
+    ("committed", "path"),
+    [
+        ("toy_test.go", "toy_test.go"),
+        ("toy_test.go", "cmd/shout/main_test.go"),
+        ("a/testdata/in.txt", "testdata/in.txt"),
+        ("a/testdata/in.txt", "a/b/testdata/deep/in.txt"),
+    ],
+)
+def test_committed_tests_and_testdata_are_protected_at_any_depth(committed: str, path: str) -> None:
+    patterns = go_protected(frozenset({committed}))
+    assert any(glob_covers(pattern, path) for pattern in patterns)
+
+
+def test_tests_and_testdata_are_left_open_when_the_commit_has_none() -> None:
+    patterns = go_protected(frozenset({"toy.go"}))
+    assert patterns == GO_MODULE_FILES
+    assert not any(glob_covers(p, "new_test.go") for p in patterns)
+    assert not any(glob_covers(p, "testdata/x") for p in patterns)
+
+
+def test_a_go_held_out_check_without_protected_paths_names_the_go_files(
+    go: Repo, tmp_path: Path
+) -> None:
+    def open_up(data: dict[str, Any]) -> None:
+        data["checks"][1]["protected_paths"] = []
+
+    out = tmp_path / "handoff"
+    made = initialize(spec_in(tmp_path, open_up), out, go.root)
+    warnings = made.warnings + prepare(out, go.root).warnings
+    wanted = (
+        "held-out check held protects no paths, so a file a task may write, such as "
+        "go.mod or go.work, can change how the hidden files run"
+    )
+    assert wanted in warnings
+    assert not any("conftest.py" in warning for warning in warnings)
+
+
+def test_the_help_states_the_go_defaults_and_what_they_cannot_close() -> None:
+    plain = " ".join(
+        re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["init", "--help"]).output).split()
+    )
+    assert "go.mod, go.sum, go.work, go.work.sum and vendor/** at any depth" in plain
+    assert "**/*_test.go and **/testdata/**" in plain
+    assert "inside the test process" in plain
+    assert "A check outside a Go task without protected_paths" in plain

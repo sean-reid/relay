@@ -14,8 +14,11 @@
       ],
       "timeout_seconds": 300,
       "protected_paths": [
-        "go.mod",
-        "vendor/**",
+        "**/go.mod",
+        "**/go.sum",
+        "**/go.work",
+        "**/go.work.sum",
+        "**/vendor/**",
         "**/*_test.go"
       ]
     },
@@ -32,8 +35,11 @@
       ],
       "timeout_seconds": 300,
       "protected_paths": [
-        "go.mod",
-        "vendor/**",
+        "**/go.mod",
+        "**/go.sum",
+        "**/go.work",
+        "**/go.work.sum",
+        "**/vendor/**",
         "**/*_test.go"
       ],
       "held_out": "heldout/held",
