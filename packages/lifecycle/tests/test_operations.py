@@ -5,6 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+
 from records_fixture import T0
 from relay_domain.lifecycle import Alert, AlertKind, HostUpdate, Parked, Sleep, Why
 from relay_domain.work import MONTH_ACTOR
@@ -22,6 +23,8 @@ TRANSACTED = {
 SERVICE = {
     "DescribeInstances": "ec2:DescribeInstances",
     "StartInstances": "ec2:StartInstances",
+    "StopInstances": "ec2:StopInstances",
+    "DescribeInstanceInformation": "ssm:DescribeInstanceInformation",
     "GetParameter": "ssm:GetParameter",
     "Publish": "sns:Publish",
     "GetItem": "dynamodb:GetItem",
@@ -33,6 +36,7 @@ SERVICE = {
     "ListObjectsV2": "s3:ListBucket",
 }
 NEVER_MADE = {"dynamodb:BatchGetItem", "s3:ListBucket"}
+RECOVERY = {"ec2:StopInstances", "ssm:DescribeInstanceInformation"}
 
 
 def allowed() -> set[str]:
@@ -113,5 +117,6 @@ def test_every_operation_of_a_full_tick_is_allowed(rig: Rig) -> None:
         assert name in SERVICE or name == "TransactWriteItems", f"{name} is not mapped to an action"
         used |= actions_of(name, params)
     assert used <= allowed(), sorted(used - allowed())
-    assert allowed() - used <= NEVER_MADE, sorted(allowed() - used - NEVER_MADE)
+    assert allowed() - used <= NEVER_MADE | RECOVERY, sorted(allowed() - used - NEVER_MADE)
     assert INSTANCE in str([p for n, p in rig.history if n == "StartInstances"])
+
