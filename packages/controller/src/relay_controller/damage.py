@@ -27,6 +27,7 @@ from relay_store.errors import (
 DAMAGED = Path("loop") / "damaged.json"
 PARK_AFTER = timedelta(minutes=30)
 LAST_EVERY = timedelta(minutes=1)
+WAIT_LIMIT = timedelta(hours=2)
 NEWER = frozenset({"extra_forbidden", "enum", "literal_error", "union_tag_invalid"})
 UNREADABLE_REASON = (
     "this run's stored record or manifest cannot be read, so the controller stopped retrying it "
@@ -148,9 +149,11 @@ class Damage:
         """Every run parked, at the version it was seen at."""
         return {run_id: held for run_id, held in self._data.runs.items() if _ripe(held)}
 
-    def waiting(self) -> bool:
-        """Whether a run is damaged and not yet parked."""
-        return any(not _ripe(held) for held in self._data.runs.values())
+    def waiting(self, now: datetime) -> bool:
+        """Whether a run is damaged, not yet parked, and was found so within `WAIT_LIMIT`."""
+        return any(
+            not _ripe(held) and now - held.last <= WAIT_LIMIT for held in self._data.runs.values()
+        )
 
     def untold(self) -> dict[str, Entry]:
         return {run_id: held for run_id, held in self.ripe().items() if not held.told}

@@ -65,7 +65,7 @@ def parked_runs(
         say("parked", f"loop: the runs to leave parked could not be read ({type(error).__name__})")
         return None
     held = loop.damage.ripe()
-    if loop.damage.waiting():
+    if loop.damage.waiting(now):
         say("damaged", "loop: a run's records cannot be read, so the loop does not exit idle")
         return None
     if not found.listed or any(
