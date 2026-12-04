@@ -27,7 +27,7 @@ from relay_domain.routes import (
     TOP_CODE,
     known_policies,
 )
-from relay_gateway.admission import AttemptBinding, month_scope, run_scope, task_scope
+from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
@@ -130,6 +130,7 @@ class SdkWorker:
         self._gateway = gateway
         self._commit = commit
         self._budget = budget
+        self._escalation = execution.escalation
         self._timeout = attempt_seconds(execution.max_attempt_hours * 3600)
         self._month_nanos = to_nanos(month_limit_usd)
         self._evidence = evidence_dir
@@ -158,14 +159,10 @@ class SdkWorker:
             month=self._month or self._clock().strftime("%Y-%m"),
             model=route.model,
             max_output_tokens=route.max_output_tokens,
+            rung=assignment.rung,
         )
-        task_nanos = to_nanos(task.model_budget_usd)
-        limits = Limits(
-            attempt=task_nanos,
-            task=task_nanos,
-            run=to_nanos(self._budget.model_usd),
-            month=self._month_nanos,
-        )
+        task_nanos, run_nanos = self._funds(task, assignment.rung)
+        limits = Limits(attempt=task_nanos, task=task_nanos, run=run_nanos, month=self._month_nanos)
         stem = evidence_stem(self._evidence, assignment.run_id, task.id, assignment.attempt_id)
         stem.parent.mkdir(parents=True, exist_ok=True)
         for directory in (stem.parent, stem.parent.parent, stem.parent.parent.parent):
@@ -204,6 +201,16 @@ class SdkWorker:
             raise
         with _signals_held(redeliver=True):
             return self._finish(assignment, route, stem, binding, facts, report, failure)
+
+    def _funds(self, task: Task, rung: int) -> tuple[int, int]:
+        """The task's budget and the run's for an attempt on `rung`, in nanodollars. An
+        escalated attempt has the escalation's task budget and the run's escalation pool."""
+        if not rung:
+            return to_nanos(task.model_budget_usd), to_nanos(self._budget.model_usd)
+        pool = self._budget.escalation_model_usd
+        if self._escalation is None or pool is None:
+            raise RouteError(f"rung {rung} has no escalation block in the manifest")
+        return to_nanos(self._escalation.task_budget_usd), to_nanos(pool)
 
     def _finish(
         self,
@@ -370,6 +377,7 @@ class SdkWorker:
             task_id=assignment.task.id,
             attempt_id=assignment.attempt_id,
             number=assignment.number,
+            rung=assignment.rung,
             model=route.model,
             effort=route.effort,
             max_output_tokens=route.max_output_tokens,
@@ -485,8 +493,7 @@ def _out_of_funds(refusal: FundsRefusal, binding: AttemptBinding) -> TaskResult:
     return TaskResult(
         status=ResultStatus.FAILED,
         summary=f"the model budget ran out: {refusal.scope} has a limit of {limit} USD",
-        budget_spent=refusal.scope
-        in (task_scope(binding.run_id, binding.task_id), run_scope(binding.run_id)),
+        budget_spent=refusal.scope in binding.scopes[1:3],
         candidate_commit=None,
         artifacts=(),
         checks_claimed=(),

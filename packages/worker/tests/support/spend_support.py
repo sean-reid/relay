@@ -19,6 +19,7 @@ def leave(
     settled: int,
     month: str | None,
     held: int = 0,
+    rung: int = 0,
 ) -> Path:
     """Write an evidence file the way a worker does, under a run directory of the store."""
     directory = store.root / "runs" / owner / "evidence" / evidence_name(owner)
@@ -34,6 +35,7 @@ def leave(
         max_turns=1,
         outcome="candidate",
         month=month,
+        rung=rung,
         ledger_nanos=settled,
         held_nanos=held,
     )

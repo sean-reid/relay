@@ -71,7 +71,7 @@ def queue(
         target_branch=manifest.source.target_branch,
         input_revision=index.content_sha256,
         manifest_sha256=index.manifest_sha256,
-        budget_total_usd=manifest.budget.total_usd,
+        budget_total_usd=manifest.budget.gross_ceiling_usd,
         state=state,
         version=version,
         submitted_at=at,

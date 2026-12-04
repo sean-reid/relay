@@ -22,6 +22,7 @@ class Evidence(Contract):
     max_turns: int
     outcome: str
     month: str | None = None
+    rung: int = Field(default=0, ge=0)
     detail: str = ""
     exit_status: int | None = None
     timed_out: bool = False
@@ -54,6 +55,11 @@ class Evidence(Contract):
     def spent_nanos(self) -> int:
         """What the attempt counts against a limit: its settled cost plus the funds it holds."""
         return self.ledger_nanos + self.held_nanos
+
+    @property
+    def escalated(self) -> bool:
+        """Whether the attempt drew on the run's escalation pool, not on its task's budget."""
+        return self.rung > 0
 
     def counts_toward(self, month: str, *, unstamped: bool = True) -> bool:
         """Whether the record is in `month`; a record with no month is in it when `unstamped`."""

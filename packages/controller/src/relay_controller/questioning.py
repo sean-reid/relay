@@ -4,6 +4,7 @@ from relay_controller import feedback
 from relay_controller.held import deadline_with
 from relay_controller.questions import (
     DROPPED,
+    ESCALATED_REPEAT,
     STOPPED_CLOSED,
     STOPPED_CLOSER,
     ask,
@@ -62,20 +63,30 @@ class Questioning(Session):
 
         The one before is the last earlier attempt that reached a verdict. Attempts that
         crashed or could not be checked are passed over, and an attempt that asked the owner
-        ends the search.
+        ends the search. A task that can escalate, and whose pool has room, moves to the dearer
+        tier instead of asking.
         """
         attempts = self.records.attempts(self.run_id, record.task_id)
-        limit = self.manifest.execution.max_semantic_attempts_per_task
         used = record.semantic_attempts + 1
         earlier = feedback.earlier_failure(attempts) if attempts else None
-        if earlier is None or used >= limit or not feedback.repeats(earlier, attempts[-1]):
+        if (
+            earlier is None
+            or used >= self._limit(record)
+            or not feedback.repeats(earlier, attempts[-1])
+        ):
             super()._retry_semantic(record, detail)
             return
         latest = attempts[-1]
+        reason = f"attempt {latest.number} failed what attempt {earlier.number} did"
+        found = self._escalation(record)
+        short = None if found is None else self._pool_short(found)
+        if found is not None and short is None:
+            self._escalate(record, found, reason)
+            return
         held = self._held(record.task_id)
         if not any(question.pending for question in held):
-            self._ask([stuck_question(record, earlier, latest, held, self.clock())])
-        reason = f"attempt {latest.number} failed what attempt {earlier.number} did"
+            note = ESCALATED_REPEAT if record.rung else f"{short.capitalize()}." if short else ""
+            self._ask([stuck_question(record, earlier, latest, held, self.clock(), note)])
         self._move(record, TaskState.BLOCKED, reason, semantic_attempts=used, blocker=reason)
 
     def _resume(self) -> None:

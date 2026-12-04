@@ -59,7 +59,7 @@ def test_an_attempt_runs_and_is_recorded_on_its_policys_model(
     model, effort, _, _ = TABLE[policy]
     sandbox = ScriptedSandbox(writes())
     assert assignment.task.route_policy != policy
-    tiered = replace(assignment, route_policy=policy, rung=1)
+    tiered = replace(assignment, route_policy=policy)
     make_worker(sandbox).work(tiered)
 
     (call,) = sandbox.calls

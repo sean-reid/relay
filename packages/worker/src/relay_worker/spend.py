@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from relay_domain.money import format_usd, from_nanos
-from relay_gateway.admission import month_scope, run_scope, task_scope
+from relay_gateway.admission import escalated_scope, month_scope, pool_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, Found
 from relay_worker.evidence_sync import Behind
@@ -36,22 +36,42 @@ class Spend:
     month_nanos: int
     run_nanos: int
     task_nanos: dict[str, int]
+    pool_nanos: int = 0
+    escalated_nanos: dict[str, int] = field(default_factory=dict)
 
     def seed(self, gateway: Serving) -> None:
         gateway.seed(month_scope(self.month), self.month_nanos)
         gateway.seed(run_scope(self.run_id), self.run_nanos)
         for task_id, nanos in self.task_nanos.items():
             gateway.seed(task_scope(self.run_id, task_id), nanos)
+        if self.pool_nanos:
+            gateway.seed(pool_scope(self.run_id), self.pool_nanos)
+        for task_id, nanos in self.escalated_nanos.items():
+            gateway.seed(escalated_scope(self.run_id, task_id), nanos)
 
 
 @dataclass
 class Totals:
     """Nanodollars spent as evidence records them: each attempt's settled cost plus its held
-    funds, per month, per run, and per task of a run."""
+    funds, per month, per run, and per task of a run. An escalated attempt counts toward its
+    month, its run's pool, and its task's escalated budget, and toward no other run or task total."""
 
     months: dict[str, int] = field(default_factory=dict)
     runs: dict[str, int] = field(default_factory=dict)
     tasks: dict[tuple[str, str], int] = field(default_factory=dict)
+    pools: dict[str, int] = field(default_factory=dict)
+    escalated: dict[tuple[str, str], int] = field(default_factory=dict)
+
+    def seed(self, gateway: Serving) -> None:
+        """Count what the run and task scopes of every run in the totals have spent."""
+        for run_id, nanos in self.runs.items():
+            gateway.seed(run_scope(run_id), nanos)
+        for (run_id, task_id), nanos in self.tasks.items():
+            gateway.seed(task_scope(run_id, task_id), nanos)
+        for run_id, nanos in self.pools.items():
+            gateway.seed(pool_scope(run_id), nanos)
+        for (run_id, task_id), nanos in self.escalated.items():
+            gateway.seed(escalated_scope(run_id, task_id), nanos)
 
 
 def tally(
@@ -94,9 +114,13 @@ def tally(
             warn(f"evidence without a month counts toward {month}: {path}")
         stamp = item.month or month
         totals.months[stamp] = totals.months.get(stamp, 0) + spent
-        totals.runs[owner] = totals.runs.get(owner, 0) + spent
         key = (owner, item.task_id)
-        totals.tasks[key] = totals.tasks.get(key, 0) + spent
+        if item.escalated:
+            totals.pools[owner] = totals.pools.get(owner, 0) + spent
+            totals.escalated[key] = totals.escalated.get(key, 0) + spent
+        else:
+            totals.runs[owner] = totals.runs.get(owner, 0) + spent
+            totals.tasks[key] = totals.tasks.get(key, 0) + spent
 
     for owner, path, data, _ in found:
         keyed = (owner, (data or {}).get("task_id"), (data or {}).get("attempt_id"))
@@ -135,7 +159,15 @@ def prior_spend(
     totals = tally(evidence.read_every(), month, warn, ignore_damaged, behind)
     tasks = dict.fromkeys(task_ids, 0)
     tasks |= {task: nanos for (owner, task), nanos in totals.tasks.items() if owner == run_id}
-    return Spend(run_id, month, totals.months.get(month, 0), totals.runs.get(run_id, 0), tasks)
+    return Spend(
+        run_id,
+        month,
+        totals.months.get(month, 0),
+        totals.runs.get(run_id, 0),
+        tasks,
+        totals.pools.get(run_id, 0),
+        {task: nanos for (owner, task), nanos in totals.escalated.items() if owner == run_id},
+    )
 
 
 class Seeding:
@@ -161,12 +193,9 @@ class Seeding:
         self._warn = warn
         self._ignore_damaged = ignore_damaged
         self._months: set[str] = set()
-        self._runs = set(totals.runs)
+        self._runs = set(totals.runs) | set(totals.pools)
         self._seed_month(month)
-        for run_id, nanos in totals.runs.items():
-            gateway.seed(run_scope(run_id), nanos)
-        for (run_id, task_id), nanos in totals.tasks.items():
-            gateway.seed(task_scope(run_id, task_id), nanos)
+        totals.seed(gateway)
 
     def before_attempt(self, run_id: str, month: str) -> None:
         """Seed what this attempt will draw on that no attempt of this process has drawn on yet:
@@ -177,10 +206,7 @@ class Seeding:
         found = tally(
             self._evidence.read_all(run_id), self._month, self._warn, self._ignore_damaged
         )
-        for owner, nanos in found.runs.items():
-            self._gateway.seed(run_scope(owner), nanos)
-        for (owner, task_id), nanos in found.tasks.items():
-            self._gateway.seed(task_scope(owner, task_id), nanos)
+        found.seed(self._gateway)
         self._runs.add(run_id)
 
     def month_spent(self, month: str) -> int:

@@ -320,7 +320,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             holder=HOLDER,
             fencing_token=lease.fencing_token,
             base_commit=base,
-            route_policy=task.route_policy,
+            route_policy=self._route_policy(record, task),
             rung=record.rung,
             updated_at=now,
         )

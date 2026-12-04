@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from relay_cli.main import app
@@ -369,3 +370,71 @@ def test_the_owner_address_comes_from_the_flag_or_the_environment(
 
     monkeypatch.setenv("RELAY_OWNER_EMAIL", "other@x.test, fixture@example.invalid")
     assert "problem:" not in CliRunner().invoke(app, args).output.replace("problem: context", "")
+
+
+def escalate(handoff: Path, pool: str | None, **block: str) -> None:
+    run = load_yaml((handoff / "run.yaml").read_text())
+    run["execution"]["escalation"] = {"to": "top-code@1", **block}
+    if pool is not None:
+        run["budget"]["escalation_model_usd"] = pool
+    (handoff / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+
+
+def test_the_escalation_pool_is_part_of_the_ceiling_and_has_its_own_line(
+    repo: Repo, handoff: Path
+) -> None:
+    escalate(handoff, "6.00", task_budget_usd="4.00")
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    run = json.loads((handoff / "preflight.json").read_text())["run"]
+    assert run["gross_ceiling_usd"] == "26.00"
+    assert run["needs_run_approval"] is True
+    assert run["escalation"] == {
+        "pool_usd": "6.00",
+        "to": "top-code@1",
+        "task_budget_usd": "4.00",
+    }
+    lines = (handoff / "preflight.md").read_text().splitlines()
+    ceiling = lines.index("- Gross ceiling $26.00 (above $25, needs approval)")
+    assert lines[ceiling + 1] == "- Escalation pool $6.00 for top-code@1, $4.00 per task"
+
+
+def test_a_handoff_without_the_block_shows_the_ceiling_and_money_it_always_did(
+    repo: Repo, handoff: Path
+) -> None:
+    assert prepare(handoff, repo.root).problems == []
+    run = json.loads((handoff / "preflight.json").read_text())["run"]
+    assert (run["gross_ceiling_usd"], run["needs_run_approval"]) == ("20.00", False)
+    assert "escalation" not in run
+    assert "Escalation pool" not in (handoff / "preflight.md").read_text()
+
+
+@pytest.mark.parametrize(
+    ("pool", "block", "problem"),
+    [
+        (None, {}, "execution.escalation needs a positive budget.escalation_model_usd"),
+        ("1.00", {}, "the escalation pool is smaller than the budget of one escalated task"),
+        (
+            "12.00",
+            {"to": "giant-code@1"},
+            "execution.escalation names the route policy giant-code@1",
+        ),
+    ],
+)
+def test_prepare_refuses_a_bad_escalation_block(
+    repo: Repo, handoff: Path, pool: str | None, block: dict[str, str], problem: str
+) -> None:
+    escalate(handoff, pool, **block)
+    result = prepare(handoff, repo.root)
+    assert not result.ready
+    assert any(problem in item for item in result.problems), result.problems
+
+
+def test_a_task_already_on_the_target_tier_is_a_warning_not_a_problem(
+    repo: Repo, handoff: Path
+) -> None:
+    escalate(handoff, "12.00", to="grounded-writing@1")
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    mine = [w for w in result.warnings if "will not escalate" in w]
+    assert mine == ["task documentation already runs on grounded-writing@1 and will not escalate"]
