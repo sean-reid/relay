@@ -30,6 +30,7 @@ DOCUMENT_SUFFIXES_LONGEST = max(len(name) for name in DOCUMENT_SUFFIXES)
 MARKDOWN = (".md", ".markdown")
 BUILD_SECONDS = 600
 CHECK_SECONDS = 900
+VERIFY_SECONDS = 1500
 
 
 class Tier(StrEnum):
@@ -171,13 +172,19 @@ class TaskSpec(Contract):
     proof_file: RelativePath | None = None
     theorem: str | None = Field(default=None, pattern=r"^\S+$")
     build_timeout_seconds: int = Field(default=BUILD_SECONDS, ge=1, le=6 * 3600)
-    check_timeout_seconds: int = Field(default=CHECK_SECONDS, ge=1, le=6 * 3600)
+    check_timeout_seconds: int | None = Field(default=None, ge=1, le=6 * 3600)
     tier: Tier = Tier.SMALL
     budget_usd: Usd | None = None
     depends_on: tuple[Slug, ...] = ()
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
     language: Literal["go"] | None = None
+
+    @property
+    def check_seconds(self) -> int:
+        if self.check_timeout_seconds is not None:
+            return self.check_timeout_seconds
+        return VERIFY_SECONDS if self.kind is TaskKind.LEAN_PROOF else CHECK_SECONDS
 
     @model_validator(mode="after")
     def _supported(self) -> Self:

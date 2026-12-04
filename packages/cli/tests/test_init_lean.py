@@ -6,6 +6,7 @@ from test_init import manifest_of, run_init, task, write_spec
 from test_init import origin as origin
 
 from relay_cli.init import initialize
+from relay_cli.init_spec import PROOF_SUFFIXES
 from relay_cli.prepare import prepare
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json, load_yaml
@@ -116,6 +117,15 @@ def test_a_proof_task_needs_only_its_file_and_theorem(origin: Repo, tmp_path: Pa
 
 
 CHECK_ANY = {"id": "other", "argv": ["true"], "timeout_seconds": 5}
+
+
+def test_the_default_timeouts_are_600_for_the_build_and_1500_for_the_verify_checks(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, lean_repo(origin), tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == []
+    found = {n: acceptance_of(out)[f"even-add-{n}"]["timeout_seconds"] for n in PROOF_SUFFIXES}
+    assert found == {"builds": 600, "statement": 1500, "axioms": 1500, "kernel": 1500}
 
 
 def test_the_derived_checks_carry_the_hash_the_timeouts_and_the_environment(
