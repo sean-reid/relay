@@ -3,10 +3,12 @@ from lean_support import ALL
 
 from relay_controller.check_result import Executed, Fault, limit_line
 from relay_controller.lean_steps import (
+    ADVICE,
     EXIT_EXPORT_TOO_LARGE,
     MAX_EXPORT_BYTES,
+    MAX_EXPORT_CONSTANTS,
+    MAX_EXPORT_RECORDS,
     STANDARD_AXIOMS,
-    TOO_LARGE,
     Ended,
     Step,
     clip_messages,
@@ -71,7 +73,19 @@ def test_each_failed_property_fails_only_its_own_check_with_a_fixed_line(
 
 @pytest.mark.parametrize(
     ("reason", "line"),
-    [("malformed", "export: malformed"), ("too_large", "\n".join(TOO_LARGE))],
+    [
+        ("malformed", "export: malformed"),
+        ("too_large", f"export: too large, the limit is {MAX_EXPORT_BYTES >> 20} MiB\n{ADVICE}"),
+        (
+            "too_many_records",
+            f"export: too large, the limit is {MAX_EXPORT_RECORDS} records\n{ADVICE}",
+        ),
+        (
+            "too_many_constants",
+            f"export: too large, the limit is {MAX_EXPORT_CONSTANTS} constants\n{ADVICE}",
+        ),
+        ("line_too_long", f"export: too large, the limit is 4 MiB for one line\n{ADVICE}"),
+    ],
 )
 def test_an_unreadable_export_fails_the_challenge_and_leaves_the_checker_unrun(
     reason: str, line: str
@@ -251,3 +265,12 @@ def test_a_failed_build_is_recorded_on_the_first_check_of_a_group_with_no_build_
     assert results(group, PASSED, b"", True, PASSED, parse_verdict(GOOD))["lean-challenge"][0] is (
         CheckOutcome.PASSED
     )
+
+
+def test_a_verify_step_whose_trusted_side_failed_is_an_environment_error_for_all_three() -> None:
+    verify = Step(Ended.BROKEN, 3, "the trusted file is not usable")
+    found = results(ALL, PASSED, b"", True, verify, None)
+    for check in ("lean-challenge", "lean-axioms", "lean-recheck"):
+        assert found[check] == Executed(
+            CheckOutcome.ENVIRONMENT_ERROR, 3, "the trusted file is not usable"
+        )

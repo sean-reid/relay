@@ -219,7 +219,7 @@ class Export:
         if name in self.consts:
             raise ExportError("a constant is declared twice")
         if len(self.consts) >= MAX_CONSTANTS:
-            raise TooLargeError("the export declares too many constants")
+            raise TooLargeError("the export declares too many constants", "constants")
         self.consts[name] = entry
 
     def _head(self, body: dict[str, Any]) -> tuple[int, tuple[int, ...], int]:
@@ -408,7 +408,7 @@ def _lines(source: Iterable[bytes], max_bytes: int) -> Iterator[bytes]:
         if total >= max_bytes:
             raise TooLargeError("the export is over the size limit")
         if len(line) > MAX_LINE_BYTES:
-            raise TooLargeError("a line of the export is over the size limit")
+            raise TooLargeError("a line of the export is over the size limit", "line")
         yield line
 
 
@@ -450,7 +450,7 @@ def parse(
             continue
         count += 1
         if count > MAX_RECORDS:
-            raise TooLargeError("the export has too many records")
+            raise TooLargeError("the export has too many records", "records")
         record = decode(line)
         if count == 1:
             _meta(record)

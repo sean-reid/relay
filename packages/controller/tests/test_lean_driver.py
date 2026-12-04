@@ -153,6 +153,37 @@ def test_a_candidate_that_is_too_large_is_written_as_too_large(
     assert verdict_of(driver) == "export=too_large\n"
 
 
+@pytest.mark.parametrize(
+    ("limit", "token"),
+    [("MAX_RECORDS", "too_many_records"), ("MAX_CONSTANTS", "too_many_constants")],
+)
+def test_a_candidate_over_the_record_or_constant_limit_is_told_which_one(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, limit: str, token: str
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    original = driver.exportreader.read
+
+    def read(path: str, *args: Any, **kwargs: Any) -> Any:
+        if path.endswith("proof.export"):
+            monkeypatch.setattr(driver.exportreader, limit, 3)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(driver.exportreader, "read", read)
+    assert driver.verify(60, []) == 0
+    assert verdict_of(driver) == f"export={token}\n"
+
+
+def test_a_candidate_with_a_line_over_the_line_limit_is_told_so(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    lines = REAL.read_bytes().splitlines(keepends=True)
+    (driver.IN / "proof.export").write_bytes(lines[0] + b" " * (5 << 20) + b"\n")
+    assert driver.verify(60, []) == 0
+    assert verdict_of(driver) == "export=line_too_long\n"
+
+
 def test_an_honest_candidate_is_judged_on_every_property_and_the_checker_reads_the_canonical_copy(
     driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -313,13 +344,31 @@ def two_exports(driver: Any, monkeypatch: pytest.MonkeyPatch, second_works: bool
     return asked
 
 
-def test_a_second_trusted_export_that_fails_after_the_candidate_was_read_is_the_candidates(
+def test_a_second_trusted_export_that_fails_for_any_reason_but_size_is_the_images(
     driver: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked = two_exports(driver, monkeypatch, second_works=False)
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+    assert len(asked) == 2
+    assert not (driver.OUT / "verdict.txt").exists()
+
+
+def test_a_second_trusted_export_that_reached_the_size_limit_is_too_large(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two_exports(driver, monkeypatch, second_works=False)
+    monkeypatch.setattr(driver, "MAX_FILE_BYTES", 10)
+    export = driver._export
+
+    def fat(root: Path, module: str, wanted: Any, destination: Path, budget: Any = None) -> bool:
+        done = export(root, module, wanted, destination, budget)
+        if destination.name == "every.export":
+            destination.write_bytes(b"x" * 10)
+        return done
+
+    monkeypatch.setattr(driver, "_export", fat)
     assert driver.verify(60, []) == 0
     assert verdict_of(driver) == "export=too_large\n"
-    assert len(asked) == 2
 
 
 def test_the_first_trusted_export_that_fails_before_any_candidate_byte_is_read_is_the_images(

@@ -55,6 +55,12 @@ REPORT_BYTES = 2048
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
 PHASE_LINE = "relay-phase candidate"
+TOO_LARGE = {
+    "bytes": "too_large",
+    "line": "line_too_long",
+    "records": "too_many_records",
+    "constants": "too_many_constants",
+}
 
 
 class BudgetSpentError(Exception):
@@ -338,14 +344,13 @@ def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget:
         )
     except BudgetSpentError:
         raise
-    except exportmodel.TooLargeError:
-        _verdict(["export=too_large"])
+    except exportmodel.TooLargeError as error:
+        _verdict([f"export={TOO_LARGE[error.what]}"])
         return 0
+    except exportmodel.TrustedSideError:
+        return EXIT_TRUSTED_UNUSABLE
     except Exception:
         _verdict(["export=malformed"])
-        return 0
-    if found is None:
-        _verdict(["export=too_large"])
         return 0
     kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
     clock.note("nanoda")
@@ -364,15 +369,18 @@ def _candidate_verdict(
     canonical: Path,
     clock: _Clock,
     budget: Budget,
-) -> dict[str, str] | None:
+) -> dict[str, str]:
     """The comparison of the candidate's export, read now, with the trusted side's export of
-    every constant it names. None when the trusted side cannot export what it names."""
+    every constant it names. Raises TooLargeError when that export reached the size limit,
+    which the candidate's closure caused, and TrustedSideError when it failed any other way."""
     source = IN / "proof.export"
     candidate = exportreader.read(str(source), interner, canonical=str(canonical))
     clock.note("parse-candidate", source.stat().st_size)
     every = root / "every.export"
     if not _export(root, "Trusted.Target", [*names, *_candidate_names(candidate)], every, budget):
-        return None
+        if every.exists() and every.stat().st_size >= MAX_FILE_BYTES:
+            raise exportmodel.TooLargeError("the trusted export of the closure is too large")
+        raise exportmodel.TrustedSideError("the trusted export of the closure failed")
     clock.note("export-reference", every.stat().st_size)
     whole = exportreader.read(str(every), interner)
     clock.note("parse-reference")

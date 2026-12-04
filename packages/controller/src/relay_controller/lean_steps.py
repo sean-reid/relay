@@ -21,11 +21,23 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DROPPED = {"Cc", "Cf", "Zl", "Zp"}
 AXIOM_NAMES = {"sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler", "other"}
 MAX_EXPORT_BYTES = 512 << 20
-TOO_LARGE = (
-    f"export: too large, the limit is {MAX_EXPORT_BYTES >> 20} MiB",
-    "the proof's dependencies are too large to verify; prove it with lighter lemmas",
-)
-EXPORT_LINES = {"malformed": "export: malformed", "too_large": "\n".join(TOO_LARGE)}
+MAX_EXPORT_RECORDS = 10_000_000
+MAX_EXPORT_CONSTANTS = 500_000
+MAX_EXPORT_LINE_BYTES = 4 << 20
+ADVICE = "the proof's dependencies are too large to verify; prove it with lighter lemmas"
+LIMITS = {
+    "too_large": f"{MAX_EXPORT_BYTES >> 20} MiB",
+    "too_many_records": f"{MAX_EXPORT_RECORDS} records",
+    "too_many_constants": f"{MAX_EXPORT_CONSTANTS} constants",
+    "line_too_long": f"{MAX_EXPORT_LINE_BYTES >> 20} MiB for one line",
+}
+EXPORT_LINES = {
+    "malformed": "export: malformed",
+    **{
+        token: f"export: too large, the limit is {limit}\n{ADVICE}"
+        for token, limit in LIMITS.items()
+    },
+}
 CHALLENGE_LINES = {
     ("kind", "not_a_theorem"): "kind: not a theorem",
     ("statement", "changed"): "statement: changed",

@@ -77,7 +77,11 @@ class ExportError(Exception):
 
 
 class TooLargeError(ExportError):
-    pass
+    """Over a limit. `what` is the one hit: bytes, line, records or constants."""
+
+    def __init__(self, message: str, what: str = "bytes") -> None:
+        super().__init__(message)
+        self.what = what
 
 
 class TrustedSideError(Exception):

@@ -70,6 +70,37 @@ def test_the_image_and_the_controller_agree_on_the_limit_and_the_statuses() -> N
     assert driver.EXPORT_REPORT == lean_container.EXPORT_LOG
 
 
+def test_the_image_and_the_controller_agree_on_every_figure_a_worker_is_told() -> None:
+    assert exportmodel.MAX_RECORDS == lean_steps.MAX_EXPORT_RECORDS
+    assert exportmodel.MAX_CONSTANTS == lean_steps.MAX_EXPORT_CONSTANTS
+    assert exportmodel.MAX_LINE_BYTES == lean_steps.MAX_EXPORT_LINE_BYTES
+
+
+def test_each_limit_the_reader_enforces_says_which_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = lines(load())
+    wanted = {
+        "bytes": lambda: exportreader.parse(text, exportmodel.Interner(), 100),
+        "records": lambda: exportreader.parse(text, exportmodel.Interner(), LIMIT),
+        "constants": lambda: exportreader.parse(text, exportmodel.Interner(), LIMIT),
+        "line": lambda: exportreader.parse([text[0], b" " * (5 << 20)], exportmodel.Interner()),
+    }
+    monkeypatch.setattr(exportreader, "MAX_RECORDS", 4)
+    with pytest.raises(exportmodel.TooLargeError) as raised:
+        wanted["records"]()
+    assert raised.value.what == "records"
+    monkeypatch.setattr(exportreader, "MAX_RECORDS", 10**9)
+    monkeypatch.setattr(exportreader, "MAX_CONSTANTS", 2)
+    with pytest.raises(exportmodel.TooLargeError) as raised:
+        wanted["constants"]()
+    assert raised.value.what == "constants"
+    for name in ("bytes", "line"):
+        with pytest.raises(exportmodel.TooLargeError) as raised:
+            wanted[name]()
+        assert raised.value.what == name
+
+
 def test_the_lean_environment_has_room_for_the_exports_it_allows() -> None:
     spec = environment("lean@4.36.0")
     assert spec.max_output_bytes >= LIMIT + (64 << 20)
