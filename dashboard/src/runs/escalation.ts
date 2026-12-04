@@ -21,7 +21,7 @@ export function tierText(task: RunTask, pool: RunEscalation | null): string {
   return to === null ? task.route_policy : `${task.route_policy}, escalated to ${to}`;
 }
 
-/** "Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left", from the API's figures. */
+/** "Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left, $4.00 a task", from the API's figures. */
 export function poolText(pool: RunEscalation): string {
-  return `Escalation pool ${formatMoney(pool.pool_usd)}: ${formatMoney(pool.spent_usd)} spent on rung 1, ${formatMoney(pool.left_usd)} left`;
+  return `Escalation pool ${formatMoney(pool.pool_usd)}: ${formatMoney(pool.spent_usd)} spent on rung 1, ${formatMoney(pool.left_usd)} left, ${formatMoney(pool.task_budget_usd)} a task`;
 }

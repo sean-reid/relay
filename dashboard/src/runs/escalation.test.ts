@@ -83,12 +83,14 @@ describe("tierText", () => {
 
 describe("poolText", () => {
   it("gives the pool, what rung 1 spent and what is left", () => {
-    expect(poolText(POOL)).toBe("Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left");
+    expect(poolText(POOL)).toBe(
+      "Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left, $4.00 a task",
+    );
   });
 
   it("keeps a sub-cent figure the API sent whole", () => {
     expect(poolText({ ...POOL, spent_usd: "0.023444", left_usd: "7.976556" })).toBe(
-      "Escalation pool $8.00: $0.023444 spent on rung 1, $7.976556 left",
+      "Escalation pool $8.00: $0.023444 spent on rung 1, $7.976556 left, $4.00 a task",
     );
   });
 });

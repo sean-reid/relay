@@ -26,7 +26,7 @@ test("a task accepted on rung 1 shows the policy it ran under and the pool @layo
   const state = page.getByRole("region", { name: "State" });
   await expect(state).toContainText("$14.00 run budget, pool included");
   await expect(state.locator('[data-key="pool"]')).toHaveText(
-    "Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left",
+    "Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left, $4.00 a task",
   );
 
   const api = task(page, "api");
@@ -51,7 +51,7 @@ test("a run whose pool is spent shows it and the task that could not escalate @l
 }, info) => {
   await signIn(page, `/runs/${ids.poolSpent}`);
   await expect(page.locator('[data-key="pool"]')).toHaveText(
-    "Escalation pool $6.00: $3.50 spent on rung 1, $2.50 left",
+    "Escalation pool $6.00: $3.50 spent on rung 1, $2.50 left, $4.00 a task",
   );
   await expect(task(page, "api")).toContainText("standard-code@1, escalated to top-code@1");
   const cli = task(page, "cli");
