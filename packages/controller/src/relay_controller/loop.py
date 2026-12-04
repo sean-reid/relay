@@ -276,6 +276,8 @@ class _Loop:
         self.idle = {run_id: held for run_id, held in self.idle.items() if run_id in live}
         self.damaged &= set(damaged)
         now = self.clock()
+        for run_id in self.damage.renew(now):
+            self.state.step_ok(run_id)
         for run_id in damaged:
             self.damage.seen(run_id, None, Kind.UNREADABLE, now)
         self.damage.keep(live | set(damaged))

@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from relay_controller.loop_state import write_atomically
 from relay_domain.events import UtcDatetime
+from relay_domain.lifecycle import DAMAGED_CAP
 from relay_store.errors import (
     DamagedAdviceError,
     DamagedControlError,
@@ -147,6 +148,21 @@ class Damage:
             self.cleared(run_id)
         else:
             self.seen(run_id, version, kind, now)
+
+    def renew(self, now: datetime) -> list[str]:
+        """Judge afresh each run parked for a day, so the day the cloud waits is the day the
+        machine tries again: the entry starts its 30 minutes over and keeps its told flag. Returns
+        the runs renewed."""
+        renewed = [
+            run_id
+            for run_id, held in self._data.runs.items()
+            if _ripe(held) and now - held.last >= DAMAGED_CAP
+        ]
+        for run_id in renewed:
+            self._set(
+                run_id, self._data.runs[run_id].model_copy(update={"since": now, "last": now})
+            )
+        return renewed
 
     def cleared(self, run_id: str) -> None:
         if run_id in self._data.runs:

@@ -1,6 +1,7 @@
 """A run whose stored record or manifest cannot be read: when the loop parks it and what it says."""
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -198,3 +199,22 @@ def test_a_validation_error_from_the_controllers_own_code_is_not_damage(
     (left,) = exit_.left
     assert [each.why for each in left.parked] == [Why.BACKOFF]
     assert not (shop.root / "loop" / "damaged.json").exists()
+
+
+@pytest.mark.parametrize("record", [False, True], ids=["manifest", "record"])
+def test_a_park_is_judged_again_a_day_after_it_was_last_judged(
+    shop: Shop, exit_: Exit, record: bool
+) -> None:
+    run_id = shop.submit("one")
+    if record:
+        record_file(shop, run_id).write_text("{")
+    else:
+        newer(shop, run_id)
+    assert exit_.loop(release="v1.0.0") == IDLE
+    (first,) = exit_.left
+    shop.wall.now = shop.wall.now + timedelta(days=1)
+    again = elapsed(shop)
+    assert exit_.loop(release="v1.0.0") == IDLE
+    assert len(exit_.left) == 2
+    assert 30 * MINUTE <= elapsed(shop) - again < 40 * MINUTE
+    assert exit_.left[1].parked == first.parked
