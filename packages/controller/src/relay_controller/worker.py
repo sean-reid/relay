@@ -40,6 +40,7 @@ class Assignment:
     feedback: tuple[Feedback, ...] = ()
     notes: tuple[str, ...] = ()
     answers: tuple[Answered, ...] = ()
+    environment_note: str = ""
 
 
 class AttemptHeldError(Exception):

@@ -277,6 +277,7 @@ class SdkWorker:
                 feedback=assignment.feedback,
                 notes=assignment.notes,
                 answers=assignment.answers,
+                environment_note=assignment.environment_note,
                 model=route.model,
                 effort=route.effort,
                 max_output_tokens=route.max_output_tokens,
