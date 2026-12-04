@@ -45,6 +45,7 @@ from relay_domain.held_out import held_out_prefixes, held_out_warnings, within
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
 from relay_domain.proof import SCOPING_FILE, scoping_problems
+from relay_domain.routes import escalation_refusal
 from relay_store.gitio import GitError, git
 
 REPORT_FILES = ("preflight.md", "preflight.json")
@@ -202,9 +203,9 @@ def _escalation_warnings(manifest: RunManifest) -> list[str]:
     if block is None:
         return []
     return [
-        f"task {task.id} already runs on {block.to} and will not escalate"
+        f"task {task.id} {why} and will not escalate"
         for task in manifest.tasks
-        if task.route_policy == block.to
+        if (why := escalation_refusal(task.route_policy, block.to))
     ]
 
 

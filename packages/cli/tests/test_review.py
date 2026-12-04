@@ -662,3 +662,4 @@ def test_the_review_screen_warns_of_a_task_that_will_not_escalate(
     code, output = agentctl("review", str(out), "--repo", str(repo.root))
     assert code == 0, output
     assert "task guide already runs on grounded-writing@1 and will not escalate" in output
+    assert "task api cannot escalate to grounded-writing@1, which is not a code tier" in output

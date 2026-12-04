@@ -127,20 +127,19 @@ def test_the_help_states_the_pool_default() -> None:
     plain = re.sub(r"\x1b\[[0-9;]*m", "", agentctl("init", "--help")[1])
     flat = re.sub(r"[\s│]+", " ", plain)
     assert "escalate_to" in flat
-    assert "escalation_pool_usd to the task budget times the tasks on a cheaper tier" in flat
+    assert "escalation_pool_usd to the task budget times the code tasks on a cheaper tier" in flat
 
 
 @pytest.mark.parametrize(
     ("fields", "tasks", "named"),
     [
         ({"escalate_to": "huge"}, None, "is not a tier; the tiers are small, standard, top"),
-        ({"escalate_to": "top"}, [task(tier="top")], "no task could escalate"),
-        ({"escalate_to": "standard"}, [task(tier="top")], "no dearer than any task's tier"),
-        (
-            {"escalate_to": "standard"},
-            [task("a"), task("b", tier="top")],
-            "task b is on the top tier, above escalate_to standard",
-        ),
+        ({"escalate_to": "top"}, [task(tier="top")], "has nothing to escalate"),
+        ({"escalate_to": "standard"}, [task(tier="top")], "has nothing to escalate"),
+        ({"escalate_to": "top"}, [task(kind="documentation")], "has nothing to escalate"),
+        ({"escalate_to": ["top"]}, None, "escalate_to ['top'] is not a tier"),
+        ({"escalate_to": {"tier": "top"}}, None, "escalate_to {'tier': 'top'} is not a tier"),
+        ({"escalate_to": 3}, None, "escalate_to 3 is not a tier"),
         (
             {"escalate_to": "top", "escalation_pool_usd": "5.00"},
             None,
@@ -171,3 +170,52 @@ def test_spec_problems_are_named(
     out, result = run_init(tmp_path, origin, **fields, **extra)
     assert any(named in problem for problem in result.problems), result.problems
     assert not out.exists()
+
+
+def test_a_documentation_task_beside_code_tasks_is_not_counted_and_is_warned(
+    origin: Repo, tmp_path: Path
+) -> None:
+    tasks = [task("a"), task("b", tier="standard"), task("doc", kind="documentation")]
+    out, result = run_init(tmp_path, origin, tasks=tasks, escalate_to="top")
+    assert result.problems == []
+    assert manifest_of(out).budget.escalation_model_usd == Decimal("24.00")
+    assert (
+        "task doc runs on grounded-writing@1, which is not a code tier and will not escalate"
+        in result.warnings
+    )
+
+
+def test_a_task_dearer_than_the_target_is_not_counted_and_is_warned(
+    origin: Repo, tmp_path: Path
+) -> None:
+    tasks = [task("a"), task("b", tier="top")]
+    out, result = run_init(tmp_path, origin, tasks=tasks, escalate_to="standard")
+    assert result.problems == []
+    assert manifest_of(out).budget.escalation_model_usd == Decimal("3.00")
+    assert any(
+        "task b runs on top-code@1, dearer than standard-code@1" in w for w in result.warnings
+    )
+
+
+def test_the_default_task_budget_is_the_one_a_task_on_the_target_tier_gets(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, origin, escalate_to="standard", tasks=[task(tier="small")])
+    assert result.problems == []
+    made = manifest_of(out)
+    assert made.execution.escalation is not None
+    assert made.execution.escalation.task_budget_usd == Decimal("3.00")
+    assert made.budget.escalation_model_usd == Decimal("3.00")
+
+
+def test_a_zero_task_budget_gets_one_refusal_not_two(origin: Repo, tmp_path: Path) -> None:
+    _, result = run_init(
+        tmp_path,
+        origin,
+        escalate_to="top",
+        escalation_task_budget_usd="0.00",
+        escalation_pool_usd="5.00",
+    )
+    (problem,) = result.problems
+    assert "escalation_task_budget_usd is not positive" in problem
+    assert "below one escalated task's budget" not in problem
