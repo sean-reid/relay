@@ -304,3 +304,72 @@ def test_no_line_the_candidate_chose_reads_as_a_line_of_the_verifier(tmp_path: P
     text = logs["lean-challenge"].read_text()
     assert "  | kernel=ok" in text
     assert "not the verifier's words" in text
+
+
+class Watched:
+    """A file handle that notes the size of every line it hands out, by either route."""
+
+    def __init__(self, handle: Any, seen: list[int]) -> None:
+        self.handle = handle
+        self.seen = seen
+
+    def readline(self, size: int = -1) -> bytes:
+        line: bytes = self.handle.readline(size)
+        self.seen.append(len(line))
+        return line
+
+    def __iter__(self) -> Any:
+        for line in self.handle:
+            self.seen.append(len(line))
+            yield line
+
+    def __enter__(self) -> "Watched":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.handle.close()
+
+    def write(self, data: bytes) -> int:
+        return int(self.handle.write(data))
+
+
+def watch(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    seen: list[int] = []
+    real = open
+
+    def spy(path: str, mode: str = "r") -> Any:
+        return Watched(real(path, mode), seen) if mode == "rb" else real(path, mode)
+
+    monkeypatch.setattr(exportreader, "open", spy, raising=False)
+    return seen
+
+
+def test_no_single_read_of_the_export_returns_more_than_a_line_and_a_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "long.export"
+    path.write_bytes(lines(load())[0] + b" " * (exportmodel.MAX_LINE_BYTES * 3) + b"\n")
+    seen = watch(monkeypatch)
+    with pytest.raises(exportmodel.TooLargeError):
+        exportreader.read(str(path), exportmodel.Interner())
+    assert seen
+    assert max(seen) <= exportmodel.MAX_LINE_BYTES + 1
+
+
+def test_a_line_over_the_cap_that_would_split_into_two_valid_records_is_refused_whole(
+    tmp_path: Path,
+) -> None:
+    meta, first, second = (
+        lines(load())[0],
+        b'{"in":1,"str":{"pre":0,"str":"a"}}',
+        b'{"in":2,"str":{"pre":0,"str":"b"}}\n',
+    )
+    padding = b" " * (exportmodel.MAX_LINE_BYTES + 1 - len(first))
+    path = tmp_path / "split.export"
+    path.write_bytes(meta + first + padding + second)
+    interner = exportmodel.Interner()
+    with pytest.raises(exportmodel.TooLargeError) as raised:
+        exportreader.read(str(path), interner)
+    assert raised.value.what == "line"
+    assert ("name", 0, "s", "a") not in interner.keys
+    assert ("name", 0, "s", "b") not in interner.keys
