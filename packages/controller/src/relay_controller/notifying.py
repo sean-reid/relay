@@ -125,8 +125,10 @@ class Telling:
 
     @property
     def dropped(self) -> int:
-        """How many notices the sender gave up on in this process."""
-        return 0 if self._sender is None else self._sender.dropped
+        """How many notices the sender stopped trying in this process, for any reason."""
+        if self._sender is None:
+            return 0
+        return self._sender.abandoned(list(self._due.values()))
 
     def settled(self) -> bool:
         """Whether this cycle's notices need nothing more: with no channel there are none, else

@@ -2,17 +2,17 @@
 
 The memory lives in `loop/damaged.json`, apart from the loop's state file, so a release that
 does not know it ignores it. A run is parked once it was found damaged at one record version
-twice, `PARK_AFTER` apart; a change to the stored record ends the park.
+twice, `PARK_AFTER` apart. A change to the stored record, a newer release of the machine, which
+drops every entry at the start, and the owner's cancel end the park.
 """
 
-import json
 from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from relay_controller.loop_state import write_atomically
 from relay_domain.events import UtcDatetime
@@ -20,6 +20,7 @@ from relay_store.errors import (
     DamagedAdviceError,
     DamagedControlError,
     DamagedQuestionError,
+    DamagedRecordError,
     DamagedStackRecordError,
     UnknownInputsError,
 )
@@ -28,15 +29,22 @@ DAMAGED = Path("loop") / "damaged.json"
 PARK_AFTER = timedelta(minutes=30)
 LAST_EVERY = timedelta(minutes=1)
 WAIT_LIMIT = timedelta(hours=2)
-NEWER = frozenset({"extra_forbidden", "enum", "literal_error", "union_tag_invalid"})
+WAYS_BACK = (
+    "it is tried again when the stored run changes, when you cancel it, when the machine is "
+    "released to a newer version, or after a day"
+)
+RECORD_REASON = (
+    "this run's stored record cannot be read, so the controller stopped retrying it; it is "
+    "tried again when the record is repaired, when the machine is released to a newer version, "
+    "or after a day"
+)
 UNREADABLE_REASON = (
-    "this run's stored record or manifest cannot be read, so the controller stopped retrying it "
-    "until the stored run changes"
+    f"this run's stored manifest or records cannot be read, so the controller stopped retrying "
+    f"it; {WAYS_BACK}"
 )
 NEWER_REASON = (
     "this run's manifest names something this machine's release does not know, and the release "
-    "may be older than the handoff, so the controller stopped retrying it until the stored run "
-    "changes"
+    f"may be older than the handoff, so the controller stopped retrying it; {WAYS_BACK}"
 )
 
 
@@ -46,14 +54,11 @@ class Kind(StrEnum):
 
 
 def damage_kind(error: BaseException) -> Kind | None:
-    """What a failed step says about the stored run: unreadable, or naming something this
-    release does not know. None when the failure is not about reading the stored run."""
-    if isinstance(error, ValidationError):
-        found = {each["type"] for each in error.errors()}
-        return Kind.NEWER if found & NEWER else Kind.UNREADABLE
+    """What a failed step says about the stored run, when a store read raised it: unreadable, or
+    naming something this release does not know. None for any other failure."""
+    if isinstance(error, DamagedRecordError):
+        return Kind.NEWER if error.newer else Kind.UNREADABLE
     reads = (
-        json.JSONDecodeError,
-        UnicodeDecodeError,
         UnknownInputsError,
         DamagedAdviceError,
         DamagedControlError,
@@ -63,8 +68,10 @@ def damage_kind(error: BaseException) -> Kind | None:
     return Kind.UNREADABLE if isinstance(error, reads) else None
 
 
-def reason_of(kind: Kind) -> str:
-    return NEWER_REASON if kind is Kind.NEWER else UNREADABLE_REASON
+def reason_of(kind: Kind, version: int | None) -> str:
+    if kind is Kind.NEWER:
+        return NEWER_REASON
+    return RECORD_REASON if version is None else UNREADABLE_REASON
 
 
 class _Model(BaseModel):
@@ -79,6 +86,7 @@ class Entry(_Model):
     since: UtcDatetime
     last: UtcDatetime
     kind: Kind
+    release: str
     told: bool = False
 
 
@@ -94,14 +102,19 @@ def _ripe(held: Entry) -> bool:
 class Damage:
     """The damaged runs, held in memory and written whenever they change."""
 
-    def __init__(self, path: Path, data: DamageFile, say: Callable[[str], None]) -> None:
+    def __init__(
+        self, path: Path, data: DamageFile, say: Callable[[str], None], release: str
+    ) -> None:
         self._path = path
         self._data = data
         self._say = say
+        self._release = release
+        self.dropped: tuple[str, ...] = ()
 
     @classmethod
-    def open(cls, root: Path, say: Callable[[str], None]) -> "Damage":
-        """The memory under `root`. A file that cannot be read starts it empty."""
+    def open(cls, root: Path, say: Callable[[str], None], release: str = "") -> "Damage":
+        """The memory under `root`, as `release` reads it. A file that cannot be read starts it
+        empty, and an entry another release made is dropped, so a new release judges again."""
         path = root / DAMAGED
         try:
             data = DamageFile.model_validate_json(path.read_text("utf-8"))
@@ -110,14 +123,20 @@ class Damage:
         except (OSError, ValueError):
             say(f"loop: {DAMAGED.name} cannot be read, so damaged runs are counted from now")
             data = DamageFile()
-        return cls(path, data, say)
+        mine = {run_id: held for run_id, held in data.runs.items() if held.release == release}
+        found = cls(path, data.model_copy(update={"runs": mine}), say, release)
+        found.dropped = tuple(run_id for run_id in data.runs if run_id not in mine)
+        if found.dropped:
+            found._save()
+        return found
 
     def seen(self, run_id: str, version: int | None, kind: Kind, now: datetime) -> None:
         """Note the run damaged at `version`. Damage at a version already held keeps its first
         time; the last moves on at most once a minute."""
         held = self._data.runs.get(run_id)
-        if held is None or held.version != version:
-            self._set(run_id, Entry(version=version, since=now, last=now, kind=kind))
+        if held is None or held.version != version or now - held.last > WAIT_LIMIT:
+            entry = Entry(version=version, since=now, last=now, kind=kind, release=self._release)
+            self._set(run_id, entry)
         elif held.kind is not kind or now - held.last >= LAST_EVERY:
             self._set(run_id, held.model_copy(update={"kind": kind, "last": max(now, held.last)}))
 

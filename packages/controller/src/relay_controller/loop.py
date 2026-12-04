@@ -80,6 +80,7 @@ def run_loop(
     idle: IdleExit | None = None,
     monotonic: Callable[[], float] = time.monotonic,
     on_beat: Callable[[Heartbeat], None] | None = None,
+    release: str = "",
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
@@ -120,6 +121,7 @@ def run_loop(
             before_carry,
             channel,
             on_beat,
+            release,
         )
         idling = None if idle is None or once else Idling(idle, monotonic, say)
         while True:
@@ -180,6 +182,7 @@ class _Loop:
         before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
         channel: Channel | None = None,
         on_beat: Callable[[Heartbeat], None] | None = None,
+        release: str = "",
     ) -> None:
         self.backend = backend
         self.state = state
@@ -204,7 +207,9 @@ class _Loop:
             clock,
             lambda run_id, reason: self._tell_id(run_id, reason, 1, clock()),
         )
-        self.damage = Damage.open(backend.scratch.root, say)
+        self.damage = Damage.open(backend.scratch.root, say, release)
+        for run_id in self.damage.dropped:
+            state.step_ok(run_id)
         self.telling = Telling(
             backend,
             channel,
@@ -258,8 +263,8 @@ class _Loop:
         """Tell the owner once of each run parked as damaged; the memory keeps that across a restart."""
         now = self.clock()
         for run_id, held in self.damage.untold().items():
-            self._tell_id(run_id, reason_of(held.kind), 1, now)
-            self.damage.told(run_id)
+            if self._tell_id(run_id, reason_of(held.kind, held.version), 1, now):
+                self.damage.told(run_id)
 
     def _live(self, done: Cycle) -> list[RunRecord]:
         listed, damaged = list_runs(self.backend)
@@ -287,7 +292,9 @@ class _Loop:
             run = self.backend.records.run(run.run_id)
             now = self.clock()
             if self.damage.parked(run.run_id, run.version) is not None:
-                done.parked.add(run.run_id)
+                controlling = True
+                if not self._control_parked(run, now, done):
+                    done.parked.add(run.run_id)
                 return
             view = self.owner.view(
                 self.viewer.view(run, now, self._idle_until(run.run_id, now)), run
@@ -319,6 +326,16 @@ class _Loop:
             self.damage.failed(run.run_id, run.version, error, self.clock())
             done.progress |= self._broke(run, error, controlling)
             self._wake_for_backoff(run, controlling, done)
+
+    def _control_parked(self, run: RunRecord, now: datetime, done: Cycle) -> bool:
+        """Apply the owner's request for a parked damaged run, which may cancel it; whether one
+        was applied. The run's own records are not read."""
+        view = self.owner.view(RunView(run.state), run)
+        if choose(view, self.state.cutover_at, now).step is not Step.CONTROL:
+            return False
+        done.stale.add(run.run_id)
+        done.progress |= self.owner.settle(run)
+        return True
 
     def _wake_for_backoff(self, run: RunRecord, controlling: bool, done: Cycle) -> None:
         """Add the end of the backoff a failed step just set to the cycle's wakes."""
@@ -502,11 +519,14 @@ class _Loop:
     def _tell(self, run: RunRecord, reason: str, count: int, at: datetime) -> None:
         self._tell_id(run.run_id, reason, count, at)
 
-    def _tell_id(self, run_id: str, reason: str, count: int, at: datetime) -> None:
+    def _tell_id(self, run_id: str, reason: str, count: int, at: datetime) -> bool:
+        """Hand the notice on; False when the notifier refused it."""
         try:
             self.notifier.notify(Notice(run_id, "", reason, count, at))
         except Exception as error:
             self.say(f"loop: the notice for {run_id} was not delivered ({type(error).__name__})")
+            return False
+        return True
 
     def rest(self, pause: float) -> None:
         """After a cycle: say the loop sleeps for `pause`, or if it does not, that it is between steps."""

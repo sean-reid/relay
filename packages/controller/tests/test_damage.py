@@ -16,7 +16,12 @@ from relay_controller.damage import (
     damage_kind,
 )
 from relay_domain.manifest import RunManifest
-from relay_store.errors import StoreUnavailableError, UnknownInputsError
+from relay_store.errors import (
+    DamagedManifestError,
+    DamagedRecordError,
+    StoreUnavailableError,
+    UnknownInputsError,
+)
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 RUN = "0194f5a0-0000-7000-8000-000000000001"
@@ -97,23 +102,51 @@ def test_the_memory_is_a_file_of_its_own_and_not_the_loop_state(tmp_path: Path) 
     assert not (tmp_path / "loop" / "state.json").exists()
 
 
-def manifest_error(**extra: object) -> ValidationError:
+def validation_error() -> ValidationError:
     with pytest.raises(ValidationError) as caught:
-        RunManifest.model_validate({**extra})
+        RunManifest.model_validate({"from_the_controller": 1})
     return caught.value
 
 
-def test_an_unknown_field_or_value_is_a_newer_release_and_other_bad_data_is_unreadable() -> None:
-    assert damage_kind(manifest_error(from_a_newer_release=True)) is Kind.NEWER
-    assert damage_kind(manifest_error()) is Kind.UNREADABLE
-    assert damage_kind(json.JSONDecodeError("bad", "{", 0)) is Kind.UNREADABLE
+def test_a_store_read_that_found_a_bad_record_is_damage_and_says_what_kind() -> None:
+    assert damage_kind(DamagedManifestError("x", newer=True)) is Kind.NEWER
+    assert damage_kind(DamagedManifestError("x")) is Kind.UNREADABLE
+    assert damage_kind(DamagedRecordError("x")) is Kind.UNREADABLE
     assert damage_kind(UnknownInputsError("gone")) is Kind.UNREADABLE
 
 
 @pytest.mark.parametrize(
-    "error", [RuntimeError("full"), OSError("disk"), StoreUnavailableError("away"), ValueError("x")]
+    "error",
+    [
+        RuntimeError("full"),
+        OSError("disk"),
+        StoreUnavailableError("away"),
+        ValueError("x"),
+        json.JSONDecodeError("bad", "{", 0),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
+        validation_error(),
+    ],
 )
-def test_a_failure_that_does_not_say_the_stored_run_is_bad_is_not_damage(
-    error: Exception,
-) -> None:
+def test_a_failure_that_no_store_read_raised_is_not_damage(error: Exception) -> None:
     assert damage_kind(error) is None
+
+
+def test_an_entry_from_another_release_is_dropped_at_the_start(tmp_path: Path) -> None:
+    old = Damage.open(tmp_path, print, "v1.0.0")
+    old.seen(RUN, 3, Kind.NEWER, T0)
+    old.seen(RUN, 3, Kind.NEWER, T0 + PARK_AFTER)
+    assert Damage.open(tmp_path, print, "v1.0.0").parked(RUN, 3) is not None
+    fresh = Damage.open(tmp_path, print, "v1.1.0")
+    assert fresh.parked(RUN, 3) is None
+    assert not fresh.waiting(T0)
+    assert Damage.open(tmp_path, print, "v1.0.0").parked(RUN, 3) is None
+
+
+def test_a_sighting_after_a_long_gap_is_not_paired_with_the_old_one(tmp_path: Path) -> None:
+    damage = opened(tmp_path)
+    damage.seen(RUN, 3, Kind.UNREADABLE, T0)
+    damage.seen(RUN, 3, Kind.UNREADABLE, T0 + timedelta(days=3))
+    assert damage.parked(RUN, 3) is None
+    assert damage.waiting(T0 + timedelta(days=3))
+    damage.seen(RUN, 3, Kind.UNREADABLE, T0 + timedelta(days=3) + PARK_AFTER)
+    assert damage.parked(RUN, 3) is not None

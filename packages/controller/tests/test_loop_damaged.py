@@ -7,12 +7,16 @@ import pytest
 from idle_support import Exit, elapsed
 from loop_support import Shop
 from recording_channel import RecordingChannel
+from slice_support import OWNER
 
-from relay_controller.damage import NEWER_REASON, UNREADABLE_REASON
+from relay_controller.damage import DAMAGED, NEWER_REASON, RECORD_REASON, UNREADABLE_REASON
 from relay_controller.idling import IDLE
+from relay_controller.notices import Notice
 from relay_controller.parking import unparked_work
 from relay_controller.workspace import Workspace
+from relay_domain.control import Wanted
 from relay_domain.lifecycle import Parked, Why
+from relay_domain.manifest import RunManifest
 from relay_domain.states import RunState
 
 MINUTE = 60.0
@@ -35,7 +39,17 @@ def record_file(shop: Shop, run_id: str) -> Path:
 
 def manifest_file(shop: Shop, run_id: str) -> Path:
     revision = shop.records.run(run_id).input_revision
-    return shop.backend.scratch.root / "inputs" / revision / "manifest.json"
+    path = shop.backend.scratch.root / "inputs" / revision / "manifest.json"
+    path.chmod(0o644)
+    return path
+
+
+def newer(shop: Shop, run_id: str) -> str:
+    """Make the run's manifest name a field this release lacks; returns the good text."""
+    path = manifest_file(shop, run_id)
+    good = path.read_text()
+    path.write_text(json.dumps({**json.loads(good), "from_a_newer_release": True}))
+    return good
 
 
 def parked_keys(channel: RecordingChannel, prefix: str) -> list[str]:
@@ -50,14 +64,14 @@ def test_a_record_that_cannot_be_read_is_work_for_29_minutes_and_parked_after_30
     channel = RecordingChannel()
     assert exit_.loop(stop=lambda: elapsed(shop) >= 29 * MINUTE, channel=channel) == 0
     assert exit_.left == []
-    assert told(shop, UNREADABLE_REASON) == []
+    assert told(shop, RECORD_REASON) == []
     assert exit_.loop(channel=channel) == IDLE
     (left,) = exit_.left
     assert left.parked == (Parked(run_id=run_id, version=None, why=Why.DAMAGED),)
     assert left.wake_at is None
     assert 30 * MINUTE <= elapsed(shop) < 33 * MINUTE
-    assert told(shop, UNREADABLE_REASON) == [run_id]
-    assert parked_keys(channel, "parked") == [f"parked/{run_id}/unread"]
+    assert told(shop, RECORD_REASON) == [run_id]
+    assert parked_keys(channel, "unread") == [f"unread/{run_id}/unread"]
     assert not unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
 
 
@@ -70,8 +84,30 @@ def test_a_restart_does_not_tell_the_owner_again(shop: Shop, exit_: Exit) -> Non
     assert exit_.loop(channel=channel) == IDLE
     assert len(exit_.left) == 2
     assert elapsed(shop) - before < 5 * MINUTE
-    assert told(shop, UNREADABLE_REASON) == [run_id]
-    assert parked_keys(channel, "parked") == [f"parked/{run_id}/unread"]
+    assert told(shop, RECORD_REASON) == [run_id]
+    assert parked_keys(channel, "unread") == [f"unread/{run_id}/unread"]
+
+
+def test_a_notice_the_notifier_refused_is_sent_again_and_then_once(
+    shop: Shop, exit_: Exit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = shop.submit("one")
+    record_file(shop, run_id).write_text("{")
+    refused: list[str] = []
+    real = shop.heard.notify
+
+    def flaky(notice: Notice) -> None:
+        if notice.reason == RECORD_REASON and not refused:
+            refused.append(notice.run_id)
+            raise OSError("the notice file is away")
+        real(notice)
+
+    monkeypatch.setattr(shop.heard, "notify", flaky)
+    assert exit_.loop() == IDLE
+    assert refused == [run_id]
+    assert told(shop, RECORD_REASON) == [run_id]
+    assert exit_.loop() == IDLE
+    assert told(shop, RECORD_REASON) == [run_id]
 
 
 def test_a_repaired_record_ends_the_park_and_the_run_is_worked(shop: Shop, exit_: Exit) -> None:
@@ -90,10 +126,7 @@ def test_a_manifest_with_a_field_this_release_lacks_takes_the_same_path(
     shop: Shop, exit_: Exit
 ) -> None:
     run_id = shop.submit("one")
-    path = manifest_file(shop, run_id)
-    manifest = json.loads(path.read_text())
-    path.chmod(0o644)
-    path.write_text(json.dumps({**manifest, "from_a_newer_release": True}))
+    newer(shop, run_id)
     version = shop.records.run(run_id).version
     channel = RecordingChannel()
     assert exit_.loop(stop=lambda: elapsed(shop) >= 29 * MINUTE, channel=channel) == 0
@@ -108,6 +141,37 @@ def test_a_manifest_with_a_field_this_release_lacks_takes_the_same_path(
     assert not unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
 
 
+def test_a_manifest_that_does_not_parse_is_unreadable_and_not_newer(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    manifest_file(shop, run_id).write_text("{")
+    assert exit_.loop() == IDLE
+    assert told(shop, UNREADABLE_REASON) == [run_id]
+
+
+def test_the_park_holds_on_the_same_release_and_ends_with_a_newer_one(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    good = newer(shop, run_id)
+    assert exit_.loop(release="v1.0.0") == IDLE
+    manifest_file(shop, run_id).write_text(good)
+    assert exit_.loop(release="v1.0.0") == IDLE
+    assert shop.state(run_id) is RunState.QUEUED
+    assert json.loads((shop.root / DAMAGED).read_text())["runs"][run_id]["release"] == "v1.0.0"
+    shop.until(lambda: shop.state(run_id) is not RunState.QUEUED, release="v1.1.0")
+
+
+def test_an_owners_cancel_is_applied_to_a_parked_damaged_run(shop: Shop, exit_: Exit) -> None:
+    run_id = shop.submit("one")
+    newer(shop, run_id)
+    assert exit_.loop(release="v1.0.0") == IDLE
+    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
+    assert exit_.loop(release="v1.0.0") == IDLE
+    assert shop.state(run_id) is RunState.CANCELLED
+
+
 def test_a_failure_that_is_not_about_reading_the_run_is_never_parked_as_damaged(
     shop: Shop, exit_: Exit
 ) -> None:
@@ -115,6 +179,20 @@ def test_a_failure_that_is_not_about_reading_the_run_is_never_parked_as_damaged(
 
     def broken(workspace: Workspace) -> object:
         raise RuntimeError("the disk is full")
+
+    assert exit_.loop(make_worker=broken) == IDLE
+    (left,) = exit_.left
+    assert [each.why for each in left.parked] == [Why.BACKOFF]
+    assert not (shop.root / "loop" / "damaged.json").exists()
+
+
+def test_a_validation_error_from_the_controllers_own_code_is_not_damage(
+    shop: Shop, exit_: Exit
+) -> None:
+    shop.submit("one")
+
+    def broken(workspace: Workspace) -> object:
+        return RunManifest.model_validate({"from_the_controller": 1})
 
     assert exit_.loop(make_worker=broken) == IDLE
     (left,) = exit_.left

@@ -262,7 +262,7 @@ def damaged(run_id: str, project: str, last_move: datetime, cutover: datetime) -
 
 def parked(run_id: str, kind: str, version: int | None, parked_at: datetime) -> Found:
     """A run the loop stopped retrying because its stored record or manifest stays damaged."""
-    prefix = "newer" if kind == "newer" else "parked"
+    prefix = "newer" if kind == "newer" else "parked" if version is not None else "unread"
     return _found(
         [
             lambda: compose(

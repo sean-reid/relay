@@ -61,7 +61,7 @@ class Sender:
     `PER_DAY` in a day go out, counted from this process's sends alone since the outbox lists no
     deliveries by time; an urgent message goes up to twice that. The outbox calls of a cycle share
     `STORE_SECONDS`, spent as they are made. A send whose record failed is recorded again at the
-    start of the next cycle. `dropped` counts the messages given up on in this process. Nothing
+    start of the next cycle. `dropped` counts the messages given up on or refused in this process. Nothing
     here raises.
     """
 
@@ -133,6 +133,13 @@ class Sender:
             sent += 1
             if not self._deliver(message):
                 return
+
+    def abandoned(self, due: Collection[Message]) -> int:
+        """How many notices this process stopped trying for any reason: given up after repeated
+        failures, refused for good, or left unsent once refusals stopped the sender."""
+        if not self._stopped:
+            return self.dropped
+        return self.dropped + sum(1 for message in due if message.key not in self._closed)
 
     def settled(self, due: Collection[Message]) -> bool:
         """Whether nothing is left that a later cycle would send or record: every message in `due`
@@ -244,6 +251,7 @@ class Sender:
                 f"({getattr(error, 'code', None) or word})"
             )
             self._refusals += 1
+            self.dropped += 1
             if self._refusals >= REFUSALS_IN_A_ROW:
                 self._stopped = True
                 self._say(f"loop: {self._reason}; no more will be sent")

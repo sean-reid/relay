@@ -413,6 +413,8 @@ def test_a_notice_the_topic_refuses_for_good_does_not_keep_the_loop_up(
     assert exit_.loop(channel=channel) == IDLE
     assert channel.tries == 1
     assert elapsed(shop) < 60 + exit_.after + 60
+    (left,) = exit_.left
+    assert left.dropped_notices == 1
     assert any("InvalidParameter" in line for line in exit_.said)
 
 
