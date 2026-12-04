@@ -103,6 +103,12 @@ def init_handoff(
 
     A documentation task with a document block (path, sections, word bounds, optionally a claims
     map and its sources) runs in generic@1 and gets one relay-doc check for each.
+
+    A top-level escalate_to (small, standard or top) lets a task whose attempts run out move to
+    that tier. It writes execution.escalation and a budget.escalation_model_usd pool, and init
+    prints the ceiling with the pool. escalation_task_budget_usd defaults to 12.00,
+    escalation_max_attempts to 2, and escalation_pool_usd to the task budget times the tasks on a
+    cheaper tier than escalate_to.
     """
     spec, out, repo = absolute(spec), absolute(out), absolute(repo)
     if not spec.is_file():
@@ -119,6 +125,8 @@ def init_handoff(
         typer.echo(f"problem: {problem}", err=True)
     if result.problems:
         raise typer.Exit(1)
+    if result.ceiling:
+        typer.echo(result.ceiling)
     typer.echo(f"wrote {out}; next: {prepare_command(out, repo)}")
 
 

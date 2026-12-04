@@ -30,7 +30,15 @@ from relay_cli.init_lean import (
     trusted_file,
     trusted_target,
 )
-from relay_cli.init_spec import HandoffSpec, TaskSpec, read_spec, route_policy, task_environment
+from relay_cli.init_spec import (
+    CODE_ROUTES,
+    ESCALATION_MAX_ATTEMPTS,
+    HandoffSpec,
+    TaskSpec,
+    read_spec,
+    route_policy,
+    task_environment,
+)
 from relay_cli.init_writing import Plan, document_checks, document_plans
 from relay_cli.prepare import Prepared, check_bundle, list_files, load_manifest
 from relay_cli.repository import origin_url, repository_name
@@ -40,6 +48,7 @@ from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import SHELL
 from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_matches
+from relay_domain.loading import load_yaml
 from relay_domain.manifest import PROJECT_PROFILE, Execution, TaskKind
 from relay_domain.money import format_usd
 from relay_store.gitio import GitError, git, text
@@ -61,6 +70,7 @@ class Initialized:
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     written: bool = False
+    ceiling: str | None = None
 
 
 def budget_block(budgets: list[Decimal]) -> dict[str, str]:
@@ -177,6 +187,14 @@ def _manifest(
         execution["deadline_hours"] = spec.deadline_hours
     else:
         execution["deadline_hours"] = Execution.model_fields["deadline_hours"].default
+    budget = budget_block([task.budget for task in spec.tasks])
+    if spec.escalate_to is not None:
+        execution["escalation"] = {
+            "to": CODE_ROUTES[spec.escalate_to],
+            "task_budget_usd": format_usd(spec.escalation_budget),
+            "max_attempts": spec.escalation_max_attempts or ESCALATION_MAX_ATTEMPTS,
+        }
+        budget["escalation_model_usd"] = format_usd(spec.escalation_pool)
     return {
         "schema_version": "1.0",
         "project_id": project,
@@ -190,7 +208,7 @@ def _manifest(
             "scope_changes": "ask_owner",
             "theorem_meaning_changes": "ask_owner",
         },
-        "budget": budget_block([task.budget for task in spec.tasks]),
+        "budget": budget,
         "execution": execution,
         "tasks": tasks,
         "acceptance": {
@@ -409,9 +427,21 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
             return result
         _install(staging, out, [*held_dirs(spec), *INSTALL_ORDER])
         result.written = True
+        result.ceiling = _ceiling_line(files[RUN_FILE])
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return result
+
+
+def _ceiling_line(run: bytes) -> str | None:
+    budget = load_yaml(run.decode())["budget"]
+    if "escalation_model_usd" not in budget:
+        return None
+    gross = Decimal(budget["total_usd"]) + Decimal(budget["escalation_model_usd"])
+    return (
+        f"ceiling ${format_usd(gross)}: ${budget['total_usd']} total "
+        f"plus ${budget['escalation_model_usd']} escalation pool"
+    )
 
 
 def _install(staging: Path, out: Path, names: list[str]) -> None:
