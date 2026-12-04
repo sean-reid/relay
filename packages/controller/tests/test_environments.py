@@ -17,7 +17,7 @@ from relay_controller.environments import (
     names_in,
 )
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.environments import ENVIRONMENT_NAMES
+from relay_domain.environments import ENVIRONMENT_NAMES, environment_problem
 from relay_domain.manifest import RunManifest
 
 
@@ -127,6 +127,42 @@ def test_the_lean_image_installs_what_the_python_image_installs() -> None:
         return found.group(0)
 
     assert install(IMAGES / "lean" / "Dockerfile") == install(IMAGES / "python" / "Dockerfile")
+
+
+def test_the_generic_environment_has_its_own_image_and_the_shell_limits() -> None:
+    generic = environment("generic@1")
+    assert generic.image_dir == IMAGES / "generic"
+    assert (generic.memory, generic.tmp_size, generic.home_size) == ("2g", "512m", "256m")
+    assert dict(generic.env) == {}
+    assert environment_problem("generic@1", "task t") is None
+    assert environment_problem("generic@1", "task t", lean=True) == (
+        "task t needs a Lean environment, not generic@1"
+    )
+
+
+def test_the_generic_image_pins_what_the_python_image_pins() -> None:
+    def lines(name: str, *patterns: str) -> list[str]:
+        text = (IMAGES / name / "Dockerfile").read_text()
+        return [found.group(0) for p in patterns for found in re.finditer(p, text, re.MULTILINE)]
+
+    same = (r"^FROM [^\n]*", r"pip install[^\n]*", r"useradd[^\n]*", r"^USER .*", r"^WORKDIR .*")
+    assert lines("generic", *same) == lines("python", *same)
+
+
+def test_the_generic_image_installs_its_tools_in_one_layer_and_drops_the_lists() -> None:
+    text = (IMAGES / "generic" / "Dockerfile").read_text()
+    assert text.count("apt-get install") == 1
+    assert "rm -rf /var/lib/apt/lists/*" in text
+    assert "COPY relay_doc.py /usr/local/bin/relay-doc" in text
+
+
+def test_the_generic_tag_follows_relay_doc(tmp_path: Path) -> None:
+    copy = tmp_path / "generic"
+    shutil.copytree(IMAGES / "generic", copy, ignore=shutil.ignore_patterns("__pycache__"))
+    tag = image_tag(copy / "Dockerfile", "relay-generic")
+    assert tag == image_tag(IMAGES / "generic" / "Dockerfile", "relay-generic")
+    (copy / "relay_doc.py").write_bytes((copy / "relay_doc.py").read_bytes() + b"\n")
+    assert image_tag(copy / "Dockerfile", "relay-generic") != tag
 
 
 def test_sandboxes_use_the_default_for_shell_and_build_each_other_image_once() -> None:

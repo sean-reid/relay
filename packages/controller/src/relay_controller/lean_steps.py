@@ -20,7 +20,24 @@ MESSAGE_CHARS = 2000
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DROPPED = {"Cc", "Cf", "Zl", "Zp"}
 AXIOM_NAMES = {"sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler", "other"}
-EXPORT_LINES = {"malformed": "export: malformed", "too_large": "export: too large"}
+MAX_EXPORT_BYTES = 512 << 20
+MAX_EXPORT_RECORDS = 10_000_000
+MAX_EXPORT_CONSTANTS = 500_000
+MAX_EXPORT_LINE_BYTES = 4 << 20
+ADVICE = "the proof's dependencies are too large to verify; prove it with lighter lemmas"
+LIMITS = {
+    "too_large": f"{MAX_EXPORT_BYTES >> 20} MiB",
+    "too_many_records": f"{MAX_EXPORT_RECORDS} records",
+    "too_many_constants": f"{MAX_EXPORT_CONSTANTS} constants",
+    "line_too_long": f"{MAX_EXPORT_LINE_BYTES >> 20} MiB for one line",
+}
+EXPORT_LINES = {
+    "malformed": "export: malformed",
+    **{
+        token: f"export: too large, the limit is {limit}\n{ADVICE}"
+        for token, limit in LIMITS.items()
+    },
+}
 CHALLENGE_LINES = {
     ("kind", "not_a_theorem"): "kind: not a theorem",
     ("statement", "changed"): "statement: changed",
@@ -30,6 +47,7 @@ CHALLENGE_LINES = {
 EXIT_TRUSTED_UNUSABLE = 3
 EXIT_BUDGET_SPENT = 4
 EXIT_EXPORT_FAILED = 5
+EXIT_EXPORT_TOO_LARGE = 6
 EXIT_COMPILE_FAILED = 20
 PHASE_LINE = "relay-phase candidate"
 RELAY_TIME = re.compile(r"^relay-(?:time|phase) .*$", re.MULTILINE)
@@ -206,7 +224,9 @@ def results(
         if item.adapter is CheckAdapter.LEAN_BUILD:
             found[item.id] = _from_build(build, build_log)
         elif verify is None and build.ended is Ended.PASSED and not exported:
-            export = Executed(CheckOutcome.FAILED, build.status, "export: failed")
+            large = build.status == EXIT_EXPORT_TOO_LARGE
+            line = EXPORT_LINES["too_large"] if large else "export: failed"
+            export = Executed(CheckOutcome.FAILED, build.status, line)
             skipped = Executed(CheckOutcome.NOT_RUN, None, "the export failed")
             found[item.id] = export if item.adapter is CheckAdapter.LEAN_CHALLENGE else skipped
         elif verify is None:

@@ -12,7 +12,8 @@ Before it runs any code of the candidate's the build step prints PHASE_LINE, so 
 the container after that is the candidate's doing.
 
 Exit codes: 0 done, 3 the trusted file is not usable, 4 the time budget ran out, 5 the export
-could not be made, 20 the proof does not compile. Any other code is a fault of the image.
+could not be made, 6 the export reached the size limit, 20 the proof does not compile. Any
+other code is a fault of the image.
 """
 
 import json
@@ -36,6 +37,7 @@ import exportreader
 EXIT_TRUSTED_UNUSABLE = 3
 EXIT_BUDGET_SPENT = 4
 EXIT_EXPORT_FAILED = 5
+EXIT_EXPORT_TOO_LARGE = 6
 EXIT_COMPILE_FAILED = 20
 
 LEAN = "/usr/local/bin/lean"
@@ -48,9 +50,17 @@ IN, OUT = (
     Path(os.environ.get("RELAY_OUT", "/relay/out")),
 )
 MAX_FILE_BYTES = exportmodel.MAX_BYTES
+EXPORT_REPORT = "export.log"
+REPORT_BYTES = 2048
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
 PHASE_LINE = "relay-phase candidate"
+TOO_LARGE = {
+    "bytes": "too_large",
+    "line": "line_too_long",
+    "records": "too_many_records",
+    "constants": "too_many_constants",
+}
 
 
 class BudgetSpentError(Exception):
@@ -86,13 +96,13 @@ class _Clock:
     def __init__(self) -> None:
         self.last = time.monotonic()
 
-    def note(self, label: str, size: int = 0) -> None:
+    def note(self, label: str, size: int = 0, records: int | None = None) -> None:
         now = time.monotonic()
         mine = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         mine = mine >> 20 if sys.platform == "darwin" else mine >> 10
         print(
             f"relay-time {label} {now - self.last:.1f}s peak {_peak() >> 20}MiB "
-            f"python {mine}MiB size {size}",
+            f"python {mine}MiB size {size}" + ("" if records is None else f" records {records}"),
             file=sys.stderr,
             flush=True,
         )
@@ -179,27 +189,46 @@ def _targets(root: Path, budget: Budget | None = None) -> list[list[str | int]] 
     return found if 0 < len(found) <= MAX_TARGETS else None
 
 
+def _scan(path: Path) -> tuple[bool, bytes]:
+    """Whether the exporter's messages hold a panic, and their last REPORT_BYTES bytes."""
+    tail = b""
+    panicked = False
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            panicked = panicked or b"PANIC" in (tail[-5:] + chunk)
+            tail = (tail + chunk)[-REPORT_BYTES:]
+    return panicked, tail
+
+
 def _export(
     root: Path,
     module: str,
     names: list[list[str | int]],
     destination: Path,
     budget: Budget | None = None,
+    report: Path | None = None,
 ) -> bool:
     """Write the export of `names`, those the module has. The exporter reports a fault it
-    cannot recover from by panicking and exiting 0, so a panic is a failure too."""
+    cannot recover from by panicking and exiting 0, so a panic is a failure too, and so is an
+    output that reached the size limit: it may have been cut. A failure leaves the exporter's
+    last messages in `report`."""
     listing = root / f"{destination.name}.names"
     listing.write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
-    with destination.open("wb") as handle:
+    messages = root / f"{destination.name}.messages"
+    with destination.open("wb") as handle, messages.open("wb") as errors:
         done = _run(
             [EXPORTER, module, str(listing)],
             str(root),
             budget,
             cwd=root,
             stdout=handle,
-            stderr=subprocess.PIPE,
+            stderr=errors,
         )
-    return done.returncode == 0 and "PANIC" not in done.stderr
+    panicked, tail = _scan(messages)
+    made = done.returncode == 0 and not panicked and destination.stat().st_size < MAX_FILE_BYTES
+    if report is not None and not made:
+        report.write_bytes(tail)
+    return made
 
 
 def _trusted(root: Path, budget: Budget | None = None) -> list[list[str | int]] | None:
@@ -230,10 +259,15 @@ def build() -> int:
             return EXIT_COMPILE_FAILED
         clock.note("compile-candidate")
         try:
-            made = _export(candidate, "Cand.Proof", names, OUT / "proof.export")
-            clock.note("export-candidate", (OUT / "proof.export").stat().st_size)
+            made = _export(
+                candidate, "Cand.Proof", names, OUT / "proof.export", report=OUT / EXPORT_REPORT
+            )
+            size = (OUT / "proof.export").stat().st_size
+            clock.note("export-candidate", size)
         except OSError:
             return EXIT_EXPORT_FAILED
+        if size >= MAX_FILE_BYTES:
+            return EXIT_EXPORT_TOO_LARGE
         return 0 if made else EXIT_EXPORT_FAILED
 
 
@@ -310,14 +344,13 @@ def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget:
         )
     except BudgetSpentError:
         raise
-    except exportmodel.TooLargeError:
-        _verdict(["export=too_large"])
+    except exportmodel.TooLargeError as error:
+        _verdict([f"export={TOO_LARGE[error.what]}"])
         return 0
+    except exportmodel.TrustedSideError:
+        return EXIT_TRUSTED_UNUSABLE
     except Exception:
         _verdict(["export=malformed"])
-        return 0
-    if found is None:
-        _verdict(["export=too_large"])
         return 0
     kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
     clock.note("nanoda")
@@ -336,15 +369,18 @@ def _candidate_verdict(
     canonical: Path,
     clock: _Clock,
     budget: Budget,
-) -> dict[str, str] | None:
+) -> dict[str, str]:
     """The comparison of the candidate's export, read now, with the trusted side's export of
-    every constant it names. None when the trusted side cannot export what it names."""
+    every constant it names. Raises TooLargeError when that export reached the size limit,
+    which the candidate's closure caused, and TrustedSideError when it failed any other way."""
     source = IN / "proof.export"
     candidate = exportreader.read(str(source), interner, canonical=str(canonical))
-    clock.note("parse-candidate", source.stat().st_size)
+    clock.note("parse-candidate", source.stat().st_size, candidate.records)
     every = root / "every.export"
     if not _export(root, "Trusted.Target", [*names, *_candidate_names(candidate)], every, budget):
-        return None
+        if every.exists() and every.stat().st_size >= MAX_FILE_BYTES:
+            raise exportmodel.TooLargeError("the trusted export of the closure is too large")
+        raise exportmodel.TrustedSideError("the trusted export of the closure failed")
     clock.note("export-reference", every.stat().st_size)
     whole = exportreader.read(str(every), interner)
     clock.note("parse-reference")
