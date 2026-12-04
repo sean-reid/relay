@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.7.0](https://github.com/sean-reid/relay/compare/v0.6.0...v0.7.0) (2026-12-04)
+
+
+### Features
+
+* add a catch-all environment and document checks ([#208](https://github.com/sean-reid/relay/issues/208)) ([70cbda0](https://github.com/sean-reid/relay/commit/70cbda0e7e06e23f3416bb4fc009328388485ed6))
+* add agentctl review, the confirmation screen before submit ([#197](https://github.com/sean-reid/relay/issues/197)) ([7dc6ca3](https://github.com/sean-reid/relay/commit/7dc6ca315dcbd6914fa02682da0935026836571e))
+* ask for escalation in a spec and show it in the report and dashboard ([#217](https://github.com/sean-reid/relay/issues/217)) ([59d5b15](https://github.com/sean-reid/relay/commit/59d5b150f45fef6c3e111dfa0c410c12fe98646d))
+* escalate a task to a dearer tier when its attempts run out ([#213](https://github.com/sean-reid/relay/issues/213)) ([53d3bd3](https://github.com/sean-reid/relay/commit/53d3bd3b6eb64d23b922b7d51e0c5764bf298b5f))
+* let an environment declare variables for everything in its sandbox ([#188](https://github.com/sean-reid/relay/issues/188)) ([efc2d5e](https://github.com/sean-reid/relay/commit/efc2d5ee3393ebe916ea1ecc4bed8342127104ff))
+* let the owner stop a task from any question ([#189](https://github.com/sean-reid/relay/issues/189)) ([789dde9](https://github.com/sean-reid/relay/commit/789dde996097b46382542db9b9d3afa46b0c3178))
+* make the worker's data volume size a variable and grow its filesystem at boot ([#183](https://github.com/sean-reid/relay/issues/183)) ([bfef8af](https://github.com/sean-reid/relay/commit/bfef8af685349355f2a82809e10d1dfe318e3bb3))
+* prove each check of a prepared handoff fails on its pinned commit ([#181](https://github.com/sean-reid/relay/issues/181)) ([19a4966](https://github.com/sean-reid/relay/commit/19a49660775624c2c191a4e8a48cbe80779a1dff))
+* rate check strength, accept regression guards, and record how a handoff was scoped ([#190](https://github.com/sean-reid/relay/issues/190)) ([4852e21](https://github.com/sean-reid/relay/commit/4852e21588b2d7aefd0dce74e86b2c725f293263))
+* record the route policy and rung of each attempt ([#205](https://github.com/sean-reid/relay/issues/205)) ([4d43cdc](https://github.com/sean-reid/relay/commit/4d43cdc3fc014430a3ca8d3f2c4382ab04e9fcbd))
+* refuse checks nothing can run and warn on manifest fields nothing reads ([#176](https://github.com/sean-reid/relay/issues/176)) ([4964a61](https://github.com/sean-reid/relay/commit/4964a61649c9d23b22b8b5a96d6d5a5fdc02e731))
+* store routing advice for each submitted run in shadow mode ([#170](https://github.com/sean-reid/relay/issues/170)) ([cec7cd2](https://github.com/sean-reid/relay/commit/cec7cd265cd06c037908fdc28539ecaf870e08dd))
+* tell the worker what its sandbox has ([#215](https://github.com/sean-reid/relay/issues/215)) ([a68f5a2](https://github.com/sean-reid/relay/commit/a68f5a2fff2bed36b266c2f71691bd412591eb2a))
+
+
+### Bug Fixes
+
+* beat during start-up, record host update results, and mark the idle exit ([#192](https://github.com/sean-reid/relay/issues/192)) ([fae1819](https://github.com/sean-reid/relay/commit/fae181997caaaf30921b936b78d47736fc857a2f))
+* bound a failing notice, raise one alarm per failed delivery, and cap forwarded notices ([#191](https://github.com/sean-reid/relay/issues/191)) ([09f0cf1](https://github.com/sean-reid/relay/commit/09f0cf1b10e1378c68c96c7f5b21ad5f9d5594e3))
+* clear ended lifecycle alerts, bound a tick, and check the manifest against its index ([#187](https://github.com/sean-reid/relay/issues/187)) ([3bffc93](https://github.com/sean-reid/relay/commit/3bffc93334729cada49d23cf0da8c5ad5b0f6d9a))
+* count a session that ends with no result as a failed attempt, not a crash ([#186](https://github.com/sean-reid/relay/issues/186)) ([724ba6b](https://github.com/sean-reid/relay/commit/724ba6bc6d504e9f4a7061cccc5dcdeb5fec151d))
+* fail an attempt that cannot do its task instead of asking the owner ([#169](https://github.com/sean-reid/relay/issues/169)) ([a5cc46e](https://github.com/sean-reid/relay/commit/a5cc46eae768ba71443c73600077b8778763c3c2))
+* gate submit on the ceiling and the proof, and refuse the wrong repository in prepare ([#207](https://github.com/sean-reid/relay/issues/207)) ([48bcbed](https://github.com/sean-reid/relay/commit/48bcbeddfe42f7fd25550d8403135e5a72e8633d))
+* park a run the machine cannot read, and alert on dropped notices and failed host updates ([#219](https://github.com/sean-reid/relay/issues/219)) ([584bc31](https://github.com/sean-reid/relay/commit/584bc31a1e482ac8583a327d908439ff562b9bbb))
+* raise the Lean export limit to 512 MiB and say which limit an export hit ([#211](https://github.com/sean-reid/relay/issues/211)) ([d46016e](https://github.com/sean-reid/relay/commit/d46016e9a55e519f0de4f1bd827a115c0e9f77e5))
+
 ## [0.6.0](https://github.com/sean-reid/relay/compare/v0.5.0...v0.6.0) (2026-12-02)
 
 
