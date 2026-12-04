@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, NamedTuple
 
 import boto3
@@ -14,6 +15,7 @@ from relay_lifecycle.decide import Instance, State
 CONFIG = Config(connect_timeout=1, read_timeout=3, retries={"total_max_attempts": 2})
 GONE = {"InvalidInstanceID.NotFound", "InvalidInstanceID.Malformed"}
 WRONG_STATE = "IncorrectInstanceState"
+LOST = "ConnectionLost"
 
 
 class Started(NamedTuple):
@@ -22,6 +24,19 @@ class Started(NamedTuple):
 
     error: str | None
     settles: bool = False
+
+
+class Halted(NamedTuple):
+    """What a stop call came to. `error` is None when EC2 accepted it."""
+
+    error: str | None
+
+
+class Ping(NamedTuple):
+    """The machine as Systems Manager sees it: `status` is Online, ConnectionLost or Inactive."""
+
+    status: str
+    last: datetime | None
 
 
 @dataclass(frozen=True)
@@ -62,6 +77,24 @@ class Aws:
         except BotoCoreError as error:
             return Started(_code(type(error).__name__), True)
         return Started(None)
+
+    def stop(self, instance_id: str, force: bool = False) -> Halted:
+        try:
+            self.ec2.stop_instances(InstanceIds=[instance_id], Force=force)
+        except ClientError as error:
+            return Halted(_code(error.response["Error"]["Code"]))
+        except BotoCoreError as error:
+            return Halted(_code(type(error).__name__))
+        return Halted(None)
+
+    def ping(self, instance_id: str) -> Ping | None:
+        """Systems Manager's view of the machine, None when it does not list it."""
+        found = self.ssm.describe_instance_information(
+            Filters=[{"Key": "InstanceIds", "Values": [instance_id]}]
+        )["InstanceInformationList"]
+        if not found:
+            return None
+        return Ping(str(found[0].get("PingStatus", "")), found[0].get("LastPingDateTime"))
 
     def notify(self, topic_arn: str, text: str) -> None:
         self.sns.publish(TopicArn=topic_arn, Message=text)

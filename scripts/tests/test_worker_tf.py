@@ -141,17 +141,21 @@ def test_the_lifecycle_role_has_exactly_these_grants() -> None:
     policy = block("data", POLICY, "lifecycle_worker")
     assert grants(policy) == {
         "StartTheWorker": {"ec2:StartInstances"},
+        "StopTheWorker": {"ec2:StopInstances"},
         "DescribeInstances": {"ec2:DescribeInstances"},
         "ReadTable": {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"},
         "WriteLifecycleRecord": {"dynamodb:PutItem"},
         "ReadInputManifests": {"s3:GetObject"},
         "ListInputManifests": {"s3:ListBucket"},
         "ReadItsTwoParameters": {"ssm:GetParameter"},
+        "SeeSystemsManagerContact": {"ssm:DescribeInstanceInformation"},
         "PublishOwnerNotices": {"sns:Publish"},
     }
     parts = statements(policy)
     assert resources(parts["StartTheWorker"]) == "[aws_instance.worker[0].arn]"
+    assert resources(parts["StopTheWorker"]) == "[aws_instance.worker[0].arn]"
     assert resources(parts["DescribeInstances"]) == '["*"]'
+    assert resources(parts["SeeSystemsManagerContact"]) == '["*"]'
     assert resources(parts["ReadItsTwoParameters"]) == (
         '[ aws_ssm_parameter.worker_hand_edited["/relay/config/month_limit_usd"].arn,'
         " aws_ssm_parameter.worker_instance_id[0].arn, ]"
