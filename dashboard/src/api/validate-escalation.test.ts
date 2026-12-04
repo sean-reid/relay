@@ -18,8 +18,10 @@ const POOL = {
   task_budget_usd: "4.00",
   max_attempts: 2,
   pool_usd: "8.00",
-  spent_usd: "1.75",
-  left_usd: "6.25",
+  committed_usd: "1.75",
+  free_usd: "6.25",
+  over_committed: false,
+  can_escalate: true,
 };
 const FIGURES = {
   rung: 1,
@@ -55,6 +57,13 @@ describe("a run's escalation", () => {
     const found = runDetail(detail({ escalation: POOL }, { escalation: FIGURES }));
     expect(found.escalation).toEqual(POOL);
     expect(found.tasks[0]?.escalation).toEqual(FIGURES);
+  });
+
+  it("reads a pool whose spend could not be read, and shows the figures it is given", () => {
+    const odd = { ...POOL, committed_usd: null, free_usd: null, can_escalate: false };
+    expect(runDetail(detail({ escalation: odd })).escalation).toEqual(odd);
+    const over = { ...POOL, committed_usd: "9.00", free_usd: "-1.00", over_committed: true };
+    expect(runDetail(detail({ escalation: over })).escalation?.free_usd).toBe("-1.00");
   });
 
   it("is null for an API that sends no escalation at all", () => {

@@ -7,8 +7,10 @@ const POOL: RunEscalation = {
   task_budget_usd: "4.00",
   max_attempts: 2,
   pool_usd: "8.00",
-  spent_usd: "1.75",
-  left_usd: "6.25",
+  committed_usd: "1.75",
+  free_usd: "6.25",
+  over_committed: false,
+  can_escalate: true,
 };
 
 function attempt(number: number, rung: number, route_policy: string): AttemptRecord {
@@ -54,11 +56,11 @@ describe("attemptEscalation", () => {
     expect(attemptEscalation(attempt(2, 1, "top-code@1"))).toBe("escalated to top-code@1");
   });
 
-  it("says nothing on rung 0, and falls back to the rung without a policy", () => {
+  it('says nothing on its own policy, and says "escalated" without a policy', () => {
     expect(attemptEscalation(attempt(1, 0, "standard-code@1"))).toBeNull();
     const bare: AttemptRecord = { ...attempt(2, 1, "") };
     delete bare.route_policy;
-    expect(attemptEscalation(bare)).toBe("rung 1");
+    expect(attemptEscalation(bare)).toBe("escalated");
   });
 });
 
@@ -68,7 +70,7 @@ describe("tierText", () => {
     expect(tierText(task([attempt(1, 0, "standard-code@1")]), POOL)).toBe("standard-code@1");
   });
 
-  it("adds the policy the latest rung 1 attempt ran under", () => {
+  it("adds the policy the latest attempt above its own ran under", () => {
     const found = task([attempt(1, 0, "standard-code@1"), attempt(2, 1, "top-code@1")]);
     expect(tierText(found, POOL)).toBe("standard-code@1, escalated to top-code@1");
     expect(tierText(found, null)).toBe("standard-code@1, escalated to top-code@1");
@@ -82,15 +84,28 @@ describe("tierText", () => {
 });
 
 describe("poolText", () => {
-  it("gives the pool, what rung 1 spent and what is left", () => {
+  it("gives the pool, what is committed, what is free and what one more escalation needs", () => {
     expect(poolText(POOL)).toBe(
-      "Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left, $4.00 a task",
+      "Escalation pool $8.00: $1.75 committed, $6.25 free. Another escalation needs $4.00.",
     );
   });
 
-  it("keeps a sub-cent figure the API sent whole", () => {
-    expect(poolText({ ...POOL, spent_usd: "0.023444", left_usd: "7.976556" })).toBe(
-      "Escalation pool $8.00: $0.023444 spent on rung 1, $7.976556 left, $4.00 a task",
+  it("says when the pool is over-committed and shows the free figure it is given", () => {
+    const over = { ...POOL, committed_usd: "8.00", free_usd: "0.00", over_committed: true };
+    expect(poolText({ ...over, pool_usd: "6.00" })).toBe(
+      "Escalation pool $6.00: $8.00 committed, over the pool, $0.00 free. Another escalation needs $4.00.",
     );
+  });
+
+  it("says the spend cannot be read and shows no free figure", () => {
+    const text = poolText({ ...POOL, committed_usd: null, free_usd: null });
+    expect(text).toBe(
+      "Escalation pool $8.00: what it has committed cannot be read. Another escalation needs $4.00.",
+    );
+    expect(text).not.toContain("free");
+  });
+
+  it("never says rung", () => {
+    expect(poolText(POOL).toLowerCase()).not.toContain("rung");
   });
 });

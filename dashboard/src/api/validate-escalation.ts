@@ -2,7 +2,7 @@ import { count, MalformedError, obj, strings } from "./shape.ts";
 import type { RunEscalation, TaskEscalation } from "./types.ts";
 
 const USD = /^\d{1,15}\.\d{2,12}$/;
-const MONEY = ["task_budget_usd", "pool_usd", "spent_usd", "left_usd"];
+const MONEY = ["task_budget_usd", "pool_usd"];
 const TASK_MONEY = ["rung_0_usd", "rung_1_usd"];
 
 function money(record: Record<string, unknown>, keys: string[]): void {
@@ -18,6 +18,13 @@ export function runEscalation(value: unknown): RunEscalation {
   strings(record, ["to"], "an escalation");
   money(record, MONEY);
   count(record, "max_attempts", "an escalation");
+  for (const key of ["committed_usd", "free_usd"]) {
+    if (record[key] !== null && typeof record[key] !== "string") {
+      throw new MalformedError("an escalation");
+    }
+  }
+  record["over_committed"] = record["over_committed"] === true;
+  record["can_escalate"] = record["can_escalate"] === true;
   return record as unknown as RunEscalation;
 }
 

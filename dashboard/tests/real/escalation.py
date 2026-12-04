@@ -14,6 +14,7 @@ from relay_controller.workspace import Workspace
 from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.states import TaskState
 
 MODELS = {0: "sonnet", 1: "opus"}
 EFFORTS = {0: "medium", 1: "high"}
@@ -101,6 +102,12 @@ def seed(seeder: Seeder) -> dict[str, str]:
         edit=_block("4.00", "6.00"),
         worker=_workers(seeder, spent_script, {0: "0.4100", 1: "3.5000"}),
     )
+    records = seeder.backend.records
     for run in (partly, spent):
         seeder.summarise(run.run_id)
+    tasks = {t.task_id: t for t in records.tasks(spent.run_id)}
+    assert (tasks["api"].state, tasks["api"].rung) == (TaskState.ACCEPTED, 1), tasks["api"]
+    assert (tasks["cli"].state, tasks["cli"].rung) == (TaskState.FAILED, 0), tasks["cli"]
+    assert "the escalation pool is spent" in tasks["cli"].blocker, tasks["cli"].blocker
+    assert partly.run_id != spent.run_id
     return {"escalated": partly.run_id, "poolSpent": spent.run_id}

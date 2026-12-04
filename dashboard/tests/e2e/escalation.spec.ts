@@ -19,14 +19,14 @@ async function expectNoSidewaysScroll(page: Page): Promise<void> {
   expect(wide).toBe(false);
 }
 
-test("a task accepted on rung 1 shows the policy it ran under and the pool @layout", async ({
+test("a task accepted on the dearer policy shows the policy it ran under and the pool @layout", async ({
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.escalated}`);
   const state = page.getByRole("region", { name: "State" });
-  await expect(state).toContainText("$14.00 run budget, pool included");
+  await expect(state).toContainText("Gross ceiling $14.00, pool included");
   await expect(state.locator('[data-key="pool"]')).toHaveText(
-    "Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left, $4.00 a task",
+    "Escalation pool $8.00: $1.75 committed, $6.25 free. Another escalation needs $4.00.",
   );
 
   const api = task(page, "api");
@@ -51,7 +51,7 @@ test("a run whose pool is spent shows it and the task that could not escalate @l
 }, info) => {
   await signIn(page, `/runs/${ids.poolSpent}`);
   await expect(page.locator('[data-key="pool"]')).toHaveText(
-    "Escalation pool $6.00: $3.50 spent on rung 1, $2.50 left, $4.00 a task",
+    "Escalation pool $6.00: $3.50 committed, $2.50 free. Another escalation needs $4.00.",
   );
   await expect(task(page, "api")).toContainText("standard-code@1, escalated to top-code@1");
   const cli = task(page, "cli");
@@ -78,7 +78,7 @@ test("the runs list shows the ceiling with the pool in each run's card @layout",
   await expect(page).toHaveURL(new RegExp(`/runs/${ids.escalated}$`));
 });
 
-test("a decision for a rung 1 attempt says which policy it escalated from", async ({
+test("a decision for an escalated attempt says which policy it escalated from", async ({
   page,
 }, info) => {
   await signIn(page, "/decisions");

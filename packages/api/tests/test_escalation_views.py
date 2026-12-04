@@ -34,7 +34,7 @@ def escalated(api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend) -> str:
             run_id=run_id,
             task_id=TASK,
             input_revision=cloud.records.run(run_id).input_revision,
-            state=TaskState.PENDING,
+            state=TaskState.ACCEPTED,
             version=0,
             rung=1,
             updated_at=T0,
@@ -51,7 +51,7 @@ def escalated(api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend) -> str:
     return run_id
 
 
-def test_run_detail_gives_the_pool_and_each_tasks_spend_per_rung(
+def test_run_detail_gives_the_pool_and_each_tasks_spend(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
     run_id = escalated(api, idp, bundle, cloud)
@@ -61,8 +61,10 @@ def test_run_detail_gives_the_pool_and_each_tasks_spend_per_rung(
         "task_budget_usd": "4.00",
         "max_attempts": 2,
         "pool_usd": "8.00",
-        "spent_usd": "1.75",
-        "left_usd": "6.25",
+        "committed_usd": "1.75",
+        "free_usd": "6.25",
+        "over_committed": False,
+        "can_escalate": True,
     }
     (task,) = [item for item in detail["tasks"] if item["id"] == TASK]
     assert task["escalation"] == {
@@ -84,7 +86,10 @@ def test_the_report_and_run_detail_agree(
     assert report["escalation"] == detail["escalation"]
     assert [t["escalation"] for t in report["tasks"]] == [t["escalation"] for t in detail["tasks"]]
     text = call(api, idp, "GET", f"/runs/{run_id}/report", headers={"Accept": "text/markdown"}).text
-    assert "- Escalation pool $8.00: $1.75 spent on rung 1, $6.25 left" in text
+    assert (
+        "- Escalation pool $8.00: $1.75 committed, $6.25 free. Another escalation needs $4.00."
+        in text
+    )
 
 
 def test_a_run_without_the_block_has_none_of_it(

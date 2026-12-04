@@ -229,7 +229,9 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
         h(
           "p",
           { class: "m" },
-          `${formatMoney(run.budget_total_usd)} run budget${pool === null ? "" : ", pool included"}`,
+          pool === null
+            ? `${formatMoney(run.budget_total_usd)} run budget`
+            : `Gross ceiling ${formatMoney(run.budget_total_usd)}, pool included`,
         ),
         pool !== null && h("p", { class: "m", "data-key": "pool" }, poolText(pool)),
         ...publishPanel({

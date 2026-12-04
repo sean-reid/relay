@@ -92,14 +92,19 @@ export interface TaskEscalation {
   rung_1_usd: string;
 }
 
-/** The escalation settings and pool of a run whose manifest has the block. */
+/**
+ * The escalation settings and pool of a run whose manifest has the block. The committed and free
+ * figures are null when the pool's spend could not be read; free is never below zero.
+ */
 export interface RunEscalation {
   to: string;
   task_budget_usd: string;
   max_attempts: number;
   pool_usd: string;
-  spent_usd: string;
-  left_usd: string;
+  committed_usd: string | null;
+  free_usd: string | null;
+  over_committed: boolean;
+  can_escalate: boolean;
 }
 
 export interface RunTask {

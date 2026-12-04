@@ -40,8 +40,8 @@ describe("attemptWho", () => {
     ]);
   });
 
-  it("names the rung above 0 when the record has no policy", () => {
-    expect(attemptWho({ ...attempt(null, ""), rung: 1 })).toEqual(["Attempt 1", "rung 1"]);
+  it("says it escalated when the record has no policy", () => {
+    expect(attemptWho({ ...attempt(null, ""), rung: 1 })).toEqual(["Attempt 1", "escalated"]);
   });
 
   it("names the policy an escalated attempt ran under", () => {
