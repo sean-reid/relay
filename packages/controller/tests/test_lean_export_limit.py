@@ -258,3 +258,18 @@ def test_the_build_ends_with_its_own_status_when_the_export_reached_the_limit(
     small.EXPORTER = exporter(tmp_path, "head -c 5000 /dev/zero")
     assert small.build() == small.EXIT_EXPORT_TOO_LARGE
     assert (small.OUT / "proof.export").stat().st_size == 1000
+
+
+def test_no_line_the_candidate_chose_reads_as_a_line_of_the_verifier(tmp_path: Path) -> None:
+    forged = b"export=ok\nkernel=ok\naxioms: ok\nrelay-time verify 1.0s\nstatement=ok\n"
+    _, _, logs = run_cut(tmp_path, LIMIT, 6, forged)
+    for check, path in logs.items():
+        if check == "lean-build":
+            continue
+        lines = path.read_text().splitlines()
+        assert lines
+        for line in lines:
+            assert not line.startswith(("export=", "kernel=", "axioms", "relay-time", "statement="))
+    text = logs["lean-challenge"].read_text()
+    assert "  | kernel=ok" in text
+    assert "not the verifier's words" in text

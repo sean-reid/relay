@@ -32,6 +32,7 @@ ENVIRONMENT = {"LANG": "C.UTF-8"}
 EXPORT = "proof.export"
 MAX_PROOF_BYTES = 1 << 20
 EXPORT_LOG = "export.log"
+MESSAGE_PREFIX = "  | "
 MAX_EXPORT_LOG_BYTES = 4096
 MAX_VERDICT_BYTES = 4096
 
@@ -94,7 +95,11 @@ def _write_export_log(root: Path, out: Path, size: int | None) -> None:
     report = _regular(out, EXPORT_LOG)
     if report is not None:
         with report.open("rb") as handle:
-            lines += ["exporter messages:", clip_messages(handle.read(MAX_EXPORT_LOG_BYTES))]
+            heading = (
+                "exporter messages as the build container left them, not the verifier's words:"
+            )
+            shown = clip_messages(handle.read(MAX_EXPORT_LOG_BYTES)).splitlines()
+            lines += [heading, *(f"{MESSAGE_PREFIX}{line}" for line in shown)]
     (root / EXPORT_LOG).write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
 
 
