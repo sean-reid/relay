@@ -55,7 +55,7 @@ def default_protected(paths: frozenset[str]) -> tuple[str, ...]:
 
 def go_protected(paths: frozenset[str]) -> tuple[str, ...]:
     """The module files, vendored sources and committed tests that decide how Go tests run."""
-    found = [name for name in ("go.mod", "go.sum") if name in paths]
+    found: list[str] = [name for name in ("go.mod", "go.sum") if name in paths]
     found += ["vendor/**"] if any(path.startswith("vendor/") for path in paths) else []
     found += ["**/*_test.go"] if any(path.endswith("_test.go") for path in paths) else []
     return tuple(found)

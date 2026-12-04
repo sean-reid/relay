@@ -138,7 +138,7 @@ def test_a_language_other_than_go_or_on_another_kind_of_task_is_refused(
 def test_a_check_named_by_a_go_task_and_a_task_in_another_language_is_refused(
     tmp_path: Path,
 ) -> None:
-    data = copy.deepcopy(SPEC)
+    data: dict[str, Any] = copy.deepcopy(SPEC)
     data["tasks"].append(
         {
             "id": "other",
