@@ -51,10 +51,8 @@ STANDING_RULES = (
 PROOF_NOTE = (
     "This is a Lean proof task. The file you may change states a theorem whose proof is "
     "`sorry`: replace the `sorry` with a proof, leave the statement exactly as written, and add "
-    "no imports or axioms. Helper lemmas above the theorem are fine. Compile it with "
-    "`lean -DautoImplicit=false FILE` from the repository root; Mathlib is installed and lean "
-    "already knows where it is, and the proof is complete when lean prints no error and no "
-    "warning about `sorry`. If the statement is false or cannot be proved as written, or you "
+    "no imports or axioms. Helper lemmas above the theorem are fine. The proof is complete when "
+    "lean prints no error and no warning about `sorry`. If the statement is false or cannot be proved as written, or you "
     "cannot find a proof, stop with status failed and say what you tried and what blocks it; do "
     "not ask the owner and do not change the statement."
 )
@@ -104,6 +102,8 @@ def _failed(feedback: list[dict[str, Any]]) -> str:
 
 def prompt(assignment: dict[str, Any]) -> str:
     proof_note = [PROOF_NOTE] if assignment.get("kind") == "lean_proof" else []
+    environment_note = assignment.get("environment_note")
+    where = [f"Environment:\n{environment_note}"] if environment_note else []
     parts = [
         "You are working in a copy of a repository, in the current directory. "
         "It has no git history and you must not run git.",
@@ -112,6 +112,7 @@ def prompt(assignment: dict[str, Any]) -> str:
         "You may change only files matching: " + ", ".join(assignment["writable_paths"]) + ".",
         "Someone else runs the checks after you stop, so you will not see them pass. "
         "Run the project's own tests and builds yourself when you can.",
+        *where,
         *proof_note,
         STANDING_RULES,
     ]

@@ -14,7 +14,7 @@ import pytest
 from scripted import ScriptedSandbox, writes
 
 from bundle_fixture import file_evidence, seam
-from relay_controller.environments import ENVIRONMENTS, Sandboxes, sandbox_of
+from relay_controller.environments import ENVIRONMENTS, Sandboxes, note_of, sandbox_of
 from relay_controller.worker import Assignment
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import TaskKind
@@ -26,6 +26,9 @@ from relay_worker.loop_main import make_sandboxes
 from relay_worker.models import AssignmentFile
 from relay_worker.run import RefusedError, work_run
 
+LEAN = ENVIRONMENTS["lean@4.36.0"]
+GENERIC = ENVIRONMENTS["generic@1"]
+SHELL = ENVIRONMENTS["shell@project"]
 AGENT_MAIN = Path(__file__).parents[1] / "src" / "relay_worker" / "agent_main.py"
 
 
@@ -61,7 +64,7 @@ def description(**changes: Any) -> dict[str, Any]:
     } | changes
 
 
-def test_a_proof_task_prompt_says_what_a_proof_task_is_and_how_to_compile(
+def test_a_proof_task_prompt_says_what_a_proof_task_is_and_where_the_compile_command_is(
     agent_prompt: Callable[[dict[str, Any]], str],
 ) -> None:
     text = agent_prompt(description(kind="lean_proof"))
@@ -69,7 +72,10 @@ def test_a_proof_task_prompt_says_what_a_proof_task_is_and_how_to_compile(
     assert "replace the `sorry`" in text
     assert "leave the statement exactly as written" in text
     assert "Helper lemmas above the theorem are fine." in text
-    assert "lean -DautoImplicit=false FILE" in text
+    assert "The proof is complete when lean prints no error and no warning about `sorry`." in text
+    assert "lean -DautoImplicit=false FILE" not in text
+    noted = agent_prompt(description(kind="lean_proof", environment_note=LEAN.note))
+    assert noted.count("lean -DautoImplicit=false FILE") == 1
     assert "If the statement is false or cannot be proved as written" in text
     assert "stop with status failed and say what you tried and what blocks it" in text
     assert "do not ask the owner and do not change the statement" in text
@@ -266,3 +272,69 @@ def test_the_sandbox_the_loop_builds_for_shell_carries_the_variables_the_table_d
     monkeypatch.setattr("relay_worker.loop_main.build_image", lambda *a: "image")
     declared = declare_on_shell(monkeypatch)
     assert make_sandboxes({}).get("shell@project")._variables == declared
+
+
+def sections(text: str) -> list[str]:
+    return text.split("\n\n")
+
+
+def test_a_prompt_without_a_note_has_no_environment_section(
+    agent_prompt: Callable[[dict[str, Any]], str],
+) -> None:
+    parts = sections(agent_prompt(description()))
+    assert "Environment:" not in "\n\n".join(parts)
+    assert parts[4].startswith("Someone else runs the checks")
+    assert parts[5].startswith("Write a comment only")
+
+
+def test_a_note_is_placed_once_under_its_heading_after_the_checks_sentence(
+    agent_prompt: Callable[[dict[str, Any]], str],
+) -> None:
+    plain = agent_prompt(description())
+    text = agent_prompt(description(environment_note=SHELL.note))
+    parts = sections(text)
+    assert parts[4].startswith("Someone else runs the checks")
+    assert parts[5] == f"Environment:\n{SHELL.note}"
+    assert parts[6].startswith("Write a comment only")
+    assert text.count(SHELL.note) == 1
+    assert text.replace(f"\n\nEnvironment:\n{SHELL.note}", "") == plain
+
+
+def test_a_proof_task_gets_the_lean_note_then_the_proof_note(
+    agent_prompt: Callable[[dict[str, Any]], str],
+) -> None:
+    text = agent_prompt(description(kind="lean_proof", environment_note=LEAN.note))
+    parts = sections(text)
+    assert parts[5] == f"Environment:\n{LEAN.note}"
+    assert parts[6].startswith("This is a Lean proof task.")
+    assert text.count("lake") == 1
+    assert text.count("lean -DautoImplicit=false FILE") == 1
+
+
+def test_a_document_task_gets_the_generic_note(
+    agent_prompt: Callable[[dict[str, Any]], str],
+) -> None:
+    text = agent_prompt(description(kind="documentation", environment_note=GENERIC.note))
+    assert sections(text)[5] == f"Environment:\n{GENERIC.note}"
+    assert text.count("relay-doc") == 1
+    assert "Lean" not in text
+
+
+def test_the_note_of_the_assignment_reaches_the_agent_and_none_means_none(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    sandbox = ScriptedSandbox(writes())
+    make_worker(sandbox).work(assignment)
+    sent = AssignmentFile.model_validate_json(sandbox.calls[0]["files"]["assignment.json"])
+    assert sent.environment_note == ""
+    noted = ScriptedSandbox(writes())
+    make_worker(noted).work(
+        Assignment(**{**assignment.__dict__, "environment_note": "a note", "attempt_id": "noted"})
+    )
+    resent = AssignmentFile.model_validate_json(noted.calls[0]["files"]["assignment.json"])
+    assert resent.environment_note == "a note"
+
+
+def test_an_unknown_environment_has_no_note() -> None:
+    assert note_of("node@20") == ""
+    assert note_of("generic@1") == GENERIC.note
