@@ -20,6 +20,7 @@ from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
 from relay_store.dynamo_lifecycle import DynamoLifecycle
+from relay_store.dynamo_recoveries import DynamoRecoveries
 from relay_store.errors import StoreError, StoreUnavailableError, UnknownInputsError
 from relay_store.lifecycle import LifecycleRecords
 from relay_store.local import MANIFEST_FILE
@@ -129,6 +130,7 @@ class Store:
     inputs: ManifestInputs
     control: ControlRecords
     lifecycle: LifecycleRecords
+    recoveries: DynamoRecoveries
 
 
 class StoreClients(NamedTuple):
@@ -160,4 +162,6 @@ def open_store(environ: Mapping[str, str], clients: StoreClients | None = None) 
     inputs = ManifestInputs(
         environ[BUCKET], s3, Path(tempfile.gettempdir()) / "relay-lifecycle", CALL_SECONDS
     )
-    return Store(records, inputs, DynamoControl(records), DynamoLifecycle(records))
+    return Store(
+        records, inputs, DynamoControl(records), DynamoLifecycle(records), DynamoRecoveries(records)
+    )

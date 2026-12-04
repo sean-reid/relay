@@ -5,6 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from hung_fixture import LOST, MIN, boot, running
 
 from records_fixture import T0
 from relay_domain.lifecycle import Alert, AlertKind, HostUpdate, Parked, Sleep, Why
@@ -120,3 +121,19 @@ def test_every_operation_of_a_full_tick_is_allowed(rig: Rig) -> None:
     assert allowed() - used <= NEVER_MADE | RECOVERY, sorted(allowed() - used - NEVER_MADE)
     assert INSTANCE in str([p for n, p in rig.history if n == "StartInstances"])
 
+
+def test_every_operation_of_a_recovery_is_allowed_and_stops_only_the_instance(rig: Rig) -> None:
+    hung = rig.now
+    launched = hung - timedelta(hours=2)
+    boot(rig, launched, (hung,))
+    running(rig, hung + 25 * MIN, launched, ping=(LOST, hung + MIN), stop=False, message=True)
+    running(rig, hung + 41 * MIN, launched, state="stopping", stop=True)
+    running(rig, hung + 57 * MIN, launched, state="stopping", message=True)
+    used: set[str] = set()
+    for name, params in rig.history:
+        assert name in SERVICE or name == "TransactWriteItems", f"{name} is not mapped to an action"
+        used |= actions_of(name, params)
+    assert used >= RECOVERY
+    assert used <= allowed(), sorted(used - allowed())
+    stopped = [p for n, p in rig.history if n == "StopInstances"]
+    assert [p["InstanceIds"] for p in stopped] == [[INSTANCE], [INSTANCE]]
