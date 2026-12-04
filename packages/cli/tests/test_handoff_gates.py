@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -30,7 +31,9 @@ def agentctl(*arguments: str) -> tuple[int, str]:
 
 
 def squashed(output: str) -> str:
-    return " ".join(output.split())
+    """The text on one line: no colour codes, no help-box borders, runs of space joined."""
+    bare = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", bare).split())
 
 
 def edit(path: Path, old: str, new: str) -> None:

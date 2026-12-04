@@ -75,6 +75,7 @@ def submit_slice_to(
         manifest(run)
     if acceptance is not None:
         acceptance(checks)
+    repo.git("remote", "set-url", "origin", f"git@github.com:{run['source']['repository']}.git")
     (directory / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
     (directory / "acceptance.json").write_text(json.dumps(checks))
     (directory / "brief.md").write_text("# Goal\n\nDescribe reach in three places.\n")
