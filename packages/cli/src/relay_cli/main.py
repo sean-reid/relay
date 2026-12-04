@@ -43,7 +43,7 @@ from relay_publish.publish import publish as publish_run
 from relay_publish.requested import AppConfigError, publish_as_app, publish_requested
 from relay_store import report as reports
 from relay_store.backend import Backend, file_backend, open_backend
-from relay_store.errors import IdempotencyConflictError, StoreError
+from relay_store.errors import DamagedRecordError, IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.local import default_root
 from relay_store.records import LIST_LIMIT_MAX, resolve
@@ -502,8 +502,9 @@ def _report(
         return reports.build(
             backend.records, backend.inputs, backend.evidence, resolve(backend.records, run)
         )
-    except ValueError as error:
-        typer.echo(f"the store's record of {run} is damaged: {explain(error)}", err=True)
+    except (ValueError, DamagedRecordError) as error:
+        cause = error.__cause__ if isinstance(error.__cause__, Exception) else error
+        typer.echo(f"the store's record of {run} is damaged: {explain(cause)}", err=True)
         raise typer.Exit(2) from None
     except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
