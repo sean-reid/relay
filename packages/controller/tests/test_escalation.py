@@ -478,7 +478,7 @@ def test_a_spent_task_budget_fails_the_task_without_escalating(
 def test_a_run_past_its_deadline_starts_no_dearer_attempt(
     scene: Callable[..., Scene], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run = scene(only_api=False, deadline_hours=1)
+    run = scene(only_api=False, limit=1, deadline_hours=1)
     clock = Ticking()
     run.clock = clock
     real = Session._retry_semantic
@@ -491,7 +491,9 @@ def test_a_run_past_its_deadline_starts_no_dearer_attempt(
     carried = run.carry(altered(api=(GAVE_UP, GAVE_UP, API_OK)))
     assert carried.state is RunState.FAILED
     assert [a.rung for a in run.attempts()] == [0]
-    assert run.states()["api"] is TaskState.CANCELLED
+    assert run.states()["api"] is TaskState.FAILED
+    assert run.task().rung == 0
+    assert not any(r.startswith("escalating to") for r in run.rationales())
 
 
 def test_a_dependant_cancelled_by_a_failed_task_never_escalates(

@@ -19,6 +19,7 @@ from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.deadline_stop import past_deadline
 from relay_domain.events import Actor
 from relay_domain.loading import load_json
 from relay_domain.manifest import Escalation, Task
@@ -202,6 +203,16 @@ class Session:
             self.wishes.tell_store()
         return held
 
+    def _past_deadline(self) -> bool:
+        now = self.clock()
+        return past_deadline(
+            self.record,
+            self.manifest.execution.deadline_hours,
+            self.records.questions(self.run_id),
+            now,
+            self._holds(now),
+        )
+
     def _say(self, message: str) -> None:
         print(f"run {self.run_id}: {message}", file=sys.stderr)
 
@@ -296,9 +307,10 @@ class Session:
         return self.manifest.execution.max_semantic_attempts_per_task
 
     def _escalation(self, record: TaskRecord) -> Escalation | None:
-        """The escalation block when the task is on rung 0 and has a dearer tier to move to."""
+        """The escalation block when the run is within its deadline and the task is on rung 0 with a
+        dearer tier to move to."""
         found = self.manifest.execution.escalation
-        if found is None or record.rung != 0:
+        if found is None or record.rung != 0 or self._past_deadline():
             return None
         return None if found.to == self.manifest.task(record.task_id).route_policy else found
 
