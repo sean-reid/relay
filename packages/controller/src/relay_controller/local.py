@@ -12,6 +12,7 @@ from relay_controller.closing import VERIFIER
 from relay_controller.combine import Combining
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.enduring import Enduring
+from relay_controller.environments import note_of
 from relay_controller.held import read_store
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
@@ -342,6 +343,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             feedback=feedback.history(attempts),
             notes=feedback.notes(attempts),
             answers=self._answers(task.id),
+            environment_note=note_of(task.environment),
         )
         try:
             result = self.worker.work(assignment)

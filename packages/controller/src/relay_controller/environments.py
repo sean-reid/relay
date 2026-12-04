@@ -26,6 +26,7 @@ class Environment:
     max_output_bytes: int = 256 << 20
     build_seconds: int = 1800
     env: Mapping[str, str] = field(default_factory=dict)
+    note: str = ""
 
     def __post_init__(self) -> None:
         check_variables(self.env)
@@ -40,11 +41,45 @@ def declare(name: str, *args: Any, **options: Any) -> Environment:
         raise ValueError(f"the environment {name} is wrong: {error}") from None
 
 
+SHELL_NOTE = (
+    "You have Python 3.12 and pytest on PATH, and the standard library. There is no compiler, "
+    "make, git or pandoc on PATH. There is no network, and nothing can be installed or "
+    "fetched. The root filesystem is read-only. You can write in the tree, where your task "
+    "allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty and are "
+    "discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
+    "limited to 2 GB. The tree has no .git."
+)
+
+GENERIC_NOTE = (
+    "You have Python 3.12, pytest, gcc, g++, make, git and pandoc on PATH, and relay-doc for "
+    "Markdown: sections (required headings exist), words (the count is in bounds), links "
+    "(relative links resolve), claims (quoted claims are in their source files) and build "
+    "(pandoc converts without warnings; give --to html or latex). There is no network, and "
+    "nothing can be installed or fetched. The root filesystem is read-only. You can write in "
+    "the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which "
+    "start empty and are discarded when the attempt ends. Memory, counting what you put in "
+    "/tmp and home, is limited to 2 GB. The tree has no .git. Use git only on a scratch "
+    "repository in /tmp: a .git created in the tree throws the whole attempt away."
+)
+
+LEAN_NOTE = (
+    "You have Lean 4.36.0 with Mathlib. lean is on PATH and already knows where Mathlib is: "
+    "compile one file with lean -DautoImplicit=false FILE from the repository root. lake is not "
+    "on PATH; do not build the project or rebuild Mathlib. Python 3.12 and pytest are on PATH; "
+    "there is no C compiler, make, git or pandoc on PATH. There is no network, and nothing can "
+    "be installed or fetched. The root filesystem is read-only. You can write in the tree, "
+    "where your task allows, and in /tmp (2 GB) and /home/sandbox (256 MB), which start empty "
+    "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, "
+    "is limited to 10 GB. The tree has no .git."
+)
+
 ENVIRONMENTS: dict[str, Environment] = {
     "shell@project": declare(
-        "shell@project", IMAGES / "python", "relay-python", "2g", "512m", "256m"
+        "shell@project", IMAGES / "python", "relay-python", "2g", "512m", "256m", note=SHELL_NOTE
     ),
-    "generic@1": declare("generic@1", IMAGES / "generic", "relay-generic", "2g", "512m", "256m"),
+    "generic@1": declare(
+        "generic@1", IMAGES / "generic", "relay-generic", "2g", "512m", "256m", note=GENERIC_NOTE
+    ),
     "lean@4.36.0": declare(
         "lean@4.36.0",
         IMAGES / "lean",
@@ -54,6 +89,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         "256m",
         max_output_bytes=2 << 30,
         build_seconds=3 * 3600,
+        note=LEAN_NOTE,
     ),
 }
 
@@ -63,6 +99,12 @@ def environment(name: str) -> Environment:
         return ENVIRONMENTS[name]
     except KeyError:
         raise UnknownEnvironmentError(f"there is no environment named {name}") from None
+
+
+def note_of(name: str) -> str:
+    """What the worker is told about environment `name`, or nothing for a name not in the table."""
+    spec = ENVIRONMENTS.get(name)
+    return spec.note if spec else ""
 
 
 _UNSET: Any = object()
