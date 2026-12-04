@@ -419,11 +419,6 @@ def test_a_handoff_without_the_block_shows_the_ceiling_and_money_it_always_did(
             {"to": "giant-code@1"},
             "execution.escalation names the route policy giant-code@1",
         ),
-        (
-            "12.00",
-            {"to": "grounded-writing@1"},
-            "task documentation already runs on grounded-writing@1",
-        ),
     ],
 )
 def test_prepare_refuses_a_bad_escalation_block(
@@ -433,3 +428,13 @@ def test_prepare_refuses_a_bad_escalation_block(
     result = prepare(handoff, repo.root)
     assert not result.ready
     assert any(problem in item for item in result.problems), result.problems
+
+
+def test_a_task_already_on_the_target_tier_is_a_warning_not_a_problem(
+    repo: Repo, handoff: Path
+) -> None:
+    escalate(handoff, "12.00", to="grounded-writing@1")
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    mine = [w for w in result.warnings if "will not escalate" in w]
+    assert mine == ["task documentation already runs on grounded-writing@1 and will not escalate"]

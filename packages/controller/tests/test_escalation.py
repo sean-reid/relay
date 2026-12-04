@@ -277,6 +277,23 @@ def test_a_manifest_without_the_block_fails_a_task_as_it_always_did(
     assert "pool" not in task.blocker
 
 
+def test_a_task_already_on_the_target_tier_fails_as_before_while_its_neighbour_escalates(
+    scene: Callable[..., Scene],
+) -> None:
+    def edit(run: dict[str, Any]) -> None:
+        escalating(only_api=False)(run)
+        run["tasks"] = run["tasks"][:2]
+        run["tasks"][0]["route_policy"] = "top-code@1"
+
+    run = scene(edit=edit)
+    cli_ok = GOOD.tasks["cli"][0]
+    run.carry(altered(api=(GAVE_UP,) * 4, cli=(GAVE_UP, GAVE_UP, cli_ok)))
+    api = run.task("api")
+    assert (api.state, api.rung, api.attempts) == (TaskState.FAILED, 0, 2)
+    assert "pool" not in api.blocker
+    assert (run.task("cli").state, run.task("cli").rung) == (TaskState.ACCEPTED, 1)
+
+
 def interrupt_after(
     patch: pytest.MonkeyPatch, when: Callable[[Any, Any, dict[str, Any]], bool]
 ) -> None:

@@ -636,3 +636,18 @@ def test_the_review_screen_of_a_handoff_without_the_block_has_no_pool_line(
     assert "escalation pool" not in output
     code, document = agentctl("review", str(prepared), "--repo", str(repo.root), "--json")
     assert "escalation" not in json.loads(document)["money"]
+
+
+def test_the_review_screen_warns_of_a_task_that_will_not_escalate(
+    repo: Repo, tmp_path: Path
+) -> None:
+    slice_repo(repo)
+    out = make(repo, tmp_path)
+    escalating(out, "12.00", "10.00")
+    run = load_yaml((out / "run.yaml").read_text())
+    run["execution"]["escalation"]["to"] = "grounded-writing@1"
+    (out / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+    prepare(repo, out)
+    code, output = agentctl("review", str(out), "--repo", str(repo.root))
+    assert code == 0, output
+    assert "task guide already runs on grounded-writing@1 and will not escalate" in output

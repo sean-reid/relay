@@ -101,10 +101,8 @@ def test_a_target_that_is_not_a_route_policy_is_a_problem(
     assert found.startswith("execution.escalation names the route policy giant-code@1")
 
 
-def test_a_task_already_on_the_target_is_a_problem_naming_the_task(
+def test_a_task_already_on_the_target_is_no_problem(
     run_data: dict[str, Any], acceptance_data: dict[str, Any]
 ) -> None:
     escalating(run_data, to="grounded-writing@1")
-    found = problems(run_data, acceptance_data)
-    assert len(found) == 1
-    assert found[0].startswith("task documentation already runs on grounded-writing@1")
+    assert problems(run_data, acceptance_data) == []

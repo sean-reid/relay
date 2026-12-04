@@ -181,7 +181,22 @@ def acceptance_warnings(manifest: RunManifest, acceptance: AcceptanceManifest) -
 
 
 def manifest_warnings(manifest: RunManifest) -> list[str]:
-    return [*_budget_warnings(manifest), *unenforced_warnings(manifest)]
+    return [
+        *_budget_warnings(manifest),
+        *unenforced_warnings(manifest),
+        *_escalation_warnings(manifest),
+    ]
+
+
+def _escalation_warnings(manifest: RunManifest) -> list[str]:
+    block = manifest.execution.escalation
+    if block is None:
+        return []
+    return [
+        f"task {task.id} already runs on {block.to} and will not escalate"
+        for task in manifest.tasks
+        if task.route_policy == block.to
+    ]
 
 
 def scoping_check(directory: Path, manifest: RunManifest) -> list[str]:

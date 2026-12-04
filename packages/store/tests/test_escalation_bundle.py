@@ -33,7 +33,6 @@ def test_an_upload_with_an_escalation_block_is_kept_and_reads_back(
     ("to", "problem"),
     [
         ("giant-code@1", "execution.escalation names the route policy giant-code@1"),
-        ("grounded-writing@1", "task documentation already runs on grounded-writing@1"),
     ],
 )
 def test_an_upload_whose_block_names_a_bad_target_is_refused(
