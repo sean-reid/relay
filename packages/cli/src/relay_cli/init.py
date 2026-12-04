@@ -30,7 +30,8 @@ from relay_cli.init_lean import (
     trusted_file,
     trusted_target,
 )
-from relay_cli.init_spec import HandoffSpec, TaskSpec, environment, read_spec, route_policy
+from relay_cli.init_spec import HandoffSpec, TaskSpec, read_spec, route_policy, task_environment
+from relay_cli.init_writing import Plan, document_checks, document_plans
 from relay_cli.prepare import Prepared, check_bundle, list_files, load_manifest
 from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
@@ -161,7 +162,7 @@ def _manifest(
         if task.depends_on:
             item["depends_on"] = list(task.depends_on)
         item |= {
-            "environment": environment(task.kind),
+            "environment": task_environment(task),
             "goal": task.goal_text,
             "writable_paths": list(task.writable),
             "model_budget_usd": format_usd(task.budget),
@@ -230,7 +231,10 @@ def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> li
 
 
 def _acceptance(
-    spec: HandoffSpec, protection: dict[str, tuple[str, ...]], statements: dict[str, bytes]
+    spec: HandoffSpec,
+    protection: dict[str, tuple[str, ...]],
+    statements: dict[str, bytes],
+    documents: dict[str, Plan],
 ) -> dict[str, Any]:
     checks = []
     for check in spec.checks:
@@ -254,6 +258,8 @@ def _acceptance(
     for task in spec.tasks:
         if task.id in statements:
             checks += proof_checks(task, statements[task.id])
+        if task.id in documents:
+            checks += document_checks(task, documents[task.id])
     return {"schema_version": "1.0", "checks": checks}
 
 
@@ -376,6 +382,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems
     result.problems += _strays(out, held_dirs(spec), held)
+    documents, problems, notes = document_plans(repo, spec)
+    result.problems += problems
+    result.warnings += notes
     if result.problems or repository is None or branch is None or brief is None:
         return result
 
@@ -383,7 +392,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     protection = _protection(spec, repo, result.warnings)
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project)).encode(),
-        ACCEPTANCE_FILE: _json(_acceptance(spec, protection, statements)).encode(),
+        ACCEPTANCE_FILE: _json(_acceptance(spec, protection, statements, documents)).encode(),
         CONTEXT_FILE: _json({"schema_version": "1.0", "tasks": context}).encode(),
         BRIEF_FILE: brief.read_bytes(),
         DECISIONS_FILE: b"",

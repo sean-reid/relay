@@ -44,6 +44,7 @@ ENVIRONMENTS: dict[str, Environment] = {
     "shell@project": declare(
         "shell@project", IMAGES / "python", "relay-python", "2g", "512m", "256m"
     ),
+    "generic@1": declare("generic@1", IMAGES / "generic", "relay-generic", "2g", "512m", "256m"),
     "lean@4.36.0": declare(
         "lean@4.36.0",
         IMAGES / "lean",

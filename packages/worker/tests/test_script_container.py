@@ -9,7 +9,7 @@ import pytest
 from sandbox_fixtures import leftovers, named_leftovers
 from slice_support import SLICE, show
 
-from relay_controller.container import DockerSandbox
+from relay_controller.container import DockerSandbox, build_image
 from relay_controller.environments import ENVIRONMENTS
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_store.backend import file_backend
@@ -162,9 +162,11 @@ def test_a_scripted_loop_that_runs_out_of_work_exits_10_and_leaves_its_sleep(
     assert (beat["stopped"], beat["idle"]) == (True, True)
 
 
-def test_the_images_command_finds_the_python_image_present(
+def test_the_images_command_finds_the_python_and_generic_images_present(
     docker_image: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delitem(ENVIRONMENTS, "lean@4.36.0")
+    generic = ENVIRONMENTS["generic@1"]
+    built = build_image(generic.image_dir / "Dockerfile", generic.image_name, generic.build_seconds)
     assert main(["images", "build"]) == 0
-    assert capsys.readouterr().out == f"{docker_image} present\n"
+    assert capsys.readouterr().out == f"{built} present\n{docker_image} present\n"

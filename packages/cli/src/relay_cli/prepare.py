@@ -38,6 +38,7 @@ from relay_domain.bundle import (
     content_hash,
     parse_decisions,
 )
+from relay_domain.environments import GENERIC
 from relay_domain.hashing import manifest_hash
 from relay_domain.held_out import held_out_prefixes, held_out_warnings, within
 from relay_domain.loading import explain, load_json, load_yaml
@@ -279,15 +280,22 @@ def _decisions(path: Path, result: Prepared) -> tuple[Decision, ...]:
 
 
 def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
-    return [
+    warnings = [
         f"check {check.id} runs {check.argv[0]}, which is not on this PATH; "
         "the local runner will not be able to start it"
         for check in acceptance.checks
         if check.adapter is CheckAdapter.COMMAND
+        and check.environment != GENERIC
         and check.argv
         and "/" not in check.argv[0]
         and shutil.which(check.argv[0]) is None
     ]
+    if any(check.environment == GENERIC for check in acceptance.checks):
+        warnings.append(
+            "relay-controller prove runs checks on this machine, so proving the generic@1 "
+            "checks needs relay-doc and pandoc on this PATH"
+        )
+    return warnings
 
 
 def _budget_warnings(manifest: RunManifest) -> list[str]:

@@ -10,8 +10,8 @@ import yaml
 from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
-from relay_domain.environments import LEAN, SHELL
-from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug
+from relay_domain.environments import GENERIC, LEAN, SHELL
+from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import Publication, TaskKind
 from relay_domain.money import Usd
@@ -19,6 +19,9 @@ from relay_domain.routes import GROUNDED_WRITING, SMALL_CODE, STANDARD_CODE, TOP
 
 DERIVED = frozenset({"lean_build", "lean_axioms", "lean_challenge", "lean_recheck"})
 PROOF_SUFFIXES = ("builds", "statement", "axioms", "kernel")
+DOCUMENT_SUFFIXES = ("sections", "words", "links", "claims", "build")
+DOCUMENT_SUFFIXES_LONGEST = max(len(name) for name in DOCUMENT_SUFFIXES)
+MARKDOWN = (".md", ".markdown")
 BUILD_SECONDS = 600
 CHECK_SECONDS = 900
 
@@ -43,6 +46,10 @@ def route_policy(kind: TaskKind, tier: Tier) -> str:
 
 def environment(kind: TaskKind) -> str:
     return LEAN if kind is TaskKind.LEAN_PROOF else SHELL
+
+
+def task_environment(task: "TaskSpec") -> str:
+    return GENERIC if task.document is not None else environment(task.kind)
 
 
 class CheckSpec(Contract):
@@ -75,6 +82,72 @@ class CheckSpec(Contract):
         return self
 
 
+class DocumentSpec(Contract):
+    """A Markdown document a task writes, and what its derived checks hold it to."""
+
+    path: RelativePath
+    sections: tuple[str, ...] = Field(min_length=1, max_length=50)
+    ordered: bool = True
+    min_words: int | None = Field(default=None, ge=1)
+    max_words: int | None = Field(default=None, ge=1)
+    claims: RelativePath | None = None
+    claims_given: bool = False
+    min_claims: int = Field(default=1, ge=1)
+    sources: tuple[RelativePath, ...] = ()
+
+    @model_validator(mode="after")
+    def _supported(self) -> Self:
+        if not self.path.endswith(MARKDOWN):
+            raise ValueError(f"the document {self.path} is not a Markdown file (.md)")
+        for title in self.sections:
+            if not title.strip():
+                raise ValueError("a section title is empty")
+            if title != title.strip():
+                raise ValueError(f"the section title {title!r} has leading or trailing whitespace")
+            if not title.isprintable():
+                raise ValueError(f"the section title {title!r} has a control character")
+        for name in (self.path, self.claims or ""):
+            if name.startswith("-"):
+                raise ValueError(
+                    f"the path {name} begins with '-', which relay-doc reads as a flag"
+                )
+        low, high = self.min_words, self.max_words
+        if low is not None and high is not None and low > high:
+            raise ValueError("min_words is over max_words")
+        if self.claims is None:
+            if self.claims_given or self.sources or self.min_claims != 1:
+                raise ValueError("claims_given, sources and min_claims need a claims map path")
+        else:
+            if not self.sources:
+                raise ValueError("a claims map needs sources: the files its quotes may come from")
+            if self.claims == self.path:
+                raise ValueError("the claims map and the document are the same file")
+            for source in self.sources:
+                for what, name in (("document", self.path), ("claims map", self.claims)):
+                    mapped = what == "document" or not self.claims_given
+                    if mapped and (name == source or name.startswith(f"{source}/")):
+                        raise ValueError(
+                            f"the {what} {name} lies under the source {source}, "
+                            "which the checks protect, so the task could never write it"
+                        )
+        return self
+
+    @property
+    def check_names(self) -> tuple[str, ...]:
+        names = ["sections"]
+        if self.min_words is not None or self.max_words is not None:
+            names.append("words")
+        names.append("links")
+        if self.claims is not None:
+            names.append("claims")
+        return (*names, "build")
+
+    @property
+    def written(self) -> tuple[str, ...]:
+        mapped = self.claims is not None and not self.claims_given
+        return (self.path, *((self.claims,) if mapped and self.claims else ()))
+
+
 class TaskSpec(Contract):
     id: Slug
     kind: TaskKind
@@ -89,9 +162,12 @@ class TaskSpec(Contract):
     budget_usd: Usd | None = None
     depends_on: tuple[Slug, ...] = ()
     context: tuple[RelativePath, ...] = ()
+    document: DocumentSpec | None = None
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
+        if self.document is not None:
+            return self._document_task(self.document)
         if self.kind is not TaskKind.LEAN_PROOF:
             if self.proof_file is not None or self.theorem is not None:
                 raise ValueError(
@@ -106,6 +182,20 @@ class TaskSpec(Contract):
             raise ValueError(f"task {self.id}: the id is too long to name its Lean checks")
         return self
 
+    def _document_task(self, document: DocumentSpec) -> Self:
+        if self.kind is not TaskKind.DOCUMENTATION:
+            raise ValueError(f"task {self.id}: a document belongs to a documentation task")
+        if self.proof_file is not None or self.theorem is not None:
+            raise ValueError(f"task {self.id}: a document task has no proof_file or theorem")
+        if not self.goal:
+            raise ValueError(f"task {self.id}: needs a goal")
+        if len(self.id) > 63 - DOCUMENT_SUFFIXES_LONGEST - 1:
+            raise ValueError(f"task {self.id}: the id is too long to name its document checks")
+        for path in document.written:
+            if self.writable_paths and not may_write(self.writable_paths, path):
+                raise ValueError(f"task {self.id}: writable_paths do not cover {path}")
+        return self
+
     @property
     def goal_text(self) -> str:
         if self.goal:
@@ -114,14 +204,17 @@ class TaskSpec(Contract):
 
     @property
     def writable(self) -> tuple[str, ...]:
-        if self.writable_paths or self.proof_file is None:
+        if self.writable_paths:
             return self.writable_paths
-        return (self.proof_file,)
+        if self.document is not None:
+            return self.document.written
+        return (self.proof_file,) if self.proof_file is not None else ()
 
     @property
     def check_ids(self) -> tuple[str, ...]:
-        derived = tuple(f"{self.id}-{name}" for name in PROOF_SUFFIXES) if self.proof_file else ()
-        return self.checks + derived
+        names: tuple[str, ...] = PROOF_SUFFIXES if self.proof_file else ()
+        names += self.document.check_names if self.document else ()
+        return self.checks + tuple(f"{self.id}-{name}" for name in names)
 
     @property
     def budget(self) -> Decimal:
