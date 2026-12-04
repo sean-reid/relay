@@ -7,7 +7,7 @@ the record it replaces, or on the item's absence.
 
 from typing import TYPE_CHECKING
 
-from relay_domain.recoveries import KEPT, Recoveries, Recovery
+from relay_domain.recoveries import ENTRIES_LIMIT, KEPT, Recoveries, Recovery
 from relay_store.dynamo_io import NOT_THERE, UNKNOWN
 from relay_store.dynamo_items import n, s
 from relay_store.dynamo_lifecycle import PARTITION
@@ -32,8 +32,8 @@ class DynamoRecoveries:
         return self._load(self._db._deadline())[0]
 
     def add(self, entry: Recovery) -> Recoveries:
-        """Store `entry` after the last two days' entries. One try: a record that changed
-        meanwhile raises `LifecycleRaceError`, and the next tick repeats the step."""
+        """Store `entry` after the last two days' entries, the newest `ENTRIES_LIMIT` of them. One
+        try: a record that changed meanwhile raises `LifecycleRaceError`."""
         db = self._db
         deadline = db._deadline()
         found, text = self._load(deadline)
@@ -41,7 +41,7 @@ class DynamoRecoveries:
         made = Recoveries(
             schema_version="1.0",
             version=0 if found is None else found.version + 1,
-            entries=(*kept, entry),
+            entries=(*kept, entry)[-ENTRIES_LIMIT:],
         )
         item = {
             "pk": s(PARTITION),
