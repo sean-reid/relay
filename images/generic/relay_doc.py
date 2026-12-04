@@ -139,9 +139,9 @@ stops after {SECONDS} seconds. Only `build` runs another program, and that is pa
 
 Headings are Markdown ATX headings (# Title). Every subcommand reads the document with the same
 ranges blanked: a leading YAML block, <!-- comments -->, fenced code and raw HTML blocks (a line
-that opens a block-level tag such as <div> runs to the next blank line). A heading or an anchor
-there is not a heading; raw HTML is not parsed for headings, though link targets and ids in
-raw HTML blocks are read.
+that opens a block-level tag such as <div> runs to the next blank line). A heading there is not
+a heading; raw HTML is not parsed for headings, though link targets and ids in raw HTML blocks
+are read.
 
 claims cannot show that a source supports the meaning of a claim; see claims --help.
 """
