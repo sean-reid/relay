@@ -17,6 +17,7 @@ import yaml
 from relay_cli.held_out import held_out_problems
 from relay_cli.init_files import (
     default_protected,
+    go_protected,
     head_paths,
     held_out_files,
     inside,
@@ -35,6 +36,7 @@ from relay_cli.init_spec import (
     ESCALATION_MAX_ATTEMPTS,
     HandoffSpec,
     TaskSpec,
+    check_environment,
     read_spec,
     route_policy,
     task_environment,
@@ -45,7 +47,7 @@ from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
 from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
-from relay_domain.environments import SHELL
+from relay_domain.environments import GO
 from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_matches
 from relay_domain.loading import load_yaml
@@ -227,12 +229,15 @@ def _protection(spec: HandoffSpec, repo: Path, warnings: list[str]) -> dict[str,
     for check in spec.checks:
         if check.protected_paths is not None:
             found[check.id] = check.protected_paths
+            continue
+        if check_environment(spec, check.id) == GO:
+            found[check.id] = go_protected(paths)
         elif check.held_out is not None or is_python_project(paths):
             found[check.id] = default_protected(paths)
-            if found[check.id]:
-                used = ", ".join(found[check.id])
-                warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
-                warnings += _blocked(spec, check.id, found[check.id])
+        if found.get(check.id):
+            used = ", ".join(found[check.id])
+            warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
+            warnings += _blocked(spec, check.id, found[check.id])
     return found
 
 
@@ -260,7 +265,7 @@ def _acceptance(
             "id": check.id,
             "adapter": CheckAdapter.COMMAND.value,
             "version": 1,
-            "environment": SHELL,
+            "environment": check_environment(spec, check.id),
             "argv": list(check.argv),
             "timeout_seconds": check.timeout_seconds,
         }
