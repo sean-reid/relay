@@ -8,14 +8,15 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from relay_domain.base import Contract
+from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import EntityKind, Event
 from relay_domain.manifest import Escalation, RunManifest
-from relay_domain.money import ceil_nanos, format_usd, from_nanos
+from relay_domain.money import ceil_nanos, format_usd, from_nanos, to_nanos
 from relay_domain.states import RunState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store import report_advice
 from relay_store.errors import StoreError, StoreUnavailableError
-from relay_store.evidence import FAILED, UNAVAILABLE, EvidenceStore
+from relay_store.evidence import FAILED, PROVISIONAL_DETAIL, UNAVAILABLE, EvidenceStore, names
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 
@@ -31,12 +32,14 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
     manifest = inputs.manifest(run.input_revision)
     held = {record.task_id: record for record in records.tasks(run.run_id)}
     candidate = records.candidate(run.run_id)
-    metered = attempt_evidence(evidence, run.run_id)
+    data = evidence_data(evidence, run.run_id)
+    metered = {key: _fields(each) for key, each in data.items()}
+    attempts = {task.id: records.attempts(run.run_id, task.id) for task in manifest.tasks}
     escalation = manifest.execution.escalation
     pooled = (
         None
         if escalation is None
-        else _pool(manifest, escalation, records, held, metered, run.run_id)
+        else _pool(manifest, escalation, attempts, held, data, metered, run.run_id)
     )
     return {
         "run": run.model_dump(mode="json"),
@@ -58,7 +61,7 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
                         "route_policy": attempt_route_policy(attempt, task.route_policy),
                         "evidence": metered.get((attempt.task_id, attempt.attempt_id)),
                     }
-                    for attempt in records.attempts(run.run_id, task.id)
+                    for attempt in attempts[task.id]
                 ],
             }
             for task in manifest.tasks
@@ -77,53 +80,84 @@ def _settled(attempt: AttemptRecord, metered: dict[tuple[str, str], dict[str, An
     return ceil_nanos(Decimal(cost)) if cost else 0
 
 
+def _spent(
+    data: dict[tuple[str, str], dict[str, Any]], run_id: str, attempt: AttemptRecord
+) -> int | None:
+    """What the attempt's final evidence says it cost, settled and held funds together, as the
+    controller reads it; None when the evidence is absent, another attempt's, provisional or damaged."""
+    found = data.get((attempt.task_id, attempt.attempt_id))
+    if found is None or not names(found, run_id, attempt.task_id, attempt.attempt_id):
+        return None
+    if found.get("detail") == PROVISIONAL_DETAIL:
+        return None
+    settled, held = found.get("ledger_nanos"), found.get("held_nanos", 0)
+    if any(
+        not isinstance(each, int) or isinstance(each, bool) or each < 0 for each in (settled, held)
+    ):
+        return None
+    return int(settled) + int(held)  # type: ignore[arg-type]
+
+
 def _pool(
     manifest: RunManifest,
     block: Escalation,
-    records: Records,
+    attempts: dict[str, tuple[AttemptRecord, ...]],
     held: dict[str, TaskRecord],
+    data: dict[tuple[str, str], dict[str, Any]],
     metered: dict[tuple[str, str], dict[str, Any]],
     run_id: str,
 ) -> dict[str, Any]:
-    """The escalation settings and pool, and each task's rung and settled spend on each rung."""
+    """The escalation settings and the pool, and each task's escalation.
+
+    The pool's committed and free figures come from `pool_standing`, the function the controller
+    checks before it escalates a task. A task's spend before and after escalation is settled spend
+    only, split by the `rung` its attempt record carries, whatever its evidence says.
+    """
     tasks: dict[str, dict[str, Any]] = {}
-    above = 0
+    escalated: list[EscalatedTask] = []
     for task in manifest.tasks:
-        attempts = records.attempts(run_id, task.id)
+        mine = attempts[task.id]
         record = held.get(task.id)
+        above = [attempt for attempt in mine if attempt.rung]
         spent = [0, 0]
-        for attempt in attempts:
+        for attempt in mine:
             spent[1 if attempt.rung else 0] += _settled(attempt, metered)
-        above += spent[1]
-        first = next((attempt.number for attempt in attempts if attempt.rung), None)
+        first = min((attempt.number for attempt in above), default=None)
+        moved = bool(above) or bool(record and record.rung)
         tasks[task.id] = {
             "rung": record.rung if record else 0,
-            "escalated": first is not None or bool(record and record.rung),
+            "escalated": moved,
             "escalated_on_attempt": first,
             "rung_0_usd": format_usd(from_nanos(spent[0])),
             "rung_1_usd": format_usd(from_nanos(spent[1])),
         }
+        if moved:
+            done = bool(record and record.state in FINISHED)
+            costs = [_spent(data, run_id, attempt) for attempt in above] if done else []
+            total = (
+                None if any(each is None for each in costs) else sum(each or 0 for each in costs)
+            )
+            escalated.append(EscalatedTask(done, total))
     pool = manifest.budget.escalation_model_usd or Decimal(0)
-    spent_usd = from_nanos(above)
+    standing = pool_standing(to_nanos(pool), to_nanos(block.task_budget_usd), escalated)
+    committed, free = standing.committed_nanos, standing.free_nanos
     return {
         "run": {
             "to": block.to,
             "task_budget_usd": format_usd(block.task_budget_usd),
             "max_attempts": block.max_attempts,
             "pool_usd": format_usd(pool),
-            "spent_usd": format_usd(spent_usd),
-            "left_usd": format_usd(pool - spent_usd),
+            "committed_usd": None if committed is None else format_usd(from_nanos(committed)),
+            "free_usd": None if free is None else format_usd(from_nanos(free)),
+            "over_committed": standing.over_committed,
+            "can_escalate": standing.can_escalate,
         },
         "tasks": tasks,
     }
 
 
-def attempt_evidence(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
-    """What each attempt's evidence file says, keyed by the task and attempt ids inside it.
-
-    A file that cannot be read, or a field of the wrong type, leaves that attempt's cells empty
-    and nothing else.
-    """
+def evidence_data(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """Each attempt's evidence object as stored, keyed by the task and attempt ids inside it."""
     found: dict[tuple[str, str], dict[str, Any]] = {}
     for item in evidence.read_all(run_id):
         data = item.data
@@ -135,8 +169,17 @@ def attempt_evidence(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, st
             continue
         task, attempt = data.get("task_id"), data.get("attempt_id")
         if isinstance(task, str) and isinstance(attempt, str):
-            found[task, attempt] = _fields(data)
+            found[task, attempt] = data
     return found
+
+
+def attempt_evidence(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """What each attempt's evidence file says, keyed by the task and attempt ids inside it.
+
+    A file that cannot be read, or a field of the wrong type, leaves that attempt's cells empty
+    and nothing else.
+    """
+    return {key: _fields(data) for key, data in evidence_data(evidence, run_id).items()}
 
 
 def _fields(data: dict[str, Any]) -> dict[str, Any]:
@@ -245,7 +288,7 @@ def render(
         *_pool_lines(report.get("escalation")),
         *([f"- Pull request {report['pull_request']}"] if report["pull_request"] else []),
         "",
-        *_task_lines(report["tasks"], "escalation" in report),
+        *_task_lines(report["tasks"], report.get("escalation")),
         "",
         *_attempt_lines(report["tasks"], cell),
         *_candidate_lines(report["candidate"], line),
@@ -280,22 +323,27 @@ def render(
 def _pool_lines(pool: dict[str, Any] | None) -> list[str]:
     if pool is None:
         return []
+    needs = f"Another escalation needs ${pool['task_budget_usd']}."
+    if pool["committed_usd"] is None:
+        held = "what it has committed cannot be read."
+    else:
+        over = ", over the pool" if pool["over_committed"] else ""
+        held = f"${pool['committed_usd']} committed{over}, ${pool['free_usd']} free."
     return [
-        f"- Escalation to `{pool['to']}`: {pool['max_attempts']} attempts, "
+        f"- Escalation to `{pool['to']}`: up to {pool['max_attempts']} attempts, "
         f"${pool['task_budget_usd']} a task",
-        f"- Escalation pool ${pool['pool_usd']}: ${pool['spent_usd']} spent on rung 1, "
-        f"${pool['left_usd']} left",
+        f"- Escalation pool ${pool['pool_usd']}: {held} {needs}",
     ]
 
 
-def _escalated(found: dict[str, Any]) -> str:
+def _escalated(found: dict[str, Any], to: str) -> str:
     if not found["escalated"]:
         return "no"
     on = found["escalated_on_attempt"]
-    return "yes" if on is None else f"yes, attempt {on}"
+    return f"moved to {to}, not run yet" if on is None else f"first ran on {to} as attempt {on}"
 
 
-def _task_lines(tasks: list[dict[str, Any]], pooled: bool) -> list[str]:
+def _task_lines(tasks: list[dict[str, Any]], pool: dict[str, Any] | None) -> list[str]:
     heads = [
         "Task",
         "State",
@@ -306,8 +354,8 @@ def _task_lines(tasks: list[dict[str, Any]], pooled: bool) -> list[str]:
         "Model budget",
         "Checks",
     ]
-    if pooled:
-        heads += ["Rung", "Escalated", "Spent on rung 0", "Spent on rung 1"]
+    if pool is not None:
+        heads += ["Escalated", "Spent before escalation", "Spent after escalation"]
     rows = []
     for task in tasks:
         cells = [
@@ -320,16 +368,15 @@ def _task_lines(tasks: list[dict[str, Any]], pooled: bool) -> list[str]:
             f"${task['model_budget_usd']}",
             ", ".join(task["checks"]),
         ]
-        if pooled and "escalation" in task:
+        if pool is not None and "escalation" in task:
             found = task["escalation"]
             cells += [
-                str(found["rung"]),
-                _escalated(found),
+                _escalated(found, pool["to"]),
                 f"${found['rung_0_usd']}",
                 f"${found['rung_1_usd']}",
             ]
-        elif pooled:
-            cells += [""] * 4
+        elif pool is not None:
+            cells += [""] * 3
         rows.append(f"| {' | '.join(cells)} |")
     return [
         "## Tasks",
@@ -348,7 +395,7 @@ def _attempt_lines(tasks: list[dict[str, Any]], cell: Callable[[str], str]) -> l
     heads = ["Attempt", "State", "Base", "Candidate", "Checks", "Why"]
     escalated = any(attempt["rung"] for attempt in attempts)
     if escalated:
-        heads += ["Route policy", "Rung"]
+        heads += ["Route policy"]
     if metered:
         heads += [
             "Model",
@@ -369,7 +416,7 @@ def _attempt_lines(tasks: list[dict[str, Any]], cell: Callable[[str], str]) -> l
             f"| {attempt['attempt_id']} | {attempt['state']} | `{attempt['base_commit']}` "
             f"| {_commit(attempt['result'] and attempt['result']['candidate_commit'])} "
             f"| {cell(_checks(attempt['checks']))} | {cell(attempt['detail'])} |"
-            + (f" {attempt['route_policy']} | {attempt['rung']} |" if escalated else "")
+            + (f" {attempt['route_policy']} |" if escalated else "")
             + (_metered(attempt["evidence"], cell) if metered else "")
             for attempt in attempts
         ),
