@@ -2,14 +2,26 @@
 
 from typing import Any
 
+import escalation
 import question_controls
 from seed import Seeder
 
 
 def build(seeder: Seeder, name: str) -> dict[str, Any]:
     ids: dict[str, Any] = {}
-    if name in ("default", "paged", "spend", "decisions", "unusable", "publish", "control"):
+    if name in (
+        "default",
+        "paged",
+        "spend",
+        "decisions",
+        "unusable",
+        "publish",
+        "control",
+        "escalation",
+    ):
         ids = seeder.default()
+    if name == "escalation":
+        ids |= escalation.seed(seeder)
     if name == "control":
         ids |= seeder.controlled()
     if name == "paged":

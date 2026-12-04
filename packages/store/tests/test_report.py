@@ -293,8 +293,9 @@ def test_an_attempt_is_reported_under_the_policy_it_ran_on(
     assert own == {1: (task["route_policy"], 0), 2: ("top-code@1", 1)}
     assert task["record"]["rung"] == 0
     text = render(report)
-    assert "| Route policy | Rung |" in text
-    assert "| top-code@1 | 1 |" in text
+    assert "| Why | Route policy |" in text
+    assert "| top-code@1 |" in text
+    assert "Rung" not in text
 
 
 def test_the_rung_stays_off_the_report_table_while_every_attempt_is_on_rung_zero(

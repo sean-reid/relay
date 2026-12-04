@@ -1,6 +1,7 @@
-import type { AttemptRecord, Candidate, RunEvent, RunTask } from "../api/types.ts";
+import type { AttemptRecord, Candidate, RunEscalation, RunEvent, RunTask } from "../api/types.ts";
 import { h, type Child } from "../dom.ts";
 import { formatClock, formatCount, formatMoney, shortId } from "../format.ts";
+import { attemptEscalation, tierText } from "../runs/escalation.ts";
 import type { Tone } from "../runs/group.ts";
 import { pill } from "./chrome.ts";
 
@@ -41,10 +42,10 @@ export function repeatsBlocker(attempt: AttemptRecord, blocker: string): boolean
   return withoutCategory(attempt.detail, category) === withoutCategory(blocker, category);
 }
 
-/** The attempt's heading parts; the rung shows only above 0. */
+/** The attempt's heading parts; the policy shows only for an attempt escalated above rung 0. */
 export function attemptWho(attempt: AttemptRecord): string[] {
   const evidence = attempt.evidence;
-  const rung = attempt.rung ? `rung ${attempt.rung}` : null;
+  const rung = attemptEscalation(attempt);
   return [`Attempt ${attempt.number}`, rung, evidence?.model, evidence?.effort].filter(
     (part): part is string => typeof part === "string" && part !== "",
   );
@@ -85,7 +86,11 @@ function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
   return lines;
 }
 
-export function taskCard(task: RunTask, asked: Child = null): HTMLElement {
+export function taskCard(
+  task: RunTask,
+  asked: Child = null,
+  pool: RunEscalation | null = null,
+): HTMLElement {
   const state = task.record?.state ?? "not started";
   const latest = task.attempts.at(-1);
   const passed = latest?.checks.filter((check) => check.outcome === "passed").length ?? 0;
@@ -103,7 +108,7 @@ export function taskCard(task: RunTask, asked: Child = null): HTMLElement {
       { class: "m" },
       [
         task.kind.replaceAll("_", " "),
-        task.route_policy,
+        tierText(task, pool),
         task.depends_on.length > 0 ? `after ${task.depends_on.join(", ")}` : null,
       ]
         .filter((part): part is string => part !== null)

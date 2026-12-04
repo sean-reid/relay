@@ -56,12 +56,15 @@ def detail(
 ) -> dict[str, Any]:
     """Run detail: the report's parts, the publish request, the control, and the questions.
 
+    The escalation settings and pool are there only when the manifest has the block.
+
     A control that cannot be read is null and flagged in `control_damaged`; `damaged` names
     questions only.
     """
     found = {key: data[key] for key in ("run", "tasks", "candidate", "pull_request")}
     return {
         **found,
+        **({"escalation": data["escalation"]} if "escalation" in data else {}),
         "publish_request": None if request is None else request.model_dump(mode="json"),
         "control": None
         if control is None

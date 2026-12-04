@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, Self
 
 import yaml
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, LEAN, SHELL
@@ -15,7 +15,13 @@ from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slu
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import Publication, TaskKind
 from relay_domain.money import Usd
-from relay_domain.routes import GROUNDED_WRITING, SMALL_CODE, STANDARD_CODE, TOP_CODE
+from relay_domain.routes import (
+    GROUNDED_WRITING,
+    SMALL_CODE,
+    STANDARD_CODE,
+    TOP_CODE,
+    can_escalate,
+)
 
 DERIVED = frozenset({"lean_build", "lean_axioms", "lean_challenge", "lean_recheck"})
 PROOF_SUFFIXES = ("builds", "statement", "axioms", "kernel")
@@ -38,6 +44,7 @@ TIER_BUDGETS = {
     Tier.TOP: Decimal("12.00"),
 }
 CODE_ROUTES = {Tier.SMALL: SMALL_CODE, Tier.STANDARD: STANDARD_CODE, Tier.TOP: TOP_CODE}
+ESCALATION_MAX_ATTEMPTS = 2
 
 
 def route_policy(kind: TaskKind, tier: Tier) -> str:
@@ -230,6 +237,42 @@ class HandoffSpec(Contract):
     brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
     checks: tuple[CheckSpec, ...] = ()
+    escalate_to: Tier | None = None
+    escalation_task_budget_usd: Usd | None = None
+    escalation_max_attempts: int | None = Field(default=None, ge=1, le=5)
+    escalation_pool_usd: Usd | None = None
+
+    @field_validator("escalate_to", mode="before")
+    @classmethod
+    def _known_tier(cls, value: Any) -> Any:
+        if value is not None and not (isinstance(value, str) and value in list(Tier)):
+            names = ", ".join(tier.value for tier in Tier)
+            raise ValueError(f"escalate_to {value!r} is not a tier; the tiers are {names}")
+        return value
+
+    @property
+    def escalating(self) -> tuple[TaskSpec, ...]:
+        """The tasks that can move to the escalation tier, by the rule the controller applies."""
+        if self.escalate_to is None:
+            return ()
+        target = CODE_ROUTES[self.escalate_to]
+        return tuple(
+            task for task in self.tasks if can_escalate(route_policy(task.kind, task.tier), target)
+        )
+
+    @property
+    def escalation_budget(self) -> Decimal:
+        """The stated budget of an escalated task, else the budget of a task on the target tier."""
+        if self.escalation_task_budget_usd is not None:
+            return self.escalation_task_budget_usd
+        assert self.escalate_to is not None
+        return TIER_BUDGETS[self.escalate_to]
+
+    @property
+    def escalation_pool(self) -> Decimal:
+        if self.escalation_pool_usd is not None:
+            return self.escalation_pool_usd
+        return self.escalation_budget * len(self.escalating)
 
     @model_validator(mode="after")
     def _references(self) -> Self:
@@ -257,6 +300,7 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
     problems += [
         f"duplicate check id {name}" for name in _duplicates([c.id for c in spec.checks] + derived)
     ]
+    problems += _escalation_problems(spec)
     tasks = {task.id for task in spec.tasks}
     checks = {check.id for check in spec.checks}
     for task in spec.tasks:
@@ -270,4 +314,36 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
             for name in task.checks
             if name not in checks
         ]
+    return problems
+
+
+def _escalation_problems(spec: HandoffSpec) -> list[str]:
+    stated = [
+        name
+        for name in (
+            "escalation_task_budget_usd",
+            "escalation_max_attempts",
+            "escalation_pool_usd",
+        )
+        if getattr(spec, name) is not None
+    ]
+    if spec.escalate_to is None:
+        return (
+            [f"{', '.join(stated)} need escalate_to, the tier a task moves up to"] if stated else []
+        )
+    problems: list[str] = []
+    if not spec.escalating:
+        problems.append(
+            f"escalate_to {spec.escalate_to.value} has nothing to escalate: only a code task "
+            "on a cheaper tier does"
+        )
+    budget = spec.escalation_task_budget_usd
+    if budget is not None and budget <= 0:
+        problems.append("escalation_task_budget_usd is not positive")
+    pool = spec.escalation_pool_usd
+    if pool is not None and spec.escalation_budget > 0 and pool < spec.escalation_budget:
+        problems.append(
+            f"escalation_pool_usd {pool} is below one escalated task's budget "
+            f"{spec.escalation_budget}"
+        )
     return problems

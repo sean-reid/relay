@@ -24,6 +24,8 @@ const DECISION = {
   number: 1,
   state: "accepted",
   route_policy: "standard-code@1",
+  rung: 0,
+  escalated_from: null,
   model: null,
   effort: null,
   chosen_by: "static_table",
@@ -74,8 +76,32 @@ describe("decisionPage", () => {
     expect(page.next).toBe("cursor");
   });
 
+  it("reads the rung and the policy that failed before it", () => {
+    const row = {
+      ...DECISION,
+      route_policy: "top-code@1",
+      rung: 1,
+      escalated_from: "small-code@1",
+    };
+    const [item] = decisionPage({ items: [row], next: null }).items;
+    expect([item?.rung, item?.escalated_from]).toEqual([1, "small-code@1"]);
+  });
+
+  it("reads a row from an API that sends neither field as rung 0", () => {
+    const old: Record<string, unknown> = { ...DECISION };
+    delete old["rung"];
+    delete old["escalated_from"];
+    const [item] = decisionPage({ items: [old], next: null }).items;
+    expect([item?.rung, item?.escalated_from]).toEqual([0, null]);
+  });
+
   it.each([
     ["items that are not a list", { items: "x", next: null }],
+    ["a rung that is text", { items: [{ ...DECISION, rung: "1" }], next: null }],
+    [
+      "an escalated_from that is a number",
+      { items: [{ ...DECISION, escalated_from: 1 }], next: null },
+    ],
     ["a next that is a number", { items: [], next: 3 }],
     ["a state that is not text", { items: [{ ...DECISION, state: 3 }], next: null }],
     ["a turn count that is text", { items: [{ ...DECISION, turns: "5" }], next: null }],

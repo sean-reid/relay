@@ -34,3 +34,28 @@ def route_policy_problem(name: str, what: str) -> str | None:
     if name not in ROUTE_POLICY_NAMES:
         return f"{what} names the route policy {name}, which does not exist; the known ones are {known_policies()}"
     return None
+
+
+CODE_ORDER = (SMALL_CODE, STANDARD_CODE, TOP_CODE)
+
+
+def escalation_refusal(policy: str, to: str) -> str | None:
+    """Why a task on `policy` never escalates to `to`, or None when it can.
+
+    A task escalates only from a code tier strictly cheaper than `to`, in the order small,
+    standard, top. Anything else (a documentation task, a task already on `to`, a task on a
+    dearer tier, a target that is not a code tier) stays on its own policy.
+    """
+    if policy == to:
+        return f"already runs on {to}"
+    if policy not in CODE_ORDER:
+        return f"runs on {policy}, which is not a code tier"
+    if to not in CODE_ORDER:
+        return f"cannot escalate to {to}, which is not a code tier"
+    if CODE_ORDER.index(policy) > CODE_ORDER.index(to):
+        return f"runs on {policy}, dearer than {to}"
+    return None
+
+
+def can_escalate(policy: str, to: str) -> bool:
+    return escalation_refusal(policy, to) is None

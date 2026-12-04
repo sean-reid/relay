@@ -83,6 +83,30 @@ export interface TaskRecord {
   blocker: string;
 }
 
+/** A task's rung and settled spend on each rung; the API sends it when the manifest has an escalation block. */
+export interface TaskEscalation {
+  rung: number;
+  escalated: boolean;
+  escalated_on_attempt: number | null;
+  rung_0_usd: string;
+  rung_1_usd: string;
+}
+
+/**
+ * The escalation settings and pool of a run whose manifest has the block. The committed and free
+ * figures are null when the pool's spend could not be read; free is never below zero.
+ */
+export interface RunEscalation {
+  to: string;
+  task_budget_usd: string;
+  max_attempts: number;
+  pool_usd: string;
+  committed_usd: string | null;
+  free_usd: string | null;
+  over_committed: boolean;
+  can_escalate: boolean;
+}
+
 export interface RunTask {
   id: string;
   kind: string;
@@ -93,6 +117,7 @@ export interface RunTask {
   checks: string[];
   record: TaskRecord | null;
   attempts: AttemptRecord[];
+  escalation?: TaskEscalation;
 }
 
 export interface Candidate {
@@ -107,6 +132,8 @@ export interface RunDetail {
   tasks: RunTask[];
   candidate: Candidate | null;
   pull_request: string | null;
+  /** Null when the run's manifest has no escalation block. */
+  escalation: RunEscalation | null;
   publish_request: PublishRequest | null;
   control: RunControl | null;
   control_damaged: boolean;
@@ -158,6 +185,9 @@ export interface Decision {
   number: number;
   state: string;
   route_policy: string | null;
+  rung: number;
+  /** The task's own policy when this attempt ran on rung 1, else null. */
+  escalated_from: string | null;
   model: string | null;
   effort: string | null;
   chosen_by: string;

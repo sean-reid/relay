@@ -437,4 +437,30 @@ def test_a_task_already_on_the_target_tier_is_a_warning_not_a_problem(
     result = prepare(handoff, repo.root)
     assert result.problems == []
     mine = [w for w in result.warnings if "will not escalate" in w]
-    assert mine == ["task documentation already runs on grounded-writing@1 and will not escalate"]
+    assert "task documentation already runs on grounded-writing@1 and will not escalate" in mine
+    assert all(
+        "cannot escalate to grounded-writing@1, which is not a code tier" in w
+        for w in mine
+        if not w.startswith("task documentation")
+    )
+
+
+def test_a_documentation_task_beside_code_tasks_is_warned_with_the_true_reason(
+    repo: Repo, handoff: Path
+) -> None:
+    escalate(handoff, "12.00")
+    result = prepare(handoff, repo.root)
+    assert result.problems == []
+    mine = [w for w in result.warnings if "will not escalate" in w]
+    assert mine == [
+        "task documentation runs on grounded-writing@1, which is not a code tier "
+        "and will not escalate"
+    ]
+
+
+def test_a_task_dearer_than_the_target_is_warned_with_the_true_reason(
+    repo: Repo, handoff: Path
+) -> None:
+    escalate(handoff, "12.00", to="small-code@1")
+    mine = [w for w in prepare(handoff, repo.root).warnings if "will not escalate" in w]
+    assert any("runs on standard-code@1, dearer than small-code@1" in w for w in mine)

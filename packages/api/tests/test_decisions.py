@@ -21,6 +21,8 @@ FIELDS = {
     "number",
     "state",
     "route_policy",
+    "rung",
+    "escalated_from",
     "model",
     "effort",
     "chosen_by",
@@ -67,6 +69,8 @@ def test_decisions_list_attempts_newest_first_with_the_contract_fields(
         "number": 2,
         "state": "accepted",
         "route_policy": "standard-code@1",
+        "rung": 0,
+        "escalated_from": None,
         "model": "claude-sonnet-5-5",
         "effort": "high",
         "chosen_by": "static_table",
@@ -86,12 +90,27 @@ def test_an_attempt_reports_the_policy_it_ran_under_not_its_tasks(
 ) -> None:
     run_id = queued(api, idp, bundle, "run-escalated")
     attempted(cloud, run_id, 1, AttemptState.REJECTED, route_policy="standard-code@1")
-    attempted(cloud, run_id, 2, AttemptState.ACCEPTED, minutes=10, route_policy="top-code@1")
+    attempted(
+        cloud, run_id, 2, AttemptState.ACCEPTED, minutes=10, route_policy="top-code@1", rung=1
+    )
     items = decisions(api, idp, f"/runs/{run_id}/decisions").json()["items"]
     assert {item["number"]: item["route_policy"] for item in items} == {
         1: "standard-code@1",
         2: "top-code@1",
     }
+
+
+def test_a_rung_1_attempt_says_which_policy_failed_before_it_ran(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run_id = queued(api, idp, bundle, "run-from")
+    attempted(cloud, run_id, 1, AttemptState.REJECTED, route_policy="standard-code@1")
+    attempted(
+        cloud, run_id, 2, AttemptState.ACCEPTED, minutes=10, route_policy="top-code@1", rung=1
+    )
+    items = decisions(api, idp, f"/runs/{run_id}/decisions").json()["items"]
+    found = {item["number"]: (item["rung"], item["escalated_from"]) for item in items}
+    assert found == {1: (0, None), 2: (1, "standard-code@1")}
 
 
 def test_an_attempt_without_evidence_has_null_model_and_usage(
