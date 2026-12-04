@@ -252,8 +252,8 @@ def test_a_directory_that_is_not_a_repository_is_an_error_not_a_traceback(
     plain = tmp_path / "plain"
     plain.mkdir()
     result = CliRunner().invoke(app, ["prepare", str(handoff), "--repo", str(plain)])
-    assert result.exit_code == 2
-    assert "rev-parse" in result.output
+    assert result.exit_code == 1
+    assert "not a git work tree" in result.output
 
 
 def test_a_command_check_with_no_protected_paths_is_a_warning(repo: Repo, handoff: Path) -> None:

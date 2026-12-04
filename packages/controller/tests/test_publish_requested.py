@@ -47,6 +47,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Machine
         project.mkdir()
         repo = Repo(project)
         repo.git("init", "--quiet")
+        repo.git("remote", "add", "origin", "git@github.com:OWNER/REPO.git")
         repo.write("README.md", "# demo\n")
         repo.write("src/api.txt", "nothing yet\n")
         repo.commit("initial")
