@@ -58,6 +58,7 @@ export function decisionCard(item: Decision, now: number): HTMLElement {
         "tbody",
         {},
         row("Route policy", item.route_policy ?? "unknown"),
+        item.escalated_from !== null && row("Escalated from", item.escalated_from),
         row("Chosen", chosen ?? "no evidence kept"),
         row("Chosen by", words(item.chosen_by)),
         row("Cost · turns", cost.length > 0 ? cost.join(" · ") : "none recorded"),

@@ -49,6 +49,7 @@ function detail(state: RunState, asked: RunControl | null = null, damaged = fals
     control: asked,
     control_damaged: damaged,
     questions: [],
+    escalation: null,
     damaged: [],
   };
 }

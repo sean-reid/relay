@@ -526,6 +526,8 @@ a.card:hover {
 }
 
 .kv-row > :last-child {
+  flex: none;
+  white-space: nowrap;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
