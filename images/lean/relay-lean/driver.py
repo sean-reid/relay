@@ -96,13 +96,13 @@ class _Clock:
     def __init__(self) -> None:
         self.last = time.monotonic()
 
-    def note(self, label: str, size: int = 0) -> None:
+    def note(self, label: str, size: int = 0, records: int | None = None) -> None:
         now = time.monotonic()
         mine = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         mine = mine >> 20 if sys.platform == "darwin" else mine >> 10
         print(
             f"relay-time {label} {now - self.last:.1f}s peak {_peak() >> 20}MiB "
-            f"python {mine}MiB size {size}",
+            f"python {mine}MiB size {size}" + ("" if records is None else f" records {records}"),
             file=sys.stderr,
             flush=True,
         )
@@ -375,7 +375,7 @@ def _candidate_verdict(
     which the candidate's closure caused, and TrustedSideError when it failed any other way."""
     source = IN / "proof.export"
     candidate = exportreader.read(str(source), interner, canonical=str(canonical))
-    clock.note("parse-candidate", source.stat().st_size)
+    clock.note("parse-candidate", source.stat().st_size, candidate.records)
     every = root / "every.export"
     if not _export(root, "Trusted.Target", [*names, *_candidate_names(candidate)], every, budget):
         if every.exists() and every.stat().st_size >= MAX_FILE_BYTES:

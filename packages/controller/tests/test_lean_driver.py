@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import shutil
 import signal
 import subprocess
@@ -203,6 +204,18 @@ def test_an_honest_candidate_is_judged_on_every_property_and_the_checker_reads_t
     assert seen == ["canonical.export"]
 
 
+def test_the_candidates_record_count_is_in_the_log_line_for_its_parse(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    monkeypatch.setattr(driver, "_nanoda", lambda *a, **k: True)
+    assert driver.verify(60, []) == 0
+    found = re.search(r"relay-time parse-candidate .* records (\d+)", capsys.readouterr().err)
+    assert found is not None
+    assert int(found.group(1)) == len([x for x in REAL.read_bytes().splitlines() if x.strip()])
+
+
 def test_a_verify_step_that_runs_past_its_budget_exits_with_the_budget_code(
     driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -364,7 +377,7 @@ def test_a_second_trusted_export_that_reached_the_size_limit_is_too_large(
         done = export(root, module, wanted, destination, budget)
         if destination.name == "every.export":
             destination.write_bytes(b"x" * 10)
-        return done
+        return bool(done)
 
     monkeypatch.setattr(driver, "_export", fat)
     assert driver.verify(60, []) == 0

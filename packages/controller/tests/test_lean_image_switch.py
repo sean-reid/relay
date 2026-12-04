@@ -3,10 +3,12 @@
 from types import SimpleNamespace
 from typing import Any
 
+import lean_image
 import pytest
-from lean_image import FIXTURE, MARKER, SKIP_REASON, SWITCH, sandboxes, unmarked
+from lean_image import BASE, FIXTURE, MARKER, SKIP_REASON, SWITCH, sandboxes, unmarked
 
-from relay_controller.environments import Sandboxes
+from relay_controller.dockerio import image_tag
+from relay_controller.environments import Sandboxes, environment
 
 
 def test_without_the_switch_the_image_is_skipped_with_the_reason(
@@ -31,6 +33,27 @@ def test_with_the_switch_the_sandboxes_are_made_without_building_anything(
 ) -> None:
     monkeypatch.setenv(SWITCH, "1")
     assert isinstance(sandboxes(), Sandboxes)
+
+
+def test_a_derived_image_never_takes_the_production_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = environment("lean@4.36.0")
+    dockerfile = spec.image_dir / "Dockerfile"
+    production = image_tag(dockerfile, spec.image_name)
+    made: list[str] = []
+    monkeypatch.setenv(SWITCH, "1")
+    monkeypatch.setenv(BASE, "relay-lean-sandbox:old")
+    monkeypatch.setattr(lean_image, "image_exists", lambda tag: False)
+
+    def derive(base: str, tag: str, *rest: Any) -> str:
+        made.append(tag)
+        return tag
+
+    monkeypatch.setattr(lean_image, "derive", derive)
+    boxes = sandboxes()
+    given = boxes._build(dockerfile, spec.image_name, 1)
+    assert given != production
+    assert given.split(":")[0] != spec.image_name
+    assert made == [given]
 
 
 def item(*names: str, marked: bool) -> Any:

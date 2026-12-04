@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ from lean_support import CANDIDATES, PROOF_FILE, TRUSTED, candidate, fixture_che
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
-from relay_controller.lean_steps import MAX_EXPORT_BYTES
+from relay_controller.lean_steps import MAX_EXPORT_BYTES, MAX_EXPORT_RECORDS
 from relay_domain.acceptance import CheckOutcome
 
 pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
@@ -86,10 +87,16 @@ def test_an_export_that_reaches_the_limit_is_reported_as_too_large(
     assert axioms[0] is kernel[0] is CheckOutcome.NOT_RUN
 
 
-def test_a_proof_whose_export_is_over_a_quarter_gigabyte_is_accepted(
+def test_a_proof_whose_export_is_over_the_old_limit_is_accepted(
     full: ContainerRunner, tmp_path: Path
 ) -> None:
     text = (CANDIDATES / "commutator_nilpotent.lean").read_text(encoding="utf-8")
     trusted = CANDIDATES / "commutator_nilpotent_trusted.lean"
     found = records(full, tmp_path, text, trusted, seconds=3600)
     assert [(outcome, detail) for outcome, detail, _ in found] == [(CheckOutcome.PASSED, "")] * 4
+    size = re.search(r"relay-time export-candidate .* size (\d+)", found[0][2])
+    count = re.search(r"relay-time parse-candidate .* records (\d+)", found[1][2])
+    assert size is not None
+    assert count is not None
+    assert 256 << 20 < int(size.group(1)) < MAX_EXPORT_BYTES
+    assert int(count.group(1)) < MAX_EXPORT_RECORDS

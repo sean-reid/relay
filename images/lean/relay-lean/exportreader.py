@@ -57,6 +57,7 @@ class Export:
         self._expressed: set[int] = set()
         self._clean: set[int] = set()
         self.consts: dict[int, Entry] = {}
+        self.records = 0
 
     def parts(self, name: int) -> list[str | int]:
         """The parts of a name, text or numbers, from the first."""
@@ -449,6 +450,7 @@ def parse(
         if not line.strip():
             continue
         count += 1
+        export.records = count
         if count > MAX_RECORDS:
             raise TooLargeError("the export has too many records", "records")
         record = decode(line)

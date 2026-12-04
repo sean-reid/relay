@@ -1,5 +1,6 @@
 """The one switch for tests that need the real Lean image, and the guard that keeps it honest."""
 
+import hashlib
 import os
 import tempfile
 from collections.abc import Iterable, Mapping
@@ -8,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from relay_controller.dockerio import docker, image_exists, image_tag
+from relay_controller.dockerio import build_image, docker, image_exists, image_tag
 from relay_controller.environments import Sandboxes, environment
 
 SWITCH = "RELAY_LEAN_IMAGE_TESTS"
@@ -17,6 +18,7 @@ FIXTURE = "lean_sandboxes"
 MARKER = "lean_image"
 BASE = "RELAY_LEAN_BASE_IMAGE"
 LEAN = "lean@4.36.0"
+DERIVED = "relay-lean-derived"
 
 
 def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -> str:
@@ -41,11 +43,20 @@ def sandboxes() -> Sandboxes:
     if os.environ.get(SWITCH) != "1":
         pytest.skip(SKIP_REASON)
     base = os.environ.get(BASE)
+    if not base:
+        return Sandboxes()
     spec = environment(LEAN)
-    tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
-    if base and not image_exists(tag):
-        derive(base, tag)
-    return Sandboxes()
+    derived = image_tag(spec.image_dir / "Dockerfile", DERIVED)
+    tag = f"{DERIVED}:{hashlib.sha256((base + derived).encode()).hexdigest()[:16]}"
+
+    def build(dockerfile: Path, name: str, seconds: float) -> str:
+        if name != spec.image_name:
+            return build_image(dockerfile, name, seconds)
+        if not image_exists(tag):
+            derive(base, tag)
+        return tag
+
+    return Sandboxes(build=build)
 
 
 @pytest.fixture(scope="module")
