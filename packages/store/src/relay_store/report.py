@@ -3,13 +3,16 @@
 import re
 from collections.abc import Callable
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from relay_domain.base import Contract
 from relay_domain.events import EntityKind, Event
+from relay_domain.manifest import Escalation, RunManifest
+from relay_domain.money import ceil_nanos, format_usd, from_nanos
 from relay_domain.states import RunState
-from relay_domain.tasks import attempt_route_policy
+from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store import report_advice
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import FAILED, UNAVAILABLE, EvidenceStore
@@ -29,8 +32,15 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
     held = {record.task_id: record for record in records.tasks(run.run_id)}
     candidate = records.candidate(run.run_id)
     metered = attempt_evidence(evidence, run.run_id)
+    escalation = manifest.execution.escalation
+    pooled = (
+        None
+        if escalation is None
+        else _pool(manifest, escalation, records, held, metered, run.run_id)
+    )
     return {
         "run": run.model_dump(mode="json"),
+        **({} if pooled is None else {"escalation": pooled["run"]}),
         "tasks": [
             {
                 "id": task.id,
@@ -41,6 +51,7 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
                 "model_budget_usd": str(task.model_budget_usd),
                 "checks": list(task.acceptance_checks),
                 "record": _dump(held.get(task.id)),
+                **({} if pooled is None else {"escalation": pooled["tasks"][task.id]}),
                 "attempts": [
                     {
                         **attempt.model_dump(mode="json"),
@@ -57,6 +68,53 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
         "pull_request": pull_request(records.events(run.run_id)),
         "inputs": inputs.index(run.input_revision).model_dump(mode="json"),
         "events": [event.model_dump(mode="json") for event in records.events(run.run_id)],
+    }
+
+
+def _settled(attempt: AttemptRecord, metered: dict[tuple[str, str], dict[str, Any]]) -> int:
+    """The attempt's settled cost in nanodollars, rounded as the run summary rounds it."""
+    cost = (metered.get((attempt.task_id, attempt.attempt_id)) or {}).get("ledger_usd")
+    return ceil_nanos(Decimal(cost)) if cost else 0
+
+
+def _pool(
+    manifest: RunManifest,
+    block: Escalation,
+    records: Records,
+    held: dict[str, TaskRecord],
+    metered: dict[tuple[str, str], dict[str, Any]],
+    run_id: str,
+) -> dict[str, Any]:
+    """The escalation settings and pool, and each task's rung and settled spend on each rung."""
+    tasks: dict[str, dict[str, Any]] = {}
+    above = 0
+    for task in manifest.tasks:
+        attempts = records.attempts(run_id, task.id)
+        record = held.get(task.id)
+        spent = [0, 0]
+        for attempt in attempts:
+            spent[1 if attempt.rung else 0] += _settled(attempt, metered)
+        above += spent[1]
+        first = next((attempt.number for attempt in attempts if attempt.rung), None)
+        tasks[task.id] = {
+            "rung": record.rung if record else 0,
+            "escalated": first is not None or bool(record and record.rung),
+            "escalated_on_attempt": first,
+            "rung_0_usd": format_usd(from_nanos(spent[0])),
+            "rung_1_usd": format_usd(from_nanos(spent[1])),
+        }
+    pool = manifest.budget.escalation_model_usd or Decimal(0)
+    spent_usd = from_nanos(above)
+    return {
+        "run": {
+            "to": block.to,
+            "task_budget_usd": format_usd(block.task_budget_usd),
+            "max_attempts": block.max_attempts,
+            "pool_usd": format_usd(pool),
+            "spent_usd": format_usd(spent_usd),
+            "left_usd": format_usd(pool - spent_usd),
+        },
+        "tasks": tasks,
     }
 
 
@@ -184,18 +242,10 @@ def render(
         f"- Gross ceiling ${run['budget_total_usd']}",
         f"- Submitted {_local(run['submitted_at'])}",
         f"- Deadline {_local(run['deadline_at'])}",
+        *_pool_lines(report.get("escalation")),
         *([f"- Pull request {report['pull_request']}"] if report["pull_request"] else []),
         "",
-        "## Tasks",
-        "",
-        "| Task | State | Kind | Depends on | Environment | Route policy | Model budget | Checks |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
-        *(
-            f"| {task['id']} | {_state(task)} | {task['kind']} | {', '.join(task['depends_on'])} "
-            f"| {task['environment']} | {task['route_policy']} | ${task['model_budget_usd']} "
-            f"| {', '.join(task['checks'])} |"
-            for task in report["tasks"]
-        ),
+        *_task_lines(report["tasks"], "escalation" in report),
         "",
         *_attempt_lines(report["tasks"], cell),
         *_candidate_lines(report["candidate"], line),
@@ -225,6 +275,69 @@ def render(
         "",
     ]
     return "\n".join(lines)
+
+
+def _pool_lines(pool: dict[str, Any] | None) -> list[str]:
+    if pool is None:
+        return []
+    return [
+        f"- Escalation to `{pool['to']}`: {pool['max_attempts']} attempts, "
+        f"${pool['task_budget_usd']} a task",
+        f"- Escalation pool ${pool['pool_usd']}: ${pool['spent_usd']} spent on rung 1, "
+        f"${pool['left_usd']} left",
+    ]
+
+
+def _escalated(found: dict[str, Any]) -> str:
+    if not found["escalated"]:
+        return "no"
+    on = found["escalated_on_attempt"]
+    return "yes" if on is None else f"yes, attempt {on}"
+
+
+def _task_lines(tasks: list[dict[str, Any]], pooled: bool) -> list[str]:
+    heads = [
+        "Task",
+        "State",
+        "Kind",
+        "Depends on",
+        "Environment",
+        "Route policy",
+        "Model budget",
+        "Checks",
+    ]
+    if pooled:
+        heads += ["Rung", "Escalated", "Spent on rung 0", "Spent on rung 1"]
+    rows = []
+    for task in tasks:
+        cells = [
+            task["id"],
+            _state(task),
+            task["kind"],
+            ", ".join(task["depends_on"]),
+            task["environment"],
+            task["route_policy"],
+            f"${task['model_budget_usd']}",
+            ", ".join(task["checks"]),
+        ]
+        if pooled and "escalation" in task:
+            found = task["escalation"]
+            cells += [
+                str(found["rung"]),
+                _escalated(found),
+                f"${found['rung_0_usd']}",
+                f"${found['rung_1_usd']}",
+            ]
+        elif pooled:
+            cells += [""] * 4
+        rows.append(f"| {' | '.join(cells)} |")
+    return [
+        "## Tasks",
+        "",
+        f"| {' | '.join(heads)} |",
+        f"|{' --- |' * len(heads)}",
+        *rows,
+    ]
 
 
 def _attempt_lines(tasks: list[dict[str, Any]], cell: Callable[[str], str]) -> list[str]:
