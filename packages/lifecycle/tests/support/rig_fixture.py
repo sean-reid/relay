@@ -53,7 +53,7 @@ class Rig:
             if self.recording:
                 self.calls.append((model.name, copy.deepcopy(params)))
 
-        client.meta.events.register("before-parameter-build.*.*", note)
+        client.meta.events.register("provide-client-params.*.*", note)
 
     @property
     def operations(self) -> list[str]:
@@ -73,7 +73,13 @@ class Rig:
                 )
 
     def instance(self, state: str, launched: datetime | None = None) -> None:
-        code = {"pending": 0, "running": 16, "shutting-down": 32, "terminated": 48}.get(state, 80)
+        code = {
+            "pending": 0,
+            "running": 16,
+            "shutting-down": 32,
+            "stopping": 64,
+            "terminated": 48,
+        }.get(state, 80)
         item = {"State": {"Name": state, "Code": code}}
         if launched is not None:
             item["LaunchTime"] = launched  # type: ignore[assignment]
@@ -95,9 +101,52 @@ class Rig:
             "start_instances", code, expected_params={"InstanceIds": [INSTANCE]}
         )
 
+    def ping(self, status: str, last: datetime | None = None) -> None:
+        item: dict[str, Any] = {"InstanceId": INSTANCE, "PingStatus": status}
+        if last is not None:
+            item["LastPingDateTime"] = last
+        self.stubs[1].add_response(
+            "describe_instance_information",
+            {"InstanceInformationList": [item]},
+            {"Filters": [{"Key": "InstanceIds", "Values": [INSTANCE]}]},
+        )
+
+    def ping_unlisted(self) -> None:
+        self.stubs[1].add_response(
+            "describe_instance_information",
+            {"InstanceInformationList": []},
+            {"Filters": [{"Key": "InstanceIds", "Values": [INSTANCE]}]},
+        )
+
+    def ping_refused(self, code: str) -> None:
+        self.stubs[1].add_client_error(
+            "describe_instance_information",
+            code,
+            expected_params={"Filters": [{"Key": "InstanceIds", "Values": [INSTANCE]}]},
+        )
+
+    def stop_accepted(self, force: bool = False) -> None:
+        self.stubs[0].add_response(
+            "stop_instances",
+            {"StoppingInstances": [{"InstanceId": INSTANCE}]},
+            {"InstanceIds": [INSTANCE], "Force": force},
+        )
+
+    def stop_refused(self, code: str, force: bool = False) -> None:
+        self.stubs[0].add_client_error(
+            "stop_instances", code, expected_params={"InstanceIds": [INSTANCE], "Force": force}
+        )
+
     def message(self) -> None:
         self.stubs[2].add_response(
             "publish", {"MessageId": "m-1"}, {"TopicArn": TOPIC_ARN, "Message": ANY}
+        )
+
+    def message_failed(self) -> None:
+        self.stubs[2].add_client_error(
+            "publish",
+            "AuthorizationError",
+            expected_params={"TopicArn": TOPIC_ARN, "Message": ANY},
         )
 
     def alert(self) -> Alert | None:
@@ -141,10 +190,10 @@ def rig(cloud_settings: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> Iter
     ec2, ssm, sns = bounded(_client("ec2")), bounded(_client("ssm")), bounded(_client("sns"))
     stubs = (Stubber(ec2), Stubber(ssm), Stubber(sns))
     made = Rig(store, environ, ec2, ssm, sns, stubs)
-    for stub in stubs:
-        stub.activate()
     for client in (ec2, ssm, sns, store.records.client, store.inputs.client):  # type: ignore[attr-defined]
         made.record(client)
+    for stub in stubs:
+        stub.activate()
     yield made
     for stub in stubs:
         stub.deactivate()

@@ -60,6 +60,12 @@ data "aws_iam_policy_document" "lifecycle_worker" {
   }
 
   statement {
+    sid       = "StopTheWorker"
+    actions   = ["ec2:StopInstances"]
+    resources = [aws_instance.worker[0].arn]
+  }
+
+  statement {
     sid       = "DescribeInstances"
     actions   = ["ec2:DescribeInstances"]
     resources = ["*"]
@@ -111,6 +117,12 @@ data "aws_iam_policy_document" "lifecycle_worker" {
       aws_ssm_parameter.worker_hand_edited["/relay/config/month_limit_usd"].arn,
       aws_ssm_parameter.worker_instance_id[0].arn,
     ]
+  }
+
+  statement {
+    sid       = "SeeSystemsManagerContact"
+    actions   = ["ssm:DescribeInstanceInformation"]
+    resources = ["*"]
   }
 
   statement {

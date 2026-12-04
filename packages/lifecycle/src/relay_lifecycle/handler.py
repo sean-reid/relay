@@ -39,6 +39,7 @@ from relay_lifecycle.decide import (
     parse_limit,
 )
 from relay_lifecycle.parking import newest_owner_acts
+from relay_lifecycle.recover import record_step, recover
 from relay_store.backend import BUCKET, TABLE
 from relay_store.budget import remaining, request_budget
 from relay_store.errors import DamagedLifecycleError, StoreError
@@ -83,11 +84,12 @@ def tick(
 ) -> dict[str, Any]:
     """One look at the instance and the store, and what it led to. Returns what it saw and did.
 
-    The order is read, decide, start, then alert, all inside one deadline (`TICK_SECONDS`). A
-    failure of the store ends in an incomplete reading, so a stopped machine still starts, and is
-    raised once the start call was made. A failure to describe the instance, or too little time
-    left to read the store, starts nothing and is raised at once. A start or an alert that the
-    deadline cuts off is raised after the facts are logged; the next tick repeats it.
+    The order is read, decide, recover a hung machine, start, then alert, all inside one
+    deadline (`TICK_SECONDS`). A failure of the store ends in an incomplete reading, so a
+    stopped machine still starts, and is raised once the start call was made. A failure to
+    describe the instance, or too little time left to read the store, starts nothing and is
+    raised at once. A start or an alert that the deadline cuts off is raised after the facts are
+    logged; the next tick repeats it.
     """
     with tick_budget():
         return _tick(environ, aws, store, now, source)
@@ -123,6 +125,15 @@ def _tick(
         views, acts, refused = _store(store, instance, record, now, problems)
     decision = decide(instance, record, views, acts, limit, now, refused)
     notice = decision.notice if trust == "ok" else None
+    recovered = None
+    if trust == "ok" and instance_id is not None:
+        recovered = recover(
+            aws, store, instance_id, instance, record, now, problems, HOLD_BACK_SECONDS
+        )
+        if recovered.notice is not None:
+            notice = recovered.notice
+        elif recovered.hold and isinstance(notice, Clear):
+            notice = None
     started, refusal = False, None
     if decision.start:
         assert instance_id is not None
@@ -144,11 +155,14 @@ def _tick(
         "started": started,
         "start_error": refusal,
         "notice": _name(notice),
+        "recovery": None if recovered is None else recovered.step,
         "lifecycle": trust,
         "problems": [type(problem).__name__ for problem in problems],
     }
     LOG.info(json.dumps(facts, sort_keys=True))
     _tell(aws, store, environ[TOPIC], notice, now)
+    if recovered is not None and recovered.pending is not None:
+        record_step(store, recovered.pending, problems)
     if problems:
         raise problems[0]
     return facts

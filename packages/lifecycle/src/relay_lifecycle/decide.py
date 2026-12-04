@@ -167,7 +167,7 @@ def _running(
     if not due.now:
         return Decision(False, Reason.UP, _settled(record, refused, now), due, parked)
     key = f"no_heartbeat:{instance.launched_at.strftime('%Y%m%dT%H%M%SZ')}"
-    if record is not None and record.alert is not None and record.alert.key == key:
+    if record is not None and record.alert is not None and record.alert.key.startswith(key):
         return Decision(False, Reason.UP, None, due, parked)
     return Decision(
         False,
@@ -301,7 +301,9 @@ def _settled(
         f"relay ignores run {', '.join(shown)}{more}: its manifest does not match its index. "
         "Uploading the same bundle again rewrites the stored manifest."
     )
-    return Raise(AlertKind.START_FAILED, REFUSED + ".".join(tags), f"{text} Checked {_stamp(now)}.")
+    return Raise(
+        AlertKind.START_FAILED, REFUSED + ".".join(tags), f"{text} Checked {utc_text(now)}."
+    )
 
 
 def _from_sleep(record: LifecycleRecord | None, held: Alert | None) -> Notice | None:
@@ -322,7 +324,7 @@ def _from_sleep(record: LifecycleRecord | None, held: Alert | None) -> Notice | 
         # An older machine refuses this kind, so it is written only for a record that carries a count.
         kind = AlertKind.DROPPED_NOTICES if found[0][0] == "drop" else AlertKind.UPDATE_FAILED
         text = " ".join(sentence for _, sentence in found)
-        return Raise(kind, key, f"{text} Slept {_stamp(sleep.slept_at)}.")
+        return Raise(kind, key, f"{text} Slept {utc_text(sleep.slept_at)}.")
     if sleep.host_update is HostUpdate.UNKNOWN:
         key = f"{SILENT_KEY}{stamp}"
         if held is not None and held.key == key:
@@ -377,16 +379,16 @@ def run_tag(run_id: str) -> str:
     return hashlib.sha256(run_id.encode()).hexdigest()[:8]
 
 
-def _stamp(when: datetime) -> str:
+def utc_text(when: datetime) -> str:
     return when.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _silent(launched: datetime, record: LifecycleRecord | None, now: datetime) -> str:
     beat = None if record is None else record.beat
-    heard = f"the last beat was {_stamp(beat.at)}" if beat else "it has not beaten once"
+    heard = f"the last beat was {utc_text(beat.at)}" if beat else "it has not beaten once"
     return (
-        f"relay worker has work waiting and is not beating: it has run since {_stamp(launched)}, "
-        f"{heard}. Checked {_stamp(now)}."
+        f"relay worker has work waiting and is not beating: it has run since {utc_text(launched)}, "
+        f"{heard}. Checked {utc_text(now)}."
     )
 
 
@@ -410,7 +412,7 @@ def failed_start(
     key = f"start_failed:{code}"
     if record is not None and record.alert is not None and record.alert.key == key:
         return None
-    return Raise(AlertKind.START_FAILED, key, f"{text} First seen {_stamp(now)}.")
+    return Raise(AlertKind.START_FAILED, key, f"{text} First seen {utc_text(now)}.")
 
 
 def alert_of(notice: Raise, at: datetime) -> Alert:
