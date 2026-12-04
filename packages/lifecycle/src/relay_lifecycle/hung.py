@@ -82,7 +82,9 @@ def plan(
     """The next step for a quiet machine. A stop is asked once for each boot; a stop that has
     not taken `FORCE_AFTER` later is forced once; a forced stop that has not taken `FAILED_AFTER`
     later is told to the owner and left. `ping` is read only for a boot with no step taken yet.
-    A third stop inside `WINDOW` is not made: the owner is told once and the machine is left."""
+    A quiet boot already stopping with no step taken is adopted: its stop is recorded, so the
+    forcing and the failure follow on the usual clocks, whoever asked for the stop. A third stop
+    inside `WINDOW` is not made: the owner is told once and the machine is left."""
     steps = {} if history is None else history.of(launched_at)
     if Action.FAILED in steps or Action.GAVE_UP in steps:
         return Plan()
@@ -94,6 +96,8 @@ def plan(
         if now - steps[Action.STOP].at < FORCE_AFTER:
             return Plan()
         return Plan(stop=True, force=True, record=Action.FORCE)
+    if state is State.STOPPING:
+        return Plan(record=Action.STOP)
     if state is not State.RUNNING or not lost(ping, now):
         return Plan()
     earlier = [] if history is None else history.stops_since(now - WINDOW)

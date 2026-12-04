@@ -10,27 +10,35 @@ from datetime import datetime
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_domain.lifecycle import LifecycleRecord
-from relay_domain.recoveries import Recovery
+from relay_domain.lifecycle import Alert, LifecycleRecord
+from relay_domain.recoveries import Action, Recovery
 from relay_lifecycle.aws import Aws, Halted, Ping
 from relay_lifecycle.connection import Store
 from relay_lifecycle.deadline import TickDeadlineError
 from relay_lifecycle.decide import Instance, Raise, State
-from relay_lifecycle.hung import Plan, plan, silence
-from relay_store.errors import StoreError
+from relay_lifecycle.hung import Plan, Silence, plan, silence
+from relay_store.budget import remaining, request_budget
+from relay_store.errors import LifecycleRaceError, StoreError
 
 LOG = logging.getLogger("relay_lifecycle")
 UNREACHABLE = (ClientError, BotoCoreError, TickDeadlineError)
 
 
+PING_SECONDS = 4.0
+STOP_SECONDS = 6.0
+LATE = "recovery: too little time is left before the alert; nothing was asked of AWS"
+
+
 @dataclass(frozen=True)
 class Recovered:
     """What the step did. `notice` is what to tell the owner; `hold` says the machine is still
-    quiet and an alert about it is held, so the tick must not clear it."""
+    quiet and an alert about it is held, so the tick must not clear it. `pending` is a step to
+    record once the notice is out, so a notice that was lost is sent again."""
 
     notice: Raise | None = None
     hold: bool = False
     step: str | None = None
+    pending: Recovery | None = None
 
 
 def recover(
@@ -41,7 +49,10 @@ def recover(
     record: LifecycleRecord | None,
     now: datetime,
     problems: list[Exception],
+    reserve: float,
 ) -> Recovered:
+    """Work inside what is left of the tick's time less `reserve`, which the alert keeps: with
+    less than `STOP_SECONDS` of it nothing is done, and a ping needs `PING_SECONDS` more."""
     launched = instance.launched_at
     if launched is None or instance.state not in (State.RUNNING, State.STOPPING):
         return Recovered()
@@ -49,9 +60,30 @@ def recover(
     if quiet is None:
         return Recovered()
     held = None if record is None else record.alert
-    hold = held is not None and held.key.startswith(
-        f"no_heartbeat:{launched.strftime('%Y%m%dT%H%M%SZ')}:"
-    )
+    prefix = f"no_heartbeat:{launched.strftime('%Y%m%dT%H%M%SZ')}:"
+    hold = held is not None and held.key.startswith(prefix)
+    left = remaining()
+    spare = None if left is None else left - reserve
+    if spare is not None and spare < STOP_SECONDS:
+        LOG.warning(LATE)
+        return Recovered(hold=hold)
+    with request_budget(float("inf") if spare is None else spare):
+        return _recover(aws, store, instance_id, instance, quiet, held, hold, now, problems)
+
+
+def _recover(
+    aws: Aws,
+    store: Store,
+    instance_id: str,
+    instance: Instance,
+    quiet: Silence,
+    held: Alert | None,
+    hold: bool,
+    now: datetime,
+    problems: list[Exception],
+) -> Recovered:
+    launched = instance.launched_at
+    assert launched is not None
     try:
         history = store.recoveries.read()
     except StoreError as error:
@@ -60,6 +92,10 @@ def recover(
         return Recovered(hold=hold)
     ping: Ping | None = None
     if instance.state is State.RUNNING and not (history and history.of(launched)):
+        left = remaining()
+        if left is not None and left < PING_SECONDS + STOP_SECONDS:
+            LOG.warning(LATE)
+            return Recovered(hold=hold)
         try:
             ping = aws.ping(instance_id)
         except UNREACHABLE as error:
@@ -70,14 +106,31 @@ def recover(
     step = plan(instance.state, launched, quiet, ping, history, now)
     if step.stop and not _stopped(aws, instance_id, step):
         return Recovered(hold=hold)
-    if step.record is not None:
-        try:
-            store.recoveries.add(Recovery(launched_at=launched, at=now, action=step.record))
-        except StoreError as error:
-            LOG.error("recovery did not record %s: %s", step.record.value, type(error).__name__)
-            problems.append(error)
+    notice = step.notice
+    if notice is not None and held is not None and held.key == notice.key:
+        notice = None
+    entry = (
+        None if step.record is None else Recovery(launched_at=launched, at=now, action=step.record)
+    )
+    pending = entry if step.record in (Action.FAILED, Action.GAVE_UP) else None
+    if entry is not None and pending is None:
+        record_step(store, entry, problems)
     name = None if step.record is None else step.record.value
-    return Recovered(step.notice, hold or step.notice is not None, name)
+    return Recovered(notice, hold or notice is not None, name, pending)
+
+
+def record_step(store: Store, entry: Recovery, problems: list[Exception]) -> None:
+    """Store a step, once more after reading again when the record changed meanwhile."""
+    try:
+        try:
+            store.recoveries.add(entry)
+        except LifecycleRaceError:
+            found = store.recoveries.read()
+            if found is None or entry.action not in found.of(entry.launched_at):
+                store.recoveries.add(entry)
+    except StoreError as error:
+        LOG.error("recovery did not record %s: %s", entry.action.value, type(error).__name__)
+        problems.append(error)
 
 
 def _stopped(aws: Aws, instance_id: str, step: Plan) -> bool:

@@ -1,44 +1,19 @@
-"""A machine release from before the recovery loads every lifecycle record the function writes for
-one, and never sees the item the function keeps its steps in."""
+"""The machine on the current release loads every lifecycle record the function writes for a
+recovery, through the real record model and its key pattern, and never sees the item the function
+keeps its steps in."""
 
+import re
 from datetime import datetime, timedelta
-from enum import StrEnum
-from typing import Literal
 
 import pytest
 from hung_fixture import LOST, MIN, add, boot, running
-from pydantic import Field
 
-from relay_domain.base import Contract
-from relay_domain.events import UtcDatetime
-from relay_domain.lifecycle import KEY_PATTERN, Beat, LifecycleRecord, Sleep
+from relay_domain.lifecycle import KEY_PATTERN, AlertKind, LifecycleRecord
 from relay_domain.recoveries import Action
+from relay_lifecycle.hung import _key
 from relay_store.dynamo_items import s
 from relay_store.dynamo_lifecycle import PARTITION, SORT_KEY
 from rig_fixture import Rig
-
-
-class OldKind(StrEnum):
-    """The alert kinds of the first machine release that read this record."""
-
-    NO_HEARTBEAT = "no_heartbeat"
-    START_FAILED = "start_failed"
-    UPDATE_FAILED = "update_failed"
-
-
-class OldAlert(Contract):
-    kind: OldKind
-    at: UtcDatetime
-    key: str = Field(pattern=KEY_PATTERN)
-
-
-class OldRecord(Contract):
-    schema_version: Literal["1.0"]
-    version: int = Field(ge=0)
-    sleep: Sleep | None = None
-    beat: Beat | None = None
-    alert: OldAlert | None = None
-    written_at: UtcDatetime
 
 
 def stored(rig: Rig, sort_key: str) -> str | None:
@@ -51,10 +26,10 @@ def stored(rig: Rig, sort_key: str) -> str | None:
     return None if found is None else str(found["record"]["S"])
 
 
-def loads(rig: Rig) -> OldRecord:
+def loads(rig: Rig) -> LifecycleRecord:
     text = stored(rig, SORT_KEY)
     assert text is not None
-    return OldRecord.model_validate_json(text)
+    return LifecycleRecord.model_validate_json(text)
 
 
 def hang(rig: Rig) -> tuple[datetime, datetime]:
@@ -69,7 +44,7 @@ def test_the_stopped_notice_loads(rig: Rig) -> None:
     running(rig, hung + 25 * MIN, launched, ping=(LOST, hung + MIN), stop=False, message=True)
     held = loads(rig).alert
     assert held is not None
-    assert held.kind is OldKind.NO_HEARTBEAT
+    assert held.kind is AlertKind.NO_HEARTBEAT
     assert held.key.endswith(":stopped")
 
 
@@ -110,7 +85,11 @@ def test_the_steps_are_kept_where_the_machine_does_not_read(rig: Rig) -> None:
     read = rig.store.lifecycle.read()
     assert read is not None
     assert read.model_dump_json() == stored(rig, SORT_KEY)
-    with pytest.raises(ValueError, match="kind"):
-        OldAlert(kind="dropped_notices", at=hung, key="k")
     add(rig, launched, hung + 26 * MIN, Action.FORCE)
     assert LifecycleRecord.model_validate_json(stored(rig, SORT_KEY) or "") == read
+
+
+@pytest.mark.parametrize("suffix", ["stopped", "failed", "gaveup"])
+def test_every_key_the_function_writes_matches_the_records_key_pattern(suffix: str) -> None:
+    key = _key(datetime.fromisoformat("2026-12-31T23:59:59+00:00"), suffix)
+    assert re.fullmatch(KEY_PATTERN, key)
