@@ -11,7 +11,7 @@ NEWER = frozenset({"extra_forbidden", "enum", "literal_error", "union_tag_invali
 
 def damage_of(what: str, error: ValueError, cls: type[DamagedRecordError]) -> DamagedRecordError:
     newer = isinstance(error, ValidationError) and any(e["type"] in NEWER for e in error.errors())
-    return cls(f"{what} does not load", newer=newer)
+    return cls(f"{what} is damaged", newer=newer)
 
 
 def load_record[M: BaseModel](

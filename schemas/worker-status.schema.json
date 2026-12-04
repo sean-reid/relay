@@ -14,7 +14,8 @@
       "enum": [
         "idle",
         "month",
-        "owner"
+        "owner",
+        "damaged"
       ],
       "title": "SleepReason",
       "type": "string"

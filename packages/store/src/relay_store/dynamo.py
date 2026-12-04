@@ -397,7 +397,7 @@ class DynamoRecords:
         item = self._get(_run_pk(run_id), "RUN", deadline)
         if item is None:
             raise UnknownRunError(f"no run {run_id}")
-        return load_record(RunRecord, item["record"]["S"], f"run {run_id}")
+        return load_record(RunRecord, item["record"]["S"], f"the record of run {run_id}")
 
     def _query(self, run_id: str, prefix: str, deadline: float) -> Iterator[Item]:
         if self._get(_run_pk(run_id), "RUN", deadline) is None:

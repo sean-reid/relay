@@ -41,6 +41,7 @@ from relay_store import journal, local_advice, local_questions
 from relay_store.claims import RUN_ID, Claim, conflict_message
 from relay_store.errors import (
     DamagedManifestError,
+    DamagedRecordError,
     IdempotencyConflictError,
     StoreError,
     UnknownInputsError,
@@ -206,14 +207,14 @@ class LocalStore:
 
     def run(self, run_id: str) -> RunRecord:
         directory = self._run_directory(run_id)
-        return load_file(RunRecord, directory / RUN_RECORD_FILE, f"run {run_id}")
+        return load_file(RunRecord, directory / RUN_RECORD_FILE, f"the record of run {run_id}")
 
     def runs_by_id(self, run_ids: Sequence[str]) -> dict[str, RunRecord]:
         found: dict[str, RunRecord] = {}
         for run_id in dict.fromkeys(run_ids):
             try:
                 found[run_id] = self.run(run_id)
-            except (UnknownRunError, OSError, ValueError):
+            except (UnknownRunError, DamagedRecordError, OSError, ValueError):
                 continue
         return found
 
@@ -382,7 +383,7 @@ class LocalStore:
             try:
                 text = (self._run_directory(run_id) / SUMMARY_FILE).read_text("utf-8")
                 found[run_id] = RunSummary.model_validate_json(text)
-            except (UnknownRunError, OSError, ValueError):
+            except (UnknownRunError, DamagedRecordError, OSError, ValueError):
                 continue
         return found
 
