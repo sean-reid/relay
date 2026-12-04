@@ -61,7 +61,8 @@ class Sender:
     `PER_DAY` in a day go out, counted from this process's sends alone since the outbox lists no
     deliveries by time; an urgent message goes up to twice that. The outbox calls of a cycle share
     `STORE_SECONDS`, spent as they are made. A send whose record failed is recorded again at the
-    start of the next cycle. Nothing here raises.
+    start of the next cycle. `dropped` counts the messages given up on in this process. Nothing
+    here raises.
     """
 
     def __init__(
@@ -87,6 +88,7 @@ class Sender:
         self._not_before: datetime | None = None
         self._stopped = False
         self._used = 0.0
+        self.dropped = 0
 
     def send(self, due: Collection[Message]) -> None:
         self._used = 0.0
@@ -200,6 +202,7 @@ class Sender:
             return
         self._closed.add(key)
         if delivery.state is DeliveryState.FAILED:
+            self.dropped += 1
             self._say(
                 f"loop: a notification was dropped as undeliverable after {delivery.tries} tries "
                 f"({delivery.error})"

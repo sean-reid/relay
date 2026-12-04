@@ -19,6 +19,7 @@ from relay_controller.messages import (
     compose,
     damaged_key,
     month_key,
+    parked_key,
     publish_key,
     publishing_key,
     question_key,
@@ -254,6 +255,21 @@ def damaged(run_id: str, project: str, last_move: datetime, cutover: datetime) -
                 project=Ident(project),
                 run_id=Ident(run_id),
                 at=last_move,
+            )
+        ]
+    )
+
+
+def parked(run_id: str, kind: str, version: int | None, parked_at: datetime) -> Found:
+    """A run the loop stopped retrying because its stored record or manifest stays damaged."""
+    prefix = "newer" if kind == "newer" else "parked"
+    return _found(
+        [
+            lambda: compose(
+                Kind.LOOP_TROUBLE,
+                parked_key(prefix, Ident(run_id), version),
+                run_id=Ident(run_id),
+                at=parked_at,
             )
         ]
     )

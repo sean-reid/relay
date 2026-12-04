@@ -88,7 +88,8 @@ def worker_status(
     is `asleep` for idle, since the loop writes the sleep record just after it; any other beat is
     `silent`. `control` is None when the store's control cannot be read.
     """
-    alert = None if record is None or record.alert is None else _alert(record)
+    shown = record is not None and record.alert is not None and not record.alert.silent
+    alert = _alert(record) if record is not None and shown else None
     if record is None or (record.sleep is None and record.beat is None):
         return WorkerStatus(state=WorkerState.NONE, alert=alert)
     beat, sleep = record.beat, record.sleep

@@ -1,0 +1,122 @@
+"""A run whose stored record or manifest cannot be read: when the loop parks it and what it says."""
+
+import json
+from pathlib import Path
+
+import pytest
+from idle_support import Exit, elapsed
+from loop_support import Shop
+from recording_channel import RecordingChannel
+
+from relay_controller.damage import NEWER_REASON, UNREADABLE_REASON
+from relay_controller.idling import IDLE
+from relay_controller.parking import unparked_work
+from relay_controller.workspace import Workspace
+from relay_domain.lifecycle import Parked, Why
+from relay_domain.states import RunState
+
+MINUTE = 60.0
+
+
+@pytest.fixture
+def exit_(shop: Shop) -> Exit:
+    found = Exit(shop)
+    found.after = MINUTE
+    return found
+
+
+def told(shop: Shop, reason: str) -> list[str]:
+    return [notice.run_id for notice in shop.heard.notices if notice.reason == reason]
+
+
+def record_file(shop: Shop, run_id: str) -> Path:
+    return shop.backend.scratch.run_directory(run_id) / "run.json"
+
+
+def manifest_file(shop: Shop, run_id: str) -> Path:
+    revision = shop.records.run(run_id).input_revision
+    return shop.backend.scratch.root / "inputs" / revision / "manifest.json"
+
+
+def parked_keys(channel: RecordingChannel, prefix: str) -> list[str]:
+    return [message.key for message in channel.sent if message.key.startswith(prefix + "/")]
+
+
+def test_a_record_that_cannot_be_read_is_work_for_29_minutes_and_parked_after_30(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    record_file(shop, run_id).write_text("{")
+    channel = RecordingChannel()
+    assert exit_.loop(stop=lambda: elapsed(shop) >= 29 * MINUTE, channel=channel) == 0
+    assert exit_.left == []
+    assert told(shop, UNREADABLE_REASON) == []
+    assert exit_.loop(channel=channel) == IDLE
+    (left,) = exit_.left
+    assert left.parked == (Parked(run_id=run_id, version=None, why=Why.DAMAGED),)
+    assert left.wake_at is None
+    assert 30 * MINUTE <= elapsed(shop) < 33 * MINUTE
+    assert told(shop, UNREADABLE_REASON) == [run_id]
+    assert parked_keys(channel, "parked") == [f"parked/{run_id}/unread"]
+    assert not unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
+
+
+def test_a_restart_does_not_tell_the_owner_again(shop: Shop, exit_: Exit) -> None:
+    run_id = shop.submit("one")
+    record_file(shop, run_id).write_text("{")
+    channel = RecordingChannel()
+    assert exit_.loop(channel=channel) == IDLE
+    before = elapsed(shop)
+    assert exit_.loop(channel=channel) == IDLE
+    assert len(exit_.left) == 2
+    assert elapsed(shop) - before < 5 * MINUTE
+    assert told(shop, UNREADABLE_REASON) == [run_id]
+    assert parked_keys(channel, "parked") == [f"parked/{run_id}/unread"]
+
+
+def test_a_repaired_record_ends_the_park_and_the_run_is_worked(shop: Shop, exit_: Exit) -> None:
+    run_id = shop.submit("one")
+    path = record_file(shop, run_id)
+    good = path.read_text()
+    path.write_text("{")
+    assert exit_.loop() == IDLE
+    (left,) = exit_.left
+    path.write_text(good)
+    assert unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
+    shop.until(lambda: shop.state(run_id) is not RunState.QUEUED)
+
+
+def test_a_manifest_with_a_field_this_release_lacks_takes_the_same_path(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    path = manifest_file(shop, run_id)
+    manifest = json.loads(path.read_text())
+    path.chmod(0o644)
+    path.write_text(json.dumps({**manifest, "from_a_newer_release": True}))
+    version = shop.records.run(run_id).version
+    channel = RecordingChannel()
+    assert exit_.loop(stop=lambda: elapsed(shop) >= 29 * MINUTE, channel=channel) == 0
+    assert exit_.left == []
+    assert exit_.loop(channel=channel) == IDLE
+    (left,) = exit_.left
+    assert left.parked == (Parked(run_id=run_id, version=version, why=Why.DAMAGED),)
+    assert 30 * MINUTE <= elapsed(shop) < 36 * MINUTE
+    assert told(shop, NEWER_REASON) == [run_id]
+    (message,) = [each for each in channel.sent if each.key.startswith("newer/")]
+    assert "may be older than the handoff" in message.body
+    assert not unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
+
+
+def test_a_failure_that_is_not_about_reading_the_run_is_never_parked_as_damaged(
+    shop: Shop, exit_: Exit
+) -> None:
+    shop.submit("one")
+
+    def broken(workspace: Workspace) -> object:
+        raise RuntimeError("the disk is full")
+
+    assert exit_.loop(make_worker=broken) == IDLE
+    (left,) = exit_.left
+    assert [each.why for each in left.parked] == [Why.BACKOFF]
+    assert not (shop.root / "loop" / "damaged.json").exists()

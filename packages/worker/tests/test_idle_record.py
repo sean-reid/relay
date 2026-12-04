@@ -126,6 +126,33 @@ def test_the_sleep_record_holds_what_the_loop_knew_and_the_starter_reads_it_as_p
     )
 
 
+def test_the_dropped_notice_count_and_a_damaged_park_survive_the_store(backend: Backend) -> None:
+    parked = (
+        Parked(run_id=RUN, version=None, why=Why.DAMAGED),
+        Parked(run_id="0194f5a0-0000-7000-8000-000000000002", version=6, why=Why.DAMAGED),
+    )
+    leaving = dataclasses.replace(sleeping(parked), dropped_notices=3)
+    exit_for(backend).record(leaving, at(100))
+    record = backend.lifecycle.read()
+    assert record is not None
+    assert record.sleep is not None
+    assert record.sleep.dropped_notices == 3
+    assert record.sleep.parked == parked
+
+
+def test_a_sleep_with_nothing_dropped_is_stored_without_the_count_older_readers_refuse(
+    backend: Backend,
+) -> None:
+    exit_for(backend).record(sleeping(), at(100))
+    record = backend.lifecycle.read()
+    assert record is not None
+    assert record.sleep is not None
+    assert record.sleep.dropped_notices == 0
+    assert '"dropped_notices"' not in record.model_dump_json()
+    if isinstance(backend.lifecycle, LocalLifecycle):
+        assert "dropped_notices" not in (backend.scratch.root / FILE).read_text()
+
+
 def test_a_sleep_is_not_written_once_the_store_lock_is_lost(backend: Backend) -> None:
     with pytest.raises(LockLostError):
         exit_for(backend, lock_lost=True).record(sleeping(), at(100))

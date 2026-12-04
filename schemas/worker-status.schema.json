@@ -4,7 +4,8 @@
       "enum": [
         "no_heartbeat",
         "start_failed",
-        "update_failed"
+        "update_failed",
+        "dropped_notices"
       ],
       "title": "AlertKind",
       "type": "string"

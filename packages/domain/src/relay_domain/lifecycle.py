@@ -15,6 +15,8 @@ from relay_domain.identifiers import RunId
 from relay_domain.money import Usd
 
 PARKED_LIMIT = 500
+DROPPED_LIMIT = 1_000_000
+SILENT_KEY = "update_unknown_once:"
 RUN_ID_LENGTH = 64
 HOST_PATTERN = r"^[A-Za-z0-9_-]{1,63}$"
 STEP_PATTERN = r"^[a-z][a-z0-9_-]{0,31}$"
@@ -26,12 +28,14 @@ class Why(StrEnum):
     BACKOFF = "backoff"
     WORKSPACE = "workspace"
     HOLD = "hold"
+    DAMAGED = "damaged"
 
 
 class HostUpdate(StrEnum):
     OK = "ok"
     OS_FAILED = "os_failed"
     CODE_FAILED = "code_failed"
+    UNKNOWN = "unknown"
 
 
 class Stopped(StrEnum):
@@ -43,18 +47,32 @@ class AlertKind(StrEnum):
     NO_HEARTBEAT = "no_heartbeat"
     START_FAILED = "start_failed"
     UPDATE_FAILED = "update_failed"
+    DROPPED_NOTICES = "dropped_notices"
 
 
 class Parked(Contract):
-    """A run the loop left alone, at the run record's `version` of that moment."""
+    """A run the loop left alone, at the run record's `version` of that moment.
+
+    A `damaged` run whose record could not be read has no version, and only such a run.
+    """
 
     run_id: RunId = Field(max_length=RUN_ID_LENGTH)
-    version: int = Field(ge=0)
+    version: int | None = Field(ge=0)
     why: Why
+
+    @model_validator(mode="after")
+    def _versioned(self) -> Self:
+        if self.version is None and self.why is not Why.DAMAGED:
+            raise ValueError("only a damaged run can have no version")
+        return self
 
 
 class Sleep(Contract):
-    """The loop's last act before it stops. A `wake_at` of None means only when the owner acts."""
+    """The loop's last act before it stops. A `wake_at` of None means only when the owner acts.
+
+    `dropped_notices` counts the notices the loop process gave up on; it is left out of the
+    stored record when zero, so a record that dropped none loads in every release.
+    """
 
     slept_at: UtcDatetime
     wake_at: UtcDatetime | None
@@ -64,6 +82,7 @@ class Sleep(Contract):
     limit_usd: Usd
     status: int = Field(ge=0, le=255)
     host_update: HostUpdate
+    dropped_notices: int = Field(default=0, ge=0, le=DROPPED_LIMIT, exclude_if=lambda n: n == 0)
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -97,6 +116,11 @@ class Alert(Contract):
     at: UtcDatetime
     key: str = Field(pattern=KEY_PATTERN)
 
+    @property
+    def silent(self) -> bool:
+        """Whether the alert only remembers a fact for the starter and tells the owner nothing."""
+        return self.key.startswith(SILENT_KEY)
+
 
 class LifecycleRecord(Contract):
     """The store's one lifecycle record. `version` counts writes, starting at 0."""
@@ -113,14 +137,16 @@ def still_parked(
     parked: Parked,
     sleep: Sleep,
     *,
-    run_version: int,
+    run_version: int | None,
     newest_owner_act: datetime | None,
     now: datetime,
     cap: timedelta,
 ) -> bool:
     """Whether the starter treats `parked` as nothing to do.
 
-    It stays parked only while all hold: the run is at the recorded version, no owner act for it
+    A damaged run stays parked while the run is at the recorded version and `now` is not before
+    the sleep: no owner act, wake time, or cap ends it, only a change to the stored run. Any
+    other run stays parked only while all hold: the run is at the recorded version, no owner act for it
     is at or after the sleep, `now` is at or after the sleep and before `wake_at` when there is
     one, and `now` is before the sleep plus `cap`. Every boundary errs toward starting the
     machine: an act at the sleep, a `now` at `wake_at` or at the cap, and a `now` before the
@@ -131,6 +157,8 @@ def still_parked(
             raise ValueError(f"{name} must be timezone-aware")
     if cap <= timedelta(0):
         raise ValueError("cap must be more than zero")
+    if parked.why is Why.DAMAGED:
+        return run_version == parked.version and sleep.slept_at <= now
     return (
         run_version == parked.version
         and (newest_owner_act is None or newest_owner_act < sleep.slept_at)

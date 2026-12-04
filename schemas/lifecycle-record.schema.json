@@ -30,7 +30,8 @@
       "enum": [
         "no_heartbeat",
         "start_failed",
-        "update_failed"
+        "update_failed",
+        "dropped_notices"
       ],
       "title": "AlertKind",
       "type": "string"
@@ -110,14 +111,15 @@
       "enum": [
         "ok",
         "os_failed",
-        "code_failed"
+        "code_failed",
+        "unknown"
       ],
       "title": "HostUpdate",
       "type": "string"
     },
     "Parked": {
       "additionalProperties": false,
-      "description": "A run the loop left alone, at the run record's `version` of that moment.",
+      "description": "A run the loop left alone, at the run record's `version` of that moment.\n\nA `damaged` run whose record could not be read has no version, and only such a run.",
       "properties": {
         "run_id": {
           "maxLength": 64,
@@ -126,9 +128,16 @@
           "type": "string"
         },
         "version": {
-          "minimum": 0,
-          "title": "Version",
-          "type": "integer"
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
         },
         "why": {
           "$ref": "#/$defs/Why"
@@ -144,12 +153,19 @@
     },
     "Sleep": {
       "additionalProperties": false,
-      "description": "The loop's last act before it stops. A `wake_at` of None means only when the owner acts.",
+      "description": "The loop's last act before it stops. A `wake_at` of None means only when the owner acts.\n\n`dropped_notices` counts the notices the loop process gave up on; it is left out of the\nstored record when zero, so a record that dropped none loads in every release.",
       "properties": {
         "cutover_at": {
           "format": "date-time",
           "title": "Cutover At",
           "type": "string"
+        },
+        "dropped_notices": {
+          "default": 0,
+          "maximum": 1000000,
+          "minimum": 0,
+          "title": "Dropped Notices",
+          "type": "integer"
         },
         "host_update": {
           "$ref": "#/$defs/HostUpdate"
@@ -221,7 +237,8 @@
       "enum": [
         "backoff",
         "workspace",
-        "hold"
+        "hold",
+        "damaged"
       ],
       "title": "Why",
       "type": "string"

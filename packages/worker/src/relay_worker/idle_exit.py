@@ -128,6 +128,7 @@ def idle_exit(
                 limit_usd=month_limit_usd,
                 status=IDLE,
                 host_update=host_update,
+                dropped_notices=sleeping.dropped_notices,
             ),
             now,
         )

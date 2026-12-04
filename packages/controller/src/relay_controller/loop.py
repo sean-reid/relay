@@ -12,6 +12,7 @@ from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.damage import Damage, Kind, reason_of
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
 from relay_controller.heartbeat import Beacon, Heartbeat, boot_id
 from relay_controller.heartbeat_limits import CarryLimits
@@ -203,8 +204,17 @@ class _Loop:
             clock,
             lambda run_id, reason: self._tell_id(run_id, reason, 1, clock()),
         )
+        self.damage = Damage.open(backend.scratch.root, say)
         self.telling = Telling(
-            backend, channel, state, notifier, clock, say, lambda: self.owner.paused, self.viewer
+            backend,
+            channel,
+            state,
+            notifier,
+            clock,
+            say,
+            lambda: self.owner.paused,
+            self.viewer,
+            self.damage,
         )
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()
@@ -239,9 +249,17 @@ class _Loop:
                 break
             self._visit(run, done)
             self.telling.visited(run.run_id)
+        self._announce()
         self.telling.send()
         self.last = done.last
         return done
+
+    def _announce(self) -> None:
+        """Tell the owner once of each run parked as damaged; the memory keeps that across a restart."""
+        now = self.clock()
+        for run_id, held in self.damage.untold().items():
+            self._tell_id(run_id, reason_of(held.kind), 1, now)
+            self.damage.told(run_id)
 
     def _live(self, done: Cycle) -> list[RunRecord]:
         listed, damaged = list_runs(self.backend)
@@ -252,6 +270,10 @@ class _Loop:
         self.owner.begin(live)
         self.idle = {run_id: held for run_id, held in self.idle.items() if run_id in live}
         self.damaged &= set(damaged)
+        now = self.clock()
+        for run_id in damaged:
+            self.damage.seen(run_id, None, Kind.UNREADABLE, now)
+        self.damage.keep(live | set(damaged))
         for run_id in damaged:
             if run_id not in self.damaged:
                 self.damaged.add(run_id)
@@ -264,6 +286,9 @@ class _Loop:
         try:
             run = self.backend.records.run(run.run_id)
             now = self.clock()
+            if self.damage.parked(run.run_id, run.version) is not None:
+                done.parked.add(run.run_id)
+                return
             view = self.owner.view(
                 self.viewer.view(run, now, self._idle_until(run.run_id, now)), run
             )
@@ -286,10 +311,12 @@ class _Loop:
                 self.cycles, done.last, choice.step, run.run_id, lambda: self.carry_limits.of(run)
             )
             done.progress |= self._step(choice.step, run, done)
+            self.damage.cleared(run.run_id)
         except RunBusyError:
             done.last = f"skipped {run.run_id}, held by another controller"
         except Exception as error:
             done.stale.add(run.run_id)
+            self.damage.failed(run.run_id, run.version, error, self.clock())
             done.progress |= self._broke(run, error, controlling)
             self._wake_for_backoff(run, controlling, done)
 
@@ -327,7 +354,7 @@ class _Loop:
         """
         if not done.listed:
             return None
-        if done.live - done.views.keys():
+        if done.live - done.views.keys() - done.parked:
             return Due(True, None, Why.WORK)
         judged = self.judged(done)
         return next_work(judged.views.values(), self.state.cutover_at, judged.now, judged.month)

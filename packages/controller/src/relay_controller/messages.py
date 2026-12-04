@@ -92,6 +92,10 @@ def damaged_key(run_id: Ident) -> Key:
     return Key(f"damaged/{run_id}")
 
 
+def parked_key(prefix: str, run_id: Ident, version: int | None) -> Key:
+    return Key(f"{prefix}/{run_id}/{'unread' if version is None else _count(version)}")
+
+
 def loop_key(heartbeat: datetime) -> Key:
     return Key(f"loop/{_seconds(heartbeat)}")
 
@@ -211,6 +215,22 @@ FORMS = (
         "damaged",
         "The loop is in trouble",
         "A record of run {run} in {project} is damaged, so the loop skips it.",
+        False,
+    ),
+    Form(
+        Kind.LOOP_TROUBLE,
+        "parked",
+        "The loop stopped retrying a run",
+        "Run {run} is damaged, so the machine stopped retrying it. It stays stopped until the "
+        "stored run changes.",
+        False,
+    ),
+    Form(
+        Kind.LOOP_TROUBLE,
+        "newer",
+        "The loop stopped retrying a run",
+        "Run {run} names something this machine's release does not know. The release may be "
+        "older than the handoff. The machine stopped retrying it until the stored run changes.",
         False,
     ),
     Form(
@@ -334,6 +354,8 @@ def _names(
         case "step", [run, number]:
             return run == run_id and number == str(count)
         case "damaged", [run]:
+            return run == run_id
+        case "parked" | "newer", [run, _]:
             return run == run_id
         case "loop", [_]:
             return True

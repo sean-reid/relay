@@ -5,7 +5,8 @@ writes the question, and a damaged record is named, not repaired. Importing it p
 above the domain and the store's own records.
 """
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import NamedTuple
 
@@ -53,13 +54,15 @@ class StoreViews:
 
     A run whose records do not load is in `damaged` and has no view. A listing that failed on a
     damaged record, with no way to tell which, has `listed` false. Either way the answer over
-    `views` alone is not the whole store's: use `due`.
+    `views` alone is not the whole store's: use `due`. `damaged_versions` holds the version of the
+    run record each damaged run was read at, None when the record itself could not be read.
     """
 
     views: tuple[StoredView, ...]
     month: Month
     damaged: tuple[str, ...] = ()
     listed: bool = True
+    damaged_versions: Mapping[str, int | None] = field(default_factory=dict)
 
     @property
     def complete(self) -> bool:
@@ -102,6 +105,7 @@ def store_views(
         return StoreViews((), month, listed=False)
     facts: dict[str, _Facts] = {}
     found: list[StoredView] = []
+    versions: dict[str, int | None] = dict.fromkeys(damaged)
     for run in sorted((run for run in listed if not is_terminal(run.state)), key=sort_key):
         try:
             view = _view(records, inputs, control, run, now, store, month, facts)
@@ -109,9 +113,10 @@ def store_views(
             raise
         except (StoreError, ValueError, OSError):
             damaged.append(run.run_id)
+            versions[run.run_id] = run.version
             continue
         found.append(StoredView(run.run_id, run.version, view))
-    return StoreViews(tuple(found), month, tuple(damaged))
+    return StoreViews(tuple(found), month, tuple(damaged), damaged_versions=versions)
 
 
 def _view(
