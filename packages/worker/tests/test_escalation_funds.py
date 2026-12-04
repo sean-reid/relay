@@ -3,9 +3,12 @@
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from scripted import ScriptedSandbox, evidence_of, writes
 from spend_support import fresh_month, leave
@@ -14,7 +17,8 @@ from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.evidence import Evidence
 from relay_domain.loading import load_yaml
-from relay_domain.manifest import RunManifest
+from relay_domain.manifest import Escalation, RunManifest
+from relay_domain.results import ResultStatus
 from relay_gateway.admission import (
     AttemptBinding,
     escalated_scope,
@@ -26,7 +30,7 @@ from relay_gateway.admission import (
 from relay_gateway.serve import Serving
 from relay_store.evidence import FileEvidence
 from relay_store.local import LocalStore
-from relay_worker import SdkWorker
+from relay_worker import RouteError, SdkWorker
 from relay_worker.models import AssignmentFile
 from relay_worker.spend import prior_spend
 
@@ -157,3 +161,82 @@ def test_evidence_of_an_older_worker_still_loads() -> None:
         "outcome": "candidate",
     }
     assert Evidence.model_validate(data).rung == 0
+
+
+def worker_with(
+    gateway: Serving,
+    commit: Callable[[Path, str], str],
+    tmp_path: Path,
+    sandbox: Any,
+    **changes: Any,
+) -> SdkWorker:
+    source = RunManifest.model_validate(load_yaml(MANIFEST.read_text(encoding="utf-8")) | {})
+    return SdkWorker(
+        sandbox,
+        gateway,
+        commit,
+        budget=source.budget.model_copy(update=changes.get("budget", {})),
+        execution=source.execution.model_copy(update=changes.get("execution", {})),
+        month_limit_usd=Decimal("50.00"),
+        evidence_dir=tmp_path / "evidence",
+        clock=lambda: datetime(2026, 11, 25, 12, 0, tzinfo=UTC),
+    )
+
+
+def test_a_pool_too_small_to_reserve_fails_the_attempt_as_a_spent_budget_naming_the_pool(
+    gateway: Serving,
+    commit: Callable[[Path, str], str],
+    assignment: Assignment,
+    tmp_path: Path,
+) -> None:
+    tiny = Decimal("0.000001")
+    block = Escalation(to="top-code@1", task_budget_usd=tiny)
+
+    def behave(tree: Path, out: Path) -> int | None:
+        call = sandbox.calls[-1]
+        response = httpx.post(
+            f"http://127.0.0.1:{call['gateway_port']}/v1/messages",
+            json={
+                "model": "claude-opus-5-5",
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+            headers={
+                "Authorization": f"Bearer {call['env']['RELAY_ATTEMPT_TOKEN']}",
+                "anthropic-version": "2023-06-01",
+            },
+            timeout=30,
+        )
+        assert response.status_code == 402, response.text
+        return 1
+
+    sandbox = ScriptedSandbox(behave)
+    worker = worker_with(
+        gateway,
+        commit,
+        tmp_path,
+        sandbox,
+        budget={"escalation_model_usd": tiny},
+        execution={"escalation": block},
+    )
+    top = replace(assignment, route_policy="top-code@1", rung=1)
+    result = worker.work(top)
+    assert result.status is ResultStatus.FAILED
+    assert result.budget_spent
+    assert f"pool:{top.run_id}" in result.summary
+    record = evidence_of(tmp_path, top)
+    assert (record["outcome"], record["refusal_scope"]) == ("out_of_funds", f"pool:{top.run_id}")
+    assert record["rung"] == 1
+
+
+def test_a_rung_above_zero_without_an_escalation_block_is_a_route_error_before_any_sandbox(
+    gateway: Serving,
+    commit: Callable[[Path, str], str],
+    assignment: Assignment,
+    tmp_path: Path,
+) -> None:
+    sandbox = ScriptedSandbox(writes())
+    worker = worker_with(gateway, commit, tmp_path, sandbox)
+    with pytest.raises(RouteError, match="rung 1 has no escalation block"):
+        worker.work(replace(assignment, route_policy="top-code@1", rung=1))
+    assert sandbox.calls == []
