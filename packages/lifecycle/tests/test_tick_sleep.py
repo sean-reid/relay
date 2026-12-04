@@ -2,7 +2,8 @@
 
 from datetime import datetime, timedelta
 
-from records_fixture import move
+from records_fixture import OWNER, damage_run, move
+from relay_domain.control import Wanted
 from relay_domain.lifecycle import AlertKind, HostUpdate, Parked, Sleep, Why
 from relay_domain.states import RunState
 from relay_domain.worker_status import worker_status
@@ -39,7 +40,7 @@ def stopped_tick(rig: Rig, now: datetime | None = None, start: bool = False) -> 
 def test_a_run_parked_as_damaged_starts_nothing_until_its_record_changes(rig: Rig) -> None:
     run_id = rig.submit()
     version = rig.store.records.run(run_id).version
-    at = rig.now - timedelta(days=2)
+    at = rig.now - timedelta(hours=2)
     slept(rig, at, (Parked(run_id=run_id, version=version, why=Why.DAMAGED),))
     found = stopped_tick(rig)
     assert (found["start"], found["parked"], found["reason"]) == (False, 1, "no_work")
@@ -47,6 +48,33 @@ def test_a_run_parked_as_damaged_starts_nothing_until_its_record_changes(rig: Ri
     move(rig.store.records, rig.store.records.run(run_id), RunState.RUNNING)
     found = stopped_tick(rig, start=True)
     assert (found["start"], found["parked"]) == (True, 0)
+
+
+def test_a_damaged_park_ends_after_a_day_and_when_the_owner_acts(rig: Rig) -> None:
+    run_id = rig.submit()
+    version = rig.store.records.run(run_id).version
+    entry = (Parked(run_id=run_id, version=version, why=Why.DAMAGED),)
+    slept(rig, rig.now - timedelta(hours=25), entry)
+    found = stopped_tick(rig, start=True)
+    assert (found["start"], found["parked"]) == (True, 0)
+    slept(rig, rig.now - timedelta(hours=2), entry)
+    assert stopped_tick(rig)["parked"] == 1
+    rig.store.control.request(run_id, Wanted.CANCELLED, OWNER, rig.now - timedelta(minutes=1))
+    found = stopped_tick(rig, start=True)
+    assert (found["start"], found["parked"]) == (True, 0)
+
+
+def test_an_unreadable_run_record_is_named_by_the_listing_and_parked_until_it_is_repaired(
+    rig: Rig,
+) -> None:
+    run_id = rig.submit()
+    damage_run(rig.store.records, run_id)
+    entry = (Parked(run_id=run_id, version=None, why=Why.DAMAGED),)
+    found = stopped_tick(rig, start=True)
+    assert (found["start"], found["damaged"], found["listed"]) == (True, 1, True)
+    slept(rig, rig.now - timedelta(hours=2), entry)
+    found = stopped_tick(rig)
+    assert (found["start"], found["parked"]) == (False, 1)
 
 
 def test_a_failed_host_update_alerts_at_once_and_only_once(rig: Rig) -> None:
@@ -103,7 +131,7 @@ def test_dropped_notices_alert_once_and_clear_on_a_record_with_none(rig: Rig) ->
     assert found["notice"] == "raise dropped_notices"
     (text,) = rig.messages()
     assert "4 notices" in text
-    assert "retryable" in text
+    assert "tried again" in text
     held = rig.alert()
     assert held is not None
     assert held.kind is AlertKind.DROPPED_NOTICES

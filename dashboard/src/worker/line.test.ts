@@ -72,6 +72,9 @@ describe("the worker line", () => {
     expect(workerLine({ ...sleeping, reason: "owner" }, null, NOW)?.text).toBe(
       "Worker is asleep until you act",
     );
+    expect(workerLine({ ...sleeping, reason: "damaged" }, null, NOW)?.text).toBe(
+      "Worker is asleep: a damaged run is parked. It starts again if you cancel that run, it changes, or after a day",
+    );
   });
 
   it("names a wake time as a clock time", () => {

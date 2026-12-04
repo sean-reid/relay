@@ -32,6 +32,9 @@ function waitsForStart(runs: RunItem[] | null, since: string | null): boolean {
 function asleep(status: WorkerStatus, runs: RunItem[] | null, now: number): string {
   if (status.reason === "month") return "Worker is asleep until the month turns";
   if (status.reason === "owner") return "Worker is asleep until you act";
+  if (status.reason === "damaged") {
+    return "Worker is asleep: a damaged run is parked. It starts again if you cancel that run, it changes, or after a day";
+  }
   if (waitsForStart(runs, status.since)) {
     return "Worker is asleep. It starts within about five minutes.";
   }

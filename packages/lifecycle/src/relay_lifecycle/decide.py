@@ -208,7 +208,8 @@ def _without_parked(
 
     A run is judged as of `now` plus `START_AHEAD`, so a wake time or the cap that falls inside
     the lead starts the machine early rather than a tick late. A run parked as damaged is judged
-    by its record's version alone, and a damaged run that entry covers leaves `damaged`.
+    by its record's version, an owner act, and a cap of a day, and a damaged run that entry
+    covers leaves `damaged`.
     """
     if sleep is None:
         return views, 0
@@ -219,12 +220,12 @@ def _without_parked(
         entry = parked.get(stored.run_id)
         if (
             entry is not None
-            and (entry.why is Why.DAMAGED or stored.run_id in acts)
+            and stored.run_id in acts
             and still_parked(
                 entry,
                 sleep,
                 run_version=stored.version,
-                newest_owner_act=acts.get(stored.run_id),
+                newest_owner_act=acts[stored.run_id],
                 now=ahead,
                 cap=PARK_CAP,
             )
@@ -234,22 +235,29 @@ def _without_parked(
     damaged = tuple(
         run_id
         for run_id in views.damaged
-        if not _damaged_parked(parked.get(run_id), sleep, views, run_id, ahead)
+        if not _damaged_parked(parked.get(run_id), sleep, views, acts, run_id, ahead)
     )
     count = len(views.views) - len(kept) + len(views.damaged) - len(damaged)
     return replace(views, views=tuple(kept), damaged=damaged), count
 
 
 def _damaged_parked(
-    entry: Parked | None, sleep: Sleep, views: StoreViews, run_id: str, now: datetime
+    entry: Parked | None,
+    sleep: Sleep,
+    views: StoreViews,
+    acts: Mapping[str, datetime | None],
+    run_id: str,
+    now: datetime,
 ) -> bool:
     if entry is None or entry.why is not Why.DAMAGED or run_id not in views.damaged_versions:
+        return False
+    if run_id not in acts:
         return False
     return still_parked(
         entry,
         sleep,
         run_version=views.damaged_versions[run_id],
-        newest_owner_act=None,
+        newest_owner_act=acts[run_id],
         now=now,
         cap=PARK_CAP,
     )
@@ -311,6 +319,7 @@ def _from_sleep(record: LifecycleRecord | None, held: Alert | None) -> Notice | 
         key = f"{FROM_SLEEP}{stamp}:{'.'.join(codes)}"
         if held is not None and (held.key == key or (after_two and codes == ["unknown"])):
             return None
+        # An older machine refuses this kind, so it is written only for a record that carries a count.
         kind = AlertKind.DROPPED_NOTICES if found[0][0] == "drop" else AlertKind.UPDATE_FAILED
         text = " ".join(sentence for _, sentence in found)
         return Raise(kind, key, f"{text} Slept {_stamp(sleep.slept_at)}.")
@@ -356,8 +365,9 @@ def _problems(sleep: Sleep, twice: bool) -> list[tuple[str, str]]:
         found.append(
             (
                 "drop",
-                f"relay worker gave up sending {noun} to your phone before it slept. They stay "
-                "retryable: the next time the loop runs it tries them once more.",
+                f"relay worker did not get {noun} to your phone before it slept. It gave up after "
+                "repeated failures or the notification service refused them. The ones it gave "
+                "up on are tried again the next time the loop runs.",
             )
         )
     return found

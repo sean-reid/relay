@@ -14,7 +14,7 @@ from relay_domain.base import Contract
 from relay_domain.control import StoreControl
 from relay_domain.events import UtcDatetime
 from relay_domain.held import stored_month
-from relay_domain.lifecycle import AlertKind, LifecycleRecord, Stopped
+from relay_domain.lifecycle import AlertKind, LifecycleRecord, Stopped, Why
 
 BEAT_FRESH = timedelta(minutes=3)
 
@@ -30,6 +30,7 @@ class SleepReason(StrEnum):
     IDLE = "idle"
     MONTH = "month"
     OWNER = "owner"
+    DAMAGED = "damaged"
 
 
 class WorkerAlert(Contract):
@@ -121,13 +122,17 @@ def _alert(record: LifecycleRecord) -> WorkerAlert:
 
 
 def _reason(record: LifecycleRecord, control: StoreControl | None, now: datetime) -> SleepReason:
-    """`month` while the store is held for the month's limit, `owner` when the loop named no
-    wake time and left runs parked or the store is held, else `idle`."""
+    """`month` while the store is held for the month's limit, `damaged` when the loop named no
+    wake time and every run it left parked is damaged, `owner` when it named none and left other
+    runs parked or the store is held, else `idle`."""
     sleep = record.sleep
     assert sleep is not None
     if stored_month(control).holding(now):
         return SleepReason.MONTH
     held = control is None or control.paused
+    damaged = bool(sleep.parked) and all(entry.why is Why.DAMAGED for entry in sleep.parked)
+    if sleep.wake_at is None and damaged and not held:
+        return SleepReason.DAMAGED
     if sleep.wake_at is None and (sleep.parked or held):
         return SleepReason.OWNER
     return SleepReason.IDLE

@@ -8,9 +8,9 @@ that cannot be read counts as an act now, so the machine starts and the loop rep
 from datetime import datetime
 
 from relay_domain.events import ActorKind
-from relay_domain.lifecycle import Sleep, Why
+from relay_domain.lifecycle import Sleep
 from relay_store.control import ControlRecords
-from relay_store.errors import StoreError, StoreUnavailableError
+from relay_store.errors import DamagedRecordError, StoreError, StoreUnavailableError
 from relay_store.records import Records
 from relay_store.work_view import StoreViews
 
@@ -24,11 +24,12 @@ def newest_owner_acts(
 ) -> dict[str, datetime | None]:
     """The time of the owner's latest act on each live run the sleep record parked.
 
-    A run with no act maps to None. Runs not parked are left out, and so are runs parked as
-    damaged: only a change to the stored run ends that park.
+    A run with no act maps to None. Runs not parked are left out. A damaged run counts when its
+    record is listed or is named among the damaged, so an act on it ends its park.
     """
-    parked = {entry.run_id for entry in sleep.parked if entry.why is not Why.DAMAGED}
-    wanted = [stored.run_id for stored in views.views if stored.run_id in parked]
+    parked = {entry.run_id for entry in sleep.parked}
+    named = [stored.run_id for stored in views.views] + list(views.damaged)
+    wanted = [run_id for run_id in named if run_id in parked]
     if not wanted:
         return {}
     everywhere = _store_act(control, now)
@@ -52,7 +53,10 @@ def _run_act(
 ) -> datetime | None:
     try:
         times: list[datetime] = []
-        asked = control.control(run_id)
+        try:
+            asked = control.control(run_id)
+        except DamagedRecordError:
+            asked = None
         if asked is not None:
             times.append(asked.requested_at)
         if records.damaged_questions(run_id):

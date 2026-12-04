@@ -1,6 +1,6 @@
 """What `decide` does with a damaged park and with what a sleep record reports."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from decide_fixture import (
@@ -25,7 +25,9 @@ from relay_store.work_view import StoreViews
 DAMAGED = parked(why=Why.DAMAGED)
 
 
-def stopped(found: StoreViews, slept: Sleep, acts: dict[str, None] | None = None) -> Decision:
+def stopped(
+    found: StoreViews, slept: Sleep, acts: dict[str, datetime | None] | None = None
+) -> Decision:
     return decide(STOPPED, record(slept), found, acts or {}, LIMIT, NOW)
 
 
@@ -33,53 +35,63 @@ def tell(record_: LifecycleRecord) -> object:
     return decide(STOPPED, record_, views(), {}, LIMIT, NOW).notice
 
 
-def test_a_run_parked_as_damaged_is_not_work_and_needs_no_owner_act_entry() -> None:
-    found = stopped(views(stored(version=3)), sleep((DAMAGED,)))
+NONE: dict[str, datetime | None] = {RUN: None}
+
+
+def test_a_run_parked_as_damaged_is_not_work() -> None:
+    found = stopped(views(stored(version=3)), sleep((DAMAGED,)), NONE)
     assert (found.start, found.reason, found.parked) == (False, Reason.NO_WORK, 1)
 
 
-def test_a_damaged_park_has_no_wake_time_and_no_cap() -> None:
-    long_ago = NOW - 10 * timedelta(hours=1)
-    slept = sleep((DAMAGED,), wake_at=None, slept_at=long_ago)
-    assert not stopped(views(stored(version=3)), slept).start
+def test_a_damaged_park_ignores_the_wake_time_and_the_hour_cap_and_ends_after_a_day() -> None:
+    soon = sleep((DAMAGED,), wake_at=NOW + timedelta(minutes=1), slept_at=NOW - timedelta(hours=23))
+    assert not stopped(views(stored(version=3)), soon, NONE).start
+    late = sleep((DAMAGED,), wake_at=None, slept_at=NOW - timedelta(hours=25))
+    assert stopped(views(stored(version=3)), late, NONE).start
 
 
 def test_a_park_of_another_reason_still_ends_at_the_cap() -> None:
     long_ago = NOW - 10 * timedelta(hours=1)
     slept = sleep((parked(),), wake_at=None, slept_at=long_ago)
-    assert stopped(views(stored(version=3)), slept, {RUN: None}).start
+    assert stopped(views(stored(version=3)), slept, NONE).start
 
 
 def test_a_changed_record_ends_a_damaged_park() -> None:
-    found = stopped(views(stored(version=4)), sleep((DAMAGED,)))
+    found = stopped(views(stored(version=4)), sleep((DAMAGED,)), NONE)
     assert (found.start, found.reason) == (True, Reason.WORK)
 
 
-def test_an_owner_act_does_not_end_a_damaged_park() -> None:
-    acts: dict[str, object] = {RUN: NOW}
-    found = decide(STOPPED, record(sleep((DAMAGED,))), views(stored()), acts, LIMIT, NOW)  # type: ignore[arg-type]
-    assert not found.start
+def test_an_owner_act_ends_a_damaged_park() -> None:
+    slept = sleep((DAMAGED,))
+    assert stopped(views(stored()), slept, {RUN: SLEPT - timedelta(minutes=1)}).start is False
+    assert stopped(views(stored()), slept, {RUN: SLEPT}).start
+    damaged = views(damaged=(RUN,), damaged_versions={RUN: 3})
+    assert stopped(damaged, slept, {RUN: SLEPT}).start
+
+
+def test_a_damaged_run_with_no_act_entry_counts_as_acted_on() -> None:
+    assert stopped(views(stored(version=3)), sleep((DAMAGED,)), {}).start
 
 
 def test_a_damaged_run_the_entry_covers_is_not_work() -> None:
-    found = stopped(views(damaged=(RUN,), damaged_versions={RUN: 3}), sleep((DAMAGED,)))
+    found = stopped(views(damaged=(RUN,), damaged_versions={RUN: 3}), sleep((DAMAGED,)), NONE)
     assert (found.start, found.parked) == (False, 1)
 
 
 def test_a_damaged_run_at_another_version_is_work() -> None:
-    found = stopped(views(damaged=(RUN,), damaged_versions={RUN: 4}), sleep((DAMAGED,)))
+    found = stopped(views(damaged=(RUN,), damaged_versions={RUN: 4}), sleep((DAMAGED,)), NONE)
     assert found.start
 
 
 def test_a_record_that_could_not_be_read_is_covered_until_it_can() -> None:
     entry = (parked(version=None, why=Why.DAMAGED),)
     unread = views(damaged=(RUN,), damaged_versions={RUN: None})
-    assert not stopped(unread, sleep(entry)).start
-    assert stopped(views(stored(version=5)), sleep(entry)).start
+    assert not stopped(unread, sleep(entry), NONE).start
+    assert stopped(views(stored(version=5)), sleep(entry), NONE).start
 
 
 def test_a_park_for_backoff_does_not_cover_a_damaged_run() -> None:
-    found = stopped(views(damaged=(RUN,), damaged_versions={RUN: 3}), sleep((parked(),)))
+    found = stopped(views(damaged=(RUN,), damaged_versions={RUN: 3}), sleep((parked(),)), NONE)
     assert found.start
 
 
@@ -152,7 +164,8 @@ def test_dropped_notices_alert_once_with_the_count_and_clear_when_a_record_has_n
     assert isinstance(notice, Raise)
     assert notice.kind is AlertKind.DROPPED_NOTICES
     assert "3 notices" in notice.text
-    assert "retryable" in notice.text
+    assert "tried again" in notice.text
+    assert "refused" in notice.text
     held = alert(notice.kind, notice.key)
     assert tell(record(slept, alert=held)) is None
     assert isinstance(tell(record(sleep(), alert=held)), Clear)
@@ -178,3 +191,14 @@ def test_old_sleep_records_without_the_new_fields_load() -> None:
     assert Sleep.model_validate(old).dropped_notices == 0
     assert "dropped_notices" not in sleep().model_dump_json()
     assert '"dropped_notices":2' in sleep(dropped=2).model_dump_json()
+
+
+@pytest.mark.parametrize("update", list(HostUpdate))
+@pytest.mark.parametrize("held", [(), (DAMAGED,), (parked(),)])
+def test_the_dropped_notices_kind_is_only_written_for_a_record_that_carries_the_count(
+    update: HostUpdate, held: tuple[object, ...]
+) -> None:
+    quiet = tell(record(sleep(held, host_update=update)))  # type: ignore[arg-type]
+    assert not (isinstance(quiet, Raise) and quiet.kind is AlertKind.DROPPED_NOTICES)
+    loud = tell(record(sleep(held, host_update=update, dropped=1)))  # type: ignore[arg-type]
+    assert isinstance(loud, Raise)

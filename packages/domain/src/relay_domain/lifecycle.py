@@ -16,6 +16,7 @@ from relay_domain.money import Usd
 
 PARKED_LIMIT = 500
 DROPPED_LIMIT = 1_000_000
+DAMAGED_CAP = timedelta(hours=24)
 SILENT_KEY = "update_unknown_once:"
 RUN_ID_LENGTH = 64
 HOST_PATTERN = r"^[A-Za-z0-9_-]{1,63}$"
@@ -144,9 +145,10 @@ def still_parked(
 ) -> bool:
     """Whether the starter treats `parked` as nothing to do.
 
-    A damaged run stays parked while the run is at the recorded version and `now` is not before
-    the sleep: no owner act, wake time, or cap ends it, only a change to the stored run. Any
-    other run stays parked only while all hold: the run is at the recorded version, no owner act for it
+    A damaged run stays parked while the run is at the recorded version, no owner act for it is
+    at or after the sleep, and `now` is at or after the sleep and before the sleep plus
+    `DAMAGED_CAP`; its wake time is not looked at, and `cap` does not apply. Any other run stays
+    parked only while all hold: the run is at the recorded version, no owner act for it
     is at or after the sleep, `now` is at or after the sleep and before `wake_at` when there is
     one, and `now` is before the sleep plus `cap`. Every boundary errs toward starting the
     machine: an act at the sleep, a `now` at `wake_at` or at the cap, and a `now` before the
@@ -158,7 +160,11 @@ def still_parked(
     if cap <= timedelta(0):
         raise ValueError("cap must be more than zero")
     if parked.why is Why.DAMAGED:
-        return run_version == parked.version and sleep.slept_at <= now
+        return (
+            run_version == parked.version
+            and (newest_owner_act is None or newest_owner_act < sleep.slept_at)
+            and sleep.slept_at <= now < sleep.slept_at + DAMAGED_CAP
+        )
     return (
         run_version == parked.version
         and (newest_owner_act is None or newest_owner_act < sleep.slept_at)
