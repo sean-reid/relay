@@ -58,8 +58,8 @@ def test_an_attempt_runs_and_is_recorded_on_its_policys_model(
 ) -> None:
     model, effort, _, _ = TABLE[policy]
     sandbox = ScriptedSandbox(writes())
-    task = assignment.task.model_copy(update={"route_policy": policy})
-    tiered = replace(assignment, task=task)
+    assert assignment.task.route_policy != policy
+    tiered = replace(assignment, route_policy=policy, rung=1)
     make_worker(sandbox).work(tiered)
 
     (call,) = sandbox.calls
@@ -67,6 +67,18 @@ def test_an_attempt_runs_and_is_recorded_on_its_policys_model(
     assert (sent.model, sent.effort) == (model, effort)
     record = evidence_of(tmp_path, tiered)
     assert (record["model"], record["effort"]) == (model, effort)
+
+
+def test_the_route_follows_the_assignment_not_the_manifest_task(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    sandbox = ScriptedSandbox(writes())
+    assert assignment.task.route_policy != "small-code@1"
+    routes = {policy: route for policy, route in DEFAULT_ROUTES.items() if policy != "small-code@1"}
+    worker = make_worker(sandbox, routes=routes)
+    with pytest.raises(RouteError, match="no route for policy small-code@1"):
+        worker.work(replace(assignment, route_policy="small-code@1"))
+    assert sandbox.calls == []
 
 
 def test_a_route_asking_more_output_than_the_model_allows_stops_the_start(

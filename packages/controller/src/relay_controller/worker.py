@@ -32,6 +32,8 @@ class Assignment:
     task: Task
     attempt_id: str
     number: int
+    route_policy: str
+    rung: int
     base_commit: str
     tree: Path
     brief: str
