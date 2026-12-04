@@ -86,9 +86,10 @@ def tick(
 
     The order is read, decide, recover a hung machine, start, then alert, all inside one
     deadline (`TICK_SECONDS`). A failure of the store ends in an incomplete reading, so a
-    stopped machine still starts, and is raised once the start call was made. A failure to describe the instance, or too little time
-    left to read the store, starts nothing and is raised at once. A start or an alert that the
-    deadline cuts off is raised after the facts are logged; the next tick repeats it.
+    stopped machine still starts, and is raised once the start call was made. A failure to
+    describe the instance, or too little time left to read the store, starts nothing and is
+    raised at once. A start or an alert that the deadline cuts off is raised after the facts are
+    logged; the next tick repeats it.
     """
     with tick_budget():
         return _tick(environ, aws, store, now, source)
