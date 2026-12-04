@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 from generic_support import generic_box as generic_box
 from generic_support import run, tree_of
+from go_support import GO, toy_files
+from go_support import go_box as go_box
 
 from relay_controller.container import PATH, DockerSandbox, RefusedError
 from relay_controller.dockerio import available
@@ -36,6 +38,7 @@ TREE = {
     "bad_claims.json": BAD_CLAIMS,
     "T.lean": LEAN_FILE,
     ".git": "gitdir: /elsewhere\n",
+    **toy_files("gotoy"),
 }
 STATVFS = "import os,sys; s=os.statvfs(sys.argv[1]); print(s.f_blocks*s.f_frsize)"
 NO_NETWORK = """
@@ -64,6 +67,21 @@ SHELL_TOOLS = """
 for tool in python pytest; do command -v $tool; done
 for tool in gcc g++ cc make git pandoc relay-doc lean lake; do no command -v $tool; done
 """
+GO_TOOLS = """
+for tool in go gofmt python; do command -v $tool; done
+for tool in gcc g++ cc make git pandoc pytest relay-doc lean lake; do no command -v $tool; done
+go version | grep -q 'go1.27.4 '
+cd gotoy
+go build ./...
+go test -count=1 ./...
+test "$(go env CGO_ENABLED)" = 0
+no go test -race ./...
+test -d /tmp/go-build
+no go get example.test/other@v0.1.0
+printf 'package toy\n\nimport _ "example.test/missing"\n' > extra.go
+no go build ./...
+rm extra.go
+"""
 LEAN_TOOLS = """
 for tool in lean python pytest; do command -v $tool; done
 for tool in gcc g++ cc make git pandoc relay-doc lake leanc; do no command -v $tool; done
@@ -81,6 +99,8 @@ def size(text: str) -> int:
 def layout(name: str) -> str:
     """Shell that fails unless the sandbox has the sizes, memory and layout its note states."""
     spec = ENVIRONMENTS[name]
+    variables = "".join(f'test "$(printenv {k})" = "{v}"\n' for k, v in spec.env.items())
+    pytest = "pytest -q -p no:cacheprovider t_ok.py >/dev/null\n" if "pytest" in spec.note else ""
     return f"""
 test "$PATH" = {PATH}
 test "$(python -c '{STATVFS}' /tmp)" = {size(spec.tmp_size)}
@@ -92,8 +112,7 @@ no touch /usr/local/bin/unwritable
 echo kept > /work/kept.txt && echo kept > /tmp/kept.txt && echo kept > "$HOME/kept.txt"
 test ! -e /work/.git
 python -c "import sys; assert sys.version_info[:2] == (3, 12)"
-pytest -q -p no:cacheprovider t_ok.py >/dev/null
-"""
+{variables}{pytest}"""
 
 
 def check(box: DockerSandbox, name: str, script: str, tmp_path: Path) -> None:
@@ -124,6 +143,10 @@ def test_a_git_directory_left_in_the_tree_is_refused(
 ) -> None:
     with pytest.raises(RefusedError, match="repository entry"):
         run(generic_box, tree_of(tmp_path, {"a.txt": "a\n"}), "git init -q", tmp_path)
+
+
+def test_the_go_note_is_true_of_its_sandbox(go_box: DockerSandbox, tmp_path: Path) -> None:
+    check(go_box, GO, GO_TOOLS, tmp_path)
 
 
 @pytest.mark.lean_image

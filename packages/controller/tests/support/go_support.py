@@ -50,3 +50,13 @@ def toy_tree(tmp_path: Path) -> Path:
     root = tmp_path / "tree"
     shutil.copytree(TOY / "tree", root)
     return root
+
+
+def toy_files(prefix: str) -> dict[str, str]:
+    """The toy module's files by path under `prefix`, for a tree built from text."""
+    root = TOY / "tree"
+    return {
+        f"{prefix}/{path.relative_to(root).as_posix()}": path.read_text()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
