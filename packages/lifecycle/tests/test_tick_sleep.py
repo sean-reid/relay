@@ -1,13 +1,19 @@
 """A whole tick over a real store: a damaged park, and the alerts a sleep record calls for."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
-from records_fixture import OWNER, damage_run, move
+from control_fixture import damage_store_control
+
+from records_fixture import OWNER, damage, damage_run, make_task, move
 from relay_domain.control import Wanted
 from relay_domain.lifecycle import AlertKind, HostUpdate, Parked, Sleep, Why
-from relay_domain.states import RunState
+from relay_domain.questions import AskedQuestion, Asker, QuestionKind, raised
+from relay_domain.states import RunState, TaskState
+from relay_domain.work import MONTH_ACTOR
 from relay_domain.worker_status import worker_status
 from rig_fixture import Rig
+
+T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 
 
 def slept(rig: Rig, at: datetime, parked: tuple[Parked, ...] = (), **fields: object) -> Sleep:
@@ -62,6 +68,70 @@ def test_a_damaged_park_ends_after_a_day_and_when_the_owner_acts(rig: Rig) -> No
     rig.store.control.request(run_id, Wanted.CANCELLED, OWNER, rig.now - timedelta(minutes=1))
     found = stopped_tick(rig, start=True)
     assert (found["start"], found["parked"]) == (True, 0)
+
+
+def with_damaged_question(rig: Rig) -> tuple[str, int]:
+    run_id = rig.submit()
+    records = rig.store.records
+    task = make_task(records, run_id)
+    ready = move(records, task, TaskState.READY)
+    move(records, ready, TaskState.BLOCKED, 2)
+    question = raised(
+        AskedQuestion(kind=QuestionKind.OTHER, text="Which one?", choices=("A", "B")),
+        run_id=run_id,
+        task_id=task.task_id,
+        attempt_id=f"{task.task_id}-1",
+        number=1,
+        position=1,
+        asked_by=Asker.WORKER,
+        at=T0,
+    )
+    records.ask([question])
+    damage(records, question)
+    assert records.damaged_questions(run_id)
+    return run_id, records.run(run_id).version
+
+
+def test_a_damaged_question_is_not_an_act_on_a_run_parked_as_damaged(rig: Rig) -> None:
+    run_id, version = with_damaged_question(rig)
+    slept(
+        rig,
+        rig.now - timedelta(hours=2),
+        (Parked(run_id=run_id, version=version, why=Why.DAMAGED),),
+    )
+    for minutes in (0, 5, 10):
+        found = stopped_tick(rig, rig.now + timedelta(minutes=minutes))
+        assert (found["start"], found["parked"]) == (False, 1)
+    cancel = rig.now - timedelta(minutes=1)
+    rig.store.control.request(run_id, Wanted.CANCELLED, OWNER, cancel)
+    assert stopped_tick(rig, start=True)["start"] is True
+
+
+def test_a_damaged_question_is_still_an_act_on_a_run_parked_for_another_reason(rig: Rig) -> None:
+    run_id, version = with_damaged_question(rig)
+    slept(
+        rig,
+        rig.now - timedelta(minutes=30),
+        (Parked(run_id=run_id, version=version, why=Why.HOLD),),
+    )
+    assert stopped_tick(rig, start=True)["start"] is True
+
+
+def test_a_damaged_store_wide_record_does_not_end_a_damaged_park(
+    rig: Rig,
+) -> None:
+    run_id = rig.submit()
+    version = rig.store.records.run(run_id).version
+    rig.store.control.set_store(True, MONTH_ACTOR, T0)
+    rig.store.control.set_store(False, MONTH_ACTOR, T0 + timedelta(minutes=1))
+    damage_store_control(rig.store.records)
+    slept(
+        rig,
+        rig.now - timedelta(hours=2),
+        (Parked(run_id=run_id, version=version, why=Why.DAMAGED),),
+    )
+    for minutes in (0, 5):
+        assert stopped_tick(rig, rig.now + timedelta(minutes=minutes))["start"] is False
 
 
 def test_an_unreadable_run_record_is_named_by_the_listing_and_parked_until_it_is_repaired(
