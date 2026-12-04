@@ -37,6 +37,9 @@ from relay_store.tally import Tally
 
 HOLDER = "local-worker"
 HELD = (TaskState.RUNNING, TaskState.VERIFYING)
+FINISHED = (TaskState.ACCEPTED, TaskState.FAILED, TaskState.CANCELLED)
+POOL_SPENT = "the escalation pool is spent"
+POOL_UNREADABLE = "the escalation pool could not be read"
 
 
 class ControllerError(Exception):
@@ -314,17 +317,33 @@ class Session:
             return None
         return None if found.to == self.manifest.task(record.task_id).route_policy else found
 
-    def _pool_has_room(self, found: Escalation) -> bool:
-        """Whether what every rung 1 attempt of the run settled, plus one whole escalated task
-        budget, fits in the escalation pool."""
+    def _pool_short(self, found: Escalation) -> str | None:
+        """Why the escalation pool cannot pay for one more escalated task, or None when it can.
+
+        Each task with a rung 1 attempt, or on rung 1, commits a whole escalated budget while it
+        is not finished, and the smaller of that budget and what its rung 1 attempts used once it
+        is. A cost that cannot be read leaves no room.
+        """
         pool = self.manifest.budget.escalation_model_usd
-        settled = sum(
-            self.tally.settled.get(attempt.attempt_id, 0)
-            for task in self.manifest.tasks
-            for attempt in self.records.attempts(self.run_id, task.id)
-            if attempt.rung > 0
-        )
-        return pool is not None and settled + to_nanos(found.task_budget_usd) <= to_nanos(pool)
+        if self.tally.problem is not None:
+            return POOL_UNREADABLE
+        if pool is None:
+            return POOL_SPENT
+        budget = to_nanos(found.task_budget_usd)
+        committed = 0
+        for task in self.manifest.tasks:
+            held = [a for a in self.records.attempts(self.run_id, task.id) if a.rung > 0]
+            state = self.tally.tasks[task.id].state
+            if not held and self.tally.tasks[task.id].rung == 0:
+                continue
+            if state not in FINISHED:
+                committed += budget
+                continue
+            spent = [self.tally.spent(attempt) for attempt in held]
+            if any(each is None for each in spent):
+                return POOL_UNREADABLE
+            committed += min(budget, sum(each or 0 for each in spent))
+        return None if committed + budget <= to_nanos(pool) else POOL_SPENT
 
     def _route_policy(self, record: TaskRecord, task: Task) -> str:
         found = self.manifest.execution.escalation
@@ -346,14 +365,15 @@ class Session:
             self._move(record, TaskState.READY, f"retrying: {detail}", semantic_attempts=used)
             return
         found = self._escalation(record)
-        if found is not None and self._pool_has_room(found):
+        short = None if found is None else self._pool_short(found)
+        if found is not None and short is None:
             self._escalate(
                 record, found, f"attempt {used} of {used} allowed was turned down: {detail}"
             )
             return
-        spent = "; the escalation pool is spent" if found is not None else ""
+        why = f"; {short}" if short else ""
         reason = (
-            f"attempt {used} of {used} allowed was turned down{self._ran(record)}{spent}: {detail}"
+            f"attempt {used} of {used} allowed was turned down{self._ran(record)}{why}: {detail}"
         )
         self._move(record, TaskState.FAILED, reason, semantic_attempts=used, blocker=reason)
 

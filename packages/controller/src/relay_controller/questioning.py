@@ -5,7 +5,6 @@ from relay_controller.held import deadline_with
 from relay_controller.questions import (
     DROPPED,
     ESCALATED_REPEAT,
-    POOL_SPENT,
     STOPPED_CLOSED,
     STOPPED_CLOSER,
     ask,
@@ -80,12 +79,13 @@ class Questioning(Session):
         latest = attempts[-1]
         reason = f"attempt {latest.number} failed what attempt {earlier.number} did"
         found = self._escalation(record)
-        if found is not None and self._pool_has_room(found):
+        short = None if found is None else self._pool_short(found)
+        if found is not None and short is None:
             self._escalate(record, found, reason)
             return
         held = self._held(record.task_id)
         if not any(question.pending for question in held):
-            note = ESCALATED_REPEAT if record.rung else POOL_SPENT if found is not None else ""
+            note = ESCALATED_REPEAT if record.rung else f"{short.capitalize()}." if short else ""
             self._ask([stuck_question(record, earlier, latest, held, self.clock(), note)])
         self._move(record, TaskState.BLOCKED, reason, semantic_attempts=used, blocker=reason)
 

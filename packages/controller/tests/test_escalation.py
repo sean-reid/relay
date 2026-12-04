@@ -12,7 +12,7 @@ from slice_support import GOOD, OWNER, T0, altered, init_repo, submit_local_slic
 
 from bundle_fixture import seam
 from relay_controller.local import carry
-from relay_controller.questions import ESCALATED_REPEAT, POOL_SPENT
+from relay_controller.questions import ESCALATED_REPEAT
 from relay_controller.scripted import ScriptedWorker, Step
 from relay_controller.session import Session
 from relay_controller.worker import Assignment, AttemptHeldError
@@ -21,7 +21,7 @@ from relay_domain.money import format_usd, from_nanos
 from relay_domain.questions import STOP, QuestionKind
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import AttemptState, RunState, TaskState
-from relay_store.evidence import FileEvidence
+from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence
 from relay_store.local import LocalStore
 
 GAVE_UP = Step(status=ResultStatus.FAILED, summary="could not do it")
@@ -40,14 +40,15 @@ class Played(ScriptedWorker):
         store: LocalStore,
         seen: list[Assignment],
         spend: int,
+        record: str = "final",
     ) -> None:
         super().__init__(script, commit)
-        self.store, self.seen, self.spend = store, seen, spend
+        self.store, self.seen, self.spend, self.record = store, seen, spend, record
 
     def work(self, assignment: Assignment) -> TaskResult:
         self.seen.append(assignment)
         result = super().work(assignment)
-        if assignment.rung and self.spend:
+        if assignment.rung:
             item = Evidence(
                 run_id=assignment.run_id,
                 task_id=assignment.task.id,
@@ -59,14 +60,13 @@ class Played(ScriptedWorker):
                 max_output_tokens=1,
                 max_turns=1,
                 outcome="candidate",
+                detail=PROVISIONAL_DETAIL if self.record == "provisional" else "",
                 ledger_nanos=self.spend,
                 ledger_usd=format_usd(from_nanos(self.spend)),
             )
+            data = b"{damaged" if self.record == "damaged" else item.model_dump_json().encode()
             FileEvidence(self.store.scratch).write(
-                assignment.run_id,
-                assignment.task.id,
-                assignment.attempt_id,
-                item.model_dump_json().encode(),
+                assignment.run_id, assignment.task.id, assignment.attempt_id, data
             )
         return result
 
@@ -106,11 +106,13 @@ class Scene:
         self.clock = ticks()
         self.seen: list[Assignment] = []
 
-    def carry(self, script: Any, spend: int = 0, **options: Any) -> Any:
+    def carry(self, script: Any, spend: int = 0, record: str = "final", **options: Any) -> Any:
         return carry(
             *seam(self.store),
             self.run_id,
-            lambda workspace: Played(script, workspace.commit_all, self.store, self.seen, spend),
+            lambda workspace: Played(
+                script, workspace.commit_all, self.store, self.seen, spend, record
+            ),
             self.clock,
             **options,
         )
@@ -174,7 +176,7 @@ def test_a_task_that_used_up_its_attempts_escalates_and_the_dearer_attempt_is_ac
 def test_a_task_the_pool_cannot_pay_for_keeps_to_its_own_limit_and_says_why(
     scene: Callable[..., Scene],
 ) -> None:
-    run = scene(only_api=False, attempts=2)
+    run = scene(only_api=False, attempts=2, pool="23.00")
     script = altered(api=(GAVE_UP, GAVE_UP, API_OK), cli=(GAVE_UP, GAVE_UP, GOOD.tasks["cli"][0]))
     assert run.carry(script, spend=13 * USD).state is RunState.INCOMPLETE
     assert run.task("api").state is TaskState.ACCEPTED
@@ -186,19 +188,93 @@ def test_a_task_the_pool_cannot_pay_for_keeps_to_its_own_limit_and_says_why(
 
 
 @pytest.mark.parametrize(
-    ("earlier", "escalates"),
-    [(12 * USD, True), (12 * USD + 10_000_000, False)],
+    ("pool", "escalates"),
+    [("24.00", True), ("23.99", False)],
     ids=["exactly enough", "one cent short"],
 )
-def test_the_pool_must_hold_one_whole_escalated_budget_after_what_earlier_tasks_settled(
-    scene: Callable[..., Scene], earlier: int, escalates: bool
+def test_the_pool_must_hold_one_whole_escalated_budget_beside_what_earlier_tasks_used(
+    scene: Callable[..., Scene], pool: str, escalates: bool
 ) -> None:
-    run = scene(only_api=False, pool="24.00")
+    run = scene(only_api=False, pool=pool)
     script = altered(api=(GAVE_UP, GAVE_UP, API_OK), cli=(GAVE_UP, GAVE_UP, GOOD.tasks["cli"][0]))
-    run.carry(script, spend=earlier)
+    run.carry(script, spend=12 * USD)
     assert run.task("api").rung == 1
     assert (run.task("cli").rung == 1) is escalates
     assert (run.task("cli").state is TaskState.ACCEPTED) is escalates
+
+
+@pytest.mark.parametrize(
+    ("spent", "escalates"), [(1 * USD, True), (6 * USD, True), (7 * USD, False)]
+)
+def test_a_finished_dearer_task_commits_only_what_it_used(
+    scene: Callable[..., Scene], spent: int, escalates: bool
+) -> None:
+    run = scene(only_api=False, pool="18.00")
+    script = altered(api=(GAVE_UP, GAVE_UP, API_OK), cli=(GAVE_UP, GAVE_UP, GOOD.tasks["cli"][0]))
+    run.carry(script, spend=spent)
+    assert (run.task("cli").rung == 1) is escalates
+
+
+def test_a_dearer_task_still_waiting_commits_its_whole_budget(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(only_api=False, limit=3, attempts=3, pool="18.00")
+    cli_ok = GOOD.tasks["cli"][0]
+    script = altered(api=(WRONG, WRONG, WRONG), cli=(GAVE_UP, GAVE_UP, GAVE_UP, cli_ok))
+    assert run.carry(script).state is RunState.NEEDS_INPUT
+    assert (run.task("api").state, run.task("api").rung) == (TaskState.BLOCKED, 1)
+    cli = run.task("cli")
+    assert (cli.state, cli.rung) == (TaskState.FAILED, 0)
+    assert "; the escalation pool is spent: " in cli.blocker
+
+
+def test_a_dearer_task_still_waiting_leaves_room_when_the_pool_holds_both(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(only_api=False, limit=3, attempts=3, pool="24.00")
+    cli_ok = GOOD.tasks["cli"][0]
+    script = altered(api=(WRONG, WRONG, WRONG), cli=(GAVE_UP, GAVE_UP, GAVE_UP, cli_ok))
+    run.carry(script)
+    assert (run.task("cli").state, run.task("cli").rung) == (TaskState.ACCEPTED, 1)
+
+
+@pytest.mark.parametrize("record", ["provisional", "damaged"])
+def test_a_dearer_attempt_whose_cost_cannot_be_read_blocks_a_second_escalation(
+    scene: Callable[..., Scene], record: str
+) -> None:
+    run = scene(only_api=False, pool="48.00")
+    script = altered(api=(GAVE_UP, GAVE_UP, API_OK), cli=(GAVE_UP, GAVE_UP, GOOD.tasks["cli"][0]))
+    run.carry(script, spend=USD, record=record)
+    assert run.task("api").state is TaskState.ACCEPTED
+    cli = run.task("cli")
+    assert (cli.state, cli.rung) == (TaskState.FAILED, 0)
+    assert "; the escalation pool could not be read: " in cli.blocker
+    assert "is spent" not in cli.blocker
+
+
+def test_evidence_the_tally_could_not_read_leaves_no_room_to_escalate(
+    scene: Callable[..., Scene], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*args: Any) -> Any:
+        raise OSError("the evidence store did not answer")
+
+    monkeypatch.setattr("relay_store.tally.settled_nanos", unreadable)
+    run = scene()
+    run.carry(altered(api=(GAVE_UP, GAVE_UP, API_OK)))
+    task = run.task()
+    assert (task.state, task.rung) == (TaskState.FAILED, 0)
+    assert "; the escalation pool could not be read: " in task.blocker
+
+
+def test_an_unreadable_pool_asks_instead_of_escalating_a_repeated_failure(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(only_api=False, limit=3, pool="48.00")
+    cli_wrong = (write("cli/main.txt", ""), write("cli/main.txt", ""))
+    script = altered(api=(GAVE_UP, GAVE_UP, GAVE_UP, API_OK), cli=cli_wrong)
+    assert run.carry(script, spend=USD, record="damaged").state is RunState.NEEDS_INPUT
+    (question,) = run.store.questions(run.run_id)
+    assert "The escalation pool could not be read." in question.text
 
 
 def test_two_tasks_escalate_while_the_pool_has_room_and_both_dearer_attempts_are_accepted(
@@ -230,7 +306,7 @@ def test_a_repeated_failure_with_the_pool_spent_asks_and_says_so(
     assert run.carry(script, spend=13 * USD).state is RunState.NEEDS_INPUT
     (question,) = run.store.questions(run.run_id)
     assert question.kind is QuestionKind.STUCK
-    assert POOL_SPENT in question.text
+    assert "The escalation pool is spent." in question.text
     assert (run.task("cli").state, run.task("cli").rung) == (TaskState.BLOCKED, 0)
 
 
@@ -242,7 +318,7 @@ def test_a_repeated_failure_on_the_dearer_tier_asks_the_owner_and_says_the_check
     (question,) = run.store.questions(run.run_id)
     assert question.kind is QuestionKind.STUCK
     assert ESCALATED_REPEAT in question.text
-    assert POOL_SPENT not in question.text
+    assert "pool" not in question.text
     task = run.task()
     assert (task.state, task.rung, task.semantic_attempts) == (TaskState.BLOCKED, 1, 1)
     assert [a.rung for a in run.attempts()] == [0, 0, 1]

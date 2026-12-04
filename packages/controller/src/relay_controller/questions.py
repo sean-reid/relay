@@ -36,7 +36,6 @@ UNCERTAINTY_CHARS = 300
 TEXT_LIMIT = 4000
 DROPPED = "the owner dropped the task"
 ESCALATED_REPEAT = "The dearer tier repeated the failure, so the check may be wrong."
-POOL_SPENT = "The escalation pool is spent."
 STOPPED_CLOSER = Actor(kind=ActorKind.CONTROLLER, id="stop")
 STOPPED_CLOSED = (
     "The controller closed this question because the owner stopped the task. "
