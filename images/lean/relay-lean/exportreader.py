@@ -57,6 +57,7 @@ class Export:
         self._expressed: set[int] = set()
         self._clean: set[int] = set()
         self.consts: dict[int, Entry] = {}
+        self.records = 0
 
     def parts(self, name: int) -> list[str | int]:
         """The parts of a name, text or numbers, from the first."""
@@ -219,7 +220,7 @@ class Export:
         if name in self.consts:
             raise ExportError("a constant is declared twice")
         if len(self.consts) >= MAX_CONSTANTS:
-            raise TooLargeError("the export declares too many constants")
+            raise TooLargeError("the export declares too many constants", "constants")
         self.consts[name] = entry
 
     def _head(self, body: dict[str, Any]) -> tuple[int, tuple[int, ...], int]:
@@ -405,10 +406,16 @@ def _lines(source: Iterable[bytes], max_bytes: int) -> Iterator[bytes]:
     total = 0
     for line in source:
         total += len(line)
-        if total > max_bytes:
+        if total >= max_bytes:
             raise TooLargeError("the export is over the size limit")
         if len(line) > MAX_LINE_BYTES:
-            raise TooLargeError("a line of the export is over the size limit")
+            raise TooLargeError("a line of the export is over the size limit", "line")
+        yield line
+
+
+def _bounded(handle: BinaryIO) -> Iterator[bytes]:
+    """The lines of `handle`, none longer than one byte over MAX_LINE_BYTES in memory."""
+    while line := handle.readline(MAX_LINE_BYTES + 1):
         yield line
 
 
@@ -443,8 +450,9 @@ def parse(
         if not line.strip():
             continue
         count += 1
+        export.records = count
         if count > MAX_RECORDS:
-            raise TooLargeError("the export has too many records")
+            raise TooLargeError("the export has too many records", "records")
         record = decode(line)
         if count == 1:
             _meta(record)
@@ -467,6 +475,6 @@ def read(
 ) -> Export:
     with open(path, "rb") as handle:
         if canonical is None:
-            return parse(handle, interner, max_bytes)
+            return parse(_bounded(handle), interner, max_bytes)
         with open(canonical, "wb") as out:
-            return parse(handle, interner, max_bytes, out)
+            return parse(_bounded(handle), interner, max_bytes, out)

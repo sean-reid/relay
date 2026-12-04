@@ -120,7 +120,7 @@ def test_a_name_table_that_disagrees_with_the_declarations_finds_no_theorem(
         (b"this is not an export\n", "malformed"),
         (b"", "malformed"),
         (META + b"[" * 200000 + b"\n", "malformed"),
-        (META + b" " * (5 << 20) + b"\n", "too_large"),
+        (META + b" " * (5 << 20) + b"\n", "line_too_long"),
     ],
 )
 def test_text_that_is_not_an_export_gets_a_fixed_line_and_the_checker_is_not_run(
