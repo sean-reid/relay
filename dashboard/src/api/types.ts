@@ -158,6 +158,9 @@ export interface Decision {
   number: number;
   state: string;
   route_policy: string | null;
+  rung: number;
+  /** The task's own policy when this attempt ran on rung 1, else null. */
+  escalated_from: string | null;
   model: string | null;
   effort: string | null;
   chosen_by: string;

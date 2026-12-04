@@ -41,6 +41,8 @@ def run_decisions(stores: Services, run: RunRecord) -> list[Dated]:
                 "number": attempt.number,
                 "state": attempt.state.value,
                 "route_policy": attempt_route_policy(attempt, policy),
+                "rung": attempt.rung,
+                "escalated_from": policy if attempt.rung else None,
                 "model": used["model"],
                 "effort": used["effort"],
                 "chosen_by": CHOSEN_BY,

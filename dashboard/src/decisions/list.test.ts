@@ -11,6 +11,8 @@ function decision(run: string, number: number, at: string, state = "accepted"): 
     number,
     state,
     route_policy: "standard-code@1",
+    rung: 0,
+    escalated_from: null,
     model: "sonnet",
     effort: "medium",
     chosen_by: "static_table",

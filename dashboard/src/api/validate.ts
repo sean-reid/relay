@@ -191,6 +191,12 @@ function decision(value: unknown): Decision {
   }
   if (record["ledger_usd"] !== null) money(record, ["ledger_usd"], "a decision");
   count(record, "number", "a decision");
+  if (record["rung"] === undefined) record["rung"] = 0;
+  count(record, "rung", "a decision");
+  record["escalated_from"] ??= null;
+  if (record["escalated_from"] !== null && typeof record["escalated_from"] !== "string") {
+    throw new MalformedError("a decision");
+  }
   if (typeof record["detail"] !== "string") throw new MalformedError("a decision");
   return record as unknown as Decision;
 }
