@@ -61,7 +61,10 @@ def _task(task: dict[str, Any]) -> list[str]:
     lines += _field("environment", task["environment"])
     lines += _field("route", route)
     lines += _field("model budget", f"${task['model_budget_usd']}")
-    lines += _field("attempts allowed", str(task["attempts_allowed"]))
+    allowed = str(task["attempts_allowed"])
+    if "escalation" in task:
+        allowed += f", then {task['escalation']['max_attempts']} on {task['escalation']['to']}"
+    lines += _field("attempts allowed", allowed)
     for check in task["checks"]:
         state = (
             f"{check['classification']}, {check['strength']}"

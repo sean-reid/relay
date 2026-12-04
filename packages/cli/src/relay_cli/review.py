@@ -25,7 +25,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.loading import explain, load_json
-from relay_domain.manifest import RunManifest, Task, publishes_automatically
+from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
 from relay_domain.proof import (
     SCOPING_FILE,
     TIERS,
@@ -134,7 +134,11 @@ def _tier(task: Task) -> dict[str, Any] | None:
 
 
 def _task(
-    task: Task, attempts: int, found: ScopedTask | None, kinds: dict[str, str]
+    task: Task,
+    attempts: int,
+    found: ScopedTask | None,
+    kinds: dict[str, str],
+    escalation: Escalation | None = None,
 ) -> dict[str, Any]:
     proved = {check.id: check for check in found.checks} if found else {}
     checks = []
@@ -149,7 +153,7 @@ def _task(
                 "caution": shown(item.caution) if item and item.caution else None,
             }
         )
-    return {
+    data: dict[str, Any] = {
         "id": task.id,
         "kind": task.kind.value,
         "goal": shown(task.goal),
@@ -165,6 +169,9 @@ def _task(
         "strength_reason": found.strength_reason if found else None,
         "checks": checks,
     }
+    if escalation is not None and escalation.to != task.route_policy:
+        data["escalation"] = {"to": escalation.to, "max_attempts": escalation.max_attempts}
+    return data
 
 
 def _money(manifest: RunManifest) -> dict[str, Any]:
@@ -267,7 +274,10 @@ def _screen(
     scoped = {task.id: task for task in record.tasks} if record else {}
     kinds = {check.id: check.adapter.value for check in acceptance.checks}
     attempts = manifest.execution.max_semantic_attempts_per_task
-    tasks = [_task(task, attempts, scoped.get(task.id), kinds) for task in manifest.tasks]
+    tasks = [
+        _task(task, attempts, scoped.get(task.id), kinds, manifest.execution.escalation)
+        for task in manifest.tasks
+    ]
     own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]
     warnings = [*own, *(item for item in prepared_warnings if item not in own)]
     money = _money(manifest)

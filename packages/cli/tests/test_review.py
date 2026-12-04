@@ -626,6 +626,7 @@ def test_the_review_screen_counts_the_escalation_pool_in_the_ceiling_and_shows_i
     assert money["over_approval_line"] is (over == "over")
     assert money["escalation"] == {"pool_usd": pool, "to": "top-code@1", "task_budget_usd": "10.00"}
     assert f"ceiling {ceiling}" in output
+    assert "attempts allowed: 2, then 2 on top-code@1" in output
 
 
 def test_the_review_screen_of_a_handoff_without_the_block_has_no_pool_line(
@@ -634,6 +635,7 @@ def test_the_review_screen_of_a_handoff_without_the_block_has_no_pool_line(
     code, output = agentctl("review", str(prepared), "--repo", str(repo.root))
     assert code == 0, output
     assert "escalation pool" not in output
+    assert "then" not in output.split("attempts allowed")[1].splitlines()[0]
     code, document = agentctl("review", str(prepared), "--repo", str(repo.root), "--json")
     assert "escalation" not in json.loads(document)["money"]
 
