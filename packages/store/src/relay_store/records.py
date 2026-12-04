@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -41,10 +41,14 @@ class Submission:
 
 @dataclass(frozen=True)
 class RunPage:
-    """Runs newest first. `next` goes back to `runs` as `before`; None means the last page."""
+    """Runs newest first. `next` goes back to `runs` as `before`; None means the last page.
+
+    `damaged` names the runs on the page whose record does not load; the store lists the rest.
+    """
 
     runs: tuple[RunRecord, ...]
     next: str | None
+    damaged: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -194,7 +198,9 @@ def resolve(records: Records, reference: str) -> str:
         return records.run(reference).run_id
     except UnknownRunError:
         pass
-    return choose(reference, (run.run_id for run in every_run(records)))
+    unread: list[str] = []
+    readable = [run.run_id for run in every_run(records, unread.append)]
+    return choose(reference, [*readable, *unread])
 
 
 def choose(reference: str, run_ids: Iterable[str]) -> str:
@@ -214,11 +220,17 @@ def choose(reference: str, run_ids: Iterable[str]) -> str:
     return found[0]
 
 
-def every_run(records: Records) -> Iterator[RunRecord]:
+def every_run(
+    records: Records, skipped: Callable[[str], object] | None = None
+) -> Iterator[RunRecord]:
+    """Every run whose record loads. Each run whose record does not is passed to `skipped`."""
     before = None
     while True:
         page = records.runs(LIST_LIMIT_MAX, before)
         yield from page.runs
+        for run_id in page.damaged:
+            if skipped is not None:
+                skipped(run_id)
         if page.next is None:
             return
         before = page.next

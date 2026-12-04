@@ -124,3 +124,16 @@ class DamagedLifecycleError(StoreError):
 
 class DamagedAdviceError(StoreError):
     pass
+
+
+class DamagedRecordError(StoreError):
+    """A stored record or file that does not load. `newer` is true when it names a field or a
+    value this release does not know, as a record written by a newer release does."""
+
+    def __init__(self, message: str, *, newer: bool = False) -> None:
+        super().__init__(message)
+        self.newer = newer
+
+
+class DamagedManifestError(DamagedRecordError):
+    """A manifest that cannot be used: it does not load, or it is not the one its index names."""

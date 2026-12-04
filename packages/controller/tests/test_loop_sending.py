@@ -11,8 +11,8 @@ from slice_support import GOOD, OWNER
 from telling_support import about, asking, keys, kinds, start, waiting
 
 from relay_controller.channels import ChannelError
-from relay_controller.messages import Kind, Message
-from relay_controller.sending import REFUSED_REASON
+from relay_controller.messages import Ident, Kind, Message, compose, run_key
+from relay_controller.sending import REFUSED_REASON, Sender
 from relay_domain.outbox import DeliveryState
 from relay_domain.states import RunState
 from relay_store.errors import StoreUnavailableError
@@ -97,6 +97,27 @@ def test_three_refusals_in_a_row_stop_the_process_with_one_notice(shop: Shop) ->
     assert not any("token is not valid" in line for line in said)
     stored = [shop.backend.outbox.get(question_key(shop, run)) for run in runs]
     assert sorted((d.error or "") if d else "" for d in stored) == ["", *["ChannelRefused"] * 3]
+
+
+def test_the_sender_counts_the_notices_it_refused_and_the_ones_it_never_sent(shop: Shop) -> None:
+    channel = RecordingChannel([ChannelError("no", permanent=True)] * 3)
+    sender = Sender(shop.backend.outbox, channel, shop.heard, shop.wall, lambda line: None)
+    due = [
+        compose(
+            Kind.RUN_FAILED,
+            run_key(Ident(name), RunState.FAILED),
+            project=Ident("project"),
+            run_id=Ident(name),
+            state=RunState.FAILED,
+            at=shop.wall(),
+        )
+        for name in ("one", "two", "three", "four", "five")
+    ]
+    assert sender.abandoned(due) == 0
+    for _ in range(3):
+        sender.send(due)
+    assert sender.dropped == 3
+    assert sender.abandoned(due) == 5
 
 
 def test_one_refused_message_does_not_stop_the_others(shop: Shop) -> None:

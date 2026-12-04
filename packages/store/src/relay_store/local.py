@@ -40,6 +40,8 @@ from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advan
 from relay_store import journal, local_advice, local_questions
 from relay_store.claims import RUN_ID, Claim, conflict_message
 from relay_store.errors import (
+    DamagedManifestError,
+    DamagedRecordError,
     IdempotencyConflictError,
     StoreError,
     UnknownInputsError,
@@ -51,6 +53,7 @@ from relay_store.fsio import dump as _dump
 from relay_store.fsio import replace as _replace
 from relay_store.fsio import sync as _sync
 from relay_store.fsio import write as _write
+from relay_store.loading import load_file, load_record
 from relay_store.publish_requests import Requested, decide, failure
 from relay_store.question_rules import answered, one_run
 from relay_store.records import (
@@ -162,8 +165,12 @@ class LocalStore:
         return _read_index(self._inputs(content_sha256))
 
     def manifest(self, content_sha256: str) -> RunManifest:
-        text = (self._inputs(content_sha256) / MANIFEST_FILE).read_text(encoding="utf-8")
-        return RunManifest.model_validate_json(text)
+        return load_file(
+            RunManifest,
+            self._inputs(content_sha256) / MANIFEST_FILE,
+            f"the manifest under {content_sha256}",
+            DamagedManifestError,
+        )
 
     def input_file(self, content_sha256: str, path: str) -> Path:
         index = self.index(content_sha256)
@@ -200,14 +207,14 @@ class LocalStore:
 
     def run(self, run_id: str) -> RunRecord:
         directory = self._run_directory(run_id)
-        return RunRecord.model_validate_json((directory / RUN_RECORD_FILE).read_text("utf-8"))
+        return load_file(RunRecord, directory / RUN_RECORD_FILE, f"the record of run {run_id}")
 
     def runs_by_id(self, run_ids: Sequence[str]) -> dict[str, RunRecord]:
         found: dict[str, RunRecord] = {}
         for run_id in dict.fromkeys(run_ids):
             try:
                 found[run_id] = self.run(run_id)
-            except (UnknownRunError, OSError, ValueError):
+            except (UnknownRunError, DamagedRecordError, OSError, ValueError):
                 continue
         return found
 
@@ -278,12 +285,12 @@ class LocalStore:
 
     def tasks(self, run_id: str) -> tuple[TaskRecord, ...]:
         paths = sorted((self._run_directory(run_id) / "tasks").glob("*/task.json"))
-        return tuple(TaskRecord.model_validate_json(path.read_text("utf-8")) for path in paths)
+        return tuple(load_file(TaskRecord, path, "a task record") for path in paths)
 
     def attempts(self, run_id: str, task_id: str) -> tuple[AttemptRecord, ...]:
         directory = self._run_directory(run_id) / "tasks" / task_id / "attempts"
         found = (
-            AttemptRecord.model_validate_json(path.read_text("utf-8"))
+            load_file(AttemptRecord, path, "an attempt record")
             for path in directory.glob("*/attempt.json")
         )
         return tuple(sorted(found, key=lambda attempt: attempt.number))
@@ -293,7 +300,7 @@ class LocalStore:
             text = (self._run_directory(run_id) / CANDIDATE_FILE).read_text("utf-8")
         except FileNotFoundError:
             return None
-        return CandidateRecord.model_validate_json(text)
+        return load_record(CandidateRecord, text, "a candidate record")
 
     def save_candidate(self, record: CandidateRecord) -> None:
         with self._locked(record.run_id):
@@ -376,7 +383,7 @@ class LocalStore:
             try:
                 text = (self._run_directory(run_id) / SUMMARY_FILE).read_text("utf-8")
                 found[run_id] = RunSummary.model_validate_json(text)
-            except (UnknownRunError, OSError, ValueError):
+            except (UnknownRunError, DamagedRecordError, OSError, ValueError):
                 continue
         return found
 

@@ -21,11 +21,12 @@ START_COST_MARGIN = timedelta(minutes=20)
 @dataclass(frozen=True)
 class Sleeping:
     """What the loop knows as it stops for want of work. `wake_at` is None when only the owner
-    can bring work."""
+    can bring work. `dropped_notices` counts the notices the loop gave up sending."""
 
     wake_at: datetime | None
     cutover_at: datetime
     parked: tuple[Parked, ...]
+    dropped_notices: int = 0
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ class Idling:
             return fresh, None
         if wake is not None and wake <= loop.clock() + START_COST_MARGIN:
             return fresh, None
-        return fresh, Sleeping(wake, loop.state.cutover_at, parked)
+        return fresh, Sleeping(wake, loop.state.cutover_at, parked, loop.telling.dropped)
 
     def leave(self, loop: "_Loop", sleeping: Sleeping) -> int:
         """Flush, mark the heartbeat stopped for idleness, write the sleep record; the exit status."""

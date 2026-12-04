@@ -12,6 +12,7 @@ from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.damage import Damage, Kind, cancellable, damage_kind, reason_of
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
 from relay_controller.heartbeat import Beacon, Heartbeat, boot_id
 from relay_controller.heartbeat_limits import CarryLimits
@@ -33,6 +34,7 @@ from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAft
 from relay_controller.session import ControllerError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
+from relay_domain.control import Wanted
 from relay_domain.events import StaleVersionError
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
@@ -79,6 +81,7 @@ def run_loop(
     idle: IdleExit | None = None,
     monotonic: Callable[[], float] = time.monotonic,
     on_beat: Callable[[Heartbeat], None] | None = None,
+    release: str = "",
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
@@ -119,6 +122,7 @@ def run_loop(
             before_carry,
             channel,
             on_beat,
+            release,
         )
         idling = None if idle is None or once else Idling(idle, monotonic, say)
         while True:
@@ -179,6 +183,7 @@ class _Loop:
         before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
         channel: Channel | None = None,
         on_beat: Callable[[Heartbeat], None] | None = None,
+        release: str = "",
     ) -> None:
         self.backend = backend
         self.state = state
@@ -203,8 +208,19 @@ class _Loop:
             clock,
             lambda run_id, reason: self._tell_id(run_id, reason, 1, clock()),
         )
+        self.damage = Damage.open(backend.scratch.root, say, release)
+        for run_id in self.damage.dropped:
+            state.step_ok(run_id)
         self.telling = Telling(
-            backend, channel, state, notifier, clock, say, lambda: self.owner.paused, self.viewer
+            backend,
+            channel,
+            state,
+            notifier,
+            clock,
+            say,
+            lambda: self.owner.paused,
+            self.viewer,
+            self.damage,
         )
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()
@@ -239,9 +255,17 @@ class _Loop:
                 break
             self._visit(run, done)
             self.telling.visited(run.run_id)
+        self._announce()
         self.telling.send()
         self.last = done.last
         return done
+
+    def _announce(self) -> None:
+        """Tell the owner once of each run parked as damaged; the memory keeps that across a restart."""
+        now = self.clock()
+        for run_id, held in self.damage.untold().items():
+            if self._tell_id(run_id, reason_of(held.kind, held.version, held.cancel), 1, now):
+                self.damage.told(run_id)
 
     def _live(self, done: Cycle) -> list[RunRecord]:
         listed, damaged = list_runs(self.backend)
@@ -252,6 +276,12 @@ class _Loop:
         self.owner.begin(live)
         self.idle = {run_id: held for run_id, held in self.idle.items() if run_id in live}
         self.damaged &= set(damaged)
+        now = self.clock()
+        for run_id in self.damage.renew(now):
+            self.state.step_ok(run_id)
+        for run_id in damaged:
+            self.damage.seen(run_id, None, Kind.UNREADABLE, now)
+        self.damage.keep(live | set(damaged))
         for run_id in damaged:
             if run_id not in self.damaged:
                 self.damaged.add(run_id)
@@ -264,6 +294,9 @@ class _Loop:
         try:
             run = self.backend.records.run(run.run_id)
             now = self.clock()
+            if self.damage.parked(run.run_id, run.version) is not None:
+                self._parked_visit(run, now, done)
+                return
             view = self.owner.view(
                 self.viewer.view(run, now, self._idle_until(run.run_id, now)), run
             )
@@ -286,12 +319,36 @@ class _Loop:
                 self.cycles, done.last, choice.step, run.run_id, lambda: self.carry_limits.of(run)
             )
             done.progress |= self._step(choice.step, run, done)
+            self.damage.cleared(run.run_id)
         except RunBusyError:
             done.last = f"skipped {run.run_id}, held by another controller"
         except Exception as error:
             done.stale.add(run.run_id)
+            self.damage.failed(run.run_id, run.version, error, self.clock())
             done.progress |= self._broke(run, error, controlling)
             self._wake_for_backoff(run, controlling, done)
+
+    def _parked_visit(self, run: RunRecord, now: datetime, done: Cycle) -> None:
+        """A parked damaged run is skipped, except that the owner's cancel is applied. A pause or
+        a resume waits: either moves the run's record, which ends the park and sends the run
+        back to the step that fails, and a pause adds nothing for a run nobody works."""
+        done.parked.add(run.run_id)
+        view = self.owner.view(RunView(run.state), run)
+        if view.wanted is not Wanted.CANCELLED:
+            return
+        if choose(view, self.state.cutover_at, now).step is not Step.CONTROL:
+            return
+        done.stale.add(run.run_id)
+        try:
+            done.progress |= self.owner.settle(run)
+        except RunBusyError:
+            return
+        except Exception as error:
+            kind = damage_kind(error)
+            if kind is not None:
+                self.damage.seen(run.run_id, run.version, kind, now, cancellable(error))
+            done.progress |= self._broke(run, error, True)
+            self._wake_for_backoff(run, True, done)
 
     def _wake_for_backoff(self, run: RunRecord, controlling: bool, done: Cycle) -> None:
         """Add the end of the backoff a failed step just set to the cycle's wakes."""
@@ -327,7 +384,7 @@ class _Loop:
         """
         if not done.listed:
             return None
-        if done.live - done.views.keys():
+        if done.live - done.views.keys() - done.parked:
             return Due(True, None, Why.WORK)
         judged = self.judged(done)
         return next_work(judged.views.values(), self.state.cutover_at, judged.now, judged.month)
@@ -475,11 +532,14 @@ class _Loop:
     def _tell(self, run: RunRecord, reason: str, count: int, at: datetime) -> None:
         self._tell_id(run.run_id, reason, count, at)
 
-    def _tell_id(self, run_id: str, reason: str, count: int, at: datetime) -> None:
+    def _tell_id(self, run_id: str, reason: str, count: int, at: datetime) -> bool:
+        """Hand the notice on; False when the notifier refused it."""
         try:
             self.notifier.notify(Notice(run_id, "", reason, count, at))
         except Exception as error:
             self.say(f"loop: the notice for {run_id} was not delivered ({type(error).__name__})")
+            return False
+        return True
 
     def rest(self, pause: float) -> None:
         """After a cycle: say the loop sleeps for `pause`, or if it does not, that it is between steps."""

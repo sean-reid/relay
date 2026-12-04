@@ -41,7 +41,7 @@ from relay_store.loop_lock_hold import LoopLockHold
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import Behind, upload_missing
 from relay_worker.host_update import host_update_of
-from relay_worker.idle_exit import flushing, idle_exit, woke
+from relay_worker.idle_exit import flushing, idle_exit, release_of, woke
 from relay_worker.loop_holds import BeforeCarry, DockerHold, first_hold
 from relay_worker.loop_start import StartBeats
 from relay_worker.loop_sweep import PeriodicSweep
@@ -400,6 +400,7 @@ def work_loop(
                     idle=idle,
                     monotonic=monotonic,
                     on_beat=lifebeats,
+                    release=release_of(os.environ),
                 )
             finally:
                 publisher.close()

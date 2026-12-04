@@ -72,6 +72,9 @@ describe("the worker line", () => {
     expect(workerLine({ ...sleeping, reason: "owner" }, null, NOW)?.text).toBe(
       "Worker is asleep until you act",
     );
+    expect(workerLine({ ...sleeping, reason: "damaged" }, null, NOW)?.text).toBe(
+      "Worker is asleep: a damaged run is parked. It starts again if you cancel that run, it changes, or after a day",
+    );
   });
 
   it("names a wake time as a clock time", () => {
@@ -120,6 +123,12 @@ describe("the worker line", () => {
     );
     const other = workerLine({ ...sleeping, alert: { ...alert, kind: "no_heartbeat" } }, null, NOW);
     expect(other?.text).toContain("The worker stopped reporting and an alert was raised at");
+    const dropped = workerLine(
+      { ...sleeping, alert: { ...alert, kind: "dropped_notices" } },
+      null,
+      NOW,
+    );
+    expect(dropped?.text).toContain("The worker gave up sending some notices to your phone at");
     const unknown = workerLine({ ...sleeping, alert: { ...alert, kind: "new_kind" } }, null, NOW);
     expect(unknown?.text).toContain("The worker raised an alert at");
   });

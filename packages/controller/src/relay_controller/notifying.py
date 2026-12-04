@@ -11,6 +11,7 @@ from functools import partial
 
 from relay_controller import detecting
 from relay_controller.channels import Channel
+from relay_controller.damage import Damage
 from relay_controller.held import month_hold_began, read_store
 from relay_controller.loop_state import LoopState
 from relay_controller.loop_steps import Step, choose
@@ -39,6 +40,7 @@ class Telling:
         say: Callable[[str], None],
         paused: Callable[[], bool],
         viewer: Viewer,
+        damage: Damage,
     ) -> None:
         self._backend = backend
         self._state = state
@@ -46,6 +48,7 @@ class Telling:
         self._say = say
         self._paused = paused
         self._viewer = viewer
+        self._damage = damage
         self._sender = (
             None if channel is None else Sender(backend.outbox, channel, notifier, clock, say)
         )
@@ -81,7 +84,8 @@ class Telling:
         gone = set(damaged)
         self._damaged = {run_id: held for run_id, held in self._damaged.items() if run_id in gone}
         for run_id in sorted(gone):
-            self._add("damaged", run_id, partial(self._damage, run_id))
+            self._add("damaged", run_id, partial(self._damage_message, run_id))
+        self._add("parked", "store", self._parked)
 
     def visited(self, run_id: str) -> None:
         """Find what is due for a run after the loop's step on it."""
@@ -118,6 +122,13 @@ class Telling:
             self._add("month", "store", self._month)
         if self._sender is not None and self._cutover is not None:
             self._sender.send(list(self._due.values()))
+
+    @property
+    def dropped(self) -> int:
+        """How many notices the sender stopped trying in this process, for any reason."""
+        if self._sender is None:
+            return 0
+        return self._sender.abandoned(list(self._due.values()))
 
     def settled(self) -> bool:
         """Whether this cycle's notices need nothing more: with no channel there are none, else
@@ -231,7 +242,14 @@ class Telling:
             )
         return self._limits[run.input_revision]
 
-    def _damage(self, run_id: str) -> Sequence[Message]:
+    def _parked(self) -> Iterable[Message]:
+        """What the owner is told of each run parked as damaged: one message per run and version."""
+        for run_id, held in self._damage.ripe().items():
+            yield from detecting.parked(
+                run_id, held.kind.value, held.version, held.last, held.cancel
+            )
+
+    def _damage_message(self, run_id: str) -> Sequence[Message]:
         """The message for a run whose record is damaged, from its last audit event."""
         if run_id not in self._damaged:
             events = self._backend.records.events(run_id)

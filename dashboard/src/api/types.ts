@@ -270,7 +270,7 @@ export interface AnswerResult {
 }
 
 export type WorkerState = "working" | "asleep" | "silent" | "none";
-export type SleepReason = "idle" | "month" | "owner";
+export type SleepReason = "idle" | "month" | "owner" | "damaged";
 
 export interface WorkerAlert {
   kind: string;

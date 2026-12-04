@@ -6,7 +6,15 @@ from pydantic import ValidationError
 from relay_domain.control import StoreControl
 from relay_domain.events import Actor, ActorKind
 from relay_domain.held import MONTH_ACTOR
-from relay_domain.lifecycle import Beat, HostUpdate, LifecycleRecord, Sleep, Stopped
+from relay_domain.lifecycle import (
+    Beat,
+    HostUpdate,
+    LifecycleRecord,
+    Parked,
+    Sleep,
+    Stopped,
+    Why,
+)
 from relay_domain.worker_status import SleepReason, WorkerState, WorkerStatus, worker_status
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
@@ -98,3 +106,25 @@ def test_a_month_hold_is_a_hold_through_its_month_and_not_after() -> None:
     assert worker_status(parked, past, NOW).reason is not SleepReason.MONTH
     owner = held(Actor(kind=ActorKind.OWNER, id="o"), datetime(2026, 12, 2, tzinfo=UTC))
     assert worker_status(parked, owner, NOW).reason is SleepReason.OWNER
+
+
+@pytest.mark.parametrize(
+    ("whys", "reason"),
+    [
+        ((Why.DAMAGED,), SleepReason.DAMAGED),
+        ((Why.DAMAGED, Why.DAMAGED), SleepReason.DAMAGED),
+        ((Why.DAMAGED, Why.HOLD), SleepReason.OWNER),
+        ((Why.HOLD,), SleepReason.OWNER),
+    ],
+)
+def test_a_sleep_that_left_only_damaged_runs_parked_has_its_own_reason(
+    whys: tuple[Why, ...], reason: SleepReason
+) -> None:
+    entries = tuple(
+        Parked(run_id=f"{index:032x}", version=1, why=why) for index, why in enumerate(whys)
+    )
+    asleep = sleep(60).model_copy(update={"parked": entries})
+    running = held(Actor(kind=ActorKind.OWNER, id="o"), ago(3600)).model_copy(
+        update={"paused": False, "spans": ((ago(3600), ago(1800)),)}
+    )
+    assert worker_status(record(sleep=asleep), running, NOW).reason is reason

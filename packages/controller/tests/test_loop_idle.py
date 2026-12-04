@@ -3,27 +3,27 @@
 import json
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from due_support import fast_deadline, month_hook, on_request
+from idle_support import IDLE_AFTER, Exit, elapsed
 from loop_support import START, Shop
 from recording_channel import RecordingChannel
 from slice_support import OWNER, T0
 
 import relay_controller.loop as loop_module
 from relay_controller.channels import ChannelError
-from relay_controller.heartbeat import Heartbeat
+from relay_controller.damage import Damage
 from relay_controller.held import MONTH_ACTOR
 from relay_controller.holds import Hold
 from relay_controller.idling import (
     IDLE,
     NOT_RECORDED,
     START_COST_MARGIN,
-    IdleExit,
     Idling,
     Sleeping,
 )
@@ -38,49 +38,7 @@ from relay_domain.work import month_end
 from relay_store.errors import StoreUnavailableError
 from relay_store.work_view import StoredView, store_views
 
-IDLE_AFTER = 600.0
 HOST = "this-mac"
-
-
-def elapsed(shop: Shop) -> float:
-    return (shop.wall.now - START).total_seconds()
-
-
-@dataclass
-class Exit:
-    """The idle exit's two hooks, recording the order they were called in."""
-
-    shop: Shop
-    after: float = IDLE_AFTER
-    min_uptime: float = 0.0
-    fail: bool = False
-    order: list[str] = field(default_factory=list)
-    left: list[Sleeping] = field(default_factory=list)
-    beats: list[Heartbeat] = field(default_factory=list)
-    said: list[str] = field(default_factory=list)
-
-    def config(self) -> IdleExit:
-        return IdleExit(self.after, self.min_uptime, 0.0, self._flush, self._record)
-
-    def _flush(self) -> None:
-        self.order.append("flush")
-
-    def _record(self, sleeping: Sleeping, now: datetime) -> None:
-        self.order.append("record")
-        if self.fail:
-            raise StoreUnavailableError("the table is away")
-        self.left.append(sleeping)
-
-    def loop(self, stop: Callable[[], bool] = lambda: False, **options: Any) -> int:
-        return self.shop.loop(
-            stop=stop,
-            once=False,
-            idle=self.config(),
-            monotonic=lambda: elapsed(self.shop),
-            say=self.said.append,
-            on_beat=self.beats.append,
-            **options,
-        )
 
 
 @pytest.fixture
@@ -336,6 +294,7 @@ def test_work_the_sleep_does_not_park_is_found_after_the_sleep_is_decided(
     backend, now = shop.backend, shop.wall()
     assert not unparked_work(backend, left.parked, left.cutover_at, now)
     (parked,) = left.parked
+    assert parked.version is not None
     stale = (Parked(run_id=run_id, version=parked.version + 1, why=Why.HOLD),)
     assert unparked_work(backend, stale, left.cutover_at, now)
     shop.submit("late", at=START)
@@ -377,6 +336,7 @@ def test_the_cap_on_parked_runs_holds_at_its_real_value(
     loop = SimpleNamespace(
         backend=backend,
         clock=lambda: T0,
+        damage=Damage.open(shop.root, lambda line: None),
         state=SimpleNamespace(cutover_at=T0 - timedelta(days=1)),
         judged=lambda done: SimpleNamespace(views=held),
     )
@@ -453,6 +413,8 @@ def test_a_notice_the_topic_refuses_for_good_does_not_keep_the_loop_up(
     assert exit_.loop(channel=channel) == IDLE
     assert channel.tries == 1
     assert elapsed(shop) < 60 + exit_.after + 60
+    (left,) = exit_.left
+    assert left.dropped_notices == 1
     assert any("InvalidParameter" in line for line in exit_.said)
 
 
@@ -465,3 +427,12 @@ def test_a_notice_that_keeps_failing_holds_the_loop_up_for_half_an_hour_and_no_l
     assert exit_.loop(channel=channel) == IDLE
     assert 30 * 60 <= elapsed(shop) < 30 * 60 + exit_.after + 120
     assert channel.tries < 20
+    (left,) = exit_.left
+    assert left.dropped_notices == 1
+
+
+def test_a_loop_that_dropped_nothing_leaves_a_count_of_zero(shop: Shop, exit_: Exit) -> None:
+    shop.submit("one")
+    assert exit_.loop(channel=RecordingChannel()) == IDLE
+    (left,) = exit_.left
+    assert left.dropped_notices == 0

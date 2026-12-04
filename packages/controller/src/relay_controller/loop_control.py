@@ -37,7 +37,7 @@ class Owner:
         evidence: EvidenceStore,
         notifier: Notifier,
         clock: Callable[[], datetime],
-        tell: Callable[[str, str], None],
+        tell: Callable[[str, str], object],
     ) -> None:
         self.backend = backend
         self.state = state

@@ -4,7 +4,8 @@
       "enum": [
         "no_heartbeat",
         "start_failed",
-        "update_failed"
+        "update_failed",
+        "dropped_notices"
       ],
       "title": "AlertKind",
       "type": "string"
@@ -13,7 +14,8 @@
       "enum": [
         "idle",
         "month",
-        "owner"
+        "owner",
+        "damaged"
       ],
       "title": "SleepReason",
       "type": "string"

@@ -44,6 +44,8 @@ def sleep(
     wake_at: datetime | None = WAKE,
     slept_at: datetime = SLEPT,
     limit: str = "40.00",
+    host_update: HostUpdate = HostUpdate.OK,
+    dropped: int = 0,
 ) -> Sleep:
     return Sleep(
         slept_at=slept_at,
@@ -53,12 +55,13 @@ def sleep(
         release="v1.0.0",
         limit_usd=limit,
         status=0,
-        host_update=HostUpdate.OK,
+        host_update=host_update,
+        dropped_notices=dropped,
     )
 
 
-def parked(run_id: str = RUN, version: int = 3) -> Parked:
-    return Parked(run_id=run_id, version=version, why=Why.BACKOFF)
+def parked(run_id: str = RUN, version: int | None = 3, why: Why = Why.BACKOFF) -> Parked:
+    return Parked(run_id=run_id, version=version, why=why)
 
 
 def record(
