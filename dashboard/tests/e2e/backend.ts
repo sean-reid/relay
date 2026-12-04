@@ -67,6 +67,15 @@ export const seedDecisions = (): Promise<Seeded & Spent & { bulk: string[] }> =>
 /** The spend scenario and one evidence object that is not JSON. */
 export const seedUnusable = (): Promise<Seeded & Spent> => seeded<Seeded & Spent>("unusable");
 
+export interface Escalated {
+  escalated: string;
+  poolSpent: string;
+}
+
+/** The default runs and two with an escalation pool: a task accepted on rung 1 with the pool partly
+ * spent, and one whose pool is spent so a second task failed on rung 0. */
+export const seedEscalation = (): Promise<Seeded & Escalated> => seeded<Seeded & Escalated>("escalation");
+
 /** The default runs, rebuilt for every test because the tests here ask to publish them. */
 export const seedPublish = (): Promise<Seeded> => seeded<Seeded>("publish");
 

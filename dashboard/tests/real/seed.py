@@ -19,7 +19,7 @@ import json
 import shutil
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -44,6 +44,8 @@ from relay_cli.prepare import prepare
 from relay_cli.submit import submit
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
+from relay_controller.worker import Worker
+from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.evidence import Evidence
@@ -134,7 +136,13 @@ class Seeder:
         self.long_run = None
         self.scripts.clear()
 
-    def submit(self, project: str, at: datetime, attempts: int | None = None) -> RunRecord:
+    def submit(
+        self,
+        project: str,
+        at: datetime,
+        attempts: int | None = None,
+        edit: Callable[[dict[str, Any]], None] | None = None,
+    ) -> RunRecord:
         """Prepare the local-slice handoff from the checkout under `project` and submit it."""
         directory = self.repo.root / ".relay" / "handoffs" / "slice"
         shutil.rmtree(directory, ignore_errors=True)
@@ -143,6 +151,8 @@ class Seeder:
         manifest["project_id"] = project
         if attempts is not None:
             manifest["execution"]["max_semantic_attempts_per_task"] = attempts
+        if edit is not None:
+            edit(manifest)
         (directory / "run.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
         (directory / "acceptance.json").write_text((SLICE / "acceptance.json").read_text())
         (directory / "brief.md").write_text("# Goal\n\nDescribe reach in three places.\n")
@@ -177,6 +187,8 @@ class Seeder:
         script: Script = GOOD,
         attempts: int | None = None,
         stored_as_before: bool = False,
+        edit: Callable[[dict[str, Any]], None] | None = None,
+        worker: Callable[[Workspace], Worker] | None = None,
     ) -> RunRecord:
         """Submit, then carry with the scripted worker, as `relay-controller run --script` does.
 
@@ -184,7 +196,7 @@ class Seeder:
         no stop choice, so the run holds one with no choices, as questions stored before choices
         were required do.
         """
-        run = self.submit(project, started, attempts)
+        run = self.submit(project, started, attempts, edit)
         self.scripts[run.run_id] = script
         ticks = iter(range(1, 100_000))
 
@@ -197,7 +209,7 @@ class Seeder:
                 self.backend.inputs,
                 self.backend.scratch,
                 run.run_id,
-                scripted(script),
+                worker or scripted(script),
                 clock,
                 evidence=self.backend.evidence,
             )

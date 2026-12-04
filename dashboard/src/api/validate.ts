@@ -14,6 +14,7 @@ import type {
   TaskState,
 } from "./types.ts";
 import { count, list, MalformedError, obj, page, strings, type Obj } from "./shape.ts";
+import { lenientRunEscalation, lenientTaskEscalation } from "./validate-escalation.ts";
 import { damagedList, lenientQuestions } from "./validate-questions.ts";
 
 export { MalformedError };
@@ -116,6 +117,9 @@ export function runDetail(value: unknown): RunDetail {
       checks(a["checks"], "an attempt");
     }
     if (task["record"] !== null) strings(obj(task["record"], "a task"), ["state"], "a task");
+    const found = lenientTaskEscalation(task["escalation"]);
+    if (found === undefined) delete task["escalation"];
+    else task["escalation"] = found;
   }
   const candidate = body["candidate"];
   if (candidate !== null) {
@@ -132,6 +136,7 @@ export function runDetail(value: unknown): RunDetail {
     tasks,
     candidate,
     pull_request: pr,
+    escalation: lenientRunEscalation(body["escalation"]),
     publish_request: lenientRequest(request),
     ...heldControl(body["control"] ?? null, body["control_damaged"]),
     questions: lenientQuestions(body["questions"]),
