@@ -99,7 +99,7 @@ def test_a_get_event_with_claims_is_answered(lambda_environment: None) -> None:
     assert response["statusCode"] == 200
     assert json.loads(response["body"])["version"]
     listing = lambda_entry.handler(event("GET", "/runs", query="limit=5"), None)
-    assert json.loads(listing["body"]) == {"items": [], "next": None}
+    assert json.loads(listing["body"]) == {"items": [], "next": None, "damaged": []}
 
 
 def test_a_post_event_with_claims_opens_an_upload(lambda_environment: None) -> None:

@@ -99,7 +99,7 @@ def test_runs_page_newest_first_with_an_opaque_cursor(
     queued = call(api, idp, "GET", "/runs", params={"state": ["queued", "running"]}).json()
     assert len(queued["items"]) == 3
     none = call(api, idp, "GET", "/runs", params={"state": "cancelled"}).json()
-    assert none == {"items": [], "next": None}
+    assert none == {"items": [], "next": None, "damaged": []}
 
 
 def test_a_run_reads_as_detail_events_and_both_report_forms(
