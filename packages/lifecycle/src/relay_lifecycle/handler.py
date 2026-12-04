@@ -14,7 +14,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_domain.lifecycle import LifecycleRecord
+from relay_domain.lifecycle import Alert, LifecycleRecord
 from relay_domain.work import NOT_HELD
 from relay_lifecycle.aws import Aws, Started, clients
 from relay_lifecycle.connection import (
@@ -31,6 +31,7 @@ from relay_lifecycle.decide import (
     Instance,
     Notice,
     Raise,
+    Remember,
     alert_of,
     decide,
     failed_start,
@@ -236,6 +237,8 @@ def _tell(aws: Aws, store: Store, topic: str, notice: Notice | None, now: dateti
     if isinstance(notice, Raise):
         aws.notify(topic, notice.text)
         store.lifecycle.alerted(alert_of(notice, now))
+    elif isinstance(notice, Remember):
+        store.lifecycle.alerted(Alert(kind=notice.kind, at=now, key=notice.key))
     elif isinstance(notice, Clear):
         store.lifecycle.quiet(now)
 
@@ -243,6 +246,8 @@ def _tell(aws: Aws, store: Store, topic: str, notice: Notice | None, now: dateti
 def _name(notice: Notice | None) -> str | None:
     if isinstance(notice, Raise):
         return f"raise {notice.kind.value}"
+    if isinstance(notice, Remember):
+        return "remember"
     return None if notice is None else "clear"
 
 

@@ -8,7 +8,7 @@ that cannot be read counts as an act now, so the machine starts and the loop rep
 from datetime import datetime
 
 from relay_domain.events import ActorKind
-from relay_domain.lifecycle import Sleep
+from relay_domain.lifecycle import Sleep, Why
 from relay_store.control import ControlRecords
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.records import Records
@@ -24,9 +24,10 @@ def newest_owner_acts(
 ) -> dict[str, datetime | None]:
     """The time of the owner's latest act on each live run the sleep record parked.
 
-    A run with no act maps to None. Runs not parked are left out.
+    A run with no act maps to None. Runs not parked are left out, and so are runs parked as
+    damaged: only a change to the stored run ends that park.
     """
-    parked = {entry.run_id for entry in sleep.parked}
+    parked = {entry.run_id for entry in sleep.parked if entry.why is not Why.DAMAGED}
     wanted = [stored.run_id for stored in views.views if stored.run_id in parked]
     if not wanted:
         return {}

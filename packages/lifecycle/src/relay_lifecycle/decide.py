@@ -12,7 +12,17 @@ from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Final
 
-from relay_domain.lifecycle import Alert, AlertKind, LifecycleRecord, Sleep, still_parked
+from relay_domain.lifecycle import (
+    SILENT_KEY,
+    Alert,
+    AlertKind,
+    HostUpdate,
+    LifecycleRecord,
+    Parked,
+    Sleep,
+    Why,
+    still_parked,
+)
 from relay_domain.work import Due
 from relay_store.work_view import StoreViews
 
@@ -23,6 +33,7 @@ BEAT_WITHIN: Final = timedelta(minutes=10)
 REFUSED: Final = "manifest_refused:"
 REFUSED_NAMED: Final = 5
 REFUSED_KEYED: Final = 8
+FROM_SLEEP: Final = "sleep:"
 
 
 class State(StrEnum):
@@ -64,7 +75,15 @@ class Clear:
     pass
 
 
-type Notice = Raise | Clear
+@dataclass(frozen=True)
+class Remember:
+    """Record a fact in the alert slot without telling the owner."""
+
+    kind: AlertKind
+    key: str
+
+
+type Notice = Raise | Clear | Remember
 
 
 @dataclass(frozen=True)
@@ -188,29 +207,52 @@ def _without_parked(
     """The views without the runs the sleep record parked and that are still parked.
 
     A run is judged as of `now` plus `START_AHEAD`, so a wake time or the cap that falls inside
-    the lead starts the machine early rather than a tick late.
+    the lead starts the machine early rather than a tick late. A run parked as damaged is judged
+    by its record's version alone, and a damaged run that entry covers leaves `damaged`.
     """
     if sleep is None:
         return views, 0
     parked = {entry.run_id: entry for entry in sleep.parked}
+    ahead = now + START_AHEAD
     kept = []
     for stored in views.views:
         entry = parked.get(stored.run_id)
         if (
             entry is not None
-            and stored.run_id in acts
+            and (entry.why is Why.DAMAGED or stored.run_id in acts)
             and still_parked(
                 entry,
                 sleep,
                 run_version=stored.version,
-                newest_owner_act=acts[stored.run_id],
-                now=now + START_AHEAD,
+                newest_owner_act=acts.get(stored.run_id),
+                now=ahead,
                 cap=PARK_CAP,
             )
         ):
             continue
         kept.append(stored)
-    return replace(views, views=tuple(kept)), len(views.views) - len(kept)
+    damaged = tuple(
+        run_id
+        for run_id in views.damaged
+        if not _damaged_parked(parked.get(run_id), sleep, views, run_id, ahead)
+    )
+    count = len(views.views) - len(kept) + len(views.damaged) - len(damaged)
+    return replace(views, views=tuple(kept), damaged=damaged), count
+
+
+def _damaged_parked(
+    entry: Parked | None, sleep: Sleep, views: StoreViews, run_id: str, now: datetime
+) -> bool:
+    if entry is None or entry.why is not Why.DAMAGED or run_id not in views.damaged_versions:
+        return False
+    return still_parked(
+        entry,
+        sleep,
+        run_version=views.damaged_versions[run_id],
+        newest_owner_act=None,
+        now=now,
+        cap=PARK_CAP,
+    )
 
 
 def _running_long(instance: Instance, now: datetime) -> bool:
@@ -222,20 +264,25 @@ def _fresh(record: LifecycleRecord | None, now: datetime) -> bool:
 
 
 def cleared(record: LifecycleRecord | None) -> Clear | None:
-    """Clear the held alert, unless it names a refused manifest: only a read of the store can say
-    that run is gone."""
+    """Clear the held alert, unless it names a refused manifest, which only a read of the store can
+    say is gone, or a sleep record, which only a later one can say is over."""
     held = None if record is None else record.alert
-    return Clear() if held is not None and not held.key.startswith(REFUSED) else None
+    kept = held is not None and (held.key.startswith(REFUSED) or _from_sleep_key(held))
+    return Clear() if held is not None and not kept else None
+
+
+def _from_sleep_key(held: Alert) -> bool:
+    return held.key.startswith((FROM_SLEEP, SILENT_KEY))
 
 
 def _settled(
     record: LifecycleRecord | None, refused: Sequence[str], now: datetime
 ) -> Notice | None:
-    """What the owner is told when the store has been read: the refused runs once, else any held
-    alert is cleared, since the condition it named is over."""
+    """What the owner is told when the store has been read: the refused runs once, else what the
+    sleep record calls for, else any held alert is cleared, since the condition it named is over."""
     held = None if record is None else record.alert
     if not refused:
-        return Clear() if held is not None else None
+        return _from_sleep(record, held)
     tags = sorted({run_tag(run_id) for run_id in refused})[:REFUSED_KEYED]
     kept = set() if held is None else set(held.key.removeprefix(REFUSED).split("."))
     if held is not None and held.key.startswith(REFUSED) and set(tags) <= kept:
@@ -247,6 +294,73 @@ def _settled(
         "Uploading the same bundle again rewrites the stored manifest."
     )
     return Raise(AlertKind.START_FAILED, REFUSED + ".".join(tags), f"{text} Checked {_stamp(now)}.")
+
+
+def _from_sleep(record: LifecycleRecord | None, held: Alert | None) -> Notice | None:
+    """The alert the latest sleep record calls for, once. A clean sleep record clears what is
+    held; with no sleep record, an alert from an earlier one stays."""
+    sleep = None if record is None else record.sleep
+    if sleep is None:
+        return Clear() if held is not None and not _from_sleep_key(held) else None
+    stamp = sleep.slept_at.strftime("%Y%m%dT%H%M%SZ")
+    after_one = held is not None and held.key.startswith(SILENT_KEY)
+    after_two = held is not None and held.key.startswith(FROM_SLEEP) and "unknown" in held.key
+    found = _problems(sleep, (after_one or after_two) and not (held and held.key.endswith(stamp)))
+    if found:
+        codes = [code for code, _ in found]
+        key = f"{FROM_SLEEP}{stamp}:{'.'.join(codes)}"
+        if held is not None and (held.key == key or (after_two and codes == ["unknown"])):
+            return None
+        kind = AlertKind.DROPPED_NOTICES if found[0][0] == "drop" else AlertKind.UPDATE_FAILED
+        text = " ".join(sentence for _, sentence in found)
+        return Raise(kind, key, f"{text} Slept {_stamp(sleep.slept_at)}.")
+    if sleep.host_update is HostUpdate.UNKNOWN:
+        key = f"{SILENT_KEY}{stamp}"
+        if held is not None and held.key == key:
+            return None
+        return Remember(AlertKind.UPDATE_FAILED, key)
+    return Clear() if held is not None else None
+
+
+def _problems(sleep: Sleep, twice: bool) -> list[tuple[str, str]]:
+    """What the owner is told about a sleep record, each as a short code and a sentence."""
+    found: list[tuple[str, str]] = []
+    if sleep.host_update is HostUpdate.OS_FAILED:
+        found.append(
+            (
+                "os",
+                "relay worker's host update failed: the operating system package update did "
+                "not finish on its last boot.",
+            )
+        )
+    elif sleep.host_update is HostUpdate.CODE_FAILED:
+        found.append(
+            (
+                "code",
+                "relay worker's host update failed: the code update did not finish on its last "
+                "boot, so the machine may run an older release than the one you released.",
+            )
+        )
+    elif sleep.host_update is HostUpdate.UNKNOWN and twice:
+        found.append(
+            (
+                "unknown",
+                "relay worker could not tell whether its host update worked on its last two "
+                "boots: the result files were missing or unreadable. This is less certain than "
+                "a failed update.",
+            )
+        )
+    if sleep.dropped_notices:
+        count = sleep.dropped_notices
+        noun = "1 notice" if count == 1 else f"{count} notices"
+        found.append(
+            (
+                "drop",
+                f"relay worker gave up sending {noun} to your phone before it slept. They stay "
+                "retryable: the next time the loop runs it tries them once more.",
+            )
+        )
+    return found
 
 
 def run_tag(run_id: str) -> str:
