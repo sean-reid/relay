@@ -28,12 +28,14 @@ from relay_domain.bundle import (
 from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.manifest import RunManifest
 from relay_store.errors import (
+    DamagedManifestError,
     StoreError,
     UnknownInputsError,
     UnknownUploadError,
     UploadError,
 )
 from relay_store.fsio import dump
+from relay_store.loading import load_record
 from relay_store.local import (
     FILES_DIR,
     LEFTOVER_SECONDS,
@@ -268,14 +270,14 @@ class S3Inputs:
     @_bounded
     def manifest(self, content_sha256: str) -> RunManifest:
         index = self.index(content_sha256)
-        try:
-            manifest = RunManifest.model_validate_json(
-                self._objects.get(inputs_prefix(content_sha256) + MANIFEST_FILE)
-            )
-        except ValueError as error:
-            raise StoreError(f"the manifest under {content_sha256} is damaged") from error
+        manifest = load_record(
+            RunManifest,
+            self._objects.get(inputs_prefix(content_sha256) + MANIFEST_FILE),
+            f"the manifest under {content_sha256}",
+            DamagedManifestError,
+        )
         if manifest_hash(manifest) != index.manifest_sha256:
-            raise StoreError(f"the manifest under {content_sha256} is damaged")
+            raise DamagedManifestError(f"the manifest under {content_sha256} is damaged")
         return manifest
 
     @_bounded

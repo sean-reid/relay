@@ -64,6 +64,7 @@ from relay_store.errors import (
     StoreUnavailableError,
     UnknownRunError,
 )
+from relay_store.loading import load_record
 from relay_store.publish_requests import Requested
 from relay_store.records import (
     QuestionPage,
@@ -180,7 +181,7 @@ class DynamoRecords:
 
     def events(self, run_id: str) -> tuple[Event, ...]:
         found = self._query(run_id, "EVENT#", self._deadline())
-        return tuple(Event.model_validate_json(item["event"]["S"]) for item in found)
+        return tuple(load_record(Event, item["event"]["S"], "an event") for item in found)
 
     def create(self, record: TaskRecord | AttemptRecord) -> None:
         """Write a new task or attempt record. One that exists already is an error.
@@ -276,15 +277,21 @@ class DynamoRecords:
 
     def tasks(self, run_id: str) -> tuple[TaskRecord, ...]:
         found = self._query(run_id, "TASK#", self._deadline())
-        return tuple(TaskRecord.model_validate_json(item["record"]["S"]) for item in found)
+        return tuple(
+            load_record(TaskRecord, item["record"]["S"], "a task record") for item in found
+        )
 
     def attempts(self, run_id: str, task_id: str) -> tuple[AttemptRecord, ...]:
         found = self._query(run_id, f"ATTEMPT#{task_id}#", self._deadline())
-        return tuple(AttemptRecord.model_validate_json(item["record"]["S"]) for item in found)
+        return tuple(
+            load_record(AttemptRecord, item["record"]["S"], "an attempt record") for item in found
+        )
 
     def candidate(self, run_id: str) -> CandidateRecord | None:
         item = self._get(_run_pk(run_id), "CANDIDATE", self._deadline())
-        return None if item is None else CandidateRecord.model_validate_json(item["record"]["S"])
+        if item is None:
+            return None
+        return load_record(CandidateRecord, item["record"]["S"], "a candidate record")
 
     def save_candidate(self, record: CandidateRecord) -> None:
         deadline = self._deadline()
@@ -390,7 +397,7 @@ class DynamoRecords:
         item = self._get(_run_pk(run_id), "RUN", deadline)
         if item is None:
             raise UnknownRunError(f"no run {run_id}")
-        return RunRecord.model_validate_json(item["record"]["S"])
+        return load_record(RunRecord, item["record"]["S"], f"run {run_id}")
 
     def _query(self, run_id: str, prefix: str, deadline: float) -> Iterator[Item]:
         if self._get(_run_pk(run_id), "RUN", deadline) is None:

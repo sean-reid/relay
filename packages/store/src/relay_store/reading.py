@@ -16,7 +16,7 @@ from relay_store.claims import RUN_ID
 from relay_store.control import ControlRecords
 from relay_store.errors import DamagedControlError, StoreError, StoreUnavailableError
 from relay_store.inputs import Inputs
-from relay_store.records import Records, every_run
+from relay_store.records import LIST_LIMIT_MAX, Records
 from relay_store.scratch import Scratch
 
 _RUN_DIRECTORY = re.compile(RUN_ID)
@@ -115,19 +115,33 @@ def reached_publishing(records: Records, run_id: str) -> datetime | None:
     return max(moves, default=None)
 
 
+def _whole_listing(records: Records) -> tuple[list[RunRecord], list[str]]:
+    runs: list[RunRecord] = []
+    damaged: list[str] = []
+    before = None
+    while True:
+        page = records.runs(LIST_LIMIT_MAX, before)
+        runs.extend(page.runs)
+        damaged.extend(page.damaged)
+        if page.next is None:
+            return runs, damaged
+        before = page.next
+
+
 def list_runs(
     records: Records, scratch: Scratch | None, tolerant: bool = False
 ) -> tuple[list[RunRecord], list[str]]:
     """Every run, and the ids of the runs whose record does not load.
 
     The listing failing for any reason but a damaged record raises. A damaged record is only
-    told apart on the file store, where each run's directory can be read on its own. `tolerant`
+    told apart on the file store, where each run's directory can be read on its own, and on
+    DynamoDB, whose listing skips an item that does not load and names its run. `tolerant`
     counts an unreadable file as damaged too.
     """
     listing_errors = (StoreError, ValueError, OSError) if tolerant else (StoreError,)
     record_errors = (StoreError, ValueError, OSError) if tolerant else (StoreError, ValueError)
     try:
-        return list(every_run(records)), []
+        return _whole_listing(records)
     except listing_errors as error:
         if isinstance(error, StoreUnavailableError) or scratch is None or not scratch.journaled:
             raise

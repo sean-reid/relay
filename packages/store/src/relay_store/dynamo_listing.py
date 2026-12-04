@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from relay_domain.runs import RunRecord
 from relay_store.dynamo_io import batch_get, read
 from relay_store.dynamo_items import CURSOR_FIELDS, INDEX_NAME, INDEX_PARTITION, Item, run_pk, s
-from relay_store.errors import InvalidCursorError
+from relay_store.errors import InvalidCursorError, StoreError
 from relay_store.records import (
     RunPage,
     check_limit,
@@ -23,10 +23,23 @@ if TYPE_CHECKING:
 
 def runs(db: "DynamoRecords", limit: int, before: str | None) -> RunPage:
     items, cursor = index_page(db, INDEX_PARTITION, False, limit, before, _require_run_position)
-    return RunPage(
-        runs=tuple(RunRecord.model_validate_json(item["record"]["S"]) for item in items),
-        next=cursor,
-    )
+    found: list[RunRecord] = []
+    damaged: list[str] = []
+    for item in items:
+        try:
+            found.append(RunRecord.model_validate_json(item["record"]["S"]))
+        except (KeyError, ValueError):
+            damaged.append(_run_id_of(item))
+    return RunPage(runs=tuple(found), next=cursor, damaged=tuple(damaged))
+
+
+def _run_id_of(item: Item) -> str:
+    """The run an item belongs to, from its key; an item with no run key raises."""
+    key = item["pk"]["S"]
+    prefix = run_pk("")
+    if not key.startswith(prefix):
+        raise StoreError("a listed item names no run")
+    return key.removeprefix(prefix)
 
 
 def by_id(db: "DynamoRecords", run_ids: Sequence[str]) -> dict[str, RunRecord]:

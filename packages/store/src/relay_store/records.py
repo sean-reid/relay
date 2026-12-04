@@ -41,10 +41,14 @@ class Submission:
 
 @dataclass(frozen=True)
 class RunPage:
-    """Runs newest first. `next` goes back to `runs` as `before`; None means the last page."""
+    """Runs newest first. `next` goes back to `runs` as `before`; None means the last page.
+
+    `damaged` names the runs on the page whose record does not load; the store lists the rest.
+    """
 
     runs: tuple[RunRecord, ...]
     next: str | None
+    damaged: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
