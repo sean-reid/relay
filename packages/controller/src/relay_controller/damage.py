@@ -20,6 +20,7 @@ from relay_domain.lifecycle import DAMAGED_CAP
 from relay_store.errors import (
     DamagedAdviceError,
     DamagedControlError,
+    DamagedManifestError,
     DamagedQuestionError,
     DamagedRecordError,
     DamagedStackRecordError,
@@ -34,18 +35,30 @@ WAYS_BACK = (
     "it is tried again when the stored run changes, when you cancel it, when the machine is "
     "released to a newer version, or after a day"
 )
+WAYS_BACK_KEPT = (
+    "it is tried again when the stored run changes, when the machine is released to a newer "
+    "version, or after a day"
+)
 RECORD_REASON = (
     "this run's stored record cannot be read, so the controller stopped retrying it; it is "
     "tried again when the record is repaired, when the machine is released to a newer version, "
     "or after a day"
 )
 UNREADABLE_REASON = (
-    f"this run's stored manifest or records cannot be read, so the controller stopped retrying "
-    f"it; {WAYS_BACK}"
+    f"this run's stored manifest cannot be read, so the controller stopped retrying it; {WAYS_BACK}"
+)
+KEPT_REASON = (
+    "this run's stored records cannot be read, and cancelling it needs them, so the controller "
+    f"stopped retrying it; {WAYS_BACK_KEPT}"
 )
 NEWER_REASON = (
     "this run's manifest names something this machine's release does not know, and the release "
     f"may be older than the handoff, so the controller stopped retrying it; {WAYS_BACK}"
+)
+NEWER_KEPT_REASON = (
+    "this run's records name something this machine's release does not know, and the release "
+    "may be older than the handoff; cancelling it needs them, so the controller stopped "
+    f"retrying it; {WAYS_BACK_KEPT}"
 )
 
 
@@ -69,10 +82,19 @@ def damage_kind(error: BaseException) -> Kind | None:
     return Kind.UNREADABLE if isinstance(error, reads) else None
 
 
-def reason_of(kind: Kind, version: int | None) -> str:
+def cancellable(error: BaseException) -> bool:
+    """Whether the owner's cancel can still be applied to a run this failure parked: it can when
+    the damage is the manifest, which a cancel does not read, and not when it is in the run's own
+    records, which it does."""
+    return isinstance(error, DamagedManifestError | UnknownInputsError)
+
+
+def reason_of(kind: Kind, version: int | None, cancel: bool = True) -> str:
+    if version is None:
+        return RECORD_REASON
     if kind is Kind.NEWER:
-        return NEWER_REASON
-    return RECORD_REASON if version is None else UNREADABLE_REASON
+        return NEWER_REASON if cancel else NEWER_KEPT_REASON
+    return UNREADABLE_REASON if cancel else KEPT_REASON
 
 
 class _Model(BaseModel):
@@ -88,6 +110,7 @@ class Entry(_Model):
     last: UtcDatetime
     kind: Kind
     release: str
+    cancel: bool = True
     told: bool = False
 
 
@@ -131,15 +154,25 @@ class Damage:
             found._save()
         return found
 
-    def seen(self, run_id: str, version: int | None, kind: Kind, now: datetime) -> None:
+    def seen(
+        self, run_id: str, version: int | None, kind: Kind, now: datetime, cancel: bool = True
+    ) -> None:
         """Note the run damaged at `version`. Damage at a version already held keeps its first
         time; the last moves on at most once a minute."""
         held = self._data.runs.get(run_id)
         if held is None or held.version != version or now - held.last > WAIT_LIMIT:
-            entry = Entry(version=version, since=now, last=now, kind=kind, release=self._release)
+            entry = Entry(
+                version=version,
+                since=now,
+                last=now,
+                kind=kind,
+                release=self._release,
+                cancel=cancel,
+            )
             self._set(run_id, entry)
-        elif held.kind is not kind or now - held.last >= LAST_EVERY:
-            self._set(run_id, held.model_copy(update={"kind": kind, "last": max(now, held.last)}))
+        elif held.kind is not kind or held.cancel != cancel or now - held.last >= LAST_EVERY:
+            moved = {"kind": kind, "cancel": cancel, "last": max(now, held.last)}
+            self._set(run_id, held.model_copy(update=moved))
 
     def failed(self, run_id: str, version: int, error: BaseException, now: datetime) -> None:
         """Note a step that failed: damage when it was about reading the stored run, else not."""
@@ -147,7 +180,7 @@ class Damage:
         if kind is None:
             self.cleared(run_id)
         else:
-            self.seen(run_id, version, kind, now)
+            self.seen(run_id, version, kind, now, cancellable(error))
 
     def renew(self, now: datetime) -> list[str]:
         """Judge afresh each run parked for a day, so the day the cloud waits is the day the

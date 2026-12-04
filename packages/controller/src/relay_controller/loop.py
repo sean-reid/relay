@@ -12,7 +12,7 @@ from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
-from relay_controller.damage import Damage, Kind, reason_of
+from relay_controller.damage import Damage, Kind, cancellable, damage_kind, reason_of
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
 from relay_controller.heartbeat import Beacon, Heartbeat, boot_id
 from relay_controller.heartbeat_limits import CarryLimits
@@ -34,6 +34,7 @@ from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAft
 from relay_controller.session import ControllerError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
+from relay_domain.control import Wanted
 from relay_domain.events import StaleVersionError
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
@@ -263,7 +264,7 @@ class _Loop:
         """Tell the owner once of each run parked as damaged; the memory keeps that across a restart."""
         now = self.clock()
         for run_id, held in self.damage.untold().items():
-            if self._tell_id(run_id, reason_of(held.kind, held.version), 1, now):
+            if self._tell_id(run_id, reason_of(held.kind, held.version, held.cancel), 1, now):
                 self.damage.told(run_id)
 
     def _live(self, done: Cycle) -> list[RunRecord]:
@@ -294,9 +295,7 @@ class _Loop:
             run = self.backend.records.run(run.run_id)
             now = self.clock()
             if self.damage.parked(run.run_id, run.version) is not None:
-                controlling = True
-                if not self._control_parked(run, now, done):
-                    done.parked.add(run.run_id)
+                self._parked_visit(run, now, done)
                 return
             view = self.owner.view(
                 self.viewer.view(run, now, self._idle_until(run.run_id, now)), run
@@ -329,15 +328,27 @@ class _Loop:
             done.progress |= self._broke(run, error, controlling)
             self._wake_for_backoff(run, controlling, done)
 
-    def _control_parked(self, run: RunRecord, now: datetime, done: Cycle) -> bool:
-        """Apply the owner's request for a parked damaged run, which may cancel it; whether one
-        was applied. The run's own records are not read."""
+    def _parked_visit(self, run: RunRecord, now: datetime, done: Cycle) -> None:
+        """A parked damaged run is skipped, except that the owner's cancel is applied. A pause or
+        a resume waits: either moves the run's record, which ends the park and sends the run
+        back to the step that fails, and a pause adds nothing for a run nobody works."""
+        done.parked.add(run.run_id)
         view = self.owner.view(RunView(run.state), run)
+        if view.wanted is not Wanted.CANCELLED:
+            return
         if choose(view, self.state.cutover_at, now).step is not Step.CONTROL:
-            return False
+            return
         done.stale.add(run.run_id)
-        done.progress |= self.owner.settle(run)
-        return True
+        try:
+            done.progress |= self.owner.settle(run)
+        except RunBusyError:
+            return
+        except Exception as error:
+            kind = damage_kind(error)
+            if kind is not None:
+                self.damage.seen(run.run_id, run.version, kind, now, cancellable(error))
+            done.progress |= self._broke(run, error, True)
+            self._wake_for_backoff(run, True, done)
 
     def _wake_for_backoff(self, run: RunRecord, controlling: bool, done: Cycle) -> None:
         """Add the end of the backoff a failed step just set to the cycle's wakes."""

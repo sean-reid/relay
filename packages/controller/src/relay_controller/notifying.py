@@ -245,7 +245,9 @@ class Telling:
     def _parked(self) -> Iterable[Message]:
         """What the owner is told of each run parked as damaged: one message per run and version."""
         for run_id, held in self._damage.ripe().items():
-            yield from detecting.parked(run_id, held.kind.value, held.version, held.last)
+            yield from detecting.parked(
+                run_id, held.kind.value, held.version, held.last, held.cancel
+            )
 
     def _damage_message(self, run_id: str) -> Sequence[Message]:
         """The message for a run whose record is damaged, from its last audit event."""

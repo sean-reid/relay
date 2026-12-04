@@ -227,6 +227,23 @@ FORMS = (
     ),
     Form(
         Kind.LOOP_TROUBLE,
+        "kept",
+        "The loop stopped retrying a run",
+        "Run {run} is damaged, so the machine stopped retrying it. It returns when the stored "
+        "run changes, the machine is released to a newer version, or after a day.",
+        False,
+    ),
+    Form(
+        Kind.LOOP_TROUBLE,
+        "newerkept",
+        "The loop stopped retrying a run",
+        "Run {run} names something this machine's release does not know; the release may be "
+        "older than the handoff. It returns when the stored run changes, the machine is "
+        "released to a newer version, or after a day.",
+        False,
+    ),
+    Form(
+        Kind.LOOP_TROUBLE,
         "unread",
         "The loop stopped retrying a run",
         "Run {run} cannot be read, so the machine stopped retrying it. It returns when the record "
@@ -364,7 +381,7 @@ def _names(
             return run == run_id and number == str(count)
         case "damaged", [run]:
             return run == run_id
-        case "parked" | "newer" | "unread", [run, _]:
+        case "parked" | "newer" | "unread" | "kept" | "newerkept", [run, _]:
             return run == run_id
         case "loop", [_]:
             return True

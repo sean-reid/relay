@@ -10,8 +10,17 @@ from loop_support import Shop
 from recording_channel import RecordingChannel
 from slice_support import OWNER
 
-from relay_controller.damage import DAMAGED, NEWER_REASON, RECORD_REASON, UNREADABLE_REASON
+from records_fixture import make_task
+from relay_controller.damage import (
+    DAMAGED,
+    KEPT_REASON,
+    NEWER_REASON,
+    RECORD_REASON,
+    UNREADABLE_REASON,
+    Damage,
+)
 from relay_controller.idling import IDLE
+from relay_controller.loop_control import Owner
 from relay_controller.notices import Notice
 from relay_controller.parking import unparked_work
 from relay_controller.workspace import Workspace
@@ -218,3 +227,42 @@ def test_a_park_is_judged_again_a_day_after_it_was_last_judged(
     assert len(exit_.left) == 2
     assert 30 * MINUTE <= elapsed(shop) - again < 40 * MINUTE
     assert exit_.left[1].parked == first.parked
+
+
+def test_a_pause_waits_while_the_run_is_parked_and_a_cancel_that_fails_does_not_unpark_it(
+    shop: Shop, exit_: Exit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = shop.submit("one")
+    newer(shop, run_id)
+    assert exit_.loop(release="v1.0.0") == IDLE
+    version = shop.records.run(run_id).version
+    shop.backend.control.request(run_id, Wanted.PAUSED, OWNER, shop.wall())
+    assert exit_.loop(release="v1.0.0") == IDLE
+    assert shop.state(run_id) is RunState.QUEUED
+    assert shop.records.run(run_id).version == version
+
+    def broken(self: object, run: object) -> bool:
+        raise RuntimeError("the lock is away")
+
+    monkeypatch.setattr(Owner, "settle", broken)
+    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
+    assert exit_.loop(release="v1.0.0") == IDLE
+    held = Damage.open(shop.root, print, "v1.0.0").parked(run_id, version)
+    assert held is not None
+    assert shop.state(run_id) is RunState.QUEUED
+
+
+def test_damage_in_the_runs_own_records_does_not_promise_that_a_cancel_brings_it_back(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    task = make_task(shop.records, run_id)
+    (shop.records._run_directory(run_id) / "tasks" / task.task_id / "task.json").write_text("{")
+    channel = RecordingChannel()
+    assert exit_.loop(release="v1.0.0", channel=channel) == IDLE
+    assert told(shop, KEPT_REASON) == [run_id]
+    (message,) = [each for each in channel.sent if each.key.startswith("kept/")]
+    assert "cancel" not in message.body
+    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
+    assert exit_.loop(release="v1.0.0") == IDLE
+    assert shop.state(run_id) is RunState.QUEUED
