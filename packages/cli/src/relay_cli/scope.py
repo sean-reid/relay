@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import cast, get_args
 
+from relay_cli.options import prepare_command
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.bundle import ATTACHMENTS_DIR, INDEX_FILE, RUN_FILE, BundleFile, BundleIndex
 from relay_domain.hashing import manifest_hash
@@ -114,6 +115,7 @@ def _mismatches(
     acceptance: AcceptanceManifest,
     acceptance_sha256: str,
     files: tuple[BundleFile, ...],
+    prepare: str,
 ) -> list[str]:
     problems = [
         f"the proof is for {what} {theirs}, but the handoff has {ours}"
@@ -126,7 +128,7 @@ def _mismatches(
     ]
     if proof.held_out_sha256 != held_out_digests(acceptance, files):
         problems.append(
-            "the proof's held-out files are not the ones bundle.json lists; run prepare and prove"
+            f"the proof's held-out files are not the ones bundle.json lists; run {prepare}, then prove"
         )
     proved = [(task.id, tuple(sorted(check.id for check in task.checks))) for task in proof.tasks]
     if sorted(proved) != sorted(coverage(manifest)):
@@ -191,7 +193,9 @@ def scope(
     if proof is None or manifest is None or acceptance is None:
         return result
     files = _indexed(directory)
-    result.problems += _mismatches(proof, manifest, acceptance, acceptance_sha256, files)
+    result.problems += _mismatches(
+        proof, manifest, acceptance, acceptance_sha256, files, prepare_command(directory, None)
+    )
     known = {task.id for task in manifest.tasks}
     result.problems += [
         f"--chosen-by names the unknown task {name}" for name in sorted(set(per_task) - known)
