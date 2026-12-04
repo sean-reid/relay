@@ -623,13 +623,13 @@ def test_the_review_screen_counts_the_escalation_pool_in_the_ceiling_and_shows_i
     escalating(out, pool, "10.00")
     prepare(repo, out)
     code, output = agentctl("review", str(out), "--repo", str(repo.root))
-    assert code == 0, output
+    assert code == (1 if over == "over" else 0), output
     lines = output.splitlines()
     shown = f"escalation pool ${pool} for top-code@1, $10.00 per task"
     assert any(line.strip() == shown for line in lines)
     assert f"gross ceiling {ceiling}, {over} the $25 approval line" in output
     code, document = agentctl("review", str(out), "--repo", str(repo.root), "--json")
-    assert code == 0, document
+    assert code == (1 if over == "over" else 0), document
     money = json.loads(document)["money"]
     assert money["gross_ceiling_usd"] == ceiling.removeprefix("$")
     assert money["over_approval_line"] is (over == "over")
