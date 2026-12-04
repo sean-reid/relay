@@ -120,6 +120,12 @@ describe("the worker line", () => {
     );
     const other = workerLine({ ...sleeping, alert: { ...alert, kind: "no_heartbeat" } }, null, NOW);
     expect(other?.text).toContain("The worker stopped reporting and an alert was raised at");
+    const dropped = workerLine(
+      { ...sleeping, alert: { ...alert, kind: "dropped_notices" } },
+      null,
+      NOW,
+    );
+    expect(dropped?.text).toContain("The worker gave up sending some notices to your phone at");
     const unknown = workerLine({ ...sleeping, alert: { ...alert, kind: "new_kind" } }, null, NOW);
     expect(unknown?.text).toContain("The worker raised an alert at");
   });

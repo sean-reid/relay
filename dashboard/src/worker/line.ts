@@ -17,6 +17,7 @@ const ALERTS: Record<string, string> = {
   no_heartbeat: "The worker stopped reporting and an alert was raised",
   start_failed: "The last attempt to start the worker failed",
   update_failed: "The last update of the worker's machine failed",
+  dropped_notices: "The worker gave up sending some notices to your phone",
 };
 
 /** A run that came to the store after the worker went to sleep, so the starter will find it. */
