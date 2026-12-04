@@ -33,6 +33,7 @@ from relay_cli.init_lean import (
 from relay_cli.init_spec import HandoffSpec, TaskSpec, read_spec, route_policy, task_environment
 from relay_cli.init_writing import Plan, document_checks, document_plans
 from relay_cli.prepare import Prepared, check_bundle, list_files, load_manifest
+from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
 from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
@@ -52,13 +53,6 @@ COMPUTE_USD = Decimal("0.50")
 OTHER_USD = Decimal("0.50")
 RUN_MARGIN_USD = Decimal("1.00")
 CENT = Decimal("0.01")
-_URL_REMOTE = re.compile(
-    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@\s]+@)?[^/@:\s]+(?::\d+)?"
-    r"/(?P<owner>[^/\s]+)/(?P<name>[^/\s]+?)(?:\.git)?/?"
-)
-_SCP_REMOTE = re.compile(
-    r"(?:[^/@:\s]+@)?[^/@:\s]{2,}:(?P<owner>[^/:\s]+)/(?P<name>[^/:\s]+?)(?:\.git)?/?"
-)
 
 
 @dataclass
@@ -81,16 +75,6 @@ def budget_block(budgets: list[Decimal]) -> dict[str, str]:
         "other_usd": format_usd(OTHER_USD),
         "verification_model_reserve_usd": format_usd(reserve),
     }
-
-
-def repository_name(remote: str) -> str | None:
-    """OWNER/NAME of a remote written as scheme://host/owner/name or host:owner/name, else None."""
-    text_ = remote.strip()
-    url = _URL_REMOTE.fullmatch(text_)
-    if url is not None and url.group("scheme").lower() == "file":
-        return None
-    found = url or _SCP_REMOTE.fullmatch(text_)
-    return f"{found.group('owner')}/{found.group('name')}" if found else None
 
 
 def slug(name: str) -> str:
@@ -146,11 +130,6 @@ def overlap_problems(tasks: tuple[TaskSpec, ...]) -> list[str]:
                             f"but may both write {left} and {right}"
                         )
     return problems
-
-
-def _origin(repo: Path) -> str | None:
-    found = git(repo, "remote", "get-url", "origin", check=False)
-    return found.stdout.decode(errors="replace").strip() if found.returncode == 0 else None
 
 
 def _branch(repo: Path) -> str | None:
@@ -389,7 +368,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     except GitError as error:
         result.problems.append(str(error))
         return result
-    remote = _origin(repo)
+    remote = origin_url(repo)
     repository = repository_name(remote) if remote else None
     if remote is None:
         result.problems.append("the checkout has no origin remote to take the repository from")

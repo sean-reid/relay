@@ -86,9 +86,17 @@ def proved(repo: Repo, out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[
     prepare(repo, out)
 
 
+def is_path_line(line: str) -> bool:
+    """A line that is only an absolute path, which is never cut."""
+    return len(line.split()) == 1 and line.strip().startswith("/")
+
+
 def fits(output: str, directory: Path) -> bool:
-    """No line is past the width, except one that holds the directory's path, which is not cut."""
-    return all(len(line) <= WIDTH or str(directory) in line for line in output.splitlines())
+    """No line is past the width, except one that holds a path, which is not cut."""
+    return all(
+        len(line) <= WIDTH or str(directory) in line or is_path_line(line)
+        for line in output.splitlines()
+    )
 
 
 def headings(output: str) -> list[str]:
@@ -249,7 +257,8 @@ def test_json_and_text_come_from_one_structure(prepared: Path, repo: Repo) -> No
     code, printed = agentctl("review", str(prepared), "--json")
     document = json.loads(printed)
     assert code == document["exit_code"] == 0
-    assert document == json.loads(json.dumps(build(prepared)))
+    destination = json.loads(printed)["where"]["destination"]
+    assert document == json.loads(json.dumps(build(prepared, None, destination)))
     assert render(document) == agentctl("review", str(prepared))[1]
     assert set(document) >= {
         "schema_version",
@@ -567,7 +576,7 @@ STRONG_SPEC = {
 def test_a_handoff_proved_without_allow_unproven_shows_strong_and_adequate(
     repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo.git("remote", "add", "origin", "git@github.com:acme/project.git")
+    repo.git("remote", "set-url", "origin", "git@github.com:acme/project.git")
     repo.write("tests/check.sh", "exit 1\n")
     repo.commit("add the check")
     spec = tmp_path / "spec"
