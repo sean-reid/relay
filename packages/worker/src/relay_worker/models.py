@@ -76,6 +76,7 @@ class AssignmentFile(Contract):
     feedback: tuple[Feedback, ...] = ()
     notes: tuple[str, ...] = ()
     answers: tuple[Answered, ...] = ()
+    environment_note: str = ""
     model: str
     effort: str
     max_output_tokens: int

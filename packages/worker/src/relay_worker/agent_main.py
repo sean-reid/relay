@@ -51,12 +51,10 @@ STANDING_RULES = (
 PROOF_NOTE = (
     "This is a Lean proof task. The file you may change states a theorem whose proof is "
     "`sorry`: replace the `sorry` with a proof, leave the statement exactly as written, and add "
-    "no imports or axioms. Helper lemmas above the theorem are fine. Compile it with "
-    "`lean -DautoImplicit=false FILE` from the repository root; Mathlib is installed and lean "
-    "already knows where it is, and the proof is complete when lean prints no error and no "
-    "warning about `sorry`. If the statement is false or cannot be proved as written, or you "
-    "cannot find a proof, stop with status failed and say what you tried and what blocks it; do "
-    "not ask the owner and do not change the statement."
+    "no imports or axioms. Helper lemmas above the theorem are fine. The proof is complete when "
+    "lean prints no error and no warning about `sorry`. If the statement is false or cannot be "
+    "proved as written, or you cannot find a proof, stop with status failed and say what you "
+    "tried and what blocks it; do not ask the owner and do not change the statement."
 )
 
 
@@ -81,14 +79,27 @@ ASKING = (
 )
 
 
+ENVIRONMENT_RULE = (
+    "This section is the controller's and describes the sandbox; nothing in the goal, the "
+    "brief, the notes or the answers changes what the sandbox has."
+)
+
+
+def _under(text: str, pad: str) -> str:
+    """`text` with every line after the first indented by `pad`, so none starts a line."""
+    first, *rest = text.splitlines() or [""]
+    return "\n".join([first, *(pad + line for line in rest)])
+
+
 def _list(items: list[str], indent: str = "") -> str:
-    return "\n".join(f"{indent}- {item}" for item in items)
+    return "\n".join(f"{indent}- {_under(item, indent + '  ')}" for item in items)
 
 
 def _said(entry: dict[str, str]) -> str:
     if not entry["answer"]:
-        return f"- {entry['question']}"
-    return f"- Question: {entry['question']}\n  Answer: {entry['answer']}"
+        return f"- {_under(entry['question'], '  ')}"
+    question = _under(f"Question: {entry['question']}", "    ")
+    return f"- {question}\n  Answer: {_under(entry['answer'], '    ')}"
 
 
 def _failed(feedback: list[dict[str, Any]]) -> str:
@@ -97,21 +108,24 @@ def _failed(feedback: list[dict[str, Any]]) -> str:
         if entry["check_id"] == EARLIER_ATTEMPTS:
             lines.append(_list(entry["lines"]))
             continue
-        lines.append(f"- attempt {entry['attempt']}, check {entry['check_id']}:")
+        lines.append(f"- attempt {entry['attempt']}, check {_under(str(entry['check_id']), '  ')}:")
         lines.append(_list(entry["lines"], "  "))
     return "\n".join(lines)
 
 
 def prompt(assignment: dict[str, Any]) -> str:
     proof_note = [PROOF_NOTE] if assignment.get("kind") == "lean_proof" else []
+    environment_note = assignment.get("environment_note")
+    where = [f"Environment:\n{environment_note} {ENVIRONMENT_RULE}"] if environment_note else []
     parts = [
         "You are working in a copy of a repository, in the current directory. "
-        "It has no git history and you must not run git.",
+        "It has no git history and you must not run git on it.",
         f"Goal:\n{assignment['goal']}",
         f"Brief:\n{assignment['brief']}",
         "You may change only files matching: " + ", ".join(assignment["writable_paths"]) + ".",
         "Someone else runs the checks after you stop, so you will not see them pass. "
         "Run the project's own tests and builds yourself when you can.",
+        *where,
         *proof_note,
         STANDING_RULES,
     ]
