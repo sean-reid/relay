@@ -11,7 +11,9 @@ from typing import Any
 
 import yaml
 
+from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.held_out import held_out_problems
+from relay_cli.repository import repository_problems
 from relay_cli.source import Capture, capture, write_bundle
 from relay_cli.unenforced import unenforced_warnings
 from relay_domain.acceptance import (
@@ -36,6 +38,7 @@ from relay_domain.bundle import (
     content_hash,
     parse_decisions,
 )
+from relay_domain.environments import GENERIC
 from relay_domain.hashing import manifest_hash
 from relay_domain.held_out import held_out_prefixes, held_out_warnings, within
 from relay_domain.loading import explain, load_json, load_yaml
@@ -45,7 +48,6 @@ from relay_store.gitio import GitError, git
 
 REPORT_FILES = ("preflight.md", "preflight.json")
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
-RUN_APPROVAL_USD = Decimal("25")
 PUBLICATION_LINES = {
     Publication.AUTO_MERGE_AFTER_CHECKS.value: (
         "relay opens the pull request after checks and does not merge it"
@@ -66,6 +68,7 @@ class Prepared:
     decisions: tuple[Decision, ...] = ()
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    reported: bool = False
 
     @property
     def ready(self) -> bool:
@@ -81,10 +84,15 @@ def prepare(
 ) -> Prepared:
     """Capture the source, validate every bundle file, and write the index and the report."""
     result = Prepared(directory=directory)
-    for stale in (INDEX_FILE, SOURCE_FILE, SOURCE_BUNDLE_FILE):
-        (directory / stale).unlink(missing_ok=True)
     run_path = directory / RUN_FILE
     manifest = load_manifest(run_path, result)
+    if manifest is not None:
+        result.problems += repository_problems(repo, manifest.source.repository)
+        if result.problems:
+            result.manifest = manifest
+            return result
+    for stale in (INDEX_FILE, SOURCE_FILE, SOURCE_BUNDLE_FILE):
+        (directory / stale).unlink(missing_ok=True)
     if manifest is None:
         return _finish(result)
 
@@ -272,15 +280,22 @@ def _decisions(path: Path, result: Prepared) -> tuple[Decision, ...]:
 
 
 def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
-    return [
+    warnings = [
         f"check {check.id} runs {check.argv[0]}, which is not on this PATH; "
         "the local runner will not be able to start it"
         for check in acceptance.checks
         if check.adapter is CheckAdapter.COMMAND
+        and check.environment != GENERIC
         and check.argv
         and "/" not in check.argv[0]
         and shutil.which(check.argv[0]) is None
     ]
+    if any(check.environment == GENERIC for check in acceptance.checks):
+        warnings.append(
+            "relay-controller prove runs checks on this machine, so proving the generic@1 "
+            "checks needs relay-doc and pandoc on this PATH"
+        )
+    return warnings
 
 
 def _budget_warnings(manifest: RunManifest) -> list[str]:
@@ -359,6 +374,7 @@ def _finish(result: Prepared) -> Prepared:
     report = summarize(result)
     (result.directory / "preflight.json").write_text(_dump(report))
     (result.directory / "preflight.md").write_text(render(report))
+    result.reported = True
     return result
 
 
@@ -398,7 +414,7 @@ def summarize(result: Prepared) -> dict[str, Any]:
                 for task in manifest.tasks
             ],
             "gross_ceiling_usd": str(total),
-            "needs_run_approval": total > RUN_APPROVAL_USD,
+            "needs_run_approval": over_line(total),
             "publication": manifest.policy.publication.value,
             "sandbox_deployment": manifest.policy.sandbox_deployment_profile,
         }
@@ -460,7 +476,9 @@ def render(report: dict[str, Any]) -> str:
     run = report.get("run")
     if run:
         merge = PUBLICATION_LINES[run["publication"]]
-        approval = " (above $25, needs approval)" if run["needs_run_approval"] else ""
+        approval = (
+            f" (above ${RUN_APPROVAL_USD}, needs approval)" if run["needs_run_approval"] else ""
+        )
         lines += [
             "## Run",
             "",

@@ -4,6 +4,7 @@ import hashlib
 import os
 import stat
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 from relay_domain.bundle import INDEX_FILE, BundleIndex, content_hash
 
@@ -27,6 +28,17 @@ def plain(directory: Path, relative: str) -> Path:
     if not stat.S_ISREG(mode):
         raise ValueError(f"{relative} is not a regular file")
     return found
+
+
+def open_plain(directory: Path, relative: str) -> BinaryIO:
+    """The listed file, opened through no symlink, for the bytes that were verified."""
+    descriptor = os.open(plain(directory, relative), os.O_RDONLY | os.O_NOFOLLOW)
+    return os.fdopen(descriptor, "rb")
+
+
+def removed(error: ValueError) -> bool:
+    """Whether `plain` refused because the file is gone, rather than reached through a symlink."""
+    return str(error).endswith("is missing")
 
 
 def read_once(path: Path) -> tuple[str, int, bytes | None]:

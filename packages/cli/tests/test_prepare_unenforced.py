@@ -101,7 +101,7 @@ def test_a_check_with_no_executor_makes_the_handoff_not_ready(
 
 
 def test_a_handoff_written_by_init_has_none_of_these_warnings(tmp_path: Path, repo: Repo) -> None:
-    repo.git("remote", "add", "origin", "git@github.com:acme/project.git")
+    repo.git("remote", "set-url", "origin", "git@github.com:acme/project.git")
     directory = tmp_path / "spec"
     directory.mkdir()
     (directory / "brief.md").write_text("# Goal\n\nShip it.\n")

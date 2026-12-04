@@ -146,9 +146,9 @@ def test_a_failed_build_is_a_nonzero_exit_and_the_others_are_still_built(
     docker.failing = {"relay-lean-sandbox"}
     assert main(["images", "build"]) == 1
     out, err = lines(capsys)
-    (python,) = tags_of("shell@project")
+    built = tags_of("shell@project", "generic@1")
     (lean,) = tags_of("lean@4.36.0")
-    assert out == [f"{python} built"]
+    assert sorted(out) == sorted(f"{tag} built" for tag in built)
     assert err == [f"{lean} failed: docker build failed: step 3 returned 1"]
 
 
@@ -205,8 +205,8 @@ def test_an_image_that_fails_with_any_error_is_reported_and_the_others_still_bui
     monkeypatch.setattr(dockerio, "docker", timing_out)
     assert main(["images", "build"]) == 1
     out, err = lines(capsys)
-    (python,) = tags_of("shell@project")
-    assert out == [f"{python} built"]
+    built = tags_of("shell@project", "generic@1")
+    assert sorted(out) == sorted(f"{tag} built" for tag in built)
     assert len(err) == 1
     assert err[0].startswith(f"{tags_of('lean@4.36.0')[0]} failed:")
 

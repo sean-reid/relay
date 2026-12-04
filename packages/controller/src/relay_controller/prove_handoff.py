@@ -17,6 +17,7 @@ from relay_store.verify import input_problems
 
 REPORT_FILES = ("preflight.md", "preflight.json")
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
+_AGAIN = "run agentctl prepare {} --repo REPO"
 
 
 class NotReadyError(Exception):
@@ -88,7 +89,7 @@ def _listed_only(directory: Path, listed: set[str]) -> None:
         if path.is_dir() or path.name in OS_NOISE:
             continue
         if relative not in listed and relative not in (INDEX_FILE, *REPORT_FILES):
-            raise NotReadyError(f"{relative} is not in {INDEX_FILE}; run prepare")
+            raise NotReadyError(f"{relative} is not in {INDEX_FILE}; {_AGAIN.format(directory)}")
 
 
 def load_handoff(directory: Path) -> Handoff:
@@ -105,7 +106,9 @@ def load_handoff(directory: Path) -> Handoff:
     except (ValueError, yaml.YAMLError) as error:
         raise NotReadyError(f"{INDEX_FILE}: {explain(error)}") from error
     if content_hash(index.files) != index.content_sha256:
-        raise NotReadyError(f"{INDEX_FILE} does not match its own file list; run prepare")
+        raise NotReadyError(
+            f"{INDEX_FILE} does not match its own file list; {_AGAIN.format(directory)}"
+        )
     for entry in index.files:
         if _sha256(directory, entry.path) != entry.sha256:
             raise NotReadyError(f"{entry.path} changed since prepare")

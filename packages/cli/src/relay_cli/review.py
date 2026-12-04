@@ -1,13 +1,22 @@
 """What an owner agrees to by submitting a prepared handoff, as one data structure."""
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
+from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.bundle_read import plain, read_text, verify
-from relay_cli.prepare import RUN_APPROVAL_USD, acceptance_warnings, added_files, manifest_warnings
+from relay_cli.gates import (
+    flags,
+    gross_ceiling,
+    read_scoping,
+    unproven_tasks,
+)
+from relay_cli.prepare import acceptance_warnings, added_files, manifest_warnings
+from relay_cli.repository import repository_problems
 from relay_cli.text import shown
-from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
 from relay_domain.bundle import (
     DECISIONS_FILE,
     INDEX_FILE,
@@ -20,14 +29,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest, Task, publishes_automatically
-from relay_domain.proof import (
-    SCOPING_FILE,
-    TIERS,
-    ScopedTask,
-    ScopingRecord,
-    Strength,
-    scoping_problems,
-)
+from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
 from relay_store.gitio import GitError, text
 from relay_store.verify import input_problems
@@ -43,6 +45,7 @@ PROVE_STEPS = (
     "relay-controller prove {dir} --json > proof.json",
     "agentctl scope {dir} --proof proof.json",
 )
+BRIEF_PREFIX = 12
 
 
 def _head_problem(record: SourceRecord, repo: Path) -> str | None:
@@ -66,7 +69,7 @@ def _preflight(directory: Path, index: BundleIndex) -> tuple[list[str], list[str
     except (OSError, ValueError, KeyError, TypeError):
         ok, warnings = False, []
     if not ok:
-        return [], [f"{PREFLIGHT_FILE} does not describe this bundle; run agentctl prepare"]
+        return [], [f"{PREFLIGHT_FILE} does not describe this bundle"]
     return warnings, []
 
 
@@ -104,22 +107,6 @@ def _not_current(directory: Path, reasons: list[str]) -> dict[str, Any]:
     }
 
 
-def _scoping(
-    kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str
-) -> tuple[ScopingRecord | None, dict[str, Any]]:
-    data = kept.get(SCOPING_FILE)
-    if data is None:
-        return None, {"state": "absent", "reasons": []}
-    faults = scoping_problems(data, manifest, acceptance_sha256)
-    if not faults:
-        try:
-            record = ScopingRecord.model_validate(load_json(data.decode("utf-8")))
-            return record, {"state": "current", "reasons": []}
-        except ValueError as error:
-            faults = [f"{SCOPING_FILE}: {explain(error)}"]
-    return None, {"state": "other_handoff", "reasons": [shown(item) for item in faults]}
-
-
 def _tier(task: Task) -> dict[str, Any] | None:
     for tier in CODE_TIERS:
         if tier.policy == task.route_policy:
@@ -127,38 +114,60 @@ def _tier(task: Task) -> dict[str, Any] | None:
     return None
 
 
+def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[str, Any]:
+    found = kinds.get(check_id)
+    argv = [shown(part) for part in found.argv] if found else []
+    return {
+        "id": check_id,
+        "kind": found.adapter.value if found else "unknown",
+        "classification": item.classification if item else None,
+        "strength": item.strength.value if item else None,
+        "caution": shown(item.caution) if item and item.caution else None,
+        "command": shlex.join(argv) if argv else None,
+        "held_out": bool(found and found.held_out),
+        "timeout_seconds": found.timeout_seconds if found else None,
+    }
+
+
 def _task(
-    task: Task, attempts: int, found: ScopedTask | None, kinds: dict[str, str]
+    task: Task,
+    attempts: int,
+    found: ScopedTask | None,
+    kinds: dict[str, CheckDefinition],
+    unproven: str | None,
 ) -> dict[str, Any]:
     proved = {check.id: check for check in found.checks} if found else {}
-    checks = []
-    for check_id in task.acceptance_checks:
-        item = proved.get(check_id)
-        checks.append(
-            {
-                "id": check_id,
-                "kind": kinds.get(check_id, "unknown"),
-                "classification": item.classification if item else None,
-                "strength": item.strength.value if item else None,
-                "caution": shown(item.caution) if item and item.caution else None,
-            }
-        )
+    checks = [_check(check_id, kinds, proved.get(check_id)) for check_id in task.acceptance_checks]
+    protected = {
+        path for check_id in task.acceptance_checks for path in _protected(kinds, check_id)
+    }
     return {
         "id": task.id,
         "kind": task.kind.value,
         "goal": shown(task.goal),
         "depends_on": list(task.depends_on),
-        "writable_paths": list(task.writable_paths),
+        "writable_paths": [shown(path) for path in task.writable_paths],
+        "protected_paths": sorted(shown(path) for path in protected),
         "environment": task.environment,
         "route_policy": task.route_policy,
         "tier": _tier(task),
         "chosen_by": found.chosen_by if found else None,
         "model_budget_usd": str(task.model_budget_usd),
         "attempts_allowed": attempts,
-        "strength": found.strength.value if found else None,
-        "strength_reason": found.strength_reason if found else None,
+        "strength": Strength.UNPROVEN.value
+        if unproven
+        else found.strength.value
+        if found
+        else None,
+        "strength_reason": unproven or (found.strength_reason if found else None),
+        "unproven": unproven is not None,
         "checks": checks,
     }
+
+
+def _protected(kinds: dict[str, CheckDefinition], check_id: str) -> tuple[str, ...]:
+    found = kinds.get(check_id)
+    return found.protected_paths if found else ()
 
 
 def _money(manifest: RunManifest) -> dict[str, Any]:
@@ -168,9 +177,9 @@ def _money(manifest: RunManifest) -> dict[str, Any]:
         "verification_reserve_usd": str(budget.verification_model_reserve_usd),
         "compute_usd": str(budget.compute_usd),
         "other_usd": str(budget.other_usd),
-        "gross_ceiling_usd": str(budget.total_usd),
+        "gross_ceiling_usd": str(gross_ceiling(manifest)),
         "approval_line_usd": str(RUN_APPROVAL_USD),
-        "over_approval_line": budget.total_usd > RUN_APPROVAL_USD,
+        "over_approval_line": over_line(gross_ceiling(manifest)),
     }
 
 
@@ -183,10 +192,25 @@ def _choices(tasks: list[dict[str, Any]]) -> dict[str, int] | None:
     }
 
 
+def _brief(manifest: RunManifest, index: BundleIndex, kept: dict[str, bytes]) -> dict[str, Any]:
+    entry = next(item for item in index.files if item.path == manifest.brief)
+    data = kept.get(entry.path)
+    return {
+        "path": shown(entry.path),
+        "bytes": entry.size,
+        "words": len(data.decode("utf-8", "replace").split()) if data is not None else None,
+        "sha256_prefix": entry.sha256[:BRIEF_PREFIX],
+    }
+
+
 def _where(
-    manifest: RunManifest, source: SourceRecord, index: BundleIndex, repo: Path | None
+    manifest: RunManifest,
+    source: SourceRecord,
+    index: BundleIndex,
+    kept: dict[str, bytes],
+    repo: Path | None,
+    destination: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    brief = next(entry for entry in index.files if entry.path == manifest.brief)
     return {
         "project": manifest.project_id,
         "repository": manifest.source.repository,
@@ -195,12 +219,17 @@ def _where(
         "checkpoint": source.checkpoint,
         "base_commit": source.base_commit,
         "content_sha256": index.content_sha256,
-        "brief": {"path": brief.path, "bytes": brief.size},
+        "brief": _brief(manifest, index, kept),
+        "captured": [shown(path) for path in source.captured_paths],
+        "left_out": [shown(path) for path in source.excluded_paths],
         "head_compared": repo is not None,
+        "destination": destination,
     }
 
 
-def _build(directory: Path, repo: Path | None) -> dict[str, Any]:
+def _build(
+    directory: Path, repo: Path | None, destination: dict[str, Any] | None
+) -> dict[str, Any]:
     try:
         index_path = plain(directory, INDEX_FILE)
     except ValueError:
@@ -214,7 +243,9 @@ def _build(directory: Path, repo: Path | None) -> dict[str, Any]:
         reasons += added_files(directory, index)
     if not reasons and repo is not None:
         record = SourceRecord.model_validate(load_json(kept[SOURCE_FILE].decode("utf-8")))
-        reasons += [found for found in [_head_problem(record, repo)] if found]
+        reasons += repository_problems(repo, record.repository) or [
+            found for found in [_head_problem(record, repo)] if found
+        ]
     if reasons:
         return _not_current(directory, reasons)
     manifest, problems = input_problems(index, lambda name: _bytes(kept, name))
@@ -231,7 +262,7 @@ def _build(directory: Path, repo: Path | None) -> dict[str, Any]:
     warnings, reasons = _preflight(directory, index)
     if reasons:
         return _not_current(directory, reasons)
-    return _screen(directory, repo, index, kept, manifest, open_decisions, warnings)
+    return _screen(directory, repo, destination, index, kept, manifest, open_decisions, warnings)
 
 
 def _bytes(kept: dict[str, bytes], name: str) -> bytes:
@@ -243,6 +274,7 @@ def _bytes(kept: dict[str, bytes], name: str) -> bytes:
 def _screen(
     directory: Path,
     repo: Path | None,
+    destination: dict[str, Any] | None,
     index: BundleIndex,
     kept: dict[str, bytes],
     manifest: RunManifest,
@@ -253,21 +285,42 @@ def _screen(
     checks_file = manifest.acceptance.checks_manifest
     acceptance = AcceptanceManifest.model_validate(load_json(kept[checks_file].decode("utf-8")))
     checks_sha = next(entry.sha256 for entry in index.files if entry.path == checks_file)
-    record, proof = _scoping(kept, manifest, checks_sha)
+    listed = any(entry.path == SCOPING_FILE for entry in index.files)
+    record, proof = read_scoping(kept, manifest, checks_sha, listed)
+    unproven = unproven_tasks(record)
+    proof["proven"] = record.proven if record else None
+    proof["unproven_tasks"] = [{"id": key, "reason": shown(why)} for key, why in unproven.items()]
     scoped = {task.id: task for task in record.tasks} if record else {}
-    kinds = {check.id: check.adapter.value for check in acceptance.checks}
+    kinds = {check.id: check for check in acceptance.checks}
     attempts = manifest.execution.max_semantic_attempts_per_task
-    tasks = [_task(task, attempts, scoped.get(task.id), kinds) for task in manifest.tasks]
+    tasks = [
+        _task(task, attempts, scoped.get(task.id), kinds, unproven.get(task.id))
+        for task in manifest.tasks
+    ]
     own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]
     warnings = [*own, *(item for item in prepared_warnings if item not in own)]
     money = _money(manifest)
     mode = manifest.policy.publication
     sandbox = manifest.policy.sandbox_deployment_profile
+    settle = [
+        *(["open_decision"] if open_decisions else []),
+        *(["approve_ceiling"] if money["over_approval_line"] else []),
+        *(["allow_unproven"] if proof["proven"] is False else []),
+    ]
+    status = "ready"
+    for need, name in (
+        ("allow_unproven", "unproven"),
+        ("approve_ceiling", "needs_approval"),
+        ("open_decision", "blocked"),
+    ):
+        if need in settle:
+            status = name
     return {
         "schema_version": SCHEMA_VERSION,
-        "status": "blocked" if open_decisions else "ready",
-        "exit_code": 1 if open_decisions else 0,
-        "where": _where(manifest, source, index, repo),
+        "status": status,
+        "settle": settle,
+        "exit_code": 0 if status == "ready" else 1,
+        "where": _where(manifest, source, index, kept, repo, destination),
         "proof": proof,
         "tasks": tasks,
         "money": money,
@@ -301,15 +354,20 @@ def _screen(
             "sandbox_deployment": sandbox,
             "milestones": len(manifest.milestones),
             "weak_or_unproven_tasks": sum(1 for t in tasks if t["strength"] in (*UNPROVEN, None)),
+            "settle": settle,
+            "submit_flags": shlex.split(flags(gross_ceiling(manifest), record))
+            + (destination or {}).get("flags", []),
         },
         "prove_steps": [step.format(dir=directory) for step in PROVE_STEPS],
     }
 
 
-def build(directory: Path, repo: Path | None = None) -> dict[str, Any]:
+def build(
+    directory: Path, repo: Path | None = None, destination: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The whole screen as JSON-ready data; `exit_code` says how the command ends."""
     try:
-        data = _build(directory, repo)
+        data = _build(directory, repo, destination)
     except Exception as error:
         data = _not_current(directory, [f"review could not read this directory: {explain(error)}"])
-    return {"directory": str(directory)} | data
+    return {"directory": str(directory), "repo": str(repo) if repo else None} | data

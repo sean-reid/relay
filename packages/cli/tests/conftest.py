@@ -49,6 +49,7 @@ def repo(tmp_path: Path) -> Repo:
     root.mkdir()
     made = Repo(root)
     made.git("init", "--quiet")
+    made.git("remote", "add", "origin", "git@github.com:OWNER/REPO.git")
     made.write("src/lib.rs", "pub fn reach() {}\n")
     made.write("README.md", "# demo\n")
     made.write(".gitignore", "target/\n")

@@ -16,11 +16,11 @@ from relay_cli.init import (
     initialize,
     overlap_problems,
     paths_overlap,
-    repository_name,
 )
 from relay_cli.init_spec import TaskSpec, Tier, environment, route_policy
 from relay_cli.main import app
 from relay_cli.prepare import prepare
+from relay_cli.repository import repository_name
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest, TaskKind
@@ -32,7 +32,7 @@ CHECK = {"id": "has-reach", "argv": ["grep", "-q", "reach", "src/lib.rs"], "time
 
 @pytest.fixture
 def origin(repo: Repo) -> Repo:
-    repo.git("remote", "add", "origin", "git@github.com:acme/project.git")
+    repo.git("remote", "set-url", "origin", "git@github.com:acme/project.git")
     return repo
 
 
@@ -369,6 +369,7 @@ def test_a_secret_is_never_context(origin: Repo, tmp_path: Path) -> None:
 
 
 def test_a_checkout_without_origin_is_refused(repo: Repo, tmp_path: Path) -> None:
+    repo.git("remote", "remove", "origin")
     out, result = run_init(tmp_path, repo)
     assert result.problems == ["the checkout has no origin remote to take the repository from"]
     assert not out.exists()

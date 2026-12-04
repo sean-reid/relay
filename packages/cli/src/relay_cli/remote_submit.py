@@ -1,19 +1,21 @@
 """Submit a prepared bundle through the API: presigned PUTs straight to S3, then queue."""
 
 import contextlib
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pydantic import TypeAdapter, ValidationError
 
 from relay_auth.netio import TooLargeError, send
+from relay_cli.bundle_read import plain, removed
 from relay_cli.prepare import added_files
 from relay_cli.remote import ApiClient, RemoteError, wait_seconds
-from relay_cli.submit import SubmitError, default_key, read_index
+from relay_cli.submit import SubmitError, check_gates, default_key, read_index
 from relay_domain.bundle import BundleFile
 from relay_domain.runs import IdempotencyKey
 
@@ -30,6 +32,8 @@ def submit(
     directory: Path,
     key: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    approve_ceiling: str | None = None,
+    allow_unproven: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Upload exactly the files `bundle.json` lists and queue the run. Returns the run and
     whether this call created it."""
@@ -41,6 +45,7 @@ def submit(
         raise SubmitError(
             ["the idempotency key is 1 to 255 printable characters with no spaces"]
         ) from None
+    check_gates(directory, index, approve_ceiling, allow_unproven)
     try:
         found = client.json(
             "GET", "/runs/lookup", params={"key": key, "content_sha256": index.content_sha256}
@@ -115,9 +120,13 @@ def _put_all(
     return [problem for problem in results if problem is not None]
 
 
+def _open(path: Path) -> BinaryIO:
+    return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb")
+
+
 def _chunks(path: Path, size: int, stop: threading.Event | None) -> Iterator[bytes]:
     left = size
-    with path.open("rb") as file:
+    with _open(path) as file:
         while left > 0 and (chunk := file.read(min(CHUNK, left))):
             if stop is not None and stop.is_set():
                 raise ConnectionError("interrupted")
@@ -135,7 +144,6 @@ def put_file(
     stop: threading.Event | None = None,
 ) -> str | None:
     """Send one file. Returns what is wrong with it, or None once S3 has stored it."""
-    path = directory / entry.path
     changed = f"{entry.path} changed after the bundle was prepared"
     refreshed = False
     status = 0
@@ -143,9 +151,14 @@ def put_file(
         if stop is not None and stop.is_set():
             return f"{entry.path} was not uploaded"
         try:
+            path = plain(directory, entry.path)
             if path.stat().st_size != entry.size:
                 return changed
             status, wait = _send(path, entry, signed, stop)
+        except ValueError as error:
+            if removed(error):
+                return f"{entry.path} was removed after the bundle was prepared"
+            return f"{entry.path} is a symlink or goes through one"
         except FileNotFoundError:
             return f"{entry.path} was removed after the bundle was prepared"
         except OSError:

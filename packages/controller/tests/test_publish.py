@@ -65,6 +65,7 @@ def carried(tmp_path_factory: pytest.TempPathFactory) -> Template:
         project.mkdir()
         repo = Repo(project)
         repo.git("init", "--quiet")
+        repo.git("remote", "add", "origin", "git@github.com:OWNER/REPO.git")
         repo.write("README.md", "# demo\n")
         repo.write("src/api.txt", "nothing yet\n")
         repo.commit("initial")
