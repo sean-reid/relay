@@ -46,15 +46,18 @@ def list_runs(
 ) -> dict[str, Any]:
     """Newest first, each run beside its summary, which is null for a run that has none.
 
-    With `state`, a page may hold fewer than `limit` runs while `next` is set.
+    With `state`, a page may hold fewer than `limit` runs while `next` is set. `damaged` names the
+    runs on the pages read whose record cannot be loaded; they are in no filter and not in `items`.
     """
     wanted = set(state or ())
     page = stores.records.runs(limit, before)
     runs = [run for run in page.runs if not wanted or run.state in wanted]
+    damaged = list(page.damaged)
     scanned = 1
     while wanted and not runs and page.next is not None and scanned < FILTER_PAGES:
         page = stores.records.runs(limit, page.next)
         runs = [run for run in page.runs if run.state in wanted]
+        damaged.extend(page.damaged)
         scanned += 1
     summaries = stores.records.summaries([run.run_id for run in runs])
     return {
@@ -68,6 +71,7 @@ def list_runs(
             for run in runs
         ],
         "next": page.next,
+        "damaged": damaged,
     }
 
 

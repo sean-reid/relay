@@ -7,9 +7,13 @@ from typing import Any
 import pytest
 from slice_support import submit_slice_to
 
+from records_fixture import damage_run
+from relay_controller.backfill import backfill
 from relay_controller.damage import Damage, Kind
 from relay_controller.loop import run_loop
 from relay_controller.notices import Notice
+from relay_domain.events import Actor, ActorKind
+from relay_publish.requested import publish_requested
 from relay_store.backend import Backend
 from repo_fixture import Repo
 
@@ -73,3 +77,20 @@ def test_a_manifest_the_s3_store_refuses_parks_its_run_as_damaged(
     held = Damage.open(root, print).parked(run_id, version)
     assert held is not None
     assert held.kind is kind
+
+
+def test_the_backfill_says_which_run_it_could_not_read(cloud: Backend, repo: Repo) -> None:
+    run_id = submit_slice_to(repo, cloud.records, cloud.inputs)
+    damage_run(cloud.records, run_id)
+    said: list[str] = []
+    assert backfill(cloud, False, said.append) == 1
+    assert said == [f"run {run_id}  not summarised (its record cannot be read)"]
+
+
+def test_the_publish_scan_says_which_run_it_skipped(cloud: Backend, repo: Repo) -> None:
+    run_id = submit_slice_to(repo, cloud.records, cloud.inputs)
+    damage_run(cloud.records, run_id)
+    warned: list[str] = []
+    actor = Actor(kind=ActorKind.CONTROLLER, id="test")
+    assert publish_requested(cloud, actor, say=print, warn=warned.append) is False
+    assert warned == [f"run {run_id} is not published: its record cannot be read"]

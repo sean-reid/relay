@@ -22,6 +22,9 @@ def backfill(backend: Backend, everything: bool, say: Callable[[str], None] = pr
         except (StoreError, ValueError) as error:
             say(f"the runs could not be listed: {_why(error)}")
             return failed + 1
+        for run_id in page.damaged:
+            failed += 1
+            say(f"run {run_id}  not summarised (its record cannot be read)")
         for run in page.runs:
             if run.run_id in held and not everything:
                 say(f"run {run.run_id}  has a summary")

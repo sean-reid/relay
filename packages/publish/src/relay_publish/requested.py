@@ -194,7 +194,14 @@ def publish_requested(
     when the pass ends.
     """
     records = backend.records
-    publishing = [run for run in every_run(records) if run.state is RunState.PUBLISHING]
+    publishing = [
+        run
+        for run in every_run(
+            records,
+            lambda run_id: warn(f"run {run_id} is not published: its record cannot be read"),
+        )
+        if run.state is RunState.PUBLISHING
+    ]
     work = [(run, request) for run in reversed(publishing) if (request := _waiting(backend, run))]
     if not work:
         return False

@@ -13,6 +13,7 @@ from typer.testing import CliRunner, Result
 
 import relay_cli.remote_submit as remote_submit
 from api_server import READ_ONLY, access_token, make_app, serve
+from records_fixture import damage_run
 from relay_auth.netio import Reply
 from relay_auth.netio import send as real_send
 from relay_cli.auth import Tokens
@@ -204,6 +205,18 @@ def test_a_token_from_another_client_is_refused(
     result = cli("runs")
     assert result.exit_code == 1
     assert "run agentctl login" in result.output
+
+
+def test_runs_names_a_run_whose_record_cannot_be_read(
+    configured: str, prepared: Path, cloud: Backend
+) -> None:
+    good = run_id(cli("submit", str(prepared), "--idempotency-key", "k1"))
+    bad = run_id(cli("submit", str(prepared), "--idempotency-key", "k2"))
+    damage_run(cloud.records, bad)
+    result = cli("runs")
+    assert result.exit_code == 0, result.output
+    assert good[:8] in result.output
+    assert f"records that cannot be read: {bad}" in result.output
 
 
 def test_runs_pages_with_a_cursor_and_filters_by_state(

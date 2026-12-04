@@ -70,7 +70,7 @@ def list_decisions(
     page = stores.records.runs(limit, before)
     found = fan_out(lambda run: run_decisions(stores, run), page.runs)
     rows = [row for run_rows in found for row in run_rows]
-    return {"items": newest_first(rows), "next": page.next}
+    return {"items": newest_first(rows), "next": page.next, "damaged": list(page.damaged)}
 
 
 @router.get("/runs/{run_id}/decisions")

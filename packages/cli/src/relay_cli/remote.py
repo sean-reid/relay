@@ -132,7 +132,9 @@ def refusal(reply: Reply) -> RemoteError:
 
 def runs(
     client: ApiClient, limit: int, before: str | None, states: tuple[str, ...]
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, Any]], str | None, list[str]]:
+    """The page's runs, the cursor after it, and the runs whose record cannot be read, which an
+    API that does not name them reports as none."""
     params: dict[str, Any] = {"limit": limit}
     if before:
         params["before"] = before
@@ -147,14 +149,15 @@ def runs(
             "the API lists runs in an older shape than this CLI reads; update the API",
         )
     items = [{"run": item["run"], "summary": item.get("summary")} for item in items]
-    return items, page["next"]
+    return items, page["next"], [str(run_id) for run_id in page.get("damaged") or []]
 
 
 def every_run_id(client: ApiClient) -> Iterator[str]:
     before = None
     while True:
-        items, before = runs(client, LIST_LIMIT_MAX, before, ())
+        items, before, damaged = runs(client, LIST_LIMIT_MAX, before, ())
         yield from (item["run"]["run_id"] for item in items)
+        yield from damaged
         if before is None:
             return
 

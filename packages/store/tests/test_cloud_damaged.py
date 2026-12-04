@@ -9,6 +9,7 @@ from records_fixture import damage_run, make_task, submit_run
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import DamagedManifestError, DamagedRecordError
 from relay_store.reading import list_runs
+from relay_store.records import every_run
 from relay_store.s3 import S3Inputs
 
 pytestmark = pytest.mark.docker
@@ -86,3 +87,14 @@ def test_a_run_record_that_does_not_load_is_skipped_by_the_listing_and_named(
     assert damaged == [bad]
     with pytest.raises(DamagedRecordError):
         dynamo.run(bad)
+
+
+def test_every_run_passes_each_run_it_skips_to_the_caller(
+    dynamo: DynamoRecords, bundle: Bundle
+) -> None:
+    good = submit_run(dynamo, bundle, "key-1")
+    bad = submit_run(dynamo, bundle, "key-2")
+    damage_run(dynamo, bad)
+    skipped: list[str] = []
+    assert [run.run_id for run in every_run(dynamo, skipped.append)] == [good]
+    assert skipped == [bad]

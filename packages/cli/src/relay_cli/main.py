@@ -541,7 +541,7 @@ def runs(
         while True:
             if client is not None:
                 with refused():
-                    page, cursor = remote_runs(client, limit, cursor, states)
+                    page, cursor, unread = remote_runs(client, limit, cursor, states)
             else:
                 assert backend is not None
                 local = backend.records.runs(limit, cursor)
@@ -557,8 +557,11 @@ def runs(
                     for item in shown
                 ]
                 cursor = local.next
+                unread = list(local.damaged)
             for item in page:
                 typer.echo(run_line(item))
+            if unread:
+                typer.echo(f"records that cannot be read: {', '.join(unread)}")
             if cursor is None or not every_page:
                 break
     except (StoreError, OSError) as error:
