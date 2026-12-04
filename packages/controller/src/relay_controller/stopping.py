@@ -5,7 +5,6 @@ from relay_controller.control import CONTROLLER
 from relay_controller.session import Session
 from relay_domain.deadline_stop import DEADLINE as DEADLINE
 from relay_domain.deadline_stop import EXPIRING as EXPIRING
-from relay_domain.deadline_stop import past_deadline as past_deadline
 from relay_domain.deadline_stop import stop_begun as stop_begun
 from relay_domain.deadline_stop import stop_due as stop_due
 from relay_domain.events import Actor, ActorKind
@@ -26,16 +25,6 @@ class Stopping(Session):
     def _stopped_for_deadline(self) -> bool:
         """Whether a stop for the deadline has begun, which a rerun finishes without asking again."""
         return stop_begun(self._tasks().values())
-
-    def _past_deadline(self) -> bool:
-        now = self.clock()
-        return past_deadline(
-            self.record,
-            self.manifest.execution.deadline_hours,
-            self.records.questions(self.run_id),
-            now,
-            self._holds(now),
-        )
 
     def _stop_for_deadline(self) -> None:
         """Cancel every task that is not accepted or finished, and close the questions they held."""

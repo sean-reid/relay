@@ -84,7 +84,9 @@ def submit_slice_to(
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     prepared = prepare(directory, repo.root)
     assert prepared.ready, prepared.problems
-    run_id = submit(directory, records, inputs, OWNER, at).run.run_id
+    assert prepared.manifest is not None
+    ceiling = str(prepared.manifest.budget.gross_ceiling_usd)
+    run_id = submit(directory, records, inputs, OWNER, at, approve_ceiling=ceiling).run.run_id
     shutil.rmtree(directory)
     return run_id
 

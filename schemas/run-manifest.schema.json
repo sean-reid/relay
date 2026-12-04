@@ -44,6 +44,19 @@
           "title": "Compute Usd",
           "type": "string"
         },
+        "escalation_model_usd": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Escalation Model Usd"
+        },
         "model_usd": {
           "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
           "title": "Model Usd",
@@ -87,6 +100,35 @@
       "title": "ChangeType",
       "type": "string"
     },
+    "Escalation": {
+      "additionalProperties": false,
+      "description": "A dearer route policy a task moves to once its own attempts are used up.",
+      "properties": {
+        "max_attempts": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "task_budget_usd": {
+          "default": "12.00",
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "title": "Task Budget Usd",
+          "type": "string"
+        },
+        "to": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "title": "Escalation",
+      "type": "object"
+    },
     "Execution": {
       "additionalProperties": false,
       "properties": {
@@ -96,6 +138,17 @@
           "minimum": 1,
           "title": "Deadline Hours",
           "type": "integer"
+        },
+        "escalation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Escalation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "max_attempt_hours": {
           "default": 2,

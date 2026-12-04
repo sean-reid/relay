@@ -35,6 +35,7 @@ UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
 TEXT_LIMIT = 4000
 DROPPED = "the owner dropped the task"
+ESCALATED_REPEAT = "The dearer tier repeated the failure, so the check may be wrong."
 STOPPED_CLOSER = Actor(kind=ActorKind.CONTROLLER, id="stop")
 STOPPED_CLOSED = (
     "The controller closed this question because the owner stopped the task. "
@@ -224,6 +225,7 @@ def stuck_question(
     latest: AttemptRecord,
     held: Sequence[Question],
     at: datetime,
+    note: str = "",
 ) -> Question:
     """Attempt `latest` failed what `earlier` did, line for line: ask instead of trying again."""
     entries = feedback.failures(latest)
@@ -246,6 +248,8 @@ def stuck_question(
     if reported:
         shown = "\n".join(_listed(reported, UNCERTAINTIES))
         parts.append("The worker reported these uncertainties:\n" + shown)
+    if note:
+        parts.append(note)
     return controller_question(
         record.task_id,
         latest.number,

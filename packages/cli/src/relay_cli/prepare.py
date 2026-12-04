@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from relay_cli.approval import RUN_APPROVAL_USD, over_line
+from relay_cli.gates import gross_ceiling
 from relay_cli.held_out import held_out_problems
 from relay_cli.repository import repository_problems
 from relay_cli.source import Capture, capture, write_bundle
@@ -189,7 +190,22 @@ def acceptance_warnings(manifest: RunManifest, acceptance: AcceptanceManifest) -
 
 
 def manifest_warnings(manifest: RunManifest) -> list[str]:
-    return [*_budget_warnings(manifest), *unenforced_warnings(manifest)]
+    return [
+        *_budget_warnings(manifest),
+        *unenforced_warnings(manifest),
+        *_escalation_warnings(manifest),
+    ]
+
+
+def _escalation_warnings(manifest: RunManifest) -> list[str]:
+    block = manifest.execution.escalation
+    if block is None:
+        return []
+    return [
+        f"task {task.id} already runs on {block.to} and will not escalate"
+        for task in manifest.tasks
+        if task.route_policy == block.to
+    ]
 
 
 def scoping_check(directory: Path, manifest: RunManifest) -> list[str]:
@@ -397,7 +413,7 @@ def summarize(result: Prepared) -> dict[str, Any]:
         }
     manifest = result.manifest
     if manifest is not None:
-        total = manifest.budget.total_usd
+        total = gross_ceiling(manifest)
         report["run"] = {
             "project": manifest.project_id,
             "repository": manifest.source.repository,
@@ -418,6 +434,8 @@ def summarize(result: Prepared) -> dict[str, Any]:
             "publication": manifest.policy.publication.value,
             "sandbox_deployment": manifest.policy.sandbox_deployment_profile,
         }
+        if pool := escalation_money(manifest):
+            report["run"]["escalation"] = pool
         if manifest.milestones:
             report["run"]["milestones"] = [
                 {"id": milestone.id, "tasks": len(milestone.tasks)}
@@ -440,6 +458,14 @@ def summarize(result: Prepared) -> dict[str, Any]:
     return report
 
 
+def escalation_money(manifest: RunManifest) -> dict[str, str] | None:
+    """The pool a handoff adds to its ceiling, the tier it pays for, and the per-task figure."""
+    block, pool = manifest.execution.escalation, manifest.budget.escalation_model_usd
+    if block is None or pool is None:
+        return None
+    return {"pool_usd": str(pool), "to": block.to, "task_budget_usd": str(block.task_budget_usd)}
+
+
 def _milestone_lines(run: dict[str, Any]) -> list[str]:
     if not run.get("milestones"):
         return []
@@ -448,6 +474,15 @@ def _milestone_lines(run: dict[str, Any]) -> list[str]:
         for item in run["milestones"]
     )
     return [f"- Milestones: {listed}"]
+
+
+def _pool_lines(run: dict[str, Any]) -> list[str]:
+    pool = run.get("escalation")
+    if not pool:
+        return []
+    return [
+        f"- Escalation pool ${pool['pool_usd']} for {pool['to']}, ${pool['task_budget_usd']} per task"
+    ]
 
 
 def render(report: dict[str, Any]) -> str:
@@ -484,6 +519,7 @@ def render(report: dict[str, Any]) -> str:
             "",
             f"- Project `{run['project']}` on `{run['repository']}`, target `{run['target_branch']}`",
             f"- Gross ceiling ${run['gross_ceiling_usd']}{approval}",
+            *_pool_lines(run),
             f"- Publication: {merge}",
             f"- Sandbox deployment: {run['sandbox_deployment'] or 'not authorized'}",
             *_milestone_lines(run),

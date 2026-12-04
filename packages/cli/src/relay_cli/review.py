@@ -13,7 +13,12 @@ from relay_cli.gates import (
     read_scoping,
     unproven_tasks,
 )
-from relay_cli.prepare import acceptance_warnings, added_files, manifest_warnings
+from relay_cli.prepare import (
+    acceptance_warnings,
+    added_files,
+    escalation_money,
+    manifest_warnings,
+)
 from relay_cli.repository import repository_problems
 from relay_cli.text import shown
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
@@ -28,7 +33,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.loading import explain, load_json
-from relay_domain.manifest import RunManifest, Task, publishes_automatically
+from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
 from relay_store.gitio import GitError, text
@@ -135,13 +140,14 @@ def _task(
     found: ScopedTask | None,
     kinds: dict[str, CheckDefinition],
     unproven: str | None,
+    escalation: Escalation | None = None,
 ) -> dict[str, Any]:
     proved = {check.id: check for check in found.checks} if found else {}
     checks = [_check(check_id, kinds, proved.get(check_id)) for check_id in task.acceptance_checks]
     protected = {
         path for check_id in task.acceptance_checks for path in _protected(kinds, check_id)
     }
-    return {
+    data: dict[str, Any] = {
         "id": task.id,
         "kind": task.kind.value,
         "goal": shown(task.goal),
@@ -163,6 +169,9 @@ def _task(
         "unproven": unproven is not None,
         "checks": checks,
     }
+    if escalation is not None and escalation.to != task.route_policy:
+        data["escalation"] = {"to": escalation.to, "max_attempts": escalation.max_attempts}
+    return data
 
 
 def _protected(kinds: dict[str, CheckDefinition], check_id: str) -> tuple[str, ...]:
@@ -172,15 +181,19 @@ def _protected(kinds: dict[str, CheckDefinition], check_id: str) -> tuple[str, .
 
 def _money(manifest: RunManifest) -> dict[str, Any]:
     budget = manifest.budget
-    return {
+    ceiling = gross_ceiling(manifest)
+    money: dict[str, Any] = {
         "model_usd": str(budget.model_usd),
         "verification_reserve_usd": str(budget.verification_model_reserve_usd),
         "compute_usd": str(budget.compute_usd),
         "other_usd": str(budget.other_usd),
-        "gross_ceiling_usd": str(gross_ceiling(manifest)),
+        "gross_ceiling_usd": str(ceiling),
         "approval_line_usd": str(RUN_APPROVAL_USD),
-        "over_approval_line": over_line(gross_ceiling(manifest)),
+        "over_approval_line": over_line(ceiling),
     }
+    if pool := escalation_money(manifest):
+        money["escalation"] = pool
+    return money
 
 
 def _choices(tasks: list[dict[str, Any]]) -> dict[str, int] | None:
@@ -294,7 +307,14 @@ def _screen(
     kinds = {check.id: check for check in acceptance.checks}
     attempts = manifest.execution.max_semantic_attempts_per_task
     tasks = [
-        _task(task, attempts, scoped.get(task.id), kinds, unproven.get(task.id))
+        _task(
+            task,
+            attempts,
+            scoped.get(task.id),
+            kinds,
+            unproven.get(task.id),
+            manifest.execution.escalation,
+        )
         for task in manifest.tasks
     ]
     own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]

@@ -65,7 +65,10 @@ def _task(task: dict[str, Any]) -> list[str]:
     lines += _field("environment", task["environment"])
     lines += _field("route", route)
     lines += _field("model budget", f"${task['model_budget_usd']}")
-    lines += _field("attempts allowed", str(task["attempts_allowed"]))
+    allowed = str(task["attempts_allowed"])
+    if "escalation" in task:
+        allowed += f", then {task['escalation']['max_attempts']} on {task['escalation']['to']}"
+    lines += _field("attempts allowed", allowed)
     for check in task["checks"]:
         state = (
             f"{check['classification']}, {check['strength']}"
@@ -114,7 +117,15 @@ def _money(money: dict[str, Any]) -> list[str]:
     ceiling = (
         f"gross ceiling ${money['gross_ceiling_usd']}, {over} the ${money['approval_line_usd']}"
     )
-    return [*_wrap(line, INDENT, INDENT * 2), f"{INDENT}{ceiling} approval line"]
+    pool = money.get("escalation")
+    pooled = (
+        [
+            f"{INDENT}escalation pool ${pool['pool_usd']} for {pool['to']}, ${pool['task_budget_usd']} per task"
+        ]
+        if pool
+        else []
+    )
+    return [*_wrap(line, INDENT, INDENT * 2), *pooled, f"{INDENT}{ceiling} approval line"]
 
 
 def _sandbox(profile: str | None) -> str:

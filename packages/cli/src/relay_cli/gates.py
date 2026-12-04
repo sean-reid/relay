@@ -29,7 +29,8 @@ WHY = {
 
 
 def gross_ceiling(manifest: RunManifest) -> Decimal:
-    return manifest.budget.total_usd
+    """The most the run can cost: its total plus the escalation pool."""
+    return manifest.budget.gross_ceiling_usd
 
 
 def read_scoping(

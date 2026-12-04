@@ -74,6 +74,22 @@ class Budget(Contract):
     compute_usd: Usd
     other_usd: Usd
     verification_model_reserve_usd: Usd
+    escalation_model_usd: Usd | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_no_pool(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A budget without an escalation pool serializes as before the field existed."""
+        data: dict[str, Any] = handler(self)
+        if data.get("escalation_model_usd") is None:
+            data.pop("escalation_model_usd", None)
+        return data
+
+    @property
+    def gross_ceiling_usd(self) -> Decimal:
+        """The most the run can cost: its total plus the escalation pool, which the total does not hold."""
+        if self.escalation_model_usd is None:
+            return self.total_usd
+        return self.total_usd + self.escalation_model_usd
 
     @model_validator(mode="after")
     def _parts_fit(self) -> Self:
@@ -84,12 +100,35 @@ class Budget(Contract):
         return self
 
 
+class Escalation(Contract):
+    """A dearer route policy a task moves to once its own attempts are used up."""
+
+    to: VersionedRef
+    task_budget_usd: Usd = Decimal("12.00")
+    max_attempts: int = Field(default=2, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def _budget_is_positive(self) -> Self:
+        if self.task_budget_usd <= 0:
+            raise ValueError("an escalated task needs a positive budget")
+        return self
+
+
 class Execution(Contract):
     max_parallel_tasks: int = Field(ge=1, le=PLATFORM_WORKER_CEILING)
     deadline_hours: int = Field(default=168, ge=1, le=720)
     max_attempt_hours: int = Field(default=2, ge=1, le=24)
     max_infrastructure_retries: int = Field(default=2, ge=0, le=10)
     max_semantic_attempts_per_task: int = Field(default=3, ge=1, le=10)
+    escalation: Escalation | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_no_escalation(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Execution without escalation serializes as before the field existed."""
+        data: dict[str, Any] = handler(self)
+        if data.get("escalation") is None:
+            data.pop("escalation", None)
+        return data
 
     @model_validator(mode="after")
     def _attempt_fits_deadline(self) -> Self:
@@ -181,6 +220,8 @@ class RunManifest(Contract):
                 "task model budgets plus the verification reserve exceed the run model budget"
             )
 
+        self._pool_fits()
+
         for target in sorted({task.trusted_target for task in self.tasks if task.trusted_target}):
             for task in self.tasks:
                 for pattern in task.writable_paths:
@@ -189,6 +230,19 @@ class RunManifest(Contract):
                             f"task {task.id} may write {pattern}, which covers the trusted target {target}"
                         )
         return self
+
+    def _pool_fits(self) -> None:
+        escalation, pool = self.execution.escalation, self.budget.escalation_model_usd
+        if escalation is None:
+            if pool is not None:
+                raise ValueError(
+                    "budget.escalation_model_usd is set but execution.escalation is not"
+                )
+            return
+        if pool is None or pool <= 0:
+            raise ValueError("execution.escalation needs a positive budget.escalation_model_usd")
+        if pool < escalation.task_budget_usd:
+            raise ValueError("the escalation pool is smaller than the budget of one escalated task")
 
     def task(self, task_id: str) -> Task:
         for task in self.tasks:

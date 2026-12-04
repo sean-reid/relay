@@ -53,6 +53,22 @@ def test_queueing_binds_the_run_to_its_inputs(run_data: dict[str, Any]) -> None:
     assert event.evidence == (f"inputs/{index.content_sha256}",)
 
 
+def test_a_run_with_an_escalation_pool_records_the_gross_ceiling(run_data: dict[str, Any]) -> None:
+    run_data["execution"]["escalation"] = {"to": "top-code@1"}
+    run_data["budget"]["escalation_model_usd"] = "12.00"
+    manifest = RunManifest.model_validate(run_data)
+    record, _ = queue(
+        manifest,
+        _index(manifest),
+        run_id="run-0001",
+        idempotency_key="key-1",
+        actor=OWNER,
+        at=T0,
+        event_id=EVENT_ID,
+    )
+    assert record.model_dump(mode="json")["budget_total_usd"] == "32.00"
+
+
 @pytest.mark.parametrize("key", ["", "two words", "x" * 256, "café"])
 def test_an_idempotency_key_is_short_printable_ascii(run_data: dict[str, Any], key: str) -> None:
     manifest = RunManifest.model_validate(run_data)

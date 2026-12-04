@@ -36,6 +36,7 @@ class Tally:
         self.carried = 0
         self.stamp: datetime = run.updated_at
         self.started = False
+        self.problem: str | None = None
 
     def rebuild(self, rationale: str | None = None) -> str | None:
         """Read the run, its tasks, its attempts, and its evidence, and seed the tally from them.
@@ -71,6 +72,7 @@ class Tally:
         self.settled, self.carried = settled, carried
         self.rationale = rationale
         self.started = True
+        self.problem = problem
         return problem
 
     def asked(self) -> None:
@@ -100,6 +102,28 @@ class Tally:
         ):
             return
         self.settled[attempt.attempt_id] = nanos_of(data)
+
+    def spent(self, attempt: AttemptRecord) -> int | None:
+        """The settled cost plus the held funds of the attempt's final evidence. None when it is
+        absent, damaged, another attempt's, provisional, or cannot be read."""
+        try:
+            found = self.evidence.read_one(attempt.run_id, attempt.task_id, attempt.attempt_id)
+        except Exception:
+            return None
+        data = None if found is None or found.body is None else parse(found.body)
+        if (
+            data is None
+            or not names(data, attempt.run_id, attempt.task_id, attempt.attempt_id)
+            or data.get("detail") == PROVISIONAL_DETAIL
+        ):
+            return None
+        settled, held = data.get("ledger_nanos"), data.get("held_nanos", 0)
+        if any(
+            not isinstance(each, int) or isinstance(each, bool) or each < 0
+            for each in (settled, held)
+        ):
+            return None
+        return int(settled) + int(held)  # type: ignore[arg-type]
 
     def summary(self) -> RunSummary:
         return build(
