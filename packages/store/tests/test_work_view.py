@@ -338,7 +338,7 @@ def test_a_failed_publish_request_waits_for_its_first_backoff(one: Rig) -> None:
     assert one.views() == [RunView.from_store(RunState.PUBLISHING, **expected)]
 
 
-def test_a_run_record_that_does_not_load_makes_the_answer_work_on_each_store(
+def test_a_run_record_that_does_not_load_is_named_and_makes_the_answer_work_on_each_store(
     one: Rig, records: Records
 ) -> None:
     second = rig(records, one.control, one.inputs, key="key-2")
@@ -347,11 +347,10 @@ def test_a_run_record_that_does_not_load_makes_the_answer_work_on_each_store(
     found = store_views(records, one.inputs, one.control, NOW, scratch)
     assert not found.complete
     assert found.due(T0, NOW) == Due(True, None, Why.WORK)
-    if scratch is not None:
-        assert found.damaged == (second.run_id,)
-        assert [stored.run_id for stored in found.views] == [one.run_id]
-    else:
-        assert not found.listed
+    assert found.listed
+    assert found.damaged == (second.run_id,)
+    assert found.damaged_versions == {second.run_id: None}
+    assert [stored.run_id for stored in found.views] == [one.run_id]
 
 
 def test_a_run_record_that_is_missing_its_file_does_not_raise(one: Rig, records: Records) -> None:
