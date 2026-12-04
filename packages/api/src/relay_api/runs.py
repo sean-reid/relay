@@ -46,8 +46,8 @@ def list_runs(
 ) -> dict[str, Any]:
     """Newest first, each run beside its summary, which is null for a run that has none.
 
-    With `state`, a page may hold fewer than `limit` runs while `next` is set. `damaged` names the
-    runs on the pages read whose record cannot be loaded; they are in no filter and not in `items`.
+    With `state`, a page may hold fewer than `limit` runs while `next` is set. `damaged`, present only when
+    it is not empty, names the runs on the pages read whose record cannot be loaded; they are in no filter and not in `items`.
     """
     wanted = set(state or ())
     page = stores.records.runs(limit, before)
@@ -60,7 +60,7 @@ def list_runs(
         damaged.extend(page.damaged)
         scanned += 1
     summaries = stores.records.summaries([run.run_id for run in runs])
-    return {
+    body: dict[str, Any] = {
         "items": [
             {
                 "run": run.model_dump(mode="json"),
@@ -71,8 +71,10 @@ def list_runs(
             for run in runs
         ],
         "next": page.next,
-        "damaged": damaged,
     }
+    if damaged:
+        body["damaged"] = damaged
+    return body
 
 
 @router.get("/runs/lookup")

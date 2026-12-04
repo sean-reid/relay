@@ -148,6 +148,17 @@ function pageOf(...items: unknown[]): unknown {
 }
 
 describe("runPage summaries", () => {
+  it("ignores a damaged key the API names, without a warning", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const page = runPage({ ...pageOf({ run: RUN, summary: null }), damaged: ["r-9"] });
+    expect(page.items).toHaveLength(1);
+    expect(Object.keys(page).sort()).toEqual(["items", "next"]);
+    const decisions = decisionPage({ items: [DECISION], next: null, damaged: ["r-9"] });
+    expect(decisions.items).toHaveLength(1);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it("keeps a sound summary beside its run, and a null one as null", () => {
     const page = runPage(
       pageOf({ run: RUN, summary: SUMMARY }, { run: { ...RUN, run_id: "r-2" }, summary: null }),
