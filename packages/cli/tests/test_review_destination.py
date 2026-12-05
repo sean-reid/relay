@@ -10,10 +10,10 @@ import pytest
 from test_review import make, prepare, slice_repo
 from typer.testing import CliRunner
 
+from relay_cli import remote
 from relay_cli.auth import Tokens
 from relay_cli.config import ENV_KEYS
 from relay_cli.main import app
-from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.tokenstore import FileStore
 from repo_fixture import Repo
 
@@ -31,9 +31,9 @@ TOKEN, EMAIL, SUB = "token-value-7", "owner-mail@example.invalid", "subject-id-7
 BLANK = dict.fromkeys([*ENV_KEYS, "RELAY_AUTH_DIR", "RELAY_ENV_FILE", "RELAY_STORE"], None)
 
 
-def shell(*arguments: str, **env: str | None) -> tuple[int, str]:
+def shell(*arguments: str, obj: Any = None, **env: str | None) -> tuple[int, str]:
     """One command in a shell whose only RELAY variables are `env`."""
-    done = runner.invoke(app, list(arguments), env=BLANK | env)
+    done = runner.invoke(app, list(arguments), env=BLANK | env, obj=obj)
     return done.exit_code, done.output
 
 
@@ -68,14 +68,14 @@ def prepared(repo: Repo, tmp_path: Path) -> Path:
 
 @pytest.fixture
 def requests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """A submit that got past its settings and its login reaches the API; none is sent."""
+    """The Authorization header of each request a submit sends; none leaves the machine."""
     sent: list[str] = []
 
-    def reach(self: ApiClient, method: str, path: str, **kwargs: Any) -> Any:
-        sent.append(f"{method} {path}")
-        raise RemoteError(0, "unreachable", "the test stops here")
+    def send(method: str, url: str, **kwargs: Any) -> Any:
+        sent.append(kwargs["headers"]["Authorization"])
+        raise ConnectionError("the test stops here")
 
-    monkeypatch.setattr(ApiClient, "json", reach)
+    monkeypatch.setattr(remote, "send", send)
     return sent
 
 
@@ -108,7 +108,7 @@ def test_settings_from_the_environment_say_so_and_the_command_needs_them(
         assert value not in output
     printed = command_of(output)
     assert shell(*printed, **env)[0] == 2
-    assert requests == ["GET /runs/lookup"]
+    assert requests == [f"Bearer {TOKEN}"]
 
 
 def test_the_printed_command_from_the_environment_fails_without_it(
@@ -158,6 +158,24 @@ def test_an_unusable_setting_says_why(prepared: Path, tmp_path: Path) -> None:
     assert "RELAY_AUTH_URL must be an https URL" in where(output)
 
 
+def test_a_missing_setting_does_not_hide_an_unusable_one(prepared: Path, tmp_path: Path) -> None:
+    env = SETTINGS | {
+        "RELAY_AUTH_URL": "http://elsewhere.example.invalid",
+        "RELAY_CLI_CLIENT_ID": None,
+        "RELAY_AUTH_DIR": str(tmp_path / "logins"),
+    }
+    code, output = shell("review", str(prepared), **env)
+    assert code == 1
+    found = where(output)
+    assert "RELAY_CLI_CLIENT_ID not set" in found
+    assert "RELAY_AUTH_URL must be an https URL" in found
+    sign_in_object = json.loads(shell("review", str(prepared), "--json", **env)[1])["where"][
+        "destination"
+    ]["sign_in"]
+    assert sign_in_object["missing"] == ["RELAY_CLI_CLIENT_ID"]
+    assert len(sign_in_object["problems"]) == 1
+
+
 def test_flags_and_an_env_file_are_carried_as_absolute_paths_and_the_command_runs(
     prepared: Path,
     tmp_path: Path,
@@ -186,7 +204,7 @@ def test_flags_and_an_env_file_are_carried_as_absolute_paths_and_the_command_run
         str(logins),
     ]
     assert shell(*printed)[0] == 2
-    assert requests == ["GET /runs/lookup"]
+    assert requests == [f"Bearer {TOKEN}"]
 
 
 def test_flags_and_an_api_url_flag_are_all_carried(
@@ -231,7 +249,14 @@ def test_an_expired_login_with_a_refresh_token_counts_as_signed_in(
     logins = tmp_path / "logins"
     sign_in(logins, expires_at=time.time() - 5, refresh_token="refresh-value")
     env = SETTINGS | {"RELAY_AUTH_DIR": str(logins)}
-    assert shell("review", str(prepared), **env)[0] == 0
+    code, output = shell("review", str(prepared), **env)
+    assert code == 0, output
+    assert (
+        "and this shell has a login whose access token has expired; submit will refresh it, "
+        "which review cannot check"
+    ) in where(output)
+    assert "and this shell is signed in" not in output
+    assert "sign in with" not in output
 
 
 def test_an_expired_login_without_one_does_not_count(prepared: Path, tmp_path: Path) -> None:

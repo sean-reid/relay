@@ -159,12 +159,25 @@ def _listed(label: str, paths: list[str]) -> list[str]:
 
 
 def _signed_in(sign_in: dict[str, Any]) -> str:
-    if sign_in["ready"]:
+    if sign_in["state"] == "signed_in":
         return "and this shell is signed in"
-    if sign_in["missing"]:
-        names = ", ".join(shown(name) for name in sign_in["missing"])
-        return f"but it would stop: {names} not set, in the environment or the env file"
-    return f"but it would stop: {shown(sign_in['problem'])}"
+    if sign_in["state"] == "access_token_expired":
+        return (
+            "and this shell has a login whose access token has expired; submit will refresh it, "
+            "which review cannot check"
+        )
+    reasons = [
+        *(
+            [
+                f"{', '.join(shown(n) for n in sign_in['missing'])} not set, in the environment "
+                "or the env file"
+            ]
+            if sign_in["missing"]
+            else []
+        ),
+        *(shown(item) for item in sign_in["problems"]),
+    ]
+    return f"but it would stop: {'; '.join(reasons)}"
 
 
 def _login_command(found: dict[str, Any]) -> str:
@@ -302,10 +315,17 @@ def _not_current(data: dict[str, Any], directory: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def _as_typed(data: dict[str, Any], directory: str) -> bool:
+    """Whether every path and flag value the screen prints is what the command needs."""
+    found = (data.get("where") or {}).get("destination") or {}
+    values = [data["directory"], *found.get("root_flags", []), *found.get("flags", [])]
+    return directory == data["directory"] and all(shown(item) == item for item in values)
+
+
 def render(data: dict[str, Any]) -> str:
     """The screen, or the reasons there is none."""
     directory = shown(data["directory"])
-    note = [] if directory == data["directory"] else [HAND_TYPED]
+    note = [] if _as_typed(data, directory) else [HAND_TYPED]
     if data["status"] == "not_current":
         return _not_current(data, directory).rstrip("\n") + "\n" + "".join(f"{x}\n" for x in note)
     pub = data["publication"]

@@ -10,14 +10,16 @@ from urllib.parse import urlsplit
 import typer
 
 from relay_cli.auth import (
+    STOPS,
     AuthConfig,
     AuthError,
     ConfigError,
     LoginRequiredError,
     TokenStore,
     access_token,
-    login_problem,
+    login_state,
     missing_settings,
+    unusable_settings,
 )
 from relay_cli.config import (
     ENV_FILE_FLAG_META_KEY,
@@ -90,17 +92,31 @@ def _auth_config(settings: CliConfig) -> AuthConfig:
 
 def _sign_in(settings: CliConfig, tokens: TokenStore) -> dict[str, Any]:
     """Whether a request would get as far as the API, by the checks `client_for` makes."""
-    found: dict[str, Any] = {"ready": False, "missing": [], "problem": None, "login_needed": False}
+    found: dict[str, Any] = {
+        "ready": False,
+        "state": STOPS,
+        "missing": [],
+        "problems": [],
+        "login_needed": False,
+    }
     try:
         config = _auth_config(settings)
     except ConfigError as error:
         missing = missing_settings(settings.auth_url, settings.client_id, settings.issuer)
-        return found | {"missing": missing, "problem": None if missing else str(error)}
+        problems = unusable_settings(settings.auth_url, settings.issuer)
+        if not missing and not problems:
+            problems = [str(error)]
+        return found | {"missing": missing, "problems": problems}
     try:
-        problem = login_problem(config, tokens, datetime.now(UTC))
+        state, reason = login_state(config, tokens, datetime.now(UTC))
     except OSError as error:
-        return found | {"problem": f"could not read the stored login: {error}"}
-    return found | {"ready": problem is None, "problem": problem, "login_needed": bool(problem)}
+        return found | {"problems": [f"could not read the stored login: {error}"]}
+    return found | {
+        "ready": state != STOPS,
+        "state": state,
+        "problems": [reason] if reason else [],
+        "login_needed": state == STOPS,
+    }
 
 
 def destination(
