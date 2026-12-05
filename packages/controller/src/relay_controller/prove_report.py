@@ -148,9 +148,11 @@ def _verdict(report: Report) -> str:
     lean = sum(1 for line in report.lines if line.classification is Kind.NOT_EXECUTED)
     if not lean:
         return "every check fails as a check"
-    noun = "Lean check was" if lean == 1 else "Lean checks were"
+    many = lean != 1
     unexecuted = (
-        f"{lean} {noun} not executed and their structure is in order; the run is their real test"
+        f"{lean} Lean {'checks were' if many else 'check was'} not executed and "
+        f"{'their' if many else 'its'} structure is in order; the run is "
+        f"{'their' if many else 'its'} real test"
     )
     if lean == len(report.lines):
         return unexecuted
