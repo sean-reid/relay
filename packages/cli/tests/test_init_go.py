@@ -125,12 +125,12 @@ def test_without_language_the_same_spec_runs_in_the_shell_environment(
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda t: t.update(language="rust"), "Input should be 'go'"),
+        (lambda t: t.update(language="cobol"), "Input should be 'go' or 'rust'"),
         (lambda t: t.update(kind="lean_proof"), "belongs to a code task"),
         (lambda t: t.update(kind="documentation"), "belongs to a code task"),
     ],
 )
-def test_a_language_other_than_go_or_on_another_kind_of_task_is_refused(
+def test_a_language_other_than_go_or_rust_or_on_another_kind_of_task_is_refused(
     tmp_path: Path, change: Any, message: str
 ) -> None:
     data = copy.deepcopy(SPEC)
@@ -159,7 +159,7 @@ def test_a_check_named_by_a_go_task_and_a_task_in_another_language_is_refused(
     path.write_text(yaml.safe_dump(data, sort_keys=False))
     spec, problems = read_spec(path)
     assert spec is None
-    assert "check unit is named by Go tasks and by tasks in other languages" in " ".join(problems)
+    assert "check unit is named by tasks of different languages" in " ".join(problems)
 
 
 def test_the_golden_checks_are_the_ones_the_acceptance_file_loads() -> None:
@@ -227,4 +227,4 @@ def test_the_help_states_the_go_defaults_and_what_they_cannot_close() -> None:
     assert "go.mod, go.sum, go.work, go.work.sum and vendor/** at any depth" in plain
     assert "**/*_test.go and **/testdata/**" in plain
     assert "inside the test process" in plain
-    assert "A check outside a Go task without protected_paths" in plain
+    assert "A check outside a Go or Rust task without protected_paths" in plain

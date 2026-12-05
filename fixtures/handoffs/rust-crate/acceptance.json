@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "unit",
+      "adapter": "command",
+      "version": 1,
+      "environment": "rust@1.100",
+      "argv": [
+        "cargo",
+        "test"
+      ],
+      "timeout_seconds": 600,
+      "protected_paths": [
+        "**/Cargo.toml",
+        "**/Cargo.lock",
+        "**/.cargo/**",
+        "**/vendor/**",
+        "**/build.rs",
+        "**/rust-toolchain",
+        "**/rust-toolchain.toml",
+        "**/tests/**"
+      ]
+    },
+    {
+      "id": "held",
+      "adapter": "command",
+      "version": 1,
+      "environment": "rust@1.100",
+      "argv": [
+        "cargo",
+        "test",
+        "--test",
+        "holdout"
+      ],
+      "timeout_seconds": 600,
+      "protected_paths": [
+        "**/Cargo.toml",
+        "**/Cargo.lock",
+        "**/.cargo/**",
+        "**/vendor/**",
+        "**/build.rs",
+        "**/rust-toolchain",
+        "**/rust-toolchain.toml",
+        "**/tests/**"
+      ],
+      "held_out": "heldout/held",
+      "feedback_pattern": "^test \\S+ \\.\\.\\. FAILED$"
+    }
+  ]
+}

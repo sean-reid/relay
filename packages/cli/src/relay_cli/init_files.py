@@ -64,6 +64,26 @@ def go_protected(paths: frozenset[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+RUST_MANIFEST_FILES = (
+    "**/Cargo.toml",
+    "**/Cargo.lock",
+    "**/.cargo/**",
+    "**/vendor/**",
+    "**/build.rs",
+    "**/rust-toolchain",
+    "**/rust-toolchain.toml",
+)
+
+
+def rust_protected(paths: frozenset[str]) -> tuple[str, ...]:
+    """The manifests, cargo config and vendored sources at any depth, and the test directories the commit has outside vendor/."""
+    own = [f"/{p}" for p in paths if "/vendor/" not in f"/{p}"]
+    found = list(RUST_MANIFEST_FILES)
+    for directory in ("tests", "benches"):
+        found += [f"**/{directory}/**"] if any(f"/{directory}/" in p for p in own) else []
+    return tuple(found)
+
+
 def inside(spec_path: Path, name: str, what: str, kind: str) -> tuple[Path | None, str | None]:
     """A path inside the spec's directory, reached without a symlink."""
     base = spec_path.parent.resolve(strict=True)
