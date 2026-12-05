@@ -38,6 +38,11 @@ class WorkerCrashError(RuntimeError):
     pass
 
 
+class OutageError(WorkerCrashError):
+    """A worker's attempt ended because something it depends on was away or too slow, such as the
+    model provider, and the same request goes through once it is back."""
+
+
 def load_script(path: Path) -> Script:
     try:
         return Script.model_validate(load_json(path.read_text(encoding="utf-8")))

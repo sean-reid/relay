@@ -13,7 +13,7 @@ import pytest
 from scripted import ScriptedSandbox, evidence_of
 
 from relay_controller.questions import classified
-from relay_controller.scripted import WorkerCrashError
+from relay_controller.scripted import OutageError, WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.results import ResultStatus
 from relay_worker import SdkWorker
@@ -188,6 +188,31 @@ def test_a_real_crash_stays_a_crash(
     with pytest.raises(WorkerCrashError, match=message):
         make_worker(ScriptedSandbox(_ends(session, status))).work(assignment)
     assert evidence_of(tmp_path, assignment)["outcome"] == "crashed"
+
+
+@pytest.mark.parametrize(
+    ("session", "status", "outage"),
+    [
+        (FINISHED | {"is_error": True, "api_error_status": 429}, 1, True),
+        (FINISHED | {"is_error": True, "api_error_status": 500}, 1, True),
+        (FINISHED | {"is_error": True, "api_error_status": 529}, 1, True),
+        (FINISHED | {"is_error": True, "api_error_status": 400}, 1, False),
+        (FINISHED | {"is_error": True, "api_error_status": 404}, 1, False),
+        (FINISHED | {"is_error": True, "errors": ["ProcessError: exit 1"]}, 1, False),
+        (None, 1, False),
+        (None, None, True),
+    ],
+)
+def test_a_crash_is_an_outage_only_when_the_provider_or_a_timeout_caused_it(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    session: dict[str, Any] | None,
+    status: int | None,
+    outage: bool,
+) -> None:
+    with pytest.raises(WorkerCrashError) as raised:
+        make_worker(ScriptedSandbox(_ends(session, status))).work(assignment)
+    assert isinstance(raised.value, OutageError) is outage
 
 
 class _Stand:

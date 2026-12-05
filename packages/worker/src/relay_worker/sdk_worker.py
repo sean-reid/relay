@@ -14,7 +14,7 @@ from typing import Any
 
 from relay_controller.container import DockerSandbox
 from relay_controller.environments import Sandboxes, sandbox_of
-from relay_controller.scripted import WorkerCrashError
+from relay_controller.scripted import OutageError, WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
@@ -261,8 +261,21 @@ class SdkWorker:
                 facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         self._record(assignment, route, stem, facts)
         if result is None:
-            raise failure or RuntimeError("the attempt produced no result")
+            raise (
+                self._outage(binding, failure)
+                or failure
+                or RuntimeError("the attempt produced no result")
+            )
         return result
+
+    def _outage(self, binding: AttemptBinding, failure: Exception | None) -> OutageError | None:
+        """The failure as an outage when the gateway's record shows the provider did not answer
+        the attempt or refused the key, and the failure is not one already."""
+        if failure is None or isinstance(failure, OutageError):
+            return None
+        if self._gateway.provider_fault(binding.attempt_scope) is None:
+            return None
+        return OutageError(f"the model provider did not serve the attempt: {failure}")
 
     def _timeout_ttl(self) -> timedelta:
         return timedelta(seconds=self._timeout) + CREDENTIAL_GRACE
@@ -318,7 +331,7 @@ class SdkWorker:
                     "output_limit_responses": session.output_limit_responses,
                 }
             if status is None:
-                raise WorkerCrashError(f"the agent was killed after {self._timeout} seconds")
+                raise OutageError(f"the agent was killed after {self._timeout} seconds")
             if session is not None and not os.path.lexists(out / "result.json"):
                 if cut_at_output_limit(status, session):
                     report = over_the_limit(session, route.max_output_tokens)
@@ -329,6 +342,12 @@ class SdkWorker:
                     return failure(session)
             if status != 0:
                 why = f": {'; '.join(session.errors)}" if session and session.errors else ""
+                answered = session.api_error_status if session else None
+                if answered == 429 or (answered is not None and answered >= 500):
+                    raise OutageError(
+                        f"the agent exited with status {status} after the model provider "
+                        f"answered {answered}{why}"
+                    )
                 raise WorkerCrashError(f"the agent exited with status {status}{why}")
             return _report(out)
 
