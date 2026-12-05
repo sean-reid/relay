@@ -136,12 +136,13 @@ def test_a_prefix_cut_inside_a_record_is_refused() -> None:
 def test_a_record_count_equal_to_the_limit_is_refused_and_one_less_is_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    text = lines(load())
-    monkeypatch.setattr(exportreader, "MAX_RECORDS", len(text))
+    records = lines(load())
+    text = [part for line in records for part in (line, b"\n")]
+    monkeypatch.setattr(exportreader, "MAX_RECORDS", len(records))
     with pytest.raises(exportmodel.TooLargeError, match="too many records") as raised:
         exportreader.parse(text, exportmodel.Interner())
     assert raised.value.what == "records"
-    monkeypatch.setattr(exportreader, "MAX_RECORDS", len(text) + 1)
+    monkeypatch.setattr(exportreader, "MAX_RECORDS", len(records) + 1)
     assert exportreader.parse(text, exportmodel.Interner()).consts
 
 
@@ -151,9 +152,38 @@ def test_more_records_than_the_limit_allows_are_refused(monkeypatch: pytest.Monk
         exportreader.parse(lines(load()), exportmodel.Interner())
 
 
-def test_the_limits_leave_headroom_over_the_largest_exports_that_verified() -> None:
-    assert LIMIT > 475_130_813 * 3 // 2
-    assert exportmodel.MAX_RECORDS > 8_875_226 * 3 // 2
+def test_every_side_refuses_a_file_of_exactly_the_limit_and_accepts_one_byte_less(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = lines(load())
+    size = sum(map(len, text))
+    with pytest.raises(exportmodel.TooLargeError):
+        exportreader.parse(text, exportmodel.Interner(), size)
+    assert exportreader.parse(text, exportmodel.Interner(), size + 1).consts
+
+    driver = driver_module()
+    driver.IN, driver.OUT = tmp_path / "in", tmp_path / "out"
+    driver.IN.mkdir()
+    driver.OUT.mkdir()
+    (driver.IN / "Proof.lean").write_text("")
+    monkeypatch.setattr(driver, "MAX_FILE_BYTES", size)
+    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    monkeypatch.setattr(driver, "_compile", lambda *a, **k: True)
+    for written, status in ((size, driver.EXIT_EXPORT_TOO_LARGE), (size - 1, 0)):
+
+        def export(*a: Any, written: int = written, **k: Any) -> bool:
+            (driver.OUT / "proof.export").write_bytes(b"x" * written)
+            return True
+
+        monkeypatch.setattr(driver, "_export", export)
+        assert driver.build() == status
+
+    monkeypatch.setattr(lean_container, "MAX_EXPORT_BYTES", size)
+    for written, large in ((size, True), (size - 1, False)):
+        (tmp_path / str(written)).mkdir()
+        _, found, _ = run_cut(tmp_path / str(written), written, 0)
+        said = found["lean-challenge"].detail.startswith("export: too large")
+        assert said is large
 
 
 def test_the_build_counts_an_export_the_size_of_the_limit_as_too_large(
