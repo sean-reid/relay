@@ -17,6 +17,7 @@ import {
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatCount, formatSpend, relativeTime } from "../format.ts";
+import { memo } from "../memo.ts";
 import { Poller } from "../poll.ts";
 import { runPath } from "../router.ts";
 import { pageHeader } from "./chrome.ts";
@@ -155,11 +156,21 @@ function runTable(budget: Budget): HTMLElement {
   );
 }
 
+interface Kept {
+  budget: Budget;
+  at: number;
+}
+
+const lastBudget = memo<Kept>("budget");
+
 export function budgetScreen(ctx: Ctx): Screen {
-  let budget: Budget | null = null;
+  const kept = (target: string | null): Kept | undefined =>
+    lastBudget.recall(ctx.email, target ?? currentMonth(ctx.now()));
+  const first = kept(null);
+  let budget: Budget | null = first?.budget ?? null;
   let month: string | null = null;
   let error: unknown = null;
-  let updatedAt: number | null = null;
+  let updatedAt: number | null = first?.at ?? null;
   let disposed = false;
   let generation = 0;
   let abort = new AbortController();
@@ -178,9 +189,10 @@ export function budgetScreen(ctx: Ctx): Screen {
   const select = (target: string): void => {
     const now = currentMonth(ctx.now());
     month = target === now ? null : target;
-    budget = null;
+    const again = kept(month);
+    budget = again?.budget ?? null;
     error = null;
-    updatedAt = null;
+    updatedAt = again?.at ?? null;
     generation += 1;
     abort.abort();
     abort = new AbortController();
@@ -309,6 +321,7 @@ export function budgetScreen(ctx: Ctx): Screen {
         budget = fresh;
         error = null;
         updatedAt = ctx.now();
+        lastBudget.remember(ctx.email, { budget: fresh, at: updatedAt }, fresh.month);
       } catch (failure) {
         if (disposed) return;
         if (mine !== generation) continue;

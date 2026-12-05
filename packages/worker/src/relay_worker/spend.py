@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from relay_domain.money import format_usd, from_nanos
 from relay_gateway.admission import escalated_scope, month_scope, pool_scope, run_scope, task_scope
 from relay_gateway.serve import Serving
-from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, Found
+from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, Found, reading
 from relay_worker.evidence_sync import Behind
 from relay_worker.models import Evidence
 
@@ -122,10 +122,11 @@ def tally(
             totals.runs[owner] = totals.runs.get(owner, 0) + spent
             totals.tasks[key] = totals.tasks.get(key, 0) + spent
 
-    for owner, path, data, _ in found:
-        keyed = (owner, (data or {}).get("task_id"), (data or {}).get("attempt_id"))
-        if keyed not in unsent_keys:
-            count(owner, path, data)
+    with reading(found) as items:
+        for owner, path, data, _ in items:
+            keyed = (owner, (data or {}).get("task_id"), (data or {}).get("attempt_id"))
+            if keyed not in unsent_keys:
+                count(owner, path, data)
     if damaged and not ignore_damaged:
         raise DamagedEvidenceError(damaged)
     for path in behind.unusable:

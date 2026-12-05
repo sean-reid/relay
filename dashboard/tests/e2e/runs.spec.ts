@@ -1,4 +1,12 @@
-import { addFinished, seedDefault, seedEmpty, seedPaged, seedWide } from "./backend.ts";
+import {
+  addFinished,
+  seedDefault,
+  seedEmpty,
+  seedPaged,
+  seedWide,
+  urls,
+  workerIs,
+} from "./backend.ts";
 import { advanceUntil, expect, expectAccessible, quiesce, shot, signIn, test } from "./helpers.ts";
 
 test("runs are grouped as needs you, active, finished, each with a text label", async ({
@@ -228,4 +236,107 @@ test("the keyboard reaches a run card and opens it", async ({ page }) => {
   await page.locator(".run-card").first().focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/runs\//);
+});
+
+test("the list draws when the runs answer, without waiting for the worker", async ({
+  page,
+}, info) => {
+  await seedDefault();
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`${urls.api}/worker*`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await signIn(page);
+  await expect(page.locator(".run-card")).toHaveCount(6);
+  await expect(page.getByText("Loading runs")).toHaveCount(0);
+  await shot(page, info, "runs-before-worker");
+  release();
+});
+
+test("coming back to the list shows the last one while the refresh is in flight", async ({
+  page,
+}, info) => {
+  await seedDefault();
+  await signIn(page);
+  await expect(page.locator(".run-card")).toHaveCount(6);
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("link", { name: "Budget" })
+    .click();
+  await expect(page.getByRole("heading", { name: "Budget", level: 1 })).toBeVisible();
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`${urls.api}/runs?*`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("link", { name: "Runs" })
+    .click();
+  await expect(page.locator(".run-card")).toHaveCount(6);
+  await expect(page.getByText("Loading runs")).toHaveCount(0);
+  await shot(page, info, "runs-back-while-refreshing");
+  release();
+  await expect(page.locator(".run-card")).toHaveCount(6);
+});
+
+test("coming back to the list does not draw the worker line from the last visit as current", async ({
+  page,
+}, info) => {
+  await seedDefault();
+  await workerIs({ state: "working", step: "carry" });
+  await signIn(page);
+  const line = page.locator(".worker-line");
+  await expect(line).toHaveText("Worker is running: working on a run");
+  const nav = page.getByRole("navigation", { name: "Primary" });
+  await nav.getByRole("link", { name: "Budget" }).click();
+  await expect(page.getByRole("heading", { name: "Budget", level: 1 })).toBeVisible();
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`${urls.api}/worker*`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await nav.getByRole("link", { name: "Runs" }).click();
+  await expect(page.locator(".run-card")).toHaveCount(6);
+  await expect(page.getByText("updated just now")).toBeVisible();
+  await expect(page.locator(".worker-note")).toHaveCount(0);
+  await shot(page, info, "runs-back-worker-pending");
+  release();
+  await expect(line).toHaveText("Worker is running: working on a run");
+});
+
+test("a worker status that never arrives leaves no worker line after coming back", async ({
+  page,
+}) => {
+  await seedDefault();
+  await workerIs({ state: "working", step: "carry" });
+  await signIn(page);
+  await expect(page.locator(".worker-line")).toHaveText("Worker is running: working on a run");
+  const nav = page.getByRole("navigation", { name: "Primary" });
+  await nav.getByRole("link", { name: "Budget" }).click();
+  await expect(page.getByRole("heading", { name: "Budget", level: 1 })).toBeVisible();
+  let fail: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  await page.route(`${urls.api}/worker*`, async (route) => {
+    await held;
+    await route.abort();
+  });
+  await nav.getByRole("link", { name: "Runs" }).click();
+  await expect(page.locator(".run-card")).toHaveCount(6);
+  await expect(page.locator(".worker-note")).toHaveCount(0);
+  fail();
+  await quiesce(page);
+  await expect(page.locator(".worker-note")).toHaveCount(0);
 });

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -11,11 +12,13 @@ from typing import Any
 
 import pytest
 from botocore.awsrequest import AWSResponse
+from urllib3.exceptions import ReadTimeoutError as WireTimeout
 
 import s3_server
 from relay_store.errors import StoreError
-from relay_store.evidence import MAX_EVIDENCE_BYTES
+from relay_store.evidence import FAILED, MAX_EVIDENCE_BYTES, reading
 from relay_store.evidence_s3 import S3Evidence
+from relay_store.report import evidence_data
 
 RUN = "11111111-2222-4333-8444-555555555555"
 
@@ -244,3 +247,162 @@ def test_a_failure_nobody_expected_while_listing_reports_the_prefix(
     (found,) = evidence_s3.read_every()
     assert found.data is None
     assert evidence_s3.bucket in found.where
+
+
+def test_objects_are_read_together_but_reported_in_key_order(evidence_s3: S3Evidence) -> None:
+    tasks = [f"task-{number:02d}" for number in range(30)]
+    for task in reversed(tasks):
+        evidence_s3.write(RUN, task, f"{task}-1", body(task, 1))
+    lock = threading.Lock()
+    flight = {"now": 0, "peak": 0}
+
+    def begin(**_: Any) -> None:
+        with lock:
+            flight["now"] += 1
+            flight["peak"] = max(flight["peak"], flight["now"])
+        time.sleep(0.02)
+
+    def end(**_: Any) -> None:
+        with lock:
+            flight["now"] -= 1
+
+    evidence_s3.client.meta.events.register("before-call.s3.GetObject", begin)
+    evidence_s3.client.meta.events.register("after-call.s3.GetObject", end)
+
+    found = list(evidence_s3.read_all(RUN))
+
+    assert [item.data["task_id"] for item in found if item.data] == tasks
+    assert 1 < flight["peak"] <= 16
+
+
+def test_a_reader_that_stops_early_leaves_few_reads_behind(evidence_s3: S3Evidence) -> None:
+    tasks = [f"task-{number:02d}" for number in range(60)]
+    for task in tasks:
+        evidence_s3.write(RUN, task, f"{task}-1", body(task, 1))
+    reads: list[int] = []
+
+    def read(**_: Any) -> None:
+        reads.append(1)
+        time.sleep(0.01)
+
+    evidence_s3.client.meta.events.register("before-call.s3.GetObject", read)
+    for _item in evidence_s3.read_all(RUN):
+        break
+    time.sleep(0.5)
+    assert len(reads) <= 2 * 16 + 1
+
+
+class _Hang(_Raw):
+    def read(self, *args: Any) -> bytes:
+        raise WireTimeout(None, "", "timed out")  # type: ignore[arg-type]
+
+
+def hangs() -> AWSResponse:
+    headers: Any = {"Content-Length": "10", "ETag": '"e"'}
+    return AWSResponse("http://bucket", 200, headers, _Hang(b"x" * 10))
+
+
+def fill(store: S3Evidence, count: int) -> list[str]:
+    tasks = [f"task-{number:02d}" for number in range(count)]
+    for task in tasks:
+        store.write(RUN, task, f"{task}-1", body(task, 1))
+    return tasks
+
+
+def test_a_read_that_raises_and_one_that_times_out_mid_stream_are_each_reported_once(
+    evidence_s3: S3Evidence,
+) -> None:
+    tasks = fill(evidence_s3, 40)
+    lock = threading.Lock()
+    gets: dict[str, int] = {}
+
+    def handler(request: Any) -> AWSResponse | None:
+        name = request.url.split("?")[0].rsplit("/", 1)[1]
+        if not name.endswith(".json"):
+            return None
+        with lock:
+            gets[name] = gets.get(name, 0) + 1
+        if name == "task-05-1.json":
+            raise ValueError("surprise")
+        if name == "task-27-1.json":
+            return hangs()
+        return None
+
+    intercept(evidence_s3, handler)
+    found = list(evidence_s3.read_all(RUN))
+
+    names = [item.where.rsplit("/", 1)[1] for item in found]
+    assert names == [f"{task}-1.json" for task in tasks]
+    reasons = {name: item.reason for name, item in zip(names, found, strict=True)}
+    assert reasons["task-05-1.json"] == FAILED
+    assert reasons["task-27-1.json"] == FAILED
+    assert [name for name, reason in reasons.items() if reason is not None] == [
+        "task-05-1.json",
+        "task-27-1.json",
+    ]
+    assert all(item.data is not None for item in found if item.reason is None)
+    assert gets["task-05-1.json"] == 1
+    assert {
+        name: count for name, count in gets.items() if name != "task-27-1.json"
+    } == dict.fromkeys((name for name in names if name != "task-27-1.json"), 1)
+
+
+def flying(store: S3Evidence) -> dict[str, int]:
+    lock = threading.Lock()
+    flight = {"now": 0, "started": 0}
+
+    def begin(**_: Any) -> None:
+        with lock:
+            flight["now"] += 1
+            flight["started"] += 1
+        time.sleep(0.05)
+
+    def end(**_: Any) -> None:
+        with lock:
+            flight["now"] -= 1
+
+    store.client.meta.events.register("before-call.s3.GetObject", begin)
+    store.client.meta.events.register("after-call.s3.GetObject", end)
+    return flight
+
+
+class StopReadingError(Exception):
+    pass
+
+
+def consume_one(store: S3Evidence) -> None:
+    with reading(store.read_every()) as items:
+        for _item in items:
+            raise StopReadingError
+
+
+def test_a_reader_that_raises_leaves_no_read_running_once_its_block_ends(
+    evidence_s3: S3Evidence,
+) -> None:
+    fill(evidence_s3, 60)
+    flight = flying(evidence_s3)
+
+    with pytest.raises(StopReadingError):
+        consume_one(evidence_s3)
+
+    assert flight["now"] == 0
+    started = flight["started"]
+    time.sleep(0.4)
+    assert flight["started"] == started
+    assert started <= 2 * 16
+
+
+def test_a_report_that_fails_on_one_object_leaves_no_read_running_when_it_raises(
+    evidence_s3: S3Evidence,
+) -> None:
+    fill(evidence_s3, 60)
+    intercept(evidence_s3, failing(None, "task-00/task-00-1.json"))
+    flight = flying(evidence_s3)
+
+    with pytest.raises(StoreError):
+        evidence_data(evidence_s3, RUN)
+
+    assert flight["now"] == 0
+    started = flight["started"]
+    time.sleep(0.4)
+    assert flight["started"] == started

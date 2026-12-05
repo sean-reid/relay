@@ -75,6 +75,38 @@ def test_attempts_are_listed_in_the_order_they_were_made(records: Records, run_i
     assert records.attempts(run_id, "documentation") == ()
 
 
+def test_the_attempts_of_several_tasks_are_read_as_each_task_alone_would_give_them(
+    records: Records, run_id: str
+) -> None:
+    for name, numbers in (
+        ("rust-implementation", (2, 10, 1)),
+        ("lean-proof", (1,)),
+        ("docs", (3,)),
+    ):
+        task = make_task(records, run_id, name)
+        for number in numbers:
+            make_attempt(records, task, number)
+    make_task(records, run_id, "idle")
+    asked = ["lean-proof", "idle", "rust-implementation", "missing"]
+    found = records.attempts_by_task(run_id, asked)
+    assert list(found) == asked
+    for name in asked:
+        assert found[name] == records.attempts(run_id, name)
+    assert [attempt.number for attempt in found["rust-implementation"]] == [1, 2, 10]
+    assert found["idle"] == found["missing"] == ()
+
+
+def test_the_attempts_of_a_run_that_does_not_exist_are_refused(records: Records) -> None:
+    with pytest.raises(UnknownRunError):
+        records.attempts_by_task("0194f5a0-0000-7000-8000-000000000001", ["rust-implementation"])
+
+
+def test_no_tasks_asked_for_reads_nothing_on_either_store(records: Records, run_id: str) -> None:
+    unknown = "0194f5a0-0000-7000-8000-000000000001"
+    assert records.attempts_by_task(run_id, []) == {}
+    assert records.attempts_by_task(unknown, []) == {}
+
+
 def test_a_record_is_created_once(records: Records, run_id: str) -> None:
     task = make_task(records, run_id)
     with pytest.raises(StoreError, match="already has a record"):

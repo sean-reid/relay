@@ -8,7 +8,8 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
@@ -96,6 +97,19 @@ class EvidenceStore(Protocol):
 
     def read_every(self) -> Iterator[Found]:
         """Every evidence object of every run."""
+
+
+@contextmanager
+def reading[T](items: Iterable[T]) -> Iterator[Iterator[T]]:
+    """Iterate `items` and close the iterator when the block ends, however it ends, so a reader
+    that stops early or raises leaves no read of a store behind."""
+    iterator = iter(items)
+    try:
+        yield iterator
+    finally:
+        close = getattr(iterator, "close", None)
+        if close is not None:
+            close()
 
 
 def check_ids(run_id: str, task_id: str | None = None, attempt_id: str | None = None) -> None:
