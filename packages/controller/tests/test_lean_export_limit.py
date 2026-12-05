@@ -104,7 +104,7 @@ def test_each_limit_the_reader_enforces_says_which_it_was(
 def test_the_lean_environment_has_room_for_the_exports_it_allows() -> None:
     spec = environment("lean@4.36.0")
     assert spec.max_output_bytes >= LIMIT + (64 << 20)
-    assert gibibytes(spec.tmp_size) >= 2 * LIMIT + (256 << 20)
+    assert gibibytes(spec.tmp_size) >= 3 * LIMIT
 
 
 def test_a_file_the_size_of_the_limit_is_too_large_and_one_byte_less_is_not() -> None:
