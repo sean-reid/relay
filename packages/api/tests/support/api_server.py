@@ -3,7 +3,7 @@
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,7 @@ from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
 from relay_api.guard import REQUEST_SECONDS
 from relay_api.nudge import Nudge, nothing
+from relay_api.timing import to_stdout
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
 
@@ -35,6 +36,7 @@ def make_app(
     request_seconds: float = REQUEST_SECONDS,
     month_limit_usd: str | None = None,
     nudge: Nudge = nothing,
+    log_line: Callable[[str], None] = to_stdout,
 ) -> FastAPI:
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
     return create_app(
@@ -48,6 +50,7 @@ def make_app(
         request_seconds=request_seconds,
         month_limit_usd=month_limit_usd,
         nudge=nudge,
+        log_line=log_line,
     )
 
 

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 import boto3
 from botocore.config import Config
 
+from relay_store.calls import watch
+
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
     from mypy_boto3_s3 import S3Client
@@ -45,7 +47,7 @@ def dynamodb_client(endpoint: str | None = None, limits: Limits | None = None) -
             read_timeout=limits.read,
             retries={"total_max_attempts": limits.attempts},
         )
-    return boto3.session.Session().client("dynamodb", config=config, **options)
+    return watch(boto3.session.Session().client("dynamodb", config=config, **options), "dynamodb")
 
 
 def s3_client(endpoint: str | None = None, limits: Limits | None = None) -> "S3Client":
@@ -62,7 +64,7 @@ def s3_client(endpoint: str | None = None, limits: Limits | None = None) -> "S3C
     # Virtual addressing makes a presigned URL name the region's host; the global host
     # answers 307 for a bucket outside us-east-1 and a presigned PUT cannot follow it.
     config = base.merge(Config(s3={"addressing_style": "path" if endpoint else "virtual"}))
-    return boto3.session.Session().client("s3", config=config, **options)
+    return watch(boto3.session.Session().client("s3", config=config, **options), "s3")
 
 
 def s3_evidence_client(endpoint: str | None = None, limits: Limits | None = None) -> "S3Client":
@@ -77,7 +79,7 @@ def s3_evidence_client(endpoint: str | None = None, limits: Limits | None = None
             retries={"total_max_attempts": 1},
         )
     config = base.merge(Config(s3={"addressing_style": "path"})) if endpoint else base
-    return boto3.session.Session().client("s3", config=config, **options)
+    return watch(boto3.session.Session().client("s3", config=config, **options), "s3")
 
 
 def lambda_client(endpoint: str | None = None) -> Any:
