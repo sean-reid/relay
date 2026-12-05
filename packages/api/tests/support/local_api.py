@@ -12,7 +12,7 @@ from unittest.mock import create_autospec
 from fastapi import FastAPI
 from idp_fixture import CLIENT_ID, FakeIdp
 
-from api_server import RESOURCE, serve
+from api_server import RESOURCE, serve, silent
 from relay_api.advice import Advisor
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
@@ -55,6 +55,7 @@ def local_app(
         nudge=nudge,
         advisor=advisor,
         request_seconds=request_seconds,
+        log_line=silent,
     )
 
 

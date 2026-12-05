@@ -15,6 +15,7 @@ from spend_support import fresh_month, leave
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
+from relay_domain.escalation import NO_ESCALATION
 from relay_domain.evidence import Evidence
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import Escalation, RunManifest
@@ -223,7 +224,8 @@ def test_a_pool_too_small_to_reserve_fails_the_attempt_as_a_spent_budget_naming_
     result = worker.work(top)
     assert result.status is ResultStatus.FAILED
     assert result.budget_spent
-    assert f"pool:{top.run_id}" in result.summary
+    assert "the escalation pool has a limit of" in result.summary
+    assert f"pool:{top.run_id}" not in result.summary
     record = evidence_of(tmp_path, top)
     assert (record["outcome"], record["refusal_scope"]) == ("out_of_funds", f"pool:{top.run_id}")
     assert record["rung"] == 1
@@ -237,6 +239,9 @@ def test_a_rung_above_zero_without_an_escalation_block_is_a_route_error_before_a
 ) -> None:
     sandbox = ScriptedSandbox(writes())
     worker = worker_with(gateway, commit, tmp_path, sandbox)
-    with pytest.raises(RouteError, match="rung 1 has no escalation block"):
+    with pytest.raises(
+        RouteError,
+        match=NO_ESCALATION,
+    ):
         worker.work(replace(assignment, route_policy="top-code@1", rung=1))
     assert sandbox.calls == []

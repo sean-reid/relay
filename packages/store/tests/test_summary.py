@@ -209,6 +209,33 @@ def test_an_attempt_without_a_final_record_of_its_own_stays_unknown(
     assert tally.summary().settled_usd == Decimal("0.25")
 
 
+def test_the_refusing_scope_is_read_only_from_a_final_record_of_the_attempt(
+    store: LocalStore, run_id: str
+) -> None:
+    carried(store, run_id)
+    evidence = FileEvidence(store.scratch)
+    tally = Tally(store, evidence, store.run(run_id))
+    (attempt,) = store.attempts(run_id, "rust-implementation")
+    name = (run_id, "rust-implementation", attempt.attempt_id)
+    assert tally.refusal_scope(attempt) is None
+    base = json.loads(evidence_json(run_id, "rust-implementation", 1, "0.25"))
+    refused = {**base, "refusal_reason": "funds", "refusal_scope": f"task:{run_id}/rust"}
+    evidence.write(*name, b"{broken")
+    assert tally.refusal_scope(attempt) is None
+    other = {**refused, "attempt_id": "rust-implementation-9"}
+    evidence.write(*name, json.dumps(other).encode())
+    assert tally.refusal_scope(attempt) is None
+    provisional = {**refused, "detail": PROVISIONAL_DETAIL}
+    evidence.write(*name, json.dumps(provisional).encode())
+    assert tally.refusal_scope(attempt) is None
+    evidence.write(*name, json.dumps({**refused, "refusal_scope": 7}).encode())
+    assert tally.refusal_scope(attempt) is None
+    evidence.write(*name, json.dumps(base).encode())
+    assert tally.refusal_scope(attempt) is None
+    evidence.write(*name, json.dumps(refused).encode())
+    assert tally.refusal_scope(attempt) == f"task:{run_id}/rust"
+
+
 def test_a_tally_that_cannot_read_evidence_keeps_the_last_saved_spend(
     store: LocalStore, run_id: str
 ) -> None:

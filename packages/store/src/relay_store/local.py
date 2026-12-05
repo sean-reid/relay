@@ -295,6 +295,11 @@ class LocalStore:
         )
         return tuple(sorted(found, key=lambda attempt: attempt.number))
 
+    def attempts_by_task(
+        self, run_id: str, task_ids: Sequence[str]
+    ) -> dict[str, tuple[AttemptRecord, ...]]:
+        return {task_id: self.attempts(run_id, task_id) for task_id in task_ids}
+
     def candidate(self, run_id: str) -> CandidateRecord | None:
         try:
             text = (self._run_directory(run_id) / CANDIDATE_FILE).read_text("utf-8")

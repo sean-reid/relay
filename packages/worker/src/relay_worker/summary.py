@@ -3,7 +3,7 @@
 from pydantic import ValidationError
 
 from relay_domain.states import AttemptState
-from relay_store.evidence import EvidenceStore
+from relay_store.evidence import EvidenceStore, reading
 from relay_store.records import Records
 from relay_worker.agent_files import clean_text
 from relay_worker.models import Evidence
@@ -11,13 +11,14 @@ from relay_worker.models import Evidence
 
 def _evidence(store: EvidenceStore, run_id: str) -> dict[tuple[str, str], Evidence]:
     found: dict[tuple[str, str], Evidence] = {}
-    for entry in store.read_all(run_id):
-        data = entry.data
-        try:
-            item = Evidence.model_validate(data)
-        except ValidationError:
-            continue
-        found[item.task_id, item.attempt_id] = item
+    with reading(store.read_all(run_id)) as entries:
+        for entry in entries:
+            data = entry.data
+            try:
+                item = Evidence.model_validate(data)
+            except ValidationError:
+                continue
+            found[item.task_id, item.attempt_id] = item
     return found
 
 

@@ -428,7 +428,7 @@ def test_a_provisional_file_with_no_journal_blocks_its_task_and_says_why(
     assert fake.sent() == []
     *_, last = store.attempts(run_id, "api")
     assert last.detail.endswith(
-        f"the model budget ran out: task:{run_id}/api has a limit of 1.00 USD"
+        "the model budget ran out: the task's budget has a limit of 1.00 USD"
     )
     newest = evidence_files(store, run_id)[-1]
     assert (newest["outcome"], newest["refusal_reason"]) == ("out_of_funds", "funds")
@@ -542,18 +542,17 @@ def test_a_limit_below_two_requests_ends_the_attempt_and_names_its_scope(
 
     assert record.state is (RunState.RUNNING if scope == "month" else RunState.FAILED)
     assert len(fake.sent()) == 1
-    named, limit = {
-        "month": ("month:", "0.022"),
-        "run": (f"run:{run_id}", "0.023"),
-        "task": (f"task:{run_id}/api", "0.022"),
+    named, words, limit = {
+        "month": ("month:", "the month's budget", "0.022"),
+        "run": (f"run:{run_id}", "the run's budget", "0.023"),
+        "task": (f"task:{run_id}/api", "the task's budget", "0.022"),
     }[scope]
     (attempt,) = store.attempts(run_id, "api")
     if scope == "month":
         assert attempt.state is AttemptState.CANCELLED
         assert "the limit for" in attempt.detail
     else:
-        assert f"the model budget ran out: {named}" in attempt.detail
-        assert f"has a limit of {limit} USD" in attempt.detail
+        assert f"the model budget ran out: {words} has a limit of {limit} USD" in attempt.detail
     (evidence,) = evidence_files(store, run_id)
     assert evidence["outcome"] == ("month_closed" if scope == "month" else "out_of_funds")
     assert evidence["requests"] == 1

@@ -2,7 +2,13 @@ from typing import Any
 
 import pytest
 
-from relay_store.clients import Limits, dynamodb_client, s3_client, s3_evidence_client
+from relay_store.clients import (
+    Limits,
+    dynamodb_client,
+    one_session,
+    s3_client,
+    s3_evidence_client,
+)
 
 LIMITS = Limits(connect=1, read=3, attempts=2)
 
@@ -46,3 +52,15 @@ def test_a_presigned_put_names_the_regions_host(monkeypatch: pytest.MonkeyPatch)
         "put_object", Params={"Bucket": "relay-inputs-test", "Key": "uploads/a"}, ExpiresIn=60
     )
     assert url.startswith("https://relay-inputs-test.s3.us-west-2.amazonaws.com/uploads/a?")
+
+
+def test_clients_made_inside_one_session_load_their_models_once() -> None:
+    with one_session():
+        first: Any = s3_client()
+        second: Any = s3_evidence_client()
+        table: Any = dynamodb_client()
+    alone: Any = s3_client()
+    assert first._loader is second._loader is table._loader
+    assert alone._loader is not first._loader
+    assert second.meta.config.read_timeout == 3
+    assert first.meta.config.read_timeout == 10

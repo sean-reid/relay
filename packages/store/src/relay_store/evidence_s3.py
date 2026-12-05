@@ -19,10 +19,13 @@ Conditional writes rely on the bucket enforcing If-None-Match and If-Match; `rea
 
 import base64
 import contextlib
+import contextvars
 import hashlib
 import re
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import partial
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -52,6 +55,7 @@ if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
 _ATTEMPTS = 3
+_PARALLEL = 16
 _WRITE_SECONDS = 10.0
 _READ_SECONDS = 120.0
 _LOST = {409, 412}
@@ -200,12 +204,13 @@ class S3Evidence:
         except Exception as error:
             yield Found("", self._where(prefix), None, _reason(error))
             return
-        for key in keys:
-            if not key.endswith(".json"):
-                continue
-            match = _KEY.fullmatch(key)
-            data, reason = (None, DAMAGED) if match is None else self._object(key, match, budget)
-            yield Found(match["run"] if match else "", self._where(key), data, reason)
+        wanted = [key for key in keys if key.endswith(".json")]
+        yield from _in_order(lambda key: self._found_at(key, budget), wanted)
+
+    def _found_at(self, key: str, budget: _Budget) -> Found:
+        match = _KEY.fullmatch(key)
+        data, reason = (None, DAMAGED) if match is None else self._object(key, match, budget)
+        return Found(match["run"] if match else "", self._where(key), data, reason)
 
     def _object(
         self, key: str, match: re.Match[str], budget: _Budget
@@ -249,6 +254,27 @@ class S3Evidence:
                     translate(error) or StoreUnavailableError(f"S3 failed: {type(error).__name__}")
                 ) from error
         raise AssertionError("unreachable")
+
+
+_READERS = ThreadPoolExecutor(_PARALLEL, thread_name_prefix="evidence")
+
+
+def _in_order[T](work: Callable[[str], T], keys: list[str]) -> Iterator[T]:
+    """`work` over `keys` in order on the shared reader threads, so no more than `_PARALLEL`
+    objects are in flight in the process, and no further ahead of the reader than twice that.
+    Closing it cancels the queued reads and waits for those already running."""
+    pending: deque[Future[T]] = deque()
+    try:
+        for key in keys:
+            pending.append(_READERS.submit(contextvars.copy_context().run, work, key))
+            if len(pending) >= 2 * _PARALLEL:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+    finally:
+        for future in pending:
+            future.cancel()
+        wait(pending)
 
 
 def _reason(error: Exception) -> str:
