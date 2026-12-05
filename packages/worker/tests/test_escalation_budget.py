@@ -1,12 +1,14 @@
 """A spent task budget reaches the controller as the scope the gateway named, through the real
 gateway, worker and controller loop against the fake provider."""
 
+import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 from loop_cycles import MIDMONTH, SMALL, backend_of, cycles, mid_machine
-from loop_harness import Machine
+from loop_harness import Machine, ask
 from slice_support import init_repo, submit_local_slice
 
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -72,3 +74,62 @@ def test_a_run_budget_the_gateway_refuses_fails_the_task_and_never_escalates(
     assert (task.state, task.rung, task.attempts) == (TaskState.FAILED, 0, 1)
     assert task.blocker.startswith("the run's budget is spent, so no attempt can follow")
     assert backend_of(machine).records.run(run_id).state is RunState.FAILED
+
+
+def kill_the_first_attempt(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run one attempt whose evidence cannot be finalised after the first write, as if the process
+    were killed there, so a provisional record holding the whole task limit is left behind."""
+    writes: list[str] = []
+    real = os.replace
+
+    def only_the_first(source: Any, target: Any) -> None:
+        if "/evidence/" in str(target):
+            if writes:
+                raise OSError("the process was killed here")
+            writes.append(str(target))
+        real(source, target)
+
+    def die(call: dict[str, Any]) -> None:
+        raise KeyboardInterrupt
+
+    machine.before_post = die
+    with monkeypatch.context() as patch:
+        patch.setattr("relay_worker.sdk_worker.os.replace", only_the_first)
+        machine.run(routes=ROUTES, once=True)
+    machine.before_post = lambda call: None
+
+
+def test_a_task_budget_held_for_a_killed_attempt_with_no_journal_does_not_escalate(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = submit(tmp_path, store, "0.05")
+    kill_the_first_attempt(machine, monkeypatch)
+    for journal in store.scratch.run_directory(run_id).rglob("*.requests.jsonl"):
+        journal.unlink()
+    cycles(machine, 6, routes=ROUTES)
+    (task,) = backend_of(machine).records.tasks(run_id)
+    assert (task.state, task.rung) == (TaskState.FAILED, 0)
+    assert task.blocker.startswith(
+        "the task's budget is spent, so no attempt can follow (2 attempts ran); "
+        "part of it is held for an attempt that was cut off: "
+    )
+    assert [a.rung for a in backend_of(machine).records.attempts(run_id, "api")] == [0, 0]
+
+
+def test_a_task_budget_the_attempts_settled_spend_used_up_escalates(
+    machine: Machine, tmp_path: Path, store: LocalStore
+) -> None:
+    def asks_again(call: dict[str, Any]) -> None:
+        assigned = json.loads(call["files"]["assignment.json"])
+        if assigned["model"] == SMALL.model:
+            ask(f"http://127.0.0.1:{call['gateway_port']}", call["env"]["RELAY_ATTEMPT_TOKEN"])
+
+    machine.after_post = asks_again
+    run_id = submit(tmp_path, store, "0.03")
+    cycles(machine, 4, routes=ROUTES)
+    first, second = machine.evidence(run_id)
+    assert (first["refusal_scope"], first["held_nanos"]) == (f"task:{run_id}/api", 0)
+    assert first["ledger_nanos"] > 0
+    assert second["rung"] == 1
+    (task,) = backend_of(machine).records.tasks(run_id)
+    assert (task.state, task.rung) == (TaskState.ACCEPTED, 1)
