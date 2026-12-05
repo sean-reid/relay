@@ -4,6 +4,9 @@ Region and credentials come from boto3's standard chain. An endpoint is only set
 DynamoDB Local or an S3-compatible server in tests.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +31,24 @@ _SSM = Config(connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 
 _EVIDENCE = Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1})
 
 
+_SHARED: ContextVar[boto3.session.Session | None] = ContextVar("relay_store_session", default=None)
+
+
+@contextmanager
+def one_session() -> Iterator[None]:
+    """Build every client made inside the block from one boto3 session, which loads each service's
+    model once, not once per client. Only clients made inside the block share it."""
+    token = _SHARED.set(boto3.session.Session())
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+
+
+def _session() -> boto3.session.Session:
+    return _SHARED.get() or boto3.session.Session()
+
+
 @dataclass(frozen=True)
 class Limits:
     """Connect and read timeouts in seconds, and attempts per request, for a caller that needs
@@ -47,7 +68,7 @@ def dynamodb_client(endpoint: str | None = None, limits: Limits | None = None) -
             read_timeout=limits.read,
             retries={"total_max_attempts": limits.attempts},
         )
-    return watch(boto3.session.Session().client("dynamodb", config=config, **options), "dynamodb")
+    return watch(_session().client("dynamodb", config=config, **options), "dynamodb")
 
 
 def s3_client(endpoint: str | None = None, limits: Limits | None = None) -> "S3Client":
@@ -64,7 +85,7 @@ def s3_client(endpoint: str | None = None, limits: Limits | None = None) -> "S3C
     # Virtual addressing makes a presigned URL name the region's host; the global host
     # answers 307 for a bucket outside us-east-1 and a presigned PUT cannot follow it.
     config = base.merge(Config(s3={"addressing_style": "path" if endpoint else "virtual"}))
-    return watch(boto3.session.Session().client("s3", config=config, **options), "s3")
+    return watch(_session().client("s3", config=config, **options), "s3")
 
 
 def s3_evidence_client(endpoint: str | None = None, limits: Limits | None = None) -> "S3Client":
@@ -79,15 +100,15 @@ def s3_evidence_client(endpoint: str | None = None, limits: Limits | None = None
             retries={"total_max_attempts": 1},
         )
     config = base.merge(Config(s3={"addressing_style": "path"})) if endpoint else base
-    return watch(boto3.session.Session().client("s3", config=config, **options), "s3")
+    return watch(_session().client("s3", config=config, **options), "s3")
 
 
 def lambda_client(endpoint: str | None = None) -> Any:
     """A Lambda client that never retries, for a caller that decides what a failure means."""
     options: dict[str, Any] = {"endpoint_url": endpoint} if endpoint else {}
-    return boto3.session.Session().client("lambda", config=_LAMBDA, **options)
+    return _session().client("lambda", config=_LAMBDA, **options)
 
 
 def ssm_client(endpoint: str | None = None) -> Any:
     options: dict[str, Any] = {"endpoint_url": endpoint} if endpoint else {}
-    return boto3.session.Session().client("ssm", config=_SSM, **options)
+    return _session().client("ssm", config=_SSM, **options)
