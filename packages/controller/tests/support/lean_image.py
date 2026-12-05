@@ -33,7 +33,12 @@ def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -
             for old, new in (replacements or {}).items():
                 text = text.replace(old, new)
             (context / path.name).write_text(text, encoding="utf-8")
-        (context / "Dockerfile").write_text(f"FROM {base}\nCOPY *.py /opt/relay-lean/\n")
+        (context / "Dockerfile").write_text(
+            f"FROM {base}\nUSER root\nCOPY *.py /opt/relay-lean/\n"
+            "RUN chmod 755 /opt/relay-lean/compile_project.py \\\n"
+            " && ln -sf /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile\n"
+            "USER sandbox\n"
+        )
         docker("build", "--quiet", "--tag", tag, str(context), timeout=600)
     return tag
 

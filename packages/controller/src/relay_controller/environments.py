@@ -89,8 +89,9 @@ RUST_NOTE = (
 
 LEAN_NOTE = (
     "You have Lean 4.36.0 with Mathlib. lean is on PATH and already knows where Mathlib is: "
-    "compile one file with lean -DautoImplicit=false FILE from the repository root. lake is not "
-    "on PATH; do not build the project or rebuild Mathlib. Python 3.12 and pytest are on PATH; "
+    "compile one file with lean -DautoImplicit=false FILE from the repository root, or with "
+    "relay-lean-compile FILE when it imports modules of this project. lake is not on PATH; do "
+    "not build the project or rebuild Mathlib. Python 3.12 and pytest are on PATH; "
     "there is no C compiler, make, git or pandoc on PATH. There is no network, and nothing can "
     "be installed or fetched. The root filesystem is read-only. You can write in the tree, "
     "where your task allows, and in /tmp (3 GB) and /home/sandbox (256 MB), which start empty "

@@ -2,14 +2,15 @@
 
 The trusted export holds the targets and every constant of the candidate's export that the
 trusted environment also has. The rule that follows from it: a constant the trusted side has
-must be identical in the candidate; one it lacks may be added, but only as a definition, a
+must be identical in the candidate, a theorem it proves by sorry excepted, which needs only the
+same statement; one it lacks may be added, but only as a definition, a
 theorem, an opaque constant or an inductive type with its constructors and recursors, and never
 as an axiom, a quotient, or anything the kernel does not vouch for.
 """
 
 from collections.abc import Iterable
 
-from exportmodel import NAMED_AXIOMS, Entry, TrustedSideError
+from exportmodel import NAMED_AXIOMS, Entry, TrustedSideError, intern_name
 from exportreader import Export
 
 NEW_KINDS = {"def", "thm", "opaque", "inductive"}
@@ -77,6 +78,42 @@ def _axiom_line(candidate: Export, reference: Export, allowed: set[str]) -> str:
     return ",".join(sorted(bad)) if bad else "ok"
 
 
+def _pending(reference: Export, entry: Entry) -> bool:
+    """Whether the theorem `entry` of the trusted side is proved by sorry: its own proof term
+    holds the sorry axiom."""
+    sorry = intern_name(reference.interner, ["sorryAx"])
+    keys = reference.interner.keys
+    seen: set[int] = set()
+    pending = [entry.roots[1]]
+    while pending:
+        expr = pending.pop()
+        if expr in seen:
+            continue
+        seen.add(expr)
+        key = keys[expr]
+        if key[0] == "const" and key[1] == sorry:
+            return True
+        if key[0] in ("app", "lam", "forallE", "let"):
+            pending.extend(key[1:])
+        elif key[0] == "proj":
+            pending.append(key[3])
+    return False
+
+
+def _same(reference: Export, theirs: Entry, mine: Entry) -> bool:
+    """Whether the candidate's constant is the trusted one: every detail equal, except that a
+    theorem the trusted side proves by sorry may have any proof, which the kernel and the
+    axioms check judge."""
+    if theirs.sig == mine.sig:
+        return True
+    return (
+        theirs.kind == "thm"
+        and mine.kind == "thm"
+        and theirs.stmt == mine.stmt
+        and _pending(reference, theirs)
+    )
+
+
 def _acceptable_new(reference: Export, entry: Entry) -> bool:
     """Whether a constant the trusted side lacks may be added."""
     if entry.unsafe:
@@ -129,7 +166,7 @@ def compare(
             statement = "changed"
     for name in needed - targeted:
         theirs = candidate.consts.get(name)
-        if theirs is None or theirs.sig != reference.consts[name].sig:
+        if theirs is None or not _same(reference, reference.consts[name], theirs):
             declarations = "changed"
     for name, entry in candidate.consts.items():
         if name in targeted:
@@ -138,7 +175,7 @@ def compare(
         if trusted is None:
             if not _acceptable_new(reference, entry):
                 declarations = "changed"
-        elif trusted.sig != entry.sig:
+        elif not _same(reference, trusted, entry):
             declarations = "changed"
     if declarations == "ok" and _unsafe_in_closure(reference, candidate, targets):
         declarations = "changed"

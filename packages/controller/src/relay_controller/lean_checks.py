@@ -1,6 +1,7 @@
 """Run each proof's Lean checks as one verification and give each declared check its own record."""
 
 import contextlib
+import dataclasses
 import hashlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -11,6 +12,11 @@ from relay_controller.checks import CheckRunner, _sha256, run_checks
 from relay_controller.held_out import HeldOutFiles
 from relay_controller.lean_steps import Plan, groups, shared_steps
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckDefinition, CheckOutcome
+from relay_domain.lean_imports import (
+    MAX_UPSTREAM_FILE_BYTES,
+    MAX_UPSTREAM_TOTAL_BYTES,
+    held_landing,
+)
 from relay_domain.tasks import CheckRecord
 
 
@@ -28,15 +34,46 @@ class LeanRunner(Protocol):
         ...
 
 
-def trusted_file(challenge: CheckDefinition, held_out: HeldOutFiles | None) -> Path | None:
-    """The challenge's trusted file as the bundle gave it, if it still has the pinned hash."""
-    source = (held_out or {}).get(challenge.id, {}).get(challenge.target or "")
+def _pinned(
+    challenge: CheckDefinition,
+    held_out: HeldOutFiles | None,
+    landing: str,
+    sha256: str | None,
+    limit: int | None = None,
+) -> tuple[Path, int] | None:
+    """The held-out file at `landing` and its size, if it has the hash and is within `limit`."""
+    source = (held_out or {}).get(challenge.id, {}).get(landing)
     if source is None:
         return None
     with contextlib.suppress(OSError):
-        if hashlib.sha256(source.read_bytes()).hexdigest() == challenge.target_sha256:
-            return source
+        data = source.read_bytes()
+        if hashlib.sha256(data).hexdigest() == sha256 and (limit is None or len(data) <= limit):
+            return source, len(data)
     return None
+
+
+def trusted_file(challenge: CheckDefinition, held_out: HeldOutFiles | None) -> Path | None:
+    """The challenge's trusted file as the bundle gave it, if it still has the pinned hash."""
+    found = _pinned(challenge, held_out, challenge.target or "", challenge.target_sha256)
+    return found[0] if found else None
+
+
+def trusted_upstream(
+    challenge: CheckDefinition, held_out: HeldOutFiles | None
+) -> tuple[Path, ...] | None:
+    """The trusted copy of each upstream file of the challenge, in the order of its list, if
+    every one still has the pinned hash and the copies are within the size limits."""
+    found: list[Path] = []
+    total = 0
+    for item in challenge.upstream:
+        pinned = _pinned(
+            challenge, held_out, held_landing(item.module), item.sha256, MAX_UPSTREAM_FILE_BYTES
+        )
+        if pinned is None:
+            return None
+        found.append(pinned[0])
+        total += pinned[1]
+    return tuple(found) if total <= MAX_UPSTREAM_TOTAL_BYTES else None
 
 
 def _record(
@@ -83,13 +120,15 @@ def run_lean_checks(
     for group in groups(definitions, owners):
         steps = shared_steps(group)
         trusted = None if steps is None else trusted_file(steps.challenge, held_out)
-        if steps is None or trusted is None:
+        upstream = None if steps is None else trusted_upstream(steps.challenge, held_out)
+        if steps is None or trusted is None or upstream is None:
             unavailable = Executed(
                 CheckOutcome.ENVIRONMENT_ERROR, None, "the trusted file was not available"
             )
             found |= dict.fromkeys((item.id for item in group), unavailable)
         else:
-            found |= runner.lean(steps, group, tree, trusted, {i.id: logs[i.id] for i in group})
+            plan = dataclasses.replace(steps, trusted_upstream=upstream)
+            found |= runner.lean(plan, group, tree, trusted, {i.id: logs[i.id] for i in group})
     return [
         _record(
             item,

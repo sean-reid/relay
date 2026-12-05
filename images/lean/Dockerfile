@@ -68,6 +68,7 @@ COPY --from=fetch /build/relay-export /opt/relay-lean/native/relay-export
 RUN ln -s /opt/relay-lean/bin/lean /usr/local/bin/lean \
     && ln -s /opt/relay-lean/bin/lean /usr/local/bin/leanexport \
     && ln -s /opt/relay-lean/bin/lean /usr/local/bin/relay-export \
+    && ln -s /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile \
     && chmod -R go-w /opt
 
 USER sandbox

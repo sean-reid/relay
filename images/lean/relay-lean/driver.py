@@ -8,6 +8,10 @@ verify  reads /relay/in/proof.export as text only. It exports the same theorems 
         writes one result per property to /relay/out/verdict.txt. No compiled module of the
         candidate is read.
 
+/relay/in/Upstream.json, when there is one, lists the project modules the proof imports, in the order
+to compile them. The trusted side compiles trusted-<n>.lean as the n-th module, the candidate's
+side cand-<n>.lean, each under its own module name in a root of its own.
+
 Before it runs any code of the candidate's the build step prints PHASE_LINE, so whatever ends
 the container after that is the candidate's doing.
 
@@ -18,6 +22,7 @@ other code is a fault of the image.
 
 import json
 import os
+import re
 import resource
 import shutil
 import signal
@@ -54,6 +59,10 @@ EXPORT_REPORT = "export.log"
 REPORT_BYTES = 2048
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
+UPSTREAM = "Upstream.json"
+MAX_UPSTREAM = 64
+MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+RESERVED_ROOTS = ("Cand", "Trusted")
 PHASE_LINE = "relay-phase candidate"
 TOO_LARGE = {
     "bytes": "too_large",
@@ -151,6 +160,38 @@ def _compile(root: Path, module: str, budget: Budget | None = None, quiet: bool 
     return _run(argv, str(root), budget, cwd=root, **sink).returncode == 0
 
 
+def _modules() -> list[str] | None:
+    """The project modules to compile before the proof, in order: none when the controller
+    wrote no list, None when what it wrote is not a list of distinct module names."""
+    path = IN / UPSTREAM
+    if not path.exists():
+        return []
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, list) or len(found) > MAX_UPSTREAM:
+        return None
+    for module in found:
+        if not isinstance(module, str) or not MODULE.fullmatch(module):
+            return None
+        if module.split(".")[0] in RESERVED_ROOTS:
+            return None
+    return found if len(set(found)) == len(found) else None
+
+
+def _lay(root: Path, modules: list[str], prefix: str) -> bool:
+    """Copy `<prefix>-<n>.lean` to the file of the n-th module under `root`."""
+    try:
+        for index, module in enumerate(modules):
+            path = root / f"{module.replace('.', '/')}.lean"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(IN / f"{prefix}-{index}.lean", path)
+    except OSError:
+        return False
+    return True
+
+
 def _plain(parts: object) -> list[str | int] | None:
     """A name's parts as the trusted side printed them, unless one could be misread."""
     if not isinstance(parts, list) or not parts or len(parts) > exportmodel.MAX_NAME_PARTS:
@@ -232,12 +273,17 @@ def _export(
 
 
 def _trusted(root: Path, budget: Budget | None = None) -> list[list[str | int]] | None:
-    """Lay out the trusted file under `root` and find its targets; None when it is unusable."""
+    """Lay out the trusted file and the trusted copy of each project module it imports under
+    `root`, compile them, and find the targets; None when any of it is unusable."""
+    modules = _modules()
+    if modules is None or not _lay(root, modules, "trusted"):
+        return None
     (root / "Trusted").mkdir()
     shutil.copyfile(IN / "Trusted.lean", root / "Trusted" / "Target.lean")
     clock = _Clock()
-    if not _compile(root, "Trusted.Target", budget, quiet=True):
-        return None
+    for module in [*modules, "Trusted.Target"]:
+        if not _compile(root, module, budget, quiet=True):
+            return None
     clock.note("compile-trusted")
     found = _targets(root, budget)
     clock.note("targets")
@@ -252,11 +298,15 @@ def build() -> int:
         names = _trusted(trusted)
         if names is None:
             return EXIT_TRUSTED_UNUSABLE
+        modules = _modules()
+        if modules is None or not _lay(candidate, modules, "cand"):
+            return EXIT_TRUSTED_UNUSABLE
         shutil.copyfile(IN / "Proof.lean", candidate / "Cand" / "Proof.lean")
         clock = _Clock()
         print(PHASE_LINE, file=sys.stderr, flush=True)
-        if not _compile(candidate, "Cand.Proof"):
-            return EXIT_COMPILE_FAILED
+        for module in [*modules, "Cand.Proof"]:
+            if not _compile(candidate, module):
+                return EXIT_COMPILE_FAILED
         clock.note("compile-candidate")
         try:
             made = _export(

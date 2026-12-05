@@ -1,0 +1,203 @@
+"""How the container driver lays out and compiles project modules, with the compiler replaced."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lean_driver_support import driver as driver
+
+from relay_controller import lean_steps
+
+
+def write_list(driver: Any, modules: Any) -> None:
+    (driver.IN / "Upstream.json").write_text(json.dumps(modules))
+
+
+def provide(driver: Any, modules: list[str], trusted: bool = True, candidate: bool = True) -> None:
+    write_list(driver, modules)
+    for index, module in enumerate(modules):
+        if trusted:
+            (driver.IN / f"trusted-{index}.lean").write_text(f"-- trusted {module}\n")
+        if candidate:
+            (driver.IN / f"cand-{index}.lean").write_text(f"-- candidate {module}\n")
+
+
+def test_without_a_list_there_are_no_modules(driver: Any) -> None:
+    assert driver._modules() == []
+
+
+def test_a_list_of_distinct_module_names_is_read_in_order(driver: Any) -> None:
+    write_list(driver, ["Lib.Defs", "Lib.A", "Other_1.B"])
+    assert driver._modules() == ["Lib.Defs", "Lib.A", "Other_1.B"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"Lib.A": 1},
+        "Lib.A",
+        [1],
+        [["Lib.A"]],
+        [""],
+        ["../Lib.A"],
+        ["Lib/A"],
+        ["Lib..A"],
+        ["Lib.A."],
+        ["1Lib"],
+        ["Lib.A b"],
+        ["Lib.A\n"],
+        ["Lib.«A»"],
+        ["Lib.Ä"],
+        ["Cand.Proof"],
+        ["Trusted.Target"],
+        ["Trusted"],
+        ["Lib.A", "Lib.A"],
+        [f"M{n}" for n in range(65)],
+    ],
+)
+def test_a_list_that_is_not_distinct_plain_module_names_is_refused(driver: Any, bad: Any) -> None:
+    write_list(driver, bad)
+    assert driver._modules() is None
+
+
+def test_a_list_that_is_not_json_is_refused(driver: Any) -> None:
+    (driver.IN / "Upstream.json").write_text("[")
+    assert driver._modules() is None
+
+
+def test_sixty_four_modules_are_allowed(driver: Any) -> None:
+    write_list(driver, [f"M{n}" for n in range(64)])
+    assert len(driver._modules()) == 64
+
+
+def test_each_module_is_laid_under_its_own_name_from_the_files_of_its_side(
+    driver: Any, tmp_path: Path
+) -> None:
+    provide(driver, ["Lib.Defs", "Lib.Deep.A"])
+    root = tmp_path / "root"
+    root.mkdir()
+    assert driver._lay(root, ["Lib.Defs", "Lib.Deep.A"], "trusted")
+    assert (root / "Lib/Defs.lean").read_text() == "-- trusted Lib.Defs\n"
+    assert (root / "Lib/Deep/A.lean").read_text() == "-- trusted Lib.Deep.A\n"
+    other = tmp_path / "other"
+    other.mkdir()
+    assert driver._lay(other, ["Lib.Defs", "Lib.Deep.A"], "cand")
+    assert (other / "Lib/Defs.lean").read_text() == "-- candidate Lib.Defs\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in", "other", "out", "root"]
+
+
+def test_a_missing_input_file_is_a_failed_layout(driver: Any, tmp_path: Path) -> None:
+    provide(driver, ["Lib.Defs"], candidate=False)
+    assert not driver._lay(tmp_path, ["Lib.Defs"], "cand")
+
+
+def record(driver: Any, monkeypatch: pytest.MonkeyPatch, fail: str | None = None) -> list[Any]:
+    seen: list[Any] = []
+
+    def compile_(root: Path, module: str, budget: Any = None, quiet: bool = False) -> bool:
+        path = root / (module.replace(".", "/") + ".lean")
+        seen.append((root.name, module, quiet, path.read_text() if path.exists() else None))
+        return module != fail
+
+    monkeypatch.setattr(driver, "_compile", compile_)
+    monkeypatch.setattr(driver, "_targets", lambda root, budget=None: [["t"]])
+    return seen
+
+
+def test_the_trusted_side_compiles_its_copies_quietly_before_the_trusted_file(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    provide(driver, ["Lib.Defs", "Lib.A"])
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    seen = record(driver, monkeypatch)
+    root = tmp_path / "trusted"
+    root.mkdir()
+    assert driver._trusted(root) == [["t"]]
+    assert seen == [
+        ("trusted", "Lib.Defs", True, "-- trusted Lib.Defs\n"),
+        ("trusted", "Lib.A", True, "-- trusted Lib.A\n"),
+        ("trusted", "Trusted.Target", True, "-- target\n"),
+    ]
+
+
+def test_a_trusted_copy_that_does_not_compile_makes_the_trusted_side_unusable(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    provide(driver, ["Lib.Defs", "Lib.A"])
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    seen = record(driver, monkeypatch, fail="Lib.Defs")
+    root = tmp_path / "trusted"
+    root.mkdir()
+    assert driver._trusted(root) is None
+    assert [item[1] for item in seen] == ["Lib.Defs"]
+
+
+def test_a_list_the_driver_cannot_read_makes_the_trusted_side_unusable(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    write_list(driver, ["Cand.Proof"])
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    seen = record(driver, monkeypatch)
+    assert driver._trusted(tmp_path) is None
+    assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
+    assert seen == []
+
+
+def test_the_build_compiles_the_candidates_modules_after_the_marker_in_a_root_of_their_own(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    provide(driver, ["Lib.Defs", "Lib.A"])
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    (driver.IN / "Proof.lean").write_text("-- proof\n")
+    seen = record(driver, monkeypatch)
+    after_marker: list[bool] = []
+    printed = [""]
+    inner = driver._compile
+
+    def compile_(root: Path, module: str, budget: Any = None, quiet: bool = False) -> bool:
+        printed[0] += capsys.readouterr().err
+        after_marker.append(lean_steps.PHASE_LINE in printed[0])
+        return inner(root, module, budget, quiet)  # type: ignore[no-any-return]
+
+    monkeypatch.setattr(driver, "_compile", compile_)
+    driver.build()
+    assert seen == [
+        ("trusted", "Lib.Defs", True, "-- trusted Lib.Defs\n"),
+        ("trusted", "Lib.A", True, "-- trusted Lib.A\n"),
+        ("trusted", "Trusted.Target", True, "-- target\n"),
+        ("candidate", "Lib.Defs", False, "-- candidate Lib.Defs\n"),
+        ("candidate", "Lib.A", False, "-- candidate Lib.A\n"),
+        ("candidate", "Cand.Proof", False, "-- proof\n"),
+    ]
+    assert after_marker == [False] * 3 + [True] * 3
+
+
+def test_a_candidate_module_that_does_not_compile_stops_the_build_before_the_proof(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provide(driver, ["Lib.Defs", "Lib.A"])
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    (driver.IN / "Proof.lean").write_text("-- proof\n")
+    compiled: list[tuple[str, str]] = []
+
+    def compile_(root: Path, module: str, budget: Any = None, quiet: bool = False) -> bool:
+        compiled.append((root.name, module))
+        return not (root.name == "candidate" and module == "Lib.A")
+
+    monkeypatch.setattr(driver, "_compile", compile_)
+    monkeypatch.setattr(driver, "_targets", lambda root, budget=None: [["t"]])
+    assert driver.build() == driver.EXIT_COMPILE_FAILED
+    assert compiled[-2:] == [("candidate", "Lib.Defs"), ("candidate", "Lib.A")]
+    assert ("candidate", "Cand.Proof") not in compiled
+
+
+def test_a_candidate_file_missing_from_the_input_is_the_images_fault(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provide(driver, ["Lib.Defs"], candidate=False)
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    (driver.IN / "Proof.lean").write_text("-- proof\n")
+    seen = record(driver, monkeypatch)
+    assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
+    assert [item[0] for item in seen] == ["trusted", "trusted"]

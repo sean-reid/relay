@@ -10,6 +10,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 from relay_controller.check_result import Executed, Fault
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
@@ -77,7 +78,10 @@ class Step:
 
 @dataclass(frozen=True)
 class Plan:
-    """The two steps a proof's Lean checks share, read off the checks themselves."""
+    """The two steps a proof's Lean checks share, read off the checks themselves.
+
+    `trusted_upstream` holds the trusted copy of each file of `challenge.upstream`, in its order;
+    the controller fills it in once it has checked every hash."""
 
     proof_file: str
     environment: str
@@ -85,6 +89,7 @@ class Plan:
     verify_seconds: int
     allowed_axioms: tuple[str, ...]
     challenge: CheckDefinition
+    trusted_upstream: tuple[Path, ...] = ()
 
 
 def groups(
