@@ -38,10 +38,10 @@ class Questioning(Session):
     def _put_to_owner(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
         """Store what an attempt that stopped for the owner asks, and block the task.
 
-        The task fails instead when it has stopped to ask more than `MAX_ASKS` times.
+        The task fails instead when it has stopped to ask more than `MAX_ASKS` times on its tier.
         """
         attempts = self.records.attempts(self.run_id, record.task_id)
-        if sum(feedback.asked(item) for item in attempts) > MAX_ASKS:
+        if sum(feedback.asked(item) for item in attempts if item.rung == record.rung) > MAX_ASKS:
             reason = (
                 f"the worker asked {MAX_ASKS} times and could not go on"
                 f"{self._ran(record)}: {detail}"

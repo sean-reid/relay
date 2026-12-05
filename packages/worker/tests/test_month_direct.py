@@ -110,15 +110,15 @@ def test_repeating_a_month_closed_run_never_fails_the_task(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("scope", "spent"),
     [
-        (attempt_scope("run-1", "api", "api-1"), False),
+        (attempt_scope("run-1", "api", "api-1"), True),
         (task_scope("run-1", "api"), True),
         (run_scope("run-1"), True),
         (month_scope("2026-12"), False),
     ],
     ids=["attempt", "task", "run", "month"],
 )
-def test_only_a_task_or_run_scope_marks_the_budget_spent(scope: str, spent: bool) -> None:
+def test_only_a_funds_scope_below_the_month_marks_the_budget_spent(scope: str, spent: bool) -> None:
     result = _out_of_funds(FundsRefusal(scope=scope, limit=1_000_000_000), BINDING)
     assert result.status is ResultStatus.FAILED
     assert result.budget_spent is spent
-    assert scope in result.summary
+    assert scope not in result.summary

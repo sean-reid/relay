@@ -27,6 +27,7 @@ from relay_domain.manifest import Escalation, Task
 from relay_domain.money import to_nanos
 from relay_domain.routes import can_escalate
 from relay_domain.runs import RunRecord
+from relay_domain.scopes import attempt_scope, budget_words, task_scope
 from relay_domain.states import CARRIED as CARRIED
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
@@ -383,9 +384,34 @@ class Session:
         )
         self._move(record, TaskState.FAILED, reason, semantic_attempts=used, blocker=reason)
 
-    def _out_of_budget(self, record: TaskRecord, detail: str) -> None:
-        """Fail the task for good: the budget its later attempts would draw on is spent."""
-        reason = f"the model budget is spent, so no attempt can follow{self._ran(record)}: {detail}"
+    def _out_of_budget(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
+        """Escalate the task when its own budget is spent and a dearer tier can be paid for, else
+        fail it for good: the budget its later attempts would draw on is spent.
+
+        The budget is the task's own when the gateway named this task's scope or this attempt's,
+        read from the attempt's evidence. It escalates only if every rung 0 attempt of the task
+        has a final record that holds nothing, so the budget went on settled spend. An attempt
+        with no readable final record, or any amount held, means part of the budget may be held
+        for an attempt that was cut off, which no model spend used: the task fails instead.
+        """
+        scope = self.tally.refusal_scope(attempt)
+        budget = budget_words(scope) or "the model budget"
+        own = scope in (
+            task_scope(self.run_id, record.task_id),
+            attempt_scope(self.run_id, record.task_id, attempt.attempt_id),
+        )
+        settled = own and self._settled_only(record)
+        found = self._escalation(record) if settled else None
+        short = None if found is None else self._pool_short(found)
+        if found is not None and short is None:
+            self._escalate(record, found, f"{budget} is spent: {detail}")
+            return
+        why = f"; {short}" if short else ""
+        if own and not settled:
+            why = "; part of it is held for an attempt that was cut off"
+        if scope is None:
+            why = "; the attempt's record of which budget refused could not be read"
+        reason = f"{budget} is spent, so no attempt can follow{self._ran(record)}{why}: {detail}"
         self._move(
             record,
             TaskState.FAILED,
@@ -394,6 +420,11 @@ class Session:
             blocker=reason,
         )
 
+    def _settled_only(self, record: TaskRecord) -> bool:
+        """Whether every rung 0 attempt of the task has a final record holding no funds."""
+        attempts = self.records.attempts(self.run_id, record.task_id)
+        return all(self.tally.held(a) == 0 for a in attempts if a.rung == 0)
+
     def _ran(self, record: TaskRecord) -> str:
         """How many attempts of the task ran, on each rung once it escalated, and how many of
         those asked the owner."""
@@ -401,7 +432,7 @@ class Session:
         asked = sum(feedback.asked(attempt) for attempt in attempts)
         noun = "attempt" if len(attempts) == 1 else "attempts"
         rungs = Counter(attempt.rung for attempt in attempts)
-        split = f": {rungs[0]} on rung 0, {rungs[1]} on rung 1" if rungs[1] else ""
+        split = f": {rungs[0]} on the first tier, {rungs[1]} on the dearer one" if rungs[1] else ""
         said = f", {asked} asked the owner" if asked else ""
         return f" ({len(attempts)} {noun} ran{split}{said})"
 
