@@ -212,3 +212,23 @@ def test_a_copy_that_is_not_the_pinned_one_is_a_problem() -> None:
         "challenge check proof-statement pins a hash that is not the bundle's "
         "trusted/upstream/Lib/Defs.lean"
     ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../Lib/A.lean",
+        "Lib/../A.lean",
+        "/Lib/A.lean",
+        "~/Lib/A.lean",
+        "Lib\\A.lean",
+        "Lib//A.lean",
+        "./Lib/A.lean",
+        ".git/Lib/A.lean",
+        "C:/Lib/A.lean",
+    ],
+)
+def test_a_path_that_leaves_the_tree_or_reaches_into_git_is_refused(path: str) -> None:
+    _, checks = load()
+    with pytest.raises(ValidationError):
+        CheckDefinition.model_validate(challenge(checks) | {"upstream": [DEFS | {"path": path}]})

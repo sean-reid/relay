@@ -5,6 +5,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,7 +16,7 @@ from relay_controller.check_result import Executed
 from relay_controller.lean_checks import run_lean_checks, trusted_upstream
 from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_steps import Ended, Plan, shared_steps
-from relay_controller.prove import _import_problems
+from relay_controller.prove import _import_problems, _upstream_problems
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
 DEFS = "import Mathlib\n\ndef double (n : Nat) : Nat := n + n\n"
@@ -374,3 +375,23 @@ def test_the_plan_of_a_challenge_without_a_list_is_the_old_plan() -> None:
     plan = make_plan()
     assert plan.challenge.upstream == ()
     assert plan.trusted_upstream == ()
+
+
+def test_an_upstream_file_missing_from_the_pinned_commit_or_a_changed_copy_is_a_structure_problem(
+    tmp_path: Path, tree: Path, trusted_copies: tuple[Path, ...]
+) -> None:
+    challenge = challenge_of(plan_with())
+    held = {
+        challenge.id: {
+            "trusted/upstream/Lib/Defs.lean": trusted_copies[0],
+            "trusted/upstream/Lib/One.lean": trusted_copies[1],
+        }
+    }
+    handoff: Any = SimpleNamespace(held_out=held)
+    assert _upstream_problems(challenge, tree, handoff) == []
+    (tree / "Lib/One.lean").unlink()
+    trusted_copies[0].write_text("changed")
+    assert _upstream_problems(challenge, tree, handoff) == [
+        "the upstream file Lib/One.lean is not in the pinned commit",
+        "the trusted upstream files are missing or changed",
+    ]
