@@ -264,8 +264,8 @@ def test_a_refusal_for_funds_is_a_failed_result_that_says_the_budget_is_spent(
     assert result.budget_spent
     assert result.candidate_commit is None
     scope = f"task:run-0001/{assignment.task.id}"
-    assert scope in result.summary
-    assert "0.000001" in result.summary
+    assert "the task's budget has a limit of 0.000001 USD" in result.summary
+    assert scope not in result.summary
     assert fake.sent() == []
     evidence = evidence_of(tmp_path, assignment)
     assert evidence["outcome"] == "out_of_funds"

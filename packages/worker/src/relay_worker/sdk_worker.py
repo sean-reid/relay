@@ -27,6 +27,7 @@ from relay_domain.routes import (
     TOP_CODE,
     known_policies,
 )
+from relay_domain.scopes import budget_words
 from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
@@ -491,10 +492,11 @@ def _beside(stem: Path, suffix: str) -> Path:
 
 def _out_of_funds(refusal: FundsRefusal, binding: AttemptBinding) -> TaskResult:
     limit = format_usd(from_nanos(refusal.limit))
+    budget = budget_words(refusal.scope) or "a budget"
     return TaskResult(
         status=ResultStatus.FAILED,
-        summary=f"the model budget ran out: {refusal.scope} has a limit of {limit} USD",
-        budget_spent=refusal.scope in binding.scopes[1:3],
+        summary=f"the model budget ran out: {budget} has a limit of {limit} USD",
+        budget_spent=refusal.scope in binding.scopes[1:],
         candidate_commit=None,
         artifacts=(),
         checks_claimed=(),

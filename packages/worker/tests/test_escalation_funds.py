@@ -223,7 +223,8 @@ def test_a_pool_too_small_to_reserve_fails_the_attempt_as_a_spent_budget_naming_
     result = worker.work(top)
     assert result.status is ResultStatus.FAILED
     assert result.budget_spent
-    assert f"pool:{top.run_id}" in result.summary
+    assert "the escalation pool has a limit of" in result.summary
+    assert f"pool:{top.run_id}" not in result.summary
     record = evidence_of(tmp_path, top)
     assert (record["outcome"], record["refusal_scope"]) == ("out_of_funds", f"pool:{top.run_id}")
     assert record["rung"] == 1
