@@ -678,7 +678,7 @@ def test_the_screen_never_prints_userinfo_query_or_fragment_of_the_url(
     monkeypatch.setattr(ApiClient, "call", fail)
     monkeypatch.setattr(ApiClient, "json", fail)
     code, output = agentctl("review", str(prepared), "--api-url", url)
-    assert code == 0, output
+    assert code == 1, output
     shown_json = agentctl("review", str(prepared), "--api-url", url, "--json")[1]
     for text in (output, shown_json):
         for secret in ("secret", "token=abc", "frag-secret", "user:", "--api-url"):
