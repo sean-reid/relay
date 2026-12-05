@@ -9,9 +9,26 @@ from urllib.parse import urlsplit
 
 import typer
 
-from relay_cli.auth import AuthConfig, AuthError, ConfigError, LoginRequiredError, access_token
-from relay_cli.config import CliConfig
+from relay_cli.auth import (
+    STOPS,
+    AuthConfig,
+    AuthError,
+    ConfigError,
+    LoginRequiredError,
+    TokenStore,
+    access_token,
+    login_state,
+    missing_settings,
+    unusable_settings,
+)
+from relay_cli.config import (
+    ENV_FILE_FLAG_META_KEY,
+    ENV_FILE_META_KEY,
+    CliConfig,
+    from_environment,
+)
 from relay_cli.login_commands import settings_for, token_store
+from relay_cli.options import absolute, flagged
 from relay_cli.remote import ApiClient, RemoteError
 from relay_store.local import default_root
 
@@ -45,8 +62,71 @@ def _repeatable(url: str) -> bool:
     return "@" not in found.netloc and not found.query and not found.fragment
 
 
-def destination(context: typer.Context, store: Path | None, api_url: str | None) -> dict[str, Any]:
-    """Where a submit from this shell goes: the API's host, or a file store's path."""
+def _root_flags(context: typer.Context) -> list[str]:
+    """`--env-file` as the owner typed it; a flag of the program, so it goes before the command."""
+    path = context.meta.get(ENV_FILE_META_KEY)
+    if path is None or not context.meta.get(ENV_FILE_FLAG_META_KEY):
+        return []
+    return ["--env-file", str(absolute(path))]
+
+
+def _from_environment(
+    context: typer.Context, api_carried: bool, auth_dir: Path | None
+) -> list[str]:
+    """The variables a submit from another shell would need set, because no flag carries them."""
+    names = [name for name in from_environment() if name != "RELAY_API_URL" or not api_carried]
+    if auth_dir is not None and not flagged(context, "auth_dir"):
+        names.append("RELAY_AUTH_DIR")
+    if context.meta.get(ENV_FILE_META_KEY) is not None and not context.meta.get(
+        ENV_FILE_FLAG_META_KEY
+    ):
+        names.append("RELAY_ENV_FILE")
+    return names
+
+
+def _auth_config(settings: CliConfig) -> AuthConfig:
+    return AuthConfig.create(
+        settings.auth_url, settings.client_id, settings.scopes, settings.issuer
+    )
+
+
+def _sign_in(settings: CliConfig, tokens: TokenStore) -> dict[str, Any]:
+    """Whether a request would get as far as the API, by the checks `client_for` makes."""
+    found: dict[str, Any] = {
+        "ready": False,
+        "state": STOPS,
+        "missing": [],
+        "problems": [],
+        "login_needed": False,
+    }
+    try:
+        config = _auth_config(settings)
+    except ConfigError as error:
+        missing = missing_settings(settings.auth_url, settings.client_id, settings.issuer)
+        problems = unusable_settings(settings.auth_url, settings.issuer)
+        if not missing and not problems:
+            problems = [str(error)]
+        return found | {"missing": missing, "problems": problems}
+    try:
+        state, reason = login_state(config, tokens, datetime.now(UTC))
+    except OSError as error:
+        return found | {"problems": [f"could not read the stored login: {error}"]}
+    return found | {
+        "ready": state != STOPS,
+        "state": state,
+        "problems": [reason] if reason else [],
+        "login_needed": state == STOPS,
+    }
+
+
+def destination(
+    context: typer.Context, store: Path | None, api_url: str | None, auth_dir: Path | None = None
+) -> dict[str, Any]:
+    """Where a submit from this shell goes, and whether it could sign in there.
+
+    `flags` follow the command and `root_flags` precede it; together they carry every flag that
+    chose the destination or the login. `environment` names what no flag carries.
+    """
     settings = api_settings(context, store, api_url)
     hidden = False
     if store is not None:
@@ -61,11 +141,16 @@ def destination(context: typer.Context, store: Path | None, api_url: str | None)
         host = urlsplit(settings.api_url).hostname
     except ValueError:
         host = None
+    chosen = ["--auth-dir", str(auth_dir)] if auth_dir and flagged(context, "auth_dir") else []
     return {
         "kind": "api",
         "host": host or "an address that has no host",
-        "flags": again,
+        "flags": [*again, *chosen],
+        "auth_dir_flags": chosen,
+        "root_flags": _root_flags(context),
         "url_hidden": hidden,
+        "environment": _from_environment(context, bool(again), auth_dir),
+        "sign_in": _sign_in(settings, token_store(context, auth_dir)),
     }
 
 
@@ -77,9 +162,7 @@ def client_for(
     if settings is None or not settings.api_url:
         return None
     try:
-        config = AuthConfig.create(
-            settings.auth_url, settings.client_id, settings.scopes, settings.issuer
-        )
+        config = _auth_config(settings)
     except ConfigError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
