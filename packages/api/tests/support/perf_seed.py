@@ -22,6 +22,7 @@ from relay_store.backend import Backend
 from relay_store.summary import refresh
 
 EXTRA_TASKS = 4
+ATTEMPTS_PER_RUN = 16
 MODELS = ("claude-haiku-5", "claude-sonnet-5-5", "claude-fable-5")
 FINISHING = (RunState.RUNNING, RunState.VERIFYING, RunState.PUBLISHING, RunState.MERGED)
 LAST_MONTH = "2026-10"
@@ -64,10 +65,12 @@ def seed(cloud: Backend, runs: int, start: int = 0) -> list[str]:
         at = T0 + timedelta(minutes=position)
         run = cloud.records.submit(index, manifest, f"perf-{position}", OWNER, at).run
         run_id = run.run_id
+        made = 0
         for slot, name in enumerate(task_ids):
             task = make_task(cloud.records, run_id, name)
             for number in range(1, 3 + (slot < 2)):
                 attempt = make_attempt(cloud.records, task, number)
+                made += 1
                 for step, target in enumerate(
                     (AttemptState.RUNNING, AttemptState.SUBMITTED, AttemptState.ACCEPTED)
                 ):
@@ -85,6 +88,7 @@ def seed(cloud: Backend, runs: int, start: int = 0) -> list[str]:
                         month=LAST_MONTH if position % 6 == 5 else NOW_MONTH,
                     ),
                 )
+        assert made == ATTEMPTS_PER_RUN
         cloud.records.ask(
             [
                 raised(

@@ -21,7 +21,7 @@ from typing import Any
 import httpx2
 import pytest
 from idp_fixture import FakeIdp
-from perf_seed import normalised, seed
+from perf_seed import ATTEMPTS_PER_RUN, normalised, seed
 
 from api_server import access_token, make_app, serve
 from relay_api.guard import REQUEST_SECONDS
@@ -118,6 +118,21 @@ def table(title: str, small: Found, large: Found) -> str:
     return f"{title} (* is past the {REQUEST_SECONDS:.0f} s request budget)\n" + "\n".join(rows)
 
 
+def check_calls(runs: int, found: Found) -> None:
+    """Store calls by route for a store of `runs` runs: a read per run and one per attempt at most,
+    never a read per task or per run for the same data twice."""
+    calls = {label: (line["ddb_calls"], line["s3_calls"]) for label, (_, line) in found.items()}
+    attempts = runs * ATTEMPTS_PER_RUN
+    assert calls["GET /budget"][0] <= 2 * runs + 5, calls
+    assert calls["GET /budget"][1] <= attempts + 5, calls
+    assert calls["GET /decisions"][0] <= 4 * runs + 5, calls
+    assert calls["GET /decisions"][1] <= attempts + runs + 10, calls
+    assert calls["GET /questions"][0] <= 4, calls
+    assert calls["GET /runs"][0] <= 4, calls
+    assert calls["GET /runs/{id}"][0] <= 30, calls
+    assert calls["GET /runs/{id}"][1] <= ATTEMPTS_PER_RUN + 10, calls
+
+
 def digest(text: str) -> str:
     return hashlib.sha256(normalised(text).encode()).hexdigest()
 
@@ -152,3 +167,5 @@ def test_the_read_routes_answer_as_recorded_and_their_calls_are_counted(
     if os.environ.get("RELAY_PERF_RECORD"):
         GOLDEN.write_text(json.dumps(found, indent=2) + "\n")
     assert found == json.loads(GOLDEN.read_text())
+    check_calls(SIZE, small)
+    check_calls(2 * SIZE, large)

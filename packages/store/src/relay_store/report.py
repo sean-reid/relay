@@ -35,6 +35,7 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
     data = evidence_data(evidence, run.run_id)
     metered = {key: _fields(each) for key, each in data.items()}
     attempts = {task.id: records.attempts(run.run_id, task.id) for task in manifest.tasks}
+    events = records.events(run.run_id)
     escalation = manifest.execution.escalation
     pooled = (
         None
@@ -68,9 +69,9 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
         ],
         "candidate": _dump(candidate),
         "advice": report_advice.view(records, run.run_id),
-        "pull_request": pull_request(records.events(run.run_id)),
+        "pull_request": pull_request(events),
         "inputs": inputs.index(run.input_revision).model_dump(mode="json"),
-        "events": [event.model_dump(mode="json") for event in records.events(run.run_id)],
+        "events": [event.model_dump(mode="json") for event in events],
     }
 
 
