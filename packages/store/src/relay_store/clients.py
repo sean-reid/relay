@@ -28,11 +28,13 @@ _S3 = Config(
 )
 _LAMBDA = Config(connect_timeout=3, read_timeout=20, retries={"total_max_attempts": 1})
 _SSM = Config(connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 2})
+# 16 readers plus the 8 threads of an API fan-out that list a run's objects at the same time.
+EVIDENCE_CONNECTIONS = 24
 _EVIDENCE = Config(
     connect_timeout=2,
     read_timeout=3,
     retries={"total_max_attempts": 1},
-    max_pool_connections=16,
+    max_pool_connections=EVIDENCE_CONNECTIONS,
 )
 
 
@@ -103,7 +105,7 @@ def s3_evidence_client(endpoint: str | None = None, limits: Limits | None = None
             connect_timeout=limits.connect,
             read_timeout=limits.read,
             retries={"total_max_attempts": 1},
-            max_pool_connections=16,
+            max_pool_connections=EVIDENCE_CONNECTIONS,
         )
     config = base.merge(Config(s3={"addressing_style": "path"})) if endpoint else base
     return watch(_session().client("s3", config=config, **options), "s3")

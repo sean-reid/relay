@@ -290,6 +290,8 @@ class DynamoRecords:
     def attempts_by_task(
         self, run_id: str, task_ids: Sequence[str]
     ) -> dict[str, tuple[AttemptRecord, ...]]:
+        if not task_ids:
+            return {}
         wanted = set(task_ids)
         found: dict[str, list[AttemptRecord]] = {task_id: [] for task_id in wanted}
         for item in self._query(run_id, "ATTEMPT#", self._deadline()):

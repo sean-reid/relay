@@ -1,5 +1,6 @@
 """One log line per request: the route, the status, and what the store calls cost."""
 
+import contextlib
 import json
 import sys
 import time
@@ -10,6 +11,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from relay_store.calls import Calls, counting
 
 UNMATCHED = "unmatched"
+METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
 def to_stdout(line: str) -> None:
@@ -23,7 +25,7 @@ def describe(scope: Scope, status: int, started: float, calls: Calls) -> str:
     return json.dumps(
         {
             "msg": "request",
-            "method": scope["method"],
+            "method": scope["method"] if scope["method"] in METHODS else "other",
             "route": getattr(route, "path", UNMATCHED),
             "status": status,
             "ms": round((time.monotonic() - started) * 1000, 1),
@@ -61,4 +63,5 @@ class Timing:
             try:
                 await self._app(scope, receive, watching)
             finally:
-                self._emit(describe(scope, status, started, calls))
+                with contextlib.suppress(Exception):
+                    self._emit(describe(scope, status, started, calls))

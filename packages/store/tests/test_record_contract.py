@@ -101,6 +101,12 @@ def test_the_attempts_of_a_run_that_does_not_exist_are_refused(records: Records)
         records.attempts_by_task("0194f5a0-0000-7000-8000-000000000001", ["rust-implementation"])
 
 
+def test_no_tasks_asked_for_reads_nothing_on_either_store(records: Records, run_id: str) -> None:
+    unknown = "0194f5a0-0000-7000-8000-000000000001"
+    assert records.attempts_by_task(run_id, []) == {}
+    assert records.attempts_by_task(unknown, []) == {}
+
+
 def test_a_record_is_created_once(records: Records, run_id: str) -> None:
     task = make_task(records, run_id)
     with pytest.raises(StoreError, match="already has a record"):

@@ -94,3 +94,26 @@ def test_a_path_no_route_matches_is_logged_with_no_path(api: str, lines: list[st
 def test_a_store_call_made_in_another_thread_is_counted(api: str, lines: list[str]) -> None:
     httpx2.get(f"{api}/parallel")
     assert last(lines)["ddb_calls"] == 1
+
+
+def test_a_method_outside_the_fixed_list_is_logged_as_other(api: str, lines: list[str]) -> None:
+    httpx2.request("BREW", f"{api}/runs/x")
+    line = last(lines)
+    assert line["method"] == "other"
+    assert "BREW" not in lines[-1]
+
+
+def test_a_log_write_that_fails_never_replaces_the_response() -> None:
+    def broken(line: str) -> None:
+        raise OSError("stdout is closed")
+
+    app = FastAPI()
+
+    @app.get("/ok")
+    def ok() -> dict[str, str]:
+        return {"fine": "yes"}
+
+    app.add_middleware(Timing, emit=broken)
+    with serve(app) as url:
+        answer = httpx2.get(f"{url}/ok")
+    assert (answer.status_code, answer.json()) == (200, {"fine": "yes"})
