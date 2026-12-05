@@ -101,7 +101,7 @@ printf 'serde = "1"\\n' >> Cargo.toml
 no cargo build
 """
 LEAN_TOOLS = """
-for tool in lean python pytest; do command -v $tool; done
+for tool in lean python pytest relay-lean-compile; do command -v $tool; done
 for tool in gcc g++ cc make git pandoc relay-doc lake leanc; do no command -v $tool; done
 lean -DautoImplicit=false T.lean
 test -z "$(lean -DautoImplicit=false T.lean 2>&1)"
