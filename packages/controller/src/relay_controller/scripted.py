@@ -23,7 +23,7 @@ class Step(Contract):
     next_context: str = ""
     questions: tuple[AskedQuestion, ...] = ()
     proposed_decisions: tuple[ProposedDecision, ...] = ()
-    crash: bool = False
+    crash: bool = False  # the worker is cut off, as by an outage
 
 
 class Script(Contract):
@@ -96,7 +96,7 @@ class ScriptedWorker:
             )
         step = steps[number - 1]
         if step.crash:
-            raise WorkerCrashError(f"scripted crash on attempt {number} of {task_id}")
+            raise OutageError(f"scripted crash on attempt {number} of {task_id}")
         _apply(assignment.tree, step)
         commit = None
         if step.status is ResultStatus.CANDIDATE:
