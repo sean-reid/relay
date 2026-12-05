@@ -53,6 +53,17 @@ def default_protected(paths: frozenset[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+GO_MODULE_FILES = ("**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum", "**/vendor/**")
+
+
+def go_protected(paths: frozenset[str]) -> tuple[str, ...]:
+    """The module files and vendored sources at any depth, and the committed tests the commit has."""
+    found = list(GO_MODULE_FILES)
+    found += ["**/*_test.go"] if any(path.endswith("_test.go") for path in paths) else []
+    found += ["**/testdata/**"] if any("testdata/" in f"/{path}" for path in paths) else []
+    return tuple(found)
+
+
 def inside(spec_path: Path, name: str, what: str, kind: str) -> tuple[Path | None, str | None]:
     """A path inside the spec's directory, reached without a symlink."""
     base = spec_path.parent.resolve(strict=True)

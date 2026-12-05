@@ -3,7 +3,8 @@
 SHELL = "shell@project"
 LEAN = "lean@4.36.0"
 GENERIC = "generic@1"
-ENVIRONMENT_NAMES = (SHELL, LEAN, GENERIC)
+GO = "go@1.27"
+ENVIRONMENT_NAMES = (SHELL, LEAN, GENERIC, GO)
 LEAN_ENVIRONMENTS = (LEAN,)
 FORBIDDEN_AXIOMS = ("sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler")
 

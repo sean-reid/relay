@@ -10,7 +10,7 @@ Relay runs work you scoped in a coding-agent session without you watching. You h
 - Separate checks verify each result. Lean proofs are checked against a trusted statement.
 - Publishing opens the pull request as a GitHub App.
 
-Environments today are a Python project profile, Lean, and a generic one for other languages and documents.
+Environments today are a Python project profile, Lean, Go, and a generic one for other languages and documents.
 
 ## Install
 

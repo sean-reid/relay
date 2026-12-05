@@ -166,6 +166,7 @@ def test_the_images_command_finds_the_python_and_generic_images_present(
     docker_image: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delitem(ENVIRONMENTS, "lean@4.36.0")
+    monkeypatch.delitem(ENVIRONMENTS, "go@1.27")
     generic = ENVIRONMENTS["generic@1"]
     built = build_image(generic.image_dir / "Dockerfile", generic.image_name, generic.build_seconds)
     assert main(["images", "build"]) == 0
