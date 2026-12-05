@@ -249,7 +249,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         if result is not None and result.asks:
             self._put_to_owner(record, attempt, attempt.detail)
         elif result is not None and result.budget_spent:
-            self._out_of_budget(record, attempt.detail)
+            self._out_of_budget(record, attempt, attempt.detail)
         elif verdict.passed:
             self._block(record, attempt.detail)
         elif verdict.transient:
@@ -419,7 +419,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             detail = gave_up(result)
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
             if result.budget_spent:
-                self._out_of_budget(record, detail)
+                self._out_of_budget(record, attempt, detail)
             else:
                 self._retry_semantic(record, detail)
             return

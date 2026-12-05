@@ -20,6 +20,14 @@ from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.questions import STOP, QuestionKind
 from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.scopes import (
+    attempt_scope,
+    escalated_scope,
+    month_scope,
+    pool_scope,
+    run_scope,
+    task_scope,
+)
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence
 from relay_store.local import LocalStore
@@ -106,11 +114,14 @@ class Scene:
         self.clock = ticks()
         self.seen: list[Assignment] = []
 
-    def carry(self, script: Any, spend: int = 0, record: str = "final", **options: Any) -> Any:
+    def carry(
+        self, script: Any, spend: int = 0, record: str = "final", cls: Any = None, **options: Any
+    ) -> Any:
+        worker = cls or Played
         return carry(
             *seam(self.store),
             self.run_id,
-            lambda workspace: Played(
+            lambda workspace: worker(
                 script, workspace.commit_all, self.store, self.seen, spend, record
             ),
             self.clock,
@@ -537,34 +548,235 @@ def test_an_attempt_that_is_held_back_never_escalates(scene: Callable[..., Scene
     )
 
 
-class Spent(Played):
-    def work(self, assignment: Assignment) -> TaskResult:
-        return TaskResult(
-            status=ResultStatus.FAILED,
-            summary="the model budget ran out: task:run/api has a limit of 1 USD",
-            candidate_commit=None,
-            artifacts=(),
-            checks_claimed=(),
-            uncertainties=(),
-            proposed_decisions=(),
-            next_context="",
-            budget_spent=True,
-        )
+def refusing(scope: Callable[[Assignment], str | None], rungs: tuple[int, ...] = (0,)) -> Any:
+    """A worker whose attempts on `rungs` are refused funds by the scope the gateway would name,
+    left in the attempt's evidence as the real worker leaves it."""
+
+    class Refused(Played):
+        def work(self, assignment: Assignment) -> TaskResult:
+            if assignment.rung not in rungs:
+                return super().work(assignment)
+            self.seen.append(assignment)
+            named = scope(assignment)
+            item = Evidence(
+                run_id=assignment.run_id,
+                task_id=assignment.task.id,
+                attempt_id=assignment.attempt_id,
+                number=assignment.number,
+                rung=assignment.rung,
+                model="m",
+                effort="high",
+                max_output_tokens=1,
+                max_turns=1,
+                outcome="out_of_funds",
+                refusal_reason="funds" if named else None,
+                refusal_scope=named,
+                refusal_limit_usd="1" if named else None,
+            )
+            FileEvidence(self.store.scratch).write(
+                assignment.run_id,
+                assignment.task.id,
+                assignment.attempt_id,
+                item.model_dump_json(exclude_defaults=True).encode(),
+            )
+            return TaskResult(
+                status=ResultStatus.FAILED,
+                summary="the model budget ran out",
+                candidate_commit=None,
+                artifacts=(),
+                checks_claimed=(),
+                uncertainties=(),
+                proposed_decisions=(),
+                next_context="",
+                budget_spent=True,
+            )
+
+    return Refused
 
 
-def test_a_spent_task_budget_fails_the_task_without_escalating(
-    scene: Callable[..., Scene],
+SCOPES = {
+    "task": lambda a: task_scope(a.run_id, a.task.id),
+    "attempt": lambda a: attempt_scope(a.run_id, a.task.id, a.attempt_id),
+    "run": lambda a: run_scope(a.run_id),
+    "month": lambda a: month_scope("2026-11"),
+    "pool": lambda a: pool_scope(a.run_id),
+    "escalated": lambda a: escalated_scope(a.run_id, a.task.id),
+    "unnamed": lambda a: None,
+}
+
+
+@pytest.mark.parametrize("scope", ["task", "attempt"])
+def test_a_spent_task_budget_on_the_first_tier_escalates(
+    scene: Callable[..., Scene], scope: str
 ) -> None:
     run = scene()
-    carried = carry(
-        *seam(run.store),
-        run.run_id,
-        lambda workspace: Spent(GOOD, workspace.commit_all, run.store, [], 0),
-        run.clock,
+    carried = run.carry(altered(api=(GAVE_UP, API_OK)), cls=refusing(SCOPES[scope]), spend=USD)
+    assert carried.state is RunState.PUBLISHING
+    task = run.task()
+    assert (task.state, task.rung, task.attempts) == (TaskState.ACCEPTED, 1, 2)
+    assert [(a.number, a.rung, a.route_policy) for a in run.attempts()] == [
+        (1, 0, "standard-code@1"),
+        (2, 1, "top-code@1"),
+    ]
+    assert run.attempts()[0].state is AttemptState.REJECTED
+    assert any(
+        r.startswith("escalating to top-code@1: the task's budget is spent: ")
+        for r in run.rationales()
     )
-    assert carried.state is RunState.FAILED
-    assert (run.task().state, run.task().rung) == (TaskState.FAILED, 0)
-    assert "the model budget is spent" in run.task().blocker
+    assert run.store.questions(run.run_id) == ()
+
+
+@pytest.mark.parametrize(
+    ("scope", "words"),
+    [
+        ("run", "the run's budget"),
+        ("month", "the month's budget"),
+        ("pool", "the escalation pool"),
+        ("escalated", "the escalated task's budget"),
+        ("unnamed", "the model budget"),
+    ],
+)
+def test_a_spent_budget_that_is_not_the_tasks_own_never_escalates(
+    scene: Callable[..., Scene], scope: str, words: str
+) -> None:
+    run = scene()
+    assert run.carry(GOOD, cls=refusing(SCOPES[scope])).state is RunState.FAILED
+    task = run.task()
+    assert (task.state, task.rung, task.attempts, task.semantic_attempts) == (
+        TaskState.FAILED,
+        0,
+        1,
+        1,
+    )
+    assert task.blocker.startswith(f"{words} is spent, so no attempt can follow (1 attempt ran)")
+    assert not any(r.startswith("escalating to") for r in run.rationales())
+
+
+@pytest.mark.parametrize("scope", ["escalated", "attempt"])
+def test_a_spent_budget_on_the_dearer_tier_fails_the_task_for_good(
+    scene: Callable[..., Scene], scope: str
+) -> None:
+    run = scene(only_api=False)
+
+    def named(a: Assignment) -> str | None:
+        return SCOPES["task" if a.rung == 0 else scope](a)
+
+    assert run.carry(GOOD, cls=refusing(named, rungs=(0, 1)), spend=USD).state is RunState.FAILED
+    task = run.task()
+    assert (task.state, task.rung, task.attempts) == (TaskState.FAILED, 1, 2)
+    assert [a.rung for a in run.attempts()] == [0, 1]
+    assert task.blocker.startswith(
+        "the task's budget is spent, so no attempt can follow "
+        "(2 attempts ran: 1 on the first tier, 1 on the dearer one)"
+        if scope == "attempt"
+        else "the escalated task's budget is spent, so no attempt can follow "
+        "(2 attempts ran: 1 on the first tier, 1 on the dearer one)"
+    )
+    assert sum(r.startswith("escalating to") for r in run.rationales()) == 1
+    assert run.states()["guide"] is TaskState.CANCELLED
+
+
+def test_a_spent_task_budget_with_the_pool_spent_fails_and_names_both(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(only_api=False, pool="12.00")
+
+    def first_tier_of_cli(a: Assignment) -> str | None:
+        return SCOPES["task"](a)
+
+    class Mixed(refusing(first_tier_of_cli)):  # type: ignore[misc]
+        def work(self, assignment: Assignment) -> TaskResult:
+            if assignment.task.id == "api" and assignment.rung == 0:
+                return Played.work(self, assignment)
+            return super().work(assignment)
+
+    script = altered(api=(GAVE_UP, GAVE_UP, API_OK))
+    run.carry(script, cls=Mixed, spend=12 * USD)
+    assert run.task("api").state is TaskState.ACCEPTED
+    cli = run.task("cli")
+    assert (cli.state, cli.rung) == (TaskState.FAILED, 0)
+    assert cli.blocker.startswith(
+        "the task's budget is spent, so no attempt can follow (1 attempt ran); "
+        "the escalation pool is spent: "
+    )
+
+
+def test_a_spent_task_budget_without_an_escalation_block_fails_the_task(
+    scene: Callable[..., Scene],
+) -> None:
+    def plain(run: dict[str, Any]) -> None:
+        run["tasks"] = run["tasks"][:1]
+
+    run = scene(edit=plain)
+    assert run.carry(GOOD, cls=refusing(SCOPES["task"])).state is RunState.FAILED
+    task = run.task()
+    assert (task.state, task.rung) == (TaskState.FAILED, 0)
+    assert task.blocker.startswith("the task's budget is spent, so no attempt can follow")
+    assert "pool" not in task.blocker
+
+
+def test_a_spent_task_budget_past_the_deadline_starts_no_dearer_attempt(
+    scene: Callable[..., Scene], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = scene(deadline_hours=1)
+    clock = Ticking()
+    run.clock = clock
+    real = Session._out_of_budget
+
+    def late(self: Session, record: Any, attempt: Any, detail: str) -> None:
+        clock.wait(timedelta(hours=2))
+        real(self, record, attempt, detail)
+
+    monkeypatch.setattr(Session, "_out_of_budget", late)
+    assert run.carry(GOOD, cls=refusing(SCOPES["task"])).state is RunState.FAILED
+    assert [a.rung for a in run.attempts()] == [0]
+    assert run.task().blocker.startswith("the task's budget is spent, so no attempt can follow")
+
+
+SPENT_CRASH_POINTS = {
+    "the attempt that spent the budget is turned down": lambda r, t, k: (
+        t is AttemptState.REJECTED and r.number == 1
+    ),
+    "the task is moved to ready on the dearer tier": lambda r, t, k: k.get("rung") == 1,
+    "the dearer attempt is accepted": lambda r, t, k: t is AttemptState.ACCEPTED,
+}
+
+
+@pytest.mark.parametrize("point", sorted(SPENT_CRASH_POINTS))
+def test_a_crash_around_an_escalation_for_a_spent_budget_replays_to_the_same_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    worker = refusing(SCOPES["task"])
+    script = altered(api=(GAVE_UP, API_OK))
+    whole = Scene(tmp_path, escalating(), "whole")
+    cut = Scene(tmp_path, escalating(), "cut")
+    whole.carry(script, cls=worker, spend=USD)
+    with monkeypatch.context() as patch:
+        interrupt_after(patch, SPENT_CRASH_POINTS[point])
+        with pytest.raises(KeyboardInterrupt):
+            cut.carry(script, cls=worker, spend=USD)
+    cut.carry(script, cls=worker, spend=USD)
+    assert shape(cut) == shape(whole)
+    assert cut.task().state is TaskState.ACCEPTED
+    assert [(a.attempt_id, a.rung) for a in cut.attempts()] == [("api-1", 0), ("api-2", 1)]
+    assert sum(r.startswith("escalating to") for r in cut.rationales()) == 1
+
+
+def test_a_crash_before_a_spent_run_budget_fails_the_task_replays_to_the_same_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = refusing(SCOPES["run"])
+    whole = Scene(tmp_path, escalating(), "whole")
+    cut = Scene(tmp_path, escalating(), "cut")
+    whole.carry(GOOD, cls=worker)
+    with monkeypatch.context() as patch:
+        interrupt_after(patch, lambda r, t, k: t is AttemptState.REJECTED and r.number == 1)
+        with pytest.raises(KeyboardInterrupt):
+            cut.carry(GOOD, cls=worker)
+    cut.carry(GOOD, cls=worker)
+    assert shape(cut) == shape(whole)
+    assert cut.task().state is TaskState.FAILED
+    assert cut.task().blocker == whole.task().blocker
 
 
 def test_a_run_past_its_deadline_starts_no_dearer_attempt(

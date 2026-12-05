@@ -27,6 +27,7 @@ from relay_domain.manifest import Escalation, Task
 from relay_domain.money import to_nanos
 from relay_domain.routes import can_escalate
 from relay_domain.runs import RunRecord
+from relay_domain.scopes import budget_words, is_own_budget
 from relay_domain.states import CARRIED as CARRIED
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
@@ -383,9 +384,18 @@ class Session:
         )
         self._move(record, TaskState.FAILED, reason, semantic_attempts=used, blocker=reason)
 
-    def _out_of_budget(self, record: TaskRecord, detail: str) -> None:
-        """Fail the task for good: the budget its later attempts would draw on is spent."""
-        reason = f"the model budget is spent, so no attempt can follow{self._ran(record)}: {detail}"
+    def _out_of_budget(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
+        """Escalate the task when its own budget is spent and a dearer tier can be paid for, else
+        fail it for good: the budget its later attempts would draw on is spent."""
+        scope = self.tally.refusal_scope(attempt)
+        budget = budget_words(scope) or "the model budget"
+        found = self._escalation(record) if is_own_budget(scope) else None
+        short = None if found is None else self._pool_short(found)
+        if found is not None and short is None:
+            self._escalate(record, found, f"{budget} is spent: {detail}")
+            return
+        why = f"; {short}" if short else ""
+        reason = f"{budget} is spent, so no attempt can follow{self._ran(record)}{why}: {detail}"
         self._move(
             record,
             TaskState.FAILED,
