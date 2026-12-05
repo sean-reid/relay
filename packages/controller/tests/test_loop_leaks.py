@@ -21,7 +21,7 @@ from telling_support import (
 from relay_controller.messages import Kind
 from relay_controller.notices import FileNotifier
 from relay_controller.publisher import Stuck
-from relay_controller.scripted import OutageError, ScriptedWorker, Step
+from relay_controller.scripted import OutageError, ScriptedWorker, Step, WorkerCrashError
 from relay_controller.session import ControllerError
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
@@ -47,6 +47,11 @@ LEAKY_ASK = Step(
 
 
 class Crashing(ScriptedWorker):
+    def work(self, assignment: Assignment) -> Any:
+        raise WorkerCrashError(CRASH)
+
+
+class Outage(ScriptedWorker):
     def work(self, assignment: Assignment) -> Any:
         raise OutageError(CRASH)
 
@@ -85,9 +90,11 @@ def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
     assert shop.state(late) is RunState.INCOMPLETE
 
     flaky = shop.submit("flaky", patient, at=shop.wall())
+    outage = shop.submit("outage", patient, at=shop.wall())
 
     def crashing(workspace: Workspace) -> Worker:
-        return Crashing(GOOD, workspace.commit_all)
+        worker = Outage if outage in str(workspace.root) else Crashing
+        return worker(GOOD, workspace.commit_all)
 
     for _ in range(5):
         shop.loop(channel=channel, make_worker=crashing)
@@ -98,7 +105,7 @@ def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
     def failing(workspace: Workspace) -> Worker:
         if broken in str(workspace.root):
             raise ControllerError(ERROR)
-        return Crashing(GOOD, workspace.commit_all)
+        return crashing(workspace)
 
     for _ in range(3):
         shop.loop(channel=channel, make_worker=failing, scripted=False)
@@ -118,9 +125,10 @@ def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
         Kind.LOOP_TROUBLE,
     }
     assert len(about(channel, Kind.LOOP_TROUBLE)) >= 2
-    assert flaky in {
+    assert outage in {
         message.key.split("/")[1] for message in about(channel, Kind.TASK_INFRASTRUCTURE)
     }
+    assert shop.state(flaky) is RunState.FAILED or shop.state(flaky) is RunState.INCOMPLETE
     for message in channel.sent:
         text = " ".join(str(value) for value in dataclasses.asdict(message).values())
         assert not [secret for secret in SECRETS if secret in text]

@@ -1,6 +1,11 @@
 """In the unattended mode an outage is waited out, and a crash the same request repeats is not."""
 
+import errno
+import shutil
+import subprocess
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -9,12 +14,14 @@ from question_support import Ticking
 from slice_support import GOOD, Submit, altered, init_repo, submit_local_slice
 
 from bundle_fixture import seam
+from relay_controller import dockerio
 from relay_controller.crashes import CRASHED, CUT_OFF, crash_detail, crash_key, quoted, stable
-from relay_controller.enduring import REPEATED_REASON
+from relay_controller.enduring import CRASHING_REASON, REPEATED_REASON
 from relay_controller.local import _Session, carry
 from relay_controller.scripted import OutageError, Script, ScriptedWorker, Step, WorkerCrashError
 from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace
+from relay_domain.quoted import without_quote
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, TaskState
@@ -110,8 +117,12 @@ def test_three_identical_crashes_fail_the_task_with_the_failure_quoted_and_one_n
     task = run.task()
     assert (task.state, task.attempts, task.rung) == (TaskState.FAILED, 3, 0)
     assert task.blocker == (
-        "the same failure ended the last 3 attempts: the request was refused: image not found. "
+        "the same failure ended the last 3 attempts; the report has it. The failure: "
+        "the request was refused: image not found. "
         "Request ID: req_011CVn3Qx8ZtB2b, spent $3.033 of the budget"
+    )
+    assert without_quote(task.blocker) == (
+        "the same failure ended the last 3 attempts; the report has it."
     )
     ((notice),) = run.heard.notices
     assert (notice.task_id, notice.reason, notice.count) == ("api", REPEATED_REASON, 3)
@@ -181,7 +192,8 @@ OUTAGES: dict[str, Callable[[int], Exception]] = {
     ),
     "timeout": lambda n: TimeoutError("the read timed out"),
     "connection": lambda n: ConnectionError("connection refused"),
-    "disk": lambda n: OSError("the disk went away"),
+    "disk": lambda n: OSError(errno.ENOSPC, "No space left on device"),
+    "descriptors": lambda n: OSError(errno.EMFILE, "Too many open files"),
     "store": lambda n: StoreUnavailableError("the store did not answer"),
     "gateway": lambda n: OutageError(
         "the model provider did not serve the attempt: the gateway refused"
@@ -206,14 +218,37 @@ def test_ten_outages_in_a_row_do_not_fail_the_task(scene: Callable[..., Scene], 
     assert run.task().state is TaskState.ACCEPTED
 
 
-def test_an_outage_between_two_other_crashes_is_not_one_of_them(
+def test_an_outage_between_two_identical_crashes_does_not_reset_the_count(
     scene: Callable[..., Scene],
 ) -> None:
-    errors = {1: refused(1), 2: ConnectionError("connection refused"), 3: refused(3)}
+    errors = {1: refused(1), 2: ConnectionError("connection refused"), 3: refused(3), 4: refused(4)}
     run = scene(lambda n: errors.get(n))
     for _ in range(4):
         run.go()
-    assert run.task().state is TaskState.ACCEPTED
+    assert run.task().state is TaskState.FAILED
+    assert run.task().attempts == 4
+
+
+BOUNDED: dict[str, Callable[[int], Exception]] = {
+    "missing file": lambda n: FileNotFoundError(2, "No such file or directory", "/srv/in/a.json"),
+    "permission": lambda n: PermissionError(13, "Permission denied", "/srv/out"),
+    "not a directory": lambda n: NotADirectoryError(20, "Not a directory", "/srv/in/a"),
+    "name too long": lambda n: OSError(errno.ENAMETOOLONG, "File name too long"),
+    "copy": lambda n: shutil.Error("cannot copy tree"),
+    "no errno": lambda n: OSError("the pipe closed"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(BOUNDED))
+def test_an_oserror_that_no_time_or_operator_fixes_fails_the_task_at_the_third(
+    scene: Callable[..., Scene], kind: str
+) -> None:
+    make = BOUNDED[kind]
+    run = scene(lambda n: make(n) if n <= 3 else None)
+    for _ in range(3):
+        run.go()
+    assert run.task().state is TaskState.FAILED
+    assert all(a.detail.startswith(CRASHED) for a in run.attempts())
 
 
 def test_a_hold_between_two_crashes_is_passed_over(scene: Callable[..., Scene]) -> None:
@@ -342,42 +377,80 @@ def test_with_no_retries_allowed_the_first_unexplained_crash_fails_the_task(
     assert "ended the last 1 attempts" in run.task().blocker
 
 
-REAL_TEXTS = [
-    (
-        "the worker crashed: the agent exited with status 1: ResultError: the model returned an "
-        'error result: API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
-        '"message":"prompt is too long"},"request_id":"req_011CVn3Qx8ZtB2bKd9wLm4pR"} '
-        "(exit code: 1)",
-        "the worker crashed: the agent exited with status 1: ResultError: the model returned an "
-        'error result: API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
-        '"message":"prompt is too long"},"request_id":"req_011CVn9Zk2WqP7cYh1xNv6sT"} '
-        "(exit code: 1)",
-    ),
-    (
-        "the worker crashed: docker run failed: Error response from daemon: no such image "
-        "sha256:3f1c9ab2e07d4c58a6b1d2f9e8c7a6b5d4e3f201 (task 4c2f9a1e7b3d)",
-        "the worker crashed: docker run failed: Error response from daemon: no such image "
-        "sha256:9a8b7c6d5e4f30211e0d9c8b7a6f5e4d3c2b1a09 (task 7d1e3b5a9c2f)",
-    ),
-    (
-        "the worker crashed: the budget is $0.033 short of the $1.00 limit",
-        "the worker crashed: the budget is $0.066 short of the $1.00 limit",
-    ),
-]
+def docker_failure(monkeypatch: pytest.MonkeyPatch, command: str, stderr: str) -> str:
+    """What the controller's own docker wrapper raises when the daemon answers with `stderr`."""
+
+    def answer(args: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 125, "", stderr)
+
+    monkeypatch.setattr("relay_controller.dockerio.subprocess.run", answer)
+    with pytest.raises(dockerio.SandboxError) as raised:
+        dockerio.docker(command, "relay-sandbox")
+    return CRASHED + str(raised.value)
 
 
-@pytest.mark.parametrize(("first", "second"), REAL_TEXTS)
-def test_what_changes_between_two_crashes_of_one_cause_is_left_out_of_the_comparison(
+def test_a_container_name_and_id_that_change_leave_the_same_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taken = (
+        'Error response from daemon: Conflict. The container name "/relay-{name}" is already in '
+        'use by container "{ident}". You have to remove (or rename) that container to be able '
+        "to reuse that name."
+    )
+    first = docker_failure(
+        monkeypatch,
+        "create",
+        taken.format(name="4c2f9a1e7b3d", ident="3f1c9ab2e07d4c58a6b1d2f9e8c7a6b5d4e3f201"),
+    )
+    second = docker_failure(
+        monkeypatch,
+        "create",
+        taken.format(name="7d1e3b5a9c2f", ident="9a8b7c6d5e4f30211e0d9c8b7a6f5e4d3c2b1a09"),
+    )
+    assert first.startswith("the worker crashed: docker create failed: Error response from daemon")
+    assert first != second
+    assert stable(first) == stable(second)
+
+
+def test_the_docker_start_failure_differs_from_the_create_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said = "Error response from daemon: no such image"
+    created = docker_failure(monkeypatch, "create", said)
+    started = docker_failure(monkeypatch, "start", said)
+    assert "docker start failed" in started
+    assert stable(created) != stable(started)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "the agent exited with status 1: prompt is too long: 213456 tokens > 200000 maximum",
+            "the agent exited with status 1: prompt is too long: 213789 tokens > 200000 maximum",
+        ),
+        (
+            "the agent was killed after 3600 seconds, 12.5s past the limit",
+            "the agent was killed after 3600 seconds, 14.1s past the limit",
+        ),
+        ("the budget is $0.033 short", "the budget is $0.066 short"),
+        ("copied 4212 files in 300ms", "copied 4977 files in 450ms"),
+        ("used 512MiB of 2048MiB", "used 530MiB of 2048MiB"),
+        ("the disk is 97% full", "the disk is 98% full"),
+    ],
+)
+def test_counts_durations_sizes_and_amounts_that_change_leave_the_same_failure(
     first: str, second: str
 ) -> None:
     assert first != second
-    assert stable(first) == stable(second)
+    assert stable(CRASHED + first) == stable(CRASHED + second)
 
 
 @pytest.mark.parametrize(
     ("first", "second"),
     [
         ("the agent exited with status 1", "the agent exited with status 137"),
+        ("the agent exited with status 12", "the agent exited with status 125"),
         ("no route for policy small-code", "no route for policy top-code"),
         ("the agent's result.json is missing", "the agent's result.json is invalid"),
     ],
@@ -417,3 +490,57 @@ def test_only_the_workers_crash_has_a_key(scene: Callable[..., Scene]) -> None:
         is None
     )
     assert crash_key(first.model_copy(update={"rung": 1})) != crash_key(first)
+
+
+def test_the_quote_replaces_the_home_and_temporary_directories_of_this_machine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home" / "sean"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "scratch"))
+    home, scratch = tmp_path / "home" / "sean", tmp_path / "scratch"
+    said = quoted(f"{CRASHED}could not read {home}/work/in.json and {scratch}/relay-1/out")
+    assert said == "could not read <home>/work/in.json and <tmp>/relay-1/out"
+
+
+def test_the_last_twice_the_limit_attempts_all_crashing_fail_the_task_whatever_the_text(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(lambda n: RefusedError(f"crash number {n}: {TEXTS[n % len(TEXTS)]}"))
+    for _ in range(5):
+        run.go()
+        assert run.task().state is TaskState.READY
+    run.go()
+    task = run.task()
+    assert (task.state, task.attempts) == (TaskState.FAILED, 6)
+    assert task.blocker.startswith(
+        "the last 6 attempts all crashed; the report has it. The failure: "
+    )
+    assert "crash number 6" in task.blocker
+    (notice,) = [n for n in run.heard.notices if n.reason == CRASHING_REASON]
+    assert notice.count == 6
+
+
+TEXTS = [
+    "docker create failed: Error response from daemon: No such image: relay-python:38ba",
+    "docker start failed: Error response from daemon: cannot start the container",
+    "no route for policy standard-code@1; the known ones are small-code@1",
+    "the agent's result.json is invalid: 1 validation error for Report",
+    "the agent exited with status 1: prompt is too long",
+]
+
+
+def test_outages_between_crashes_of_different_text_do_not_reset_the_larger_bound(
+    scene: Callable[..., Scene],
+) -> None:
+    def error(n: int) -> Exception:
+        if n % 2:
+            return ConnectionError("connection refused")
+        return RefusedError(f"crash {n}: {TEXTS[n % len(TEXTS)]}")
+
+    run = scene(error)
+    for _ in range(12):
+        run.go()
+        if run.task().state is TaskState.FAILED:
+            break
+    assert run.task().state is TaskState.FAILED
+    assert run.task().blocker.startswith("the last 6 attempts all crashed")
