@@ -15,7 +15,6 @@ BUDGETS = (
     (POOL, "the escalation pool"),
     (ESCALATED, "the escalated task's budget"),
 )
-OWN = (TASK, ATTEMPT_PREFIX)
 
 
 def month_scope(month: str) -> str:
@@ -48,8 +47,3 @@ def budget_words(scope: str | None) -> str | None:
         if scope is not None and scope.startswith(prefix):
             return words
     return None
-
-
-def is_own_budget(scope: str | None) -> bool:
-    """Whether the scope is the task's own budget, which a dearer tier's budget could answer."""
-    return scope is not None and scope.startswith(OWN)

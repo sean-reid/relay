@@ -118,6 +118,13 @@ class Tally:
             return None
         return int(settled) + int(held)  # type: ignore[arg-type]
 
+    def held(self, attempt: AttemptRecord) -> int | None:
+        """The funds the attempt's final evidence holds. None when it is absent, damaged,
+        another attempt's, provisional, or cannot be read."""
+        data = self._final(attempt)
+        held = None if data is None else data.get("held_nanos", 0)
+        return held if isinstance(held, int) and not isinstance(held, bool) and held >= 0 else None
+
     def refusal_scope(self, attempt: AttemptRecord) -> str | None:
         """The scope the gateway named when it refused the attempt's funds, from the attempt's
         final evidence. None when the attempt was not refused, or the evidence is absent,

@@ -587,7 +587,12 @@ def test_an_attempt_that_is_held_back_never_escalates(scene: Callable[..., Scene
     )
 
 
-def refusing(scope: Callable[[Assignment], str | None], rungs: tuple[int, ...] = (0,)) -> Any:
+DAMAGED = "damaged evidence"
+
+
+def refusing(
+    scope: Callable[[Assignment], str | None], rungs: tuple[int, ...] = (0,), held: int = 0
+) -> Any:
     """A worker whose attempts on `rungs` are refused funds by the scope the gateway would name,
     left in the attempt's evidence as the real worker leaves it."""
 
@@ -611,12 +616,14 @@ def refusing(scope: Callable[[Assignment], str | None], rungs: tuple[int, ...] =
                 refusal_reason="funds" if named else None,
                 refusal_scope=named,
                 refusal_limit_usd="1" if named else None,
+                held_nanos=held,
             )
+            damaged = named == DAMAGED
             FileEvidence(self.store.scratch).write(
                 assignment.run_id,
                 assignment.task.id,
                 assignment.attempt_id,
-                item.model_dump_json(exclude_defaults=True).encode(),
+                b"{damaged" if damaged else item.model_dump_json(exclude_defaults=True).encode(),
             )
             return TaskResult(
                 status=ResultStatus.FAILED,
@@ -640,7 +647,9 @@ SCOPES: dict[str, Callable[[Assignment], str | None]] = {
     "month": lambda a: month_scope("2026-11"),
     "pool": lambda a: pool_scope(a.run_id),
     "escalated": lambda a: escalated_scope(a.run_id, a.task.id),
+    "other task": lambda a: task_scope(a.run_id, "cli"),
     "unnamed": lambda a: None,
+    "damaged": lambda a: DAMAGED,
 }
 
 
@@ -672,7 +681,9 @@ def test_a_spent_task_budget_on_the_first_tier_escalates(
         ("month", "the month's budget"),
         ("pool", "the escalation pool"),
         ("escalated", "the escalated task's budget"),
+        ("other task", "the task's budget"),
         ("unnamed", "the model budget"),
+        ("damaged", "the model budget"),
     ],
 )
 def test_a_spent_budget_that_is_not_the_tasks_own_never_escalates(
@@ -688,7 +699,60 @@ def test_a_spent_budget_that_is_not_the_tasks_own_never_escalates(
         1,
     )
     assert task.blocker.startswith(f"{words} is spent, so no attempt can follow (1 attempt ran)")
+    unread = "; the attempt's record of which budget refused could not be read: "
+    assert (unread in task.blocker) is (scope in ("unnamed", "damaged"))
     assert not any(r.startswith("escalating to") for r in run.rationales())
+
+
+def test_a_task_budget_held_for_an_earlier_attempt_does_not_escalate(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene()
+
+    class CutOffThenRefused(refusing(SCOPES["task"])):  # type: ignore[misc]
+        def work(self, assignment: Assignment) -> TaskResult:
+            if assignment.number > 1:
+                result: TaskResult = super().work(assignment)
+                return result
+            self.seen.append(assignment)
+            item = Evidence(
+                run_id=assignment.run_id,
+                task_id=assignment.task.id,
+                attempt_id=assignment.attempt_id,
+                number=1,
+                model="m",
+                effort="high",
+                max_output_tokens=1,
+                max_turns=1,
+                outcome="candidate",
+                ledger_nanos=USD,
+                held_nanos=USD // 2,
+            )
+            FileEvidence(self.store.scratch).write(
+                assignment.run_id,
+                assignment.task.id,
+                assignment.attempt_id,
+                item.model_dump_json().encode(),
+            )
+            return TaskResult(
+                status=ResultStatus.FAILED,
+                summary="could not do it",
+                candidate_commit=None,
+                artifacts=(),
+                checks_claimed=(),
+                uncertainties=(),
+                proposed_decisions=(),
+                next_context="",
+            )
+
+    assert run.carry(GOOD, cls=CutOffThenRefused).state is RunState.FAILED
+    task = run.task()
+    assert (task.state, task.rung) == (TaskState.FAILED, 0)
+    assert [a.rung for a in run.attempts()] == [0, 0]
+    assert task.blocker.startswith(
+        "the task's budget is spent, so no attempt can follow (2 attempts ran); "
+        "part of it is held for an attempt that was cut off: "
+    )
 
 
 @pytest.mark.parametrize("scope", ["escalated", "attempt"])
