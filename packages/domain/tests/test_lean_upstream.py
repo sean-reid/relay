@@ -195,7 +195,10 @@ def test_a_challenge_without_the_copy_of_an_upstream_file_is_a_problem() -> None
 def test_a_challenge_with_a_file_no_upstream_entry_names_is_a_problem() -> None:
     run, checks = load()
     challenge(checks)["upstream"] = [DEFS]
-    extra = {"trusted/upstream/Lib/Defs.lean": "d" * 64, "trusted/upstream/Lib/Extra.lean": "d" * 64}
+    extra = {
+        "trusted/upstream/Lib/Defs.lean": "d" * 64,
+        "trusted/upstream/Lib/Extra.lean": "d" * 64,
+    }
     assert listed(run, checks, extra) == [
         "challenge check proof-statement must hold out exactly its target "
         "trusted/EvenAdd.lean and its upstream files"

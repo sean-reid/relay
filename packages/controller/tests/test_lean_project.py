@@ -53,8 +53,8 @@ def sandbox(lean_sandboxes: Sandboxes) -> DockerSandbox:
     return lean_sandboxes.get("lean@4.36.0")
 
 
-def checks(statement: str) -> list[CheckDefinition]:
-    base = {"proof_file": "Lib/B.lean"}
+def checks(statement: str, proof_file: str) -> list[CheckDefinition]:
+    base = {"proof_file": proof_file}
     digest = hashlib.sha256(statement.encode()).hexdigest()
     return [
         lean("lean_build", 600, **base),
@@ -74,7 +74,11 @@ def checks(statement: str) -> list[CheckDefinition]:
 
 
 def judge(
-    sandbox: DockerSandbox, tmp_path: Path, files: dict[str, str], statement: str = B_STATEMENT
+    sandbox: DockerSandbox,
+    tmp_path: Path,
+    files: dict[str, str],
+    statement: str = B_STATEMENT,
+    proof_file: str = "Lib/B.lean",
 ) -> list[tuple[CheckOutcome, str]]:
     """The four Lean checks of the proof task B, whose trusted file is `statement`, over a tree
     holding `files`."""
@@ -88,7 +92,7 @@ def judge(
     for name, text in (("defs", DEFS), ("a", A_STATEMENT), ("b", statement)):
         (held / f"{name}.lean").write_text(text, encoding="utf-8")
         copies.append(held / f"{name}.lean")
-    definitions = checks(statement)
+    definitions = checks(statement, proof_file)
     plan = shared_steps(definitions)
     assert plan is not None
     plan = replace(plan, trusted_upstream=tuple(copies[:2]))
@@ -197,10 +201,10 @@ def test_a_directory_that_is_a_link_hides_the_upstream_files(
     elsewhere.mkdir()
     (elsewhere / "Defs.lean").write_text(DEFS)
     (elsewhere / "A.lean").write_text(A_PROOF)
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    (tree / "Lib").symlink_to(elsewhere)
-    found = judge(sandbox, tmp_path, {"unrelated.txt": ""})
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / "Lib").symlink_to(elsewhere)
+    files = {"Proofs/B.lean": B_PROOF}
+    found = judge(sandbox, tmp_path, files, proof_file="Proofs/B.lean")
     assert found[0] == (F, "the upstream file Lib/Defs.lean is missing")
 
 
