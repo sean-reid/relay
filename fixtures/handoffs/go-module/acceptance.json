@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "unit",
+      "adapter": "command",
+      "version": 1,
+      "environment": "go@1.27",
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "./..."
+      ],
+      "timeout_seconds": 300,
+      "protected_paths": [
+        "**/go.mod",
+        "**/go.sum",
+        "**/go.work",
+        "**/go.work.sum",
+        "**/vendor/**",
+        "**/*_test.go"
+      ]
+    },
+    {
+      "id": "held",
+      "adapter": "command",
+      "version": 1,
+      "environment": "go@1.27",
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "./holdout"
+      ],
+      "timeout_seconds": 300,
+      "protected_paths": [
+        "**/go.mod",
+        "**/go.sum",
+        "**/go.work",
+        "**/go.work.sum",
+        "**/vendor/**",
+        "**/*_test.go"
+      ],
+      "held_out": "heldout/held",
+      "feedback_pattern": "^--- FAIL: Test\\w+"
+    }
+  ]
+}

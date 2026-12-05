@@ -10,7 +10,7 @@ import yaml
 from pydantic import Field, field_validator, model_validator
 
 from relay_domain.base import Contract
-from relay_domain.environments import GENERIC, LEAN, SHELL
+from relay_domain.environments import GENERIC, GO, LEAN, SHELL
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import Publication, TaskKind
@@ -56,7 +56,14 @@ def environment(kind: TaskKind) -> str:
 
 
 def task_environment(task: "TaskSpec") -> str:
+    if task.language == "go":
+        return GO
     return GENERIC if task.document is not None else environment(task.kind)
+
+
+def check_environment(spec: "HandoffSpec", check_id: str) -> str:
+    """The environment a listed check runs in: Go when a Go task names it, else the shell one."""
+    return GO if any(t.language == "go" and check_id in t.checks for t in spec.tasks) else SHELL
 
 
 class CheckSpec(Contract):
@@ -170,9 +177,12 @@ class TaskSpec(Contract):
     depends_on: tuple[Slug, ...] = ()
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
+    language: Literal["go"] | None = None
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
+        if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
+            raise ValueError(f"task {self.id}: language {self.language} belongs to a code task")
         if self.document is not None:
             return self._document_task(self.document)
         if self.kind is not TaskKind.LEAN_PROOF:
@@ -303,6 +313,12 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
     problems += _escalation_problems(spec)
     tasks = {task.id for task in spec.tasks}
     checks = {check.id for check in spec.checks}
+    for check in spec.checks:
+        users = {task.language for task in spec.tasks if check.id in task.checks}
+        if len(users) > 1:
+            problems.append(
+                f"check {check.id} is named by Go tasks and by tasks in other languages"
+            )
     for task in spec.tasks:
         problems += [
             f"task {task.id} depends on the unknown task {name}"
