@@ -200,3 +200,29 @@ test("touch targets on the screen are at least 44 px and the keyboard reaches th
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/runs\//);
 });
+
+test("coming back to the budget shows the last figures while the refresh is in flight", async ({
+  page,
+}, info) => {
+  await seedSpend();
+  await signIn(page, "/budget");
+  const hero = page.getByRole("region", { name: "Spent or held this month" });
+  await expect(hero).toContainText("$0.7118");
+  const nav = page.getByRole("navigation", { name: "Primary" });
+  await nav.getByRole("link", { name: "Runs" }).click();
+  await expect(page.locator(".run-card").first()).toBeVisible();
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(BUDGET, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await nav.getByRole("link", { name: "Budget" }).click();
+  await expect(hero).toContainText("$0.7118");
+  await expect(page.getByText("Loading the budget")).toHaveCount(0);
+  await shot(page, info, "budget-back-while-refreshing");
+  release();
+  await expect(hero).toContainText("$0.7118");
+});

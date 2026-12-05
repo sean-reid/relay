@@ -3,6 +3,7 @@ import type { Session, SessionState, Timers } from "./auth/session.ts";
 import type { Config } from "./config.ts";
 import type { Ctx } from "./ctx.ts";
 import { h, icon, replace, type Screen } from "./dom.ts";
+import { forgetAll } from "./memo.ts";
 import type { Visibility } from "./poll.ts";
 import { matchRoute, tabFor, type Route } from "./router.ts";
 import { budgetScreen } from "./views/budget.ts";
@@ -123,6 +124,7 @@ export class App {
       return;
     }
     this.signedIn = false;
+    forgetAll();
     this.leave();
     this.badgePoller?.stop();
     this.badgePoller = null;
