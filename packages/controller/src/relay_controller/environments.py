@@ -62,6 +62,18 @@ GENERIC_NOTE = (
     "repository in /tmp: a .git created in the tree throws the whole attempt away."
 )
 
+GO_NOTE = (
+    "Go 1.27.4 and Python 3.12 are on PATH. Build with go build ./... and test with go test "
+    "./...; cgo is off, and there is no C compiler, make, git or pandoc. There is no network, "
+    "and nothing can be installed or fetched: dependencies must already be in vendor/, and a "
+    "missing one fails the build. GOFLAGS=-mod=vendor, GOPROXY=off, GOTOOLCHAIN=local, "
+    "CGO_ENABLED=0, GOCACHE, GOPATH, GOTMPDIR and XDG_CONFIG_HOME are set; leave them alone. The "
+    "root filesystem is read-only. You can write in the tree, where your task allows, and in "
+    "/tmp (512 MB) and /home/sandbox (256 MB), which start empty and are discarded when the "
+    "attempt ends; the build cache goes in /tmp. Memory, counting what you put in /tmp and "
+    "home, is limited to 2 GB. The tree has no .git."
+)
+
 LEAN_NOTE = (
     "You have Lean 4.36.0 with Mathlib. lean is on PATH and already knows where Mathlib is: "
     "compile one file with lean -DautoImplicit=false FILE from the repository root. lake is not "
@@ -79,6 +91,25 @@ ENVIRONMENTS: dict[str, Environment] = {
     ),
     "generic@1": declare(
         "generic@1", IMAGES / "generic", "relay-generic", "2g", "512m", "256m", note=GENERIC_NOTE
+    ),
+    "go@1.27": declare(
+        "go@1.27",
+        IMAGES / "go",
+        "relay-go",
+        "2g",
+        "512m",
+        "256m",
+        env={
+            "GOFLAGS": "-mod=vendor",
+            "GOPROXY": "off",
+            "GOTOOLCHAIN": "local",
+            "CGO_ENABLED": "0",
+            "GOCACHE": "/tmp/go-build",
+            "GOPATH": "/home/sandbox/go",
+            "GOTMPDIR": "/tmp",
+            "XDG_CONFIG_HOME": "/usr/local/etc",
+        },
+        note=GO_NOTE,
     ),
     "lean@4.36.0": declare(
         "lean@4.36.0",

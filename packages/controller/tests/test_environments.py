@@ -156,6 +156,50 @@ def test_the_generic_image_installs_its_tools_in_one_layer_and_drops_the_lists()
     assert "COPY relay_doc.py /usr/local/bin/relay-doc" in text
 
 
+def test_the_go_environment_has_its_own_image_and_makes_go_offline_and_confined() -> None:
+    go = environment("go@1.27")
+    assert go.image_dir == IMAGES / "go"
+    assert (go.memory, go.tmp_size, go.home_size) == ("2g", "512m", "256m")
+    assert dict(go.env) == {
+        "GOFLAGS": "-mod=vendor",
+        "GOPROXY": "off",
+        "GOTOOLCHAIN": "local",
+        "CGO_ENABLED": "0",
+        "GOCACHE": "/tmp/go-build",
+        "GOPATH": "/home/sandbox/go",
+        "GOTMPDIR": "/tmp",
+        "XDG_CONFIG_HOME": "/usr/local/etc",
+    }
+    assert environment_problem("go@1.27", "task t") is None
+    assert environment_problem("go@1.27", "task t", lean=True) == (
+        "task t needs a Lean environment, not go@1.27"
+    )
+
+
+def test_the_go_image_pins_what_the_python_image_pins() -> None:
+    def lines(name: str, *patterns: str) -> list[str]:
+        text = (IMAGES / name / "Dockerfile").read_text()
+        return [found.group(0) for p in patterns for found in re.finditer(p, text, re.MULTILINE)]
+
+    same = (r"^FROM [^\n]*", r"claude-agent-sdk==[0-9.]+", r"useradd[^\n]*", r"^USER .*")
+    assert lines("go", *same) == lines("python", *same)
+    assert lines("go", r"^WORKDIR .*") == lines("python", r"^WORKDIR .*")
+
+
+def test_the_go_image_fetches_one_release_by_exact_url_and_checks_a_hash_for_each_architecture() -> (
+    None
+):
+    text = (IMAGES / "go" / "Dockerfile").read_text()
+    sums = dict(re.findall(r"(amd64|arm64)\) arch=\w+; sum=([0-9a-f]{64}) ;;", text))
+    assert sorted(sums) == ["amd64", "arm64"]
+    assert sums["amd64"] != sums["arm64"]
+    assert text.count("https://") == 1
+    assert 'https://dl.google.com/go/go1.27.4.linux-${arch}.tar.gz"' in text
+    assert 'echo "${sum}  /tmp/go.tar.gz" | sha256sum -c -' in text
+    assert text.count("apt-get") == 0
+    assert "Go 1.27.4" in environment("go@1.27").note
+
+
 def test_the_generic_tag_follows_relay_doc(tmp_path: Path) -> None:
     copy = tmp_path / "generic"
     shutil.copytree(IMAGES / "generic", copy, ignore=shutil.ignore_patterns("__pycache__"))
@@ -248,6 +292,11 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     shell = environment("shell@project").note
     generic = environment("generic@1").note
     lean = environment("lean@4.36.0").note
+    go = environment("go@1.27").note
+    assert "go build ./..." in go
+    assert "go test ./..." in go
+    assert "dependencies must already be in vendor/" in go
+    assert "pytest" not in go
     assert "relay-doc" in generic
     assert "relay-doc" not in shell + lean
     assert "--to html or latex" in generic
