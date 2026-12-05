@@ -12,7 +12,7 @@ from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
 from relay_store.errors import StoreUnavailableError
 
-OUTAGES = (OutageError, TimeoutError, ConnectionError, StoreUnavailableError)
+OUTAGES = (OutageError, OSError, StoreUnavailableError)
 CRASHED = "the worker crashed: "
 CUT_OFF = "the worker was cut off by an outage: "
 QUOTE_CHARS = 300
@@ -23,7 +23,7 @@ _CLASS_NAME = re.compile(r"\b[A-Z]\w*(?:Error|Exception):\s*")
 def is_outage(error: Exception) -> bool:
     """Whether the worker's exception means something it depends on was away or too slow: the
     provider answering 429 or 5xx or not at all, a lost connection, a timeout, an unavailable
-    store."""
+    store, or the machine's own I/O failing (an OSError, which includes the first two)."""
     return isinstance(error, OUTAGES)
 
 

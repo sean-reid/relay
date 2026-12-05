@@ -21,7 +21,7 @@ from telling_support import (
 from relay_controller.messages import Kind
 from relay_controller.notices import FileNotifier
 from relay_controller.publisher import Stuck
-from relay_controller.scripted import ScriptedWorker, Step, WorkerCrashError
+from relay_controller.scripted import OutageError, ScriptedWorker, Step
 from relay_controller.session import ControllerError
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
@@ -48,7 +48,7 @@ LEAKY_ASK = Step(
 
 class Crashing(ScriptedWorker):
     def work(self, assignment: Assignment) -> Any:
-        raise WorkerCrashError(CRASH)
+        raise OutageError(CRASH)
 
 
 class Leaky:

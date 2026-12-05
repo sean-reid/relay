@@ -181,6 +181,7 @@ OUTAGES: dict[str, Callable[[int], Exception]] = {
     ),
     "timeout": lambda n: TimeoutError("the read timed out"),
     "connection": lambda n: ConnectionError("connection refused"),
+    "disk": lambda n: OSError("the disk went away"),
     "store": lambda n: StoreUnavailableError("the store did not answer"),
     "gateway": lambda n: OutageError(
         "the model provider did not serve the attempt: the gateway refused"
