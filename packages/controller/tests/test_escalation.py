@@ -633,7 +633,7 @@ def refusing(scope: Callable[[Assignment], str | None], rungs: tuple[int, ...] =
     return Refused
 
 
-SCOPES = {
+SCOPES: dict[str, Callable[[Assignment], str | None]] = {
     "task": lambda a: task_scope(a.run_id, a.task.id),
     "attempt": lambda a: attempt_scope(a.run_id, a.task.id, a.attempt_id),
     "run": lambda a: run_scope(a.run_id),
@@ -727,7 +727,8 @@ def test_a_spent_task_budget_with_the_pool_spent_fails_and_names_both(
         def work(self, assignment: Assignment) -> TaskResult:
             if assignment.task.id == "api" and assignment.rung == 0:
                 return Played.work(self, assignment)
-            return super().work(assignment)
+            result: TaskResult = super().work(assignment)
+            return result
 
     script = altered(api=(GAVE_UP, GAVE_UP, API_OK))
     run.carry(script, cls=Mixed, spend=12 * USD)
