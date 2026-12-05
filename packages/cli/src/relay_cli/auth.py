@@ -19,6 +19,8 @@ from relay_auth.verify import TokenError, Verifier
 DEFAULT_SCOPES = "openid email relay-api/runs:read relay-api/runs:write"
 REFRESH_MARGIN_SECONDS = 60
 MAX_LIFETIME_SECONDS = 10 * 365 * 24 * 3600
+NOT_LOGGED_IN = "not logged in"
+LOGIN_EXPIRED = "the login has expired"
 CLIENT_ERRORS = ("invalid_client", "unauthorized_client")
 
 
@@ -85,6 +87,19 @@ class AuthConfig:
 
     def verifier(self) -> Verifier:
         return Verifier(self.issuer, (self.client_id,))
+
+
+def missing_settings(url: str | None, client_id: str | None, issuer: str | None) -> list[str]:
+    """The variables a login needs that are not set, in the order `AuthConfig.create` checks."""
+    return [
+        name
+        for name, value in (
+            ("RELAY_AUTH_URL", url),
+            ("RELAY_AUTH_ISSUER", issuer),
+            ("RELAY_CLI_CLIENT_ID", client_id),
+        )
+        if not value
+    ]
 
 
 def require_client_id(client_id: str | None) -> str:
@@ -276,15 +291,29 @@ def access_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
         return _current_token(config, store, now)
 
 
+def login_problem(config: AuthConfig, store: TokenStore, now: datetime) -> str | None:
+    """Why `access_token` would stop for want of a stored login, without refreshing or changing it.
+
+    A login past its expiry that holds a refresh token is not a problem: the refresh is the
+    one step this cannot check without a request.
+    """
+    stored = Tokens.load(store.get(config.client_id))
+    if stored is None:
+        return NOT_LOGGED_IN
+    if stored.expires_at - now.timestamp() > REFRESH_MARGIN_SECONDS or stored.refresh_token:
+        return None
+    return LOGIN_EXPIRED
+
+
 def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
     stored = Tokens.load(store.get(config.client_id))
     if stored is None:
-        raise LoginRequiredError("not logged in; run agentctl login")
+        raise LoginRequiredError(f"{NOT_LOGGED_IN}; run agentctl login")
     if stored.expires_at - now.timestamp() > REFRESH_MARGIN_SECONDS:
         return stored.access_token
     if stored.refresh_token is None:
         store.delete(config.client_id)
-        raise LoginRequiredError("the login has expired; run agentctl login")
+        raise LoginRequiredError(f"{LOGIN_EXPIRED}; run agentctl login")
     status, body = _post(
         f"{config.url}/oauth2/token",
         {

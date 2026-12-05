@@ -158,15 +158,42 @@ def _listed(label: str, paths: list[str]) -> list[str]:
     return _wrap(f"{label} ({len(paths)}): {', '.join(shown_paths)}{more}", INDENT, INDENT * 2)
 
 
-def _destination(found: dict[str, Any] | None) -> str:
+def _signed_in(sign_in: dict[str, Any]) -> str:
+    if sign_in["ready"]:
+        return "and this shell is signed in"
+    if sign_in["missing"]:
+        names = ", ".join(shown(name) for name in sign_in["missing"])
+        return f"but it would stop: {names} not set, in the environment or the env file"
+    return f"but it would stop: {shown(sign_in['problem'])}"
+
+
+def _login_command(found: dict[str, Any]) -> str:
+    parts = ["agentctl", *found["root_flags"], "login", *found["auth_dir_flags"]]
+    return shlex.join([shown(part) for part in parts])
+
+
+def _destination(found: dict[str, Any] | None) -> list[str]:
     if found is None:
-        return "a submit from this shell: destination not determined"
-    if found["kind"] == "api":
-        text = f"a submit from this shell goes to the cloud API at {shown(found['host'])}"
-        if found["url_hidden"]:
-            text += ". The API URL comes from this shell's settings and is not repeated here"
-        return text
-    return f"a submit from this shell goes to the local store at {shown(found['path'])}"
+        return _wrap("a submit from this shell: destination not determined", INDENT, INDENT * 2)
+    if found["kind"] != "api":
+        return _wrap(
+            f"a submit from this shell goes to the local store at {shown(found['path'])}",
+            INDENT,
+            INDENT * 2,
+        )
+    text = f"a submit from this shell goes to the cloud API at {shown(found['host'])}"
+    text += f" {_signed_in(found['sign_in'])}"
+    if found["url_hidden"]:
+        text += ". The API URL comes from this shell's settings and is not repeated here"
+    lines = _wrap(text, INDENT, INDENT * 2)
+    if found["sign_in"]["login_needed"]:
+        lines += [f"{INDENT}sign in with:", f"{INDENT * 2}{_login_command(found)}"]
+    if found["environment"]:
+        names = ", ".join(shown(name) for name in found["environment"])
+        lines += _wrap(
+            f"the submit command needs the same environment: {names}", INDENT, INDENT * 2
+        )
+    return lines
 
 
 def _brief(brief: dict[str, Any]) -> str:
@@ -196,7 +223,7 @@ def _where(where: dict[str, Any]) -> list[str]:
         *_wrap(_brief(where["brief"]), INDENT, INDENT * 2),
         *_listed("captured from uncommitted work", where["captured"]),
         *_listed("left out, untracked or excluded", where["left_out"]),
-        *_wrap(_destination(where["destination"]), INDENT, INDENT * 2),
+        *_destination(where["destination"]),
     ]
 
 
@@ -303,7 +330,9 @@ def render(data: dict[str, Any]) -> str:
     lines += _questions(data["open"])
     lines += _section("ADVICE", _wrap(data["advice"].capitalize() + ".", INDENT))
     flags = shlex.join([shown(item) for item in data["agreeing"]["submit_flags"]])
-    command = f"agentctl submit {shlex.quote(directory)}" + (f" {flags}" if flags else "")
+    root = data["where"]["destination"] or {}
+    first = shlex.join(["agentctl", *(shown(item) for item in root.get("root_flags", []))])
+    command = f"{first} submit {shlex.quote(directory)}" + (f" {flags}" if flags else "")
     lines += _section(
         "YOU ARE AGREEING TO", _agreeing(data["agreeing"], pub, data["proof"], command)
     )

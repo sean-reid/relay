@@ -17,6 +17,12 @@ StoreOption = Annotated[
 RunArgument = Annotated[str, typer.Argument(help="Run id, or the start of one.")]
 
 
+def flagged(context: typer.Context, name: str) -> bool:
+    """Whether the option was typed on the command line, not read from its variable or default."""
+    source = context.get_parameter_source(name)
+    return source is not None and source.name == "COMMANDLINE"
+
+
 def absolute(path: Path) -> Path:
     """The path from the root with every component kept, `..` included, so the file the shell
     would open through a symlink is the file a command that runs elsewhere opens."""
