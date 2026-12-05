@@ -1,0 +1,11 @@
+{
+  "GET /runs": "6e7c77b5e828a23ab4a451143c1e4839d0fc3817712bef9dedf9cc9e8dc11dc7",
+  "GET /runs/{id}": "fc12063010656b2bbe14fe27838743e98b1e32b94de1abb977490e024748f0fa",
+  "GET /runs/{id}/events": "495385ea724322404a1b4cfe6f0d3029bdbdf95cebe80f8b2ce32f0c7b2913c7",
+  "GET /questions": "db159e412dc21ce1f74cc93bf3ce13b48c215478f9072708a88a801c1f99f8c6",
+  "GET /budget": "a8c6cb669d34926d4aecec2851340cf03635c1df68e21b6d34d2535123e127bf",
+  "GET /budget?month": "c8f2690287a680222e13f8d9c7c7a5ebbd16525c739b69688ffa2c799763ba30",
+  "GET /decisions": "203f28d948e773da51adf11998aca8696e83cd41248eb2ca339006bbbc37ffd9",
+  "GET /worker": "ebaf05bc2fd747659f1d663cb3ec8f8b6583dcafd9efa22e822b1eb4834b9af9",
+  "GET /control": "dd7af3dd447f5fb145b99eebea98fb4f81feb3f5d81c2ea4f294e1f8442218b7"
+}
