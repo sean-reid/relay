@@ -77,11 +77,17 @@ def counted(stores: Services, month: str, now: str) -> tuple[list[Evidence], int
 
 
 def _accepted(stores: Services, items: list[Evidence]) -> int:
-    pairs = sorted({(item.run_id, item.task_id) for item in items})
-    found = fan_out(lambda pair: stores.records.attempts(*pair), pairs)
+    tasks: dict[str, set[str]] = defaultdict(set)
+    for item in items:
+        tasks[item.run_id].add(item.task_id)
+    runs = sorted(tasks)
+    found = fan_out(
+        lambda run_id: stores.records.attempts_by_task(run_id, sorted(tasks[run_id])), runs
+    )
     taken = {
         (attempt.run_id, attempt.task_id, attempt.attempt_id)
-        for attempts in found
+        for by_task in found
+        for attempts in by_task.values()
         for attempt in attempts
         if attempt.state is AttemptState.ACCEPTED
     }
@@ -93,6 +99,17 @@ def _project(stores: Services, run_id: str) -> str | None:
         return stores.records.run(run_id).project_id
     except UnknownRunError:
         return None
+
+
+def _projects(stores: Services, run_ids: list[str]) -> list[str | None]:
+    """The project of each run. Runs the batch read did not give are read alone, so a run that
+    is missing is null and one that cannot be loaded fails as it does when read alone."""
+    found = stores.records.runs_by_id(run_ids)
+    missing = [run_id for run_id in run_ids if run_id not in found]
+    alone = dict(
+        zip(missing, fan_out(lambda run_id: _project(stores, run_id), missing), strict=True)
+    )
+    return [found[run_id].project_id if run_id in found else alone[run_id] for run_id in run_ids]
 
 
 @router.get("/budget")
@@ -107,7 +124,7 @@ def get_budget(stores: Stores, month: Month = None) -> dict[str, Any]:
         for part in (total, models[item.model], runs[item.run_id]):
             part.add(item)
     ranked = sorted(runs.items(), key=lambda pair: (*pair[1].order(), pair[0]))
-    projects = fan_out(lambda pair: _project(stores, pair[0]), ranked)
+    projects = _projects(stores, [run_id for run_id, _ in ranked])
     return {
         "month": wanted,
         "limit_usd": stores.month_limit_usd,
