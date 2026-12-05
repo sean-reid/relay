@@ -3,6 +3,7 @@ import type { RunItem, WorkerStatus } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { relativeTime } from "../format.ts";
+import { memo } from "../memo.ts";
 import { Poller } from "../poll.ts";
 import {
   GROUP_ORDER,
@@ -60,16 +61,26 @@ export function runCard(item: RunItem, now: number): HTMLElement {
   );
 }
 
+interface Kept {
+  runs: RunItem[];
+  next: string | null;
+  worker: WorkerStatus | null;
+  at: number;
+}
+
+const lastRuns = memo<Kept>("runs");
+
 export function runsScreen(ctx: Ctx): Screen {
-  let runs: RunItem[] | null = null;
-  let next: string | null = null;
+  const kept = lastRuns.recall(ctx.email);
+  let runs: RunItem[] | null = kept?.runs ?? null;
+  let next: string | null = kept?.next ?? null;
   let loadedMore = false;
   let loadingMore = false;
   let error: unknown = null;
   let filter: Filter = "all";
-  let updatedAt: number | null = null;
-  let worker: WorkerStatus | null = null;
-  let lastGood: number | null = null;
+  let updatedAt: number | null = kept?.at ?? null;
+  let worker: WorkerStatus | null = kept?.worker ?? null;
+  let lastGood: number | null = kept?.at ?? null;
   let disposed = false;
   const abort = new AbortController();
 
@@ -233,30 +244,47 @@ export function runsScreen(ctx: Ctx): Screen {
     }
   };
 
+  const keep = (): void => {
+    if (runs !== null && lastGood !== null) {
+      lastRuns.remember(ctx.email, { runs, next, worker, at: lastGood });
+    }
+  };
+
+  const finish = async (
+    token: ReturnType<typeof everything.begin>,
+    switched: Promise<Awaited<ReturnType<typeof ctx.api.storeControl>> | undefined>,
+    status: Promise<WorkerStatus | null>,
+  ): Promise<void> => {
+    const [held, state] = await Promise.all([switched, status]);
+    if (disposed) return;
+    everything.read(token, held);
+    worker = state;
+    keep();
+    render();
+  };
+
   const tick = async (): Promise<void> => {
     try {
       const token = everything.begin();
-      const [page, switched, status] = await Promise.all([
-        ctx.api.runs(null, abort.signal),
-        ctx.api.storeControl(abort.signal).catch(() => undefined),
-        ctx.api.worker(abort.signal).catch(() => null),
-      ]);
+      const switched = ctx.api.storeControl(abort.signal).catch(() => undefined);
+      const status = ctx.api.worker(abort.signal).catch(() => null);
+      const page = await ctx.api.runs(null, abort.signal);
       if (disposed) return;
-      everything.read(token, switched);
-      worker = status;
       runs = mergeRuns(page.items, runs ?? []);
       if (!loadedMore) next = page.next;
       error = null;
       updatedAt = ctx.now();
       lastGood = updatedAt;
+      keep();
+      refreshSub();
+      render();
+      await finish(token, switched, status);
     } catch (failure) {
       if (disposed) return;
       error = failure;
       render();
       throw failure;
     }
-    refreshSub();
-    render();
   };
 
   const loadMore = async (): Promise<void> => {
@@ -273,6 +301,7 @@ export function runsScreen(ctx: Ctx): Screen {
       next = page.next;
       loadedMore = true;
       error = null;
+      keep();
       firstNew = fresh[0]?.run.run_id;
     } catch (failure) {
       if (disposed) return;
@@ -292,6 +321,7 @@ export function runsScreen(ctx: Ctx): Screen {
     now: ctx.now,
   });
 
+  if (kept !== undefined) refreshSub();
   render();
   poller.start();
   let handle: unknown = null;
