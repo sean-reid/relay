@@ -8,37 +8,29 @@ from pydantic import Field
 
 from relay_domain.base import Contract
 from relay_domain.identifiers import Slug
+from relay_domain.scopes import (
+    ATTEMPT_PREFIX,
+    attempt_scope,
+    escalated_scope,
+    month_scope,
+    pool_scope,
+    run_scope,
+    task_scope,
+)
 from relay_gateway.cost import reservation_nanos, settled_nanos
 from relay_gateway.ledger import Ledger, RequestRecord, ScopeBusyError
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.usage import UnpricedUsageError, normalize
 
-
-def month_scope(month: str) -> str:
-    return f"month:{month}"
-
-
-def run_scope(run_id: str) -> str:
-    return f"run:{run_id}"
-
-
-def task_scope(run_id: str, task_id: str) -> str:
-    return f"task:{run_id}/{task_id}"
-
-
-def pool_scope(run_id: str) -> str:
-    return f"pool:{run_id}"
-
-
-def escalated_scope(run_id: str, task_id: str) -> str:
-    return f"escalated:{run_id}/{task_id}"
-
-
-ATTEMPT_PREFIX = "attempt:"
-
-
-def attempt_scope(run_id: str, task_id: str, attempt_id: str) -> str:
-    return f"{ATTEMPT_PREFIX}{run_id}/{task_id}/{attempt_id}"
+__all__ = [
+    "ATTEMPT_PREFIX",
+    "attempt_scope",
+    "escalated_scope",
+    "month_scope",
+    "pool_scope",
+    "run_scope",
+    "task_scope",
+]
 
 
 def attempt_ids(scope: str) -> tuple[str, str, str]:

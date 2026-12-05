@@ -1,6 +1,7 @@
 """What a controller session knows of its run, kept so a task move costs a fixed number of requests."""
 
 from datetime import datetime
+from typing import Any
 
 from relay_domain.money import to_nanos
 from relay_domain.questions import Question
@@ -106,6 +107,33 @@ class Tally:
     def spent(self, attempt: AttemptRecord) -> int | None:
         """The settled cost plus the held funds of the attempt's final evidence. None when it is
         absent, damaged, another attempt's, provisional, or cannot be read."""
+        data = self._final(attempt)
+        if data is None:
+            return None
+        settled, held = data.get("ledger_nanos"), data.get("held_nanos", 0)
+        if any(
+            not isinstance(each, int) or isinstance(each, bool) or each < 0
+            for each in (settled, held)
+        ):
+            return None
+        return int(settled) + int(held)  # type: ignore[arg-type]
+
+    def held(self, attempt: AttemptRecord) -> int | None:
+        """The funds the attempt's final evidence holds. None when it is absent, damaged,
+        another attempt's, provisional, or cannot be read."""
+        data = self._final(attempt)
+        held = None if data is None else data.get("held_nanos", 0)
+        return held if isinstance(held, int) and not isinstance(held, bool) and held >= 0 else None
+
+    def refusal_scope(self, attempt: AttemptRecord) -> str | None:
+        """The scope the gateway named when it refused the attempt's funds, from the attempt's
+        final evidence. None when the attempt was not refused, or the evidence is absent,
+        damaged, another attempt's, provisional, or cannot be read."""
+        data = self._final(attempt)
+        scope = None if data is None else data.get("refusal_scope")
+        return scope if isinstance(scope, str) else None
+
+    def _final(self, attempt: AttemptRecord) -> dict[str, Any] | None:
         try:
             found = self.evidence.read_one(attempt.run_id, attempt.task_id, attempt.attempt_id)
         except Exception:
@@ -117,13 +145,7 @@ class Tally:
             or data.get("detail") == PROVISIONAL_DETAIL
         ):
             return None
-        settled, held = data.get("ledger_nanos"), data.get("held_nanos", 0)
-        if any(
-            not isinstance(each, int) or isinstance(each, bool) or each < 0
-            for each in (settled, held)
-        ):
-            return None
-        return int(settled) + int(held)  # type: ignore[arg-type]
+        return data
 
     def summary(self) -> RunSummary:
         return build(
