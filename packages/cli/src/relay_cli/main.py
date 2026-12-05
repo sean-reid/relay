@@ -110,9 +110,10 @@ def init_handoff(
     **/testdata/** when the commit has such files.
 
     A code task with language: rust runs in rust@1.100 the same way. A check of such a task
-    without protected_paths gets Cargo.toml, Cargo.lock, .cargo/**, vendor/**, build.rs,
-    rust-toolchain and rust-toolchain.toml at any depth, whether or not the commit has them, and
-    **/tests/** and **/benches/** when the commit has such files.
+    without protected_paths gets Cargo.toml, Cargo.lock, .cargo/**, vendor/** and build.rs at any
+    depth, whether or not the commit has them, and **/tests/** and **/benches/** when the commit
+    has such files. rust-toolchain files are not listed: the image has no rustup, so they change
+    nothing.
 
     In either language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose

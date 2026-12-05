@@ -70,8 +70,6 @@ RUST_MANIFEST_FILES = (
     "**/.cargo/**",
     "**/vendor/**",
     "**/build.rs",
-    "**/rust-toolchain",
-    "**/rust-toolchain.toml",
 )
 
 

@@ -17,8 +17,6 @@
         "**/.cargo/**",
         "**/vendor/**",
         "**/build.rs",
-        "**/rust-toolchain",
-        "**/rust-toolchain.toml",
         "**/tests/**"
       ]
     },
@@ -40,8 +38,6 @@
         "**/.cargo/**",
         "**/vendor/**",
         "**/build.rs",
-        "**/rust-toolchain",
-        "**/rust-toolchain.toml",
         "**/tests/**"
       ],
       "held_out": "heldout/held",

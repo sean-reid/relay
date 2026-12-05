@@ -179,8 +179,6 @@ def test_the_golden_checks_are_the_ones_the_acceptance_file_loads() -> None:
             ".cargo/config.toml",
             "vendor/itoa/src/lib.rs",
             "build.rs",
-            "rust-toolchain",
-            "rust-toolchain.toml",
         )
     ]
     + ["vendor/.cargo-checksum.json", "crates/app/src/vendor/x/x.rs"],
@@ -238,10 +236,7 @@ def test_the_help_states_the_rust_defaults_and_the_limit_both_languages_share() 
         re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["init", "--help"]).output).split()
     )
     assert "language: rust runs in rust@1.100" in plain
-    assert (
-        "Cargo.toml, Cargo.lock, .cargo/**, vendor/**, build.rs, rust-toolchain and "
-        "rust-toolchain.toml at any depth" in plain
-    )
+    assert "Cargo.toml, Cargo.lock, .cargo/**, vendor/** and build.rs at any depth" in plain
     assert "**/tests/** and **/benches/** when the commit has such files" in plain
     assert plain.count("inside the test process") == 1
     assert "In either language a check runs" in plain
