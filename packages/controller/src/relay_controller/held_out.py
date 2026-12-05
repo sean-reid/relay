@@ -1,4 +1,4 @@
-"""Held-out check files: laid over a copy of an export for one check, and the feedback it may give."""
+"""Each check's own copy of the export, the held-out files laid over it, and the feedback they may give."""
 
 import contextlib
 import json
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from relay_controller.check_result import Fault, held_out_sandbox_line
@@ -84,13 +85,12 @@ def _lay(tree: Path, files: Mapping[str, Path]) -> None:
 
 
 @contextlib.contextmanager
-def laid_over(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
-    """A copy of `tree` with `files` laid over it, removed on exit; `tree` is not changed."""
+def _scratch_copy(tree: Path, files: Mapping[str, Path], prefix: str) -> Iterator[Path]:
     scratch: Path | None = None
     try:
-        scratch = Path(tempfile.mkdtemp(prefix="relay-held-out-"))
-        copy = scratch / tree.name
         try:
+            scratch = Path(tempfile.mkdtemp(prefix=prefix))
+            copy = scratch / tree.name
             shutil.copytree(tree, copy, symlinks=True)
             _lay(copy, files)
         except OSError as error:
@@ -102,6 +102,16 @@ def laid_over(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
         raise
     if not _discard(scratch):
         raise OverlayError("the overlay copy could not be removed")
+
+
+def laid_over(tree: Path, files: Mapping[str, Path]) -> AbstractContextManager[Path]:
+    """A copy of `tree` with `files` laid over it, removed on exit; `tree` is not changed."""
+    return _scratch_copy(tree, files, "relay-held-out-")
+
+
+def copied(tree: Path) -> AbstractContextManager[Path]:
+    """A copy of `tree`, removed on exit; `tree` is not changed."""
+    return _scratch_copy(tree, {}, "relay-check-")
 
 
 def _discard(scratch: Path) -> bool:

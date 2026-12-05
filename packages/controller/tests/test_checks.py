@@ -79,7 +79,9 @@ def test_runs_in_the_tree_with_closed_stdin(tree: Path, run_dir: Path) -> None:
     record = run(sh("pwd -P; cat; echo done"), tree, run_dir)
     assert record.outcome is CheckOutcome.PASSED
     text = (run_dir / str(record.output)).read_text()
-    assert text == f"{tree.resolve()}\ndone\n"
+    shown, _, rest = text.partition("\n")
+    assert (Path(shown).name, rest) == (tree.name, "done\n")
+    assert Path(shown) != tree.resolve()
 
 
 def test_environment_is_exactly_what_a_check_needs(
@@ -144,14 +146,14 @@ def test_the_leader_is_not_reaped_before_its_group_is_killed(
 def test_a_timed_out_check_rejects_the_candidate_and_kills_its_children(
     tree: Path, run_dir: Path
 ) -> None:
-    script = "sleep 30 & echo $! > child.pid; sleep 30"
+    script = f"sleep 30 & echo $! > {tree.parent}/child.pid; sleep 30"
     started = time.monotonic()
     record = run(sh(script, timeout_seconds=1), tree, run_dir)
     assert time.monotonic() - started < 5
     assert record.outcome is CheckOutcome.FAILED
     assert record.detail == f"{record.check_id} timed out after 1 second"
     assert record.output_sha256 is not None
-    pid = int((tree / "child.pid").read_text())
+    pid = int((tree.parent / "child.pid").read_text())
     wait_until_gone(pid)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
@@ -198,7 +200,7 @@ def test_a_script_with_a_missing_interpreter_does_not_blame_the_path(
 def test_a_missing_tree_does_not_blame_the_path(tmp_path: Path, run_dir: Path) -> None:
     record = run(sh("true"), tmp_path / "no-such-tree", run_dir)
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
-    assert record.detail.startswith("could not start sh: ")
+    assert record.detail == "check unit could not be run"
     assert "not on the controller's PATH" not in record.detail
 
 
@@ -258,39 +260,39 @@ def test_other_adapters_are_not_run(tree: Path, run_dir: Path) -> None:
     assert not (run_dir / EVIDENCE).exists()
 
 
-def target_check(sha: str, path: str = "spec.txt") -> CheckDefinition:
-    return sh("touch ran", target=path, target_sha256=sha)
+def target_check(tree: Path, sha: str, path: str = "spec.txt") -> CheckDefinition:
+    return sh(f"touch {tree.parent}/ran", target=path, target_sha256=sha)
 
 
 def test_matching_target_runs(tree: Path, run_dir: Path) -> None:
     (tree / "spec.txt").write_bytes(b"spec")
-    record = run(target_check(hashlib.sha256(b"spec").hexdigest()), tree, run_dir)
+    record = run(target_check(tree, hashlib.sha256(b"spec").hexdigest()), tree, run_dir)
     assert record.outcome is CheckOutcome.PASSED
-    assert (tree / "ran").exists()
+    assert (tree.parent / "ran").exists()
 
 
 def test_changed_target_fails_without_running(tree: Path, run_dir: Path) -> None:
     (tree / "spec.txt").write_bytes(b"edited")
-    record = run(target_check(hashlib.sha256(b"spec").hexdigest()), tree, run_dir)
+    record = run(target_check(tree, hashlib.sha256(b"spec").hexdigest()), tree, run_dir)
     assert record.outcome is CheckOutcome.FAILED
     assert "missing or changed" in record.detail
     assert record.output is None
-    assert not (tree / "ran").exists()
+    assert not (tree.parent / "ran").exists()
 
 
 def test_missing_target_fails_without_running(tree: Path, run_dir: Path) -> None:
-    record = run(target_check(hashlib.sha256(b"spec").hexdigest()), tree, run_dir)
+    record = run(target_check(tree, hashlib.sha256(b"spec").hexdigest()), tree, run_dir)
     assert record.outcome is CheckOutcome.FAILED
-    assert not (tree / "ran").exists()
+    assert not (tree.parent / "ran").exists()
     assert not (run_dir / EVIDENCE).exists()
 
 
 def test_symlinked_target_fails_without_running(tree: Path, run_dir: Path) -> None:
     (tree / "real.txt").write_bytes(b"spec")
     (tree / "spec.txt").symlink_to("real.txt")
-    record = run(target_check(hashlib.sha256(b"spec").hexdigest()), tree, run_dir)
+    record = run(target_check(tree, hashlib.sha256(b"spec").hexdigest()), tree, run_dir)
     assert record.outcome is CheckOutcome.FAILED
-    assert not (tree / "ran").exists()
+    assert not (tree.parent / "ran").exists()
 
 
 def test_required_outputs_present_passes(tree: Path, run_dir: Path) -> None:
@@ -361,9 +363,11 @@ def test_a_target_behind_a_symlinked_directory_fails_without_running(
     elsewhere.mkdir()
     (elsewhere / "spec.txt").write_bytes(b"spec")
     (tree / "dir").symlink_to(elsewhere)
-    record = run(target_check(hashlib.sha256(b"spec").hexdigest(), "dir/spec.txt"), tree, run_dir)
+    record = run(
+        target_check(tree, hashlib.sha256(b"spec").hexdigest(), "dir/spec.txt"), tree, run_dir
+    )
     assert record.outcome is CheckOutcome.FAILED
-    assert not (tree / "ran").exists()
+    assert not (tree.parent / "ran").exists()
 
 
 def test_the_group_is_killed_when_the_wait_is_interrupted(
@@ -371,15 +375,15 @@ def test_the_group_is_killed_when_the_wait_is_interrupted(
 ) -> None:
     def interrupted(process: object, timeout: float) -> bool:
         for _ in range(600):
-            if (tree / "child.pid").exists():
+            if (tree.parent / "child.pid").exists():
                 break
             time.sleep(0.05)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(checks, "_exited", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        run(sh("sleep 30 & echo $! > child.pid; sleep 30"), tree, run_dir)
-    pid = int((tree / "child.pid").read_text())
+        run(sh(f"sleep 30 & echo $! > {tree.parent}/child.pid; sleep 30"), tree, run_dir)
+    pid = int((tree.parent / "child.pid").read_text())
     wait_until_gone(pid)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
@@ -390,11 +394,11 @@ def test_a_child_already_reaped_by_the_host_still_counts_as_exited(
 ) -> None:
     previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     try:
-        record = run(sh("sleep 30 & echo $! > child.pid; exit 0"), tree, run_dir)
+        record = run(sh(f"sleep 30 & echo $! > {tree.parent}/child.pid; exit 0"), tree, run_dir)
     finally:
         signal.signal(signal.SIGCHLD, previous)
     assert record.outcome is CheckOutcome.PASSED
-    pid = int((tree / "child.pid").read_text())
+    pid = int((tree.parent / "child.pid").read_text())
     wait_until_gone(pid)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)

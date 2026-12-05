@@ -20,6 +20,7 @@ from relay_controller.check_result import Executed, Fault, blamed, limit_line
 from relay_controller.held_out import (
     HeldOutFiles,
     OverlayError,
+    copied,
     laid_over,
     limited_feedback,
     read_scanned,
@@ -259,9 +260,18 @@ def run_check(
     try:
         executed = Executed(*_execute_in(definition, tree, log, runner, held_out))
     except OverlayError as error:
+        what = (
+            "the held-out files could not be laid over the tree"
+            if definition.held_out
+            else "the tree could not be copied or removed"
+        )
         with log.open("a", encoding="utf-8") as sink:
-            sink.write(f"relay: the held-out files could not be laid over the tree: {error}\n")
-        detail = unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, None)
+            sink.write(f"relay: {what}: {error}\n")
+        detail = (
+            unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, None)
+            if definition.held_out
+            else f"check {definition.id} could not be run"
+        )
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
     blame = blamed(
@@ -290,7 +300,8 @@ def _execute_in(
     held_out: HeldOutFiles | None,
 ) -> Executed | tuple[CheckOutcome, int | None, str]:
     if definition.held_out is None:
-        return runner.execute(definition, tree, log)
+        with copied(tree) as copy:
+            return runner.execute(definition, copy, log)
     files = (held_out or {}).get(definition.id)
     if not files:
         raise OverlayError("no held-out files were given")
