@@ -401,7 +401,7 @@ class Session:
         asked = sum(feedback.asked(attempt) for attempt in attempts)
         noun = "attempt" if len(attempts) == 1 else "attempts"
         rungs = Counter(attempt.rung for attempt in attempts)
-        split = f": {rungs[0]} on rung 0, {rungs[1]} on rung 1" if rungs[1] else ""
+        split = f": {rungs[0]} on the first tier, {rungs[1]} on the dearer one" if rungs[1] else ""
         said = f", {asked} asked the owner" if asked else ""
         return f" ({len(attempts)} {noun} ran{split}{said})"
 

@@ -333,7 +333,7 @@ def test_attempts_used_up_on_the_dearer_tier_fail_the_task_for_good(
     task = run.task()
     assert (task.state, task.rung, task.attempts) == (TaskState.FAILED, 1, 4)
     assert task.blocker.startswith(
-        "attempt 2 of 2 allowed was turned down (4 attempts ran: 2 on rung 0, 2 on rung 1)"
+        "attempt 2 of 2 allowed was turned down (4 attempts ran: 2 on the first tier, 2 on the dearer one)"
     )
     assert [a.number for a in run.attempts()] == [1, 2, 3, 4]
     assert run.states()["guide"] is TaskState.CANCELLED
