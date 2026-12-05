@@ -92,7 +92,7 @@ def test_both_containers_are_created_with_the_full_set_of_restrictions(
         assert after(args, "--user") == [f"{os.getuid()}:{os.getgid()}"]
         assert os.getuid() != 0
         tmpfs = after(args, "--tmpfs")
-        assert "/tmp:rw,nosuid,nodev,exec,mode=1777,size=2g" in tmpfs
+        assert "/tmp:rw,nosuid,nodev,exec,mode=1777,size=3g" in tmpfs
         assert any(entry.endswith("size=256m") for entry in tmpfs)
         assert after(args, "--workdir") == ["/work"]
 

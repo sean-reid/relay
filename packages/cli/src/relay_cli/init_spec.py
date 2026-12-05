@@ -10,7 +10,7 @@ import yaml
 from pydantic import Field, field_validator, model_validator
 
 from relay_domain.base import Contract
-from relay_domain.environments import GENERIC, GO, LEAN, SHELL
+from relay_domain.environments import GENERIC, GO, LEAN, RUST, SHELL
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import Publication, TaskKind
@@ -30,6 +30,7 @@ DOCUMENT_SUFFIXES_LONGEST = max(len(name) for name in DOCUMENT_SUFFIXES)
 MARKDOWN = (".md", ".markdown")
 BUILD_SECONDS = 600
 CHECK_SECONDS = 900
+VERIFY_SECONDS = 1500
 
 
 class Tier(StrEnum):
@@ -55,15 +56,21 @@ def environment(kind: TaskKind) -> str:
     return LEAN if kind is TaskKind.LEAN_PROOF else SHELL
 
 
+LANGUAGE_ENVIRONMENTS = {"go": GO, "rust": RUST}
+
+
 def task_environment(task: "TaskSpec") -> str:
-    if task.language == "go":
-        return GO
+    if task.language is not None:
+        return LANGUAGE_ENVIRONMENTS[task.language]
     return GENERIC if task.document is not None else environment(task.kind)
 
 
 def check_environment(spec: "HandoffSpec", check_id: str) -> str:
-    """The environment a listed check runs in: Go when a Go task names it, else the shell one."""
-    return GO if any(t.language == "go" and check_id in t.checks for t in spec.tasks) else SHELL
+    """The environment a listed check runs in: its tasks' language, else the shell one."""
+    for task in spec.tasks:
+        if task.language is not None and check_id in task.checks:
+            return LANGUAGE_ENVIRONMENTS[task.language]
+    return SHELL
 
 
 class CheckSpec(Contract):
@@ -171,13 +178,19 @@ class TaskSpec(Contract):
     proof_file: RelativePath | None = None
     theorem: str | None = Field(default=None, pattern=r"^\S+$")
     build_timeout_seconds: int = Field(default=BUILD_SECONDS, ge=1, le=6 * 3600)
-    check_timeout_seconds: int = Field(default=CHECK_SECONDS, ge=1, le=6 * 3600)
+    check_timeout_seconds: int | None = Field(default=None, ge=1, le=6 * 3600)
     tier: Tier = Tier.SMALL
     budget_usd: Usd | None = None
     depends_on: tuple[Slug, ...] = ()
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
-    language: Literal["go"] | None = None
+    language: Literal["go", "rust"] | None = None
+
+    @property
+    def check_seconds(self) -> int:
+        if self.check_timeout_seconds is not None:
+            return self.check_timeout_seconds
+        return VERIFY_SECONDS if self.kind is TaskKind.LEAN_PROOF else CHECK_SECONDS
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
@@ -316,9 +329,7 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
     for check in spec.checks:
         users = {task.language for task in spec.tasks if check.id in task.checks}
         if len(users) > 1:
-            problems.append(
-                f"check {check.id} is named by Go tasks and by tasks in other languages"
-            )
+            problems.append(f"check {check.id} is named by tasks of different languages")
     for task in spec.tasks:
         problems += [
             f"task {task.id} depends on the unknown task {name}"

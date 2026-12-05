@@ -272,7 +272,8 @@ def build() -> int:
 
 
 def _nanoda(export: Path, allowed: list[str], config: Path, budget: Budget) -> bool:
-    """Whether nanoda accepts `export`. A crash, a refusal and running out of time all say no."""
+    """Whether nanoda accepts `export`. A crash or a refusal says no; running out of time
+    raises BudgetSpentError, since a run cut short has judged nothing."""
     config.write_text(
         json.dumps(
             {
@@ -297,7 +298,7 @@ def _nanoda(export: Path, allowed: list[str], config: Path, budget: Budget) -> b
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
-        return False
+        raise BudgetSpentError from None
 
 
 def _verdict(lines: list[str]) -> None:
@@ -347,7 +348,7 @@ def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget:
     except exportmodel.TooLargeError as error:
         _verdict([f"export={TOO_LARGE[error.what]}"])
         return 0
-    except exportmodel.TrustedSideError:
+    except (exportmodel.TrustedSideError, OSError, MemoryError):
         return EXIT_TRUSTED_UNUSABLE
     except Exception:
         _verdict(["export=malformed"])

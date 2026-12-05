@@ -127,7 +127,7 @@ def document_checks(task: TaskSpec, plan: Plan) -> list[dict[str, Any]]:
             "version": 1,
             "environment": GENERIC,
             "argv": [PROGRAM, *argv[name]],
-            "timeout_seconds": task.check_timeout_seconds,
+            "timeout_seconds": task.check_seconds,
         }
         if plan.pins:
             item["protected_paths"] = list(plan.pins)

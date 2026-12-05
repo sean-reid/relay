@@ -22,7 +22,9 @@ from relay_cli.init_files import (
     held_out_files,
     inside,
     is_python_project,
+    rust_protected,
     tracked_file,
+    vendors_crates_io,
 )
 from relay_cli.init_lean import (
     held_dir,
@@ -47,7 +49,7 @@ from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
 from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
-from relay_domain.environments import GO
+from relay_domain.environments import GO, RUST
 from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_matches
 from relay_domain.loading import load_yaml
@@ -230,8 +232,11 @@ def _protection(spec: HandoffSpec, repo: Path, warnings: list[str]) -> dict[str,
         if check.protected_paths is not None:
             found[check.id] = check.protected_paths
             continue
-        if check_environment(spec, check.id) == GO:
+        language = check_environment(spec, check.id)
+        if language == GO:
             found[check.id] = go_protected(paths)
+        elif language == RUST:
+            found[check.id] = rust_protected(paths)
         elif check.held_out is not None or is_python_project(paths):
             found[check.id] = default_protected(paths)
         if found.get(check.id):
@@ -239,6 +244,19 @@ def _protection(spec: HandoffSpec, repo: Path, warnings: list[str]) -> dict[str,
             warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
             warnings += _blocked(spec, check.id, found[check.id])
     return found
+
+
+def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:
+    """A warning for each Rust task when the commit gives cargo no vendored source to read."""
+    if vendors_crates_io(repo):
+        return []
+    return [
+        f"task {task.id} runs in rust@1.100, but .cargo/config.toml at the pinned commit does not "
+        "replace crates-io with a vendor directory, so cargo cannot find a dependency offline "
+        "and the worker cannot add the file"
+        for task in spec.tasks
+        if task.language == "rust"
+    ]
 
 
 def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
@@ -413,6 +431,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
 
     project = spec.project_id or slug(repository.split("/")[1])
     protection = _protection(spec, repo, result.warnings)
+    result.warnings += _vendoring(spec, repo)
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project)).encode(),
         ACCEPTANCE_FILE: _json(_acceptance(spec, protection, statements, documents)).encode(),

@@ -10,6 +10,7 @@ from itertools import pairwise
 from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed
 from relay_controller.held_out import try_matches
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.environments import RUST
 
 REASON_CHARS = 200
 PYTEST_FAILED = 1
@@ -18,6 +19,9 @@ NO_TEST_RAN = re.compile(
     rb"no tests ran|collected 0 items|no tests collected|Ran 0 tests|no test files|"
     rb"running 0 tests"
 )
+TESTS_RAN = re.compile(rb"running [1-9]\d* tests?")
+CARGO_FAILED = 101
+CARGO_TEST_FAILED = re.compile(rb"^test result: FAILED|^test .+ \.\.\. FAILED", re.MULTILINE)
 PYTEST_SHAPED = re.compile(rb"collected \d+ items?|\b\d+ (?:passed|failed|errors?)\b")
 PYTEST_FAILURE = re.compile(rb"^FAILED |\b[1-9]\d* failed\b", re.MULTILINE)
 PYTEST_BROKEN = re.compile(
@@ -102,6 +106,62 @@ def _verdict(
     return Verdict(kind, status, clipped(reason), caution)
 
 
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+SEPARATORS = frozenset({"&&", "||", ";", "|", "&"})
+
+
+def _command_programs(words: list[str]) -> list[str]:
+    """The basename of the program a command starts, past NAME=VALUE words and through `env`."""
+    rest = list(words)
+    while rest and (ASSIGNMENT.match(rest[0]) or rest[0].startswith("-")):
+        rest.pop(0)
+    if not rest:
+        return []
+    if os.path.basename(rest[0]) == "env":
+        return [os.path.basename(rest[0]), *_command_programs(rest[1:])]
+    return [os.path.basename(rest[0])]
+
+
+def _programs(argv: tuple[str, ...]) -> list[str]:
+    """The programs in command position: argv[0], what `env` runs, and the first word of each
+    command in an `sh -c` script. An argument is never a command."""
+    found = _command_programs(list(argv))
+    if argv and os.path.basename(argv[0]) in SHELLS and "-c" in argv:
+        try:
+            lexer = shlex.shlex(argv[argv.index("-c") + 1], posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except (IndexError, ValueError):
+            return found
+        command: list[str] = []
+        for token in [*tokens, ";"]:
+            if token in SEPARATORS:
+                found += _command_programs(command)
+                command = []
+            else:
+                command.append(token)
+    return found
+
+
+def _is_cargo(definition: CheckDefinition) -> bool:
+    """Whether the check is cargo's, whose "0 passed; 3 failed" lines only look like pytest's.
+
+    A check pytest runs never is. Every other check in the Rust environment is; elsewhere cargo
+    must be in command position, as the program, after `env`, or at the start of a command in an
+    `sh -c` script.
+    """
+    if is_pytest(definition.argv):
+        return False
+    if definition.environment == RUST:
+        return True
+    return "cargo" in _programs(definition.argv)
+
+
+def _cargo_failure(definition: CheckDefinition, status: int | None) -> bool:
+    """Whether cargo exited with the status it uses for a failed test or build."""
+    return status == CARGO_FAILED and _is_cargo(definition)
+
+
 def _wrong_status(status: int | None) -> str | None:
     if status in CANNOT_RUN:
         return f"exit status {status}: the command could not run"
@@ -145,10 +205,11 @@ def classify(
         return _verdict(Kind.WRONG_REASON, definition, status, MEMORY_KILLED)
     if (problem := _wrong_status(status)) is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, problem)
-    pytest = is_pytest(definition.argv) or PYTEST_SHAPED.search(output) is not None
+    cargo = _is_cargo(definition)
+    pytest = is_pytest(definition.argv) or (not cargo and PYTEST_SHAPED.search(output) is not None)
     found = None
     wrong = None
-    if NO_TEST_RAN.search(output):
+    if NO_TEST_RAN.search(output) and not (cargo and TESTS_RAN.search(output)):
         wrong = "the output shows no test ran"
     elif pytest:
         wrong = _pytest_problem(status, output)
@@ -161,9 +222,11 @@ def classify(
         found = len(counted[0]) + counted[1]
         if found == 0:
             wrong = "the output never matches the feedback pattern"
+    if wrong is None and cargo and not CARGO_TEST_FAILED.search(output):
+        wrong = "the build did not get as far as running a test"
     if wrong is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, wrong, found)
     caution = None
-    if status != 1 and not pytest:
+    if status != 1 and not pytest and not _cargo_failure(definition, status):
         caution = f"exit status {status} is not 1, so read the output"
     return _verdict(Kind.FAILS, definition, status, executed.detail, found, caution)

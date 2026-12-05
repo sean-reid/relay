@@ -1,0 +1,40 @@
+schema_version: '1.0'
+project_id: repo
+source:
+  repository: OWNER/REPO
+  commit: "1111111111111111111111111111111111111111"
+  target_branch: main
+brief: brief.md
+context: context.json
+policy:
+  project_profile: personal-standard@1
+  autonomy: routine_choices
+  publication: on_request
+  scope_changes: ask_owner
+  theorem_meaning_changes: ask_owner
+budget:
+  total_usd: '3.20'
+  model_usd: '1.20'
+  compute_usd: '0.50'
+  other_usd: '0.50'
+  verification_model_reserve_usd: '0.20'
+execution:
+  max_parallel_tasks: 1
+  deadline_hours: 168
+tasks:
+- id: toy
+  kind: code
+  environment: rust@1.100
+  goal: Make total and shout behave as their tests say.
+  writable_paths:
+  - src/**
+  model_budget_usd: '1.00'
+  route_policy: small-code@1
+  acceptance_checks:
+  - unit
+  - held
+acceptance:
+  checks_manifest: acceptance.json
+  require_all_tasks: true
+  require_integrated_candidate_checks: true
+  require_complete_audit: true

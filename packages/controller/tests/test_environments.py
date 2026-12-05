@@ -104,8 +104,8 @@ def test_the_lean_environment_gives_the_agent_the_same_home_as_the_shell_one() -
     assert environment("lean@4.36.0").home_size == environment("shell@project").home_size
 
 
-def test_the_lean_verify_scratch_is_a_memory_backed_tmp_of_two_gigabytes() -> None:
-    assert environment("lean@4.36.0").tmp_size == "2g"
+def test_the_lean_verify_scratch_is_a_memory_backed_tmp_of_three_gigabytes() -> None:
+    assert environment("lean@4.36.0").tmp_size == "3g"
     assert environment("lean@4.36.0").memory == "10g"
 
 
@@ -198,6 +198,51 @@ def test_the_go_image_fetches_one_release_by_exact_url_and_checks_a_hash_for_eac
     assert 'echo "${sum}  /tmp/go.tar.gz" | sha256sum -c -' in text
     assert text.count("apt-get") == 0
     assert "Go 1.27.4" in environment("go@1.27").note
+
+
+def test_the_rust_environment_has_its_own_image_and_limits_that_fit_a_cold_build() -> None:
+    rust = environment("rust@1.100")
+    assert rust.image_dir == IMAGES / "rust"
+    assert (rust.memory, rust.tmp_size, rust.home_size) == ("3g", "1g", "256m")
+    assert rust.build_seconds == environment("go@1.27").build_seconds == 1800
+    assert dict(rust.env) == {
+        "CARGO_HOME": "/home/sandbox/.cargo",
+        "CARGO_NET_OFFLINE": "true",
+        "CARGO_TARGET_DIR": "/tmp/target",
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_BUILD_JOBS": "2",
+    }
+    assert environment_problem("rust@1.100", "task t") is None
+    assert environment_problem("rust@1.100", "task t", lean=True) == (
+        "task t needs a Lean environment, not rust@1.100"
+    )
+
+
+def test_the_rust_image_pins_what_the_python_image_pins() -> None:
+    def lines(name: str, *patterns: str) -> list[str]:
+        text = (IMAGES / name / "Dockerfile").read_text()
+        return [found.group(0) for p in patterns for found in re.finditer(p, text, re.MULTILINE)]
+
+    same = (r"^FROM [^\n]*", r"claude-agent-sdk==[0-9.]+", r"useradd[^\n]*", r"^USER .*")
+    assert lines("rust", *same) == lines("python", *same)
+    assert lines("rust", r"^WORKDIR .*") == lines("python", r"^WORKDIR .*")
+
+
+def test_the_rust_image_fetches_one_release_by_exact_url_and_checks_a_hash_for_each_architecture() -> (
+    None
+):
+    text = (IMAGES / "rust" / "Dockerfile").read_text()
+    sums = dict(re.findall(r"(amd64|arm64)\) arch=\w+; sum=([0-9a-f]{64}) ;;", text))
+    assert sorted(sums) == ["amd64", "arm64"]
+    assert sums["amd64"] != sums["arm64"]
+    assert text.count("https://") == 1
+    assert 'name="rust-1.100.1-${arch}-unknown-linux-gnu"' in text
+    assert '"https://static.rust-lang.org/dist/${name}.tar.xz"' in text
+    assert 'echo "${sum}  /tmp/rust.tar.xz" | sha256sum -c -' in text
+    assert "rm -rf /tmp/rust /tmp/rust.tar.xz" in text
+    assert "rustc,cargo,rust-std-${arch}-unknown-linux-gnu,rustfmt-preview,clippy-preview" in text
+    assert "apt-get install --yes --no-install-recommends gcc libc6-dev" in text
+    assert "Rust 1.100.1" in environment("rust@1.100").note
 
 
 def test_the_generic_tag_follows_relay_doc(tmp_path: Path) -> None:
@@ -293,6 +338,13 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     generic = environment("generic@1").note
     lean = environment("lean@4.36.0").note
     go = environment("go@1.27").note
+    rust = environment("rust@1.100").note
+    assert "cargo build" in rust
+    assert "cargo test" in rust
+    assert "dependencies must already be in vendor/" in rust
+    assert "target goes in /tmp/target" in rust
+    assert "building into target/ in the tree throws the whole attempt away" in rust
+    assert "pytest" not in rust
     assert "go build ./..." in go
     assert "go test ./..." in go
     assert "dependencies must already be in vendor/" in go
