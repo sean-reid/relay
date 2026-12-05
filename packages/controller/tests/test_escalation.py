@@ -491,6 +491,22 @@ def test_a_worker_that_keeps_asking_fails_without_escalating(scene: Callable[...
     assert "the worker asked 2 times" in run.task().blocker
 
 
+def test_the_ask_limit_counts_each_tier_on_its_own(scene: Callable[..., Scene]) -> None:
+    run = scene(limit=2)
+    script = altered(api=(ASK, ASK, GAVE_UP, GAVE_UP, ASK, API_OK))
+    carried = run.carry(script)
+    for _ in range(3):
+        assert carried.state is RunState.NEEDS_INPUT
+        run.store.answer_question(
+            run.store.questions(run.run_id)[-1], "Keep going", OWNER, run.clock()
+        )
+        carried = run.carry(script)
+    assert carried.state is RunState.PUBLISHING
+    task = run.task()
+    assert (task.state, task.rung) == (TaskState.ACCEPTED, 1)
+    assert [a.rung for a in run.attempts()] == [0, 0, 0, 0, 1, 1]
+
+
 def test_crashes_and_infrastructure_failures_never_escalate(scene: Callable[..., Scene]) -> None:
     run = scene(max_infrastructure_retries=1)
     crash = Step(crash=True)
