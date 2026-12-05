@@ -69,7 +69,7 @@ def test_a_route_that_does_not_exist_fails_the_task_at_the_second_attempt_with_o
 
 def _gateway_then(
     machine: Machine,
-    steps: list[tuple[tuple[int, str] | None, int]],
+    steps: list[tuple[tuple[Any, ...] | None, int]],
     session: dict[str, Any],
     status: int | None = 1,
 ) -> ScriptedSandbox:
@@ -158,24 +158,60 @@ def test_a_request_the_provider_refuses_as_malformed_fails_the_task_at_the_secon
     assert [n["reason"] for n in _notices(machine)] == [REPEATED_REASON]
 
 
-def test_a_provider_with_no_balance_is_waited_out(
+BALANCE = (
+    400,
+    "invalid_request_error",
+    "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing.",
+)
+
+
+def test_a_provider_that_answers_the_balance_is_too_low_is_waited_out(
     machine: Machine, submit: Callable[..., str]
 ) -> None:
     run_id = submit("one")
-    machine.sandbox = ScriptedSandbox(
-        _session(400, ["ResultError: Credit balance is too low"], reply_error="billing_error")
+    machine.sandbox = _gateway_then(
+        machine, [(BALANCE, 1)], ENDED | {"errors": ["ResultError: Credit balance is too low"]}
     )
     for _ in range(10):
         _cycle(machine)
         assert _task(machine, run_id).state is TaskState.READY
-    assert all(a.detail.startswith(CUT_OFF) for a in machine.store.attempts(run_id, "api"))
+    attempts = machine.store.attempts(run_id, "api")
+    assert all(a.detail.startswith(f"{CUT_OFF}the provider's balance is too low") for a in attempts)
+    assert {n["reason"] for n in _notices(machine)} == {NOTICE_REASON}
 
 
-def test_an_attempt_that_ran_past_its_time_limit_is_a_counted_failed_attempt(
+@pytest.mark.parametrize("requests", [0, 1])
+def test_a_session_that_claims_a_billing_error_the_gateway_never_saw_is_bounded(
+    machine: Machine, submit: Callable[..., str], requests: int
+) -> None:
+    run_id = submit("one")
+    forged = ENDED | {"api_error_status": 400, "reply_error": "billing_error"}
+    machine.sandbox = _gateway_then(machine, [(None, 1)] * requests, forged)
+    for _ in range(2):
+        _cycle(machine)
+    task = _task(machine, run_id)
+    assert task.state is TaskState.FAILED
+    assert [n["reason"] for n in _notices(machine)] == [REPEATED_REASON]
+    assert not any(a.detail.startswith(CUT_OFF) for a in machine.store.attempts(run_id, "api"))
+
+
+def test_a_balance_that_the_provider_restored_before_the_failure_is_bounded(
     machine: Machine, submit: Callable[..., str]
 ) -> None:
     run_id = submit("one")
-    machine.sandbox = ScriptedSandbox(lambda tree, out: None)
+    machine.sandbox = _gateway_then(
+        machine, [(BALANCE, 1), (None, 1)], ENDED | {"api_error_status": 400}
+    )
+    for _ in range(2):
+        _cycle(machine)
+    assert _task(machine, run_id).state is TaskState.FAILED
+
+
+def test_an_attempt_the_provider_answered_that_ran_past_its_time_limit_is_a_counted_failure(
+    machine: Machine, submit: Callable[..., str]
+) -> None:
+    run_id = submit("one")
+    machine.sandbox = _gateway_then(machine, [(None, 1)], {}, status=None)
     for _ in range(2):
         _cycle(machine)
     attempts = machine.store.attempts(run_id, "api")
@@ -189,11 +225,25 @@ def test_an_attempt_that_ran_past_its_time_limit_is_a_counted_failed_attempt(
     )
 
 
+def test_an_attempt_that_made_no_request_and_ran_past_its_time_limit_is_a_bounded_crash(
+    machine: Machine, submit: Callable[..., str]
+) -> None:
+    run_id = submit("one")
+    machine.sandbox = ScriptedSandbox(lambda tree, out: None)
+    for _ in range(2):
+        _cycle(machine)
+    attempts = machine.store.attempts(run_id, "api")
+    assert {a.state for a in attempts} == {AttemptState.CRASHED}
+    assert all("was killed after" in a.detail for a in attempts)
+    assert not any(a.detail.startswith(CUT_OFF) for a in attempts)
+    assert _task(machine, run_id).state is TaskState.FAILED
+
+
 def test_an_attempt_that_ran_past_its_time_limit_while_the_provider_was_away_is_waited_out(
     machine: Machine, submit: Callable[..., str]
 ) -> None:
     run_id = submit("one")
-    steps: list[tuple[tuple[int, str] | None, int]] = [((529, "overloaded_error"), 1)]
+    steps: list[tuple[tuple[Any, ...] | None, int]] = [((529, "overloaded_error"), 1)]
     machine.sandbox = _gateway_then(machine, steps, {}, status=None)
     for _ in range(5):
         _cycle(machine)

@@ -1,5 +1,6 @@
 """The provider probe and the hold it drives, alone and through the loop against the fake provider."""
 
+import json
 import logging
 import socket
 import threading
@@ -11,7 +12,8 @@ from typing import Any
 
 import pytest
 from loop_cycles import cycles, mid_machine, mid_submitter, notices, questions
-from loop_harness import KEY, Machine, states
+from loop_harness import KEY, Machine, ask, states
+from scripted import ScriptedSandbox
 
 from relay_controller.holds import Hold
 from relay_controller.notices import Notice
@@ -339,3 +341,40 @@ def test_a_healthy_provider_is_never_probed(machine: Machine, three: tuple[str, 
     assert machine.fake.sent("/v1/models") == []
     assert states(machine, *three) == [RunState.PUBLISHING] * 3
     assert len(machine.clock.slept) == 20
+
+
+def _ending_badly_after(machine: Machine, *failing: tuple[int, str] | None) -> ScriptedSandbox:
+    """A sandbox that asks the gateway once per entry, the provider failing as the entry says
+    (None for answering), and then ends with an error and no result."""
+
+    def behave(tree: Path, out: Path) -> int | None:
+        call = machine.sandbox.calls[-1]
+        assigned = json.loads(call["files"]["assignment.json"])
+        base = f"http://127.0.0.1:{call['gateway_port']}"
+        for step in failing:
+            machine.fake.failing = step
+            ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"], 1000, assigned["model"])
+        machine.fake.failing = None
+        session = {"turns": 1, "subtype": "success", "is_error": True, "errors": ["failed"]}
+        (out / "session.json").write_text(json.dumps(session))
+        return 1
+
+    return ScriptedSandbox(behave)
+
+
+def test_a_429_the_attempt_got_past_arms_no_hold(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    machine.sandbox = _ending_badly_after(machine, (429, "rate_limit_error"), None)
+    cycles(machine, 4, month_limit_usd=LIMIT)
+    assert machine.worked()
+    assert heard(machine) == []
+    assert machine.fake.sent("/v1/models") == []
+
+
+def test_a_429_that_ended_the_attempt_arms_the_hold(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    machine.sandbox = _ending_badly_after(machine, (429, "rate_limit_error"))
+    cycles(machine, 4, month_limit_usd=LIMIT)
+    assert machine.fake.sent("/v1/models")

@@ -194,6 +194,9 @@ OUTAGES: dict[str, Callable[[int], Exception]] = {
     "connection": lambda n: ConnectionError("connection refused"),
     "disk": lambda n: OSError(errno.ENOSPC, "No space left on device"),
     "descriptors": lambda n: OSError(errno.EMFILE, "Too many open files"),
+    "system descriptors": lambda n: OSError(errno.ENFILE, "Too many open files in system"),
+    "memory": lambda n: OSError(errno.ENOMEM, "Cannot allocate memory"),
+    "try again": lambda n: BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable"),
     "store": lambda n: StoreUnavailableError("the store did not answer"),
     "gateway": lambda n: OutageError(
         "the model provider did not serve the attempt: the gateway refused"
@@ -437,6 +440,11 @@ def test_the_docker_start_failure_differs_from_the_create_failure(
         ("copied 4212 files in 300ms", "copied 4977 files in 450ms"),
         ("used 512MiB of 2048MiB", "used 530MiB of 2048MiB"),
         ("the disk is 97% full", "the disk is 98% full"),
+        ("lost the lock at 10:15:32", "lost the lock at 10:16:41"),
+        ("lost the lock at 9:05", "lost the lock at 10:16"),
+        ("failed at 2026-12-05T10:15:32Z", "failed at 2026-12-05T10:16:41Z"),
+        ("failed at 2026-12-05 10:15:32.481+01:00", "failed at 2026-12-06 00:01:02.004+01:00"),
+        ("copied to /tmp/relay-k3j2h1x9/out", "copied to /tmp/relay-q8w7e6r5/out"),
     ],
 )
 def test_counts_durations_sizes_and_amounts_that_change_leave_the_same_failure(

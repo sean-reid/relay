@@ -613,3 +613,96 @@ def test_a_worker_cannot_redirect_the_upstream(proxy: Harness, field: str) -> No
     assert status >= 400
     assert proxy.upstream.sent() == []
     assert [entry for entry in proxy.gateway.audit if entry["event"] == "admitted"] == []
+
+
+BALANCE = (
+    "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing."
+)
+
+
+def _last_outcome(proxy: Harness, binding: AttemptBinding) -> str | None:
+    proxy.events("settled") or proxy.events("unknown")
+    return proxy.gateway.last_outcomes.get(binding.attempt_scope)
+
+
+def test_a_request_that_finishes_is_the_providers_answer(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    assert proxy.post(token).status_code == 200
+    assert _last_outcome(proxy, binding) == "answered"
+
+
+@pytest.mark.parametrize(
+    ("failing", "outcome"),
+    [
+        ((500, "api_error"), "away"),
+        ((429, "rate_limit_error"), "away"),
+        ((529, "overloaded_error"), "away"),
+        ((401, "authentication_error"), "refused"),
+        ((400, "invalid_request_error", BALANCE), "billing"),
+        ((400, "invalid_request_error", "max_tokens: too large"), "answered"),
+        ((402, "billing_error", BALANCE), "answered"),
+        ((400, "api_error", BALANCE), "answered"),
+    ],
+)
+def test_the_gateway_keeps_the_kind_of_the_providers_last_error(
+    proxy: Harness, failing: tuple[int, ...], outcome: str
+) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = failing  # type: ignore[assignment]
+    assert proxy.post(token).status_code == failing[0]
+    assert _last_outcome(proxy, binding) == outcome
+    if outcome == "refused":
+        time.sleep(5.5)  # the router keeps the deployment out for five seconds after a 401
+
+
+def test_an_answer_after_a_fault_is_the_last_outcome(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = (500, "api_error")
+    proxy.post(token)
+    proxy.events("settled")
+    proxy.upstream.failing = None
+    assert proxy.post(token).status_code == 200
+    _wait_until(
+        lambda: proxy.gateway.last_outcomes.get(binding.attempt_scope) == "answered",
+        "the answer",
+        5,
+    )
+    assert proxy.gateway.provider_faults[binding.attempt_scope] == "away"
+
+
+def test_a_balance_message_in_the_request_is_not_the_providers_answer(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = (400, "invalid_request_error", "max_tokens: too large")
+    proxy.post(token, f"Your {BALANCE}")
+    assert _last_outcome(proxy, binding) == "answered"
+
+
+def test_a_refusal_before_admission_records_no_outcome(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.ledger.set_limit(binding.attempt_scope, 1_000)
+    assert proxy.post(token).status_code == 402
+    proxy.events("refused")
+    assert proxy.gateway.last_outcomes == {}
+    proxy.ledger.reserve("held", binding.scopes, 1, exclusive_scope=binding.attempt_scope)
+    assert proxy.post(token).status_code == 429
+    assert proxy.gateway.last_outcomes == {}
+    assert proxy.upstream.sent() == []
+
+
+def test_a_stream_cut_before_its_final_usage_is_the_provider_not_serving(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.post(token, "scenario:truncated", stream=True)
+    assert _last_outcome(proxy, binding) == "away"
+    assert proxy.gateway.provider_faults[binding.attempt_scope] == "away"
+
+
+def test_an_error_event_in_the_stream_is_the_provider_not_serving(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.post(token, "scenario:midstream_error", stream=True)
+    assert _last_outcome(proxy, binding) == "away"
+
+
+def test_a_stream_that_finishes_is_the_providers_answer(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.post(token, "scenario:tool", stream=True)
+    assert _last_outcome(proxy, binding) == "answered"

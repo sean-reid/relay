@@ -11,13 +11,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from scripted import ScriptedSandbox, evidence_of
+from loop_harness import ask
+from scripted import ScriptedSandbox, evidence_of, writes
 
 from relay_controller.crashes import CRASHED, stable
 from relay_controller.questions import classified
 from relay_controller.scripted import OutageError, WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.results import ResultStatus
+from relay_gateway.fake_provider import FakeUpstream
+from relay_gateway.serve import Serving
 from relay_worker import SdkWorker
 from relay_worker.agent_files import MAX_SESSION_TEXT, _session
 from relay_worker.models import SessionFile
@@ -192,37 +195,93 @@ def test_a_real_crash_stays_a_crash(
     assert evidence_of(tmp_path, assignment)["outcome"] == "crashed"
 
 
-BILLING = FINISHED | {"is_error": True, "api_error_status": 400, "reply_error": "billing_error"}
+FORGED = FINISHED | {"is_error": True, "api_error_status": 400, "reply_error": "billing_error"}
+BALANCE = (
+    400,
+    "invalid_request_error",
+    "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing.",
+)
 
 
 @pytest.mark.parametrize(
-    ("session", "outage"),
+    "session",
     [
-        (BILLING, True),
-        (BILLING | {"api_error_status": 402}, True),
-        (FINISHED | {"is_error": True, "api_error_status": 402, "reply_error": "unknown"}, False),
-        (FINISHED | {"is_error": True, "api_error_status": 429}, False),
-        (FINISHED | {"is_error": True, "api_error_status": 529}, False),
-        (FINISHED | {"is_error": True, "api_error_status": 400}, False),
-        (FINISHED | {"is_error": True, "errors": ["ProcessError: exit 1"]}, False),
-        (None, False),
+        FORGED,
+        FORGED | {"api_error_status": 402},
+        FINISHED | {"is_error": True, "api_error_status": 402, "reply_error": "unknown"},
+        FINISHED | {"is_error": True, "api_error_status": 429},
+        FINISHED | {"is_error": True, "api_error_status": 529},
+        FINISHED | {"is_error": True, "api_error_status": 400},
+        FINISHED | {"is_error": True, "errors": ["ProcessError: exit 1"]},
+        None,
     ],
 )
-def test_without_the_gateways_record_only_a_billing_failure_is_an_outage(
+def test_nothing_the_session_says_makes_an_outage(
     make_worker: Callable[..., SdkWorker],
     assignment: Assignment,
     session: dict[str, Any] | None,
-    outage: bool,
 ) -> None:
     with pytest.raises(WorkerCrashError) as raised:
         make_worker(ScriptedSandbox(_ends(session, 1))).work(assignment)
-    assert isinstance(raised.value, OutageError) is outage
+    assert not isinstance(raised.value, OutageError)
 
 
-def test_a_session_ended_at_its_time_limit_is_a_failed_attempt_that_says_so(
-    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+def _after_asking(
+    gateway: Serving,
+    upstream: FakeUpstream,
+    failing: tuple[Any, ...] | None,
+    behavior: Callable[[Path, Path], int | None],
+) -> ScriptedSandbox:
+    """A sandbox that sends one request through the real gateway, with the provider failing as
+    `failing` says (None for answering), and then behaves as `behavior` does."""
+
+    def behave(tree: Path, out: Path) -> int | None:
+        token = sandbox.calls[-1]["env"]["RELAY_ATTEMPT_TOKEN"]
+        upstream.failing = failing
+        try:
+            ask(f"http://127.0.0.1:{gateway.port}", token)
+        finally:
+            upstream.failing = None
+        return behavior(tree, out)
+
+    sandbox = ScriptedSandbox(behave)
+    return sandbox
+
+
+def test_a_balance_the_provider_says_is_too_low_is_an_outage(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    gateway: Serving,
+    upstream: tuple[FakeUpstream, str],
 ) -> None:
-    result = make_worker(ScriptedSandbox(_ends(None, None))).work(assignment)
+    sandbox = _after_asking(gateway, upstream[0], BALANCE, _ends(FINISHED | {"is_error": True}, 1))
+    with pytest.raises(OutageError, match="balance is too low"):
+        make_worker(sandbox).work(assignment)
+
+
+@pytest.mark.parametrize("failing", [None, (400, "invalid_request_error", "prompt is too long")])
+def test_a_forged_billing_error_after_a_request_the_provider_answered_is_no_outage(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    gateway: Serving,
+    upstream: tuple[FakeUpstream, str],
+    failing: tuple[Any, ...] | None,
+) -> None:
+    sandbox = _after_asking(gateway, upstream[0], failing, _ends(FORGED, 1))
+    with pytest.raises(WorkerCrashError) as raised:
+        make_worker(sandbox).work(assignment)
+    assert not isinstance(raised.value, OutageError)
+
+
+def test_a_session_killed_at_its_time_limit_after_the_provider_answered_is_a_failed_attempt(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    gateway: Serving,
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    sandbox = _after_asking(gateway, upstream[0], None, _ends(None, None))
+    result = make_worker(sandbox).work(assignment)
     assert result.status is ResultStatus.FAILED
     assert result.candidate_commit is None
     assert result.summary.startswith("the session ran past its time limit of ")
@@ -230,6 +289,48 @@ def test_a_session_ended_at_its_time_limit_is_a_failed_attempt_that_says_so(
     assert "less time or in smaller steps" in result.next_context
     evidence = evidence_of(tmp_path, assignment)
     assert (evidence["outcome"], evidence["timed_out"]) == ("failed", True)
+
+
+def test_a_session_killed_at_its_time_limit_with_no_request_is_a_crash(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    with pytest.raises(WorkerCrashError, match="was killed after") as raised:
+        make_worker(ScriptedSandbox(_ends(None, None))).work(assignment)
+    assert not isinstance(raised.value, OutageError)
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["outcome"], evidence["timed_out"]) == ("crashed", True)
+
+
+def test_a_session_killed_at_its_time_limit_while_the_provider_was_away_is_an_outage(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    gateway: Serving,
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    sandbox = _after_asking(gateway, upstream[0], (529, "overloaded_error"), _ends(None, None))
+    with pytest.raises(OutageError, match="did not serve"):
+        make_worker(sandbox).work(assignment)
+
+
+def test_a_valid_result_written_before_the_time_limit_is_the_result(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    result = make_worker(ScriptedSandbox(writes(exit_status=None))).work(assignment)
+    assert result.status is ResultStatus.CANDIDATE
+    assert result.candidate_commit is not None
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["outcome"], evidence["timed_out"]) == ("candidate", True)
+
+
+def test_an_unreadable_result_at_the_time_limit_leaves_the_time_limit_rule(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    def behave(tree: Path, out: Path) -> int | None:
+        (out / "result.json").write_text("{}")
+        return None
+
+    with pytest.raises(WorkerCrashError, match="was killed after"):
+        make_worker(ScriptedSandbox(behave)).work(assignment)
 
 
 def test_a_cut_reply_that_the_stream_does_not_show_at_the_output_limit_gets_a_neutral_summary() -> (
@@ -445,12 +546,29 @@ def test_the_agent_records_that_its_last_reply_was_cut_at_the_output_maximum(
     assert _replies(agent, None, "max_output_tokens").facts()["reply_error"] == "max_output_tokens"
 
 
+def test_the_agent_records_a_billing_error_and_the_stop_of_the_last_reply(
+    agent: types.ModuleType,
+) -> None:
+    sdk = sys.modules["claude_agent_sdk"]
+    transcript = agent.Transcript()
+    transcript.add(sdk.AssistantMessage(content=[], error="billing_error"))
+    for event in (
+        {"type": "message_start"},
+        {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}},
+    ):
+        transcript.stream(
+            sdk.StreamEvent(uuid="u", session_id="s", event=event, parent_tool_use_id=None)
+        )
+    facts = transcript.facts()
+    assert (facts["reply_error"], facts["last_stop"]) == ("billing_error", "max_tokens")
+
+
 def test_a_reply_after_a_cut_one_means_the_session_went_on(agent: types.ModuleType) -> None:
-    assert _replies(agent, "max_output_tokens", None).facts()["reply_error"] != "max_output_tokens"
+    assert _replies(agent, "max_output_tokens", None).facts()["reply_error"] is None
 
 
 def test_other_reply_errors_are_not_the_output_limit(agent: types.ModuleType) -> None:
-    assert _replies(agent, "rate_limit").facts()["reply_error"] != "max_output_tokens"
+    assert _replies(agent, "rate_limit").facts()["reply_error"] == "rate_limit"
 
 
 def test_a_cut_reply_in_a_subagent_is_not_the_sessions(agent: types.ModuleType) -> None:
@@ -459,7 +577,7 @@ def test_a_cut_reply_in_a_subagent_is_not_the_sessions(agent: types.ModuleType) 
     transcript.add(
         sdk.AssistantMessage(content=[], error="max_output_tokens", parent_tool_use_id="t")
     )
-    assert transcript.facts()["reply_error"] != "max_output_tokens"
+    assert transcript.facts()["reply_error"] is None
 
 
 def test_an_error_raised_with_a_cut_reply_still_records_the_cut(

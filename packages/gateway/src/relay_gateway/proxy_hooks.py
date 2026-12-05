@@ -27,6 +27,7 @@ from relay_gateway.usage import UnpricedUsageError, merged_stream_usage, normali
 
 MESSAGES = "anthropic_messages"
 _MAX_OPEN_STREAMS = 1_000
+BALANCE_MESSAGE = "credit balance is too low"
 _STATUS = {"revoked": 401, "model": 403, "concurrent": 429, "binding": 403}
 _PROVIDER_ERROR = re.compile(r"^litellm\.\w+: Anthropic(?:Error|Exception) - (\{.*)$", re.DOTALL)
 
@@ -125,11 +126,40 @@ class RelayHooks(CustomLogger):
         binding = self._open(request_id)
         if binding is None:
             return
-        current().answered(binding.attempt_scope)
+        self._note_success(binding, kwargs, response_obj, observer)
         try:
             self._settle_success(binding, request_id, kwargs, response_obj, observer)
         except Exception as error:
             self._unknown(binding, request_id, f"{type(error).__name__}: {error}")
+
+    def _note_success(
+        self,
+        binding: AttemptBinding,
+        kwargs: Mapping[str, Any],
+        response_obj: Any,
+        observer: StreamObserver | None,
+    ) -> None:
+        """Record the provider's answer as one only if it finished: a stream that ended without
+        its final usage was cut short, which is the provider not serving. A client that went away
+        says nothing about the provider."""
+        metadata = (kwargs.get("litellm_params") or {}).get("metadata") or {}
+        if metadata.get("client_disconnected"):
+            return
+        try:
+            if kwargs.get("stream"):
+                finished = (
+                    observer is not None
+                    and observer.stopped
+                    and merged_stream_usage(observer.events) is not None
+                )
+            else:
+                finished = isinstance(_raw_message(kwargs).get("usage"), Mapping)
+        except Exception:
+            finished = False
+        if finished:
+            current().answered(binding.attempt_scope)
+        else:
+            current().fault(binding.attempt_scope, AWAY)
 
     def _settle_success(
         self,
@@ -200,6 +230,8 @@ class RelayHooks(CustomLogger):
             return
         if (fault := _provider_fault(error)) is not None:
             current().fault(binding.attempt_scope, fault)
+        elif _balance_too_low(error):
+            current().billing(binding.attempt_scope)
         else:
             current().answered(binding.attempt_scope)
         started = observer is not None and bool(observer.events)
@@ -265,8 +297,8 @@ def _provider_fault(error: object) -> str | None:
     return None
 
 
-def _provider_error_type(error: object) -> str | None:
-    """The provider's error type, if the provider itself answered with an error.
+def _provider_envelope(error: object) -> dict[str, Any] | None:
+    """The provider's own error envelope, if the provider itself answered with an error.
 
     LiteLLM drops the response headers of an upstream error. What remains is an API status
     exception whose whole message, after LiteLLM's own prefix, is the provider's error
@@ -300,8 +332,26 @@ def _provider_error_type(error: object) -> str | None:
         return None
     if envelope.get("type") != "error" or not isinstance(envelope.get("error"), dict):
         return None
-    kind = envelope["error"].get("type")
+    return envelope
+
+
+def _provider_error_type(error: object) -> str | None:
+    envelope = _provider_envelope(error)
+    kind = None if envelope is None else envelope["error"].get("type")
     return kind if isinstance(kind, str) else None
+
+
+def _balance_too_low(error: object) -> bool:
+    """Whether the provider answered a 400 whose error message says the credit balance is too
+    low. The provider gives that failure no error code of its own: it is a 400
+    `invalid_request_error`, told apart only by its message, which the provider writes."""
+    envelope = _provider_envelope(error)
+    if envelope is None or getattr(error, "status_code", None) != 400:
+        return False
+    detail = envelope["error"]
+    if detail.get("type") != "invalid_request_error":
+        return False
+    return BALANCE_MESSAGE in str(detail.get("message", "")).lower()
 
 
 hooks = RelayHooks()

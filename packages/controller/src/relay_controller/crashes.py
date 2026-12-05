@@ -23,6 +23,10 @@ QUOTE_CHARS = 300
 UNITS = r"seconds?|secs?|ms|milliseconds?|minutes?|hours?|bytes|[KMG]i?B|tokens?"
 _AMOUNT = re.compile(r"\$\d[\d.,]*")
 _NUMBER = re.compile(rf"(?<![\w.$])(\d+(?:[.,]\d+)*)(?:(%|[A-Za-z]+)|\s(?:{UNITS})\b)?")
+_STAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
+)
+_CLOCK = re.compile(r"(?<![\w:.])\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![\w:])")
 _CLASS_NAME = re.compile(r"\b[A-Z]\w*(?:Error|Exception):\s*")
 
 
@@ -56,9 +60,11 @@ def _number(found: re.Match[str]) -> str:
 
 def stable(detail: str) -> str:
     """The detail without what changes between two crashes of the same cause: ids, paths of
-    temporary directories, timestamps, amounts, durations, sizes and counts. A number of one to
-    three digits stays, since a status of 1 and a status of 137 are different failures."""
-    text = _NUMBER.sub(_number, _AMOUNT.sub("$_", detail))
+    temporary directories, dates and clock times, amounts, durations, sizes and counts. A number
+    of one to three digits stays, since a status of 1 and a status of 137 are different
+    failures."""
+    text = _CLOCK.sub("_", _STAMP.sub("_", detail))
+    text = _NUMBER.sub(_number, _AMOUNT.sub("$_", text))
     return " ".join("_" if _opaque(word) else word for word in text.split())
 
 

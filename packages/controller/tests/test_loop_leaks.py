@@ -27,7 +27,7 @@ from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
-from relay_domain.states import RunState
+from relay_domain.states import RunState, TaskState
 from relay_store.local import RUN_RECORD_FILE
 
 QUESTION = "LEAK-the-question-text"
@@ -128,7 +128,9 @@ def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
     assert outage in {
         message.key.split("/")[1] for message in about(channel, Kind.TASK_INFRASTRUCTURE)
     }
-    assert shop.state(flaky) is RunState.FAILED or shop.state(flaky) is RunState.INCOMPLETE
+    failed = [t for t in shop.records.tasks(flaky) if t.state is TaskState.FAILED]
+    assert failed
+    assert all(CRASH in task.blocker for task in failed)
     for message in channel.sent:
         text = " ".join(str(value) for value in dataclasses.asdict(message).values())
         assert not [secret for secret in SECRETS if secret in text]

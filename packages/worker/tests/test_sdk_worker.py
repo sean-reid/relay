@@ -181,6 +181,7 @@ def _timed_out(tree: Path, out: Path) -> int | None:
         (_not_json, "result.json is invalid"),
         (_a_link, "result.json is missing"),
         (_non_zero, "status 3: credit balance too low"),
+        (_timed_out, "killed after 3300 seconds"),
     ],
 )
 def test_a_missing_bad_or_failed_run_is_a_crash_and_the_credential_is_revoked(
@@ -199,22 +200,6 @@ def test_a_missing_bad_or_failed_run_is_a_crash_and_the_credential_is_revoked(
     assert evidence["outcome"] == "crashed"
     assert message in evidence["detail"]
     assert evidence["commit"] is None
-
-
-def test_a_run_past_its_time_limit_is_a_failed_attempt_and_the_credential_is_revoked(
-    make_worker: Callable[..., SdkWorker],
-    gateway: Serving,
-    assignment: Assignment,
-    tmp_path: Path,
-) -> None:
-    sandbox = ScriptedSandbox(_timed_out)
-    result = make_worker(sandbox).work(assignment)
-    assert result.status is ResultStatus.FAILED
-    assert revoked(gateway, sandbox)
-    evidence = evidence_of(tmp_path, assignment)
-    assert evidence["outcome"] == "failed"
-    assert evidence["detail"] == "the session ran past its time limit of 3300 seconds and was ended"
-    assert (evidence["timed_out"], evidence["commit"]) == (True, None)
 
 
 def test_a_failed_commit_is_a_crash_and_the_credential_is_revoked(

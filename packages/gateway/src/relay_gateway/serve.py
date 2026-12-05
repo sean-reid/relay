@@ -139,7 +139,8 @@ class Serving:
 
     def provider_outcome(self, attempt_scope: str) -> str | None:
         """What the provider's latest answer to the attempt was: `away` or `refused` when it was
-        a fault, `answered` when it was not, None when the attempt got none."""
+        a fault, `billing` when it said the balance is too low, `answered` when it was neither, None
+        when the attempt got none."""
         return self.gateway.last_outcomes.get(attempt_scope)
 
     def spent(self, binding: AttemptBinding) -> Spent:

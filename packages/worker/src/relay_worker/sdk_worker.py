@@ -31,7 +31,7 @@ from relay_domain.routes import (
 from relay_domain.scopes import budget_words
 from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
-from relay_gateway.runtime import AWAY, REFUSED
+from relay_gateway.runtime import ANSWERED, AWAY, BILLING, REFUSED
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
 from relay_worker.agent_files import _report, _session
@@ -46,7 +46,6 @@ from relay_worker.models import (
     encode_evidence,
 )
 from relay_worker.no_result import (
-    BILLING_ERROR,
     cut_at_a_limit,
     ended_without_result,
     failure,
@@ -268,7 +267,10 @@ class SdkWorker:
             result = _out_of_funds(refusal, binding)
             earlier = f"; the attempt had also failed: {facts['detail']}" if failure else ""
             facts |= {"outcome": "out_of_funds", "detail": result.summary + earlier, "commit": None}
-        elif isinstance(failure, TimedOutError) and not self._not_serving(binding):
+        elif (
+            isinstance(failure, TimedOutError)
+            and self._gateway.provider_outcome(binding.attempt_scope) == ANSWERED
+        ):
             result = self._timed_out()
             facts |= {"outcome": "failed", "detail": result.summary, "commit": None}
             failure = None
@@ -280,17 +282,16 @@ class SdkWorker:
                 facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         self._record(assignment, route, stem, facts)
         if result is None:
-            if isinstance(failure, AgentRunError) and self._not_serving(binding):
-                raise OutageError(f"the model provider did not serve the attempt: {failure}")
+            if isinstance(failure, AgentRunError):
+                outcome = self._gateway.provider_outcome(binding.attempt_scope)
+                if outcome == BILLING:
+                    raise OutageError(
+                        f"the provider's balance is too low to serve the attempt: {failure}"
+                    )
+                if outcome in (AWAY, REFUSED):
+                    raise OutageError(f"the model provider did not serve the attempt: {failure}")
             raise failure or RuntimeError("the attempt produced no result")
         return result
-
-    def _not_serving(self, binding: AttemptBinding) -> bool:
-        """Whether the provider's latest answer to the attempt, in the gateway's record, was a
-        fault: no answer, a 429 or a 5xx, or a refused key. A request that got through after a
-        fault means the fault passed."""
-        outcome = self._gateway.provider_outcome(binding.attempt_scope)
-        return outcome in (AWAY, REFUSED)
 
     def _timed_out(self) -> TaskResult:
         return TaskResult(
@@ -358,6 +359,9 @@ class SdkWorker:
                     "output_limit_responses": session.output_limit_responses,
                 }
             if status is None:
+                if os.path.lexists(out / "result.json"):
+                    with suppress(WorkerCrashError):
+                        return _report(out)
                 raise TimedOutError(f"the agent was killed after {self._timeout} seconds")
             if session is not None and not os.path.lexists(out / "result.json"):
                 if cut_at_a_limit(status, session):
@@ -369,10 +373,6 @@ class SdkWorker:
                     return failure(session)
             if status != 0:
                 why = f": {'; '.join(session.errors)}" if session and session.errors else ""
-                if session is not None and session.reply_error == BILLING_ERROR:
-                    raise OutageError(
-                        f"the provider's balance is too low to serve the attempt{why}"
-                    )
                 raise AgentRunError(f"the agent exited with status {status}{why}")
             return _report(out)
 

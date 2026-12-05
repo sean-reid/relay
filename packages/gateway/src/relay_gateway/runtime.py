@@ -14,6 +14,7 @@ from relay_gateway.pricing import PriceCatalog
 REFUSED = "refused"
 AWAY = "away"
 ANSWERED = "answered"
+BILLING = "billing"
 TokenCounter = Callable[[Mapping[str, Any], tuple[str, ...]], Awaitable[int]]
 
 
@@ -63,6 +64,11 @@ class Gateway:
         """Keep that the provider's latest answer to an attempt was no fault: a success or an
         error that is the request's own."""
         self.last_outcomes[attempt] = ANSWERED
+
+    def billing(self, attempt: str) -> None:
+        """Keep that the provider's latest answer to an attempt said the account's credit balance
+        is too low."""
+        self.last_outcomes[attempt] = BILLING
 
     def revoke(self, attempt_scope: str) -> None:
         """Cancel or fence an attempt: no new admissions and no valid credential."""

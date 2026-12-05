@@ -12,7 +12,6 @@ NEXT_TIME = (
 )
 OUTPUT_LIMIT_ERROR = "max_output_tokens"
 OUTPUT_LIMIT_STOP = "max_tokens"
-BILLING_ERROR = "billing_error"
 SMALLER_STEPS = (
     "A single reply was too long and was cut off. Work in smaller steps: put each part in a "
     "file as you go, and keep every reply well under the output limit."
