@@ -93,7 +93,8 @@ class SessionFile(Contract):
     api_error_status: int | None = None
     responses: int | None = None
     output_limit_responses: int | None = None
-    output_limit_error: bool | None = None
+    reply_error: str | None = None
+    last_stop: str | None = None
     text: str = ""
     turns: int | None = None
     total_cost_usd: float | None = None

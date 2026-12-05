@@ -71,7 +71,12 @@ def test_a_killed_attempt_is_an_infrastructure_retry(
     assert {a.failure_category for a in attempts} == {FailureCategory.INFRASTRUCTURE}
 
 
-CUT = SESSION | {"is_error": True, "errors": ["the reply was cut off"], "output_limit_error": True}
+CUT = SESSION | {
+    "is_error": True,
+    "errors": ["the reply was cut off"],
+    "reply_error": "max_output_tokens",
+    "last_stop": "max_tokens",
+}
 
 
 def test_a_cut_reply_is_a_counted_failed_attempt_and_its_feedback_reaches_the_next(

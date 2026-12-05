@@ -39,7 +39,7 @@ class FakeUpstream:
         self.requests: list[dict[str, Any]] = []
         self.disconnects = 0
         self.responder: Responder | None = None
-        self.failing: tuple[int, str] | None = None
+        self.failing: tuple[int, str] | tuple[int, str, str] | None = None
         self._serial = 0
         self.app = Starlette(
             routes=[
@@ -68,8 +68,9 @@ class FakeUpstream:
         """The error answer every route gives while `failing` holds a status and error type."""
         if self.failing is None:
             return None
-        status, kind = self.failing
-        error = {"type": "error", "error": {"type": kind, "message": "failing"}}
+        status, kind, *message = self.failing
+        said = message[0] if message else "failing"
+        error = {"type": "error", "error": {"type": kind, "message": said}}
         return JSONResponse(error, status_code=status)
 
     async def _models(self, request: Request) -> Response:

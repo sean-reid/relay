@@ -6,12 +6,14 @@ import json
 import sys
 import types
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from scripted import ScriptedSandbox, evidence_of
 
+from relay_controller.crashes import CRASHED, stable
 from relay_controller.questions import classified
 from relay_controller.scripted import OutageError, WorkerCrashError
 from relay_controller.worker import Assignment
@@ -21,8 +23,9 @@ from relay_worker.agent_files import MAX_SESSION_TEXT, _session
 from relay_worker.models import SessionFile
 from relay_worker.no_result import (
     NEXT_TIME,
+    SMALL_CONTEXT,
     SMALLER_STEPS,
-    cut_at_output_limit,
+    cut_at_a_limit,
     ended_without_result,
     over_the_limit,
     reason,
@@ -171,7 +174,6 @@ def test_exit_one_with_a_result_file_present_is_a_crash(
     ("session", "status", "message"),
     [
         (None, 1, "status 1"),
-        (None, None, "killed after"),
         ({"errors": ["ProcessError: the CLI exited"]}, 1, "status 1: ProcessError"),
         (FINISHED | {"is_error": True, "api_error_status": 529}, 1, "status 1"),
         (FINISHED, 137, "status 137"),
@@ -190,29 +192,62 @@ def test_a_real_crash_stays_a_crash(
     assert evidence_of(tmp_path, assignment)["outcome"] == "crashed"
 
 
+BILLING = FINISHED | {"is_error": True, "api_error_status": 400, "reply_error": "billing_error"}
+
+
 @pytest.mark.parametrize(
-    ("session", "status", "outage"),
+    ("session", "outage"),
     [
-        (FINISHED | {"is_error": True, "api_error_status": 429}, 1, True),
-        (FINISHED | {"is_error": True, "api_error_status": 500}, 1, True),
-        (FINISHED | {"is_error": True, "api_error_status": 529}, 1, True),
-        (FINISHED | {"is_error": True, "api_error_status": 400}, 1, False),
-        (FINISHED | {"is_error": True, "api_error_status": 404}, 1, False),
-        (FINISHED | {"is_error": True, "errors": ["ProcessError: exit 1"]}, 1, False),
-        (None, 1, False),
-        (None, None, True),
+        (BILLING, True),
+        (BILLING | {"api_error_status": 402}, True),
+        (FINISHED | {"is_error": True, "api_error_status": 402, "reply_error": "unknown"}, False),
+        (FINISHED | {"is_error": True, "api_error_status": 429}, False),
+        (FINISHED | {"is_error": True, "api_error_status": 529}, False),
+        (FINISHED | {"is_error": True, "api_error_status": 400}, False),
+        (FINISHED | {"is_error": True, "errors": ["ProcessError: exit 1"]}, False),
+        (None, False),
     ],
 )
-def test_a_crash_is_an_outage_only_when_the_provider_or_a_timeout_caused_it(
+def test_without_the_gateways_record_only_a_billing_failure_is_an_outage(
     make_worker: Callable[..., SdkWorker],
     assignment: Assignment,
     session: dict[str, Any] | None,
-    status: int | None,
     outage: bool,
 ) -> None:
     with pytest.raises(WorkerCrashError) as raised:
-        make_worker(ScriptedSandbox(_ends(session, status))).work(assignment)
+        make_worker(ScriptedSandbox(_ends(session, 1))).work(assignment)
     assert isinstance(raised.value, OutageError) is outage
+
+
+def test_a_session_ended_at_its_time_limit_is_a_failed_attempt_that_says_so(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    result = make_worker(ScriptedSandbox(_ends(None, None))).work(assignment)
+    assert result.status is ResultStatus.FAILED
+    assert result.candidate_commit is None
+    assert result.summary.startswith("the session ran past its time limit of ")
+    assert result.summary.endswith(" seconds and was ended")
+    assert "less time or in smaller steps" in result.next_context
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["outcome"], evidence["timed_out"]) == ("failed", True)
+
+
+def test_a_cut_reply_that_the_stream_does_not_show_at_the_output_limit_gets_a_neutral_summary() -> (
+    None
+):
+    said = over_the_limit(
+        SessionFile.model_validate(CUT | {"last_stop": "model_context_window_exceeded"}), 16_000
+    )
+    assert said.summary == (
+        "a reply was cut off at a model limit, so the session ended after 5 turns with no result"
+    )
+    assert "output limit" not in said.summary
+    assert said.next_context == SMALL_CONTEXT
+    assert "proof" not in said.next_context
+    assert (
+        over_the_limit(SessionFile.model_validate(CUT | {"last_stop": None}), 1).next_context
+        == SMALL_CONTEXT
+    )
 
 
 class _Stand:
@@ -334,7 +369,8 @@ CUT: dict[str, Any] = FINISHED | {
     "subtype": "success",
     "is_error": True,
     "errors": ["the reply was cut off"],
-    "output_limit_error": True,
+    "reply_error": "max_output_tokens",
+    "last_stop": "max_tokens",
 }
 
 
@@ -344,8 +380,8 @@ CUT: dict[str, Any] = FINISHED | {
         (1, {}, True),
         (2, {}, True),
         (1, {"api_error_status": 400}, True),
-        (1, {"output_limit_error": False}, False),
-        (1, {"output_limit_error": None}, False),
+        (1, {"reply_error": "rate_limit"}, False),
+        (1, {"reply_error": None}, False),
         (0, {}, False),
         (None, {}, False),
     ],
@@ -353,11 +389,11 @@ CUT: dict[str, Any] = FINISHED | {
 def test_only_a_session_whose_last_reply_was_cut_ended_at_the_output_limit(
     status: int | None, changes: dict[str, Any], verdict: bool
 ) -> None:
-    assert cut_at_output_limit(status, SessionFile.model_validate(CUT | changes)) is verdict
+    assert cut_at_a_limit(status, SessionFile.model_validate(CUT | changes)) is verdict
 
 
 def test_no_session_record_is_never_the_output_limit() -> None:
-    assert cut_at_output_limit(1, None) is False
+    assert cut_at_a_limit(1, None) is False
 
 
 def test_a_cut_reply_is_a_failed_attempt_that_says_how_long_it_may_be_and_what_to_change(
@@ -406,15 +442,15 @@ def _replies(agent: types.ModuleType, *errors: str | None) -> Any:
 def test_the_agent_records_that_its_last_reply_was_cut_at_the_output_maximum(
     agent: types.ModuleType,
 ) -> None:
-    assert _replies(agent, None, "max_output_tokens").facts()["output_limit_error"] is True
+    assert _replies(agent, None, "max_output_tokens").facts()["reply_error"] == "max_output_tokens"
 
 
 def test_a_reply_after_a_cut_one_means_the_session_went_on(agent: types.ModuleType) -> None:
-    assert _replies(agent, "max_output_tokens", None).facts()["output_limit_error"] is False
+    assert _replies(agent, "max_output_tokens", None).facts()["reply_error"] != "max_output_tokens"
 
 
 def test_other_reply_errors_are_not_the_output_limit(agent: types.ModuleType) -> None:
-    assert _replies(agent, "rate_limit").facts()["output_limit_error"] is False
+    assert _replies(agent, "rate_limit").facts()["reply_error"] != "max_output_tokens"
 
 
 def test_a_cut_reply_in_a_subagent_is_not_the_sessions(agent: types.ModuleType) -> None:
@@ -423,7 +459,7 @@ def test_a_cut_reply_in_a_subagent_is_not_the_sessions(agent: types.ModuleType) 
     transcript.add(
         sdk.AssistantMessage(content=[], error="max_output_tokens", parent_tool_use_id="t")
     )
-    assert transcript.facts()["output_limit_error"] is False
+    assert transcript.facts()["reply_error"] != "max_output_tokens"
 
 
 def test_an_error_raised_with_a_cut_reply_still_records_the_cut(
@@ -438,5 +474,54 @@ def test_an_error_raised_with_a_cut_reply_still_records_the_cut(
     agent.__dict__["query"] = query
     status, written = _run_session(agent, tmp_path)
     assert status == 1
-    assert written["output_limit_error"] is True
-    assert cut_at_output_limit(status, _session(tmp_path)) is True
+    assert written["reply_error"] == "max_output_tokens"
+    assert cut_at_a_limit(status, _session(tmp_path)) is True
+
+
+def _crash_text(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    session: dict[str, Any],
+    name: str,
+) -> str:
+    with pytest.raises(WorkerCrashError) as raised:
+        make_worker(ScriptedSandbox(_ends(session, 1))).work(
+            replace(assignment, attempt_id=f"api-{name}")
+        )
+    return f"{CRASHED}{raised.value}"
+
+
+def test_two_crashes_over_a_prompt_that_is_too_long_read_as_the_same_failure(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    product = "Cl" + "aude Code"
+
+    def over(tokens: int) -> dict[str, Any]:
+        said = f"ResultError: {product} returned an error result: Prompt is too long"
+        return FINISHED | {
+            "is_error": True,
+            "api_error_status": 400,
+            "errors": [f"{said} \u00b7 the request is ~{tokens} tokens (limit 200000)"],
+        }
+
+    first = _crash_text(make_worker, assignment, over(213456), "one")
+    second = _crash_text(make_worker, assignment, over(214002), "two")
+    assert first != second
+    assert stable(first) == stable(second)
+    assert "Prompt is too long" in first
+
+
+def test_an_unreadable_result_and_a_failed_session_read_as_different_failures(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    def invalid(tree: Path, out: Path) -> int | None:
+        (out / "session.json").write_text(json.dumps(FINISHED))
+        (out / "result.json").write_text("{}")
+        return 0
+
+    with pytest.raises(WorkerCrashError) as raised:
+        make_worker(ScriptedSandbox(invalid)).work(replace(assignment, attempt_id="api-bad"))
+    bad = f"{CRASHED}{raised.value}"
+    failed = _crash_text(make_worker, assignment, FINISHED | {"is_error": True}, "failed")
+    assert "result.json is invalid" in bad
+    assert stable(bad) != stable(failed)

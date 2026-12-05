@@ -125,6 +125,7 @@ class RelayHooks(CustomLogger):
         binding = self._open(request_id)
         if binding is None:
             return
+        current().answered(binding.attempt_scope)
         try:
             self._settle_success(binding, request_id, kwargs, response_obj, observer)
         except Exception as error:
@@ -199,6 +200,8 @@ class RelayHooks(CustomLogger):
             return
         if (fault := _provider_fault(error)) is not None:
             current().fault(binding.attempt_scope, fault)
+        else:
+            current().answered(binding.attempt_scope)
         started = observer is not None and bool(observer.events)
         provider_error = None if started else _provider_error_type(error)
         if provider_error is None:
@@ -250,11 +253,12 @@ def _raw_message(kwargs: Mapping[str, Any]) -> dict[str, Any]:
 
 def _provider_fault(error: object) -> str | None:
     """`refused` for a 401 or 403 from the provider, `away` for a connection failure, a timeout,
-    or a 5xx, and None for any other failure."""
+    a 429 or a 5xx, and None for any other failure. A request is admitted and sent before it can
+    fail here, so a 429 is the provider's; the gateway's own 429 is answered before admission."""
     status = getattr(error, "status_code", None)
     if status in (401, 403):
         return REFUSED
-    if isinstance(status, int) and status >= 500:
+    if isinstance(status, int) and (status == 429 or status >= 500):
         return AWAY
     if isinstance(error, litellm.exceptions.Timeout | litellm.exceptions.APIConnectionError):
         return AWAY

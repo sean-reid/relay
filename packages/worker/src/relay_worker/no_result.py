@@ -10,9 +10,16 @@ NEXT_TIME = (
     "Return the result as the structured report when you stop, and put long work in files, "
     "not in the reply."
 )
+OUTPUT_LIMIT_ERROR = "max_output_tokens"
+OUTPUT_LIMIT_STOP = "max_tokens"
+BILLING_ERROR = "billing_error"
 SMALLER_STEPS = (
-    "A single reply was too long and was cut off. Write the proof or the change in smaller "
-    "steps: put each part in a file as you go, and keep every reply well under the output limit."
+    "A single reply was too long and was cut off. Work in smaller steps: put each part in a "
+    "file as you go, and keep every reply well under the output limit."
+)
+SMALL_CONTEXT = (
+    "A reply was cut off at a model limit. Keep the working context small and work in smaller "
+    "steps: read only the files you need and put each part in a file as you go."
 )
 
 
@@ -31,29 +38,38 @@ def ended_without_result(status: int | None, session: SessionFile | None) -> boo
     return session.subtype in MODEL_ENDINGS
 
 
-def cut_at_output_limit(status: int | None, session: SessionFile | None) -> bool:
-    """Whether the session ended because a single reply ran past the output maximum.
+def cut_at_a_limit(status: int | None, session: SessionFile | None) -> bool:
+    """Whether the session ended because a reply was cut at a model limit.
 
-    The agent records the error of its latest reply, so a reply that was cut and then followed by
-    another that was not does not count. A process that exited zero gave a result.
+    The agent records the error kind of its latest reply, so a reply that was cut and then
+    followed by another that was not does not count. A process that exited zero gave a result.
+    The same kind covers a reply past the output maximum, a context window that was full and a
+    stream cut mid-block; `over_the_limit` says which only when the stream shows it.
     """
-    return status not in (0, None) and session is not None and session.output_limit_error is True
+    return (
+        status not in (0, None)
+        and session is not None
+        and session.reply_error == OUTPUT_LIMIT_ERROR
+    )
 
 
 def over_the_limit(session: SessionFile, limit: int) -> Report:
-    """The report of an attempt a too long reply ended: a failed attempt that says what to change."""
+    """The report of an attempt a cut reply ended: a failed attempt that says what to change."""
     count = session.turns
     turns = "" if count is None else f" after {count} turn{'' if count == 1 else 's'}"
+    if session.last_stop == OUTPUT_LIMIT_STOP:
+        said = f"a single reply was longer than the {limit} token output limit"
+        advice = SMALLER_STEPS
+    else:
+        said = "a reply was cut off at a model limit"
+        advice = SMALL_CONTEXT
     return Report(
         status=ResultStatus.FAILED,
-        summary=(
-            f"a single reply was longer than the {limit} token output limit, so the session "
-            f"ended{turns} with no result"
-        ),
+        summary=f"{said}, so the session ended{turns} with no result",
         checks_claimed=(),
         uncertainties=(),
         proposed_decisions=(),
-        next_context=SMALLER_STEPS,
+        next_context=advice,
     )
 
 

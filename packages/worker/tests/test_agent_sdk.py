@@ -18,6 +18,7 @@ import pytest
 from local_sandbox import LocalSandbox
 from scripted import agent_answers, evidence_of
 
+from relay_controller.scripted import OutageError
 from relay_controller.worker import Assignment
 from relay_domain.results import ResultStatus
 from relay_gateway import fake_provider
@@ -330,3 +331,22 @@ def test_a_session_whose_every_reply_is_cut_is_a_failed_attempt_not_a_crash(
     assert (evidence["responses"], evidence["output_limit_responses"]) == (4, 4)
     assert evidence["requests"] == 4
     assert evidence["ledger_nanos"] > 0
+
+
+def test_a_balance_the_provider_says_is_too_low_is_an_outage_the_run_waits_out(
+    scripted: FakeUpstream,
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+) -> None:
+    scripted.failing = (
+        400,
+        "invalid_request_error",
+        "Your credit balance is too low to access the API. Please go to Plans & Billing to "
+        "upgrade or purchase credits.",
+    )
+    assignment = replace(assignment, attempt_id="api-balance")
+    try:
+        with pytest.raises(OutageError, match="balance is too low"):
+            make_worker(LocalSandbox()).work(assignment)
+    finally:
+        scripted.failing = None

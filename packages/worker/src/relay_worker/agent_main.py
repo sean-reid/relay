@@ -25,7 +25,6 @@ from claude_agent_sdk import (
 EARLIER_ATTEMPTS = "earlier-attempts"
 KEPT_TEXT = 8000
 OUTPUT_LIMIT = "max_tokens"
-OUTPUT_LIMIT_ERROR = "max_output_tokens"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 BLANKED = (
     "ANTHROPIC_API_KEY",
@@ -188,8 +187,8 @@ class Transcript:
     """What the assistant said, and how each of its responses ended.
 
     An assistant message carries no stop reason, so the endings come from the stream events.
-    The error of the latest reply is kept: a reply the session cut at the output maximum carries
-    `max_output_tokens`, and a later reply without an error means the session went on.
+    The error kind of the latest top-level reply is kept (`max_output_tokens`, `billing_error`,
+    `rate_limit` and so on), and a later reply without an error means the session went on.
     """
 
     def __init__(self) -> None:
@@ -220,7 +219,8 @@ class Transcript:
         return {
             "responses": len(self.stops),
             "output_limit_responses": stopped,
-            "output_limit_error": self.error == OUTPUT_LIMIT_ERROR,
+            "reply_error": self.error,
+            "last_stop": self.stops[-1] if self.stops else None,
             "text": self.text,
         }
 
