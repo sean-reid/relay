@@ -25,6 +25,7 @@ from claude_agent_sdk import (
 EARLIER_ATTEMPTS = "earlier-attempts"
 KEPT_TEXT = 8000
 OUTPUT_LIMIT = "max_tokens"
+OUTPUT_LIMIT_ERROR = "max_output_tokens"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 BLANKED = (
     "ANTHROPIC_API_KEY",
@@ -187,13 +188,18 @@ class Transcript:
     """What the assistant said, and how each of its responses ended.
 
     An assistant message carries no stop reason, so the endings come from the stream events.
+    The error of the latest reply is kept: a reply the session cut at the output maximum carries
+    `max_output_tokens`, and a later reply without an error means the session went on.
     """
 
     def __init__(self) -> None:
         self.stops: list[str | None] = []
         self.text = ""
+        self.error: str | None = None
 
     def add(self, message: AssistantMessage) -> None:
+        if message.parent_tool_use_id is None:
+            self.error = message.error
         said = "".join(b.text for b in message.content if isinstance(b, TextBlock)).strip()
         if said:
             self.text = f"{self.text}\n\n{said}".strip()[-KEPT_TEXT:]
@@ -211,7 +217,12 @@ class Transcript:
 
     def facts(self) -> dict[str, Any]:
         stopped = sum(stop == OUTPUT_LIMIT for stop in self.stops)
-        return {"responses": len(self.stops), "output_limit_responses": stopped, "text": self.text}
+        return {
+            "responses": len(self.stops),
+            "output_limit_responses": stopped,
+            "output_limit_error": self.error == OUTPUT_LIMIT_ERROR,
+            "text": self.text,
+        }
 
 
 def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:
@@ -247,7 +258,7 @@ async def session(assignment: dict[str, Any], out: Path, env: dict[str, str]) ->
                 final = message
     except Exception as error:
         raised = f"{type(error).__name__}: {error}"
-        report = {"errors": [raised], "tools": tools}
+        report = {"errors": [raised], "tools": tools} | transcript.facts()
     if final is not None:
         report = summary_of(final, tools) | transcript.facts()
         if raised is not None:

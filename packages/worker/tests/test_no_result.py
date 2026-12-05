@@ -19,7 +19,14 @@ from relay_domain.results import ResultStatus
 from relay_worker import SdkWorker
 from relay_worker.agent_files import MAX_SESSION_TEXT, _session
 from relay_worker.models import SessionFile
-from relay_worker.no_result import NEXT_TIME, ended_without_result, reason
+from relay_worker.no_result import (
+    NEXT_TIME,
+    SMALLER_STEPS,
+    cut_at_output_limit,
+    ended_without_result,
+    over_the_limit,
+    reason,
+)
 from relay_worker.sdk_worker import AGENT_MAIN
 
 FINISHED: dict[str, Any] = {
@@ -296,3 +303,115 @@ def test_the_agent_counts_stream_endings_and_keeps_the_tail_of_what_was_said(
     assert (facts["responses"], facts["output_limit_responses"]) == (4, 2)
     assert len(facts["text"]) == MAX_SESSION_TEXT
     assert facts["text"].endswith("second\n\nthird")
+
+
+CUT: dict[str, Any] = FINISHED | {
+    "subtype": "success",
+    "is_error": True,
+    "errors": ["the reply was cut off"],
+    "output_limit_error": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "changes", "verdict"),
+    [
+        (1, {}, True),
+        (2, {}, True),
+        (1, {"api_error_status": 400}, True),
+        (1, {"output_limit_error": False}, False),
+        (1, {"output_limit_error": None}, False),
+        (0, {}, False),
+        (None, {}, False),
+    ],
+)
+def test_only_a_session_whose_last_reply_was_cut_ended_at_the_output_limit(
+    status: int | None, changes: dict[str, Any], verdict: bool
+) -> None:
+    assert cut_at_output_limit(status, SessionFile.model_validate(CUT | changes)) is verdict
+
+
+def test_no_session_record_is_never_the_output_limit() -> None:
+    assert cut_at_output_limit(1, None) is False
+
+
+def test_a_cut_reply_is_a_failed_attempt_that_says_how_long_it_may_be_and_what_to_change(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    result = make_worker(ScriptedSandbox(_ends(CUT))).work(assignment)
+    assert result.status is ResultStatus.FAILED
+    assert result.candidate_commit is None
+    assert result.summary == (
+        "a single reply was longer than the 16000 token output limit, "
+        "so the session ended after 5 turns with no result"
+    )
+    assert result.next_context == SMALLER_STEPS
+    assert not classified(result).asks
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["outcome"], evidence["detail"]) == ("failed", result.summary)
+    assert evidence["output_limit_responses"] == 4
+
+
+def test_a_cut_reply_names_no_provider_or_product() -> None:
+    said = over_the_limit(SessionFile.model_validate(CUT), 16_000)
+    text = f"{said.summary} {said.next_context}".lower()
+    assert not {"claude", "anthropic", "sonnet", "haiku", "opus"} & set(text.split())
+
+
+def test_a_result_file_beside_a_cut_reply_is_the_result(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
+) -> None:
+    def behave(tree: Path, out: Path) -> int | None:
+        (out / "session.json").write_text(json.dumps(CUT))
+        (out / "result.json").write_text("{}")
+        return 1
+
+    with pytest.raises(WorkerCrashError, match="status 1"):
+        make_worker(ScriptedSandbox(behave)).work(assignment)
+
+
+def _replies(agent: types.ModuleType, *errors: str | None) -> Any:
+    sdk = sys.modules["claude_agent_sdk"]
+    transcript = agent.Transcript()
+    for error in errors:
+        transcript.add(sdk.AssistantMessage(content=[], error=error))
+    return transcript
+
+
+def test_the_agent_records_that_its_last_reply_was_cut_at_the_output_maximum(
+    agent: types.ModuleType,
+) -> None:
+    assert _replies(agent, None, "max_output_tokens").facts()["output_limit_error"] is True
+
+
+def test_a_reply_after_a_cut_one_means_the_session_went_on(agent: types.ModuleType) -> None:
+    assert _replies(agent, "max_output_tokens", None).facts()["output_limit_error"] is False
+
+
+def test_other_reply_errors_are_not_the_output_limit(agent: types.ModuleType) -> None:
+    assert _replies(agent, "rate_limit").facts()["output_limit_error"] is False
+
+
+def test_a_cut_reply_in_a_subagent_is_not_the_sessions(agent: types.ModuleType) -> None:
+    sdk = sys.modules["claude_agent_sdk"]
+    transcript = _replies(agent, None)
+    transcript.add(
+        sdk.AssistantMessage(content=[], error="max_output_tokens", parent_tool_use_id="t")
+    )
+    assert transcript.facts()["output_limit_error"] is False
+
+
+def test_an_error_raised_with_a_cut_reply_still_records_the_cut(
+    agent: types.ModuleType, tmp_path: Path
+) -> None:
+    sdk = sys.modules["claude_agent_sdk"]
+
+    async def query(**_: Any) -> Any:
+        yield sdk.AssistantMessage(content=[], error="max_output_tokens")
+        raise RuntimeError("the CLI exited with code 1")
+
+    agent.__dict__["query"] = query
+    status, written = _run_session(agent, tmp_path)
+    assert status == 1
+    assert written["output_limit_error"] is True
+    assert cut_at_output_limit(status, _session(tmp_path)) is True

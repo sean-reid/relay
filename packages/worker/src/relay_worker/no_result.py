@@ -10,6 +10,10 @@ NEXT_TIME = (
     "Return the result as the structured report when you stop, and put long work in files, "
     "not in the reply."
 )
+SMALLER_STEPS = (
+    "A single reply was too long and was cut off. Write the proof or the change in smaller "
+    "steps: put each part in a file as you go, and keep every reply well under the output limit."
+)
 
 
 def ended_without_result(status: int | None, session: SessionFile | None) -> bool:
@@ -25,6 +29,32 @@ def ended_without_result(status: int | None, session: SessionFile | None) -> boo
     if session.subtype == FINISHED:
         return session.is_error is False and not session.errors
     return session.subtype in MODEL_ENDINGS
+
+
+def cut_at_output_limit(status: int | None, session: SessionFile | None) -> bool:
+    """Whether the session ended because a single reply ran past the output maximum.
+
+    The agent records the error of its latest reply, so a reply that was cut and then followed by
+    another that was not does not count. A process that exited zero gave a result.
+    """
+    return status not in (0, None) and session is not None and session.output_limit_error is True
+
+
+def over_the_limit(session: SessionFile, limit: int) -> Report:
+    """The report of an attempt a too long reply ended: a failed attempt that says what to change."""
+    count = session.turns
+    turns = "" if count is None else f" after {count} turn{'' if count == 1 else 's'}"
+    return Report(
+        status=ResultStatus.FAILED,
+        summary=(
+            f"a single reply was longer than the {limit} token output limit, so the session "
+            f"ended{turns} with no result"
+        ),
+        checks_claimed=(),
+        uncertainties=(),
+        proposed_decisions=(),
+        next_context=SMALLER_STEPS,
+    )
 
 
 def reason(session: SessionFile) -> str:

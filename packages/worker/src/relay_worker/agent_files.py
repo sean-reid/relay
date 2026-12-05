@@ -98,6 +98,7 @@ def _session(out: Path) -> SessionFile | None:
         api_error_status=_count(data.get("api_error_status")),
         responses=_count(data.get("responses")),
         output_limit_responses=_count(data.get("output_limit_responses")),
+        output_limit_error=_flag(data.get("output_limit_error")),
         text=_long_text(data.get("text")),
         turns=_count(data.get("turns")),
         total_cost_usd=_cost(data.get("total_cost_usd")),
