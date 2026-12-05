@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -244,3 +245,46 @@ def test_a_failure_nobody_expected_while_listing_reports_the_prefix(
     (found,) = evidence_s3.read_every()
     assert found.data is None
     assert evidence_s3.bucket in found.where
+
+
+def test_objects_are_read_together_but_reported_in_key_order(evidence_s3: S3Evidence) -> None:
+    tasks = [f"task-{number:02d}" for number in range(30)]
+    for task in reversed(tasks):
+        evidence_s3.write(RUN, task, f"{task}-1", body(task, 1))
+    lock = threading.Lock()
+    flight = {"now": 0, "peak": 0}
+
+    def begin(**_: Any) -> None:
+        with lock:
+            flight["now"] += 1
+            flight["peak"] = max(flight["peak"], flight["now"])
+        time.sleep(0.02)
+
+    def end(**_: Any) -> None:
+        with lock:
+            flight["now"] -= 1
+
+    evidence_s3.client.meta.events.register("before-call.s3.GetObject", begin)
+    evidence_s3.client.meta.events.register("after-call.s3.GetObject", end)
+
+    found = list(evidence_s3.read_all(RUN))
+
+    assert [item.data["task_id"] for item in found if item.data] == tasks
+    assert 1 < flight["peak"] <= 8
+
+
+def test_a_reader_that_stops_early_leaves_few_reads_behind(evidence_s3: S3Evidence) -> None:
+    tasks = [f"task-{number:02d}" for number in range(60)]
+    for task in tasks:
+        evidence_s3.write(RUN, task, f"{task}-1", body(task, 1))
+    reads: list[int] = []
+
+    def read(**_: Any) -> None:
+        reads.append(1)
+        time.sleep(0.01)
+
+    evidence_s3.client.meta.events.register("before-call.s3.GetObject", read)
+    for _item in evidence_s3.read_all(RUN):
+        break
+    time.sleep(0.5)
+    assert len(reads) <= 2 * 8 + 1
