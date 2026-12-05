@@ -22,6 +22,7 @@ EARLIER_HASHES = {
     "held-out": "efdcda922e8592d0cd12399de35f5497b4fd149e729539e76dc72b0e029d51a5",
     "lean-proof": "049386dd48624cbeb8750e5dfdbd1507b5b00bf3a85d5d04934a76deda838e56",
     "local-slice": "8e717ad5f85eea00ce9b4cbd2300a23a302ce10171c7ecbd6a901b661c98ed53",
+    "rust-crate": "928579296b995b9f4a2869d6186fddc59c847263ca95facd8f0e0a9ea645cbc2",
 }
 
 

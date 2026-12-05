@@ -3,12 +3,11 @@
 import shutil
 from pathlib import Path
 
-import yaml
 from go_support import HELD_OUT, TOY
+from handoff_support import handoff_of
+from handoff_support import write_spec as write_spec_in
 
-from relay_cli.init import initialize
-from relay_cli.prepare import prepare
-from relay_controller.prove_handoff import Handoff, load_handoff
+from relay_controller.prove_handoff import Handoff
 from repo_fixture import Repo
 
 PATTERN = r"^--- FAIL: Test\w+"
@@ -49,19 +48,9 @@ def go_repo(repo: Repo, toy: str | None = None) -> Repo:
 
 
 def write_spec(directory: Path) -> Path:
-    directory.mkdir(parents=True)
-    (directory / "brief.md").write_text("# Goal\n\nMake the tests pass.\n")
-    shutil.copytree(HELD_OUT, directory / "held")
-    path = directory / "spec.yaml"
-    path.write_text(yaml.safe_dump(SPEC, sort_keys=False))
-    return path
+    return write_spec_in(directory, SPEC, HELD_OUT)
 
 
 def go_handoff(tmp_path: Path, repo: Repo) -> tuple[Path, Handoff]:
     """init a handoff from SPEC over `repo`, prepare it, and load it as prove does."""
-    out = tmp_path / "handoff"
-    made = initialize(write_spec(tmp_path / "spec"), out, repo.root)
-    assert made.problems == []
-    ready = prepare(out, repo.root)
-    assert ready.ready, ready.problems
-    return out, load_handoff(out)
+    return handoff_of(tmp_path, repo, write_spec(tmp_path / "spec"))

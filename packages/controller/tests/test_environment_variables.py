@@ -20,8 +20,8 @@ def spec(env: dict[str, Any]) -> Environment:
     return Environment(shell.image_dir, "relay-test", "1g", "64m", "64m", env=env)
 
 
-def test_only_the_go_environment_declares_variables() -> None:
-    assert [name for name, item in ENVIRONMENTS.items() if item.env] == ["go@1.27"]
+def test_only_the_go_and_rust_environments_declare_variables() -> None:
+    assert [name for name, item in ENVIRONMENTS.items() if item.env] == ["go@1.27", "rust@1.100"]
 
 
 @pytest.mark.parametrize(

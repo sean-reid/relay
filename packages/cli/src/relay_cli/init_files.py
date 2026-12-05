@@ -1,6 +1,7 @@
 """The files `agentctl init` reads: the spec's directory, and the commit the handoff pins."""
 
 import os
+import tomllib
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
@@ -62,6 +63,45 @@ def go_protected(paths: frozenset[str]) -> tuple[str, ...]:
     found += ["**/*_test.go"] if any(path.endswith("_test.go") for path in paths) else []
     found += ["**/testdata/**"] if any("testdata/" in f"/{path}" for path in paths) else []
     return tuple(found)
+
+
+RUST_MANIFEST_FILES = (
+    "**/Cargo.toml",
+    "**/Cargo.lock",
+    "**/.cargo/**",
+    "**/vendor/**",
+    "**/build.rs",
+)
+
+
+def rust_protected(paths: frozenset[str]) -> tuple[str, ...]:
+    """The manifests, cargo config and vendored sources at any depth, and the tests/ and benches/
+    directories that sit beside a Cargo.toml the commit has and hold files, outside vendor/."""
+    own = [p for p in paths if "/vendor/" not in f"/{p}"]
+    crates = sorted(p.removesuffix("Cargo.toml") for p in own if p.split("/")[-1] == "Cargo.toml")
+    found = list(RUST_MANIFEST_FILES)
+    for directory in ("tests", "benches"):
+        found += [
+            f"{crate}{directory}/**"
+            for crate in crates
+            if any(p.startswith(f"{crate}{directory}/") for p in own)
+        ]
+    return tuple(found)
+
+
+def vendors_crates_io(repo: Path) -> bool:
+    """Whether the commit's .cargo/config.toml replaces crates-io with a directory source."""
+    for name in (".cargo/config.toml", ".cargo/config"):
+        text = tracked_file(repo, name)
+        if text is None:
+            continue
+        try:
+            sources = tomllib.loads(text.decode()).get("source", {})
+            replacement = sources["crates-io"]["replace-with"]
+            return isinstance(sources[replacement]["directory"], str)
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError, KeyError, TypeError):
+            return False
+    return False
 
 
 def inside(spec_path: Path, name: str, what: str, kind: str) -> tuple[Path | None, str | None]:

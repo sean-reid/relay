@@ -74,6 +74,19 @@ GO_NOTE = (
     "home, is limited to 2 GB. The tree has no .git."
 )
 
+RUST_NOTE = (
+    "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; "
+    "there is no make, git or pandoc. Use cargo build and cargo test. There is "
+    "no network, and nothing can be installed or fetched: dependencies must already be in "
+    "vendor/, and a missing one fails the build. CARGO_HOME, CARGO_NET_OFFLINE, "
+    "CARGO_TARGET_DIR, CARGO_INCREMENTAL and CARGO_BUILD_JOBS are set; leave them alone. The "
+    "root filesystem is read-only. You can write in the tree, where your task allows, and in "
+    "/tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded when the "
+    "attempt ends; target goes in /tmp/target, and building into target/ in the tree throws the "
+    "whole attempt away. Memory, counting what you put in /tmp and home, is limited to 3 GB. "
+    "The tree has no .git."
+)
+
 LEAN_NOTE = (
     "You have Lean 4.36.0 with Mathlib. lean is on PATH and already knows where Mathlib is: "
     "compile one file with lean -DautoImplicit=false FILE from the repository root. lake is not "
@@ -110,6 +123,22 @@ ENVIRONMENTS: dict[str, Environment] = {
             "XDG_CONFIG_HOME": "/usr/local/etc",
         },
         note=GO_NOTE,
+    ),
+    "rust@1.100": declare(
+        "rust@1.100",
+        IMAGES / "rust",
+        "relay-rust",
+        "3g",
+        "1g",
+        "256m",
+        env={
+            "CARGO_HOME": "/home/sandbox/.cargo",
+            "CARGO_NET_OFFLINE": "true",
+            "CARGO_TARGET_DIR": "/tmp/target",
+            "CARGO_INCREMENTAL": "0",
+            "CARGO_BUILD_JOBS": "2",
+        },
+        note=RUST_NOTE,
     ),
     "lean@4.36.0": declare(
         "lean@4.36.0",

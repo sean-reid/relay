@@ -10,7 +10,7 @@ import yaml
 from pydantic import Field, field_validator, model_validator
 
 from relay_domain.base import Contract
-from relay_domain.environments import GENERIC, GO, LEAN, SHELL
+from relay_domain.environments import GENERIC, GO, LEAN, RUST, SHELL
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import Publication, TaskKind
@@ -56,15 +56,21 @@ def environment(kind: TaskKind) -> str:
     return LEAN if kind is TaskKind.LEAN_PROOF else SHELL
 
 
+LANGUAGE_ENVIRONMENTS = {"go": GO, "rust": RUST}
+
+
 def task_environment(task: "TaskSpec") -> str:
-    if task.language == "go":
-        return GO
+    if task.language is not None:
+        return LANGUAGE_ENVIRONMENTS[task.language]
     return GENERIC if task.document is not None else environment(task.kind)
 
 
 def check_environment(spec: "HandoffSpec", check_id: str) -> str:
-    """The environment a listed check runs in: Go when a Go task names it, else the shell one."""
-    return GO if any(t.language == "go" and check_id in t.checks for t in spec.tasks) else SHELL
+    """The environment a listed check runs in: its tasks' language, else the shell one."""
+    for task in spec.tasks:
+        if task.language is not None and check_id in task.checks:
+            return LANGUAGE_ENVIRONMENTS[task.language]
+    return SHELL
 
 
 class CheckSpec(Contract):
@@ -178,7 +184,7 @@ class TaskSpec(Contract):
     depends_on: tuple[Slug, ...] = ()
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
-    language: Literal["go"] | None = None
+    language: Literal["go", "rust"] | None = None
 
     @property
     def check_seconds(self) -> int:
@@ -323,9 +329,7 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
     for check in spec.checks:
         users = {task.language for task in spec.tasks if check.id in task.checks}
         if len(users) > 1:
-            problems.append(
-                f"check {check.id} is named by Go tasks and by tasks in other languages"
-            )
+            problems.append(f"check {check.id} is named by tasks of different languages")
     for task in spec.tasks:
         problems += [
             f"task {task.id} depends on the unknown task {name}"
