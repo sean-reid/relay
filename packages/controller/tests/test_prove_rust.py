@@ -246,3 +246,46 @@ def test_outside_cargo_a_pytest_shaped_line_is_still_read_as_pytests() -> None:
         Kind.WRONG_REASON,
         "pytest exited with status 2, which is not a test failure",
     )
+
+
+PYTEST_ASSERTION = b"""FAILED tests/cargo/test_it.py::test_adds - assert 1 == 2
+1 failed, 2 passed in 0.12s
+"""
+GO_ASSERTION = b"""--- FAIL: TestTotal (0.00s)
+    toy_test.go:9: Total = 1
+FAIL
+FAIL\texample.test/cargo\t0.001s
+"""
+NAMING_CARGO = {
+    "pytest on a directory": (("pytest", "-q", "tests/cargo"), PYTEST_ASSERTION),
+    "pytest after cd": (("sh", "-c", "cd cargo && pytest -q"), PYTEST_ASSERTION),
+    "go on a package": (("go", "test", "./cargo"), GO_ASSERTION),
+    "go on a tree": (("go", "test", "./cargo/..."), GO_ASSERTION),
+    "go after cd": (("sh", "-c", "cd cargo && go test ./..."), GO_ASSERTION),
+}
+
+
+@pytest.mark.parametrize(("argv", "output"), NAMING_CARGO.values(), ids=NAMING_CARGO.keys())
+def test_a_path_named_cargo_in_a_non_cargo_check_does_not_make_it_cargos(
+    argv: tuple[str, ...], output: bytes
+) -> None:
+    check = definition(*argv, environment="shell@project")
+    verdict = classify(check, Executed(CheckOutcome.FAILED, 1, "exited"), "", output)
+    assert (verdict.kind, verdict.caution) == (Kind.FAILS, None)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("sh", "-c", "cd crates/app; cargo test"),
+        ("sh", "-c", "FOO=1 cargo test | tee log"),
+        ("sh", "-c", "true || env X=1 cargo test"),
+        ("env", "-i", "X=1", "cargo", "test"),
+    ],
+)
+def test_cargo_in_command_position_anywhere_in_a_script_is_still_cargos(
+    argv: tuple[str, ...],
+) -> None:
+    check = definition(*argv, environment="shell@project")
+    verdict = classify(check, FAILED, "", NO_COMPILE)
+    assert (verdict.kind, verdict.reason) == (Kind.WRONG_REASON, DID_NOT_RUN)

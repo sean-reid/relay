@@ -106,27 +106,55 @@ def _verdict(
     return Verdict(kind, status, clipped(reason), caution)
 
 
-def _words(argv: tuple[str, ...]) -> list[str]:
-    """The argv and the words of any argument that holds a command line, as `sh -c` takes one."""
-    words = list(argv)
-    for argument in argv:
-        if " " in argument:
-            try:
-                words += shlex.split(argument)
-            except ValueError:
-                continue
-    return words
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+SEPARATORS = frozenset({"&&", "||", ";", "|", "&"})
+
+
+def _command_programs(words: list[str]) -> list[str]:
+    """The basename of the program a command starts, past NAME=VALUE words and through `env`."""
+    rest = list(words)
+    while rest and (ASSIGNMENT.match(rest[0]) or rest[0].startswith("-")):
+        rest.pop(0)
+    if not rest:
+        return []
+    if os.path.basename(rest[0]) == "env":
+        return [os.path.basename(rest[0]), *_command_programs(rest[1:])]
+    return [os.path.basename(rest[0])]
+
+
+def _programs(argv: tuple[str, ...]) -> list[str]:
+    """The programs in command position: argv[0], what `env` runs, and the first word of each
+    command in an `sh -c` script. An argument is never a command."""
+    found = _command_programs(list(argv))
+    if argv and os.path.basename(argv[0]) in SHELLS and "-c" in argv:
+        try:
+            lexer = shlex.shlex(argv[argv.index("-c") + 1], posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except (IndexError, ValueError):
+            return found
+        command: list[str] = []
+        for token in [*tokens, ";"]:
+            if token in SEPARATORS:
+                found += _command_programs(command)
+                command = []
+            else:
+                command.append(token)
+    return found
 
 
 def _is_cargo(definition: CheckDefinition) -> bool:
     """Whether the check is cargo's, whose "0 passed; 3 failed" lines only look like pytest's.
 
-    Every check in the Rust environment is; elsewhere a program named cargo anywhere in the
-    command line, as `sh -c`, `env` or an absolute path put it, makes it so.
+    A check pytest runs never is. Every other check in the Rust environment is; elsewhere cargo
+    must be in command position, as the program, after `env`, or at the start of a command in an
+    `sh -c` script.
     """
+    if is_pytest(definition.argv):
+        return False
     if definition.environment == RUST:
         return True
-    return any(os.path.basename(word) == "cargo" for word in _words(definition.argv))
+    return "cargo" in _programs(definition.argv)
 
 
 def _cargo_failure(definition: CheckDefinition, status: int | None) -> bool:
