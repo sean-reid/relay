@@ -50,7 +50,9 @@ def build_step(sandbox: FakeSandbox, plan: Plan, tree: Path, trusted: Path, root
     [
         (built(), Ended.PASSED, 0),
         (Script(status=20), Ended.FAILED, 20),
+        (Script(status=4, writes={"verdict.txt": GOOD.encode()}), Ended.TIMED_OUT, 4),
         (Script(status=3), Ended.BROKEN, 3),
+        (Script(status=3, writes={"verdict.txt": GOOD.encode()}), Ended.BROKEN, 3),
         (Script(status=2), Ended.BROKEN, 2),
         (Script(status=126), Ended.BROKEN, 126),
         (Script(status=127), Ended.BROKEN, 127),
