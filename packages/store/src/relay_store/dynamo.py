@@ -287,6 +287,19 @@ class DynamoRecords:
             load_record(AttemptRecord, item["record"]["S"], "an attempt record") for item in found
         )
 
+    def attempts_by_task(
+        self, run_id: str, task_ids: Sequence[str]
+    ) -> dict[str, tuple[AttemptRecord, ...]]:
+        wanted = set(task_ids)
+        found: dict[str, list[AttemptRecord]] = {task_id: [] for task_id in wanted}
+        for item in self._query(run_id, "ATTEMPT#", self._deadline()):
+            task_id = item["sk"]["S"].split("#")[1]
+            if task_id in wanted:
+                found[task_id].append(
+                    load_record(AttemptRecord, item["record"]["S"], "an attempt record")
+                )
+        return {task_id: tuple(found[task_id]) for task_id in task_ids}
+
     def candidate(self, run_id: str) -> CandidateRecord | None:
         item = self._get(_run_pk(run_id), "CANDIDATE", self._deadline())
         if item is None:
