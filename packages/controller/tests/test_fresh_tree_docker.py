@@ -125,6 +125,10 @@ def verdicts(
     return {record.check_id: record for record in records}
 
 
+def written(record: CheckRecord, tmp_path: Path) -> str:
+    return (tmp_path / "run" / str(record.output)).read_text()
+
+
 def rust_spec(checks: list[dict[str, Any]], writable: list[str]) -> dict[str, Any]:
     spec = copy.deepcopy(SPEC)
     spec["checks"] = checks
@@ -158,6 +162,7 @@ def test_rust_a_test_one_check_runs_cannot_rewrite_a_committed_test_the_next_che
     )
     assert found["unit"].outcome is CheckOutcome.PASSED
     assert found["render"].outcome is CheckOutcome.FAILED
+    assert "test renders_signed_and_unsigned ... FAILED" in written(found["render"], tmp_path)
 
 
 def test_rust_a_test_one_check_runs_cannot_give_the_held_out_check_a_runner(
@@ -218,6 +223,7 @@ def test_go_a_test_one_check_runs_cannot_rewrite_a_committed_test_the_next_check
     )
     assert found["unit"].outcome is CheckOutcome.PASSED
     assert found["shout"].outcome is CheckOutcome.FAILED
+    assert "--- FAIL: TestShout" in written(found["shout"], tmp_path)
 
 
 def test_go_a_file_one_check_makes_where_the_held_out_file_lands_does_not_stop_that_check(
@@ -241,3 +247,4 @@ def test_go_a_file_one_check_makes_where_the_held_out_file_lands_does_not_stop_t
     )
     assert found["unit"].outcome is CheckOutcome.PASSED
     assert found["held"].outcome is CheckOutcome.FAILED
+    assert "--- FAIL: Test" in found["held"].detail

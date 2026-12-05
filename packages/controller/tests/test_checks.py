@@ -80,7 +80,8 @@ def test_runs_in_the_tree_with_closed_stdin(tree: Path, run_dir: Path) -> None:
     assert record.outcome is CheckOutcome.PASSED
     text = (run_dir / str(record.output)).read_text()
     shown, _, rest = text.partition("\n")
-    assert (Path(shown).name, rest) == (tree.name, "done\n")
+    assert rest == "done\n"
+    assert Path(shown).parent == tree.parent.resolve()
     assert Path(shown) != tree.resolve()
 
 

@@ -109,6 +109,7 @@ def _start_failure(program: str, path: str, error: OSError) -> str:
     return f"could not start {program}: {error}"
 
 
+MAX_ERROR_CHARS = 500
 PROGRAM_ERRORS = (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC)
 
 
@@ -266,7 +267,7 @@ def run_check(
             else "the tree could not be copied or removed"
         )
         with log.open("a", encoding="utf-8") as sink:
-            sink.write(f"relay: {what}: {error}\n")
+            sink.write(f"relay: {what}: {str(error)[:MAX_ERROR_CHARS]}\n")
         detail = (
             unavailable(definition.id, CheckOutcome.ENVIRONMENT_ERROR, None)
             if definition.held_out
