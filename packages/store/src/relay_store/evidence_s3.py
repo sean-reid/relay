@@ -25,7 +25,7 @@ import re
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import partial
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -261,7 +261,8 @@ _READERS = ThreadPoolExecutor(_PARALLEL, thread_name_prefix="evidence")
 
 def _in_order[T](work: Callable[[str], T], keys: list[str]) -> Iterator[T]:
     """`work` over `keys` in order on the shared reader threads, so no more than `_PARALLEL`
-    objects are in flight in the process, and no further ahead of the reader than twice that."""
+    objects are in flight in the process, and no further ahead of the reader than twice that.
+    Closing it cancels the queued reads and waits for those already running."""
     pending: deque[Future[T]] = deque()
     try:
         for key in keys:
@@ -273,6 +274,7 @@ def _in_order[T](work: Callable[[str], T], keys: list[str]) -> Iterator[T]:
     finally:
         for future in pending:
             future.cancel()
+        wait(pending)
 
 
 def _reason(error: Exception) -> str:

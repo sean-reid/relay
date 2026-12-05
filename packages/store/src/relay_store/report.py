@@ -16,7 +16,14 @@ from relay_domain.states import RunState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store import report_advice
 from relay_store.errors import StoreError, StoreUnavailableError
-from relay_store.evidence import FAILED, PROVISIONAL_DETAIL, UNAVAILABLE, EvidenceStore, names
+from relay_store.evidence import (
+    FAILED,
+    PROVISIONAL_DETAIL,
+    UNAVAILABLE,
+    EvidenceStore,
+    names,
+    reading,
+)
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 
@@ -160,17 +167,18 @@ def _pool(
 def evidence_data(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
     """Each attempt's evidence object as stored, keyed by the task and attempt ids inside it."""
     found: dict[tuple[str, str], dict[str, Any]] = {}
-    for item in evidence.read_all(run_id):
-        data = item.data
-        if data is None:
-            if item.reason == UNAVAILABLE:
-                raise StoreUnavailableError("some of the run's evidence could not be read")
-            if item.reason == FAILED:
-                raise StoreError("some of the run's evidence could not be read")
-            continue
-        task, attempt = data.get("task_id"), data.get("attempt_id")
-        if isinstance(task, str) and isinstance(attempt, str):
-            found[task, attempt] = data
+    with reading(evidence.read_all(run_id)) as items:
+        for item in items:
+            data = item.data
+            if data is None:
+                if item.reason == UNAVAILABLE:
+                    raise StoreUnavailableError("some of the run's evidence could not be read")
+                if item.reason == FAILED:
+                    raise StoreError("some of the run's evidence could not be read")
+                continue
+            task, attempt = data.get("task_id"), data.get("attempt_id")
+            if isinstance(task, str) and isinstance(attempt, str):
+                found[task, attempt] = data
     return found
 
 

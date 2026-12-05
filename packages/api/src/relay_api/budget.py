@@ -13,7 +13,7 @@ from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.states import AttemptState
 from relay_store.errors import StoreError, StoreUnavailableError, UnknownRunError
-from relay_store.evidence import FAILED, UNAVAILABLE
+from relay_store.evidence import FAILED, UNAVAILABLE, reading
 
 router = APIRouter()
 Month = Annotated[str | None, Query(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")]
@@ -58,21 +58,22 @@ def counted(stores: Services, month: str, now: str) -> tuple[list[Evidence], int
     """
     items: list[Evidence] = []
     unusable = 0
-    for found in stores.evidence.read_every():
-        if found.data is None:
-            if found.reason == UNAVAILABLE:
-                raise StoreUnavailableError("some evidence could not be read")
-            if found.reason == FAILED:
-                raise StoreError("some evidence could not be read")
-            unusable += 1
-            continue
-        try:
-            item = Evidence.model_validate(found.data)
-        except ValidationError:
-            unusable += 1
-            continue
-        if item.counts_toward(month, unstamped=month == now):
-            items.append(item)
+    with reading(stores.evidence.read_every()) as every:
+        for found in every:
+            if found.data is None:
+                if found.reason == UNAVAILABLE:
+                    raise StoreUnavailableError("some evidence could not be read")
+                if found.reason == FAILED:
+                    raise StoreError("some evidence could not be read")
+                unusable += 1
+                continue
+            try:
+                item = Evidence.model_validate(found.data)
+            except ValidationError:
+                unusable += 1
+                continue
+            if item.counts_toward(month, unstamped=month == now):
+                items.append(item)
     return items, unusable
 
 
