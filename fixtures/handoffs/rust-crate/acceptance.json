@@ -17,7 +17,7 @@
         "**/.cargo/**",
         "**/vendor/**",
         "**/build.rs",
-        "**/tests/**"
+        "tests/**"
       ]
     },
     {
@@ -38,7 +38,7 @@
         "**/.cargo/**",
         "**/vendor/**",
         "**/build.rs",
-        "**/tests/**"
+        "tests/**"
       ],
       "held_out": "heldout/held",
       "feedback_pattern": "^test \\S+ \\.\\.\\. FAILED$"

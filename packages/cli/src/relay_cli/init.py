@@ -24,6 +24,7 @@ from relay_cli.init_files import (
     is_python_project,
     rust_protected,
     tracked_file,
+    vendors_crates_io,
 )
 from relay_cli.init_lean import (
     held_dir,
@@ -245,6 +246,19 @@ def _protection(spec: HandoffSpec, repo: Path, warnings: list[str]) -> dict[str,
     return found
 
 
+def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:
+    """A warning for each Rust task when the commit gives cargo no vendored source to read."""
+    if vendors_crates_io(repo):
+        return []
+    return [
+        f"task {task.id} runs in rust@1.100, but .cargo/config.toml at the pinned commit does not "
+        "replace crates-io with a vendor directory, so cargo cannot find a dependency offline "
+        "and the worker cannot add the file"
+        for task in spec.tasks
+        if task.language == "rust"
+    ]
+
+
 def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
     return [
         f"task {task.id} may write {pattern}, which the default protected path {pin} of check "
@@ -417,6 +431,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
 
     project = spec.project_id or slug(repository.split("/")[1])
     protection = _protection(spec, repo, result.warnings)
+    result.warnings += _vendoring(spec, repo)
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project)).encode(),
         ACCEPTANCE_FILE: _json(_acceptance(spec, protection, statements, documents)).encode(),

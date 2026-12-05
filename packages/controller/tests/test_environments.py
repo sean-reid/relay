@@ -204,6 +204,7 @@ def test_the_rust_environment_has_its_own_image_and_limits_that_fit_a_cold_build
     rust = environment("rust@1.100")
     assert rust.image_dir == IMAGES / "rust"
     assert (rust.memory, rust.tmp_size, rust.home_size) == ("3g", "1g", "256m")
+    assert rust.build_seconds == environment("go@1.27").build_seconds == 1800
     assert dict(rust.env) == {
         "CARGO_HOME": "/home/sandbox/.cargo",
         "CARGO_NET_OFFLINE": "true",

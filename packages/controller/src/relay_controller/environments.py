@@ -75,7 +75,7 @@ GO_NOTE = (
 )
 
 RUST_NOTE = (
-    "Rust 1.100.1 with cargo, clippy and rustfmt, a C linker (cc) and Python 3.12 are on PATH; "
+    "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; "
     "there is no make, git or pandoc. Use cargo build and cargo test. There is "
     "no network, and nothing can be installed or fetched: dependencies must already be in "
     "vendor/, and a missing one fails the build. CARGO_HOME, CARGO_NET_OFFLINE, "
@@ -131,7 +131,6 @@ ENVIRONMENTS: dict[str, Environment] = {
         "3g",
         "1g",
         "256m",
-        build_seconds=600,
         env={
             "CARGO_HOME": "/home/sandbox/.cargo",
             "CARGO_NET_OFFLINE": "true",

@@ -23,7 +23,7 @@ from repo_fixture import Repo
 
 GOLDEN = Path(__file__).parents[3] / "fixtures" / "handoffs" / "rust-crate"
 STUB = "pub fn total(_: &[i64]) -> i64 {\n    0\n}\n"
-PINNED = [*RUST_MANIFEST_FILES, "**/tests/**"]
+PINNED = [*RUST_MANIFEST_FILES, "tests/**"]
 
 
 def acceptance_checks(out: Path) -> list[dict[str, Any]]:
@@ -192,21 +192,47 @@ def test_the_manifests_are_protected_at_any_depth_even_when_the_commit_lacks_the
 @pytest.mark.parametrize(
     ("committed", "path"),
     [
-        ("tests/render.rs", "tests/render.rs"),
-        ("tests/render.rs", "crates/app/tests/it.rs"),
-        ("benches/b.rs", "benches/b.rs"),
-        ("crates/app/benches/b.rs", "benches/deep/b.rs"),
-        ("crates/app/tests/it.rs", "tests/new.rs"),
+        (("Cargo.toml", "tests/render.rs"), "tests/render.rs"),
+        (("Cargo.toml", "tests/render.rs"), "tests/new/main.rs"),
+        (("Cargo.toml", "benches/b.rs"), "benches/deep/b.rs"),
+        (("crates/app/Cargo.toml", "crates/app/tests/it.rs"), "crates/app/tests/new.rs"),
+        (("crates/app/Cargo.toml", "crates/app/benches/b.rs"), "crates/app/benches/b.rs"),
     ],
 )
-def test_committed_tests_and_benches_are_protected_at_any_depth(committed: str, path: str) -> None:
-    patterns = rust_protected(frozenset({committed}))
+def test_committed_tests_and_benches_beside_a_manifest_are_protected(
+    committed: tuple[str, ...], path: str
+) -> None:
+    patterns = rust_protected(frozenset(committed))
     assert any(glob_covers(pattern, path) for pattern in patterns)
+
+
+@pytest.mark.parametrize(
+    ("committed", "path"),
+    [
+        (("Cargo.toml", "tests/render.rs", "src/tests/mod.rs"), "src/tests/new.rs"),
+        (("Cargo.toml", "src/lib.rs", "src/tests/mod.rs"), "src/tests/mod.rs"),
+        (("Cargo.toml", "tests/render.rs"), "crates/app/tests/it.rs"),
+        (("crates/app/Cargo.toml", "crates/app/tests/it.rs"), "tests/new.rs"),
+        (("Cargo.toml", "src/lib.rs", "src/bin/tests/main.rs"), "src/bin/tests/main.rs"),
+    ],
+)
+def test_a_tests_directory_that_is_not_beside_a_manifest_stays_writable(
+    committed: tuple[str, ...], path: str
+) -> None:
+    patterns = rust_protected(frozenset(committed))
+    assert not any(glob_covers(pattern, path) for pattern in patterns)
 
 
 def test_tests_and_benches_are_left_open_when_the_commit_has_none_of_its_own() -> None:
     held = frozenset(
-        {"src/lib.rs", "src/contests/mod.rs", "vendor/x/tests/t.rs", "vendor/x/benches/b.rs"}
+        {
+            "Cargo.toml",
+            "src/lib.rs",
+            "src/contests/mod.rs",
+            "vendor/x/Cargo.toml",
+            "vendor/x/tests/t.rs",
+            "vendor/x/benches/b.rs",
+        }
     )
     patterns = rust_protected(held)
     assert patterns == RUST_MANIFEST_FILES
@@ -237,7 +263,62 @@ def test_the_help_states_the_rust_defaults_and_the_limit_both_languages_share() 
     )
     assert "language: rust runs in rust@1.100" in plain
     assert "Cargo.toml, Cargo.lock, .cargo/**, vendor/** and build.rs at any depth" in plain
-    assert "**/tests/** and **/benches/** when the commit has such files" in plain
+    assert "tests/** and benches/** directories beside each Cargo.toml" in plain
     assert plain.count("inside the test process") == 1
     assert "In either language a check runs" in plain
     assert "A check outside a Go or Rust task without protected_paths" in plain
+
+
+NOT_VENDORED = (
+    "task toy runs in rust@1.100, but .cargo/config.toml at the pinned commit does not replace "
+    "crates-io with a vendor directory, so cargo cannot find a dependency offline and the worker "
+    "cannot add the file"
+)
+SOURCES = "[source.crates-io]\nreplace-with = 'mirror'\n"
+
+
+def vendoring_warnings(repo: Repo, tmp_path: Path) -> list[str]:
+    made = initialize(spec_in(tmp_path), tmp_path / "handoff", repo.root)
+    assert made.problems == []
+    return [warning for warning in made.warnings if "crates-io" in warning]
+
+
+def test_a_crate_whose_commit_replaces_crates_io_with_its_vendor_directory_gets_no_warning(
+    rust: Repo, tmp_path: Path
+) -> None:
+    assert vendoring_warnings(rust, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        "[build]\njobs = 2\n",
+        SOURCES,
+        SOURCES + "[source.mirror]\nregistry = 'https://example.test/index'\n",
+        "this is not toml",
+    ],
+    ids=["no file", "no source", "no source table", "registry source", "not toml"],
+)
+def test_a_crate_whose_commit_gives_cargo_no_vendored_source_is_warned_of(
+    rust: Repo, tmp_path: Path, config: str | None
+) -> None:
+    if config is None:
+        rust.git("rm", "-q", ".cargo/config.toml")
+    else:
+        rust.write(".cargo/config.toml", config)
+    rust.commit("change how cargo finds crates")
+    assert vendoring_warnings(rust, tmp_path) == [NOT_VENDORED]
+
+
+def test_a_plain_spec_over_a_crate_without_vendoring_gets_no_such_warning(
+    repo: Repo, tmp_path: Path
+) -> None:
+    repo.write("Cargo.toml", '[package]\nname = "bare"\nversion = "0.1.0"\nedition = "2021"\n')
+    repo.commit("a crate")
+
+    def plain(data: dict[str, Any]) -> None:
+        del data["tasks"][0]["language"]
+
+    made = initialize(spec_in(tmp_path, plain), tmp_path / "handoff", repo.root)
+    assert not [warning for warning in made.warnings if "crates-io" in warning]
