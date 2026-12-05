@@ -1,11 +1,14 @@
 """Copying local evidence into a bucket on RustFS, and counting what it leaves behind."""
 
+import io
 import json
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
+from botocore.awsrequest import AWSResponse
 
 import s3_server
 from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence
@@ -233,3 +236,58 @@ def test_a_held_out_paths_log_in_the_evidence_directory_is_not_synced_or_reporte
     assert spend.month_nanos == spend.run_nanos == 70
     assert warnings == []
     assert evidence_s3.read_one(RUN, "api", "api-1") is not None
+
+
+def _task_record(number: int) -> bytes:
+    task = f"task-{number:02d}"
+    item = Evidence(
+        run_id=RUN,
+        task_id=task,
+        attempt_id=f"{task}-1",
+        number=1,
+        model="claude-sonnet-5-5",
+        effort="medium",
+        max_output_tokens=1,
+        max_turns=1,
+        outcome="candidate",
+        month=MONTH,
+        ledger_nanos=100,
+    )
+    return json.dumps(item.model_dump(mode="json")).encode()
+
+
+def _fill(remote: S3Evidence, count: int) -> None:
+    for number in range(1, count + 1):
+        remote.write(RUN, f"task-{number:02d}", f"task-{number:02d}-1", _task_record(number))
+
+
+def test_the_month_limit_fails_closed_on_a_damaged_object_among_parallel_reads(
+    evidence_s3: S3Evidence,
+) -> None:
+    _fill(evidence_s3, 40)
+    evidence_s3.write(RUN, "task-20", "task-20-2", b"{broken")
+    warnings: list[str] = []
+
+    with pytest.raises(DamagedEvidenceError, match=r"task-20-2\.json"):
+        prior_spend(evidence_s3, RUN, ["task-01"], MONTH, warnings.append)
+
+    spend = prior_spend(evidence_s3, RUN, ["task-01"], MONTH, warnings.append, True)
+    assert spend.month_nanos == 40 * 100
+    assert sum("task-20-2.json" in warning for warning in warnings) == 1
+
+
+def test_the_month_limit_fails_closed_on_an_object_that_cannot_be_read_among_parallel_reads(
+    evidence_s3: S3Evidence,
+) -> None:
+    _fill(evidence_s3, 40)
+
+    def refuse(request: Any, **_: Any) -> AWSResponse | None:
+        if request.url.split("?")[0].endswith("task-33/task-33-1.json"):
+            headers: Any = {"Content-Length": "0"}
+            return AWSResponse("http://bucket", 500, headers, io.BytesIO(b""))
+        return None
+
+    evidence_s3.client.meta.events.register("before-send.s3.GetObject", refuse)  # type: ignore[arg-type]
+
+    with pytest.raises(DamagedEvidenceError, match=r"task-33-1\.json"):
+        prior_spend(evidence_s3, RUN, ["task-01"], MONTH, lambda text: None)

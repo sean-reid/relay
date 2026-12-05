@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from relay_controller.holds import Hold
 from relay_controller.scripted import Script
 from relay_domain.runs import RunRecord
-from relay_store.evidence import EvidenceStore
+from relay_store.evidence import EvidenceStore, reading
 from relay_store.inputs import Inputs
 from relay_worker.scripted_attempts import SCRIPTED
 
@@ -25,9 +25,10 @@ def script_problem(
     manifest = inputs.manifest(run.input_revision)
     if any(task.id not in script.tasks for task in manifest.tasks):
         return NOT_COVERED
-    for found in evidence.read_all(run.run_id):
-        if found.data is None or found.data.get("model") != SCRIPTED:
-            return WORKED_BY_MODEL
+    with reading(evidence.read_all(run.run_id)) as items:
+        for found in items:
+            if found.data is None or found.data.get("model") != SCRIPTED:
+                return WORKED_BY_MODEL
     return None
 
 

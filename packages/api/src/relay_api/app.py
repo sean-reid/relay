@@ -1,5 +1,7 @@
 """The control API: a FastAPI app built over the records and inputs it is given."""
 
+from collections.abc import Callable
+
 from fastapi import FastAPI
 
 from relay_api import errors
@@ -9,6 +11,7 @@ from relay_api.deps import Services
 from relay_api.guard import REQUEST_SECONDS, Guard
 from relay_api.nudge import Nudge, nothing
 from relay_api.routes import router
+from relay_api.timing import Timing, to_stdout
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
@@ -29,6 +32,7 @@ def create_app(
     month_limit_usd: str | None = None,
     nudge: Nudge = nothing,
     advisor: Advisor | None = None,
+    log_line: Callable[[str], None] = to_stdout,
 ) -> FastAPI:
     """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read."""
     if not isinstance(inputs, S3Inputs):
@@ -54,5 +58,6 @@ def create_app(
     )
     errors.install(app)
     app.add_middleware(Guard, authenticate=authenticate, request_seconds=request_seconds)
+    app.add_middleware(Timing, emit=log_line)
     app.include_router(router)
     return app
