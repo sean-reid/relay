@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from lean_driver_support import driver as driver
 
 from relay_controller import lean_steps
 
