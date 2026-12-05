@@ -167,9 +167,11 @@ def test_prove_refuses_a_held_out_check_whose_stub_does_not_compile(
 ) -> None:
     report = proved(rust_box, rust_repo(repo, COMPILE_STUB), tmp_path)
     assert verdicts(report) == {
-        "unit": ("fails", 101, Strength.WEAK, True),
+        "unit": ("wrong_reason", 101, Strength.UNPROVEN, False),
         "held": ("wrong_reason", 101, Strength.UNPROVEN, False),
     }
     (held,) = [line for line in report.lines if line.check == "held"]
     assert held.reason == "exit status 101, 0 distinct pattern matches"
+    (unit,) = [line for line in report.lines if line.check == "unit"]
+    assert unit.reason == "the build did not get as far as running a test"
     assert not report.proven

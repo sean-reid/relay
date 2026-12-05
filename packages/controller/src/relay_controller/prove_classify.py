@@ -10,6 +10,7 @@ from itertools import pairwise
 from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed
 from relay_controller.held_out import try_matches
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.environments import RUST
 
 REASON_CHARS = 200
 PYTEST_FAILED = 1
@@ -20,6 +21,7 @@ NO_TEST_RAN = re.compile(
 )
 TESTS_RAN = re.compile(rb"running [1-9]\d* tests?")
 CARGO_FAILED = 101
+CARGO_TEST_FAILED = re.compile(rb"^test result: FAILED|^test .+ \.\.\. FAILED", re.MULTILINE)
 PYTEST_SHAPED = re.compile(rb"collected \d+ items?|\b\d+ (?:passed|failed|errors?)\b")
 PYTEST_FAILURE = re.compile(rb"^FAILED |\b[1-9]\d* failed\b", re.MULTILINE)
 PYTEST_BROKEN = re.compile(
@@ -104,9 +106,27 @@ def _verdict(
     return Verdict(kind, status, clipped(reason), caution)
 
 
+def _words(argv: tuple[str, ...]) -> list[str]:
+    """The argv and the words of any argument that holds a command line, as `sh -c` takes one."""
+    words = list(argv)
+    for argument in argv:
+        if " " in argument:
+            try:
+                words += shlex.split(argument)
+            except ValueError:
+                continue
+    return words
+
+
 def _is_cargo(definition: CheckDefinition) -> bool:
-    """Whether the program is cargo, whose "0 passed; 3 failed" lines only look like pytest's."""
-    return bool(definition.argv) and os.path.basename(definition.argv[0]) == "cargo"
+    """Whether the check is cargo's, whose "0 passed; 3 failed" lines only look like pytest's.
+
+    Every check in the Rust environment is; elsewhere a program named cargo anywhere in the
+    command line, as `sh -c`, `env` or an absolute path put it, makes it so.
+    """
+    if definition.environment == RUST:
+        return True
+    return any(os.path.basename(word) == "cargo" for word in _words(definition.argv))
 
 
 def _cargo_failure(definition: CheckDefinition, status: int | None) -> bool:
@@ -157,12 +177,11 @@ def classify(
         return _verdict(Kind.WRONG_REASON, definition, status, MEMORY_KILLED)
     if (problem := _wrong_status(status)) is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, problem)
-    pytest = is_pytest(definition.argv) or (
-        not _is_cargo(definition) and PYTEST_SHAPED.search(output) is not None
-    )
+    cargo = _is_cargo(definition)
+    pytest = is_pytest(definition.argv) or (not cargo and PYTEST_SHAPED.search(output) is not None)
     found = None
     wrong = None
-    if NO_TEST_RAN.search(output) and not TESTS_RAN.search(output):
+    if NO_TEST_RAN.search(output) and not (cargo and TESTS_RAN.search(output)):
         wrong = "the output shows no test ran"
     elif pytest:
         wrong = _pytest_problem(status, output)
@@ -175,6 +194,8 @@ def classify(
         found = len(counted[0]) + counted[1]
         if found == 0:
             wrong = "the output never matches the feedback pattern"
+    if wrong is None and cargo and not CARGO_TEST_FAILED.search(output):
+        wrong = "the build did not get as far as running a test"
     if wrong is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, wrong, found)
     caution = None

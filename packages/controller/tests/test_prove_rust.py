@@ -87,6 +87,24 @@ def definition(*argv: str, **fields: object) -> CheckDefinition:
     )
 
 
+DID_NOT_RUN = "the build did not get as far as running a test"
+MISSING_VENDOR = b"""error: failed to get `itoa` as a dependency of package `toy v0.1.0 (/work)`
+
+Caused by:
+  failed to query replaced source registry `crates-io`
+
+Caused by:
+  failed to read root of directory source: /work/vendor
+
+Caused by:
+  No such file or directory (os error 2)
+"""
+NOT_VENDORED = b"""error: no matching package named `serde` found
+location searched: directory source `/work/vendor` (which is replacing registry `crates-io`)
+required by package `toy v0.1.0 (/work)`
+note: offline mode (via `--offline`) can sometimes cause surprising resolution failures
+help: if this error is too confusing you may wish to retry without `--offline`
+"""
 HELD = definition("cargo", "test", "--test", "holdout", held_out="held", feedback_pattern=PATTERN)
 UNIT = definition("cargo", "test", id="unit")
 
@@ -97,7 +115,10 @@ UNIT = definition("cargo", "test", id="unit")
         (HELD, ASSERTION, Kind.FAILS, "exit status 101, 3 distinct pattern matches"),
         (HELD, NO_COMPILE, Kind.WRONG_REASON, "exit status 101, 0 distinct pattern matches"),
         (UNIT, ASSERTION, Kind.FAILS, "exited with status 101"),
-        (UNIT, NO_COMPILE, Kind.FAILS, "exited with status 101"),
+        (UNIT, NO_COMPILE, Kind.WRONG_REASON, DID_NOT_RUN),
+        (UNIT, MISSING_VENDOR, Kind.WRONG_REASON, DID_NOT_RUN),
+        (UNIT, NOT_VENDORED, Kind.WRONG_REASON, DID_NOT_RUN),
+        (HELD, MISSING_VENDOR, Kind.WRONG_REASON, "exit status 101, 0 distinct pattern matches"),
         (UNIT, LIB_WITHOUT_TESTS, Kind.FAILS, "exited with status 101"),
         (UNIT, NOTHING_RAN, Kind.WRONG_REASON, "the output shows no test ran"),
     ],
@@ -106,6 +127,9 @@ UNIT = definition("cargo", "test", id="unit")
         "held-no-compile",
         "unit-assertion",
         "unit-no-compile",
+        "unit-missing-vendor",
+        "unit-not-vendored",
+        "held-missing-vendor",
         "unit-lib-without-tests",
         "unit-nothing-ran",
     ],
@@ -155,3 +179,70 @@ def test_prove_on_a_machine_without_cargo_reports_that_the_program_could_not_sta
     assert unit.reason.startswith("could not start cargo: it is not on the controller's PATH")
     assert held.reason == "no exit status"
     assert not report.proven
+
+
+INSIDE = {
+    "sh -c": ("sh", "-c", "cargo fmt --check && cargo test"),
+    "bash -c": ("bash", "-c", "cd crates/app && cargo test"),
+    "absolute path": ("/usr/local/bin/cargo", "test"),
+    "env": ("env", "X=1", "cargo", "test"),
+}
+
+
+@pytest.mark.parametrize("argv", INSIDE.values(), ids=INSIDE.keys())
+def test_a_cargo_command_line_reads_cargos_failure_summary_not_pytests_wherever_cargo_sits(
+    argv: tuple[str, ...],
+) -> None:
+    shell = definition(*argv, environment="shell@project")
+    failing = classify(shell, FAILED, "", ASSERTION)
+    assert (failing.kind, failing.caution) == (Kind.FAILS, None)
+    silent = classify(shell, FAILED, "", NO_COMPILE)
+    assert (silent.kind, silent.reason) == (Kind.WRONG_REASON, DID_NOT_RUN)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("./test.sh",), ("make", "test"), ("sh", "-c", "./test.sh")],
+    ids=["script", "make", "sh"],
+)
+def test_a_script_in_a_check_of_the_rust_environment_is_cargos_by_the_environment(
+    argv: tuple[str, ...],
+) -> None:
+    rust = definition(*argv)
+    failing = classify(rust, FAILED, "", ASSERTION)
+    assert (failing.kind, failing.caution) == (Kind.FAILS, None)
+    silent = classify(rust, FAILED, "", MISSING_VENDOR)
+    assert (silent.kind, silent.reason) == (Kind.WRONG_REASON, DID_NOT_RUN)
+    assert classify(rust, FAILED, "", LIB_WITHOUT_TESTS).kind is Kind.FAILS
+
+
+GO_TESTED_NOTHING = b"""?   \texample.test/util\t[no test files]
+running 3 tests
+FAIL
+"""
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("go", "test", "./..."), ("make", "test"), ("sh", "-c", "make test")],
+    ids=["go", "make", "sh make"],
+)
+def test_outside_cargo_a_running_line_never_cancels_the_reading_that_no_test_ran(
+    argv: tuple[str, ...],
+) -> None:
+    check = definition(*argv, environment="shell@project")
+    verdict = classify(
+        check, Executed(CheckOutcome.FAILED, 1, "exited with status 1"), "", GO_TESTED_NOTHING
+    )
+    assert (verdict.kind, verdict.reason) == (Kind.WRONG_REASON, "the output shows no test ran")
+
+
+def test_outside_cargo_a_pytest_shaped_line_is_still_read_as_pytests() -> None:
+    check = definition("make", "test", environment="shell@project")
+    verdict = classify(
+        check, Executed(CheckOutcome.FAILED, 2, "exited with status 2"), "", ASSERTION
+    )
+    assert (verdict.kind, verdict.reason) == (
+        Kind.WRONG_REASON,
+        "pytest exited with status 2, which is not a test failure",
+    )
