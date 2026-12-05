@@ -18,6 +18,8 @@ NO_TEST_RAN = re.compile(
     rb"no tests ran|collected 0 items|no tests collected|Ran 0 tests|no test files|"
     rb"running 0 tests"
 )
+TESTS_RAN = re.compile(rb"running [1-9]\d* tests?")
+CARGO_FAILED = 101
 PYTEST_SHAPED = re.compile(rb"collected \d+ items?|\b\d+ (?:passed|failed|errors?)\b")
 PYTEST_FAILURE = re.compile(rb"^FAILED |\b[1-9]\d* failed\b", re.MULTILINE)
 PYTEST_BROKEN = re.compile(
@@ -102,6 +104,16 @@ def _verdict(
     return Verdict(kind, status, clipped(reason), caution)
 
 
+def _is_cargo(definition: CheckDefinition) -> bool:
+    """Whether the program is cargo, whose "0 passed; 3 failed" lines only look like pytest's."""
+    return bool(definition.argv) and os.path.basename(definition.argv[0]) == "cargo"
+
+
+def _cargo_failure(definition: CheckDefinition, status: int | None) -> bool:
+    """Whether cargo exited with the status it uses for a failed test or build."""
+    return status == CARGO_FAILED and _is_cargo(definition)
+
+
 def _wrong_status(status: int | None) -> str | None:
     if status in CANNOT_RUN:
         return f"exit status {status}: the command could not run"
@@ -145,10 +157,12 @@ def classify(
         return _verdict(Kind.WRONG_REASON, definition, status, MEMORY_KILLED)
     if (problem := _wrong_status(status)) is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, problem)
-    pytest = is_pytest(definition.argv) or PYTEST_SHAPED.search(output) is not None
+    pytest = is_pytest(definition.argv) or (
+        not _is_cargo(definition) and PYTEST_SHAPED.search(output) is not None
+    )
     found = None
     wrong = None
-    if NO_TEST_RAN.search(output):
+    if NO_TEST_RAN.search(output) and not TESTS_RAN.search(output):
         wrong = "the output shows no test ran"
     elif pytest:
         wrong = _pytest_problem(status, output)
@@ -164,6 +178,6 @@ def classify(
     if wrong is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, wrong, found)
     caution = None
-    if status != 1 and not pytest:
+    if status != 1 and not pytest and not _cargo_failure(definition, status):
         caution = f"exit status {status} is not 1, so read the output"
     return _verdict(Kind.FAILS, definition, status, executed.detail, found, caution)
