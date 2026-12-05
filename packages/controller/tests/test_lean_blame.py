@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from check_support import definition
-from lean_fake import FakeSandbox, Script, built, check, make_tree
+from lean_fake import GOOD, FakeSandbox, Script, built, check, make_tree
 from lean_support import ALL
 
 from relay_controller.check_result import signalled_line, timed_out_line
@@ -44,6 +44,18 @@ def test_timeouts_use_the_limit_of_the_step_that_ran_out(tmp_path: Path) -> None
     assert build[0].detail == timed_out_line("a-build", 600)
     verify = check(tmp_path, tree, FakeSandbox(built(), Script(status=None)))
     assert [r.detail for r in verify[1:]] == [
+        timed_out_line(f"a-{name}", 900) for name in ("challenge", "axioms", "recheck")
+    ]
+
+
+def test_a_verify_step_cut_by_its_budget_passes_no_check_even_beside_a_clean_verdict(
+    tmp_path: Path,
+) -> None:
+    tree = make_tree(tmp_path)
+    cut = Script(status=4, writes={"verdict.txt": GOOD.encode()})
+    records = check(tmp_path, tree, FakeSandbox(built(), cut))
+    assert [r.outcome for r in records[1:]] == [CheckOutcome.FAILED] * 3
+    assert [r.detail for r in records[1:]] == [
         timed_out_line(f"a-{name}", 900) for name in ("challenge", "axioms", "recheck")
     ]
 

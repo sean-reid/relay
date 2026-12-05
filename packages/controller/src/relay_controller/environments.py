@@ -93,7 +93,7 @@ LEAN_NOTE = (
     "on PATH; do not build the project or rebuild Mathlib. Python 3.12 and pytest are on PATH; "
     "there is no C compiler, make, git or pandoc on PATH. There is no network, and nothing can "
     "be installed or fetched. The root filesystem is read-only. You can write in the tree, "
-    "where your task allows, and in /tmp (2 GB) and /home/sandbox (256 MB), which start empty "
+    "where your task allows, and in /tmp (3 GB) and /home/sandbox (256 MB), which start empty "
     "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, "
     "is limited to 10 GB. The tree has no .git."
 )
@@ -145,7 +145,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         IMAGES / "lean",
         "relay-lean-sandbox",
         "10g",
-        "2g",
+        "3g",
         "256m",
         max_output_bytes=2 << 30,
         build_seconds=3 * 3600,
