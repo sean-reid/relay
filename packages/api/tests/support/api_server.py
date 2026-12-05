@@ -19,7 +19,6 @@ from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
 from relay_api.guard import REQUEST_SECONDS
 from relay_api.nudge import Nudge, nothing
-from relay_api.timing import to_stdout
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
 
@@ -29,6 +28,11 @@ READ_ONLY = f"openid email {RESOURCE}/runs:read"
 WRITE_ONLY = f"openid email {RESOURCE}/runs:write"
 
 
+def silent(line: str) -> None:
+    """The request log, dropped: an app in the test's process would write into the stdout the
+    command under test is being read from."""
+
+
 def make_app(
     cloud: Backend,
     idp: FakeIdp,
@@ -36,7 +40,7 @@ def make_app(
     request_seconds: float = REQUEST_SECONDS,
     month_limit_usd: str | None = None,
     nudge: Nudge = nothing,
-    log_line: Callable[[str], None] = to_stdout,
+    log_line: Callable[[str], None] = silent,
 ) -> FastAPI:
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
     return create_app(
