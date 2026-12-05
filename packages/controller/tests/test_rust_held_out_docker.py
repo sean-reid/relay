@@ -1,0 +1,175 @@
+"""Held-out Rust tests in their own test target, run through the real Rust sandbox and prove."""
+
+from pathlib import Path
+
+import pytest
+from rust_handoff import ASSERTION_STUB, COMPILE_STUB, PATTERN, rust_handoff, rust_repo
+from rust_support import HELD_OUT, RUST, toy_tree
+from rust_support import rust_box as rust_box
+
+from relay_controller.checks import run_check
+from relay_controller.container import DockerSandbox
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.prove import prove
+from relay_controller.prove_report import Report
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.proof import Strength
+from relay_domain.tasks import CheckRecord
+from repo_fixture import Repo
+
+pytestmark = pytest.mark.docker
+
+LANDING = {"tests/holdout.rs": HELD_OUT / "tests" / "holdout.rs"}
+FAILED_TESTS = [
+    f"test {name} ... FAILED"
+    for name in (
+        "shout_of_nothing_is_a_bang",
+        "total_counts_negatives",
+        "total_of_nothing_is_zero",
+    )
+]
+BROKEN_TEST = "#[test]\nfn broken() {\n"
+
+
+def check(*argv: str, **fields: object) -> CheckDefinition:
+    return CheckDefinition.model_validate(
+        {
+            "id": "held",
+            "adapter": "command",
+            "version": 1,
+            "environment": RUST,
+            "argv": argv,
+            "timeout_seconds": 600,
+        }
+        | fields
+    )
+
+
+UNIT = ("cargo", "test")
+HELD = ("cargo", "test", "--test", "holdout")
+HELD_FIELDS = {"held_out": "held", "feedback_pattern": PATTERN}
+
+
+def record(
+    box: DockerSandbox, tree: Path, tmp_path: Path, *argv: str, **fields: object
+) -> CheckRecord:
+    held = {"held": LANDING} if "held_out" in fields else None
+    return run_check(
+        check(*argv, **fields),
+        tree,
+        "c" * 40,
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(box),
+        held,
+    )
+
+
+def log_of(tmp_path: Path, found: CheckRecord) -> str:
+    assert found.output is not None
+    return (tmp_path / "run" / found.output).read_text()
+
+
+def test_the_committed_check_fails_for_a_stub_and_passes_for_a_correct_crate(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    stub = toy_tree(tmp_path / "stub")
+    (stub / "src" / "lib.rs").write_text(ASSERTION_STUB)
+    failed = record(rust_box, stub, tmp_path / "a", *UNIT, id="unit")
+    assert (failed.outcome, failed.exit_status) == (CheckOutcome.FAILED, 101)
+    assert "test tests::total_adds ... FAILED" in log_of(tmp_path / "a", failed)
+    passed = record(rust_box, toy_tree(tmp_path / "good"), tmp_path / "b", *UNIT, id="unit")
+    assert passed.outcome is CheckOutcome.PASSED
+
+
+def test_a_held_out_test_fails_for_a_stub_with_test_names_and_passes_for_a_correct_crate(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    stub = toy_tree(tmp_path / "stub")
+    (stub / "src" / "lib.rs").write_text(ASSERTION_STUB)
+    failed = record(rust_box, stub, tmp_path / "a", *HELD, **HELD_FIELDS)
+    assert (failed.outcome, failed.exit_status) == (CheckOutcome.FAILED, 101)
+    assert failed.detail is not None
+    assert failed.detail.splitlines()[0] == "held-out check held failed"
+    assert sorted(failed.detail.splitlines()[1:]) == FAILED_TESTS
+    assert "left: " in log_of(tmp_path / "a", failed)
+    assert not (stub / "tests" / "holdout.rs").exists()
+    good = toy_tree(tmp_path / "good")
+    passed = record(rust_box, good, tmp_path / "b", *HELD, **HELD_FIELDS)
+    assert passed.outcome is CheckOutcome.PASSED
+    assert not (good / "tests" / "holdout.rs").exists()
+
+
+def test_a_stub_that_does_not_compile_exits_101_like_a_failed_test_and_shows_no_test_name(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    stub = toy_tree(tmp_path / "stub")
+    (stub / "src" / "lib.rs").write_text(COMPILE_STUB)
+    failed = record(rust_box, stub, tmp_path / "a", *HELD, **HELD_FIELDS)
+    assert (failed.outcome, failed.exit_status) == (CheckOutcome.FAILED, 101)
+    assert failed.detail == "held-out check held failed"
+    log = log_of(tmp_path / "a", failed)
+    assert "error[E0425]: cannot find function `shout` in crate `toy`" in log
+    assert "... FAILED" not in log
+
+
+def test_the_workers_own_tests_cannot_break_the_held_out_target(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    broken = toy_tree(tmp_path / "broken")
+    (broken / "tests" / "render.rs").write_text(BROKEN_TEST)
+    lib = broken / "src" / "lib.rs"
+    lib.write_text(
+        lib.read_text()
+        + '\n#[cfg(test)]\nmod more {\n    fn broken() -> u8 {\n        "text"\n    }\n}\n'
+    )
+    found = record(rust_box, broken, tmp_path / "a", *HELD, **HELD_FIELDS)
+    assert found.outcome is CheckOutcome.PASSED
+
+
+def test_a_file_the_worker_left_where_a_held_out_file_lands_is_an_environment_error(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = toy_tree(tmp_path)
+    (tree / "tests" / "holdout.rs").write_text("#[test]\nfn mine() {}\n")
+    found = record(rust_box, tree, tmp_path / "a", *HELD, **HELD_FIELDS)
+    assert found.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert "tests/holdout.rs already exists in the tree" in log_of(tmp_path / "a", found)
+
+
+def proved(box: DockerSandbox, repo: Repo, tmp_path: Path) -> Report:
+    _, handoff = rust_handoff(tmp_path / "handoff", repo)
+    return prove(handoff, tmp_path / "scratch", ContainerRunner(box))
+
+
+def verdicts(report: Report) -> dict[str, tuple[str, int | None, Strength, bool]]:
+    return {
+        line.check: (line.classification.value, line.exit_status, line.strength, line.ok)
+        for line in report.lines
+    }
+
+
+def test_prove_accepts_a_stub_that_fails_an_assertion_as_a_weak_proof(
+    rust_box: DockerSandbox, repo: Repo, tmp_path: Path
+) -> None:
+    report = proved(rust_box, rust_repo(repo, ASSERTION_STUB), tmp_path)
+    assert verdicts(report) == {
+        "unit": ("fails", 101, Strength.WEAK, True),
+        "held": ("fails", 101, Strength.WEAK, True),
+    }
+    assert report.tasks["toy"].strength is Strength.WEAK
+    assert "cargo reads files its arguments do not name" in report.tasks["toy"].reason
+    assert report.proven
+
+
+def test_prove_refuses_a_held_out_check_whose_stub_does_not_compile(
+    rust_box: DockerSandbox, repo: Repo, tmp_path: Path
+) -> None:
+    report = proved(rust_box, rust_repo(repo, COMPILE_STUB), tmp_path)
+    assert verdicts(report) == {
+        "unit": ("fails", 101, Strength.WEAK, True),
+        "held": ("wrong_reason", 101, Strength.UNPROVEN, False),
+    }
+    (held,) = [line for line in report.lines if line.check == "held"]
+    assert held.reason == "exit status 101, 0 distinct pattern matches"
+    assert not report.proven
