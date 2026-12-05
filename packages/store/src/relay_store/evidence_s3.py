@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
 _ATTEMPTS = 3
-_PARALLEL = 8
+_PARALLEL = 16
 _WRITE_SECONDS = 10.0
 _READ_SECONDS = 120.0
 _LOST = {409, 412}

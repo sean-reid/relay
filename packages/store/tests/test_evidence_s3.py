@@ -270,7 +270,7 @@ def test_objects_are_read_together_but_reported_in_key_order(evidence_s3: S3Evid
     found = list(evidence_s3.read_all(RUN))
 
     assert [item.data["task_id"] for item in found if item.data] == tasks
-    assert 1 < flight["peak"] <= 8
+    assert 1 < flight["peak"] <= 16
 
 
 def test_a_reader_that_stops_early_leaves_few_reads_behind(evidence_s3: S3Evidence) -> None:
@@ -287,4 +287,4 @@ def test_a_reader_that_stops_early_leaves_few_reads_behind(evidence_s3: S3Eviden
     for _item in evidence_s3.read_all(RUN):
         break
     time.sleep(0.5)
-    assert len(reads) <= 2 * 8 + 1
+    assert len(reads) <= 2 * 16 + 1
