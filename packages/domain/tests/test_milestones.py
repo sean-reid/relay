@@ -18,6 +18,7 @@ from relay_domain.milestones import (
 HANDOFFS = Path(__file__).resolve().parents[3] / "fixtures" / "handoffs"
 EARLIER_HASHES = {
     "finite-model-demo": "92bec1d26c088b97a623b81d90e2caf4bb3dc33178f808ed3b32bb91f4c54e7d",
+    "go-module": "fc19bab0175832ecbc23414f7b2b37647394986f6e6287ec456878a8b15d8117",
     "held-out": "efdcda922e8592d0cd12399de35f5497b4fd149e729539e76dc72b0e029d51a5",
     "lean-proof": "049386dd48624cbeb8750e5dfdbd1507b5b00bf3a85d5d04934a76deda838e56",
     "local-slice": "8e717ad5f85eea00ce9b4cbd2300a23a302ce10171c7ecbd6a901b661c98ed53",

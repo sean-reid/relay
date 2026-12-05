@@ -14,6 +14,7 @@ from relay_domain.bundle import (
     SOURCE_FILE,
     BundleFile,
 )
+from relay_domain.environments import GO
 from relay_domain.identifiers import fold, glob_covers
 from relay_domain.manifest import RunManifest
 
@@ -145,9 +146,12 @@ def held_out_warnings(acceptance: AcceptanceManifest) -> list[str]:
         if check.held_out is None or check.adapter is not CheckAdapter.COMMAND:
             continue
         if not check.protected_paths:
+            files = (
+                "go.mod or go.work" if check.environment == GO else "conftest.py or pyproject.toml"
+            )
             warnings.append(
                 f"held-out check {check.id} protects no paths, so a file a task may write, such "
-                "as conftest.py or pyproject.toml, can change how the hidden files run"
+                f"as {files}, can change how the hidden files run"
             )
         if check.feedback_pattern is not None and _loose(check.feedback_pattern):
             warnings.append(
