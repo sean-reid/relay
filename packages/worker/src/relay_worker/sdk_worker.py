@@ -17,6 +17,7 @@ from relay_controller.environments import Sandboxes, sandbox_of
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
+from relay_domain.escalation import NO_ESCALATION
 from relay_domain.manifest import Budget, Execution, Task
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ResultStatus, TaskResult
@@ -210,7 +211,7 @@ class SdkWorker:
             return to_nanos(task.model_budget_usd), to_nanos(self._budget.model_usd)
         pool = self._budget.escalation_model_usd
         if self._escalation is None or pool is None:
-            raise RouteError(f"rung {rung} has no escalation block in the manifest")
+            raise RouteError(NO_ESCALATION)
         return to_nanos(self._escalation.task_budget_usd), to_nanos(pool)
 
     def _finish(

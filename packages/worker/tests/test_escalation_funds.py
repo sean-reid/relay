@@ -15,6 +15,7 @@ from spend_support import fresh_month, leave
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
+from relay_domain.escalation import NO_ESCALATION
 from relay_domain.evidence import Evidence
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import Escalation, RunManifest
@@ -238,6 +239,9 @@ def test_a_rung_above_zero_without_an_escalation_block_is_a_route_error_before_a
 ) -> None:
     sandbox = ScriptedSandbox(writes())
     worker = worker_with(gateway, commit, tmp_path, sandbox)
-    with pytest.raises(RouteError, match="rung 1 has no escalation block"):
+    with pytest.raises(
+        RouteError,
+        match=NO_ESCALATION,
+    ):
         worker.work(replace(assignment, route_policy="top-code@1", rung=1))
     assert sandbox.calls == []

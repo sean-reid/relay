@@ -16,6 +16,7 @@ from relay_controller.questions import ESCALATED_REPEAT
 from relay_controller.scripted import ScriptedWorker, Step
 from relay_controller.session import Session
 from relay_controller.worker import Assignment, AttemptHeldError
+from relay_domain.escalation import NO_ESCALATION
 from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.questions import STOP, QuestionKind
@@ -526,6 +527,31 @@ def test_crashes_and_infrastructure_failures_never_escalate(scene: Callable[...,
     assert run.task().blocker.startswith("infrastructure retries ran out")
 
 
+def test_an_escalated_attempt_the_worker_has_no_escalation_block_for_ends_the_task_with_a_reason(
+    scene: Callable[..., Scene],
+) -> None:
+    class Blind(Played):
+        def work(self, assignment: Assignment) -> TaskResult:
+            if assignment.rung:
+                self.seen.append(assignment)
+                raise RuntimeError(NO_ESCALATION)
+            return super().work(assignment)
+
+    run = scene(max_infrastructure_retries=1)
+    assert run.carry(altered(api=(GAVE_UP,) * 2), cls=Blind).state is RunState.FAILED
+    task = run.task()
+    assert (task.state, task.rung, task.infrastructure_retries) == (TaskState.FAILED, 1, 2)
+    assert task.blocker == f"infrastructure retries ran out: the worker crashed: {NO_ESCALATION}"
+    assert [(a.rung, a.state) for a in run.attempts()] == [
+        (0, AttemptState.REJECTED),
+        (0, AttemptState.REJECTED),
+        (1, AttemptState.CRASHED),
+        (1, AttemptState.CRASHED),
+    ]
+    assert sum(r.startswith("escalating to") for r in run.rationales()) == 1
+    assert run.store.questions(run.run_id) == ()
+
+
 def test_an_attempt_that_is_held_back_never_escalates(scene: Callable[..., Scene]) -> None:
     run = scene(limit=1)
 
@@ -762,7 +788,7 @@ def test_a_crash_around_an_escalation_for_a_spent_budget_replays_to_the_same_end
     assert sum(r.startswith("escalating to") for r in cut.rationales()) == 1
 
 
-def test_a_crash_before_a_spent_run_budget_fails_the_task_replays_to_the_same_failure(
+def test_a_task_refused_by_the_run_budget_fails_the_same_way_after_a_crash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     worker = refusing(SCOPES["run"])
