@@ -227,6 +227,19 @@ def test_a_finished_dearer_task_commits_only_what_it_used(
     assert (run.task("cli").rung == 1) is escalates
 
 
+def test_a_finished_dearer_task_commits_at_most_one_budget_however_much_its_attempts_used(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(only_api=False, pool="24.00")
+    script = altered(
+        api=(GAVE_UP, GAVE_UP, WRONG, API_OK), cli=(GAVE_UP, GAVE_UP, GOOD.tasks["cli"][0])
+    )
+    run.carry(script, spend=7 * USD)
+    assert [a.rung for a in run.attempts()] == [0, 0, 1, 1]
+    assert run.task("api").state is TaskState.ACCEPTED
+    assert (run.task("cli").state, run.task("cli").rung) == (TaskState.ACCEPTED, 1)
+
+
 def test_a_dearer_task_still_waiting_commits_its_whole_budget(
     scene: Callable[..., Scene],
 ) -> None:
