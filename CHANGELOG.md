@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.0](https://github.com/sean-reid/relay/compare/v0.7.0...v0.8.0) (2026-12-05)
+
+
+### Features
+
+* add a Go environment and language go in the init spec ([#227](https://github.com/sean-reid/relay/issues/227)) ([4010d2f](https://github.com/sean-reid/relay/commit/4010d2f1355b217b2e78762f9d3cbe5a412320da))
+* add a Rust environment and language rust in the init spec ([#236](https://github.com/sean-reid/relay/issues/236)) ([bc95941](https://github.com/sean-reid/relay/commit/bc9594109840ee2bff46467f63bac6a9d4f15c98))
+* escalate a task whose own budget is spent on the first tier ([#234](https://github.com/sean-reid/relay/issues/234)) ([8b8abae](https://github.com/sean-reid/relay/commit/8b8abae43ede9f01d84a9014014bef64f0c1c9b8))
+
+
+### Bug Fixes
+
+* make the review screen say whether its submit command can sign in ([#231](https://github.com/sean-reid/relay/issues/231)) ([30c02a5](https://github.com/sean-reid/relay/commit/30c02a5c29414d8d83a5e238265363f7addd936a))
+* raise the Lean export limit to 768 MiB and stop blaming a proof for a full disk or a cut kernel run ([#235](https://github.com/sean-reid/relay/issues/235)) ([f3a48dd](https://github.com/sean-reid/relay/commit/f3a48dd0e140acf1a49e6220636ec70f39ee27ed))
+* stop a hung worker machine so the start path can bring it back ([#224](https://github.com/sean-reid/relay/issues/224)) ([c431823](https://github.com/sean-reid/relay/commit/c431823973e2fe7aaefd0a43d35a4ed6f18750cf))
+
+
+### Performance
+
+* read the budget and decisions in far fewer store calls and log each request's cost ([#230](https://github.com/sean-reid/relay/issues/230)) ([d10407d](https://github.com/sean-reid/relay/commit/d10407df13cad38bdbe292f7d953c850b741de37))
+
 ## [0.7.0](https://github.com/sean-reid/relay/compare/v0.6.0...v0.7.0) (2026-12-04)
 
 
