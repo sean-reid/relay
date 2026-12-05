@@ -284,6 +284,12 @@ def _bytes(kept: dict[str, bytes], name: str) -> bytes:
     return kept[name]
 
 
+def _cannot_authenticate(destination: dict[str, Any] | None) -> bool:
+    return bool(
+        destination and destination["kind"] == "api" and not destination["sign_in"]["ready"]
+    )
+
+
 def _screen(
     directory: Path,
     repo: Path | None,
@@ -326,9 +332,11 @@ def _screen(
         *(["open_decision"] if open_decisions else []),
         *(["approve_ceiling"] if money["over_approval_line"] else []),
         *(["allow_unproven"] if proof["proven"] is False else []),
+        *(["authenticate"] if _cannot_authenticate(destination) else []),
     ]
     status = "ready"
     for need, name in (
+        ("authenticate", "cannot_authenticate"),
         ("allow_unproven", "unproven"),
         ("approve_ceiling", "needs_approval"),
         ("open_decision", "blocked"),

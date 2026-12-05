@@ -19,6 +19,7 @@ ENV_KEYS = (
     "RELAY_AUTH_SCOPES",
 )
 ENV_FILE_META_KEY = "relay.env_file"
+ENV_FILE_FLAG_META_KEY = "relay.env_file_is_flag"
 MAX_SHOWN_KEY = 40
 
 
@@ -67,6 +68,12 @@ def resolve(
         client_id=client_id or found.client_id,
         scopes=scopes or found.scopes,
     )
+
+
+def from_environment(environ: Mapping[str, str] | None = None) -> list[str]:
+    """The settings variables the environment sets, which `load` lets win over the env file."""
+    environ = os.environ if environ is None else environ
+    return [key for key in ENV_KEYS if environ.get(key)]
 
 
 def default_path() -> Path:

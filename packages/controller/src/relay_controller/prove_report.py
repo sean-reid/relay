@@ -131,11 +131,29 @@ def as_table(report: Report) -> str:
         + row[-1]
         for row in rows
     ]
-    verdict = "every check fails as a check" if report.proven else "not proven"
     notes = [f"* {line.check}: {line.caution}" for line in report.lines if line.caution]
     weak = [
         f"! task {task} is weak: {found.reason}"
         for task, found in report.tasks.items()
         if found.strength is Strength.WEAK
     ]
-    return "\n".join([f"commit {report.commit}", *text, *notes, *weak, "", *LEGEND, "", verdict])
+    return "\n".join(
+        [f"commit {report.commit}", *text, *notes, *weak, "", *LEGEND, "", _verdict(report)]
+    )
+
+
+def _verdict(report: Report) -> str:
+    if not report.proven:
+        return "not proven"
+    lean = sum(1 for line in report.lines if line.classification is Kind.NOT_EXECUTED)
+    if not lean:
+        return "every check fails as a check"
+    many = lean != 1
+    unexecuted = (
+        f"{lean} Lean {'checks were' if many else 'check was'} not executed and "
+        f"{'their' if many else 'its'} structure is in order; the run is "
+        f"{'their' if many else 'its'} real test"
+    )
+    if lean == len(report.lines):
+        return unexecuted
+    return f"every other check fails as a check; {unexecuted}"

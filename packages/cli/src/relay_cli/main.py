@@ -10,7 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
-from relay_cli.config import ENV_FILE_META_KEY
+from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
@@ -18,6 +18,7 @@ from relay_cli.options import (
     RunArgument,
     StoreOption,
     absolute,
+    flagged,
     prepare_command,
     require_direct_store,
 )
@@ -73,6 +74,7 @@ def _root(
     ] = None,
 ) -> None:
     context.meta[ENV_FILE_META_KEY] = env_file
+    context.meta[ENV_FILE_FLAG_META_KEY] = flagged(context, "env_file")
 
 
 app.command()(login)
@@ -242,6 +244,7 @@ def review(
     ] = None,
     store: StoreOption = None,
     api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
     as_json: Annotated[
         bool, typer.Option("--json", help="Print the same content as JSON.")
     ] = False,
@@ -250,16 +253,21 @@ def review(
 
     Every listed file is read once and checked against bundle.json, then the store's own
     pre-queue checks run over the same bytes, so a directory submit would refuse is not shown.
-    The screen says where a submit from this shell would go, by the settings submit reads, and
-    prints the submit command with the flags it needs. It reads no token and makes no request.
+    The screen says where a submit from this shell would go and whether it could sign in, by the
+    settings submit reads, and prints the submit command with the flags that chose the
+    destination. It reads the stored login only to see that a usable one exists, prints nothing
+    from it, and makes no request.
 
     Exit 0: prepared, current, and a submit needs no flag beyond the ones for the store. Exit 1:
     prepared and current, with something the owner has to settle before a submit: the gross
     ceiling is over the approval line (status needs_approval, submit needs --approve-ceiling),
+    a submit to the cloud API could not sign in from this shell, for want of a setting or a
+    login (status cannot_authenticate; a local store needs no sign-in),
     the scoping record's proof did not prove the handoff (status unproven, submit needs
     --allow-unproven), or an open decision in decisions.jsonl (status blocked; prepare never
     leaves an index beside one, so this follows only a hand edit). When more than one applies
-    the screen states each, the status is the first of blocked, needs_approval, unproven, and
+    the screen states each, the status is the first of blocked, needs_approval, unproven,
+    cannot_authenticate, and
     "settle" in --json lists them all. Exit 2: not prepared, changed since prepare, built from
     another repository than --repo, refused by the store's checks, or unreadable; no screen is
     printed, only why, and any open decisions.
@@ -267,7 +275,8 @@ def review(
     path = absolute(path)
     repo = absolute(repo) if repo is not None else None
     store = absolute(store) if store is not None else None
-    data = build_review(path, repo, destination(context, store, api_url))
+    auth_dir = absolute(auth_dir) if auth_dir is not None else None
+    data = build_review(path, repo, destination(context, store, api_url, auth_dir))
     typer.echo(json.dumps(data, indent=2) if as_json else render_review(data), nl=as_json)
     raise typer.Exit(data["exit_code"])
 
