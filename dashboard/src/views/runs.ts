@@ -64,7 +64,6 @@ export function runCard(item: RunItem, now: number): HTMLElement {
 interface Kept {
   runs: RunItem[];
   next: string | null;
-  worker: WorkerStatus | null;
   at: number;
 }
 
@@ -79,7 +78,7 @@ export function runsScreen(ctx: Ctx): Screen {
   let error: unknown = null;
   let filter: Filter = "all";
   let updatedAt: number | null = kept?.at ?? null;
-  let worker: WorkerStatus | null = kept?.worker ?? null;
+  let worker: WorkerStatus | null = null;
   let lastGood: number | null = kept?.at ?? null;
   let disposed = false;
   const abort = new AbortController();
@@ -246,7 +245,7 @@ export function runsScreen(ctx: Ctx): Screen {
 
   const keep = (): void => {
     if (runs !== null && lastGood !== null) {
-      lastRuns.remember(ctx.email, { runs, next, worker, at: lastGood });
+      lastRuns.remember(ctx.email, { runs, next, at: lastGood });
     }
   };
 
