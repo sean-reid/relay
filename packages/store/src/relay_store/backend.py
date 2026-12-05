@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from relay_store.clients import Limits, dynamodb_client, s3_client, s3_evidence_client
+from relay_store.clients import Limits, dynamodb_client, one_session, s3_client, s3_evidence_client
 from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
@@ -85,9 +85,10 @@ def cloud_backend(
 
     `limits` replaces the clients' default timeouts and attempts."""
     _private(work)
-    records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint, limits))
-    inputs = S3Inputs(bucket, s3_client(s3_endpoint, limits), work / "inputs")
-    evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint, limits))
+    with one_session():
+        records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint, limits))
+        inputs = S3Inputs(bucket, s3_client(s3_endpoint, limits), work / "inputs")
+        evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint, limits))
     return Backend(
         records,
         inputs,

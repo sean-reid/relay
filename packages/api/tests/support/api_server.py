@@ -3,7 +3,7 @@
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,11 @@ READ_ONLY = f"openid email {RESOURCE}/runs:read"
 WRITE_ONLY = f"openid email {RESOURCE}/runs:write"
 
 
+def silent(line: str) -> None:
+    """The request log, dropped: an app in the test's process would write into the stdout the
+    command under test is being read from."""
+
+
 def make_app(
     cloud: Backend,
     idp: FakeIdp,
@@ -35,6 +40,7 @@ def make_app(
     request_seconds: float = REQUEST_SECONDS,
     month_limit_usd: str | None = None,
     nudge: Nudge = nothing,
+    log_line: Callable[[str], None] = silent,
 ) -> FastAPI:
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
     return create_app(
@@ -48,6 +54,7 @@ def make_app(
         request_seconds=request_seconds,
         month_limit_usd=month_limit_usd,
         nudge=nudge,
+        log_line=log_line,
     )
 
 

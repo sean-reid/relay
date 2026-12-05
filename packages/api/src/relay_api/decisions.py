@@ -9,6 +9,7 @@ from pydantic_core import to_jsonable_python
 from relay_api.deps import Services, Stores
 from relay_api.pool import fan_out
 from relay_api.runs import DEFAULT_LIMIT, Limit, known_run
+from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
 from relay_domain.tasks import attempt_route_policy
 from relay_store.report import attempt_evidence
@@ -23,14 +24,15 @@ NO_EVIDENCE: dict[str, Any] = dict.fromkeys(
 Dated = tuple[datetime, str, dict[str, Any]]
 
 
-def run_decisions(stores: Services, run: RunRecord) -> list[Dated]:
+def run_decisions(stores: Services, run: RunRecord, manifest: RunManifest) -> list[Dated]:
     """Every attempt of one run with the time and attempt id it sorts on."""
-    manifest = stores.inputs.manifest(run.input_revision)
     policies = {task.id: task.route_policy for task in manifest.tasks}
     metered = attempt_evidence(stores.evidence, run.run_id)
+    tasks = stores.records.tasks(run.run_id)
+    attempts = stores.records.attempts_by_task(run.run_id, [task.task_id for task in tasks])
     rows: list[Dated] = []
-    for task in stores.records.tasks(run.run_id):
-        for attempt in stores.records.attempts(run.run_id, task.task_id):
+    for task in tasks:
+        for attempt in attempts[task.task_id]:
             policy = policies.get(attempt.task_id)
             used = metered.get((attempt.task_id, attempt.attempt_id), NO_EVIDENCE)
             row = {
@@ -70,7 +72,11 @@ def list_decisions(
     """A page covers the runs `GET /runs` would give, so it holds more or fewer than `limit`
     attempts; evidence is read only for those runs."""
     page = stores.records.runs(limit, before)
-    found = fan_out(lambda run: run_decisions(stores, run), page.runs)
+    revisions = list(dict.fromkeys(run.input_revision for run in page.runs))
+    manifests = dict(zip(revisions, fan_out(stores.inputs.manifest, revisions), strict=True))
+    found = fan_out(
+        lambda run: run_decisions(stores, run, manifests[run.input_revision]), page.runs
+    )
     rows = [row for run_rows in found for row in run_rows]
     body: dict[str, Any] = {"items": newest_first(rows), "next": page.next}
     if page.damaged:
@@ -81,4 +87,5 @@ def list_decisions(
 @router.get("/runs/{run_id}/decisions")
 def get_run_decisions(run_id: str, stores: Stores) -> dict[str, Any]:
     run = stores.records.run(known_run(stores, run_id))
-    return {"items": newest_first(run_decisions(stores, run)), "next": None}
+    rows = run_decisions(stores, run, stores.inputs.manifest(run.input_revision))
+    return {"items": newest_first(rows), "next": None}
