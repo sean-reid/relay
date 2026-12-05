@@ -7,6 +7,9 @@ from generic_support import generic_box as generic_box
 from generic_support import run, tree_of
 from go_support import GO, toy_files
 from go_support import go_box as go_box
+from rust_support import RUST
+from rust_support import rust_box as rust_box
+from rust_support import toy_files as rust_files
 
 from relay_controller.container import PATH, DockerSandbox, RefusedError
 from relay_controller.dockerio import available
@@ -39,6 +42,7 @@ TREE = {
     "T.lean": LEAN_FILE,
     ".git": "gitdir: /elsewhere\n",
     **toy_files("gotoy"),
+    **rust_files("rusttoy"),
 }
 STATVFS = "import os,sys; s=os.statvfs(sys.argv[1]); print(s.f_blocks*s.f_frsize)"
 NO_NETWORK = """
@@ -81,6 +85,20 @@ no go get example.test/other@v0.1.0
 printf 'package toy\n\nimport _ "example.test/missing"\n' > extra.go
 no go build ./...
 rm extra.go
+"""
+RUST_TOOLS = """
+for tool in cargo cargo-clippy cargo-fmt rustc rustdoc rustfmt cc python; do command -v $tool; done
+for tool in make git pandoc relay-doc lean lake; do no command -v $tool; done
+cargo --version | grep -q '^cargo 1.100.1 '
+cd rusttoy
+cargo build
+cargo test
+cargo clippy --all-targets
+cargo fmt --check
+test -d /tmp/target/debug
+test ! -e target
+printf 'serde = "1"\\n' >> Cargo.toml
+no cargo build
 """
 LEAN_TOOLS = """
 for tool in lean python pytest; do command -v $tool; done
@@ -147,6 +165,10 @@ def test_a_git_directory_left_in_the_tree_is_refused(
 
 def test_the_go_note_is_true_of_its_sandbox(go_box: DockerSandbox, tmp_path: Path) -> None:
     check(go_box, GO, GO_TOOLS, tmp_path)
+
+
+def test_the_rust_note_is_true_of_its_sandbox(rust_box: DockerSandbox, tmp_path: Path) -> None:
+    check(rust_box, RUST, RUST_TOOLS, tmp_path)
 
 
 @pytest.mark.lean_image
