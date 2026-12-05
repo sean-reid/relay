@@ -82,7 +82,7 @@ RUST_NOTE = (
     "CARGO_TARGET_DIR, CARGO_INCREMENTAL and CARGO_BUILD_JOBS are set; leave them alone. The "
     "root filesystem is read-only. You can write in the tree, where your task allows, and in "
     "/tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded when the "
-    "attempt ends; target goes in /tmp/target, and a target/ directory in the tree throws the "
+    "attempt ends; target goes in /tmp/target, and building into target/ in the tree throws the "
     "whole attempt away. Memory, counting what you put in /tmp and home, is limited to 3 GB. "
     "The tree has no .git."
 )

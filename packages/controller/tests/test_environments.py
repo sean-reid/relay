@@ -342,7 +342,7 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     assert "cargo test" in rust
     assert "dependencies must already be in vendor/" in rust
     assert "target goes in /tmp/target" in rust
-    assert "a target/ directory in the tree throws the whole attempt away" in rust
+    assert "building into target/ in the tree throws the whole attempt away" in rust
     assert "pytest" not in rust
     assert "go build ./..." in go
     assert "go test ./..." in go
