@@ -298,8 +298,8 @@ def test_a_candidate_that_kills_the_driver_is_rejected_and_not_an_environment_er
 @pytest.mark.parametrize(
     ("command", "rejected"),
     [
-        ("(sleep 3; dd if=/dev/zero of=/tmp/fill bs=1M count=3000) >/dev/null 2>&1 &", False),
-        ("dd if=/dev/zero of=/tmp/fill bs=1M count=3000 >/dev/null 2>&1; true", False),
+        ("(sleep 3; dd if=/dev/zero of=/tmp/fill bs=1M count=4000) >/dev/null 2>&1 &", False),
+        ("dd if=/dev/zero of=/tmp/fill bs=1M count=4000 >/dev/null 2>&1; true", False),
         ("(while true; do rm -rf /relay/out/*; done) >/dev/null 2>&1 &", True),
         ("(while true; do echo junk > /relay/out/proof.export; done) >/dev/null 2>&1 &", False),
         ("rm -rf /relay/out/* 2>/dev/null; echo junk > /relay/out/proof.export", False),

@@ -451,7 +451,7 @@ def parse(
             continue
         count += 1
         export.records = count
-        if count > MAX_RECORDS:
+        if count >= MAX_RECORDS:
             raise TooLargeError("the export has too many records", "records")
         record = decode(line)
         if count == 1:

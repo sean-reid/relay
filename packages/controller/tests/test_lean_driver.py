@@ -66,14 +66,15 @@ def test_the_checker_is_believed_only_when_it_exits_cleanly(
     assert driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", budget) is accepted
 
 
-def test_a_checker_that_runs_past_the_budget_is_killed_and_rejected(
+def test_a_checker_that_runs_past_the_budget_is_killed_and_judges_nothing(
     driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     marker = tmp_path / "survived"
     monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, f"sleep 60; touch {marker}"))
     started = time.monotonic()
     budget = driver.Budget(5)
-    assert driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", budget) is False
+    with pytest.raises(driver.BudgetSpentError):
+        driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", budget)
     assert time.monotonic() - started < 5
     time.sleep(0.5)
     assert not marker.exists()
@@ -202,6 +203,59 @@ def test_an_honest_candidate_is_judged_on_every_property_and_the_checker_reads_t
         "export=ok\nkind=ok\nstatement=ok\ndeclarations=ok\naxioms=ok\nkernel=ok\n"
     )
     assert seen == ["canonical.export"]
+
+
+def test_a_checker_cut_by_the_budget_leaves_no_verdict_and_ends_the_step_as_timed_out(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, "sleep 60"))
+    started = time.monotonic()
+    assert driver.verify(8, []) == driver.EXIT_BUDGET_SPENT
+    assert time.monotonic() - started < 8
+    assert verdict_of(driver) is None
+
+
+@pytest.mark.parametrize(("body", "kernel"), [("exit 1", "rejected"), ("exit 0", "ok")])
+def test_a_checker_that_finishes_is_still_believed_either_way(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, kernel: str
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, body))
+    assert driver.verify(60, []) == 0
+    assert (verdict_of(driver) or "").endswith(f"kernel={kernel}\n")
+
+
+@pytest.mark.parametrize("failure", [OSError(28, "No space left on device"), MemoryError()])
+@pytest.mark.parametrize("where", ["canonical", "reference"])
+def test_a_full_disk_or_memory_on_the_trusted_side_is_the_images_and_never_a_verdict(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, where: str, failure: BaseException
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    monkeypatch.setattr(driver, "_nanoda", lambda *a, **k: True)
+    if where == "canonical":
+        original = driver.exportreader.read
+
+        def read(path: str, *args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("canonical") is not None:
+                raise failure
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(driver.exportreader, "read", read)
+    else:
+        first = driver._export
+
+        def export(root: Path, module: str, wanted: Any, destination: Path, *a: Any) -> bool:
+            if destination.name == "every.export":
+                raise failure
+            return first(root, module, wanted, destination, *a)  # type: ignore[no-any-return]
+
+        monkeypatch.setattr(driver, "_export", export)
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+    assert verdict_of(driver) is None
 
 
 def test_the_candidates_record_count_is_in_the_log_line_for_its_parse(
@@ -409,7 +463,7 @@ def test_any_unexpected_failure_in_a_candidate_side_stage_is_a_malformed_export(
     two_exports(driver, monkeypatch, second_works=True)
 
     def boom(*args: Any, **kwargs: Any) -> Any:
-        raise OSError("disk")
+        raise RuntimeError("x")
 
     if stage == "compare":
         monkeypatch.setattr(driver.exportcompare, "compare", boom)
