@@ -2,6 +2,7 @@
 
 import shutil
 from pathlib import Path
+from typing import Any
 
 from handoff_support import handoff_of
 from handoff_support import write_spec as write_spec_in
@@ -11,7 +12,7 @@ from relay_controller.prove_handoff import Handoff
 from repo_fixture import Repo
 
 PATTERN = r"^test \S+ \.\.\. FAILED$"
-SPEC = {
+SPEC: dict[str, Any] = {
     "brief": "brief.md",
     "checks": [
         {"id": "unit", "argv": ["cargo", "test"], "timeout_seconds": 600},
@@ -34,25 +35,12 @@ SPEC = {
         }
     ],
 }
-RENDER = (
-    "macro_rules! render {\n"
-    "    ($($t:ty),*) => {\n"
-    "        $(\n"
-    "            paste::paste! {\n"
-    "                pub fn [<render_ $t>](n: $t) -> String {\n"
-    "                    itoa::Buffer::new().format(n).to_owned()\n"
-    "                }\n"
-    "            }\n"
-    "        )*\n"
-    "    };\n"
-    "}\n\n"
-    "render!(i64, u64);\n\n"
+LIB = (TOY / "tree" / "src" / "lib.rs").read_text()
+SHOUT = 'pub fn shout(s: &str) -> String {\n    format!("{}!", s.to_uppercase())\n}\n\n'
+ASSERTION_STUB = LIB.replace("xs.iter().sum()", "xs.len() as i64 + 1").replace(
+    'format!("{}!", s.to_uppercase())', "s.to_owned()"
 )
-ASSERTION_STUB = (
-    RENDER
-    + "pub fn total(_: &[i64]) -> i64 {\n    1\n}\n\npub fn shout(s: &str) -> String {\n    s.to_owned()\n}\n"
-)
-COMPILE_STUB = RENDER + "pub fn total(xs: &[i64]) -> i64 {\n    xs.iter().sum()\n}\n"
+COMPILE_STUB = LIB.replace(SHOUT, "")
 
 
 def rust_repo(repo: Repo, lib: str | None = None) -> Repo:
