@@ -9,16 +9,20 @@ from scripted import ScriptedSandbox, evidence_of, writes
 
 from relay_controller.worker import Assignment
 from relay_domain.routes import ROUTE_POLICY_NAMES
+from relay_gateway.admission import Admitter, AttemptBinding
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import reservation_nanos
+from relay_gateway.ledger import InsufficientFundsError, MemoryLedger
 from relay_worker import DEFAULT_ROUTES, Route, RouteError, SdkWorker
 from relay_worker.models import AssignmentFile
 from relay_worker.month_hold import least_request
 from relay_worker.run import Overrides
 from relay_worker.sdk_worker import check_route
 
+USD = 1_000_000_000
+
 TABLE = {
-    "standard-code@1": ("claude-sonnet-5-5", "medium", 60, 16_000),
+    "standard-code@1": ("claude-sonnet-5-5", "medium", 60, 32_000),
     "grounded-writing@1": ("claude-sonnet-5-5", "medium", 60, 16_000),
     "small-code@1": ("claude-haiku-5-5", "medium", 60, 16_000),
     "top-code@1": ("claude-opus-5-5", "high", 120, 32_000),
@@ -110,3 +114,56 @@ def test_the_month_floor_is_the_cheapest_routes_reservation() -> None:
     small = reservation_nanos(0, 16_000, catalog.price("claude-haiku-5-5"))
     assert small == 40_000_000
     assert least_request(DEFAULT_ROUTES) == small
+
+
+def test_the_routes_output_maxima() -> None:
+    maxima = {policy: route.max_output_tokens for policy, route in DEFAULT_ROUTES.items()}
+    assert maxima == {
+        "small-code@1": 16_000,
+        "standard-code@1": 32_000,
+        "top-code@1": 32_000,
+        "grounded-writing@1": 16_000,
+    }
+
+
+def test_grounded_writing_does_not_share_the_standard_route() -> None:
+    standard = DEFAULT_ROUTES["standard-code@1"]
+    grounded = DEFAULT_ROUTES["grounded-writing@1"]
+    assert grounded is not standard
+    assert grounded.max_output_tokens != standard.max_output_tokens
+
+
+def _standard_attempt(task_left: int) -> tuple[Admitter, AttemptBinding, MemoryLedger]:
+    route = DEFAULT_ROUTES["standard-code@1"]
+    binding = AttemptBinding(
+        run_id="r1",
+        task_id="t1",
+        attempt_id="a1",
+        month="2026-11",
+        model=route.model,
+        max_output_tokens=route.max_output_tokens,
+    )
+    month, run, task, attempt = binding.scopes
+    ledger = MemoryLedger({month: 50 * USD, run: 3_600_000_000, task: 3 * USD, attempt: 3 * USD})
+    for scope in (run, task, attempt):
+        ledger.seed(scope, 3 * USD - task_left)
+    return Admitter(ledger, load_catalog()), binding, ledger
+
+
+def test_a_standard_request_at_its_maximum_is_admitted_under_a_three_dollar_task_budget() -> None:
+    admitter, binding, ledger = _standard_attempt(3 * USD)
+    route = DEFAULT_ROUTES["standard-code@1"]
+    held = admitter.admit(
+        binding, "q1", model=route.model, prompt_tokens=0, max_tokens=route.max_output_tokens
+    )
+    assert route.max_output_tokens == 32_000
+    assert held.reserved == 320_000_000
+    assert ledger.allowance(binding.scopes[2]).available == 3 * USD - 320_000_000
+
+
+def test_a_standard_request_is_refused_below_its_reservation_and_admitted_at_it() -> None:
+    admitter, binding, _ = _standard_attempt(320_000_000 - 1)
+    with pytest.raises(InsufficientFundsError):
+        admitter.admit(binding, "q1", model=binding.model, prompt_tokens=0, max_tokens=32_000)
+    admitter, binding, _ = _standard_attempt(320_000_000)
+    admitter.admit(binding, "q1", model=binding.model, prompt_tokens=0, max_tokens=32_000)

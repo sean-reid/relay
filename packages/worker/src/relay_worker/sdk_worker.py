@@ -59,13 +59,16 @@ STANDARD_MODEL = "claude-sonnet-5-5"
 SMALL_MODEL = "claude-haiku-5-5"
 TOP_MODEL = "claude-opus-5-5"
 STANDARD_ROUTE = Route(
+    model=STANDARD_MODEL, effort="medium", max_output_tokens=32_000, max_turns=60
+)
+GROUNDED_WRITING_ROUTE = Route(
     model=STANDARD_MODEL, effort="medium", max_output_tokens=16_000, max_turns=60
 )
 SMALL_ROUTE = Route(model=SMALL_MODEL, effort="medium", max_output_tokens=16_000, max_turns=60)
 TOP_ROUTE = Route(model=TOP_MODEL, effort="high", max_output_tokens=32_000, max_turns=120)
 DEFAULT_ROUTES: Mapping[str, Route] = {
     STANDARD_CODE: STANDARD_ROUTE,
-    GROUNDED_WRITING: STANDARD_ROUTE,
+    GROUNDED_WRITING: GROUNDED_WRITING_ROUTE,
     SMALL_CODE: SMALL_ROUTE,
     TOP_CODE: TOP_ROUTE,
 }
