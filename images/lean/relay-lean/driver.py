@@ -63,6 +63,7 @@ UPSTREAM = "Upstream.json"
 MAX_UPSTREAM = 64
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 RESERVED_ROOTS = ("Cand", "Trusted")
+LIBRARIES = ("/opt/lean-libs", "/opt/lean/lib/lean")
 PHASE_LINE = "relay-phase candidate"
 TOO_LARGE = {
     "bytes": "too_large",
@@ -160,6 +161,17 @@ def _compile(root: Path, module: str, budget: Budget | None = None, quiet: bool 
     return _run(argv, str(root), budget, cwd=root, **sink).returncode == 0
 
 
+def _library_roots() -> set[str]:
+    """The first part of every module the image's libraries hold, read from their directories."""
+    directories = [*sorted(Path(LIBRARIES[0]).glob("*")), Path(LIBRARIES[1])]
+    return {
+        entry.name.removesuffix(".olean")
+        for directory in directories
+        if directory.is_dir()
+        for entry in directory.iterdir()
+    }
+
+
 def _modules() -> list[str] | None:
     """The project modules to compile before the proof, in order: none when the controller
     wrote no list, None when what it wrote is not a list of distinct module names."""
@@ -177,7 +189,10 @@ def _modules() -> list[str] | None:
             return None
         if module.split(".")[0] in RESERVED_ROOTS:
             return None
-    return found if len(set(found)) == len(found) else None
+    if len(set(found)) != len(found):
+        return None
+    libraries = _library_roots()
+    return None if any(module.split(".")[0] in libraries for module in found) else found
 
 
 def _lay(root: Path, modules: list[str], prefix: str) -> bool:

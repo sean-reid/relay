@@ -395,3 +395,19 @@ def test_an_upstream_file_missing_from_the_pinned_commit_or_a_changed_copy_is_a_
         "the upstream file Lib/One.lean is not in the pinned commit",
         "the trusted upstream files are missing or changed",
     ]
+
+
+def test_an_oversize_upstream_file_is_refused_without_being_read(
+    tmp_path: Path, tree: Path, trusted_copies: tuple[Path, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = tree / "Lib/One.lean"
+    big.write_bytes(b"-" * ((1 << 20) + 1))
+    real = Path.read_bytes
+
+    def guarded(self: Path) -> bytes:
+        assert self != big, "the oversize file was read"
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded)
+    _, step = build(tmp_path, plan_with(), tree, trusted_copies, FakeSandbox(built()))
+    assert step.detail == "the upstream file Lib/One.lean is too large"

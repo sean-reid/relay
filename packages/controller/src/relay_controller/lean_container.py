@@ -78,12 +78,13 @@ def _candidate_inputs(plan: Plan, tree: Path, root: Path) -> tuple[dict[str, Pat
         if source is None:
             return {}, f"the upstream file {item.path} is missing"
         try:
+            size = source.stat().st_size
+            total += size
+            if size > MAX_UPSTREAM_FILE_BYTES or total > MAX_UPSTREAM_TOTAL_BYTES:
+                return {}, f"the upstream file {item.path} is too large"
             data = source.read_bytes()
         except OSError:
             return {}, f"the upstream file {item.path} cannot be read"
-        total += len(data)
-        if len(data) > MAX_UPSTREAM_FILE_BYTES or total > MAX_UPSTREAM_TOTAL_BYTES:
-            return {}, f"the upstream file {item.path} is too large"
         if item.owner is None and hashlib.sha256(data).hexdigest() != item.sha256:
             return {}, f"{item.path} differs from its pinned copy, and no task may change it"
         staged = root / f"cand-{index}.lean"

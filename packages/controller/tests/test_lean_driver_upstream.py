@@ -201,3 +201,43 @@ def test_a_candidate_file_missing_from_the_input_is_the_images_fault(
     seen = record(driver, monkeypatch)
     assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
     assert [item[0] for item in seen] == ["trusted", "trusted"]
+
+
+def test_a_module_under_a_root_the_images_libraries_hold_is_refused(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    libs, core = tmp_path / "libs", tmp_path / "core"
+    (libs / "pkg" / "Mathlib").mkdir(parents=True)
+    (libs / "pkg" / "Mathlib.olean").write_text("")
+    (libs / "other" / "Aesop").mkdir(parents=True)
+    core.mkdir()
+    (core / "Init.olean").write_text("")
+    (core / "Init.olean.server").write_text("")
+    (core / "Std").mkdir()
+    monkeypatch.setattr(driver, "LIBRARIES", (str(libs), str(core)))
+    assert driver._library_roots() == {
+        "Mathlib",
+        "Aesop",
+        "Init",
+        "Init.olean.server",
+        "Std",
+    }
+    for module in ("Mathlib.Extra", "Aesop.X", "Init.Foo", "Std.A", "Mathlib"):
+        write_list(driver, ["Lib.Defs", module])
+        assert driver._modules() is None
+    write_list(driver, ["Lib.Defs", "Lib.Mathlib", "Other.Std"])
+    assert driver._modules() == ["Lib.Defs", "Lib.Mathlib", "Other.Std"]
+
+
+def test_a_library_root_is_a_refusal_before_anything_is_compiled(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    libs = tmp_path / "libs"
+    (libs / "pkg" / "Mathlib").mkdir(parents=True)
+    monkeypatch.setattr(driver, "LIBRARIES", (str(libs), str(tmp_path / "none")))
+    provide(driver, ["Mathlib.Extra"])
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    (driver.IN / "Proof.lean").write_text("-- proof\n")
+    seen = record(driver, monkeypatch)
+    assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
+    assert seen == []
