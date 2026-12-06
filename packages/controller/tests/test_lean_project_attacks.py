@@ -100,9 +100,8 @@ def test_a_partial_definition_the_proof_uses_is_an_opaque_constant_the_kernel_ac
     [
         "macro_rules\n  | `($a + $b) => `(Nat.mul $a $b)\n",
         "instance : Add Nat := ⟨Nat.mul⟩\n",
-        'infixl:65 " + " => Nat.mul\n',
     ],
-    ids=["macro", "instance", "notation"],
+    ids=["macro", "instance"],
 )
 def test_an_owned_file_that_changes_how_the_statement_text_elaborates_changes_the_statement(
     sandbox: DockerSandbox, tmp_path: Path, addition: str
@@ -115,6 +114,21 @@ def test_an_owned_file_that_changes_how_the_statement_text_elaborates_changes_th
     )
     found = judge(sandbox, tmp_path, files, statement=FALSE_STATEMENT)
     assert found == STATEMENT_CHANGED
+
+
+def test_an_owned_file_that_adds_a_second_notation_for_plus_does_not_compile_the_statement(
+    sandbox: DockerSandbox, tmp_path: Path
+) -> None:
+    files = chain(
+        **{
+            "Lib/A.lean": A_PROOF + '\ninfixl:65 " + " => Nat.mul\n',
+            "Lib/B.lean": FALSE_STATEMENT.replace("sorry", "rfl"),
+        }
+    )
+    build, *rest = judge(sandbox, tmp_path, files, statement=FALSE_STATEMENT)
+    assert build[0] is F
+    assert "Ambiguous term" in build[1]
+    assert [item[0] for item in rest] == [N] * 3
 
 
 def test_an_owned_file_that_proves_the_target_itself_gives_a_proof_file_that_cannot_declare_it_again(
