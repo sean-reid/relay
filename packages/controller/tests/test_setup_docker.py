@@ -102,7 +102,7 @@ def test_a_setup_that_fails_ends_the_attempt_before_it_starts_and_says_why(
     docker_image: str, tree: Path, tmp_path: Path
 ) -> None:
     before = snapshot(tree)
-    sandbox = box(docker_image, "echo first; echo 'no such package' >&2; exit 7")
+    sandbox = box(docker_image, "echo first >&2; echo 'no such package' >&2; exit 7")
     with pytest.raises(SetupError, match=r"^setup exited with status 7: first \| no such package$"):
         attempt(sandbox, tree, tmp_path, "touch ran")
     assert snapshot(tree) == before
