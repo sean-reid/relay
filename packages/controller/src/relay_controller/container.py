@@ -28,6 +28,7 @@ __all__ = [
     "Finished",
     "RefusedError",
     "SandboxError",
+    "SetupError",
     "available",
     "bind_address",
     "build_image",
@@ -49,6 +50,23 @@ RESOLVE = (
     ' case "$1" in */*) ex "$1"; exit;; esac; IFS=:;'
     ' for d in $PATH; do ex "$d/$1" && exit 0; done; exit 1'
 )
+
+
+SETUP_TAIL_BYTES = 2000
+SETUP_TAIL_LINES = 6
+
+
+class SetupError(SandboxError):
+    """The environment's setup did not finish in a tree: what it reads is wrong, or the image is."""
+
+
+def _tail(log: Path) -> str:
+    try:
+        data = log.read_bytes()[-SETUP_TAIL_BYTES:]
+    except OSError:
+        return ""
+    lines = data.decode(errors="replace").strip().splitlines()
+    return " | ".join(line.strip() for line in lines[-SETUP_TAIL_LINES:])
 
 
 @dataclass(frozen=True)
@@ -147,11 +165,17 @@ class DockerSandbox:
         max_log_bytes: int = 16 << 20,
         labels: Mapping[str, str] | None = None,
         variables: Mapping[str, str] | None = None,
+        setup: Sequence[str] = (),
+        setup_seconds: float = 600,
+        discard: Sequence[str] = (),
     ) -> None:
         if image.startswith("-"):
             raise ValueError(f"{image!r} is not an image name")
         check_variables(variables or {})
         self._variables = dict(variables or {})
+        self._setup = tuple(setup)
+        self._setup_seconds = setup_seconds
+        self._discard = tuple(discard)
         self._image = image
         self._memory = memory
         self._tmp_size = tmp_size
@@ -218,6 +242,7 @@ class DockerSandbox:
             sandbox_tree.stage(tree, copy)
             mounts.append(_Mount(copy, "/work", True))
             try:
+                self.set_up(copy)
                 with self._network(gateway_port) as net:
                     if net is not None:
                         environment["RELAY_GATEWAY_URL"] = net.url
@@ -230,11 +255,45 @@ class DockerSandbox:
                         log,
                     )
                 sandbox_tree.check_output(out, self._limits)
-                sandbox_tree.merge(tree, copy, self._limits)
+                sandbox_tree.merge(tree, copy, self._limits, self._discard)
             finally:
                 with contextlib.suppress(OSError):
                     sandbox_tree.open_up(copy)
         return finished
+
+    def set_up(self, tree: Path) -> None:
+        """Run the environment's setup in `tree`, a disposable copy, with no network.
+
+        Raises SetupError when it fails, times out or is killed for memory. An environment
+        with no setup does nothing.
+        """
+        if not self._setup:
+            return
+        _user()
+        with tempfile.TemporaryDirectory(prefix="relay-setup-") as scratch:
+            log = Path(scratch, "log")
+            try:
+                finished = self._launch(
+                    self._setup,
+                    [_Mount(tree, "/work", True)],
+                    _environment({}, {}, self._variables),
+                    "none",
+                    self._setup_seconds,
+                    log,
+                )
+            finally:
+                with contextlib.suppress(OSError):
+                    sandbox_tree.open_up(tree)
+            if finished.status == 0:
+                return
+            if finished.status is None:
+                why = f"timed out after {self._setup_seconds:g} seconds"
+            elif finished.oom_killed:
+                why = "killed by the memory limit"
+            else:
+                why = f"exited with status {finished.status}"
+            tail = _tail(log)
+            raise SetupError(f"setup {why}" + (f": {tail}" if tail else ""))
 
     def run_in_place(
         self,

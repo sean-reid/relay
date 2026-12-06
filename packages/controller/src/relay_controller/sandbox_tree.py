@@ -5,9 +5,11 @@ import filecmp
 import os
 import shutil
 import stat
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from relay_domain.identifiers import glob_covers
 
 GIT = ".git"
 
@@ -75,11 +77,22 @@ class Budget:
             raise _refuse(self.label, f"holds more than {self.limits.max_bytes} bytes")
 
 
-def _entries(root: Path, skip_git: bool, budget: Budget | None = None) -> dict[str, os.stat_result]:
+def discarded(patterns: Sequence[str], relative: str) -> bool:
+    """Whether `relative` is a path the patterns discard: a directory goes with what is under it."""
+    return any(glob_covers(pattern, f"{relative}/x") for pattern in patterns)
+
+
+def _entries(
+    root: Path,
+    skip_git: bool,
+    budget: Budget | None = None,
+    discard: Sequence[str] = (),
+) -> dict[str, os.stat_result]:
     """Every entry under `root` by relative path, counted as it is found.
 
     With a budget the contents are untrusted: a failure to read becomes a refusal and the
-    walk stops the moment a limit is crossed.
+    walk stops the moment a limit is crossed. A path `discard` matches is neither entered,
+    counted nor returned.
     """
     found: dict[str, os.stat_result] = {}
     entries = size = 0
@@ -91,8 +104,11 @@ def _entries(root: Path, skip_git: bool, budget: Budget | None = None) -> dict[s
                 for entry in listing:
                     if skip_git and entry.name.lower() == GIT:
                         continue
+                    relative = Path(entry.path).relative_to(root).as_posix()
+                    if discard and discarded(discard, relative):
+                        continue
                     info = entry.stat(follow_symlinks=False)
-                    found[Path(entry.path).relative_to(root).as_posix()] = info
+                    found[relative] = info
                     entries += 1
                     if stat.S_ISREG(info.st_mode):
                         size += info.st_size
@@ -168,15 +184,16 @@ def _delete(tree: Path, gone: Iterable[str]) -> None:
             _remove(tree / relative)
 
 
-def merge(tree: Path, copy: Path, limits: Limits) -> None:
+def merge(tree: Path, copy: Path, limits: Limits, discard: Sequence[str] = ()) -> None:
     """Make `tree` match `copy`, or raise RefusedError and leave `tree` as it was.
 
-    The limits apply to what the copy holds beyond the tree it was staged from.
+    The limits apply to what the copy holds beyond the tree it was staged from. Paths
+    `discard` matches are in neither: they are not counted, checked or merged.
     """
     prepare(copy)
-    before = _entries(tree, skip_git=True)
+    before = _entries(tree, skip_git=True, discard=discard)
     budget = Budget("the copy", limits, len(before), _size(before))
-    after = _entries(copy, skip_git=False, budget=budget)
+    after = _entries(copy, skip_git=False, budget=budget, discard=discard)
     _check(tree, copy, before, after)
     _delete(tree, set(before) - set(after))
     for relative in sorted(after, key=_depth):

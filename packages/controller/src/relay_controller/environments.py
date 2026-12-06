@@ -27,6 +27,10 @@ class Environment:
     build_seconds: int = 1800
     env: Mapping[str, str] = field(default_factory=dict)
     note: str = ""
+    setup: tuple[str, ...] = ()
+    setup_reads: tuple[str, ...] = ()
+    setup_seconds: int = 600
+    discard: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         check_variables(self.env)
@@ -197,6 +201,9 @@ class Sandboxes:
                 max_bytes=spec.max_output_bytes,
                 labels=self._labels,
                 variables=spec.env,
+                setup=spec.setup,
+                setup_seconds=spec.setup_seconds,
+                discard=spec.discard,
             )
         return self._built[name]  # type: ignore[no-any-return]
 

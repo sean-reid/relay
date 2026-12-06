@@ -8,8 +8,10 @@ from pathlib import Path
 
 from relay_controller.candidate_scan import CandidateScan, printable, scan_candidate
 from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.environments import ENVIRONMENTS
 from relay_controller.held_out import HeldOutFiles, held_paths
 from relay_controller.lean_checks import run_all_checks
+from relay_controller.sandbox_tree import discarded
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, is_reserved, may_write
@@ -111,6 +113,17 @@ def reserved_problems(paths: Sequence[str]) -> list[str]:
     ]
 
 
+def discarded_problems(environment: str, paths: Sequence[str]) -> list[str]:
+    """A line for each path the task's environment throws away at the end of an attempt, which
+    no candidate may commit."""
+    patterns = ENVIRONMENTS[environment].discard if environment in ENVIRONMENTS else ()
+    return [
+        f"{printable(path)} is a path the sandbox discards, so no candidate may commit it"
+        for path in paths
+        if patterns and discarded(patterns, path)
+    ]
+
+
 def scope_problems(
     workspace: Workspace,
     task: Task,
@@ -137,6 +150,7 @@ def scope_problems(
     return (
         problems
         + reserved_problems(paths)
+        + discarded_problems(task.environment, paths)
         + protected_problems(paths, protecting)
         + held_out_problems(paths, held_out or {})
     )
@@ -153,6 +167,7 @@ def checked(
     held_out: HeldOutFiles | None = None,
     candidate_programs: frozenset[str] = frozenset(),
     owners: Mapping[str, str] | None = None,
+    candidate_setups: frozenset[str] = frozenset(),
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after."""
     tree = workspace.export(commit, name)
@@ -167,6 +182,7 @@ def checked(
             held_out,
             candidate_programs,
             owners,
+            candidate_setups,
         )
     finally:
         workspace.remove(tree)
@@ -195,6 +211,24 @@ def candidate_programs(
             and not any(glob_covers(pattern, path) for pattern in protected)
             and not held_paths(held_out, path)
         ):
+            found.add(item.id)
+    return frozenset(found)
+
+
+def candidate_setups(
+    definitions: Sequence[CheckDefinition], changed: Sequence[str]
+) -> frozenset[str]:
+    """The checks whose environment's setup reads a path the candidate changed.
+
+    A setup that fails for one of these is the candidate's failure; for any other check the
+    setup read only what the handoff provided, so the failure is the environment's.
+    """
+    found: set[str] = set()
+    for item in definitions:
+        reads = (
+            ENVIRONMENTS[item.environment].setup_reads if item.environment in ENVIRONMENTS else ()
+        )
+        if any(glob_covers(pattern, path) for pattern in reads for path in changed):
             found.add(item.id)
     return frozenset(found)
 
@@ -247,5 +281,8 @@ def verify(
             runner,
             held_out,
             candidate_programs(task, definitions, protecting, held_out or {}),
+            candidate_setups=candidate_setups(
+                definitions, [change.path for change in workspace.changes(base, candidate)]
+            ),
         )
     )

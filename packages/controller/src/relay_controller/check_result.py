@@ -13,6 +13,7 @@ class Fault(StrEnum):
     SIGNALLED = "signalled"
     UNSTARTABLE = "unstartable"
     SANDBOX = "sandbox"
+    SETUP = "setup"
 
 
 class Executed(NamedTuple):
@@ -61,17 +62,33 @@ def unstartable_line(check_id: str) -> str:
     return f"{check_id} could not be started: its program is missing or not executable"
 
 
+def setup_failed_line(check_id: str, detail: str) -> str:
+    return f"{check_id} could not be set up: {detail}"
+
+
+def held_out_setup_line(check_id: str) -> str:
+    return f"held-out check {check_id} could not be set up"
+
+
 SIGNALS = range(129, 160)
 
 
 def blamed(
-    check_id: str, seconds: float, executed: Executed, program: bool, signals: bool
+    check_id: str,
+    seconds: float,
+    executed: Executed,
+    program: bool,
+    signals: bool,
+    setup: bool = False,
 ) -> str | None:
     """The worker's line when the candidate is at fault for how the check ended, else None.
 
     `seconds` is the limit the check ran under. `program` says the candidate controls the
-    program that could not start, and `signals` that a death by signal is the candidate's.
+    program that could not start, `signals` that a death by signal is the candidate's, and
+    `setup` that the candidate changed what the environment's setup reads.
     """
+    if executed.fault is Fault.SETUP and setup:
+        return setup_failed_line(check_id, executed.detail)
     if executed.fault is Fault.TIMED_OUT:
         return timed_out_line(check_id, seconds if executed.seconds is None else executed.seconds)
     if executed.fault is Fault.SIGNALLED and signals and executed.signal is not None:

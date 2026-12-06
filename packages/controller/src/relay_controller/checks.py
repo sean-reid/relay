@@ -218,12 +218,14 @@ def run_check(
     held_out: HeldOutFiles | None = None,
     candidate_program: bool = False,
     candidate_signals: bool = True,
+    candidate_setup: bool = False,
 ) -> CheckRecord:
     """Run one check and record it.
 
     A check that runs out of time is the candidate's failure. So is one killed by a signal,
-    unless `candidate_signals` is false, and one whose program could not start, when
-    `candidate_program` says the candidate controls that program.
+    unless `candidate_signals` is false, one whose program could not start, when
+    `candidate_program` says the candidate controls that program, and one whose environment's
+    setup failed, when `candidate_setup` says the candidate changed what the setup reads.
     """
 
     def record(
@@ -276,7 +278,12 @@ def run_check(
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
     blame = blamed(
-        definition.id, definition.timeout_seconds, executed, candidate_program, candidate_signals
+        definition.id,
+        definition.timeout_seconds,
+        executed,
+        candidate_program,
+        candidate_signals,
+        candidate_setup,
     )
     if definition.held_out is not None and outcome is not CheckOutcome.PASSED:
         if outcome is CheckOutcome.FAILED and fault is None:
@@ -319,6 +326,7 @@ def run_checks(
     runner: CheckRunner = LOCAL,
     held_out: HeldOutFiles | None = None,
     candidate_programs: frozenset[str] = frozenset(),
+    candidate_setups: frozenset[str] = frozenset(),
 ) -> tuple[CheckRecord, ...]:
     return tuple(
         run_check(
@@ -330,6 +338,7 @@ def run_checks(
             runner,
             held_out,
             candidate_program=item.id in candidate_programs,
+            candidate_setup=item.id in candidate_setups,
         )
         for item in definitions
     )

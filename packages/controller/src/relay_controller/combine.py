@@ -4,6 +4,7 @@ from relay_controller.session import ControllerError, Session
 from relay_controller.verify import (
     Verdict,
     all_passed,
+    candidate_setups,
     checked,
     describe,
     held_out_problems,
@@ -72,6 +73,7 @@ class Combining(Session):
             self.runner,
             self.held_out,
             owners=self._owners(),
+            candidate_setups=candidate_setups(definitions, changed),
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):

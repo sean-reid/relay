@@ -112,13 +112,22 @@ def run_all_checks(
     held_out: HeldOutFiles | None = None,
     candidate_programs: frozenset[str] = frozenset(),
     owners: Mapping[str, str] | None = None,
+    candidate_setups: frozenset[str] = frozenset(),
 ) -> tuple[CheckRecord, ...]:
     """`run_checks`, with each proof's Lean checks run together when the runner can verify
     proofs. `owners` names the task of each check id when several tasks are checked at once."""
     lean = [item for item in definitions if item.adapter in LEAN_ADAPTERS]
     if not lean or not isinstance(runner, LeanRunner):
         return run_checks(
-            definitions, tree, commit, run_directory, evidence, runner, held_out, candidate_programs
+            definitions,
+            tree,
+            commit,
+            run_directory,
+            evidence,
+            runner,
+            held_out,
+            candidate_programs,
+            candidate_setups,
         )
     others = run_checks(
         [item for item in definitions if item.adapter not in LEAN_ADAPTERS],
@@ -129,6 +138,7 @@ def run_all_checks(
         runner,
         held_out,
         candidate_programs,
+        candidate_setups,
     )
     proofs = run_lean_checks(lean, tree, commit, run_directory, evidence, runner, held_out, owners)
     by_id = {record.check_id: record for record in (*others, *proofs)}
