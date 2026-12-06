@@ -256,6 +256,7 @@ class Ran(NamedTuple):
     problems: list[str]
     unprotected: list[str]
     changed: list[str]
+    detail: str
 
 
 def handoff_for(tmp_path: Path, repo: Repo, argv: tuple[str, ...]) -> Handoff:
@@ -290,7 +291,7 @@ def candidate(box: DockerSandbox, repo: Repo, tmp_path: Path, case: Case, edit: 
     open_unit = unit.model_copy(update={"protected_paths": ()})
     unprotected = scope_problems(workspace, task, base, commit, [open_unit])
     changed = git(tree, "diff", "--name-only", base, commit).stdout.decode().split()
-    return Ran(record.outcome, problems, unprotected, changed)
+    return Ran(record.outcome, problems, unprotected, changed, record.detail)
 
 
 @pytest.mark.parametrize("name", CASES)
@@ -349,7 +350,7 @@ def test_a_nested_package_that_only_changes_the_module_type_cannot_make_a_test_p
     assert "src/package.json is protected by check unit" in ran.problems
 
 
-def test_an_override_replaces_a_dependency_of_vitest_with_the_candidates_package(
+def test_an_override_the_lockfile_does_not_follow_fails_the_setup_and_the_candidate_is_blamed(
     node_box: DockerSandbox, repo: Repo, tmp_path: Path
 ) -> None:
     stub = {"name": "why-is-node-running", "version": "9.9.9", "main": "index.js"}
@@ -358,26 +359,17 @@ def test_an_override_replaces_a_dependency_of_vitest_with_the_candidates_package
         (tree / "stub").mkdir()
         (tree / "stub" / "package.json").write_text(json.dumps(stub))
         (tree / "stub" / "index.js").write_text("module.exports = () => {};\n")
-        script = (
-            "npm pkg set overrides.why-is-node-running=file:./stub && "
-            'cp -R .npm-cache "$NPM_CONFIG_CACHE" && npm install --offline --package-lock-only '
-            "--ignore-scripts"
+        change_manifest(
+            tree, lambda manifest: manifest.update(overrides={"why-is-node-running": "file:./stub"})
         )
-        status, log = run(box, tree, script, scratch)
-        assert status == 0, log
 
     case = Case(
-        ("sh", "-c", "node -p 'require(\"why-is-node-running/package.json\").version'"),
-        toy(),
-        override,
-        ("package.json is protected by check unit",),
+        ("node", "--version"), toy(), override, ("package.json is protected by check unit",)
     )
     ran = candidate(node_box, repo, tmp_path, case)
-    assert ran.outcome is CheckOutcome.PASSED
-    log = (tmp_path / "run" / "evidence" / "unit.log").read_text()
-    assert log.strip() == "9.9.9"
+    assert ran.outcome is CheckOutcome.FAILED
+    assert ran.detail.startswith("unit could not be set up: setup exited with status 1")
     assert "package.json is protected by check unit" in ran.problems
-    assert "package-lock.json is protected by check unit" in ran.problems
 
 
 IN_PROCESS = "process.exit(0);\n"
