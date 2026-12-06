@@ -247,7 +247,7 @@ class DockerSandbox:
     ) -> Finished:
         """Run `argv` with `tree` itself mounted writable and no network.
 
-        For a tree that is a disposable export; nothing is checked or copied back, and the
+        For a tree that is a disposable copy; nothing is checked or copied back, and the
         owner's permissions on it are restored afterwards so it can be removed.
         """
         _user()

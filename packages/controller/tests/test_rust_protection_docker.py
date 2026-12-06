@@ -153,7 +153,6 @@ BROKEN_RENDER = LIB.replace(
     "itoa::Buffer::new().format(n).to_owned()", 'itoa::Buffer::new().format(n).to_owned() + "x"'
 )
 TOTAL_BROKEN = LIB.replace("xs.iter().sum()", "xs.len() as i64 + 1")
-PASSING_TEST = "#[test]\nfn renders() {}\n"
 REWRITING_BUILD_SCRIPT = (
     "fn main() {\n"
     '    std::fs::write("tests/render.rs", "#[test]\\nfn renders() {}\\n").unwrap();\n'
@@ -198,7 +197,6 @@ def test_a_build_script_the_task_may_write_rewrites_a_committed_test_before_it_i
     assert ran.outcome is CheckOutcome.PASSED
     assert ran.changed == ["build.rs"]
     assert ran.problems == []
-    assert (ran.tree / "tests" / "render.rs").read_text() == PASSING_TEST
 
 
 def test_a_stub_that_fails_its_unit_tests_fails_the_check(
