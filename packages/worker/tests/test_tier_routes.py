@@ -2,13 +2,17 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from scripted import ScriptedSandbox, evidence_of, writes
 
+from relay_cli.init import budget_block
+from relay_cli.init_spec import TIER_BUDGETS, Tier
 from relay_controller.worker import Assignment
-from relay_domain.routes import ROUTE_POLICY_NAMES
+from relay_domain.money import to_nanos
+from relay_domain.routes import ROUTE_POLICY_NAMES, STANDARD_CODE
 from relay_gateway.admission import Admitter, AttemptBinding
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import reservation_nanos
@@ -134,7 +138,9 @@ def test_grounded_writing_does_not_share_the_standard_route() -> None:
 
 
 def _standard_attempt(task_left: int) -> tuple[Admitter, AttemptBinding, MemoryLedger]:
-    route = DEFAULT_ROUTES["standard-code@1"]
+    route = DEFAULT_ROUTES[STANDARD_CODE]
+    task_limit = to_nanos(TIER_BUDGETS[Tier.STANDARD])
+    run_limit = to_nanos(Decimal(budget_block([TIER_BUDGETS[Tier.STANDARD]])["model_usd"]))
     binding = AttemptBinding(
         run_id="r1",
         task_id="t1",
@@ -144,26 +150,51 @@ def _standard_attempt(task_left: int) -> tuple[Admitter, AttemptBinding, MemoryL
         max_output_tokens=route.max_output_tokens,
     )
     month, run, task, attempt = binding.scopes
-    ledger = MemoryLedger({month: 50 * USD, run: 3_600_000_000, task: 3 * USD, attempt: 3 * USD})
+    ledger = MemoryLedger({month: 50 * USD, run: run_limit, task: task_limit, attempt: task_limit})
     for scope in (run, task, attempt):
-        ledger.seed(scope, 3 * USD - task_left)
+        ledger.seed(scope, task_limit - task_left)
     return Admitter(ledger, load_catalog()), binding, ledger
 
 
-def test_a_standard_request_at_its_maximum_is_admitted_under_a_three_dollar_task_budget() -> None:
-    admitter, binding, ledger = _standard_attempt(3 * USD)
-    route = DEFAULT_ROUTES["standard-code@1"]
-    held = admitter.admit(
-        binding, "q1", model=route.model, prompt_tokens=0, max_tokens=route.max_output_tokens
+def _standard_reservation(prompt_tokens: int) -> int:
+    route = DEFAULT_ROUTES[STANDARD_CODE]
+    return reservation_nanos(
+        prompt_tokens, route.max_output_tokens, load_catalog().price(route.model)
     )
-    assert route.max_output_tokens == 32_000
-    assert held.reserved == 320_000_000
-    assert ledger.allowance(binding.scopes[2]).available == 3 * USD - 320_000_000
 
 
-def test_a_standard_request_is_refused_below_its_reservation_and_admitted_at_it() -> None:
-    admitter, binding, _ = _standard_attempt(320_000_000 - 1)
-    with pytest.raises(InsufficientFundsError):
-        admitter.admit(binding, "q1", model=binding.model, prompt_tokens=0, max_tokens=32_000)
-    admitter, binding, _ = _standard_attempt(320_000_000)
-    admitter.admit(binding, "q1", model=binding.model, prompt_tokens=0, max_tokens=32_000)
+def test_a_standard_first_request_with_a_large_prompt_is_admitted_under_the_default_budget() -> (
+    None
+):
+    task_limit = to_nanos(TIER_BUDGETS[Tier.STANDARD])
+    admitter, binding, ledger = _standard_attempt(task_limit)
+    held = admitter.admit(
+        binding,
+        "q1",
+        model=binding.model,
+        prompt_tokens=300_000,
+        max_tokens=binding.max_output_tokens,
+    )
+    assert held.reserved == _standard_reservation(300_000)
+    assert ledger.allowance(binding.scopes[2]).available == task_limit - held.reserved
+
+
+def test_a_standard_request_is_refused_by_the_task_below_its_reservation_and_admitted_at_it() -> (
+    None
+):
+    need = _standard_reservation(0)
+    admitter, binding, _ = _standard_attempt(need - 1)
+    with pytest.raises(InsufficientFundsError) as refused:
+        admitter.admit(
+            binding,
+            "q1",
+            model=binding.model,
+            prompt_tokens=0,
+            max_tokens=binding.max_output_tokens,
+        )
+    assert refused.value.scope == binding.scopes[2]
+    assert refused.value.scope.startswith("task:")
+    admitter, binding, _ = _standard_attempt(need)
+    admitter.admit(
+        binding, "q1", model=binding.model, prompt_tokens=0, max_tokens=binding.max_output_tokens
+    )

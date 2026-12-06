@@ -88,7 +88,7 @@ def test_a_real_session_edits_the_tree_reports_and_is_metered(
     for request in sent:
         body = request["body"]
         assert body["model"] == "claude-sonnet-5-5"
-        assert body["max_tokens"] <= 32_000
+        assert body["max_tokens"] == DEFAULT_ROUTES["standard-code@1"].max_output_tokens
         assert body["output_config"]["effort"] == "medium"
         assert request["headers"]["x-api-key"] == "sk-ant-provider-secret-for-tests"
         assert not any(name == "Agent" for name in (t["name"] for t in body["tools"]))
