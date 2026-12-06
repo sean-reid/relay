@@ -28,7 +28,7 @@ def toy_tree(tmp_path: Path) -> Path:
     return copy_of(TOY / "tree", tmp_path)
 
 
-def limited_box(max_entries: int) -> DockerSandbox:
+def limited_box(max_entries: int = 20_000, setup: tuple[str, ...] | None = None) -> DockerSandbox:
     """The node environment's sandbox with a smaller limit on the entries an attempt may add."""
     spec = ENVIRONMENTS[NODE]
     return DockerSandbox(
@@ -37,7 +37,7 @@ def limited_box(max_entries: int) -> DockerSandbox:
         tmp_size=spec.tmp_size,
         home_size=spec.home_size,
         variables=spec.env,
-        setup=spec.setup,
+        setup=spec.setup if setup is None else setup,
         setup_seconds=spec.setup_seconds,
         discard=spec.discard,
         max_entries=max_entries,

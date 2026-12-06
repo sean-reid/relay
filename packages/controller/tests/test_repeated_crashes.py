@@ -15,6 +15,7 @@ from slice_support import GOOD, Submit, altered, init_repo, submit_local_slice
 
 from bundle_fixture import seam
 from relay_controller import dockerio
+from relay_controller.container import SetupError, SetupOutageError
 from relay_controller.crashes import CRASHED, CUT_OFF, crash_detail, crash_key, quoted, stable
 from relay_controller.enduring import CRASHING_REASON, REPEATED_REASON
 from relay_controller.local import _Session, carry
@@ -201,6 +202,9 @@ OUTAGES: dict[str, Callable[[int], Exception]] = {
     "gateway": lambda n: OutageError(
         "the model provider did not serve the attempt: the gateway refused"
     ),
+    "setup timeout": lambda n: SetupOutageError("setup timed out after 600 seconds"),
+    "setup memory": lambda n: SetupOutageError("setup killed by the memory limit: npm error"),
+    "setup space": lambda n: SetupOutageError("setup ran out of space: npm error nospc"),
 }
 
 
@@ -239,6 +243,7 @@ BOUNDED: dict[str, Callable[[int], Exception]] = {
     "name too long": lambda n: OSError(errno.ENAMETOOLONG, "File name too long"),
     "copy": lambda n: shutil.Error("cannot copy tree"),
     "no errno": lambda n: OSError("the pipe closed"),
+    "setup exit": lambda n: SetupError("setup exited with status 1: npm error code EUSAGE"),
 }
 
 
@@ -552,3 +557,41 @@ def test_outages_between_crashes_of_different_text_do_not_reset_the_larger_bound
             break
     assert run.task().state is TaskState.FAILED
     assert run.task().blocker.startswith("the last 6 attempts all crashed")
+
+
+def failed_setup(n: int) -> Exception:
+    log = f"/tmp/npm-cache/_logs/2026-12-06T01_5{n}_34_147Z-debug-0.log"
+    return SetupError(
+        "setup exited with status 1: npm error code ENOTCACHED | npm error request to "
+        f"https://registry.npmjs.org/left-pad failed | npm error A complete log is in {log}"
+    )
+
+
+def test_three_setups_that_fail_the_same_way_before_an_attempt_fail_the_task_with_the_reason(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(lambda n: failed_setup(n) if n <= 3 else None)
+    for _ in range(3):
+        run.go()
+    task = run.task()
+    assert (task.state, task.attempts) == (TaskState.FAILED, 3)
+    assert all(a.detail.startswith(CRASHED) for a in run.attempts())
+    assert all(a.failure_category is FailureCategory.INFRASTRUCTURE for a in run.attempts())
+    assert task.blocker.startswith("the same failure ended the last 3 attempts; the report has it.")
+    assert "setup exited with status 1: npm error code ENOTCACHED" in task.blocker
+    assert "left-pad" in task.blocker
+
+
+def test_a_setup_that_times_out_rides_through_ten_attempts_and_then_the_task_goes_on(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(
+        lambda n: SetupOutageError("setup timed out after 600 seconds") if n <= 10 else None
+    )
+    for _ in range(10):
+        run.go()
+        assert run.task().state is TaskState.READY
+    assert all(a.detail.startswith(CUT_OFF) for a in run.attempts())
+    assert "setup timed out after 600 seconds" in run.attempts()[0].detail
+    run.go()
+    assert run.task().state is TaskState.ACCEPTED

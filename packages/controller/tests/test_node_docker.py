@@ -309,3 +309,104 @@ def test_the_gateway_port_answers_from_node_and_the_registry_and_everything_else
     closed = {label: state for label, state in seen.items() if label not in ("url", "body")}
     assert set(closed.values()) == {"closed"}
     assert len(closed) == 7
+
+
+REACH_JS = """
+const urls = process.argv.slice(1);
+(async () => {
+  for (const url of urls) {
+    try {
+      await fetch(url, { signal: AbortSignal.timeout(3000) });
+    } catch {
+      continue;
+    }
+    console.log('reached ' + url);
+    process.exit(9);
+  }
+})();
+"""
+FETCH_JS = (
+    "fetch(process.env.RELAY_GATEWAY_URL).then((r) => r.text())"
+    ".then((t) => console.log(process.env.RELAY_GATEWAY_URL + ' ' + t))"
+)
+
+
+def test_the_node_setup_is_closed_to_the_listener_an_attempt_reaches_through_the_gateway(
+    listeners: tuple[int, int], net_mode: str, tmp_path: Path
+) -> None:
+    gateway, _ = listeners
+    shape = "{{(index .IPAM.Config 0).Gateway}}"
+    docker0 = docker("network", "inspect", "bridge", "--format", shape).strip()
+    out = tmp_path / "out"
+    out.mkdir()
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "a.txt").write_text("a\n")
+    log = tmp_path / "control.log"
+    control = limited_box(setup=("true",)).run(
+        ["node", "-e", FETCH_JS],
+        tree,
+        env={},
+        files={},
+        out=out,
+        gateway_port=gateway,
+        timeout_seconds=60,
+        log=log,
+    )
+    url, body = log.read_text().split()
+    assert (control, body) == (0, "gateway-ok")
+    targets = [url, f"http://host.docker.internal:{gateway}", f"http://{docker0}:{gateway}"]
+    closed = limited_box(setup=("node", "-e", REACH_JS, *targets))
+    status = closed.run(
+        ["true"],
+        tree,
+        env={},
+        files={},
+        out=out,
+        gateway_port=None,
+        timeout_seconds=60,
+        log=tmp_path / "log",
+    )
+    assert status == 0
+
+
+HOOK = "require('fs').writeFileSync('/work/hook-ran', 'yes');\n"
+SHELL = '#!/bin/sh\necho shell > /work/shell-ran\nexec /bin/sh "$@"\n'
+NPMRC = {
+    "onload-script": "onload-script=./hook.cjs\n",
+    "node-options": "node-options=--require ./hook.cjs\n",
+    "ignore-scripts false": "ignore-scripts=false\n",
+    "script-shell": "script-shell=./shell.sh\n",
+    "globalconfig": "globalconfig=./evil.npmrc\n",
+    "userconfig": "userconfig=./evil.npmrc\n",
+}
+EVIL = "ignore-scripts=false\nnode-options=--require ./hook.cjs\n"
+
+
+@pytest.mark.parametrize("name", NPMRC)
+def test_a_project_npmrc_cannot_make_the_setup_run_a_script_or_a_hook(
+    node_box: DockerSandbox, tmp_path: Path, name: str
+) -> None:
+    tree = toy_tree(tmp_path)
+    status, log = run(node_box, tree, SCRIPTY, tmp_path)
+    assert status == 0, log
+    (tree / ".npmrc").write_text(NPMRC[name])
+    (tree / "hook.cjs").write_text(HOOK)
+    (tree / "shell.sh").write_text(SHELL)
+    (tree / "shell.sh").chmod(0o755)
+    (tree / "evil.npmrc").write_text(EVIL)
+    status, log = run(node_box, tree, "test -L node_modules/scripty", tmp_path)
+    assert status == 0, log
+    for marker in ("ran", "hook-ran", "shell-ran"):
+        assert not (tree / marker).exists()
+
+
+def test_a_project_npmrc_can_change_what_the_setup_installs_but_only_toward_less(
+    node_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = toy_tree(tmp_path)
+    (tree / ".npmrc").write_text("omit=dev\n")
+    status, log = run(
+        node_box, tree, "test -d node_modules/zod && test ! -e node_modules/vitest", tmp_path
+    )
+    assert status == 0, log

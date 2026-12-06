@@ -157,6 +157,17 @@ def nested_package_redirects_the_package_name(
     (tree / "src" / "package.json").write_text(json.dumps(redirect))
 
 
+def rewrite_the_snapshot(tree: Path, box: DockerSandbox, scratch: Path) -> None:
+    snapshot = tree / "src" / "__snapshots__" / "shout.test.ts.snap"
+    snapshot.write_text(snapshot.read_text().replace("HI!", "hi"))
+
+
+def rewrite_the_named_test(tree: Path, box: DockerSandbox, scratch: Path) -> None:
+    (tree / "src" / "lib-test.ts").write_text(
+        PLAIN_TEST.replace("{source}", "./lib.ts").replace("6)", "4)")
+    )
+
+
 def a_fake_vitest_is_committed(tree: Path, box: DockerSandbox, scratch: Path) -> None:
     (tree / "node_modules" / ".bin").mkdir(parents=True)
     (tree / "node_modules" / ".bin" / "vitest").write_text("#!/bin/sh\nexit 0\n")
@@ -185,9 +196,43 @@ COLOCATED = {
 }
 SELF = ("node", "--test", "src/self.test.ts")
 BARE = {"package.json": json.dumps({"name": "toy", "scripts": {"test": "vitest run"}})}
+SNAPSHOT_CONFIG = (
+    'import { defineConfig } from "vitest/config";\n\nexport default defineConfig({\n'
+    '  test: { include: ["test/**/*.test.ts", "src/**/*.test.ts"] },\n});\n'
+)
+SNAPSHOT_TEST = (
+    'import { expect, it } from "vitest";\nimport { shout } from "./lib.ts";\n\n'
+    'it("shouts", () => {\n  expect(shout("hi")).toMatchSnapshot();\n});\n'
+)
+SNAPSHOT = (
+    "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n"
+    'exports[`shouts 1`] = `"HI!"`;\n'
+)
+SNAPSHOT_FILES = {
+    "vitest.config.ts": SNAPSHOT_CONFIG,
+    "src/shout.test.ts": SNAPSHOT_TEST,
+    "src/__snapshots__/shout.test.ts.snap": SNAPSHOT,
+}
+NAMED = {
+    "package.json": json.dumps({"name": "toy", "type": "module"}),
+    "src/lib.ts": PLAIN_LIB,
+    "src/lib-test.ts": PLAIN_TEST.replace("{source}", "./lib.ts"),
+}
 DISCARDED = "node_modules/.bin/vitest is a path the sandbox discards, so no candidate may commit it"
 
 CASES: dict[str, Case] = {
+    "a committed snapshot rewritten to the wrong output": Case(
+        ("npx", "vitest", "run", "src/shout.test.ts"),
+        toy(extra=SNAPSHOT_FILES),
+        rewrite_the_snapshot,
+        ("src/__snapshots__/shout.test.ts.snap is protected by check unit",),
+    ),
+    "a test node --test finds by its -test name, rewritten": Case(
+        ("node", "--test"),
+        plain(NAMED),
+        rewrite_the_named_test,
+        ("src/lib-test.ts is protected by check unit",),
+    ),
     "a scripts entry in package.json": Case(
         NPM_TEST, toy(), scripts_test_passes, ("package.json is protected by check unit",)
     ),
