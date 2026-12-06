@@ -38,6 +38,12 @@ def run_dir(tmp_path: Path) -> Path:
     return path
 
 
+def copies_beside(tree: Path) -> list[Path]:
+    return [
+        path for path in tree.parent.iterdir() if path.is_dir() and path.name not in ("tree", "run")
+    ]
+
+
 def held(tmp_path: Path, script: str) -> dict[str, dict[str, Path]]:
     stored = tmp_path / "stored.sh"
     stored.write_text(script)
@@ -70,7 +76,8 @@ def test_a_failed_check_gives_one_fixed_line_and_logs_the_exit(
     assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, 3)
     assert describe((record,)) == "held-out check unit failed"
     safe(describe((record,)))
-    assert "relay-held-out" in log(run_dir)
+    assert log(run_dir).startswith(str(tree.parent.resolve()))
+    assert str(tree.resolve()) not in log(run_dir)
     assert log(run_dir).endswith("relay: exited with status 3\n")
 
 
@@ -143,7 +150,7 @@ def test_a_check_that_locks_a_directory_still_has_its_copy_removed(
 
     def record_directory(*args: object, **kwargs: object) -> str:
         found = original(*args, **kwargs)  # type: ignore[call-overload]
-        if kwargs.get("prefix") == "relay-held-out-":
+        if kwargs.get("dir") is not None:
             made.append(found)
         return str(found)
 
@@ -159,16 +166,13 @@ def test_a_copy_that_cannot_be_removed_is_an_environment_error_with_the_reason_l
     tree: Path, run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = shutil.rmtree
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     monkeypatch.setattr(shutil, "rmtree", lambda *args, **kwargs: None)
     record = check(tree, run_dir, held(tmp_path, "exit 0\n"))
     monkeypatch.setattr(shutil, "rmtree", real)
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
     assert describe((record,)) == "held-out check unit could not be run"
     assert "the overlay copy could not be removed" in log(run_dir)
-    for leftover in scratch.glob("relay-held-out-*"):
+    for leftover in copies_beside(tree):
         shutil.rmtree(leftover, ignore_errors=True)
 
 
@@ -234,15 +238,12 @@ def test_an_interrupt_during_a_check_is_not_replaced_when_the_copy_cannot_be_rem
 ) -> None:
     files = held(tmp_path, "exit 0\n")["unit"]
     real = shutil.rmtree
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     monkeypatch.setattr(shutil, "rmtree", lambda *args, **kwargs: None)
     with pytest.raises(KeyboardInterrupt), held_out.laid_over(tree, files):
         raise KeyboardInterrupt
     monkeypatch.setattr(shutil, "rmtree", real)
     assert "relay: could not remove" in capsys.readouterr().err
-    for leftover in scratch.glob("relay-held-out-*"):
+    for leftover in copies_beside(tree):
         shutil.rmtree(leftover, ignore_errors=True)
 
 
