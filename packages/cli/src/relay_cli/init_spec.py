@@ -10,7 +10,7 @@ import yaml
 from pydantic import Field, field_validator, model_validator
 
 from relay_domain.base import Contract
-from relay_domain.environments import GENERIC, GO, LEAN, RUST, SHELL
+from relay_domain.environments import GENERIC, GO, LEAN, NODE, RUST, SHELL
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import Publication, TaskKind
@@ -56,7 +56,7 @@ def environment(kind: TaskKind) -> str:
     return LEAN if kind is TaskKind.LEAN_PROOF else SHELL
 
 
-LANGUAGE_ENVIRONMENTS = {"go": GO, "rust": RUST}
+LANGUAGE_ENVIRONMENTS = {"go": GO, "rust": RUST, "typescript": NODE}
 
 
 def task_environment(task: "TaskSpec") -> str:
@@ -184,7 +184,7 @@ class TaskSpec(Contract):
     depends_on: tuple[Slug, ...] = ()
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
-    language: Literal["go", "rust"] | None = None
+    language: Literal["go", "rust", "typescript"] | None = None
 
     @property
     def check_seconds(self) -> int:

@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 
-from relay_controller.check_result import Fault, held_out_sandbox_line
+from relay_controller.check_result import Fault, held_out_sandbox_line, held_out_setup_line
 from relay_controller.sandbox_tree import open_up
 from relay_domain.acceptance import AcceptanceManifest, CheckOutcome
 from relay_domain.bundle import BundleIndex
@@ -168,6 +168,8 @@ def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> st
     """What the worker may be told of a held-out check that gave no pass or fail: a fixed line."""
     if fault is Fault.SANDBOX:
         return held_out_sandbox_line(check_id)
+    if fault is Fault.SETUP:
+        return held_out_setup_line(check_id)
     if fault is Fault.TIMED_OUT:
         return f"held-out check {check_id} timed out"
     if outcome is CheckOutcome.INCONCLUSIVE:

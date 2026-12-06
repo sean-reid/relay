@@ -21,6 +21,9 @@ class Standin:
     def __init__(self, finished: Finished, found: bool = True) -> None:
         self.finished, self.found = finished, found
 
+    def set_up(self, tree: Path) -> None:
+        return None
+
     def runnable(self, program: str, tree: Path) -> bool:
         return self.found
 

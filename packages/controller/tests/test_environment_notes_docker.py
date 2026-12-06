@@ -7,6 +7,8 @@ from generic_support import generic_box as generic_box
 from generic_support import run, tree_of
 from go_support import GO, toy_files
 from go_support import go_box as go_box
+from node_support import NODE, toy_tree
+from node_support import node_box as node_box
 from rust_support import RUST
 from rust_support import rust_box as rust_box
 from rust_support import toy_files as rust_files
@@ -100,6 +102,24 @@ test ! -e target
 printf 'serde = "1"\\n' >> Cargo.toml
 no cargo build
 """
+NODE_TOOLS = """
+for tool in node npm npx python; do command -v $tool; done
+for tool in gcc g++ cc make git pandoc pytest relay-doc lean lake; do no command -v $tool; done
+node --version | grep -qx v26.14.0
+test -d node_modules/vitest
+test -d node_modules/.bin
+npm test
+no npm install left-pad
+no npx --yes cowsay hi
+test "$(npm config get ignore-scripts)" = true
+test "$(npm config get update-notifier)" = false
+test "$(npm config get fund)" = false
+test "$(npm config get audit)" = false
+test "$(npm config get offline)" = true
+test "$(npm config get cache)" = /tmp/npm-cache
+test "$(node -p 'process.env.NODE_OPTIONS')" = --max-old-space-size=1024
+test "$(node -p 'v8.getHeapStatistics().heap_size_limit > 1000 * 2 ** 20')" = true
+"""
 LEAN_TOOLS = """
 for tool in lean python pytest relay-lean-compile; do command -v $tool; done
 for tool in gcc g++ cc make git pandoc relay-doc lake leanc; do no command -v $tool; done
@@ -133,9 +153,11 @@ python -c "import sys; assert sys.version_info[:2] == (3, 12)"
 {variables}{pytest}"""
 
 
-def check(box: DockerSandbox, name: str, script: str, tmp_path: Path) -> None:
+def check(
+    box: DockerSandbox, name: str, script: str, tmp_path: Path, tree: Path | None = None
+) -> None:
     text = "\n".join(["set -e", NO, layout(name), NO_NETWORK, script])
-    status, log = run(box, tree_of(tmp_path, TREE), text, tmp_path)
+    status, log = run(box, tree or tree_of(tmp_path, TREE), text, tmp_path)
     assert status == 0, log
 
 
@@ -169,6 +191,10 @@ def test_the_go_note_is_true_of_its_sandbox(go_box: DockerSandbox, tmp_path: Pat
 
 def test_the_rust_note_is_true_of_its_sandbox(rust_box: DockerSandbox, tmp_path: Path) -> None:
     check(rust_box, RUST, RUST_TOOLS, tmp_path)
+
+
+def test_the_node_note_is_true_of_its_sandbox(node_box: DockerSandbox, tmp_path: Path) -> None:
+    check(node_box, NODE, NODE_TOOLS, tmp_path, toy_tree(tmp_path / "toy"))
 
 
 @pytest.mark.lean_image

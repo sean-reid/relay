@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "unit",
+      "adapter": "command",
+      "version": 1,
+      "environment": "node@26",
+      "argv": [
+        "npx",
+        "vitest",
+        "run"
+      ],
+      "timeout_seconds": 600,
+      "protected_paths": [
+        "**/package.json",
+        "**/package-lock.json",
+        "**/npm-shrinkwrap.json",
+        "**/.npm-cache/**",
+        "**/.npmrc",
+        "**/tsconfig*.json",
+        "**/vitest.config.*",
+        "**/vitest.workspace.*",
+        "**/vite.config.*",
+        "**/jest.config.*",
+        "**/.mocharc*",
+        "**/babel.config.*",
+        "**/.babelrc*",
+        "**/.swcrc",
+        "**/vitest.setup.*",
+        "**/*.test.ts",
+        "**/test/**"
+      ]
+    },
+    {
+      "id": "held",
+      "adapter": "command",
+      "version": 1,
+      "environment": "node@26",
+      "argv": [
+        "npx",
+        "vitest",
+        "run",
+        "test/held/holdout.test.ts"
+      ],
+      "timeout_seconds": 600,
+      "protected_paths": [
+        "**/package.json",
+        "**/package-lock.json",
+        "**/npm-shrinkwrap.json",
+        "**/.npm-cache/**",
+        "**/.npmrc",
+        "**/tsconfig*.json",
+        "**/vitest.config.*",
+        "**/vitest.workspace.*",
+        "**/vite.config.*",
+        "**/jest.config.*",
+        "**/.mocharc*",
+        "**/babel.config.*",
+        "**/.babelrc*",
+        "**/.swcrc",
+        "**/vitest.setup.*",
+        "**/*.test.ts",
+        "**/test/**"
+      ],
+      "held_out": "heldout/held",
+      "feedback_pattern": "FAIL  \\S+ > .+"
+    }
+  ]
+}

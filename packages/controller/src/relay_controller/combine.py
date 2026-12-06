@@ -6,6 +6,7 @@ from relay_controller.verify import (
     all_passed,
     checked,
     describe,
+    discarded_problems,
     held_out_problems,
     protected_problems,
     record_held_out_paths,
@@ -43,6 +44,7 @@ class Combining(Session):
             changed = self.workspace.changed_paths(self.record.source_commit, candidate.head)
             violations = (
                 reserved_problems(changed)
+                + discarded_problems({item.environment for item in definitions}, changed)
                 + protected_problems(changed, definitions)
                 + held_out_problems(changed, self.held_out)
             )

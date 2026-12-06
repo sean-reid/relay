@@ -10,12 +10,13 @@ import re
 import tempfile
 from pathlib import Path
 
+from relay_controller.container import SetupOutageError
 from relay_controller.scripted import OutageError
 from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
 from relay_store.errors import StoreUnavailableError
 
-OUTAGES = (OutageError, ConnectionError, TimeoutError, StoreUnavailableError)
+OUTAGES = (OutageError, SetupOutageError, ConnectionError, TimeoutError, StoreUnavailableError)
 CLEARS_BY_ITSELF = frozenset({errno.ENOSPC, errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN})
 CRASHED = "the worker crashed: "
 CUT_OFF = "the worker was cut off by an outage: "
@@ -32,9 +33,9 @@ _CLASS_NAME = re.compile(r"\b[A-Z]\w*(?:Error|Exception):\s*")
 
 def is_outage(error: Exception) -> bool:
     """Whether the worker's exception means something it depends on was away or too slow: the
-    provider, a lost connection, a timeout, an unavailable store, or the machine out of disk,
-    memory or descriptors, which an operator or time fixes. Any other OSError, a missing file or a
-    refused permission, is the request's own."""
+    provider, a lost connection, a timeout, an unavailable store, a setup that ran out of time,
+    memory or space, or the machine out of disk, memory or descriptors, which an operator or time
+    fixes. Any other OSError, a missing file or a refused permission, is the request's own."""
     if isinstance(error, OUTAGES):
         return True
     return isinstance(error, OSError) and error.errno in CLEARS_BY_ITSELF
