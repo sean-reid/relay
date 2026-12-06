@@ -11,6 +11,7 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
 from relay_controller.combine import Combining
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
+from relay_controller.crashes import crash_detail
 from relay_controller.enduring import Enduring
 from relay_controller.environments import note_of
 from relay_controller.held import read_store
@@ -215,7 +216,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             else:
                 if not is_terminal(last.state):
                     self._abandon(last)
-                self._retry_infrastructure(record, "the controller stopped mid-attempt")
+                self._after_crash(record, "the controller stopped mid-attempt")
 
     def _abandon(self, attempt: AttemptRecord) -> None:
         detail = "the controller stopped while this attempt was open"
@@ -358,7 +359,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             self._move(record, TaskState.READY, f"waiting: {error}")
             return
         except Exception as error:
-            detail = f"the worker crashed: {error}"
+            detail = crash_detail(error)
             self._move(
                 attempt,
                 AttemptState.CRASHED,
@@ -366,7 +367,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
                 failure_category=FailureCategory.INFRASTRUCTURE,
                 detail=detail,
             )
-            self._retry_infrastructure(record, detail)
+            self._after_crash(record, detail)
             return
         finally:
             self.workspace.remove(tree)

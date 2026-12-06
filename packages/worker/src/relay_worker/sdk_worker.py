@@ -14,7 +14,7 @@ from typing import Any
 
 from relay_controller.container import DockerSandbox
 from relay_controller.environments import Sandboxes, sandbox_of
-from relay_controller.scripted import WorkerCrashError
+from relay_controller.scripted import OutageError, WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
@@ -31,6 +31,7 @@ from relay_domain.routes import (
 from relay_domain.scopes import budget_words
 from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.pricing import PriceCatalog, UnknownModelError
+from relay_gateway.runtime import ANSWERED, AWAY, BILLING, REFUSED
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
 from relay_worker.agent_files import _report, _session
@@ -44,7 +45,13 @@ from relay_worker.models import (
     ShownReport,
     encode_evidence,
 )
-from relay_worker.no_result import ended_without_result, failure, reason
+from relay_worker.no_result import (
+    cut_at_a_limit,
+    ended_without_result,
+    failure,
+    over_the_limit,
+    reason,
+)
 from relay_worker.request_journal import AttemptJournals, full_sync
 from relay_worker.sandbox import IN_DIR, Sandbox
 
@@ -64,6 +71,10 @@ DEFAULT_ROUTES: Mapping[str, Route] = {
 }
 AGENT_MAIN = Path(__file__).with_name("agent_main.py")
 MAX_SUBJECT = 200
+TIME_LIMIT_ADVICE = (
+    "The session ran out of time. Finish in less time or in smaller steps: do the most "
+    "important part first and leave the rest for a later attempt."
+)
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
 PROVISIONAL_SECONDS = 2.0
@@ -71,6 +82,15 @@ LOG = logging.getLogger("relay_worker")
 
 
 class RouteError(Exception):
+    pass
+
+
+class AgentRunError(WorkerCrashError):
+    """The agent's session ended in a way no result came out of. The result it wrote, and the
+    commit made from it, raise their own errors."""
+
+
+class TimedOutError(AgentRunError):
     pass
 
 
@@ -247,6 +267,13 @@ class SdkWorker:
             result = _out_of_funds(refusal, binding)
             earlier = f"; the attempt had also failed: {facts['detail']}" if failure else ""
             facts |= {"outcome": "out_of_funds", "detail": result.summary + earlier, "commit": None}
+        elif (
+            isinstance(failure, TimedOutError)
+            and self._gateway.provider_outcome(binding.attempt_scope) == ANSWERED
+        ):
+            result = self._timed_out()
+            facts |= {"outcome": "failed", "detail": result.summary, "commit": None}
+            failure = None
         elif report is not None:
             try:
                 result = self._conclude(assignment, report, facts)
@@ -255,8 +282,28 @@ class SdkWorker:
                 facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         self._record(assignment, route, stem, facts)
         if result is None:
+            if isinstance(failure, AgentRunError):
+                outcome = self._gateway.provider_outcome(binding.attempt_scope)
+                if outcome == BILLING:
+                    raise OutageError(
+                        f"the provider's balance is too low to serve the attempt: {failure}"
+                    )
+                if outcome in (AWAY, REFUSED):
+                    raise OutageError(f"the model provider did not serve the attempt: {failure}")
             raise failure or RuntimeError("the attempt produced no result")
         return result
+
+    def _timed_out(self) -> TaskResult:
+        return TaskResult(
+            status=ResultStatus.FAILED,
+            summary=f"the session ran past its time limit of {self._timeout} seconds and was ended",
+            candidate_commit=None,
+            artifacts=(),
+            checks_claimed=(),
+            uncertainties=(),
+            proposed_decisions=(),
+            next_context=TIME_LIMIT_ADVICE,
+        )
 
     def _timeout_ttl(self) -> timedelta:
         return timedelta(seconds=self._timeout) + CREDENTIAL_GRACE
@@ -312,17 +359,21 @@ class SdkWorker:
                     "output_limit_responses": session.output_limit_responses,
                 }
             if status is None:
-                raise WorkerCrashError(f"the agent was killed after {self._timeout} seconds")
-            if (
-                session is not None
-                and not os.path.lexists(out / "result.json")
-                and ended_without_result(status, session)
-            ):
-                facts |= {"detail": reason(session), "session_text": session.text}
-                return failure(session)
+                if os.path.lexists(out / "result.json"):
+                    with suppress(WorkerCrashError):
+                        return _report(out)
+                raise TimedOutError(f"the agent was killed after {self._timeout} seconds")
+            if session is not None and not os.path.lexists(out / "result.json"):
+                if cut_at_a_limit(status, session):
+                    report = over_the_limit(session, route.max_output_tokens)
+                    facts |= {"detail": report.summary, "session_text": session.text}
+                    return report
+                if ended_without_result(status, session):
+                    facts |= {"detail": reason(session), "session_text": session.text}
+                    return failure(session)
             if status != 0:
                 why = f": {'; '.join(session.errors)}" if session and session.errors else ""
-                raise WorkerCrashError(f"the agent exited with status {status}{why}")
+                raise AgentRunError(f"the agent exited with status {status}{why}")
             return _report(out)
 
     def _conclude(

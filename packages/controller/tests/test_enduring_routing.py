@@ -1,5 +1,6 @@
 """Which outcomes back off in the enduring mode, and what a failing notifier does."""
 
+import errno
 from pathlib import Path
 from typing import Any
 
@@ -109,7 +110,7 @@ class Failing(ScriptedWorker):
     def work(self, assignment: Assignment) -> TaskResult:
         if assignment.task.id == "api" and assignment.number == 1:
             if self.how == "error":
-                raise OSError("the disk went away")
+                raise OSError(errno.ENOSPC, "No space left on device")
             self.clock.wait(HOUR2)
         return super().work(assignment)
 

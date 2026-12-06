@@ -18,6 +18,7 @@ import pytest
 from local_sandbox import LocalSandbox
 from scripted import agent_answers, evidence_of
 
+from relay_controller.scripted import OutageError
 from relay_controller.worker import Assignment
 from relay_domain.results import ResultStatus
 from relay_gateway import fake_provider
@@ -28,7 +29,7 @@ from relay_gateway.serve import Serving
 from relay_gateway.usage import normalize
 from relay_worker import DEFAULT_ROUTES, SdkWorker
 from relay_worker.agent_files import MAX_SESSION_TEXT, _session
-from relay_worker.no_result import ended_without_result
+from relay_worker.no_result import SMALLER_STEPS, ended_without_result
 from relay_worker.sdk_worker import AGENT_MAIN
 
 if os.environ.get("RELAY_REQUIRE_AGENT") == "1":
@@ -297,3 +298,55 @@ def test_a_result_that_cannot_be_written_is_a_crash_not_the_models_failure(
     assert status == 1
     assert "result.json was not written" in written["errors"][0]
     assert ended_without_result(status, _session(tmp_path)) is False
+
+
+def test_a_session_whose_every_reply_is_cut_is_a_failed_attempt_not_a_crash(
+    scripted: FakeUpstream,
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = fake_provider._sse
+
+    def limited(event: str, data: dict[str, Any]) -> bytes:
+        if event == "message_start":
+            data = {"message": data["message"] | {"stop_reason": None}}
+        if event == "message_delta":
+            data = {**data, "delta": {**data["delta"], "stop_reason": "max_tokens"}}
+        return real(event, data)
+
+    monkeypatch.setattr(fake_provider, "_sse", limited)
+    scripted.responder = lambda body: [{"type": "text", "text": "Half a thought"}]
+    assignment = replace(assignment, attempt_id="api-cut")
+    result = make_worker(LocalSandbox()).work(assignment)
+    assert result.status is ResultStatus.FAILED
+    assert result.summary == (
+        "a single reply was longer than the 16000 token output limit, "
+        "so the session ended after 4 turns with no result"
+    )
+    assert result.next_context == SMALLER_STEPS
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["outcome"], evidence["exit_status"]) == ("failed", 1)
+    assert (evidence["responses"], evidence["output_limit_responses"]) == (4, 4)
+    assert evidence["requests"] == 4
+    assert evidence["ledger_nanos"] > 0
+
+
+def test_a_balance_the_provider_says_is_too_low_is_an_outage_the_run_waits_out(
+    scripted: FakeUpstream,
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+) -> None:
+    scripted.failing = (
+        400,
+        "invalid_request_error",
+        "Your credit balance is too low to access the API. Please go to Plans & Billing to "
+        "upgrade or purchase credits.",
+    )
+    assignment = replace(assignment, attempt_id="api-balance")
+    try:
+        with pytest.raises(OutageError, match="balance is too low"):
+            make_worker(LocalSandbox()).work(assignment)
+    finally:
+        scripted.failing = None
