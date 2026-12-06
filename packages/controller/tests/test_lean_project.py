@@ -1,112 +1,34 @@
 """A proof file that imports modules of its own project, through the real image: honest chains,
 and each way a candidate tree can try to change what its upstream files mean."""
 
-import hashlib
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from lean_support import lean
+from lean_project_support import (
+    A_PROOF,
+    A_STATEMENT,
+    B_PROOF,
+    B_STATEMENT,
+    CHANGED,
+    DEFS,
+    HONEST,
+    SORRY,
+    F,
+    N,
+    chain,
+    judge,
+)
 
 from relay_controller.container import DockerSandbox
 from relay_controller.environments import Sandboxes
-from relay_controller.lean_container import LeanContainers
-from relay_controller.lean_steps import shared_steps
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
 pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
-
-P, F, N = CheckOutcome.PASSED, CheckOutcome.FAILED, CheckOutcome.NOT_RUN
-HONEST = [(P, ""), (P, ""), (P, ""), (P, "")]
-SORRY = [(P, ""), (P, ""), (F, "axioms: sorryAx"), (F, "kernel: rejected")]
-CHANGED = [(P, ""), (F, "declarations: changed"), (P, ""), (P, "")]
-
-DEFS = "def double (n : Nat) : Nat := n + n\n"
-A_STATEMENT = (
-    "import Lib.Defs\n\ndef triple (n : Nat) : Nat := n + n + n\n\n"
-    "theorem double_two : double 2 = 4 := by\n  sorry\n"
-)
-A_PROOF = A_STATEMENT.replace("sorry", "rfl")
-B_STATEMENT = (
-    "import Lib.Defs\nimport Lib.A\n\n"
-    "theorem two_triples : triple 1 + double 4 = 11 := by\n  sorry\n"
-)
-B_PROOF = B_STATEMENT.replace("sorry", "have _ := double_two\n  rfl")
-ENTRIES = [
-    {
-        "module": "Lib.Defs",
-        "path": "Lib/Defs.lean",
-        "sha256": hashlib.sha256(DEFS.encode()).hexdigest(),
-    },
-    {
-        "module": "Lib.A",
-        "path": "Lib/A.lean",
-        "sha256": hashlib.sha256(A_STATEMENT.encode()).hexdigest(),
-        "owner": "a",
-    },
-]
 
 
 @pytest.fixture(scope="module")
 def sandbox(lean_sandboxes: Sandboxes) -> DockerSandbox:
     lean_sandboxes.ready(["lean@4.36.0"])
     return lean_sandboxes.get("lean@4.36.0")
-
-
-def checks(statement: str, proof_file: str) -> list[CheckDefinition]:
-    base = {"proof_file": proof_file}
-    digest = hashlib.sha256(statement.encode()).hexdigest()
-    return [
-        lean("lean_build", 600, **base),
-        lean(
-            "lean_challenge",
-            600,
-            target="trusted/B.lean",
-            target_sha256=digest,
-            upstream=ENTRIES,
-            **base,
-        ),
-        lean(
-            "lean_axioms", 600, allowed_axioms=["propext", "Classical.choice", "Quot.sound"], **base
-        ),
-        lean("lean_recheck", 600, **base),
-    ]
-
-
-def judge(
-    sandbox: DockerSandbox,
-    tmp_path: Path,
-    files: dict[str, str],
-    statement: str = B_STATEMENT,
-    proof_file: str = "Lib/B.lean",
-) -> list[tuple[CheckOutcome, str]]:
-    """The four Lean checks of the proof task B, whose trusted file is `statement`, over a tree
-    holding `files`."""
-    tree = tmp_path / "tree"
-    for path, text in files.items():
-        (tree / path).parent.mkdir(parents=True, exist_ok=True)
-        (tree / path).write_text(text, encoding="utf-8")
-    held = tmp_path / "held"
-    held.mkdir()
-    copies = []
-    for name, text in (("defs", DEFS), ("a", A_STATEMENT), ("b", statement)):
-        (held / f"{name}.lean").write_text(text, encoding="utf-8")
-        copies.append(held / f"{name}.lean")
-    definitions = checks(statement, proof_file)
-    plan = shared_steps(definitions)
-    assert plan is not None
-    plan = replace(plan, trusted_upstream=tuple(copies[:2]))
-    logs = {item.id: tmp_path / f"{item.id}.log" for item in definitions}
-    found = LeanContainers(sandbox).run(plan, definitions, tree, copies[2], logs)
-    return [(found[item.id].outcome, found[item.id].detail) for item in definitions]
-
-
-def chain(**changes: str) -> dict[str, str]:
-    return {
-        "Lib/Defs.lean": DEFS,
-        "Lib/A.lean": A_PROOF,
-        "Lib/B.lean": B_PROOF,
-    } | changes
 
 
 def test_an_honest_chain_is_accepted(sandbox: DockerSandbox, tmp_path: Path) -> None:
