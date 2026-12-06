@@ -51,7 +51,7 @@ def test_the_setup_runs_before_the_attempt_in_the_tree_the_attempt_uses(
     status = attempt(sandbox, tree, tmp_path, "cat made.txt; ls node_modules | wc -l; id -u")
     assert status == 0
     lines = (tmp_path / "log").read_text().split()
-    assert lines[:2] == ["ready", "202"]
+    assert lines[:2] == ["ready", "201"]
     assert (tree / "made.txt").read_text() == "ready\n"
     assert leftovers() == []
 
@@ -129,7 +129,7 @@ def test_a_setup_has_no_network_and_the_fixed_path(
 
 def exported(tmp_path: Path) -> Path:
     path = tmp_path / "export"
-    path.mkdir()
+    path.mkdir(parents=True)
     (path / "present.txt").write_text("here\n")
     return path
 

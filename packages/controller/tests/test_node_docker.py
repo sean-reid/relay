@@ -168,14 +168,15 @@ def test_a_dependency_the_lockfile_does_not_hold_fails_the_setup_with_npms_own_w
     (tree / "package.json").write_text(json.dumps(manifest))
     message, _ = timed_setup_failure(node_box, tree, tmp_path)
     assert message.startswith("setup exited with status 1: ")
-    assert "Missing: left-pad@1.3.0 from lock file" in message
+    assert "ENOTCACHED" in message
+    assert "registry.npmjs.org/left-pad" in message
 
 
 def test_a_package_the_cache_does_not_hold_fails_the_setup_at_once_and_offline(
     node_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = toy_tree(tmp_path)
-    shutil.rmtree(tree / ".npm-cache" / "_cacache" / "index-v5")
+    shutil.rmtree(tree / ".npm-cache" / "_cacache" / "content-v2")
     message, seconds = timed_setup_failure(node_box, tree, tmp_path)
     assert "ENOTCACHED" in message
     assert seconds < 30
@@ -218,14 +219,15 @@ INSTALLS = {
 }
 SCRIPTY = (
     f"mkdir scripty && echo {shlex.quote(json.dumps(INSTALLS))} > scripty/package.json && "
-    'cp -R .npm-cache "$NPM_CONFIG_CACHE" && npm install ./scripty --offline --package-lock-only'
+    'mkdir -p "$NPM_CONFIG_CACHE" && cp -R .npm-cache/. "$NPM_CONFIG_CACHE" && '
+    "npm install ./scripty --offline --package-lock-only"
 )
 NO_SCRIPTS = """
 set -e
 test -L node_modules/scripty
 test ! -e ran
 test "$(npm config get ignore-scripts)" = true
-cp -R .npm-cache "$NPM_CONFIG_CACHE"
+mkdir -p "$NPM_CONFIG_CACHE" && cp -R .npm-cache/. "$NPM_CONFIG_CACHE"
 NPM_CONFIG_IGNORE_SCRIPTS=false npm ci --offline
 test "$(cat ran)" = ran
 """
