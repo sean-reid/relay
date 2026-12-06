@@ -8,6 +8,7 @@ from decimal import Decimal
 from relay_domain.events import EntityKind
 from relay_domain.money import ceil_nanos, from_nanos
 from relay_domain.questions import Question
+from relay_domain.quoted import without_quote
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -164,7 +165,7 @@ def _stuck(stuck: list[TaskRecord]) -> str:
             tail = f" and {more} more" if more > 0 else ""
             groups.append(f"{state.value}: {', '.join(names[:LISTED])}{tail}")
     head = "; ".join(groups)
-    reason = _plain(max(stuck, key=lambda task: task.updated_at).blocker, 10_000)
+    reason = _plain(without_quote(max(stuck, key=lambda task: task.updated_at).blocker), 10_000)
     lead = f"{head}, latest reason: "
     room = SENTENCE_LIMIT - len(lead)
     if not reason or room < 20:

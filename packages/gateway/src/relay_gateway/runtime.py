@@ -13,6 +13,8 @@ from relay_gateway.pricing import PriceCatalog
 
 REFUSED = "refused"
 AWAY = "away"
+ANSWERED = "answered"
+BILLING = "billing"
 TokenCounter = Callable[[Mapping[str, Any], tuple[str, ...]], Awaitable[int]]
 
 
@@ -28,6 +30,7 @@ class Gateway:
     tally: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     funds_refusals: dict[str, str] = field(default_factory=dict)
     provider_faults: dict[str, str] = field(default_factory=dict)
+    last_outcomes: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
@@ -55,6 +58,17 @@ class Gateway:
         """Keep the worst provider fault an attempt met: a refused key outranks an absent provider."""
         if kind == REFUSED or attempt not in self.provider_faults:
             self.provider_faults[attempt] = kind
+        self.last_outcomes[attempt] = kind
+
+    def answered(self, attempt: str) -> None:
+        """Keep that the provider's latest answer to an attempt was no fault: a success or an
+        error that is the request's own."""
+        self.last_outcomes[attempt] = ANSWERED
+
+    def billing(self, attempt: str) -> None:
+        """Keep that the provider's latest answer to an attempt said the account's credit balance
+        is too low."""
+        self.last_outcomes[attempt] = BILLING
 
     def revoke(self, attempt_scope: str) -> None:
         """Cancel or fence an attempt: no new admissions and no valid credential."""

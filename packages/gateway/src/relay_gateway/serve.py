@@ -134,8 +134,14 @@ class Serving:
 
     def provider_fault(self, attempt_scope: str) -> str | None:
         """The worst fault the provider caused the attempt, from the gateway's record: `refused`
-        for a 401 or 403, `away` for no answer or a 5xx, None for neither."""
+        for a 401 or 403, `away` for no answer, a 429 or a 5xx, None for neither."""
         return self.gateway.provider_faults.get(attempt_scope)
+
+    def provider_outcome(self, attempt_scope: str) -> str | None:
+        """What the provider's latest answer to the attempt was: `away` or `refused` when it was
+        a fault, `billing` when it said the balance is too low, `answered` when it was neither, None
+        when the attempt got none."""
+        return self.gateway.last_outcomes.get(attempt_scope)
 
     def spent(self, binding: AttemptBinding) -> Spent:
         scope = binding.attempt_scope

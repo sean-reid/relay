@@ -1,9 +1,10 @@
 """The mode in which infrastructure failures retry with backoff and never end a task."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Hashable, Sequence
 from datetime import datetime
 
 from relay_controller.check_result import is_sandbox_failure
+from relay_controller.crashes import crash_key, crash_rung, passed_over, quoted
 from relay_controller.notices import Notice
 from relay_controller.session import Session
 from relay_domain.acceptance import CheckOutcome
@@ -11,12 +12,15 @@ from relay_domain.backoff import FIRST_BACKOFF as FIRST_BACKOFF
 from relay_domain.backoff import MAX_BACKOFF as MAX_BACKOFF
 from relay_domain.backoff import backoff as backoff
 from relay_domain.questions import Question
+from relay_domain.quoted import QUOTE_INTRO
 from relay_domain.states import FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.records import Records
 
 ENVIRONMENT_ERROR_LIMIT = 5
 NOTICE_REASON = "attempts keep failing for infrastructure reasons"
+REPEATED_REASON = "attempts keep ending in the same failure, so the task failed"
+CRASHING_REASON = "attempts keep crashing, so the task failed"
 INFRASTRUCTURE = (FailureCategory.INFRASTRUCTURE, FailureCategory.TIMEOUT)
 
 
@@ -43,21 +47,56 @@ def environment_error(attempt: AttemptRecord) -> bool:
     )
 
 
-def environment_errors_in_a_row(
-    record: TaskRecord, attempts: Sequence[AttemptRecord], questions: Sequence[Question]
+def in_a_row(
+    record: TaskRecord,
+    attempts: Sequence[AttemptRecord],
+    questions: Sequence[Question],
+    key: Callable[[AttemptRecord], Hashable | None],
+    passing_over: Callable[[AttemptRecord], bool] = lambda attempt: False,
 ) -> int:
-    """How many of the task's latest attempts, counting back from the last, ended in an
-    environment error. An attempt of any other kind, or one the owner has answered a question
-    about, ends the count."""
+    """How many of the task's latest attempts, counting back from the last, ended with the same
+    `key`. An attempt whose key is None or differs, or one the owner has answered a question
+    about, ends the count; one `passing_over` holds is neither counted nor ends it.
+
+    Both bounds on a task that fails the same way again and again, the environment error limit
+    and the repeated crash limit, count this way.
+    """
     answered = {question.attempt_id for question in questions if not question.pending}
     by_number = {attempt.number: attempt for attempt in attempts}
     count = 0
+    first: Hashable | None = None
     for number in range(record.attempts, 0, -1):
         attempt = by_number.get(number)
-        if attempt is None or attempt.attempt_id in answered or not environment_error(attempt):
+        if attempt is None:
             break
+        if passing_over(attempt):
+            continue
+        found = key(attempt)
+        if attempt.attempt_id in answered or found is None or (count and found != first):
+            break
+        first = found
         count += 1
     return count
+
+
+def environment_errors_in_a_row(
+    record: TaskRecord, attempts: Sequence[AttemptRecord], questions: Sequence[Question]
+) -> int:
+    """How many of the task's latest attempts ended in an environment error."""
+    return in_a_row(record, attempts, questions, lambda a: True if environment_error(a) else None)
+
+
+def crashes_in_a_row(
+    record: TaskRecord,
+    attempts: Sequence[AttemptRecord],
+    questions: Sequence[Question],
+    same_failure: bool = True,
+) -> int:
+    """How many of the task's latest attempts, on the rung of the last, ended in a worker crash
+    no outage explains, and with `same_failure` in the same one. An attempt a hold or the owner
+    cancelled, and one an outage ended, say nothing about the request and are passed over."""
+    key = crash_key if same_failure else crash_rung
+    return in_a_row(record, attempts, questions, key, passed_over)
 
 
 def not_before(
@@ -115,8 +154,45 @@ class Enduring(Session):
         if notice_due(used, self.manifest.execution.max_infrastructure_retries):
             self._tell(record.task_id, used)
 
-    def _tell(self, task_id: str, count: int) -> None:
-        notice = Notice(self.run_id, task_id, NOTICE_REASON, count, self.clock())
+    def _after_crash(self, record: TaskRecord, rationale: str) -> None:
+        """Retry the task after its worker crashed, or fail it when its latest attempts, as many
+        as `max_infrastructure_retries` plus one, all ended in the same crash that no outage
+        explains, or twice as many ended in any such crash."""
+        if self.enduring:
+            attempts = self.records.attempts(self.run_id, record.task_id)
+            if attempts and not passed_over(attempts[-1]) and self._bound_crashes(record, attempts):
+                return
+        self._retry_infrastructure(record, rationale)
+
+    def _bound_crashes(self, record: TaskRecord, attempts: Sequence[AttemptRecord]) -> bool:
+        """Fail the task when a bound is reached, and say whether it did."""
+        limit = self.manifest.execution.max_infrastructure_retries + 1
+        asked = self._asked(record)
+        last = next((a for a in reversed(attempts) if crash_key(a) is not None), None)
+        if last is None:
+            return False
+        same = crashes_in_a_row(record, attempts, asked)
+        if same >= limit:
+            said = f"the same failure ended the last {same} attempts"
+            self._fail_crashed(record, said, same, last, REPEATED_REASON)
+            return True
+        any_text = crashes_in_a_row(record, attempts, asked, same_failure=False)
+        if any_text < 2 * limit:
+            return False
+        said = f"the last {any_text} attempts all crashed"
+        self._fail_crashed(record, said, any_text, last, CRASHING_REASON)
+        return True
+
+    def _fail_crashed(
+        self, record: TaskRecord, said: str, count: int, last: AttemptRecord, notice: str
+    ) -> None:
+        reason = f"{said}; the report has it.{QUOTE_INTRO}{quoted(last.detail)}"
+        used = record.infrastructure_retries + 1
+        self._move(record, TaskState.FAILED, reason, infrastructure_retries=used, blocker=reason)
+        self._tell(record.task_id, count, notice)
+
+    def _tell(self, task_id: str, count: int, reason: str = NOTICE_REASON) -> None:
+        notice = Notice(self.run_id, task_id, reason, count, self.clock())
         try:
             self.notifier.notify(notice)
         except Exception as error:

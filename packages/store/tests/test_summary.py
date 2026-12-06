@@ -11,6 +11,7 @@ import pytest
 from bundle_fixture import Bundle
 from records_fixture import T0, make_attempt, make_task, move, submit_run
 from relay_domain.evidence import Evidence
+from relay_domain.quoted import QUOTE_INTRO
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import TaskRecord
@@ -47,6 +48,17 @@ def test_blocked_and_failed_tasks_are_named_apart_with_the_latest_reason() -> No
     ]
     assert say(RunState.NEEDS_INPUT, tasks) == (
         "blocked: api; failed: cli, parse, latest reason: ran out of retries"
+    )
+
+
+def test_a_reason_that_quotes_a_failure_gives_the_summary_no_quote() -> None:
+    reason = (
+        "the same failure ended the last 3 attempts; the report has it."
+        f"{QUOTE_INTRO}no such image under /Users/sean/work"
+    )
+    said = say(RunState.INCOMPLETE, [task("api", TaskState.FAILED, reason)])
+    assert said == (
+        "failed: api, latest reason: the same failure ended the last 3 attempts; the report has it."
     )
 
 

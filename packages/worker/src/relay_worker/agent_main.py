@@ -187,13 +187,18 @@ class Transcript:
     """What the assistant said, and how each of its responses ended.
 
     An assistant message carries no stop reason, so the endings come from the stream events.
+    The error kind of the latest top-level reply is kept (`max_output_tokens`, `billing_error`,
+    `rate_limit` and so on), and a later reply without an error means the session went on.
     """
 
     def __init__(self) -> None:
         self.stops: list[str | None] = []
         self.text = ""
+        self.error: str | None = None
 
     def add(self, message: AssistantMessage) -> None:
+        if message.parent_tool_use_id is None:
+            self.error = message.error
         said = "".join(b.text for b in message.content if isinstance(b, TextBlock)).strip()
         if said:
             self.text = f"{self.text}\n\n{said}".strip()[-KEPT_TEXT:]
@@ -211,7 +216,13 @@ class Transcript:
 
     def facts(self) -> dict[str, Any]:
         stopped = sum(stop == OUTPUT_LIMIT for stop in self.stops)
-        return {"responses": len(self.stops), "output_limit_responses": stopped, "text": self.text}
+        return {
+            "responses": len(self.stops),
+            "output_limit_responses": stopped,
+            "reply_error": self.error,
+            "last_stop": self.stops[-1] if self.stops else None,
+            "text": self.text,
+        }
 
 
 def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:
@@ -247,7 +258,7 @@ async def session(assignment: dict[str, Any], out: Path, env: dict[str, str]) ->
                 final = message
     except Exception as error:
         raised = f"{type(error).__name__}: {error}"
-        report = {"errors": [raised], "tools": tools}
+        report = {"errors": [raised], "tools": tools} | transcript.facts()
     if final is not None:
         report = summary_of(final, tools) | transcript.facts()
         if raised is not None:
