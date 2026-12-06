@@ -329,3 +329,21 @@ def test_a_derived_check_id_cannot_be_taken_by_a_listed_check(origin: Repo, tmp_
     taken = CHECK_ANY | {"id": "even-add-builds"}
     _, result = run_init(tmp_path, lean_repo(origin), tasks=[proof_task()], checks=[taken])
     assert any("duplicate check id even-add-builds" in problem for problem in result.problems)
+
+
+def test_prepare_orders_files_by_path_string_when_one_task_id_prefixes_another(
+    origin: Repo, tmp_path: Path
+) -> None:
+    for name in ("a-b", "a-b-c"):
+        origin.write(f"Proofs/{name}.lean", STATEMENT)
+    origin.commit("add the statements")
+    tasks = [proof_task(name, proof_file=f"Proofs/{name}.lean") for name in ("a-b", "a-b-c")]
+    out, result = run_init(tmp_path, origin, tasks=tasks, checks=[CHECK_ANY])
+    assert result.problems == []
+    prepared = prepare(out, origin.root)
+    assert prepared.problems == []
+    assert prepared.ready
+    assert prepared.index is not None
+    paths = [entry.path for entry in prepared.index.files]
+    assert paths == sorted(paths)
+    assert "heldout/a-b-c/trusted/a-b-c.lean" in paths
