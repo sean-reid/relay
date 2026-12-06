@@ -14,6 +14,7 @@ from relay_domain.environments import GENERIC, GO, LEAN, NODE, RUST, SHELL
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import Publication, TaskKind
+from relay_domain.milestones import MAX_MILESTONES, MAX_TITLE, Milestone, milestone_problem
 from relay_domain.money import Usd
 from relay_domain.routes import (
     GROUNDED_WRITING,
@@ -251,6 +252,15 @@ class TaskSpec(Contract):
         return TIER_BUDGETS[self.tier] if self.budget_usd is None else self.budget_usd
 
 
+class MilestoneSpec(Contract):
+    """A group of tasks that becomes one pull request. Listed in the order they land."""
+
+    id: Slug
+    title: str = Field(min_length=1, max_length=MAX_TITLE, pattern=r"^[^\r\n]+$")
+    tasks: tuple[Slug, ...] = ()
+    depends_on: tuple[Slug, ...] = ()
+
+
 class HandoffSpec(Contract):
     schema_version: Literal["1.0"] = "1.0"
     project_id: Slug | None = None
@@ -260,6 +270,7 @@ class HandoffSpec(Contract):
     brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
     checks: tuple[CheckSpec, ...] = ()
+    milestones: tuple[MilestoneSpec, ...] = Field(default=(), max_length=MAX_MILESTONES)
     escalate_to: Tier | None = None
     escalation_task_budget_usd: Usd | None = None
     escalation_max_attempts: int | None = Field(default=None, ge=1, le=5)
@@ -296,6 +307,23 @@ class HandoffSpec(Contract):
         if self.escalation_pool_usd is not None:
             return self.escalation_pool_usd
         return self.escalation_budget * len(self.escalating)
+
+    @property
+    def stacked(self) -> tuple[Milestone, ...]:
+        """The milestones as the manifest carries them: each also depends on the milestones
+        holding the tasks its own tasks depend on."""
+        owner = {task: item.id for item in self.milestones for task in item.tasks}
+        needs = {task.id: task.depends_on for task in self.tasks}
+        stacked = []
+        for item in self.milestones:
+            held = {owner.get(name) for task in item.tasks for name in needs.get(task, ())}
+            wanted = set(item.depends_on) | held
+            wanted.discard(item.id)
+            earlier = [other.id for other in self.milestones if other.id in wanted]
+            stacked.append(
+                Milestone(id=item.id, title=item.title, tasks=item.tasks, depends_on=tuple(earlier))
+            )
+        return tuple(stacked)
 
     @model_validator(mode="after")
     def _references(self) -> Self:
@@ -341,7 +369,56 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
             for name in task.checks
             if name not in checks
         ]
-    return problems
+    return problems + _milestone_problems(spec)
+
+
+def _milestone_problems(spec: HandoffSpec) -> list[str]:
+    if not spec.milestones:
+        return []
+    problems = [
+        f"milestone {name} is listed twice"
+        for name in _duplicates([item.id for item in spec.milestones])
+    ]
+    tasks = {task.id: task.depends_on for task in spec.tasks}
+    rank = {item.id: index for index, item in enumerate(spec.milestones)}
+    owner: dict[str, str] = {}
+    for item in spec.milestones:
+        if not item.tasks:
+            problems.append(f"milestone {item.id} has no tasks")
+        problems += [
+            f"milestone {item.id} lists the task {name} twice"
+            for name in _duplicates(list(item.tasks))
+        ]
+        for name in item.tasks:
+            if name not in tasks:
+                problems.append(f"milestone {item.id} names the unknown task {name}")
+            elif name in owner and owner[name] != item.id:
+                problems.append(f"task {name} is in milestones {owner[name]} and {item.id}")
+            else:
+                owner.setdefault(name, item.id)
+        for name in item.depends_on:
+            if name not in rank:
+                problems.append(f"milestone {item.id} depends on the unknown milestone {name}")
+            elif rank[name] >= rank[item.id]:
+                problems.append(
+                    f"milestone {item.id} depends on {name}, which is not listed before it"
+                )
+    problems += [
+        f"task {name} is in no milestone, and every task needs one when milestones are listed"
+        for name in tasks
+        if name not in owner
+    ]
+    for name, home in owner.items():
+        for need in tasks[name]:
+            if need in owner and rank[owner[need]] > rank[home]:
+                problems.append(
+                    f"task {name} in milestone {home} depends on {need} in the later "
+                    f"milestone {owner[need]}"
+                )
+    if problems:
+        return problems
+    left = milestone_problem(spec.stacked, tasks)
+    return [left] if left else []
 
 
 def _escalation_problems(spec: HandoffSpec) -> list[str]:

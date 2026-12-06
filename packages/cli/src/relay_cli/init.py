@@ -202,6 +202,11 @@ def _manifest(
             "max_attempts": spec.escalation_max_attempts or ESCALATION_MAX_ATTEMPTS,
         }
         budget["escalation_model_usd"] = format_usd(spec.escalation_pool)
+    milestones = [
+        {"id": item.id, "title": item.title, "tasks": list(item.tasks)}
+        | ({"depends_on": list(item.depends_on)} if item.depends_on else {})
+        for item in spec.stacked
+    ]
     return {
         "schema_version": "1.0",
         "project_id": project,
@@ -218,6 +223,7 @@ def _manifest(
         "budget": budget,
         "execution": execution,
         "tasks": tasks,
+        **({"milestones": milestones} if milestones else {}),
         "acceptance": {
             "checks_manifest": ACCEPTANCE_FILE,
             "require_all_tasks": True,

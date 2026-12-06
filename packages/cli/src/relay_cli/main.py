@@ -139,6 +139,12 @@ def init_handoff(
     escalation_task_budget_usd defaults to the budget of a task on the escalate_to tier (small
     1.00, standard 3.00, top 12.00), escalation_max_attempts to 2, and escalation_pool_usd to
     the task budget times the code tasks on a cheaper tier than escalate_to.
+
+    A top-level milestones list (id, title, tasks, and optionally depends_on) groups the tasks
+    into stacked pull requests, one per milestone, landing in the order listed. Every task is in
+    exactly one milestone, and a task may depend only on tasks in its own or an earlier
+    milestone. A milestone also depends on the earlier milestones holding the tasks its tasks
+    depend on; depends_on adds earlier milestones to those.
     """
     spec, out, repo = absolute(spec), absolute(out), absolute(repo)
     if not spec.is_file():
