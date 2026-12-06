@@ -410,3 +410,12 @@ def test_a_project_npmrc_can_change_what_the_setup_installs_but_only_toward_less
         node_box, tree, "test -d node_modules/zod && test ! -e node_modules/vitest", tmp_path
     )
     assert status == 0, log
+
+
+def test_a_project_with_only_an_npm_shrinkwrap_file_gets_the_install_too(
+    node_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = toy_tree(tmp_path)
+    (tree / "package-lock.json").rename(tree / "npm-shrinkwrap.json")
+    status, log = run(node_box, tree, "test -d node_modules/vitest && npm test", tmp_path)
+    assert status == 0, log
