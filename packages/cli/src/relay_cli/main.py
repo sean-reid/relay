@@ -122,8 +122,10 @@ def init_handoff(
     package-lock.json; init warns when the commit has neither. A check of such a task without
     protected_paths gets package.json, package-lock.json, npm-shrinkwrap.json, .npm-cache/**,
     .npmrc, tsconfig*.json and the vitest, vite, jest, mocha, babel and swc configuration files
-    at any depth, and the test files and test, tests and __tests__ directories the commit has.
-    node_modules is discarded when an attempt ends, and committing it is refused.
+    at any depth, and the test files, snapshots and fixture directories the commit has. A
+    setupFiles or globalSetup target under another name, a tsconfig extends to a file the task
+    may write, and __mocks__ are not covered: list them in protected_paths. node_modules is
+    discarded when an attempt ends, and committing it is refused.
 
     In every language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose

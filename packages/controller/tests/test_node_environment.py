@@ -50,7 +50,7 @@ def test_only_the_node_environment_has_a_setup_and_paths_to_discard() -> None:
 def test_the_setup_installs_from_the_committed_cache_offline_and_without_install_scripts() -> None:
     script = NODE_SETUP[2]
     assert NODE_SETUP[:2] == ("sh", "-c")
-    assert script.startswith("[ -f package-lock.json ] || exit 0;")
+    assert script.startswith("[ -f package-lock.json ] || [ -f npm-shrinkwrap.json ] || exit 0;")
     assert 'cp -R .npm-cache "$NPM_CONFIG_CACHE"' in script
     assert script.endswith("npm ci --offline --ignore-scripts")
     assert environment("node@26").env["NPM_CONFIG_CACHE"] == "/tmp/npm-cache"

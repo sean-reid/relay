@@ -173,6 +173,7 @@ NODE_TEST = definition(
 )
 UNIT_VITEST = definition("npx", "vitest", "run", id="unit")
 UNIT_NODE = definition("node", "--test", "test/", id="unit")
+NO_PACKAGE = "npm could not find a package to run"
 NO_MATCH = "exit status 1, 0 distinct pattern matches"
 CASES = [
     (
@@ -192,7 +193,7 @@ CASES = [
     ("held-vitest-no-files", VITEST, VITEST_NO_FILES, Kind.WRONG_REASON, NO_MATCH),
     ("held-vitest-syntax", VITEST, VITEST_SYNTAX_ERROR, Kind.WRONG_REASON, NO_MATCH),
     ("held-vitest-missing-package", VITEST, VITEST_MISSING_PACKAGE, Kind.WRONG_REASON, NO_MATCH),
-    ("held-vitest-not-installed", VITEST, VITEST_NOT_INSTALLED, Kind.WRONG_REASON, NO_MATCH),
+    ("held-vitest-not-installed", VITEST, VITEST_NOT_INSTALLED, Kind.WRONG_REASON, "exit status 1"),
     (
         "held-node-assertion",
         NODE_TEST,
@@ -225,7 +226,7 @@ CASES = [
         UNIT_VITEST,
         VITEST_NOT_INSTALLED,
         Kind.WRONG_REASON,
-        DID_NOT_RUN,
+        NO_PACKAGE,
     ),
     ("unit-node-assertion", UNIT_NODE, NODE_ASSERTION, Kind.FAILS, "exited with status 1"),
     ("unit-node-file-failed", UNIT_NODE, NODE_FILE_FAILED, Kind.WRONG_REASON, DID_NOT_RUN),
@@ -318,3 +319,54 @@ def test_a_pytest_check_in_the_node_environment_is_still_pytests() -> None:
     output = b"FAILED test_a.py::test_b - assert 1 == 2\n1 failed in 0.1s\n"
     verdict = classify(check, FAILED, "", output)
     assert (verdict.kind, verdict.caution) == (Kind.FAILS, None)
+
+
+NOT_FOUND = b"npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/tsx\n"
+NO_EXECUTABLE = b"npm error could not determine executable to run\n"
+CHECKS = {
+    "tsc": ("npx", "tsc", "--noEmit"),
+    "eslint": ("npx", "eslint", "."),
+    "script": ("npm", "run", "typecheck"),
+    "vitest": ("npx", "vitest", "run"),
+    "shell": ("sh", "-c", "npx tsc --noEmit && node --test"),
+}
+
+
+@pytest.mark.parametrize(
+    "output", [VITEST_NOT_INSTALLED, NOT_FOUND, NO_EXECUTABLE], ids=["cached", "404", "executable"]
+)
+@pytest.mark.parametrize("argv", CHECKS.values(), ids=CHECKS.keys())
+def test_a_node_check_whose_npm_found_nothing_to_run_is_the_wrong_reason(
+    argv: tuple[str, ...], output: bytes
+) -> None:
+    verdict = classify(definition(*argv, id="unit"), FAILED, "", output)
+    assert (verdict.kind, verdict.reason) == (Kind.WRONG_REASON, NO_PACKAGE)
+
+
+def test_a_held_out_check_says_no_more_than_its_status_and_match_count() -> None:
+    check = definition("npx", "tsc", held_out="held", feedback_pattern="error")
+    verdict = classify(check, FAILED, "", VITEST_NOT_INSTALLED)
+    assert (verdict.kind, verdict.reason) == (
+        Kind.WRONG_REASON,
+        "exit status 1",
+    )
+
+
+def test_a_type_error_in_the_node_environment_still_fails_for_the_right_reason() -> None:
+    verdict = classify(definition("npx", "tsc", "--noEmit", id="types"), FAILED, "", TSC_ERROR)
+    assert verdict.kind is Kind.FAILS
+
+
+@pytest.mark.parametrize("environment", ["shell@project", "generic@1", "go@1.27", "rust@1.100"])
+@pytest.mark.parametrize(
+    "output", [VITEST_NOT_INSTALLED, NO_EXECUTABLE], ids=["cached", "executable"]
+)
+def test_outside_the_node_environment_npm_output_is_read_as_it_was_before(
+    environment: str, output: bytes
+) -> None:
+    check = definition("npx", "tsc", "--noEmit", id="types", environment=environment)
+    verdict = classify(check, FAILED, "", output)
+    assert (verdict.kind, verdict.reason) in {
+        (Kind.FAILS, "exited with status 1"),
+        (Kind.WRONG_REASON, "the build did not get as far as running a test"),
+    }

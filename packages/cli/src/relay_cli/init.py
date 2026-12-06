@@ -53,7 +53,7 @@ from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import GO, NODE, RUST
 from relay_domain.held_out import held_out_prefixes
-from relay_domain.identifiers import fold, glob_matches
+from relay_domain.identifiers import fold, glob_covers, glob_matches, may_write
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import PROJECT_PROFILE, Execution, TaskKind
 from relay_domain.money import format_usd
@@ -263,6 +263,44 @@ def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:
     ]
 
 
+def _link_targets(repo: Path) -> list[str]:
+    """The directories package-lock.json links into node_modules instead of installing."""
+    text = tracked_file(repo, "package-lock.json")
+    try:
+        packages = json.loads(text or b"{}").get("packages", {})
+        return sorted(
+            {
+                item["resolved"]
+                for item in packages.values()
+                if item.get("link") is True and isinstance(item.get("resolved"), str)
+            }
+        )
+    except (ValueError, AttributeError, TypeError):
+        return []
+
+
+def _links(spec: HandoffSpec, repo: Path, protection: dict[str, tuple[str, ...]]) -> list[str]:
+    """A warning for each linked directory a TypeScript task may write that none of its checks
+    protect: its package.json and its code are then the task's to change."""
+    found = []
+    for task in spec.tasks:
+        if task.language != "typescript":
+            continue
+        pinned = [
+            pattern for check_id in task.check_ids for pattern in protection.get(check_id, ())
+        ]
+        for target in _link_targets(repo):
+            inside = f"{target}/index.js"
+            if may_write(task.writable, inside) and not any(
+                glob_covers(pattern, inside) for pattern in pinned
+            ):
+                found.append(
+                    f"task {task.id} may write {target}, which package-lock.json links into "
+                    "node_modules, and no protected path of its checks covers it"
+                )
+    return found
+
+
 def _packages(spec: HandoffSpec, repo: Path) -> list[str]:
     """A warning for each TypeScript task when the commit lacks what an offline install reads."""
     missing = typescript_inputs_missing(head_paths(repo))
@@ -448,7 +486,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
 
     project = spec.project_id or slug(repository.split("/")[1])
     protection = _protection(spec, repo, result.warnings)
-    result.warnings += _vendoring(spec, repo) + _packages(spec, repo)
+    result.warnings += (
+        _vendoring(spec, repo) + _packages(spec, repo) + _links(spec, repo, protection)
+    )
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project)).encode(),
         ACCEPTANCE_FILE: _json(_acceptance(spec, protection, statements, documents)).encode(),

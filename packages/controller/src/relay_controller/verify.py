@@ -2,7 +2,7 @@
 
 import contextlib
 import posixpath
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -113,15 +113,29 @@ def reserved_problems(paths: Sequence[str]) -> list[str]:
     ]
 
 
-def discarded_problems(environment: str, paths: Sequence[str]) -> list[str]:
-    """A line for each path the task's environment throws away at the end of an attempt, which
+def discarded_problems(environments: Iterable[str], paths: Sequence[str]) -> list[str]:
+    """A line for each path an environment of the task throws away at the end of an attempt, which
     no candidate may commit."""
-    patterns = ENVIRONMENTS[environment].discard if environment in ENVIRONMENTS else ()
+    patterns = sorted(
+        {
+            pattern
+            for name in environments
+            if name in ENVIRONMENTS
+            for pattern in ENVIRONMENTS[name].discard
+        }
+    )
     return [
         f"{printable(path)} is a path the sandbox discards, so no candidate may commit it"
         for path in paths
         if patterns and discarded(patterns, path)
     ]
+
+
+def task_environments(task: Task, definitions: Sequence[CheckDefinition]) -> set[str]:
+    """The environment of the task and of each of its acceptance checks in `definitions`."""
+    return {task.environment} | {
+        item.environment for item in definitions if item.id in task.acceptance_checks
+    }
 
 
 def scope_problems(
@@ -150,7 +164,7 @@ def scope_problems(
     return (
         problems
         + reserved_problems(paths)
-        + discarded_problems(task.environment, paths)
+        + discarded_problems(task_environments(task, protecting), paths)
         + protected_problems(paths, protecting)
         + held_out_problems(paths, held_out or {})
     )

@@ -105,19 +105,40 @@ TYPESCRIPT_PROJECT_FILES = (
     "**/babel.config.*",
     "**/.babelrc*",
     "**/.swcrc",
+    "**/vitest.setup.*",
 )
-TEST_DIRECTORIES = ("test", "tests", "__tests__")
-TEST_NAME = re.compile(r"[^/]+\.((?:test|spec)\.(?:[cm]?[jt]s|[jt]sx))")
+TEST_DIRECTORIES = (
+    "test",
+    "tests",
+    "__tests__",
+    "__snapshots__",
+    "__fixtures__",
+    "fixtures",
+    "testdata",
+)
+SCRIPT = r"[cm]?[jt]s"
+TEST_FILE_FORMS = (
+    (re.compile(rf"[^/]+\.((?:test|spec)(?:-d)?\.(?:{SCRIPT}|[jt]sx))"), "*.{0}"),
+    (re.compile(rf"[^/]+(-test\.{SCRIPT})"), "*{0}"),
+    (re.compile(rf"[^/]+(_test\.{SCRIPT})"), "*{0}"),
+    (re.compile(rf"(test-)[^/]+(\.{SCRIPT})"), "{0}*{1}"),
+    (re.compile(rf"(test\.{SCRIPT})"), "{0}"),
+    (re.compile(r"[^/]+(\.snap(?:shot)?)"), "*{0}"),
+)
 
 
 def typescript_protected(paths: frozenset[str]) -> tuple[str, ...]:
     """The package, lock, cache and tool configuration files at any depth, and the tests the
-    commit has: test files by name and the test, tests and __tests__ directories, outside
-    node_modules."""
+    commit has outside node_modules: test files by every name vitest and node --test find them
+    by, snapshots, and the test, snapshot and fixture directories."""
     own = [p for p in paths if "node_modules" not in p.split("/")]
     found = list(TYPESCRIPT_PROJECT_FILES)
-    names = (TEST_NAME.fullmatch(p.rsplit("/", 1)[-1]) for p in own)
-    found += sorted({f"**/*.{hit.group(1)}" for hit in names if hit})
+    globs: set[str] = set()
+    for name in (p.rsplit("/", 1)[-1] for p in own):
+        for form, glob in TEST_FILE_FORMS:
+            if hit := form.fullmatch(name):
+                globs.add("**/" + glob.format(*hit.groups()))
+    found += sorted(globs)
     for directory in TEST_DIRECTORIES:
         if any(directory in p.split("/")[:-1] for p in own):
             found.append(f"**/{directory}/**")
@@ -127,7 +148,7 @@ def typescript_protected(paths: frozenset[str]) -> tuple[str, ...]:
 def typescript_inputs_missing(paths: frozenset[str]) -> list[str]:
     """What an offline npm install of the commit lacks: the lockfile, the committed cache."""
     missing = []
-    if "package-lock.json" not in paths:
+    if "package-lock.json" not in paths and "npm-shrinkwrap.json" not in paths:
         missing.append("a package-lock.json at the root")
     if not any(p.startswith(".npm-cache/") for p in paths):
         missing.append("a committed .npm-cache")

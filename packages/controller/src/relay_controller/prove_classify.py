@@ -34,6 +34,9 @@ JS_TEST_FAILED = re.compile(
     + rb"$)",
     re.MULTILINE,
 )
+NPM_NO_PACKAGE = re.compile(
+    rb"npm error code (?:ENOTCACHED|E404)|could not determine executable to run", re.IGNORECASE
+)
 JS_RUNNER_PROGRAMS = ("npm", "pnpm", "yarn")
 JS_TEST_SCRIPT = re.compile(r"test(?::.*)?")
 PYTEST_SHAPED = re.compile(rb"collected \d+ items?|\b\d+ (?:passed|failed|errors?)\b")
@@ -248,7 +251,9 @@ def classify(
     )
     found = None
     wrong = None
-    if NO_TEST_RAN.search(output) and not (cargo and TESTS_RAN.search(output)):
+    if definition.environment == NODE and NPM_NO_PACKAGE.search(output):
+        wrong = "npm could not find a package to run"
+    elif NO_TEST_RAN.search(output) and not (cargo and TESTS_RAN.search(output)):
         wrong = "the output shows no test ran"
     elif pytest:
         wrong = _pytest_problem(status, output)

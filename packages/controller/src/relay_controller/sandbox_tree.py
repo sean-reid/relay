@@ -184,6 +184,17 @@ def _delete(tree: Path, gone: Iterable[str]) -> None:
             _remove(tree / relative)
 
 
+def _holds_discarded(tree: Path, relative: str, discard: Sequence[str]) -> bool:
+    """Whether the directory `relative` in `tree` has a path the patterns discard under it."""
+    if not discard:
+        return False
+    for directory, names, files in os.walk(tree / relative):
+        inside = Path(directory).relative_to(tree).as_posix()
+        if any(discarded(discard, f"{inside}/{name}") for name in (*names, *files)):
+            return True
+    return False
+
+
 def merge(tree: Path, copy: Path, limits: Limits, discard: Sequence[str] = ()) -> None:
     """Make `tree` match `copy`, or raise RefusedError and leave `tree` as it was.
 
@@ -195,6 +206,11 @@ def merge(tree: Path, copy: Path, limits: Limits, discard: Sequence[str] = ()) -
     budget = Budget("the copy", limits, len(before), _size(before))
     after = _entries(copy, skip_git=False, budget=budget, discard=discard)
     _check(tree, copy, before, after)
+    for relative, info in after.items():
+        old = before.get(relative)
+        replaces = old is not None and stat.S_ISDIR(old.st_mode) and not stat.S_ISDIR(info.st_mode)
+        if replaces and _holds_discarded(tree, relative, discard):
+            raise _refuse(relative, "replaces a directory that holds paths the sandbox discards")
     _delete(tree, set(before) - set(after))
     for relative in sorted(after, key=_depth):
         info = after[relative]

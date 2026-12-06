@@ -26,7 +26,7 @@ npm --version | grep -q '^11\\.'
 for tool in node npm npx; do test "$(command -v $tool)" = /usr/local/bin/$tool; done
 test -d node_modules/vitest
 test ! -e .git
-npx tsc --version | grep -qx 'Version 7.0.2'
+npx tsc --version | grep -qx 'Version 5.9.3'
 npx tsc --noEmit
 test "$(head -c 2 node_modules/esbuild/bin/esbuild)" = '#!'
 test "$(wc -c < node_modules/esbuild/bin/esbuild)" -lt 100000
@@ -188,9 +188,7 @@ def test_a_lockfile_without_a_cache_fails_the_setup_with_the_reason(
     tree = toy_tree(tmp_path)
     shutil.rmtree(tree / ".npm-cache")
     message, _ = timed_setup_failure(node_box, tree, tmp_path)
-    assert (
-        message == "setup exited with status 1: package-lock.json is committed without .npm-cache"
-    )
+    assert message == "setup exited with status 1: a lockfile is committed without .npm-cache"
 
 
 def test_installing_or_fetching_in_the_attempt_fails_at_once_without_waiting_for_a_network(

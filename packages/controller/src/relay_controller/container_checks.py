@@ -13,7 +13,7 @@ from relay_controller.check_result import (
     sandbox_failed_line,
 )
 from relay_controller.checks import is_regular
-from relay_controller.container import DockerSandbox, SandboxError, SetupError
+from relay_controller.container import DockerSandbox, SandboxError, SetupError, SetupOutageError
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_steps import Plan
@@ -50,7 +50,11 @@ class ContainerRunner:
         try:
             return self._execute(definition, tree, log)
         except SetupError as error:
-            log.write_text(f"relay: {error}\n", encoding="utf-8")
+            with contextlib.suppress(OSError):
+                log.write_text(f"relay: {error}\n", encoding="utf-8")
+            if isinstance(error, SetupOutageError):
+                detail = sandbox_failed_line(error)
+                return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)
             return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, str(error), Fault.SETUP)
         except (SandboxError, ValueError, OSError) as error:
             with contextlib.suppress(OSError):

@@ -218,6 +218,20 @@ def test_the_package_files_and_tool_configuration_are_protected_at_any_depth_wit
         (("src/__tests__/a.ts",), "src/__tests__/b.ts"),
         (("packages/app/test/a.ts",), "packages/app/test/b.ts"),
         (("test/a.ts",), "packages/app/test/b.ts"),
+        (("src/__snapshots__/a.test.ts.snap",), "src/__snapshots__/a.test.ts.snap"),
+        (("src/__snapshots__/a.test.ts.snap",), "lib/__snapshots__/new.snap"),
+        (("src/a.snap",), "src/deep/b.snap"),
+        (("src/a.snapshot",), "src/b.snapshot"),
+        (("src/foo-test.ts",), "src/bar-test.ts"),
+        (("src/foo_test.mjs",), "lib/bar_test.mjs"),
+        (("src/test-foo.cjs",), "src/test-bar.cjs"),
+        (("src/test.ts",), "lib/test.ts"),
+        (("src/a.test-d.ts",), "src/b.test-d.ts"),
+        (("src/__fixtures__/a.json",), "src/__fixtures__/b.json"),
+        (("src/fixtures/a.json",), "packages/x/fixtures/b.json"),
+        (("src/testdata/a.txt",), "src/testdata/deep/b.txt"),
+        (("src/a.ts",), "vitest.setup.ts"),
+        (("src/a.ts",), "packages/x/vitest.setup.mts"),
     ],
 )
 def test_the_test_files_and_directories_the_commit_has_are_protected(
@@ -237,6 +251,14 @@ def test_the_test_files_and_directories_the_commit_has_are_protected(
         (("src/testing/a.ts",), "src/testing/b.ts"),
         (("src/test-utils/a.ts",), "src/test-utils/b.ts"),
         (("test/a.ts",), "src/index.ts"),
+        (("src/foo-test.ts",), "src/foo-test.json"),
+        (("src/foo-test.ts",), "src/footest.ts"),
+        (("src/test-foo.ts",), "src/protest-foo.ts"),
+        (("src/test.ts",), "src/latest.ts"),
+        (("src/a.ts",), "src/__snapshots__/b.snap"),
+        (("src/a.ts",), "src/fixtures/b.json"),
+        (("src/fixtures/a.json",), "src/fixture/b.json"),
+        (("src/a.snap",), "src/b.snapshots"),
     ],
 )
 def test_a_name_that_only_looks_like_a_test_stays_writable_and_so_does_anything_not_committed(
@@ -283,6 +305,8 @@ def test_the_help_states_the_typescript_defaults_and_the_limit_every_language_sh
     assert "language: typescript runs in node@26" in plain
     assert "npm ci --offline --ignore-scripts from a committed .npm-cache" in plain
     assert "node_modules is discarded when an attempt ends, and committing it is refused" in plain
+    assert "A setupFiles or globalSetup target under another name" in plain
+    assert "a tsconfig extends to a file the task may write, and __mocks__ are not covered" in plain
     assert plain.count("inside the test process") == 1
     assert "In every language a check runs" in plain
     assert "A check outside a Go, Rust or TypeScript task without protected_paths" in plain

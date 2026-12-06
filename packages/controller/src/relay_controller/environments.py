@@ -93,7 +93,7 @@ RUST_NOTE = (
 
 NODE_NOTE = (
     "Node 26.14.0 (node, npm, npx) and Python 3.12 are on PATH; there is no compiler, make, git "
-    "or pandoc. With a package-lock.json, npm ci --offline --ignore-scripts installs node_modules "
+    "or pandoc. With a package-lock.json or npm-shrinkwrap.json, npm ci --offline --ignore-scripts installs node_modules "
     "from the committed .npm-cache before your attempt and before each check, so no install "
     "script has run; node_modules is discarded when the attempt ends, and committing it is "
     "refused. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
@@ -107,8 +107,8 @@ NODE_NOTE = (
 NODE_SETUP = (
     "sh",
     "-c",
-    "[ -f package-lock.json ] || exit 0; "
-    '[ -d .npm-cache ] || { echo "package-lock.json is committed without .npm-cache" >&2; exit 1; }; '
+    "[ -f package-lock.json ] || [ -f npm-shrinkwrap.json ] || exit 0; "
+    '[ -d .npm-cache ] || { echo "a lockfile is committed without .npm-cache" >&2; exit 1; }; '
     'cp -R .npm-cache "$NPM_CONFIG_CACHE" && npm ci --offline --ignore-scripts',
 )
 

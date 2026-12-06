@@ -4,9 +4,9 @@ from relay_controller.session import ControllerError, Session
 from relay_controller.verify import (
     Verdict,
     all_passed,
-    candidate_setups,
     checked,
     describe,
+    discarded_problems,
     held_out_problems,
     protected_problems,
     record_held_out_paths,
@@ -44,6 +44,7 @@ class Combining(Session):
             changed = self.workspace.changed_paths(self.record.source_commit, candidate.head)
             violations = (
                 reserved_problems(changed)
+                + discarded_problems({item.environment for item in definitions}, changed)
                 + protected_problems(changed, definitions)
                 + held_out_problems(changed, self.held_out)
             )
@@ -73,7 +74,6 @@ class Combining(Session):
             self.runner,
             self.held_out,
             owners=self._owners(),
-            candidate_setups=candidate_setups(definitions, changed),
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):

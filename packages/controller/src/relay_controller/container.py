@@ -29,6 +29,7 @@ __all__ = [
     "RefusedError",
     "SandboxError",
     "SetupError",
+    "SetupOutageError",
     "available",
     "bind_address",
     "build_image",
@@ -56,8 +57,15 @@ SETUP_TAIL_BYTES = 2000
 SETUP_TAIL_LINES = 6
 
 
+NO_SPACE = re.compile(r"No space left on device|ENOSPC|nospc")
+
+
 class SetupError(SandboxError):
     """The environment's setup did not finish in a tree: what it reads is wrong, or the image is."""
+
+
+class SetupOutageError(SetupError):
+    """The setup ran out of time, memory or space: the machine's, never what the tree holds."""
 
 
 def _tail(log: Path) -> str:
@@ -286,14 +294,19 @@ class DockerSandbox:
                     sandbox_tree.open_up(tree)
             if finished.status == 0:
                 return
+            tail = _tail(log)
+            outage = True
             if finished.status is None:
                 why = f"timed out after {self._setup_seconds:g} seconds"
             elif finished.oom_killed:
                 why = "killed by the memory limit"
+            elif NO_SPACE.search(tail):
+                why = "ran out of space"
             else:
                 why = f"exited with status {finished.status}"
-            tail = _tail(log)
-            raise SetupError(f"setup {why}" + (f": {tail}" if tail else ""))
+                outage = False
+            message = f"setup {why}" + (f": {tail}" if tail else "")
+            raise (SetupOutageError if outage else SetupError)(message)
 
     def run_in_place(
         self,
