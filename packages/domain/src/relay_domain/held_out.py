@@ -14,7 +14,7 @@ from relay_domain.bundle import (
     SOURCE_FILE,
     BundleFile,
 )
-from relay_domain.environments import GO, RUST
+from relay_domain.environments import GO, NODE, RUST
 from relay_domain.identifiers import fold, glob_covers
 from relay_domain.manifest import RunManifest
 
@@ -149,6 +149,7 @@ def held_out_warnings(acceptance: AcceptanceManifest) -> list[str]:
             files = {
                 GO: "go.mod or go.work",
                 RUST: "Cargo.toml or .cargo/config.toml",
+                NODE: "package.json or vitest.config.ts",
             }.get(check.environment, "conftest.py or pyproject.toml")
             warnings.append(
                 f"held-out check {check.id} protects no paths, so a file a task may write, such "
