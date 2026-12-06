@@ -43,7 +43,9 @@ def _trusted_problems(
     for check in held:
         if check.adapter is not CheckAdapter.LEAN_CHALLENGE:
             continue
-        for entry in landings(check, files).values():
+        for landing, entry in landings(check, files).items():
+            if landing != check.target:
+                continue
             try:
                 source = (directory / entry.path).read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):

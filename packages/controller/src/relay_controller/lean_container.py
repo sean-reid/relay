@@ -2,6 +2,8 @@
 the export. No compiled module of the candidate ever reaches the second container."""
 
 import contextlib
+import hashlib
+import json
 import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -26,6 +28,7 @@ from relay_controller.lean_steps import (
     results,
 )
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
+from relay_domain.lean_imports import MAX_UPSTREAM_FILE_BYTES, MAX_UPSTREAM_TOTAL_BYTES
 
 DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
@@ -35,6 +38,7 @@ EXPORT_LOG = "export.log"
 MESSAGE_PREFIX = "  | "
 MAX_EXPORT_LOG_BYTES = 4096
 MAX_VERDICT_BYTES = 4096
+UPSTREAM_LIST = "Upstream.json"
 
 
 def _regular(root: Path, relative: str) -> Path | None:
@@ -45,6 +49,48 @@ def _regular(root: Path, relative: str) -> Path | None:
         if path.is_symlink():
             return None
     return path if path.is_file() else None
+
+
+def _trusted_inputs(plan: Plan, root: Path) -> dict[str, Path]:
+    """The files that name the project modules and hold their trusted copies, for a container
+    that compiles the trusted side. Nothing when the proof imports no project module."""
+    modules = [item.module for item in plan.challenge.upstream]
+    if len(plan.trusted_upstream) != len(modules):
+        raise ValueError("the trusted copies are not those of the upstream files")
+    if not modules:
+        return {}
+    listing = root / UPSTREAM_LIST
+    listing.write_text(json.dumps(modules), encoding="utf-8")
+    return {
+        UPSTREAM_LIST: listing,
+        **{f"trusted-{index}.lean": path for index, path in enumerate(plan.trusted_upstream)},
+    }
+
+
+def _candidate_inputs(plan: Plan, tree: Path, root: Path) -> tuple[dict[str, Path], str | None]:
+    """The candidate's copy of each upstream file, staged in `root` after it is read once, or
+    the line that blames the candidate for a file that is missing, too large, or a fixed file
+    that is not the pinned one."""
+    files: dict[str, Path] = {}
+    total = 0
+    for index, item in enumerate(plan.challenge.upstream):
+        source = _regular(tree, item.path)
+        if source is None:
+            return {}, f"the upstream file {item.path} is missing"
+        try:
+            size = source.stat().st_size
+            total += size
+            if size > MAX_UPSTREAM_FILE_BYTES or total > MAX_UPSTREAM_TOTAL_BYTES:
+                return {}, f"the upstream file {item.path} is too large"
+            data = source.read_bytes()
+        except OSError:
+            return {}, f"the upstream file {item.path} cannot be read"
+        if item.owner is None and hashlib.sha256(data).hexdigest() != item.sha256:
+            return {}, f"{item.path} differs from its pinned copy, and no task may change it"
+        staged = root / f"cand-{index}.lean"
+        staged.write_bytes(data)
+        files[staged.name] = staged
+    return files, None
 
 
 def _ended(finished: Finished, seconds: int, what: str) -> Step:
@@ -175,12 +221,20 @@ class LeanContainers:
             return None, Step(Ended.FAILED, None, "the proof file is missing")
         if proof.stat().st_size > MAX_PROOF_BYTES:
             return None, Step(Ended.FAILED, None, "the proof file is too large")
+        staged, blame = _candidate_inputs(plan, tree, root)
+        if blame is not None:
+            return None, Step(Ended.FAILED, None, blame)
         try:
             finished, out = self._step(
                 [*DRIVER, "build"],
                 root,
                 "build",
-                {"Proof.lean": proof, "Trusted.lean": trusted},
+                {
+                    "Proof.lean": proof,
+                    "Trusted.lean": trusted,
+                    **_trusted_inputs(plan, root),
+                    **staged,
+                },
                 plan.build_seconds,
                 log,
             )
@@ -215,7 +269,7 @@ class LeanContainers:
                 [*DRIVER, "verify", str(plan.verify_seconds), *plan.allowed_axioms],
                 root,
                 "verify",
-                {EXPORT: export, "Trusted.lean": trusted},
+                {EXPORT: export, "Trusted.lean": trusted, **_trusted_inputs(plan, root)},
                 plan.verify_seconds,
                 log,
             )

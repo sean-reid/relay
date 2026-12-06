@@ -32,6 +32,7 @@ from relay_cli.init_lean import (
     proof_statement,
     trusted_file,
     trusted_target,
+    upstream_files,
 )
 from relay_cli.init_spec import (
     CODE_ROUTES,
@@ -276,6 +277,7 @@ def _acceptance(
     protection: dict[str, tuple[str, ...]],
     statements: dict[str, bytes],
     documents: dict[str, Plan],
+    upstream: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any]:
     checks = []
     for check in spec.checks:
@@ -298,7 +300,7 @@ def _acceptance(
         checks.append(item)
     for task in spec.tasks:
         if task.id in statements:
-            checks += proof_checks(task, statements[task.id])
+            checks += proof_checks(task, statements[task.id], upstream.get(task.id))
         if task.id in documents:
             checks += document_checks(task, documents[task.id])
     return {"schema_version": "1.0", "checks": checks}
@@ -422,6 +424,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     result.problems += problems
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems
+    upstream, copies, problems = upstream_files(repo, spec, statements)
+    held |= copies
+    result.problems += problems
     result.problems += _strays(out, held_dirs(spec), held)
     documents, problems, notes = document_plans(repo, spec)
     result.problems += problems
@@ -434,7 +439,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     result.warnings += _vendoring(spec, repo)
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project)).encode(),
-        ACCEPTANCE_FILE: _json(_acceptance(spec, protection, statements, documents)).encode(),
+        ACCEPTANCE_FILE: _json(
+            _acceptance(spec, protection, statements, documents, upstream)
+        ).encode(),
         CONTEXT_FILE: _json({"schema_version": "1.0", "tasks": context}).encode(),
         BRIEF_FILE: brief.read_bytes(),
         DECISIONS_FILE: b"",

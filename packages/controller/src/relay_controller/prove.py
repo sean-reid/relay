@@ -9,7 +9,7 @@ from pathlib import Path
 from relay_controller.check_result import Executed
 from relay_controller.checks import LOCAL, CheckRunner, is_regular
 from relay_controller.held_out import read_scanned
-from relay_controller.lean_checks import trusted_file
+from relay_controller.lean_checks import trusted_file, trusted_upstream
 from relay_controller.lean_scan import has_live_sorry
 from relay_controller.lean_steps import groups, shared_steps
 from relay_controller.prove_classify import (
@@ -25,6 +25,7 @@ from relay_controller.prove_strength import Facts, judge_task
 from relay_controller.verify import checked
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.lean_imports import LIBRARY_ROOTS, HeaderError, header_imports
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 
@@ -54,6 +55,32 @@ def _read(tree: Path, relative: str) -> str | None:
         return None
 
 
+def _import_problems(proof: str, challenge: CheckDefinition, source: str) -> list[str]:
+    """What is wrong with the imports of `source`, the proof file at the pinned commit: a module
+    that is neither a library of the image nor in the challenge's upstream list."""
+    try:
+        wanted = header_imports(source)
+    except HeaderError as error:
+        return [f"{proof} {error}"]
+    listed = {item.module for item in challenge.upstream}
+    return [
+        f"{proof} imports {module}, which is not in the task's upstream list"
+        for module in wanted
+        if module.split(".")[0] not in LIBRARY_ROOTS and module not in listed
+    ]
+
+
+def _upstream_problems(challenge: CheckDefinition, tree: Path, handoff: Handoff) -> list[str]:
+    problems = [
+        f"the upstream file {item.path} is not in the pinned commit"
+        for item in challenge.upstream
+        if not is_regular(tree, item.path)
+    ]
+    if trusted_upstream(challenge, handoff.held_out) is None:
+        problems.append("the trusted upstream files are missing or changed")
+    return problems
+
+
 def _structure(
     definitions: Sequence[CheckDefinition], tree: Path, handoff: Handoff
 ) -> dict[str, str]:
@@ -75,6 +102,10 @@ def _structure(
             problems.append("the trusted statement file is missing or changed")
         elif not has_live_sorry(trusted.read_text(encoding="utf-8", errors="replace")):
             problems.append("the trusted statement file has no sorry")
+        if steps is not None:
+            problems += _upstream_problems(steps.challenge, tree, handoff)
+            if proof is not None:
+                problems += _import_problems(str(group[0].proof_file), steps.challenge, proof)
         found |= dict.fromkeys((item.id for item in group), "; ".join(problems) or "ok")
     return found
 
