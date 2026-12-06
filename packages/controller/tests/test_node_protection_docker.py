@@ -23,7 +23,7 @@ from relay_cli.source import write_bundle
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.prove_handoff import Handoff
-from relay_controller.verify import checked, scope_problems
+from relay_controller.verify import candidate_setups, checked, scope_problems
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
 from relay_store.gitio import git
@@ -284,7 +284,14 @@ def candidate(box: DockerSandbox, repo: Repo, tmp_path: Path, case: Case, edit: 
     commit = workspace.commit_all(tree, "change how the check runs")
     (unit,) = handoff.acceptance.checks
     (record,) = checked(
-        workspace, [unit], commit, "cheap", tmp_path / "run", "evidence", ContainerRunner(box)
+        workspace,
+        [unit],
+        commit,
+        "cheap",
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(box),
+        candidate_setups=candidate_setups([unit], workspace.changed_paths(base, commit)),
     )
     task = handoff.manifest.tasks[0]
     problems = scope_problems(workspace, task, base, commit, [unit])
