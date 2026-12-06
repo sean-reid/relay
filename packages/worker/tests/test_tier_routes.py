@@ -9,7 +9,7 @@ import pytest
 from scripted import ScriptedSandbox, evidence_of, writes
 
 from relay_cli.init import budget_block
-from relay_cli.init_spec import TIER_BUDGETS, Tier
+from relay_cli.init_spec import CODE_ROUTES, TIER_BUDGETS, Tier
 from relay_controller.worker import Assignment
 from relay_domain.money import to_nanos
 from relay_domain.routes import ROUTE_POLICY_NAMES, STANDARD_CODE
@@ -198,3 +198,15 @@ def test_a_standard_request_is_refused_by_the_task_below_its_reservation_and_adm
     admitter.admit(
         binding, "q1", model=binding.model, prompt_tokens=0, max_tokens=binding.max_output_tokens
     )
+
+
+def test_one_first_request_reserves_at_most_an_eighth_of_its_default_budget() -> None:
+    catalog = load_catalog()
+    for tier, policy in CODE_ROUTES.items():
+        route = DEFAULT_ROUTES[policy]
+        reserved = reservation_nanos(0, route.max_output_tokens, catalog.price(route.model))
+        budget = to_nanos(TIER_BUDGETS[tier])
+        assert reserved * 8 <= budget, (
+            f"{policy} reserves {reserved} nanodollars for one first request, "
+            f"over an eighth of its {budget} nanodollar default budget"
+        )
