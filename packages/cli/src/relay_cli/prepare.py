@@ -342,7 +342,9 @@ def list_files(directory: Path, result: Prepared, held: tuple[str, ...]) -> tupl
         SOURCE_BUNDLE_FILE,
     }
     files: list[BundleFile] = []
-    for path in sorted(directory.rglob("*")):
+    for path in sorted(
+        directory.rglob("*"), key=lambda found: found.relative_to(directory).as_posix()
+    ):
         relative = path.relative_to(directory).as_posix()
         if relative in (INDEX_FILE, *REPORT_FILES) or (path.is_dir() and not path.is_symlink()):
             continue
