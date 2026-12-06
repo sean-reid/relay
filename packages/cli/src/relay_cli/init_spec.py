@@ -415,7 +415,7 @@ def _milestone_problems(spec: HandoffSpec) -> list[str]:
                     f"task {name} in milestone {home} depends on {need} in the later "
                     f"milestone {owner[need]}"
                 )
-    if problems:
+    if problems or any(name not in tasks for needs in tasks.values() for name in needs):
         return problems
     left = milestone_problem(spec.stacked, tasks)
     return [left] if left else []

@@ -141,10 +141,10 @@ def init_handoff(
     the task budget times the code tasks on a cheaper tier than escalate_to.
 
     A top-level milestones list (id, title, tasks, and optionally depends_on) groups the tasks
-    into stacked pull requests, one per milestone, landing in the order listed. Every task is in
-    exactly one milestone, and a task may depend only on tasks in its own or an earlier
-    milestone. A milestone also depends on the earlier milestones holding the tasks its tasks
-    depend on; depends_on adds earlier milestones to those.
+    in the order listed. Every task is in exactly one milestone, and a task may depend only on
+    tasks in its own or an earlier milestone. A milestone also depends on the earlier
+    milestones holding the tasks its tasks depend on; depends_on adds earlier milestones to
+    those. A run with milestones cannot be published yet: init, prepare and review warn of it.
     """
     spec, out, repo = absolute(spec), absolute(out), absolute(repo)
     if not spec.is_file():

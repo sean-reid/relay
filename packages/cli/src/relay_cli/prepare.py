@@ -195,6 +195,14 @@ def manifest_warnings(manifest: RunManifest) -> list[str]:
         *_budget_warnings(manifest),
         *unenforced_warnings(manifest),
         *_escalation_warnings(manifest),
+        *(
+            [
+                "this run has milestones, and a run with milestones cannot be published yet: "
+                "publish refuses it"
+            ]
+            if manifest.milestones
+            else []
+        ),
     ]
 
 
