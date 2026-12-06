@@ -91,6 +91,27 @@ RUST_NOTE = (
     "The tree has no .git."
 )
 
+NODE_NOTE = (
+    "Node 26.14.0 (node, npm, npx) and Python 3.12 are on PATH; there is no compiler, make, git "
+    "or pandoc. With a package-lock.json, npm ci --offline --ignore-scripts installs node_modules "
+    "from the committed .npm-cache before your attempt and before each check, so no install "
+    "script has run; node_modules is discarded when the attempt ends, and committing it is "
+    "refused. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
+    "NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND "
+    "and NPM_CONFIG_AUDIT are set; leave them alone. The root filesystem is read-only. You can "
+    "write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), "
+    "which start empty and are discarded when the attempt ends. Memory, counting what you put in "
+    "/tmp and home, is limited to 2 GB. The tree has no .git."
+)
+
+NODE_SETUP = (
+    "sh",
+    "-c",
+    "[ -f package-lock.json ] || exit 0; "
+    '[ -d .npm-cache ] || { echo "package-lock.json is committed without .npm-cache" >&2; exit 1; }; '
+    'cp -R .npm-cache "$NPM_CONFIG_CACHE" && npm ci --offline --ignore-scripts',
+)
+
 LEAN_NOTE = (
     "You have Lean 4.36.0 with Mathlib. lean is on PATH and already knows where Mathlib is: "
     "compile one file with lean -DautoImplicit=false FILE from the repository root. lake is not "
@@ -143,6 +164,35 @@ ENVIRONMENTS: dict[str, Environment] = {
             "CARGO_BUILD_JOBS": "2",
         },
         note=RUST_NOTE,
+    ),
+    "node@26": declare(
+        "node@26",
+        IMAGES / "node",
+        "relay-node",
+        "2g",
+        "512m",
+        "256m",
+        env={
+            "CI": "1",
+            "NO_COLOR": "1",
+            "NODE_OPTIONS": "--max-old-space-size=1024",
+            "NPM_CONFIG_CACHE": "/tmp/npm-cache",
+            "NPM_CONFIG_OFFLINE": "true",
+            "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+            "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+            "NPM_CONFIG_FUND": "false",
+            "NPM_CONFIG_AUDIT": "false",
+        },
+        note=NODE_NOTE,
+        setup=NODE_SETUP,
+        setup_reads=(
+            "**/package.json",
+            "**/package-lock.json",
+            "**/npm-shrinkwrap.json",
+            "**/.npmrc",
+            ".npm-cache/**",
+        ),
+        discard=("**/node_modules/**",),
     ),
     "lean@4.36.0": declare(
         "lean@4.36.0",
