@@ -19,6 +19,7 @@ from relay_domain.identifiers import (
     glob_covers,
     may_write,
 )
+from relay_domain.lean_imports import MAX_UPSTREAM_FILES, UpstreamFile
 from relay_domain.manifest import RunManifest, Task, TaskKind
 from relay_domain.routes import route_policy_problem
 
@@ -71,6 +72,7 @@ class CheckDefinition(Contract):
     protected_paths: tuple[RelativeGlob, ...] = ()
     held_out: RelativePath | None = None
     proof_file: RelativePath | None = None
+    upstream: tuple[UpstreamFile, ...] = Field(default=(), max_length=MAX_UPSTREAM_FILES)
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
     regression_guard: bool = False
 
@@ -105,6 +107,11 @@ class CheckDefinition(Contract):
             raise ValueError(f"challenge check {self.id} needs a target and its sha256")
         if (self.target is None) != (self.target_sha256 is None):
             raise ValueError(f"check {self.id} gives a target without its hash, or the reverse")
+        if self.upstream and self.adapter is not CheckAdapter.LEAN_CHALLENGE:
+            raise ValueError(f"check {self.id} lists upstream files but is not a challenge")
+        modules = [item.module for item in self.upstream]
+        if len(set(modules)) != len(modules):
+            raise ValueError(f"check {self.id} lists an upstream module twice")
         return self
 
 
@@ -155,6 +162,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
     problems += _lean_problems(manifest, defined)
     problems += _check_problems(acceptance, problems)
     problems += _shared_proof_problems(manifest, defined)
+    problems += _upstream_problems(manifest, defined)
     for check in acceptance.checks:
         if check.target is None:
             continue
@@ -214,6 +222,82 @@ def _shared_proof_problems(manifest: RunManifest, defined: dict[str, CheckDefini
         for file, tasks in owners.items()
         if len(tasks) > 1
     ]
+
+
+def _dependencies(manifest: RunManifest, task_id: str) -> set[str]:
+    """The tasks `task_id` depends on, directly or through others."""
+    by_id = {task.id: task for task in manifest.tasks}
+    found: set[str] = set()
+    pending = list(by_id[task_id].depends_on)
+    while pending:
+        current = pending.pop()
+        if current not in found:
+            found.add(current)
+            pending.extend(by_id[current].depends_on)
+    return found
+
+
+def _proof_checks(
+    manifest: RunManifest, defined: dict[str, CheckDefinition]
+) -> dict[str, CheckDefinition]:
+    """The challenge check of each proof task, by task id."""
+    found: dict[str, CheckDefinition] = {}
+    for task in manifest.tasks:
+        for check_id in task.acceptance_checks:
+            check = defined.get(check_id)
+            if check is not None and check.adapter is CheckAdapter.LEAN_CHALLENGE:
+                found[task.id] = check
+    return found
+
+
+def _upstream_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
+    """Each upstream file of a proof task is pinned: one no task writes, or the proof file of a
+    task it depends on, with that task's own trusted statement."""
+    challenges = _proof_checks(manifest, defined)
+    problems: list[str] = []
+    for task in manifest.tasks:
+        check = challenges.get(task.id)
+        if check is None:
+            continue
+        for item in check.upstream:
+            if item.path == check.proof_file:
+                problems.append(f"task {task.id} lists its own proof file {item.path} as upstream")
+            elif item.owner is None:
+                problems += [
+                    f"task {other.id} may write {pattern}, which covers upstream file "
+                    f"{item.path} of task {task.id}, so it is not fixed"
+                    for other in manifest.tasks
+                    for pattern in other.writable_paths
+                    if glob_covers(pattern, item.path)
+                ]
+            else:
+                problems += _owner_problems(manifest, challenges, task, item)
+    return problems
+
+
+def _owner_problems(
+    manifest: RunManifest,
+    challenges: dict[str, CheckDefinition],
+    task: Task,
+    item: UpstreamFile,
+) -> list[str]:
+    owner = challenges.get(item.owner or "")
+    if owner is None or owner.proof_file != item.path:
+        return [
+            f"task {task.id} says {item.path} is the proof file of task {item.owner}, "
+            "which it is not"
+        ]
+    if item.owner not in _dependencies(manifest, task.id):
+        return [
+            f"task {task.id} imports {item.module}, the proof file of task {item.owner}, "
+            f"which it does not depend on"
+        ]
+    if item.sha256 != owner.target_sha256:
+        return [
+            f"task {task.id} pins {item.path} to a hash that is not the trusted statement of "
+            f"task {item.owner}"
+        ]
+    return []
 
 
 def _check_problems(acceptance: AcceptanceManifest, known: list[str]) -> list[str]:

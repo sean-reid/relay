@@ -121,7 +121,7 @@ test "$(node -p 'process.env.NODE_OPTIONS')" = --max-old-space-size=1024
 test "$(node -p 'v8.getHeapStatistics().heap_size_limit > 1000 * 2 ** 20')" = true
 """
 LEAN_TOOLS = """
-for tool in lean python pytest; do command -v $tool; done
+for tool in lean python pytest relay-lean-compile; do command -v $tool; done
 for tool in gcc g++ cc make git pandoc relay-doc lake leanc; do no command -v $tool; done
 lean -DautoImplicit=false T.lean
 test -z "$(lean -DautoImplicit=false T.lean 2>&1)"

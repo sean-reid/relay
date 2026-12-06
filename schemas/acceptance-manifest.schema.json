@@ -135,6 +135,15 @@
           "title": "Timeout Seconds",
           "type": "integer"
         },
+        "upstream": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/UpstreamFile"
+          },
+          "maxItems": 64,
+          "title": "Upstream",
+          "type": "array"
+        },
         "version": {
           "minimum": 1,
           "title": "Version",
@@ -149,6 +158,45 @@
         "timeout_seconds"
       ],
       "title": "CheckDefinition",
+      "type": "object"
+    },
+    "UpstreamFile": {
+      "additionalProperties": false,
+      "description": "A project file a proof file imports, directly or through another upstream file.\n\n`owner` is the task whose proof file it is, and `sha256` then pins that task's trusted\nstatement file. Without an owner no task writes the file and `sha256` pins the file itself.\n`path` is where the file lives in the repository.",
+      "properties": {
+        "module": {
+          "title": "Module",
+          "type": "string"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "module",
+        "path",
+        "sha256"
+      ],
+      "title": "UpstreamFile",
       "type": "object"
     }
   },

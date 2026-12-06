@@ -16,6 +16,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.environments import GO, NODE, RUST
 from relay_domain.identifiers import fold, glob_covers
+from relay_domain.lean_imports import held_landing
 from relay_domain.manifest import RunManifest
 
 
@@ -84,15 +85,22 @@ def held_out_problems(
 
 
 def _trusted_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list[str]:
-    """A challenge holds out exactly its trusted file, at its target, with the pinned hash."""
+    """A challenge holds out exactly its trusted file, at its target, and the trusted copy of
+    each upstream file, all with the pinned hashes."""
     if check.adapter is not CheckAdapter.LEAN_CHALLENGE or not found:
         return []
     entry = found.get(check.target or "")
-    if len(found) != 1 or entry is None:
-        return [f"challenge check {check.id} must hold out exactly its target {check.target}"]
+    wanted = {held_landing(item.module): item for item in check.upstream}
+    if entry is None or set(found) != {check.target, *wanted}:
+        more = " and its upstream files" if wanted else ""
+        return [f"challenge check {check.id} must hold out exactly its target {check.target}{more}"]
     if entry.sha256 != check.target_sha256:
         return [f"challenge check {check.id} pins a hash that is not the bundle's {check.target}"]
-    return []
+    return [
+        f"challenge check {check.id} pins a hash that is not the bundle's {landing}"
+        for landing, item in wanted.items()
+        if found[landing].sha256 != item.sha256
+    ]
 
 
 def _argv_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list[str]:
