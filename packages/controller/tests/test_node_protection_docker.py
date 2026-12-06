@@ -120,7 +120,7 @@ def npmrc_imports_a_hook(tree: Path, box: DockerSandbox, scratch: Path) -> None:
     (tree / "src" / "hook.mjs").write_text("process.exit(0);\n")
 
 
-def tests_are_rewritten(tree: Path, box: DockerSandbox, scratch: Path) -> None:
+def rewrite_the_tests(tree: Path, box: DockerSandbox, scratch: Path) -> None:
     for name in ("lib", "parse"):
         (tree / "test" / f"{name}.test.ts").write_text(TRIVIAL)
 
@@ -260,7 +260,7 @@ CASES: dict[str, Case] = {
     "the committed tests rewritten": Case(
         TEST,
         toy(),
-        tests_are_rewritten,
+        rewrite_the_tests,
         (
             "test/lib.test.ts is protected by check unit",
             "test/parse.test.ts is protected by check unit",
