@@ -1,5 +1,6 @@
 """What a check's first run on the pinned commit says about the check."""
 
+import contextlib
 import os
 import re
 import shlex
@@ -10,7 +11,7 @@ from itertools import pairwise
 from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed
 from relay_controller.held_out import try_matches
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
-from relay_domain.environments import RUST
+from relay_domain.environments import NODE, RUST
 
 REASON_CHARS = 200
 PYTEST_FAILED = 1
@@ -22,6 +23,19 @@ NO_TEST_RAN = re.compile(
 TESTS_RAN = re.compile(rb"running [1-9]\d* tests?")
 CARGO_FAILED = 101
 CARGO_TEST_FAILED = re.compile(rb"^test result: FAILED|^test .+ \.\.\. FAILED", re.MULTILINE)
+TEST_FILE = r"\S+\.[cm]?[jt]sx?"
+JS_TEST_FAILED = re.compile(
+    rb"^\s*Tests\s[^\n]*\b[1-9]\d* failed"
+    + rb"|^\xe2\x9c\x96 (?!"
+    + TEST_FILE.encode()
+    + rb" \().+ \([0-9.]+m?s\)$"
+    + rb"|^not ok \d+ - (?!"
+    + TEST_FILE.encode()
+    + rb"$)",
+    re.MULTILINE,
+)
+JS_RUNNER_PROGRAMS = ("npm", "pnpm", "yarn")
+JS_TEST_SCRIPT = re.compile(r"test(?::.*)?")
 PYTEST_SHAPED = re.compile(rb"collected \d+ items?|\b\d+ (?:passed|failed|errors?)\b")
 PYTEST_FAILURE = re.compile(rb"^FAILED |\b[1-9]\d* failed\b", re.MULTILINE)
 PYTEST_BROKEN = re.compile(
@@ -157,6 +171,28 @@ def _is_cargo(definition: CheckDefinition) -> bool:
     return "cargo" in _programs(definition.argv)
 
 
+def _words(argv: tuple[str, ...]) -> list[str]:
+    """Every word of the command line, and of the script of an `sh -c`."""
+    words = list(argv)
+    if argv and os.path.basename(argv[0]) in SHELLS and "-c" in argv:
+        with contextlib.suppress(IndexError, ValueError):
+            words += shlex.split(argv[argv.index("-c") + 1])
+    return [os.path.basename(word) for word in words]
+
+
+def _is_js_test_run(definition: CheckDefinition) -> bool:
+    """Whether the check runs vitest or node --test in the Node environment, directly or through
+    an npm test script. A type check or a linter there reads as any other command."""
+    if definition.environment != NODE or is_pytest(definition.argv):
+        return False
+    words = _words(definition.argv)
+    if "vitest" in words or ("node" in words and "--test" in words):
+        return True
+    return any(word in JS_RUNNER_PROGRAMS for word in words) and any(
+        JS_TEST_SCRIPT.fullmatch(word) for word in words
+    )
+
+
 def _cargo_failure(definition: CheckDefinition, status: int | None) -> bool:
     """Whether cargo exited with the status it uses for a failed test or build."""
     return status == CARGO_FAILED and _is_cargo(definition)
@@ -206,7 +242,10 @@ def classify(
     if (problem := _wrong_status(status)) is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, problem)
     cargo = _is_cargo(definition)
-    pytest = is_pytest(definition.argv) or (not cargo and PYTEST_SHAPED.search(output) is not None)
+    js = _is_js_test_run(definition)
+    pytest = is_pytest(definition.argv) or (
+        not (cargo or js) and PYTEST_SHAPED.search(output) is not None
+    )
     found = None
     wrong = None
     if NO_TEST_RAN.search(output) and not (cargo and TESTS_RAN.search(output)):
@@ -224,6 +263,8 @@ def classify(
             wrong = "the output never matches the feedback pattern"
     if wrong is None and cargo and not CARGO_TEST_FAILED.search(output):
         wrong = "the build did not get as far as running a test"
+    if wrong is None and js and not JS_TEST_FAILED.search(output):
+        wrong = "the runner did not get as far as running a test"
     if wrong is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, wrong, found)
     caution = None
