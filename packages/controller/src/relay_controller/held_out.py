@@ -1,4 +1,4 @@
-"""Held-out check files: laid over a copy of an export for one check, and the feedback it may give."""
+"""Each check's own copy of the export, the held-out files laid over it, and the feedback they may give."""
 
 import contextlib
 import json
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from relay_controller.check_result import Fault, held_out_sandbox_line
@@ -84,24 +85,33 @@ def _lay(tree: Path, files: Mapping[str, Path]) -> None:
 
 
 @contextlib.contextmanager
-def laid_over(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
-    """A copy of `tree` with `files` laid over it, removed on exit; `tree` is not changed."""
-    scratch: Path | None = None
+def _scratch_copy(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
+    copy: Path | None = None
     try:
-        scratch = Path(tempfile.mkdtemp(prefix="relay-held-out-"))
-        copy = scratch / tree.name
         try:
-            shutil.copytree(tree, copy, symlinks=True)
+            # Beside the tree and no longer than its name, so no path fits in the tree but not here.
+            copy = Path(tempfile.mkdtemp(prefix=tree.name[:-8], dir=tree.parent))
+            shutil.copytree(tree, copy, symlinks=True, dirs_exist_ok=True)
             _lay(copy, files)
         except OSError as error:
             raise OverlayError(error.strerror or str(error)) from error
         yield copy
     except BaseException:
-        if scratch is not None and not _discard(scratch):
-            print(f"relay: could not remove {scratch}", file=sys.stderr)
+        if copy is not None and not _discard(copy):
+            print(f"relay: could not remove {copy}", file=sys.stderr)
         raise
-    if not _discard(scratch):
+    if not _discard(copy):
         raise OverlayError("the overlay copy could not be removed")
+
+
+def laid_over(tree: Path, files: Mapping[str, Path]) -> AbstractContextManager[Path]:
+    """A copy of `tree` with `files` laid over it, removed on exit; `tree` is not changed."""
+    return _scratch_copy(tree, files)
+
+
+def copied(tree: Path) -> AbstractContextManager[Path]:
+    """A copy of `tree`, removed on exit; `tree` is not changed."""
+    return _scratch_copy(tree, {})
 
 
 def _discard(scratch: Path) -> bool:
