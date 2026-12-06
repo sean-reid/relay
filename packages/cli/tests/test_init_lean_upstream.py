@@ -11,7 +11,7 @@ from test_init_lean import CHECK_ANY, acceptance_of, proof_task
 
 from relay_cli.prepare import prepare
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.lean_imports import UpstreamFile, header_imports
+from relay_domain.lean_imports import HeaderError, UpstreamFile, header_imports
 from relay_domain.loading import load_json
 from repo_fixture import Repo
 
@@ -230,7 +230,7 @@ def test_a_quoted_module_name_is_refused_not_skipped(origin: Repo, tmp_path: Pat
     repo = project(origin, {"Lib/One.lean": "import «Lib».Defs\n" + ONE.split("\n", 1)[1]})
     items = [proof_task("one", proof_file="Lib/One.lean", theorem="one")]
     assert refused(tmp_path, repo, items) == [
-        "task one: Lib/One.lean has an import that cannot be read"
+        "task one: Lib/One.lean line 1: an import names a module that is not a plain name"
     ]
 
 
@@ -299,8 +299,51 @@ def test_the_header_reader(source: str, expected: list[str]) -> None:
 
 
 def test_the_reader_stops_at_an_import_it_cannot_read() -> None:
-    with pytest.raises(ValueError, match="cannot be read"):
+    with pytest.raises(HeaderError, match="line 2: an import names a module that is not a plain"):
         header_imports("import Lib.A\nimport «Lib».B\n")
+
+
+@pytest.mark.parametrize(
+    ("source", "line", "reason"),
+    [
+        ("\ufeffimport Lib.A\n", 1, "byte-order mark"),
+        ("import Lib.A!\n", 1, "not a plain name"),
+        ("import Lib.A?\n", 1, "not a plain name"),
+        ("import Lib.A\nimport Lib.B.\n", 2, "not a plain name"),
+        ("/-! doc -/\nimport Lib.A\n", 2, "follows a documentation comment"),
+        ("/-- doc -/\n\nimport Lib.A\n", 3, "follows a documentation comment"),
+        ("import Lib.A\n/-!\nmore\n-/\nimport Lib.B\n", 5, "follows a documentation comment"),
+    ],
+)
+def test_a_header_lean_would_refuse_or_the_reader_cannot_read_is_refused_with_its_line(
+    source: str, line: int, reason: str
+) -> None:
+    with pytest.raises(HeaderError, match=reason) as caught:
+        header_imports(source)
+    assert caught.value.line == line
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "/-- doc -/\ntheorem x : True := trivial\n",
+        "import Lib.A\n/-! module doc -/\ntheorem x : True := trivial\n",
+        "\n-- c\n\n/- b\n-/\nimport Lib.A\n",
+        "import Lib.A import Lib.B\n",
+    ],
+)
+def test_the_headers_lean_accepts_are_read(source: str) -> None:
+    header_imports(source)
+
+
+def test_an_unreadable_header_in_a_proof_file_is_refused_by_init_with_its_file_and_line(
+    origin: Repo, tmp_path: Path
+) -> None:
+    repo = project(origin, {"Lib/One.lean": "\n-- x\nimport Lib.Defs!\n" + ONE.split("\n", 1)[1]})
+    items = [proof_task("one", proof_file="Lib/One.lean", theorem="one")]
+    assert refused(tmp_path, repo, items) == [
+        "task one: Lib/One.lean line 3: an import names a module that is not a plain name"
+    ]
 
 
 def test_an_upstream_entry_must_be_the_file_of_its_module() -> None:

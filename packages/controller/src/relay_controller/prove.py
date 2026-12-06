@@ -25,7 +25,7 @@ from relay_controller.prove_strength import Facts, judge_task
 from relay_controller.verify import checked
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
-from relay_domain.lean_imports import LIBRARY_ROOTS, header_imports
+from relay_domain.lean_imports import LIBRARY_ROOTS, HeaderError, header_imports
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 
@@ -60,8 +60,8 @@ def _import_problems(proof: str, challenge: CheckDefinition, source: str) -> lis
     that is neither a library of the image nor in the challenge's upstream list."""
     try:
         wanted = header_imports(source)
-    except ValueError:
-        return [f"{proof} has an import line that cannot be read"]
+    except HeaderError as error:
+        return [f"{proof} {error}"]
     listed = {item.module for item in challenge.upstream}
     return [
         f"{proof} imports {module}, which is not in the task's upstream list"

@@ -15,6 +15,7 @@ from relay_domain.lean_imports import (
     MAX_UPSTREAM_FILE_BYTES,
     MAX_UPSTREAM_FILES,
     MAX_UPSTREAM_TOTAL_BYTES,
+    HeaderError,
     header_imports,
     held_landing,
     is_module,
@@ -110,8 +111,11 @@ class _Walk:
     def walk(self, data: bytes, via: str) -> None:
         try:
             wanted = header_imports(data.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            self.refuse(f"{via} has an import that cannot be read")
+        except UnicodeDecodeError:
+            self.refuse(f"{via} is not UTF-8 text")
+            return
+        except HeaderError as error:
+            self.refuse(f"{via} {error}")
             return
         for module in wanted:
             self.visit(module, via)

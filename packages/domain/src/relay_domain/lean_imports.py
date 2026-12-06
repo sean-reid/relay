@@ -85,7 +85,17 @@ def _skip(text: str, at: int) -> int:
     return found.end() if found else at
 
 
+class HeaderError(ValueError):
+    """An import the reader cannot read, or a header Lean would refuse; `line` counts from 1."""
+
+    def __init__(self, line: int, reason: str) -> None:
+        super().__init__(f"line {line}: {reason}")
+        self.line = line
+
+
 def _blank(source: str) -> str:
+    """`source` with each comment blanked, newlines kept, and a documentation comment marked
+    by a NUL where it starts."""
     kept: list[str] = []
     depth = 0
     index = 0
@@ -96,11 +106,13 @@ def _blank(source: str) -> str:
                 depth += 1
             elif pair == "-/":
                 depth -= 1
-            kept.append(" ")
-            index += 2 if pair in ("/-", "-/") else 1
+            width = 2 if pair in ("/-", "-/") else 1
+            kept.append(source[index : index + width] if source[index] == "\n" else " " * width)
+            index += width
         elif pair == "/-":
+            doc = source[index + 2 : index + 3] in ("!", "-")
+            kept.append("\x00 " if doc else "  ")
             depth = 1
-            kept.append(" ")
             index += 2
         elif pair == "--":
             end = source.find("\n", index)
@@ -112,9 +124,18 @@ def _blank(source: str) -> str:
 
 
 def header_imports(source: str) -> list[str]:
-    """The modules the header of `source` imports, in order. Raises ValueError for an import
-    that cannot be read, such as a quoted module name."""
+    """The modules the header of `source` imports, in order, up to its first command.
+
+    Raises HeaderError for what Lean would refuse or the reader cannot read: a byte-order mark,
+    a documentation comment before an import, a module name that is not plain.
+    """
+    if source.startswith("\ufeff"):
+        raise HeaderError(1, "the file starts with a byte-order mark")
     text = _blank(source)
+
+    def line(at: int) -> int:
+        return text.count("\n", 0, at) + 1
+
     at = _skip(text, 0)
     found: list[str] = []
     while True:
@@ -122,6 +143,13 @@ def header_imports(source: str) -> list[str]:
         if word is not None:
             at = _skip(text, word.end())
             continue
+        if text.startswith("\x00", at):
+            ahead = _skip(text, at + 2)
+            while text.startswith("\x00", ahead):
+                ahead = _skip(text, ahead + 2)
+            if _IMPORT.match(text, ahead) is not None:
+                raise HeaderError(line(ahead), "an import follows a documentation comment")
+            return found
         keyword = _IMPORT.match(text, at)
         if keyword is None:
             return found
@@ -129,7 +157,7 @@ def header_imports(source: str) -> list[str]:
         if text.startswith("all", at) and text[at + 3 : at + 4].isspace():
             at = _skip(text, at + 3)
         name = _NAME.match(text, at)
-        if name is None:
-            raise ValueError("an import names a module that cannot be read")
+        if name is None or text[name.end() : name.end() + 1] not in ("", " ", "\t", "\r", "\n"):
+            raise HeaderError(line(at), "an import names a module that is not a plain name")
         found.append(name.group())
         at = _skip(text, name.end())
