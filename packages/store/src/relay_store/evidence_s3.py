@@ -27,7 +27,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -65,6 +65,13 @@ _KEY = re.compile(
     f"runs/(?P<run>{RUN_ID.pattern[1:-1]})/evidence/"
     f"(?P<task>{TASK_ID.pattern})/(?P<attempt>{ATTEMPT_ID.pattern})\\.json"
 )
+
+
+class Fetched(NamedTuple):
+    """One object read from the bucket, and the ETag of the version that was read."""
+
+    found: Found
+    etag: str | None
 
 
 class _Budget:
@@ -156,6 +163,30 @@ class S3Evidence:
     def read_every(self) -> Iterator[Found]:
         yield from self._found("runs/")
 
+    def read_with[R](
+        self, run_id: str | None, hit: Callable[[str, str, str, str], R | None]
+    ) -> Iterator[R | Fetched]:
+        """Every evidence object, of one run or of all, in key order. `hit` is given the run, task
+        and attempt ids and the ETag a listing shows for a well-named key, and returns what stands
+        for the object, or None to have it read."""
+        if run_id:
+            check_ids(run_id)
+        budget = _Budget(_READ_SECONDS)
+        prefix = f"runs/{run_id}/evidence/" if run_id else "runs/"
+        try:
+            listed = sorted(self._listed(prefix, budget))
+        except Exception as error:
+            yield Fetched(Found("", self._where(prefix), None, _reason(error)), None)
+            return
+
+        def one(item: tuple[str, str]) -> R | Fetched:
+            key, etag = item
+            match = _KEY.fullmatch(key)
+            known = match and hit(match["run"], match["task"], match["attempt"], etag)
+            return known if known is not None else self._fetched(key, budget)
+
+        yield from _in_order(one, [item for item in listed if item[0].endswith(".json")])
+
     def _put(self, key: str, data: bytes, condition: dict[str, str] | None = None) -> bool:
         try:
             self.client.put_object(
@@ -205,31 +236,35 @@ class S3Evidence:
             yield Found("", self._where(prefix), None, _reason(error))
             return
         wanted = [key for key in keys if key.endswith(".json")]
-        yield from _in_order(lambda key: self._found_at(key, budget), wanted)
+        yield from _in_order(lambda key: self._fetched(key, budget).found, wanted)
 
-    def _found_at(self, key: str, budget: _Budget) -> Found:
+    def _fetched(self, key: str, budget: _Budget) -> Fetched:
         match = _KEY.fullmatch(key)
-        data, reason = (None, DAMAGED) if match is None else self._object(key, match, budget)
-        return Found(match["run"] if match else "", self._where(key), data, reason)
-
-    def _object(
-        self, key: str, match: re.Match[str], budget: _Budget
-    ) -> tuple[dict[str, object] | None, str | None]:
+        if match is None:
+            return Fetched(Found("", self._where(key), None, DAMAGED), None)
+        where = self._where(key)
         try:
-            raw = self._fetch(key, budget).body
+            stored = self._fetch(key, budget)
         except Exception as error:
-            return None, _reason(error)
-        data = None if raw is None else parse(raw)
+            return Fetched(Found(match["run"], where, None, _reason(error)), None)
+        data = None if stored.body is None else parse(stored.body)
         if data is None or not names(data, match["run"], match["task"], match["attempt"]):
-            return None, DAMAGED
-        return data, None
+            return Fetched(Found(match["run"], where, None, DAMAGED), None)
+        return Fetched(Found(match["run"], where, data), stored.version)
 
     def _keys(self, prefix: str, budget: _Budget) -> list[str]:
-        def listing() -> list[str]:
+        return [key for key, _ in self._listed(prefix, budget)]
+
+    def _listed(self, prefix: str, budget: _Budget) -> list[tuple[str, str]]:
+        def listing() -> list[tuple[str, str]]:
             pages = self.client.get_paginator("list_objects_v2").paginate(
                 Bucket=self.bucket, Prefix=prefix
             )
-            return [item["Key"] for page in pages for item in page.get("Contents", [])]
+            return [
+                (item["Key"], item.get("ETag", ""))
+                for page in pages
+                for item in page.get("Contents", [])
+            ]
 
         return self._call(listing, budget)
 
@@ -259,7 +294,7 @@ class S3Evidence:
 _READERS = ThreadPoolExecutor(_PARALLEL, thread_name_prefix="evidence")
 
 
-def _in_order[T](work: Callable[[str], T], keys: list[str]) -> Iterator[T]:
+def _in_order[K, T](work: Callable[[K], T], keys: list[K]) -> Iterator[T]:
     """`work` over `keys` in order on the shared reader threads, so no more than `_PARALLEL`
     objects are in flight in the process, and no further ahead of the reader than twice that.
     Closing it cancels the queued reads and waits for those already running."""

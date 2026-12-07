@@ -42,7 +42,8 @@ def month_limit(environ: Mapping[str, str]) -> str | None:
 
 def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.environ) -> FastAPI:
     """The app over DynamoDB and the S3 buckets named by RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and
-    RELAY_EVIDENCE_BUCKET. The function reads evidence and never writes it or probes the bucket.
+    RELAY_EVIDENCE_BUCKET. The function reads evidence and never writes it or probes the bucket;
+    it keeps a digest of each object in the table.
 
     The input cache goes under
     RELAY_WORK, by default a directory in the temp directory, the one place a Lambda function
@@ -69,4 +70,5 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         month_limit_usd=limit,
         nudge=make_nudge(environ),
         advisor=make_advisor(environ),
+        digested=backend.digested,
     )

@@ -1,0 +1,182 @@
+"""The digest of an evidence object: what it keeps, how it splits, and that it agrees with the
+readers it stands in for."""
+
+import json
+import random
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from relay_domain.evidence import Evidence
+from relay_store.dynamo_items import ITEM_LIMIT
+from relay_store.evidence import PROVISIONAL_DETAIL
+from relay_store.evidence_digest import (
+    CHUNK_BYTES,
+    VERSION,
+    Document,
+    Stamped,
+    encode,
+)
+from relay_store.metering import MAX_TEXT, Meter, fields_of, meter_of
+
+TASKS, ATTEMPTS = 12, 10
+
+
+def base(**changes: Any) -> dict[str, Any]:
+    item = Evidence(
+        run_id="run-00000001",
+        task_id="t1",
+        attempt_id="t1-1",
+        number=1,
+        model="m",
+        effort="e",
+        max_output_tokens=1,
+        max_turns=1,
+        outcome="candidate",
+        month="2026-11",
+        ledger_nanos=7,
+        held_nanos=3,
+        ledger_usd="0.000000007",
+    )
+    return {**item.model_dump(mode="json"), **changes}
+
+
+def widest() -> Stamped:
+    meter = meter_of(
+        base(
+            model="m" * MAX_TEXT,
+            effort="e" * MAX_TEXT,
+            month="2026-11-30T23:59",
+            turns=2**63 - 1,
+            requests=2**63 - 1,
+            input_tokens=2**63 - 1,
+            output_tokens=2**63 - 1,
+            ledger_nanos=2**63 - 1,
+            held_nanos=2**63 - 1,
+            ledger_usd="999999999999999.999999999999",
+            subject_replaced=False,
+        )
+    )
+    assert meter is not None
+    return Stamped(t="t" * 63, a="t" * 63 + "-999999999", e="e" * 80, m=meter)
+
+
+def test_the_widest_entry_and_a_full_run_fit_two_items_with_room_to_spare() -> None:
+    entry = widest()
+    size = len(entry.model_dump_json())
+    full = encode([entry] * (TASKS * ATTEMPTS))
+    print(
+        f"widest entry {size} bytes; {TASKS} tasks of {ATTEMPTS} attempts {sum(map(len, full))} bytes"
+    )
+    assert size < 1000
+    assert len(full) <= 2
+    assert max(len(text) for text in full) < ITEM_LIMIT // 3
+
+
+@pytest.mark.parametrize("attempts", [1_000, 5_000])
+def test_a_run_with_very_many_attempts_splits_under_the_item_limit(attempts: int) -> None:
+    documents = encode([widest()] * attempts)
+    assert len(documents) > 1
+    assert max(len(text) for text in documents) <= CHUNK_BYTES + 1000
+    assert max(len(text) for text in documents) < ITEM_LIMIT // 3
+    rebuilt = [entry for text in documents for entry in Document.model_validate_json(text).e]
+    assert rebuilt == [widest()] * attempts
+    assert all(json.loads(text)["v"] == VERSION for text in documents)
+
+
+def test_the_version_follows_the_evidence_model() -> None:
+    assert VERSION.startswith("1.")
+    assert len(VERSION) == 12
+
+
+def test_a_figure_or_text_too_large_to_keep_is_not_filed() -> None:
+    assert meter_of(base(model="m" * (MAX_TEXT + 1))) is None
+    assert meter_of(base(turns=2**63)) is None
+    assert meter_of(base(month="2026-" + "1" * 20)) is None
+
+
+def old_spent(data: dict[str, Any], run_id: str, task_id: str, attempt_id: str) -> int | None:
+    """The report's reading of what an attempt cost, as it was written before digests."""
+    if (data.get("run_id"), data.get("task_id"), data.get("attempt_id")) != (
+        run_id,
+        task_id,
+        attempt_id,
+    ):
+        return None
+    if data.get("detail") == PROVISIONAL_DETAIL:
+        return None
+    settled, held = data.get("ledger_nanos"), data.get("held_nanos", 0)
+    if any(
+        not isinstance(each, int) or isinstance(each, bool) or each < 0 for each in (settled, held)
+    ):
+        return None
+    return int(settled) + int(held)  # type: ignore[arg-type]
+
+
+ODD: list[Any] = [
+    None,
+    True,
+    False,
+    -1,
+    0,
+    5,
+    1.5,
+    "7",
+    "x",
+    "0.00",
+    "12.345678",
+    [],
+    {},
+    2**70,
+    "m" * 200,
+]
+
+
+def test_a_meter_reads_any_object_as_the_report_and_the_budget_do() -> None:
+    rng = random.Random(11)
+    names = [name for name in base() if not name.endswith("_id") or name == "ledger_usd"]
+    for _ in range(3000):
+        data = base()
+        for name in rng.sample(names, rng.randint(0, 4)):
+            if rng.random() < 0.15:
+                data.pop(name)
+            else:
+                data[name] = rng.choice(ODD)
+        if rng.random() < 0.1:
+            data["detail"] = PROVISIONAL_DETAIL
+        meter = meter_of(data)
+        try:
+            accepted = Evidence.model_validate(data)
+        except ValueError:
+            accepted = None
+        if meter is None:
+            assert any(
+                isinstance(value, (int, str)) and len(str(value)) > 16 for value in data.values()
+            )
+            continue
+        assert meter.ok is (accepted is not None)
+        assert meter.shown.model_dump() == fields_of(data)
+        assert list(meter.shown.model_dump()) == list(fields_of(data))
+        assert meter.spent == old_spent(data, "run-00000001", "t1", "t1-1")
+        if accepted is not None:
+            assert meter.month == accepted.month
+            assert (meter.ledger or 0, meter.held or 0) == (
+                accepted.ledger_nanos,
+                accepted.held_nanos,
+            )
+            for month in ("2026-11", "2026-10"):
+                for unstamped in (True, False):
+                    assert meter.counts_toward(month, unstamped=unstamped) is (
+                        accepted.counts_toward(month, unstamped=unstamped)
+                    )
+
+
+def test_a_meter_survives_a_round_trip_and_refuses_extra_or_mistyped_fields() -> None:
+    meter = meter_of(base())
+    assert meter is not None
+    assert Meter.model_validate_json(meter.model_dump_json()) == meter
+    loose = json.loads(meter.model_dump_json())
+    for broken in ({**loose, "extra": 1}, {**loose, "ok": 1}, {**loose, "ledger": True}):
+        with pytest.raises(ValidationError):
+            Meter.model_validate(broken)

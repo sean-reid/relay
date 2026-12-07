@@ -1,0 +1,333 @@
+"""A digest of each evidence object, kept in the table beside the records and proven by ETag.
+
+The objects in the bucket stay the only truth. A reader lists the keys with their ETags, uses a
+digest only where the key and the ETag both match, and reads the rest from the bucket. A digest is
+filed under the ETag of the GET that produced it, so an object overwritten after the listing can
+never leave old figures under a new ETag. Whatever cannot be read, parsed or written is read from
+the bucket as if there were no digests.
+
+Layout: partition `EVDIGEST`, sort key `<run id>#<chunk>`, one JSON document per item holding a
+version and the run's entries in key order, split so an item stays near CHUNK_BYTES.
+"""
+
+import contextvars
+import hashlib
+import json
+import logging
+import time
+from collections.abc import Generator, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import TimeoutError as FutureTimeout
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from relay_domain.evidence import Evidence
+from relay_store.budget import clip
+from relay_store.dynamo_io import read
+from relay_store.dynamo_items import Item, require_fits, s
+from relay_store.evidence import FAILED, UNAVAILABLE, Found
+from relay_store.evidence_s3 import S3Evidence
+from relay_store.metering import Meter, Shown, meter_of
+
+if TYPE_CHECKING:
+    from mypy_boto3_dynamodb import DynamoDBClient
+
+LOG = logging.getLogger("relay_store.digest")
+PARTITION = "EVDIGEST"
+CHUNK_BYTES = 100_000
+MAX_CHUNKS = 999
+MAX_DOCUMENT_BYTES = 3 * CHUNK_BYTES
+LOAD_SECONDS = 1.5
+WRITE_SECONDS = 1.0
+_WRITERS = ThreadPoolExecutor(4, thread_name_prefix="digest")
+_LOADERS = ThreadPoolExecutor(4, thread_name_prefix="digest-load")
+FORMAT = 1
+
+Key = tuple[str, str, str]
+
+
+class Stamped(BaseModel):
+    """One object's meter and the ETag of the bytes it was made from."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    t: str = Field(max_length=63)
+    a: str = Field(max_length=73)
+    e: str = Field(min_length=1, max_length=80)
+    m: Meter
+
+
+def _version() -> str:
+    schemas = [model.model_json_schema() for model in (Evidence, Meter, Shown, Stamped)]
+    digest = hashlib.sha256(json.dumps(schemas, sort_keys=True).encode()).hexdigest()
+    return f"{FORMAT}.{digest[:10]}"
+
+
+# Raise FORMAT, and record the results in tests/support/meter_results.json again, when a change
+# alters what `meter_of` returns for an object; a change to a schema alone changes the hash.
+VERSION = _version()
+
+
+class Document(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    v: str
+    e: list[Stamped]
+
+
+class Seen(NamedTuple):
+    """An object known from a digest or from the read that just filed it."""
+
+    run_id: str
+    task_id: str
+    attempt_id: str
+    meter: Meter
+
+
+class Loaded(NamedTuple):
+    entries: dict[str, dict[tuple[str, str], Stamped]]
+    chunks: dict[str, set[int]]
+    failed: bool = False
+
+
+class DigestStore(Protocol):
+    def load(self, run_id: str | None) -> Loaded:
+        """The valid entries of one run or of every run, and the chunk numbers held for each.
+        Never raises: what cannot be read is reported as `failed`."""
+
+    def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
+        """Hold `documents` as the run's chunks 0, 1, ... and drop the chunk numbers in `extra`."""
+
+
+def encode(entries: list[Stamped]) -> list[str]:
+    """The entries, in order, as documents of about CHUNK_BYTES each."""
+    documents: list[str] = []
+    batch: list[str] = []
+    size = 0
+    for entry in entries:
+        text = entry.model_dump_json()
+        if batch and size + len(text) > CHUNK_BYTES:
+            documents.append(_document(batch))
+            batch, size = [], 0
+        batch.append(text)
+        size += len(text) + 1
+    if batch:
+        documents.append(_document(batch))
+    return documents
+
+
+def _document(parts: list[str]) -> str:
+    return f'{{"v":{json.dumps(VERSION)},"e":[{",".join(parts)}]}}'
+
+
+def sort_key(run_id: str, chunk: int) -> str:
+    return f"{run_id}#{chunk:03d}"
+
+
+class DynamoDigests:
+    """`DigestStore` in the records table."""
+
+    def __init__(self, table: str, client: "DynamoDBClient") -> None:
+        self.table = table
+        self.client = client
+
+    def load(self, run_id: str | None) -> Loaded:
+        """Bounded to LOAD_SECONDS of wall time, a call in flight included."""
+        wait_for = max(0.0, clip(time.monotonic() + LOAD_SECONDS) - time.monotonic())
+        job = _LOADERS.submit(contextvars.copy_context().run, self._load, run_id)
+        try:
+            return job.result(timeout=wait_for)
+        except FutureTimeout:
+            job.cancel()
+            LOG.warning("evidence digests could not be read (Timeout)")
+            return Loaded({}, {}, True)
+
+    def _load(self, run_id: str | None) -> Loaded:
+        entries: dict[str, dict[tuple[str, str], Stamped]] = {}
+        chunks: dict[str, set[int]] = {}
+        try:
+            for item in self._items(run_id):
+                run, _, number = item["sk"]["S"].partition("#")
+                if not number.isdigit():
+                    continue
+                chunks.setdefault(run, set()).add(int(number))
+                for entry in _entries(item):
+                    entries.setdefault(run, {})[entry.t, entry.a] = entry
+        except Exception as error:
+            LOG.warning("evidence digests could not be read (%s)", type(error).__name__)
+            return Loaded({}, {}, True)
+        return Loaded(entries, chunks)
+
+    def _items(self, run_id: str | None) -> Iterator[Item]:
+        deadline = clip(time.monotonic() + LOAD_SECONDS)
+        values: Item = {":p": s(PARTITION)}
+        condition = "#p = :p"
+        names = {"#p": "pk"}
+        if run_id:
+            condition += " AND begins_with(#s, :r)"
+            values[":r"] = s(f"{run_id}#")
+            names["#s"] = "sk"
+        start: Item | None = None
+        while True:
+            page: dict[str, Any] = {
+                "TableName": self.table,
+                "ConsistentRead": True,
+                "KeyConditionExpression": condition,
+                "ExpressionAttributeNames": names,
+                "ExpressionAttributeValues": values,
+            }
+            if start:
+                page["ExclusiveStartKey"] = start
+            response = read(deadline, lambda page=page: self.client.query(**page))  # type: ignore[misc]
+            yield from response["Items"]
+            start = response.get("LastEvaluatedKey")
+            if not start:
+                return
+
+    def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
+        for number, text in enumerate(documents):
+            item: Item = {"pk": s(PARTITION), "sk": s(sort_key(run_id, number)), "digest": s(text)}
+            require_fits(item)
+            self.client.put_item(TableName=self.table, Item=item)
+        for number in sorted(extra):
+            key = {"pk": s(PARTITION), "sk": s(sort_key(run_id, number))}
+            self.client.delete_item(TableName=self.table, Key=key)
+
+
+def _entries(item: Item) -> list[Stamped]:
+    text = item.get("digest", {}).get("S")
+    if not isinstance(text, str) or len(text) > MAX_DOCUMENT_BYTES:
+        return []
+    try:
+        loose = json.loads(text)
+        if not isinstance(loose, dict) or loose.get("v") != VERSION:
+            return []
+        return Document.model_validate(loose).e
+    except (ValueError, RecursionError, ValidationError):
+        return []
+
+
+class DigestedEvidence:
+    """Evidence read through the digests, writing back what it had to read."""
+
+    def __init__(self, evidence: S3Evidence, digests: DigestStore) -> None:
+        self.evidence = evidence
+        self.digests = digests
+
+    def read(self, run_id: str | None = None) -> Generator[Found | Seen]:
+        """Every evidence object of one run or of every run, in key order: a `Seen` for one with
+        a meter, otherwise its `Found`, as the plain read would give it. A run's digests are filed
+        as soon as its last object has been given out, so a read that stops partway leaves its
+        finished runs behind. Nothing is filed for a run that has an object that could not be read,
+        and all the filing of one read shares WRITE_SECONDS."""
+        loaded = self.digests.load(run_id)
+
+        def hit(run: str, task: str, attempt: str, etag: str) -> Seen | None:
+            known = loaded.entries.get(run, {}).get((task, attempt))
+            return Seen(run, task, attempt, known.m) if known and known.e == etag else None
+
+        filing = _Filing(self.digests, loaded)
+        try:
+            for item in self.evidence.read_with(run_id, hit):
+                if isinstance(item, Seen):
+                    known = loaded.entries[item.run_id][item.task_id, item.attempt_id]
+                    filing.add(item.run_id, item.task_id, item.attempt_id, known)
+                    yield item
+                    continue
+                found = item.found
+                data = found.data
+                meter = None if data is None or not item.etag else meter_of(data)
+                if data is None or meter is None:
+                    filing.note(found)
+                    yield found
+                    continue
+                task, attempt = str(data["task_id"]), str(data["attempt_id"])
+                stamped = Stamped(t=task, a=attempt, e=item.etag or "", m=meter)
+                filing.add(found.run_id, task, attempt, stamped)
+                yield Seen(found.run_id, task, attempt, meter)
+            filing.finish()
+        finally:
+            filing.settle()
+
+
+class _Filing:
+    """The entries of the run being read, filed when the read moves to the next run."""
+
+    def __init__(self, digests: DigestStore, loaded: Loaded) -> None:
+        self.digests = digests
+        self.loaded = loaded
+        self.run: str | None = None
+        self.entries: dict[tuple[str, str], Stamped] = {}
+        self.unread = loaded.failed
+        self.done: set[str] = set()
+        self.jobs: list[Future[None]] = []
+        self.until: float | None = None
+
+    def _enter(self, run: str) -> None:
+        if run != self.run:
+            self._file()
+            self.run, self.entries, self.unread = run, {}, self.loaded.failed
+
+    def add(self, run: str, task: str, attempt: str, entry: Stamped) -> None:
+        self._enter(run)
+        self.entries[task, attempt] = entry
+
+    def note(self, found: Found) -> None:
+        """An object that was not filed. One that could not be read keeps its run from being filed."""
+        if found.run_id:
+            self._enter(found.run_id)
+        if found.reason in (UNAVAILABLE, FAILED):
+            self.unread = True
+
+    def finish(self) -> None:
+        """The read is complete: file the last run, and drop the runs whose objects are gone."""
+        self._file()
+        if self.loaded.failed:
+            return
+        for run in sorted({*self.loaded.entries, *self.loaded.chunks} - self.done):
+            self.run, self.entries = run, {}
+            self._file()
+
+    def _file(self) -> None:
+        run = self.run
+        if run is None or run in self.done or self.unread:
+            return
+        self.done.add(run)
+        held = {key: entry.e for key, entry in self.loaded.entries.get(run, {}).items()}
+        old = self.loaded.chunks.get(run, set())
+        documents = encode([self.entries[key] for key in sorted(self.entries)])
+        if len(documents) > MAX_CHUNKS:
+            documents = []
+        same = held == {key: entry.e for key, entry in self.entries.items()}
+        if same and old == set(range(len(documents))):
+            return
+        if self.until is None:
+            self.until = clip(time.monotonic() + WRITE_SECONDS)
+        extra = old - set(range(len(documents)))
+        self.jobs.append(
+            _WRITERS.submit(contextvars.copy_context().run, self._save, run, documents, extra)
+        )
+
+    def _save(self, run: str, documents: list[str], extra: set[int]) -> None:
+        if self.until is not None and time.monotonic() >= self.until:
+            raise TimeoutError
+        self.digests.save(run, documents, extra)
+
+    def settle(self) -> None:
+        """Wait for the writes started, until the bound, and log one line for those that failed."""
+        if not self.jobs:
+            return
+        end = self.until if self.until is not None else time.monotonic()
+        done, late = wait(self.jobs, timeout=max(0.0, end - time.monotonic()))
+        for job in late:
+            job.cancel()
+        failed = [job.exception() for job in done if job.exception()]
+        if failed or late:
+            kinds = sorted({type(error).__name__ for error in failed} or {"Timeout"})
+            LOG.warning(
+                "evidence digests were not written for %d of %d runs (%s)",
+                len(failed) + len(late),
+                len(self.jobs),
+                ", ".join(kinds),
+            )

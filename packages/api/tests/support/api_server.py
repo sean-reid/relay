@@ -41,7 +41,12 @@ def make_app(
     month_limit_usd: str | None = None,
     nudge: Nudge = nothing,
     log_line: Callable[[str], None] = silent,
+    digests: bool = True,
 ) -> FastAPI:
+    """The app over `cloud`. With `digests` it reads evidence through the digests, unless the
+    caller swapped the evidence store for another."""
+    held = cloud.digested
+    digested = held if digests and held and held.evidence is cloud.evidence else None
     auth = BearerAuth(idp.issuer, client_ids, RESOURCE, clock=lambda: idp.clock.seconds)
     return create_app(
         cloud.records,
@@ -55,6 +60,7 @@ def make_app(
         month_limit_usd=month_limit_usd,
         nudge=nudge,
         log_line=log_line,
+        digested=digested,
     )
 
 
