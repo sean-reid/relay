@@ -27,7 +27,8 @@ class LoopWorker:
 
     The gateway and its seeding are the loop's, shared by every attempt and created once.
     `serve` returns them, starting them if they are not up. `month_closed` is told the month
-    when an attempt ends because the month's limit refused it, and `provider_failed` when an
+    when the month's limit refused a request of an attempt, whether the attempt then ends or
+    returns the candidate it had handed in, and `provider_failed` when an
     attempt that produced no candidate met a provider that was away or refused the key, or the
     network was. `docker_failed` is told when an attempt ends in a Docker error.
     """

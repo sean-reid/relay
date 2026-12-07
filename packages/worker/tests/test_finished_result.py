@@ -354,3 +354,16 @@ def test_a_candidate_that_passes_beside_the_months_limit_is_accepted_and_nothing
     assert run.carry(month=TINY, month_ends=True).state is RunState.PUBLISHING
     assert run.closed == ["2026-11"]
     assert run.task().state is TaskState.ACCEPTED
+
+
+def test_a_candidate_that_fails_beside_the_months_limit_counts_as_an_attempt_and_nothing_new_starts(
+    tmp_path: Path, gateway: Serving
+) -> None:
+    run = Through(tmp_path, gateway, "month", ["nothing\n", "reach\n"])
+    assert run.carry(month=TINY, month_ends=True).state is RunState.RUNNING
+    assert run.closed == ["2026-11"]
+    (attempt,) = run.attempts()
+    assert attempt.state is AttemptState.REJECTED
+    task = run.task()
+    assert (task.state, task.attempts, task.rung) == (TaskState.READY, 1, 1)
+    assert run.calls == 1

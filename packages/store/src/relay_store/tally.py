@@ -133,6 +133,13 @@ class Tally:
         scope = None if data is None else data.get("refusal_scope")
         return scope if isinstance(scope, str) else None
 
+    def refusal_limit_usd(self, attempt: AttemptRecord) -> str | None:
+        """The limit in USD the gateway named when it refused the attempt's funds, from the
+        attempt's final evidence, or None when it cannot be read."""
+        data = self._final(attempt)
+        limit = None if data is None else data.get("refusal_limit_usd")
+        return limit if isinstance(limit, str) else None
+
     def _final(self, attempt: AttemptRecord) -> dict[str, Any] | None:
         try:
             found = self.evidence.read_one(attempt.run_id, attempt.task_id, attempt.attempt_id)

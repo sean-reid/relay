@@ -74,9 +74,10 @@ class TimedOutError(AgentRunError):
 
 
 class MonthClosedError(Exception):
-    """The month's limit refused a request of an attempt that `month_ends_attempt` covers. Only
-    the month turning, or a larger limit, ends that, so the attempt is the infrastructure's and
-    the owner is not asked."""
+    """The month's limit refused a request of an attempt that `month_ends_attempt` covers, and the
+    attempt handed in no candidate. Only the month turning, or a larger limit, ends that, so the
+    attempt is the infrastructure's and the owner is not asked. A candidate handed in before the
+    refusal is returned instead, and `month_closed` hears of the month."""
 
 
 def month_closed_message(month: str) -> str:

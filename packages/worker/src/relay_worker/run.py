@@ -355,7 +355,9 @@ def work_run(
                 pace=lambda _: bool(closed),
             )
         if closed:
-            warn(f"{closed[0]} (the limit is ${month_limit_usd}); the task waits and is not failed")
+            warn(
+                f"{closed[0]} (the limit is ${month_limit_usd}); nothing new starts, and a task it cut short is not failed"
+            )
         if hold is not None:
             hold.check(_now())
         return result

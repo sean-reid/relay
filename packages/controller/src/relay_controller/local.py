@@ -39,6 +39,7 @@ from relay_domain.leases import FencedError, claim, require_acceptable_submissio
 from relay_domain.manifest import Task
 from relay_domain.results import ResultStatus, SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
+from relay_domain.scopes import budget_words
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState, is_terminal
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store.control import ControlRecords
@@ -138,6 +139,24 @@ def carry(
 
 def _spent(attempt: AttemptRecord) -> bool:
     return attempt.result is not None and attempt.result.budget_spent
+
+
+def _awaiting_checks(
+    record: TaskRecord, attempts: tuple[AttemptRecord, ...]
+) -> AttemptRecord | None:
+    """The task's latest attempt when it handed in a candidate beside a spent budget and no
+    verdict on it has been reached yet."""
+    last = attempts[-1] if attempts else None
+    if (
+        last is not None
+        and last.number == record.attempts
+        and last.state is AttemptState.SUBMITTED
+        and last.result is not None
+        and last.result.candidate_commit is not None
+        and last.result.budget_spent
+    ):
+        return last
+    return None
 
 
 class _Session(Stopping, Enduring, Combining, Questioning):
@@ -260,7 +279,11 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         verdict = Verdict(checks=attempt.checks)
         if result is not None and result.asks:
             self._put_to_owner(record, attempt, attempt.detail)
-        elif result is not None and result.budget_spent:
+        elif (
+            result is not None
+            and result.budget_spent
+            and attempt.failure_category is not FailureCategory.INFRASTRUCTURE
+        ):
             self._out_of_budget(record, attempt, attempt.detail)
         elif verdict.passed:
             self._block(record, attempt.detail)
@@ -304,6 +327,10 @@ class _Session(Stopping, Enduring, Combining, Questioning):
 
     def _attempt(self, record: TaskRecord) -> None:
         task = self.manifest.task(record.task_id)
+        waiting = _awaiting_checks(record, self.records.attempts(self.run_id, task.id))
+        if waiting is not None:
+            self._verify_again(record, task, waiting)
+            return
         base = self._base(task)
         if base is None:
             self._block(record, "its dependencies conflict with each other")
@@ -387,6 +414,50 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             return
         self._receive(task, record, attempt, result)
 
+    def _verify_again(self, record: TaskRecord, task: Task, attempt: AttemptRecord) -> None:
+        """Run the checks on a kept candidate again. No attempt starts and nothing is reserved."""
+        lease = claim(
+            record.lease,
+            HOLDER,
+            self.clock(),
+            timedelta(hours=self.manifest.execution.max_attempt_hours),
+        )
+        record = self._move(
+            record,
+            TaskState.RUNNING,
+            f"checking attempt {attempt.number} again",
+            lease=lease,
+            blocker="",
+        )
+        if self.wishes.cancelling(self.run_id) or attempt.result is None:
+            self._move(attempt, AttemptState.CANCELLED, CANCEL_ATTEMPT)
+            return
+        self._verify(record, task, attempt, attempt.result)
+
+    def _await_checks(
+        self, record: TaskRecord, attempt: AttemptRecord, detail: str, verdict: Verdict
+    ) -> None:
+        """A kept candidate's checks reached no verdict. A transient failure leaves the attempt
+        open and the task ready to check it again, under the bounds and backoff of an
+        infrastructure retry. Anything else blocks the task for the owner."""
+        if not verdict.transient:
+            self._block(record, detail)
+            return
+        if not self.enduring and record.infrastructure_retries >= (
+            self.manifest.execution.max_infrastructure_retries
+        ):
+            self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
+        self._retry_infrastructure(record, detail)
+
+    def _ran_out(self, attempt: AttemptRecord, detail: str) -> str:
+        """`detail` followed, for a candidate kept beside a spent budget, by the limit that ran
+        out, read from the attempt's evidence."""
+        limit = self.tally.refusal_limit_usd(attempt) if _spent(attempt) else None
+        if limit is None:
+            return detail
+        budget = budget_words(self.tally.refusal_scope(attempt)) or "a budget"
+        return f"{detail}; the model budget ran out: {budget} has a limit of {limit} USD"
+
     def _receive(
         self, task: Task, record: TaskRecord, attempt: AttemptRecord, result: TaskResult
     ) -> None:
@@ -467,7 +538,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         self._judge(record, attempt, result.candidate_commit, verdict)
 
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
-        detail = f"git could not process the candidate: {error}"
+        detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
         self._reject(attempt, FailureCategory.SEMANTIC, detail)
         self._retry_or_stop(record, attempt, detail)
 
@@ -483,15 +554,17 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         self, record: TaskRecord, attempt: AttemptRecord, candidate: str, verdict: Verdict
     ) -> None:
         if verdict.refuted:
-            self._reject(attempt, FailureCategory.SEMANTIC, verdict.summary, verdict)
-            self._retry_or_stop(record, attempt, verdict.summary)
+            detail = self._ran_out(attempt, verdict.summary)
+            self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
+            self._retry_or_stop(record, attempt, detail)
             return
         if not verdict.passed:
             detail = f"the checks could not be run to a verdict: {verdict.summary}"
-            self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
             if _spent(attempt):
-                self._out_of_budget(record, attempt, detail)
-            elif verdict.transient:
+                self._await_checks(record, attempt, detail, verdict)
+                return
+            self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
+            if verdict.transient:
                 self._retry_infrastructure(record, detail)
             else:
                 self._unfit(record, detail)
@@ -502,7 +575,9 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             self._turn_down(record, attempt, error)
             return
         if merged is None:
-            detail = f"the candidate conflicts with the run branch at {self._candidate().head}"
+            detail = self._ran_out(
+                attempt, f"the candidate conflicts with the run branch at {self._candidate().head}"
+            )
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
             if _spent(attempt):
                 self._out_of_budget(record, attempt, detail)

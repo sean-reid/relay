@@ -13,7 +13,7 @@ from relay_domain.backoff import MAX_BACKOFF as MAX_BACKOFF
 from relay_domain.backoff import backoff as backoff
 from relay_domain.questions import Question
 from relay_domain.quoted import QUOTE_INTRO
-from relay_domain.states import FailureCategory, TaskState
+from relay_domain.states import AttemptState, FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.records import Records
 
@@ -32,7 +32,15 @@ def failed_for_infrastructure(record: TaskRecord, attempts: Sequence[AttemptReco
     if record.attempts < 1:
         return False
     latest = next((a for a in attempts if a.number == record.attempts), None)
-    return latest is None or latest.failure_category in INFRASTRUCTURE
+    return (
+        latest is None
+        or latest.failure_category in INFRASTRUCTURE
+        or (
+            latest.state is AttemptState.SUBMITTED
+            and latest.result is not None
+            and latest.result.budget_spent
+        )
+    )
 
 
 def environment_error(attempt: AttemptRecord) -> bool:
