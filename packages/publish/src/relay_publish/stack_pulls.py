@@ -121,6 +121,28 @@ def nothing_to_merge(error: ApiError) -> bool:
     )
 
 
+def head_unseen(error: ApiError) -> bool:
+    """A 422 that names an invalid head or base, which GitHub can answer just after a push."""
+    return error.status == 422 and any(
+        resource == "PullRequest" and code == "invalid" for resource, code, _ in error.errors
+    )
+
+
+def _refused_open(error: ApiError) -> ApiError:
+    """`error` as a sentence with GitHub's own reasons and no route."""
+    reasons = "; ".join(
+        message or f"{resource} {code}".strip() for resource, code, message in error.errors
+    )
+    text = f"GitHub refused to open the pull request ({error.status})"
+    return ApiError(
+        f"{text}: {reasons}" if reasons else text,
+        error.status,
+        error.rate_limited,
+        error.retry_after,
+        errors=error.errors,
+    )
+
+
 def rest_open(
     api: Api, repository: str, head: str, base: str, title: str, body: str
 ) -> Mapping[str, Any]:
@@ -136,6 +158,8 @@ def rest_open(
             raise NothingToMergeError(
                 f"{head} has no commits that {base} lacks, so no pull request was opened"
             ) from None
+        if error.status == 422:
+            raise _refused_open(error) from None
         raise
     try:
         item = response.json()

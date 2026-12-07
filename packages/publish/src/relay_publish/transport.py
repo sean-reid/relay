@@ -200,7 +200,7 @@ class Api:
                 response = self._authorized(method, url, body, params)
                 wait = self._hint(response)
         if response.status_code >= 300:
-            raise self._refusal(method, url, response, wait)
+            raise self._refusal(method, response, wait)
         return response
 
     def _target(self, path: str) -> str:
@@ -317,14 +317,11 @@ class Api:
             return None
         return f"{self._base}/repos/{parts[2]}/{parts[3]}/pulls"
 
-    def _refusal(
-        self, method: str, url: str, response: httpx2.Response, wait: float | None
-    ) -> ApiError:
+    def _refusal(self, method: str, response: httpx2.Response, wait: float | None) -> ApiError:
         message = _message(response)
         for token in self._used:
             message = message.replace(token, "[redacted]")
-        route = url.removeprefix(self._base).partition("?")[0]
-        text = f"GitHub refused {method} {route} with {response.status_code}: {message}"
+        text = f"GitHub refused the {method} request with {response.status_code}: {message}"
         return ApiError(
             text.rstrip(": "),
             response.status_code,
