@@ -23,6 +23,7 @@ jobs:
       python: ${{ steps.paths.outputs.python }}
       dashboard: ${{ steps.paths.outputs.dashboard }}
       infra: ${{ steps.paths.outputs.infra }}
+      cloud: ${{ steps.paths.outputs.cloud }}
       pages: ${{ steps.paths.outputs.pages }}
     steps:
       - uses: actions/checkout@v7
@@ -184,7 +185,7 @@ jobs:
   cloud:
     name: cloud (tofu ${{ matrix.tofu }})
     needs: changes
-    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.infra == 'true'
+    if: needs.changes.outputs.cloud == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

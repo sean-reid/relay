@@ -10,29 +10,32 @@ import ci_changes
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-ALL = {"python": True, "dashboard": True, "infra": True, "pages": True}
-NONE = {"python": False, "dashboard": False, "infra": False, "pages": False}
+ALL = dict.fromkeys(("python", "dashboard", "infra", "cloud", "pages"), True)
+NONE = dict.fromkeys(ALL, False)
 
 
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
         (["packages/store/src/relay_store/s3.py"], NONE | {"python": True}),
-        (["uv.lock"], NONE | {"python": True}),
+        (["uv.lock"], NONE | {"python": True, "cloud": True}),
         (["pyproject.toml", "schemas/run-summary.schema.json"], NONE | {"python": True}),
-        (["scripts/package-api.sh"], NONE | {"python": True}),
-        (["images/python/Dockerfile", ".python-version"], NONE | {"python": True}),
+        (["scripts/package-api.sh"], NONE | {"python": True, "cloud": True}),
+        (["packages/cloud/tests/conftest.py"], NONE | {"python": True, "cloud": True}),
+        (["infra/worker/relay-disk"], NONE | {"infra": True}),
+        (["images/python/Dockerfile"], NONE | {"python": True}),
+        ([".python-version"], NONE | {"python": True, "cloud": True}),
         (["site/index.html", "README.md"], NONE | {"pages": True}),
         (["skills/handoff/SKILL.md"], NONE | {"pages": True}),
         (["site/index.html", "tests/pages/test_site.py"], NONE | {"pages": True}),
         (["dashboard/src/views/runs.ts"], NONE | {"dashboard": True}),
         (["dashboard/tests/real/seed.py"], NONE | {"python": True, "dashboard": True}),
-        (["infra/platform/api.tf"], NONE | {"infra": True}),
-        (["infra/platform/worker_iam.tf"], NONE | {"python": True, "infra": True}),
-        (["infra/platform/worker.tf"], NONE | {"python": True, "infra": True}),
+        (["infra/platform/api.tf"], NONE | {"infra": True, "cloud": True}),
+        (["infra/platform/worker_iam.tf"], NONE | {"python": True, "infra": True, "cloud": True}),
+        (["infra/platform/worker.tf"], NONE | {"python": True, "infra": True, "cloud": True}),
         (
             ["infra/platform/api.tf", "packages/api/src/relay_api/config.py"],
-            NONE | {"python": True, "infra": True},
+            NONE | {"python": True, "infra": True, "cloud": True},
         ),
         (["README.md", "CHANGELOG.md", ".release-please-manifest.json"], NONE),
         (["CHANGELOG.md", "version.txt"], NONE | {"python": True}),
@@ -65,6 +68,7 @@ def test_the_script_prints_every_group() -> None:
         "python=false",
         "dashboard=false",
         "infra=true",
+        "cloud=true",
         "pages=false",
     ]
 
@@ -89,7 +93,7 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
         "infra": infra,
         "pages": "needs.changes.outputs.pages == 'true'",
         "infra-latest": infra,
-        "cloud": f"{python} || {infra}",
+        "cloud": "needs.changes.outputs.cloud == 'true'",
     }
     gated = {name: job for name, job in jobs.items() if name != "changes"}
     assert {name: job.get("if") for name, job in gated.items()} == expected
