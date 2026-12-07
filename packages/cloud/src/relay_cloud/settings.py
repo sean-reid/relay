@@ -22,6 +22,8 @@ class Settings:
     owner_email: str
     month_limit_usd: str
     worker_enabled: bool = False
+    worker_release: str = ""
+    worker_zone: str = ""
     created_by: str = MARKER
     format: int = 1
 

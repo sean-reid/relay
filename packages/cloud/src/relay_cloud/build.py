@@ -51,6 +51,22 @@ def package_api(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> P
     return zip_path
 
 
+def package_broker(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> Path:
+    existing = root / "dist" / "relay-broker.zip"
+    if reuse and existing.is_file():
+        return existing
+    _run(
+        [str(root / "scripts/package-broker.sh")],
+        root,
+        env,
+        "building the token function's package",
+        BUILD_SECONDS,
+    )
+    if not existing.is_file():
+        raise CloudError(f"The package script ran but {existing} is not there. Run me again.")
+    return existing
+
+
 def build_dashboard(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> Path:
     dashboard = root / "dashboard"
     if reuse and (dashboard / "dist" / "index.html").is_file():

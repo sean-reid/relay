@@ -36,8 +36,6 @@ def main(argv: list[str]) -> int:
             allow_dirty_checkout=True,
             reuse_build=os.environ.get("RELAY_TEST_REUSE_BUILD") == "1",
             github=os.environ.get("RELAY_TEST_GITHUB"),
-            beat_wait_seconds=float(os.environ.get("RELAY_TEST_BEAT_WAIT", "0")) or None,
-            beat_poll_seconds=float(os.environ.get("RELAY_TEST_BEAT_POLL", "0")) or None,
         )
         try:
             code = run_command(

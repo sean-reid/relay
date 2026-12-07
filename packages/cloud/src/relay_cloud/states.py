@@ -54,6 +54,17 @@ def tainted(text: str) -> list[str]:
     return sorted(found)
 
 
+def worker_zone(text: str) -> str | None:
+    """The zone of the worker machine the state holds, or None when it holds none."""
+    for resource in _parse(text):
+        if resource["type"] == "aws_instance" and resource["name"] == "worker":
+            for instance in resource.get("instances", []):
+                zone = instance.get("attributes", {}).get("availability_zone")
+                if zone:
+                    return str(zone)
+    return None
+
+
 def untainted(text: str) -> str:
     """The same state with every tainted mark removed, for planning only."""
     document = json.loads(text)

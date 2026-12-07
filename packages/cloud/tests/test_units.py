@@ -304,7 +304,7 @@ def test_the_screen_lists_groups_without_inventing_prices() -> None:
     assert "Dashboard: a CloudFront site and the bucket behind it (1 resource)" in text
     assert "Data: " in text
     assert "API: " in text
-    assert "nothing in this plan bills by the hour" in text
+    assert "nothing else in this plan bills by the hour" in text
     assert "no confirmed prices" not in text
     assert "$" not in text.split("Month limit")[0]
     assert "Month limit on model spend: $5" in text

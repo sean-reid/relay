@@ -50,11 +50,33 @@ def up_command(
     month_limit_usd: Annotated[
         str | None, typer.Option(help="Monthly limit on model spend, in USD.")
     ] = None,
+    provider_key_env: Annotated[
+        str | None,
+        typer.Option(
+            help="Name of an environment variable that holds the model provider's API key. "
+            "Without it I ask at a terminal, with the typing hidden."
+        ),
+    ] = None,
+    replace_provider_key: Annotated[
+        bool, typer.Option(help="Replace the provider key that is already stored.")
+    ] = False,
 ) -> None:
     """Set relay up in an AWS account, or check that it already is.
 
-    It looks first, shows what it would create and what it costs, and changes nothing until you
-    type yes at a terminal. Run it again after any failure and it carries on.
+    It sets up the control API, the dashboard, the worker machine and its provider key. It looks
+    first, shows what it would create and what it costs, and changes nothing until you type yes
+    at a terminal. The worker installs this checkout's commit, which must be on the public
+    repository's main. Run it again after any failure and it carries on.
     """
-    code = run_command(Options(profile, region, email, name_prefix, month_limit_usd))
+    code = run_command(
+        Options(
+            profile,
+            region,
+            email,
+            name_prefix,
+            month_limit_usd,
+            provider_key_env,
+            replace_provider_key,
+        )
+    )
     raise typer.Exit(code)

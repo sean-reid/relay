@@ -7,6 +7,7 @@ it, so the module pays for one install and the repeat runs only read and change 
 import dataclasses
 import json
 import stat
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -62,6 +63,14 @@ def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -
     return Installed(stand_in_server, sandbox, first)
 
 
+def head() -> str:
+    root = Path(__file__).resolve().parents[3]
+    done = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
+
+
 def cloud_dir(sandbox: Sandbox) -> Path:
     return sandbox.home / ".relay" / "cloud" / f"{ACCOUNT}-{REGION}-relay"
 
@@ -111,7 +120,11 @@ def test_a_fresh_install_builds_everything_and_records_it(installed: Installed) 
         s3.get_object(Bucket=STATE_BUCKET, Key="settings/platform.json")["Body"].read()
     )
     assert settings["owner_email"] == "owner@example.com"
-    assert settings["worker_enabled"] is False
+    assert settings["worker_enabled"] is True
+    assert settings["worker_release"] == head()
+    assert settings["worker_zone"] == "us-west-2a"
+    assert "RELAY_TEST_PROVIDER_KEY" not in json.dumps(settings)
+    assert sandbox.env["RELAY_TEST_PROVIDER_KEY"] not in json.dumps(settings)
     names = [b["Name"] for b in s3.list_buckets()["Buckets"]]
     dashboard = next(n for n in names if n.startswith("relay-dashboard-"))
     assert "index.html" in [o["Key"] for o in s3.list_objects_v2(Bucket=dashboard)["Contents"]]
@@ -180,15 +193,32 @@ def test_an_in_place_update_is_shown_with_its_attributes_and_needs_a_yes(
     assert "temporary password" not in done.output.split("Type yes")[1]
 
 
-def test_a_new_month_limit_that_the_running_api_would_not_see_is_refused(
+def live_environment(moto: Moto) -> dict[str, str]:
+    config = moto.client("lambda").get_function_configuration(
+        FunctionName="relay-api", Qualifier="live"
+    )
+    return dict(config["Environment"]["Variables"])
+
+
+def test_a_new_month_limit_is_applied_and_then_put_live_by_publishing_the_api_again(
     installed: Installed,
 ) -> None:
-    before = objects(installed.moto)
-    done = run_with_yes(installed.sandbox, [*ARGS[:-1], "9"])
-    assert done.code == 1, done.output[-3000:]
-    assert "deploy_api.py --republish" in done.output
-    assert "Type yes" not in done.output
-    assert objects(installed.moto) == before
+    moto = installed.moto
+    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
+    terminal = Terminal(installed.sandbox, [*ARGS[:-1], "9"])
+    terminal.wait_for("Type yes to go ahead")
+    assert "aws_lambda_function.api (environment)" in terminal.output, terminal.output
+    assert "publish its function again and move the live alias" in terminal.output
+    assert "The API reports $9; the worker keeps the limit" in terminal.output
+    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
+    terminal.send("yes")
+    done = terminal.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert "Putting the API's new settings live." in done.output
+    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "9"
+    back = run_with_yes(installed.sandbox, ARGS)
+    assert back.code == 0, back.output[-3000:]
+    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
 
 
 def test_a_plan_that_replaces_something_is_refused_and_nothing_moves(
