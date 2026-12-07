@@ -23,6 +23,7 @@ from fake_jev import FakeJev
 from relay_api import advice, aws, nudge
 from relay_api.advice import KEY_PARAMETER, REPOSITORIES, Advisor, KeySource
 from relay_domain.advice import NoAdvice
+from relay_routing._http import registered
 from relay_store.local import LocalStore
 
 PARAMETER = "/relay/secrets/typesafe-api-key"
@@ -122,6 +123,7 @@ def test_warming_imports_the_client_and_builds_the_clients_without_a_request_or_
     advice.warm(LISTED)
     nudge.warm({nudge.FUNCTION: "starter"})
     assert set(aws._CLIENTS) == {"ssm", "lambda"}
+    assert registered() == 0
     assert advice.ssm_client() is aws._CLIENTS["ssm"]
     assert nudge.lambda_client() is aws._CLIENTS["lambda"]
 

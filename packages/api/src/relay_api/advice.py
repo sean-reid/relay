@@ -68,13 +68,22 @@ def _load_client() -> _Client:
     )
 
 
+def _prime(client: _Client) -> None:
+    """Build and close one client with a placeholder key, which makes the SDK set up its HTTP
+    stack and TLS context now instead of in the first ask. Makes no request."""
+    with client.jev.JevClient(
+        "tsk-placeholder-never-sent", max_attempts=1, max_concurrency=1, sleep=_never_wait
+    ):
+        pass
+
+
 def warm(environ: Mapping[str, str]) -> None:
     """Import the advice client and build the SSM client, for an environment that lists
     repositories and names the key parameter. Makes no request and reads no key. Raises nothing:
     what fails here fails again, and is kept as the reason, when the advisor is built."""
     if not environ.get(REPOSITORIES, "").strip() or not environ.get(KEY_PARAMETER, "").strip():
         return
-    for build in (_load_client, ssm_client):
+    for build in (lambda: _prime(_load_client()), ssm_client):
         try:
             build()
         except Exception as error:
