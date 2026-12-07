@@ -158,9 +158,20 @@ def move_alias(client: Any, function: str, alias: str, version: str, revision: s
     return str(moved.get("RevisionId") or "")
 
 
-def publish(client: Any, function: str, zip_bytes: bytes | None, wait: float, poll: float) -> str:
+def publish(
+    client: Any,
+    function: str,
+    zip_bytes: bytes | None,
+    wait: float,
+    poll: float,
+    expect_sha: str | None = None,
+) -> str:
     if zip_bytes is None:
         sha = wait_updated(client, function, wait, poll)["CodeSha256"]
+        if expect_sha is not None and sha != expect_sha:
+            raise DeployError(
+                f"the function's code changed under the republish ({expect_sha} to {sha})"
+            )
     else:
         sha = client.update_function_code(FunctionName=function, ZipFile=zip_bytes)["CodeSha256"]
         print(f"uploaded {len(zip_bytes)} bytes")
@@ -178,13 +189,14 @@ def deploy(
     url: str | None,
     wait: float = WAIT_SECONDS,
     poll: float = POLL_SECONDS,
+    expect_sha: str | None = None,
 ) -> str:
     live = client.get_alias(FunctionName=function, Name=alias)
     before = str(live["FunctionVersion"])
     print(f"{alias} is at version {before}")
     if zip_bytes is not None:
         require_handler(client, function, zip_bytes)
-    version = publish(client, function, zip_bytes, wait, poll)
+    version = publish(client, function, zip_bytes, wait, poll, expect_sha)
     try:
         revision = move_alias(client, function, alias, version, live.get("RevisionId"))
     except Exception as error:

@@ -93,7 +93,11 @@ def put_settings_live(run: Run, outputs: Mapping[str, Any]) -> None:
     if not republish.pending(run.connection, function):
         return
     say("Putting the API's new settings live.")
-    url = None if run.stand_in else f"{outputs['api_url']['value'].rstrip('/')}/health"
+    url = (
+        run.stand_in.health_url
+        if run.stand_in
+        else f"{outputs['api_url']['value'].rstrip('/')}/health"
+    )
     say(f"  {republish.run(run.connection, run.root, function, url)}")
 
 
@@ -104,13 +108,13 @@ def wait_for_beat(run: Run, outputs: Mapping[str, Any]) -> bool:
         return True
     table = outputs["table_name"]["value"]
     seen = beat.look(run.connection, table, instance)
-    if seen.beat is not None and (seen.beaten or seen.state in beat.GONE):
-        say(f"Worker: it last beat at {seen.beat:%Y-%m-%d %H:%M} UTC, and is {seen.state}.")
+    if seen.last is not None:
+        say(f"Worker: it last beat at {seen.last:%Y-%m-%d %H:%M} UTC, and is {seen.state}.")
         return True
     stand_in = run.stand_in
     seconds = stand_in.beat_wait_seconds if stand_in and stand_in.beat_wait_seconds else None
     poll = stand_in.beat_poll_seconds if stand_in and stand_in.beat_poll_seconds else None
-    if seen.state not in beat.GONE:
+    if seen.state not in beat.ENDED:
         say(
             f"Waiting for the worker's first beat, for up to {int((seconds or beat.WAIT_SECONDS) // 60)} "
             "minutes. The machine is installing relay on its first boot; the loop beats once a "

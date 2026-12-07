@@ -22,6 +22,7 @@ from relay_cloud import (
     preview,
     prompts,
     provider_key,
+    republish,
     screen,
     settings,
     signals,
@@ -331,6 +332,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     stale = extra.invalidate if extra else False
     unfinished = [*bucket_left, *left]
     api_stale = plans.goes_live_by_republish(platform_plan) or bool(extra and extra.api_stale)
+    if api_stale and extra:
+        republish.require_sound(connection, extra.outputs["api_function_name"]["value"])
     only_dashboard = (
         bool(extra) and platform_plan.empty and bucket_idle and not unfinished and secret is None
     )
@@ -394,9 +397,22 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             run, s3, (package, broker), secret, mode == KEY_REPLACE, platform_plan, left
         )
     )
-    worker_step.put_settings_live(run, outputs)
+    unpublished: CloudError | None = None
+    try:
+        worker_step.put_settings_live(run, outputs)
+    except CloudError as error:
+        unpublished = error
+    _stop(run, "published")
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
     _finish(run, outputs, new_login=new_login, new_topic=bool(platform_plan.emails()))
-    return 0 if worker_step.wait_for_beat(run, outputs) else 130
+    try:
+        waited = worker_step.wait_for_beat(run, outputs)
+    except CloudError:
+        if unpublished is not None:
+            say(str(unpublished))
+        raise
+    if unpublished is not None:
+        raise unpublished
+    return 0 if waited else 130
