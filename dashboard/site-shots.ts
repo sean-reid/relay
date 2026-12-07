@@ -9,7 +9,10 @@ const SAMPLE_LIMIT = "30.00";
 const MARGIN = 24;
 
 async function ready(stack: ChildProcess): Promise<void> {
+  let failed: Error | undefined;
+  stack.once("error", (error) => (failed = error));
   for (let attempt = 0; attempt < 240; attempt += 1) {
+    if (failed !== undefined) throw failed;
     if (stack.exitCode !== null) throw new Error(`the stack exited with ${stack.exitCode}`);
     const up = await fetch(`${urls.control}/ready`).then(
       (r) => r.ok,
@@ -93,8 +96,11 @@ async function main(): Promise<void> {
     await shoot(small, "runs-phone");
   } finally {
     await browser.close();
-    stack.kill("SIGTERM");
-    await new Promise((resolve) => stack.once("exit", resolve));
+    if (stack.pid !== undefined && stack.exitCode === null && stack.signalCode === null) {
+      const gone = new Promise((resolve) => stack.once("exit", resolve));
+      stack.kill("SIGTERM");
+      await gone;
+    }
   }
 }
 
