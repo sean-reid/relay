@@ -4,15 +4,18 @@ These exercise the real proxy code path. The upstream is simulated, so they show
 contract and the accounting, not real billing.
 """
 
+import asyncio
 import json
 import os
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import litellm
 import pytest
 import yaml
 from starlette.testclient import TestClient
@@ -23,7 +26,8 @@ from relay_gateway.cost import reservation_nanos, settled_nanos
 from relay_gateway.fake_provider import COUNTED_TOKENS, TRICKLE_SECONDS, USAGE, FakeUpstream
 from relay_gateway.ledger import MemoryLedger, RequestState
 from relay_gateway.proxy_config import render_config
-from relay_gateway.runtime import Gateway, configure
+from relay_gateway.proxy_hooks import hooks
+from relay_gateway.runtime import Gateway, configure, current
 from relay_gateway.serve import run_app
 from relay_gateway.usage import normalize
 
@@ -137,6 +141,29 @@ def proxy_url(started: Harness) -> Iterator[str]:
 def proxy(started: Harness) -> Harness:
     started.reset()
     return started
+
+
+class HealthCalls:
+    def __init__(self, harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[tuple[str, str]] = []
+        gateway = harness.gateway
+        answered, fault = gateway.answered, gateway.fault
+
+        def note_answered(attempt: str) -> None:
+            self.calls.append(("answered", attempt))
+            answered(attempt)
+
+        def note_fault(attempt: str, kind: str) -> None:
+            self.calls.append((kind, attempt))
+            fault(attempt, kind)
+
+        monkeypatch.setattr(gateway, "answered", note_answered)
+        monkeypatch.setattr(gateway, "fault", note_fault)
+
+
+@pytest.fixture
+def health(proxy: Harness, monkeypatch: pytest.MonkeyPatch) -> HealthCalls:
+    return HealthCalls(proxy, monkeypatch)
 
 
 def test_a_request_is_reserved_forwarded_once_and_settled(proxy: Harness) -> None:
@@ -439,12 +466,15 @@ def test_a_connection_failure_is_away_and_a_refused_key_outranks_it() -> None:
     assert gateway.provider_faults == {"a": "refused"}
 
 
-def test_a_stream_that_ends_without_final_usage_keeps_its_reservation(proxy: Harness) -> None:
+def test_a_stream_that_ends_without_final_usage_keeps_its_reservation(
+    proxy: Harness, health: HealthCalls
+) -> None:
     binding, token = proxy.attempt()
     proxy.post(token, "scenario:truncated", stream=True)
     (admitted,) = proxy.events("admitted")
     assert proxy.events("settled") == []
-    assert proxy.events("unknown")
+    assert len(proxy.events("unknown")) == 1
+    assert health.calls == [("away", binding.attempt_scope)]
     assert proxy.ledger.allowance(binding.attempt_scope).reserved == admitted["reserved"]
     assert [record.state for record in proxy.ledger.unresolved(binding.attempt_scope)] == [
         RequestState.UNKNOWN
@@ -524,17 +554,20 @@ def test_a_forged_error_envelope_in_the_request_does_not_zero_a_failed_request(
     assert proxy.ledger.allowance(binding.attempt_scope).reserved == admitted["reserved"]
 
 
-def test_an_error_after_the_stream_started_is_never_settled_at_zero(proxy: Harness) -> None:
+def test_an_error_after_the_stream_started_is_never_settled_at_zero(
+    proxy: Harness, health: HealthCalls
+) -> None:
     binding, token = proxy.attempt()
     proxy.post(token, "scenario:midstream_error", stream=True)
     (admitted,) = proxy.events("admitted")
-    assert proxy.events("unknown")
+    assert len(proxy.events("unknown")) == 1
+    assert health.calls == [("away", binding.attempt_scope)]
     assert [entry for entry in proxy.gateway.audit if entry["event"] == "settled"] == []
     assert proxy.ledger.allowance(binding.attempt_scope).reserved == admitted["reserved"]
 
 
 def test_a_client_that_disconnects_mid_stream_leaves_the_request_unknown(
-    proxy: Harness, proxy_url: str
+    proxy: Harness, proxy_url: str, health: HealthCalls
 ) -> None:
     binding, token = proxy.attempt()
     cuts = proxy.upstream.disconnects
@@ -571,6 +604,7 @@ def test_a_client_that_disconnects_mid_stream_leaves_the_request_unknown(
     assert [entry for entry in proxy.gateway.audit if entry["event"] == "settled"] == []
     (unknown,) = proxy.events("unknown")
     assert unknown["reason"] == "client disconnected before the final usage"
+    assert health.calls == []
 
     follow_up = proxy.post(token, "hello")
     assert follow_up.status_code == 200, follow_up.text
@@ -580,6 +614,57 @@ def test_a_client_that_disconnects_mid_stream_leaves_the_request_unknown(
     assert [record.state for record in proxy.ledger.unresolved(scope)] == [RequestState.UNKNOWN]
     assert proxy.ledger.allowance(scope).reserved == admitted["reserved"]
     assert proxy.ledger.allowance(scope).settled == cost
+
+
+def _audit_of(proxy: Harness, *kinds: str) -> list[dict[str, Any]]:
+    return [entry for entry in proxy.gateway.audit if entry["event"] in kinds]
+
+
+def _delay_success_callback(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[str]:
+    """Hold every success callback back; the returned list gains an entry as each one finishes."""
+    original = hooks.async_log_success_event
+    finished: list[str] = []
+
+    async def delayed(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(seconds)
+        await original(*args, **kwargs)
+        finished.append("done")
+
+    monkeypatch.setattr(hooks, "async_log_success_event", delayed)
+    return finished
+
+
+def _read_reply(client: httpx.Client, token: str, **overrides: Any) -> httpx.Response:
+    body = {
+        "model": MODEL,
+        "max_tokens": 1024,
+        "messages": [{"role": "user", "content": "hello"}],
+    } | overrides
+    headers = HEADERS | {"Authorization": f"Bearer {token}"}
+    with client.stream("POST", "/v1/messages?beta=true", json=body, headers=headers) as response:
+        response.read()
+        return response
+
+
+def test_the_next_request_is_never_refused_after_a_stream_is_read(
+    proxy: Harness, proxy_url: str, monkeypatch: pytest.MonkeyPatch, health: HealthCalls
+) -> None:
+    callbacks = _delay_success_callback(monkeypatch, 0.5)
+    binding, token = proxy.attempt()
+    rounds = 8
+    with httpx.Client(base_url=proxy_url, timeout=20) as client:
+        statuses = [_read_reply(client, token, stream=True).status_code for _ in range(rounds)]
+    assert statuses == [200] * rounds
+    _wait_until(lambda: len(callbacks) == rounds, "every success callback", 15)
+    assert _audit_of(proxy, "unknown", "refused") == []
+    cost = settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
+    allowance = proxy.ledger.allowance(binding.attempt_scope)
+    assert (allowance.reserved, allowance.settled) == (0, rounds * cost)
+    assert not proxy.ledger.unresolved(binding.attempt_scope)
+    ids = [entry["provider_request_id"] for entry in _audit_of(proxy, "settled")]
+    assert len(ids) == len(set(ids)) == rounds
+    assert all(found.startswith("req_fake") for found in ids)
+    assert [kind for kind, _ in health.calls] == ["answered"] * rounds
 
 
 def test_a_second_request_waits_for_the_first_to_resolve(proxy: Harness) -> None:
@@ -706,3 +791,184 @@ def test_a_stream_that_finishes_is_the_providers_answer(proxy: Harness) -> None:
     binding, token = proxy.attempt()
     proxy.post(token, "scenario:tool", stream=True)
     assert _last_outcome(proxy, binding) == "answered"
+
+
+class Stream:
+    """A provider stream cut into chunks, with the logging object LiteLLM keeps its headers on."""
+
+    def __init__(self, chunks: list[bytes], request_id: str | None = "req_unit") -> None:
+        self._chunks = chunks
+        headers = {"request-id": request_id} if request_id else {}
+        self.logging = SimpleNamespace(model_call_details={"response_headers": headers})
+
+    async def __aiter__(self) -> Any:
+        for chunk in self._chunks:
+            yield chunk
+
+
+def _event(kind: str, **data: Any) -> bytes:
+    return f"event: {kind}\ndata: {json.dumps({'type': kind} | data)}\n\n".encode()
+
+
+_FINAL_USAGE = {
+    key: USAGE[key] for key in ("input_tokens", "cache_creation_input_tokens", "output_tokens")
+}
+_FINAL_COST = settled_nanos(normalize(_FINAL_USAGE), load_catalog().price(MODEL))
+
+
+def _finished(*, joined: bool = False) -> list[bytes]:
+    start = {"id": "msg_unit", "model": MODEL, "usage": USAGE | {"output_tokens": 1}}
+    delta = _event("content_block_delta", index=0, delta={"type": "text_delta", "text": "ok"})
+    last = _event("message_delta", delta={"stop_reason": "end_turn"}, usage=_FINAL_USAGE)
+    stop = _event("message_stop")
+    chunks = [_event("message_start", message=start), delta]
+    return [*chunks, last + stop] if joined else [*chunks, last, stop]
+
+
+def _admit(proxy: Harness) -> tuple[AttemptBinding, str]:
+    binding, _ = proxy.attempt()
+    request_id = f"unit-{len(proxy.gateway.audit)}"
+    proxy.gateway.admitter.admit(
+        binding, request_id, model=MODEL, prompt_tokens=100, max_tokens=1024
+    )
+    proxy.ledger.mark_sent(request_id)
+    hooks._admitted[request_id] = binding
+    return binding, request_id
+
+
+async def _drive(request_id: str, stream: Stream, *, stop_after: int | None = None) -> list[Any]:
+    """Run the hook over a stream, recording the ledger state seen as each chunk is delivered."""
+    seen: list[Any] = []
+    iterator = hooks.async_post_call_streaming_iterator_hook(
+        None,  # type: ignore[arg-type]
+        stream,
+        {"litellm_call_id": request_id, "litellm_logging_obj": stream.logging},
+    )
+    async for chunk in iterator:
+        seen.append((chunk, current().ledger.record(request_id).state))
+        if stop_after is not None and len(seen) == stop_after:
+            await iterator.aclose()
+            break
+    return seen
+
+
+def _success_event(request_id: str, **extra: Any) -> dict[str, Any]:
+    return {"litellm_call_id": request_id, "stream": True} | extra
+
+
+def _finish_callbacks(request_id: str, **extra: Any) -> None:
+    asyncio.run(
+        hooks.async_log_success_event(_success_event(request_id, **extra), None, None, None)
+    )
+
+
+@pytest.mark.parametrize("joined", [False, True])
+def test_a_stream_is_settled_before_its_last_chunk_is_delivered(
+    proxy: Harness, health: HealthCalls, joined: bool
+) -> None:
+    binding, request_id = _admit(proxy)
+    seen = asyncio.run(_drive(request_id, Stream(_finished(joined=joined))))
+    assert seen[-2][1] is RequestState.SENT
+    assert seen[-1][1] is RequestState.SETTLED
+    _finish_callbacks(request_id)
+    (settled,) = _audit_of(proxy, "settled")
+    assert settled["provider_request_id"] == "req_unit"
+    assert _audit_of(proxy, "unknown") == []
+    allowance = proxy.ledger.allowance(binding.attempt_scope)
+    assert (allowance.reserved, allowance.settled) == (0, _FINAL_COST)
+    assert settled["settled"] == _FINAL_COST
+    assert health.calls == [("answered", binding.attempt_scope)]
+
+
+def test_the_final_event_split_across_chunks_settles_when_it_completes(
+    proxy: Harness, health: HealthCalls
+) -> None:
+    binding, request_id = _admit(proxy)
+    *head, stop = _finished()
+    stop_a, stop_b = stop[:20], stop[20:]
+    seen = asyncio.run(_drive(request_id, Stream([*head, stop_a, stop_b])))
+    assert [state for _, state in seen[-2:]] == [RequestState.SENT, RequestState.SETTLED]
+    _finish_callbacks(request_id)
+    assert len(_audit_of(proxy, "settled")) == 1
+    assert health.calls == [("answered", binding.attempt_scope)]
+
+
+def test_a_stream_without_final_usage_is_unknown(proxy: Harness, health: HealthCalls) -> None:
+    binding, request_id = _admit(proxy)
+    seen = asyncio.run(_drive(request_id, Stream([*_finished()[:2], _event("message_stop")])))
+    assert all(state is RequestState.SENT for _, state in seen)
+    _finish_callbacks(request_id)
+    assert _audit_of(proxy, "settled") == []
+    assert len(_audit_of(proxy, "unknown")) == 1
+    assert proxy.ledger.allowance(binding.attempt_scope).settled == 0
+    assert health.calls == [("away", binding.attempt_scope)]
+
+
+def test_a_stream_with_no_provider_request_id_is_left_to_the_success_callback(
+    proxy: Harness, health: HealthCalls
+) -> None:
+    binding, request_id = _admit(proxy)
+    seen = asyncio.run(_drive(request_id, Stream(_finished(), request_id=None)))
+    assert all(state is RequestState.SENT for _, state in seen)
+    _finish_callbacks(request_id, response_headers={"request-id": "req_late"})
+    (settled,) = _audit_of(proxy, "settled")
+    assert settled["provider_request_id"] == "req_late"
+    assert health.calls == [("answered", binding.attempt_scope)]
+
+
+def test_a_client_that_leaves_after_the_final_usage_is_settled_at_its_cost(
+    proxy: Harness, health: HealthCalls
+) -> None:
+    binding, request_id = _admit(proxy)
+    chunks = _finished()
+    asyncio.run(_drive(request_id, Stream(chunks), stop_after=len(chunks)))
+    disconnected = {"litellm_params": {"metadata": {"client_disconnected": True}}}
+    _finish_callbacks(request_id, **disconnected)
+    assert len(_audit_of(proxy, "settled")) == 1
+    assert _audit_of(proxy, "unknown") == []
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == 0
+    assert health.calls == [("answered", binding.attempt_scope)]
+
+
+def test_a_failure_reported_after_the_stream_settled_changes_nothing(
+    proxy: Harness, health: HealthCalls
+) -> None:
+    binding, request_id = _admit(proxy)
+    asyncio.run(_drive(request_id, Stream(_finished())))
+    error = litellm.exceptions.APIConnectionError("cut", "anthropic", MODEL)
+    failed = {"litellm_call_id": request_id, "exception": error}
+    asyncio.run(hooks.async_log_failure_event(failed, None, None, None))
+    asyncio.run(
+        hooks.async_post_call_failure_hook(
+            {"litellm_call_id": request_id},
+            error,
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert len(_audit_of(proxy, "settled")) == 1
+    assert _audit_of(proxy, "unknown") == []
+    allowance = proxy.ledger.allowance(binding.attempt_scope)
+    assert (allowance.reserved, allowance.settled) == (0, _FINAL_COST)
+    assert health.calls == [("answered", binding.attempt_scope)]
+
+
+def test_a_settlement_that_raises_leaves_the_request_unknown_and_the_stream_whole(
+    proxy: Harness, health: HealthCalls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binding, request_id = _admit(proxy)
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("ledger offline")
+
+    monkeypatch.setattr(proxy.gateway.admitter, "settle", broken)
+    chunks = _finished()
+    seen = asyncio.run(_drive(request_id, Stream(chunks)))
+    assert [chunk for chunk, _ in seen] == chunks
+    _finish_callbacks(request_id)
+    assert _audit_of(proxy, "settled") == []
+    (unknown,) = _audit_of(proxy, "unknown")
+    assert "ledger offline" in unknown["reason"]
+    allowance = proxy.ledger.allowance(binding.attempt_scope)
+    assert allowance.reserved > 0
+    assert allowance.settled == 0
+    assert health.calls == [("answered", binding.attempt_scope)]
