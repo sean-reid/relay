@@ -13,7 +13,7 @@ from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, GO, LEAN, NODE, RUST, SHELL
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
-from relay_domain.manifest import Publication, TaskKind
+from relay_domain.manifest import Publication, PullDescription, PullTitle, TaskKind
 from relay_domain.money import Usd
 from relay_domain.routes import (
     GROUNDED_WRITING,
@@ -266,6 +266,8 @@ class HandoffSpec(Contract):
     schema_version: Literal["1.0"] = "1.0"
     project_id: Slug | None = None
     target_branch: BranchName | None = None
+    pull_title: PullTitle | None = None
+    pull_description: PullDescription | None = None
     publication: Publication = Publication.ON_REQUEST
     deadline_hours: int | None = Field(default=None, ge=1, le=720)
     brief: RelativePath

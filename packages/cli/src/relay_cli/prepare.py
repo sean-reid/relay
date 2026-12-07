@@ -47,6 +47,7 @@ from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import Publication, RunManifest
 from relay_domain.proof import SCOPING_FILE, scoping_problems
 from relay_domain.routes import escalation_refusal
+from relay_publish.pulltext import text_problems
 from relay_store.gitio import GitError, git
 
 REPORT_FILES = ("preflight.md", "preflight.json")
@@ -179,6 +180,7 @@ def check_bundle(
         if decision.status is DecisionStatus.OPEN
     ]
     result.problems += funding_problems(manifest)
+    result.problems += text_problems(manifest)
     result.warnings += manifest_warnings(manifest)
     return acceptance
 

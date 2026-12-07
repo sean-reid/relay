@@ -23,6 +23,7 @@ from repo_fixture import Repo
 runner = CliRunner()
 FIXTURES = Path(__file__).parents[3] / "fixtures" / "handoffs"
 SECTIONS = [
+    "PULL REQUEST",
     "WHAT AND WHERE",
     "PROOF",
     "TASKS",
@@ -525,6 +526,46 @@ def test_sandbox_and_milestones_are_on_the_screen(repo: Repo, tmp_path: Path) ->
     assert "milestone second (Guide): guide, after first" in output
     assert "2 milestones" in output
     assert "sandbox deployment: not authorized" not in output
+
+
+def test_the_pull_request_text_is_on_the_screen_as_the_pull_request_will_have_it(
+    repo: Repo, tmp_path: Path
+) -> None:
+    slice_repo(repo)
+    out = make(repo, tmp_path)
+    edit_run(
+        out,
+        "brief: brief.md\n",
+        "brief: brief.md\npull_title: 'feat: fix #12 for @owner'\n"
+        "pull_description: 'Done </details> and SpareColour.lean, see #12.'\n",
+    )
+    prepare(repo, out)
+    code, output = agentctl("review", str(out))
+    assert code == 0, output
+    assert output.splitlines()[1:5] == [
+        "",
+        "PULL REQUEST",
+        "  title: feat: fix 12 for owner",
+        "  description: Done \\</details> and SpareColour.lean, see 12.",
+    ]
+    found = json.loads(agentctl("review", str(out), "--json")[1])["pull_request"]
+    assert found == {
+        "title": "feat: fix 12 for owner",
+        "description": "Done \\</details> and SpareColour.lean, see 12.",
+    }
+
+
+def test_a_handoff_without_pull_request_text_says_the_tasks_are_named(prepared: Path) -> None:
+    output = agentctl("review", str(prepared))[1]
+    assert output.splitlines()[1:4] == [
+        "",
+        "PULL REQUEST",
+        "  no title or description was written; the pull request names the tasks instead",
+    ]
+    assert json.loads(agentctl("review", str(prepared), "--json")[1])["pull_request"] == {
+        "title": None,
+        "description": None,
+    }
 
 
 def test_the_tier_choices_are_unknown_without_a_record_and_counted_with_one(

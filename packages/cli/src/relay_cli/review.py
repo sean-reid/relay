@@ -36,6 +36,7 @@ from relay_domain.loading import explain, load_json
 from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
+from relay_publish.pulltext import rendered_description, rendered_title
 from relay_store.gitio import GitError, text
 from relay_store.verify import input_problems
 
@@ -349,6 +350,10 @@ def _screen(
         "status": status,
         "settle": settle,
         "exit_code": 0 if status == "ready" else 1,
+        "pull_request": {
+            "title": rendered_title(manifest.pull_title),
+            "description": rendered_description(manifest.pull_description),
+        },
         "where": _where(manifest, source, index, kept, repo, destination),
         "proof": proof,
         "tasks": tasks,
