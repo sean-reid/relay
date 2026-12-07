@@ -51,7 +51,14 @@ def mid_submitter(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
         def only_its_check(checks: dict[str, Any]) -> None:
             checks["checks"] = checks["checks"][:1]
 
-        return submit_local_slice(repo, store, only_the_first, only_its_check, MIDMONTH)
+        return submit_local_slice(
+            repo,
+            store,
+            only_the_first,
+            only_its_check,
+            MIDMONTH,
+            unfunded=task_budget_usd is not None,
+        )
 
     return named
 

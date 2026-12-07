@@ -39,7 +39,7 @@ def submit(tmp_path: Path, store: LocalStore, task: str, run: dict[str, str] | N
         checks["checks"] = checks["checks"][:1]
 
     repo = init_repo(tmp_path / "project")
-    return submit_local_slice(repo, store, edit, only_its_check, MIDMONTH)
+    return submit_local_slice(repo, store, edit, only_its_check, MIDMONTH, unfunded=True)
 
 
 def test_a_task_budget_the_gateway_refuses_escalates_and_the_dearer_attempt_is_accepted(

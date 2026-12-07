@@ -40,6 +40,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.environments import GENERIC
+from relay_domain.funding import funding_problems
 from relay_domain.hashing import manifest_hash
 from relay_domain.held_out import held_out_prefixes, held_out_warnings, within
 from relay_domain.loading import explain, load_json, load_yaml
@@ -177,6 +178,7 @@ def check_bundle(
         for decision in result.decisions
         if decision.status is DecisionStatus.OPEN
     ]
+    result.problems += funding_problems(manifest)
     result.warnings += manifest_warnings(manifest)
     return acceptance
 

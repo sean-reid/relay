@@ -10,7 +10,8 @@ from relay_controller.holds import Hold
 from relay_controller.loop_state import write_atomically
 from relay_controller.notices import Notice, Notifier
 from relay_domain.catalog import load_catalog
-from relay_domain.cost import RequestTooLargeError, reservation_nanos
+from relay_domain.cost import RequestTooLargeError
+from relay_domain.funding import route_reservation
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_domain.work import month_end
@@ -34,7 +35,7 @@ def least_request(routes: Mapping[str, Route]) -> int:
     found = []
     for route in routes.values():
         try:
-            found.append(reservation_nanos(0, route.max_output_tokens, catalog.price(route.model)))
+            found.append(route_reservation(route, catalog))
         except RequestTooLargeError:
             continue
     return min(found, default=0)

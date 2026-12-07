@@ -219,3 +219,51 @@ def test_a_zero_task_budget_gets_one_refusal_not_two(origin: Repo, tmp_path: Pat
     (problem,) = result.problems
     assert "escalation_task_budget_usd is not positive" in problem
     assert "below one escalated task's budget" not in problem
+
+
+def test_init_refuses_a_task_budget_that_cannot_pay_for_one_request(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, origin, tasks=[task(tier="standard", budget_usd="0.34")])
+    assert not result.written
+    assert any(
+        "task api model_budget_usd is 0.34" in problem and "it must be at least 0.35" in problem
+        for problem in result.problems
+    ), result.problems
+    assert not out.exists()
+    _out, result = run_init(
+        tmp_path / "again", origin, tasks=[task(tier="standard", budget_usd="0.35")]
+    )
+    assert result.problems == []
+
+
+def test_init_refuses_an_escalation_pool_that_cannot_pay_for_one_request(
+    origin: Repo, tmp_path: Path
+) -> None:
+    _out, result = run_init(
+        tmp_path,
+        origin,
+        tasks=[task()],
+        escalate_to="top",
+        escalation_task_budget_usd="0.69",
+        escalation_pool_usd="0.69",
+    )
+    assert not result.written
+    assert any(
+        "budget.escalation_model_usd is 0.69" in problem and "it must be at least 0.70" in problem
+        for problem in result.problems
+    ), result.problems
+
+
+def test_small_tier_tasks_at_one_dollar_with_a_standard_pool_are_funded(
+    origin: Repo, tmp_path: Path
+) -> None:
+    _out, result = run_init(
+        tmp_path,
+        origin,
+        tasks=[task("a", budget_usd="1.00"), task("b", budget_usd="1.00")],
+        escalate_to="standard",
+        escalation_pool_usd="12.00",
+    )
+    assert result.problems == []
+    assert result.written
