@@ -57,3 +57,14 @@ def done_page() -> str:
         f"<title>relay</title><style>{STYLE}</style>"
         "<h1>Got it</h1><p>Go back to your terminal. You can close this tab.</p></html>"
     )
+
+
+def another_page(settings: str) -> str:
+    return (
+        "<!doctype html><html lang=en><meta charset=utf-8>"
+        f"<title>relay</title><style>{STYLE}</style>"
+        "<h1>That was a second App</h1>"
+        "<p>relay already has the App from this page. GitHub made another one that relay did "
+        "not keep. Delete it here:</p>"
+        f"<p>{html.escape(settings)}</p></html>"
+    )

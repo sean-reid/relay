@@ -4,6 +4,7 @@ import html
 import re
 import threading
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx2
 
@@ -50,9 +51,14 @@ class Browser:
             action = html.unescape(re.search(r"action='([^']*)'", text).group(1))  # type: ignore[union-attr]
             manifest = html.unescape(re.search(r"name=manifest value='([^']*)'", text).group(1))  # type: ignore[union-attr]
             answer = client.post(action, data={"manifest": manifest})
+            if answer.status_code == 200:
+                again = html.unescape(re.search(r"action='([^']*)'", answer.text).group(1))  # type: ignore[union-attr]
+                answer = client.post(again)
             location = answer.headers["Location"]
             self.locations.append(location)
             self.final = client.get(location)
+            if self.final.status_code == 303:
+                self.final = client.get(urljoin(location, self.final.headers["Location"]))
 
     def join(self) -> None:
         for thread in self.threads:

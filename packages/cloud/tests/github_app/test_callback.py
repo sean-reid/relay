@@ -10,20 +10,22 @@ import httpx2
 import pytest
 from app_github import FakeGitHub
 from browser_stand_in import Browser
-from github_helpers import Terminal
+from github_helpers import Terminal, req
 
 from aws_sandbox import Sandbox
 from relay_cloud.errors import CloudError
-from relay_cloud.github_app import Request, Tools, set_up
+from relay_cloud.github_app import Tools, set_up
 from relay_cloud.github_callback import Callback
 from relay_cloud.github_host import GitHubHost
 from relay_cloud.github_manifest import manifest
 from stand_in_world import Moto
 
+SETTINGS = "https://github.com/settings/apps"
+
 
 @pytest.fixture
 def page() -> Any:
-    callback = Callback("https://github.com", "relay-test", None)
+    callback = Callback("https://github.com", "relay-test", None, SETTINGS)
     yield callback
     callback.close()
 
@@ -51,13 +53,23 @@ def test_a_wrong_state_is_refused_and_the_right_one_still_works(page: Callback) 
     assert get(page, "/callback?code=abc&state=nope").status_code == 400
     assert get(page, "/callback?code=abc").status_code == 400
     assert get(page, f"/callback?code=a/../b&state={page.state}").status_code == 400
-    assert get(page, f"/callback?code=abc&state={page.state}").status_code == 200
+    kept = get(page, f"/callback?code=abc&state={page.state}")
+    assert kept.status_code == 303
+    assert kept.headers["Location"] == "/done"
+    assert "abc" not in kept.headers["Location"]
+    assert get(page, "/done").status_code == 200
     assert page.wait(2) == "abc"
 
 
-def test_a_second_callback_is_refused(page: Callback) -> None:
-    assert get(page, f"/callback?code=one&state={page.state}").status_code == 200
-    assert get(page, f"/callback?code=two&state={page.state}").status_code == 410
+def test_a_second_valid_callback_is_told_another_app_was_made(page: Callback) -> None:
+    assert get(page, f"/callback?code=one&state={page.state}").status_code == 303
+    second = get(page, f"/callback?code=two&state={page.state}")
+    assert second.status_code == 303
+    assert second.headers["Location"] == "/another"
+    text = get(page, "/another").text
+    assert "second App" in text
+    assert SETTINGS in text
+    assert page.extra == 1
     assert page.wait(2) == "one"
 
 
@@ -101,20 +113,28 @@ def test_the_manifest_has_no_webhook_and_a_loopback_redirect() -> None:
     assert made["public"] is False
     assert "hook_attributes" not in made
     assert "default_events" not in made
+    assert "workflows" not in made["default_permissions"]
     assert made["redirect_url"].startswith("http://127.0.0.1:")
 
 
-def test_a_second_callback_while_the_exchange_runs_is_refused(
-    github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
+def test_a_second_callback_while_the_exchange_runs_is_reported(
+    github: FakeGitHub,
+    host: GitHubHost,
+    ssm: Any,
+    browser: Browser,
+    terminal: Terminal,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     github.hold_conversion.clear()
-    results: list[int] = []
+    results: list[Any] = []
 
     def late() -> None:
         while github.conversions == 0:
             threading.Event().wait(0.02)
         url = browser.locations[0]
-        results.append(httpx2.get(url).status_code)
+        reply = httpx2.get(url)
+        results.append(reply.status_code)
+        results.append(httpx2.get(url.split("/callback")[0] + reply.headers["Location"]).text)
         github.hold_conversion.set()
 
     threading.Thread(target=late, daemon=True).start()
@@ -128,8 +148,10 @@ def test_a_second_callback_while_the_exchange_runs_is_refused(
         callback_seconds=20,
         install_seconds=10,
     )
-    assert set_up(ssm, Request(choice="new", personal=True), tools).status == "ready"
-    assert results == [410]
+    assert set_up(ssm, req(choice="new", personal=True), tools).status == "ready"
+    assert results[0] == 303
+    assert "second App" in results[1]
+    assert "more App" in capsys.readouterr().err
 
 
 def test_no_secret_is_printed_logged_written_or_passed_to_a_process(
@@ -163,9 +185,9 @@ def test_no_secret_is_printed_logged_written_or_passed_to_a_process(
         callback_seconds=20,
         install_seconds=10,
     )
-    set_up(ssm, Request(choice="new", personal=True), tools)
+    set_up(ssm, req(choice="new", personal=True), tools)
     browser.join()
-    set_up(ssm, Request(choice="new", personal=True), tools)
+    set_up(ssm, req(choice="new", personal=True), tools)
     app = next(iter(github.apps.values()))
     code = browser.locations[0].split("code=")[1].split("&")[0]
     secrets_ = [*github.secrets_handed_out(), code]

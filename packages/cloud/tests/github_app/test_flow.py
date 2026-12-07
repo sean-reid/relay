@@ -10,33 +10,23 @@ from typing import Any
 import pytest
 from app_github import FakeGitHub
 from browser_stand_in import Browser
-from github_helpers import BrokenWrites, Terminal, key_file, stored
+from github_helpers import (
+    REPOS,
+    BrokenWrites,
+    Terminal,
+    install_on_open,
+    key_file,
+    req,
+    stored,
+    tools_for,
+)
 
 from relay_cloud import github_params
 from relay_cloud.errors import CloudError
-from relay_cloud.github_app import Outcome, Request, Tools, set_up
+from relay_cloud.github_app import Outcome, Tools, set_up
 from relay_cloud.github_host import GitHubHost
 from relay_publish.appconfig import AppConfig
 from relay_publish.tokens import InstallationTokens
-
-REPOS = ["owner/one", "owner/two"]
-
-
-def tools_for(host: GitHubHost, browser: Browser, terminal: Terminal, **more: Any) -> Tools:
-    options: dict[str, Any] = {
-        "opener": browser.open,
-        "read": terminal,
-        "environ": {},
-        "poll_seconds": 0.05,
-        "callback_seconds": 20,
-        "install_seconds": 10,
-    }
-    options.update(more)
-    return Tools(host=host, **options)
-
-
-def install_on_open(github: FakeGitHub, browser: Browser, repos: list[str] = REPOS) -> None:
-    browser.installs = lambda: github.install(list(github.apps.values())[-1], "owner", repos)
 
 
 def test_new_app_is_made_stored_and_installed(
@@ -48,13 +38,11 @@ def test_new_app_is_made_stored_and_installed(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     install_on_open(github, browser)
-    out = set_up(
-        ssm, Request(wanted=("owner/one", "owner/three")), tools_for(host, browser, terminal)
-    )
+    out = set_up(ssm, req(wanted=("owner/one", "owner/three")), tools_for(host, browser, terminal))
     browser.join()
     app = next(iter(github.apps.values()))
     assert stored(ssm) == (str(app.app_id), app.pem)
-    assert out == Outcome("ready", app.name, ("owner",), tuple(REPOS), ("owner/three",), True)
+    assert out == Outcome("ready", app.name, ("owner",), tuple(REPOS), (), ("owner/three",), True)
     assert github.conversions == 1
     assert github.manifests[0]["default_permissions"] == {
         "contents": "write",
@@ -66,7 +54,7 @@ def test_new_app_is_made_stored_and_installed(
     assert browser.final.status_code == 200
     said = capsys.readouterr().out
     assert "owner/one, owner/two" in said
-    assert "Not included yet: owner/three" in said
+    assert "Not usable yet: owner/three" in said
     assert terminal.asked[0].startswith("Which one")
     assert terminal.asked[1].startswith("Should the App belong")
     assert terminal.asked[2].startswith("Name for the App")
@@ -76,7 +64,7 @@ def test_the_ssm_parameters_are_secure_strings(
     github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
 ) -> None:
     install_on_open(github, browser)
-    set_up(ssm, Request(), tools_for(host, browser, terminal))
+    set_up(ssm, req(), tools_for(host, browser, terminal))
     for name in (github_params.ID_PARAMETER, github_params.KEY_PARAMETER):
         assert ssm.get_parameter(Name=name)["Parameter"]["Type"] == "SecureString"
 
@@ -86,7 +74,7 @@ def test_organization_posts_to_the_organization(
 ) -> None:
     install_on_open(github, browser)
     terminal.answers = ["1", "organization", "acme", "relay-acme"]
-    set_up(ssm, Request(), tools_for(host, browser, terminal))
+    set_up(ssm, req(), tools_for(host, browser, terminal))
     browser.join()
     assert "POST /organizations/acme/settings/apps/new" in github.requests
     assert next(iter(github.apps.values())).owner == "acme"
@@ -99,7 +87,7 @@ def test_a_taken_name_is_read_from_the_reply(
     install_on_open(github, browser)
     out = set_up(
         ssm,
-        Request(choice="new", personal=True, name="relay-mine"),
+        req(choice="new", personal=True, name="relay-mine"),
         tools_for(host, browser, terminal),
     )
     assert out.name == "relay-mine-2"
@@ -117,7 +105,7 @@ def test_the_manifest_asks_for_what_the_token_requests(
     install_on_open(github, browser)
     set_up(
         ssm,
-        Request(choice="new", personal=True, name="relay-x"),
+        req(choice="new", personal=True, name="relay-x"),
         tools_for(host, browser, terminal),
     )
     app = next(iter(github.apps.values()))
@@ -135,10 +123,10 @@ def test_a_second_run_leaves_a_working_app_alone(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     install_on_open(github, browser)
-    set_up(ssm, Request(choice="new", personal=True), tools_for(host, browser, terminal))
+    set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
     before, conversions, opened = stored(ssm), github.conversions, list(browser.opened)
     capsys.readouterr()
-    again = set_up(ssm, Request(choice="new", personal=True), tools_for(host, browser, terminal))
+    again = set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
     assert again.status == "ready"
     assert not again.changed
     assert again.repositories == tuple(REPOS)
@@ -155,15 +143,15 @@ def test_a_rejected_key_is_reported_and_replaced_only_on_yes(
     github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
 ) -> None:
     install_on_open(github, browser)
-    set_up(ssm, Request(choice="new", personal=True), tools_for(host, browser, terminal))
+    set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
     github.rotate_key(next(iter(github.apps.values())))
     before = stored(ssm)
     terminal.answers = ["no"]
-    out = set_up(ssm, Request(personal=True), tools_for(host, browser, terminal))
+    out = set_up(ssm, req(personal=True), tools_for(host, browser, terminal))
     assert out.status == "key_rejected"
     assert stored(ssm) == before
     terminal.answers = ["yes", "1", "relay-second"]
-    out = set_up(ssm, Request(personal=True), tools_for(host, browser, terminal))
+    out = set_up(ssm, req(personal=True), tools_for(host, browser, terminal))
     assert out.status == "ready"
     assert out.changed
     assert stored(ssm) != before
@@ -175,7 +163,7 @@ def test_half_stored_details_count_as_broken(
 ) -> None:
     ssm.put_parameter(Name=github_params.ID_PARAMETER, Value="5", Type="SecureString")
     terminal.answers = ["no"]
-    out = set_up(ssm, Request(), tools_for(host, browser, terminal))
+    out = set_up(ssm, req(), tools_for(host, browser, terminal))
     assert out.status == "key_rejected"
     assert github.requests == []
 
@@ -191,7 +179,7 @@ def test_an_app_the_owner_has_is_checked_then_stored(
     app = github.make_app("mine")
     github.install(app, "me", ["me/repo"])
     path = key_file(tmp_path, app.pem)
-    request = Request(choice="existing", app_id=str(app.app_id), key_file=path)
+    request = req(choice="existing", app_id=str(app.app_id), key_file=path)
     out = set_up(ssm, request, tools_for(host, browser, terminal))
     assert stored(ssm) == (str(app.app_id), app.pem)
     assert out.status == "ready"
@@ -212,14 +200,14 @@ def test_an_existing_app_with_the_wrong_key_or_file_stores_nothing(
     with pytest.raises(CloudError, match="did not accept that id and key"):
         set_up(
             ssm,
-            Request(choice="existing", app_id=str(one.app_id), key_file=path),
+            req(choice="existing", app_id=str(one.app_id), key_file=path),
             tools_for(host, browser, terminal),
         )
     path.chmod(0o644)
     with pytest.raises(CloudError, match="chmod 600"):
         set_up(
             ssm,
-            Request(choice="existing", app_id=str(two.app_id), key_file=path),
+            req(choice="existing", app_id=str(two.app_id), key_file=path),
             tools_for(host, browser, terminal),
         )
     assert stored(ssm) is None
@@ -228,9 +216,7 @@ def test_an_existing_app_with_the_wrong_key_or_file_stores_nothing(
 def test_skipping_changes_nothing(
     github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
 ) -> None:
-    assert (
-        set_up(ssm, Request(choice="skip"), tools_for(host, browser, terminal)).status == "skipped"
-    )
+    assert set_up(ssm, req(choice="skip"), tools_for(host, browser, terminal)).status == "skipped"
     assert stored(ssm) is None
     assert github.requests == []
     assert browser.opened == []
@@ -244,7 +230,7 @@ def test_without_a_terminal_it_skips(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("relay_cloud.prompts.interactive", lambda: False)
-    out = set_up(ssm, Request(), tools_for(host, browser, Terminal()))
+    out = set_up(ssm, req(), tools_for(host, browser, Terminal()))
     assert out.status == "skipped"
     assert stored(ssm) is None
 
@@ -254,7 +240,7 @@ def test_a_code_github_refuses_stores_nothing(
 ) -> None:
     github.refuse_codes = True
     with pytest.raises(CloudError, match="used already or has expired"):
-        set_up(ssm, Request(choice="new", personal=True), tools_for(host, browser, terminal))
+        set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
     assert stored(ssm) is None
 
 
@@ -276,7 +262,7 @@ def test_no_browser_says_what_to_do(
 
     install_on_open(github, browser)
     tools = tools_for(host, browser, terminal, opener=by_hand)
-    out = set_up(ssm, Request(choice="new", personal=True), tools)
+    out = set_up(ssm, req(choice="new", personal=True), tools)
     assert out.status == "ready"
     said = capsys.readouterr().out
     assert "couldn't open a browser" in said
@@ -297,8 +283,8 @@ def test_the_wait_for_the_owner_has_a_limit(
 ) -> None:
     browser.follow = False
     tools = tools_for(host, browser, terminal, callback_seconds=0.5)
-    with pytest.raises(CloudError, match="didn't send you back"):
-        set_up(ssm, Request(choice="new", personal=True), tools)
+    with pytest.raises(CloudError, match="I stopped waiting"):
+        set_up(ssm, req(choice="new", personal=True), tools)
     assert stored(ssm) is None
 
 
@@ -325,8 +311,11 @@ def test_ctrl_c_while_waiting_for_the_owner(
     browser.follow = False
     interrupt_when(lambda: bool(browser.opened))
     with pytest.raises(KeyboardInterrupt):
-        set_up(ssm, Request(choice="new", personal=True), tools_for(host, browser, terminal))
-    assert "Nothing was made" in capsys.readouterr().err
+        set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
+    err = capsys.readouterr().err
+    assert "Nothing was made" not in err
+    assert "relay has no key for it" in err
+    assert f"{github.url}/settings/apps" in err
     assert stored(ssm) is None
     assert github.conversions == 0
 
@@ -342,9 +331,11 @@ def test_ctrl_c_during_the_exchange(
     github.hold_conversion.clear()
     interrupt_when(lambda: github.conversions == 1)
     with pytest.raises(KeyboardInterrupt):
-        set_up(ssm, Request(choice="new", personal=True), tools_for(host, browser, terminal))
+        set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
     github.hold_conversion.set()
-    assert "may exist without a key stored" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Nothing was made" not in err
+    assert "relay has no key for it" in err
     assert stored(ssm) is None
 
 
@@ -363,7 +354,7 @@ def test_ctrl_c_while_saving(
     with pytest.raises(KeyboardInterrupt):
         set_up(
             BrokenWrites(ssm, interrupted),
-            Request(choice="new", personal=True),
+            req(choice="new", personal=True),
             tools_for(host, browser, terminal),
         )
     err = capsys.readouterr().err
@@ -375,7 +366,7 @@ def test_ctrl_c_while_waiting_for_the_install_skips_the_wait(
     github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
 ) -> None:
     interrupt_when(lambda: len(browser.opened) == 2)
-    out = set_up(ssm, Request(choice="new", personal=True), tools_for(host, browser, terminal))
+    out = set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
     assert out.status == "not_installed"
     assert stored(ssm) is not None
 
@@ -390,7 +381,7 @@ def test_a_failed_write_says_the_key_is_lost(
 ) -> None:
     out = set_up(
         BrokenWrites(ssm),
-        Request(choice="new", personal=True, name="relay-lost"),
+        req(choice="new", personal=True, name="relay-lost"),
         tools_for(host, browser, terminal),
     )
     assert out.status == "key_lost"

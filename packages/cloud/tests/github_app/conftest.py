@@ -32,7 +32,9 @@ def host(github: FakeGitHub) -> GitHubHost:
 @pytest.fixture
 def ssm(world: tuple[Moto, Sandbox]) -> Any:
     moto, _ = world
-    return Connection(PROFILE, REGION, StandIn(moto.endpoint)).client("ssm")
+    client = Connection(PROFILE, REGION, StandIn(moto.endpoint)).client("ssm")
+    client.put_parameter(Name="/relay/config/broker_repositories", Value=",", Type="String")
+    return client
 
 
 @pytest.fixture

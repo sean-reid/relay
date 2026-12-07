@@ -52,6 +52,9 @@ class FakeGitHub:
         self.codes: dict[str, App] = {}
         self.pending: dict[str, dict[str, Any]] = {}
         self.refuse_codes = False
+        self.garble = False
+        self.confirm = False
+        self.fail_status: int | None = None
         self.manifests: list[dict[str, Any]] = []
         self.tokens: dict[str, int] = {}
         self.token_requests: list[dict[str, Any]] = []
@@ -83,9 +86,28 @@ class FakeGitHub:
         app.private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         app.pem = _pem(app.private)
 
-    def install(self, app: App, account: str, repositories: list[str]) -> None:
+    def install(
+        self,
+        app: App,
+        account: str,
+        repositories: list[str],
+        *,
+        permissions: dict[str, str] | None = None,
+        selection: str = "selected",
+        suspended: bool = False,
+        kind: str = "User",
+    ) -> None:
         app.installations.append(
-            {"id": 9000 + len(app.installations), "account": account, "repos": repositories}
+            {
+                "id": 9000 + len(app.installations),
+                "account": account,
+                "repos": repositories,
+                "permissions": permissions
+                or {"contents": "write", "pull_requests": "write", "metadata": "read"},
+                "selection": selection,
+                "suspended": suspended,
+                "type": kind,
+            }
         )
 
     def secrets_handed_out(self) -> list[str]:
@@ -145,6 +167,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _app(self) -> App | None:
+        if self.fake.fail_status is not None:
+            self._json(self.fake.fail_status, {"message": "unavailable"})
+            return None
         app = self.fake.authenticate(self.headers.get("Authorization", ""))
         if app is None:
             self._json(401, {"message": "A JSON web token could not be decoded"})
@@ -170,13 +195,35 @@ class _Handler(BaseHTTPRequestHandler):
             )
             code = secrets.token_hex(10)
             fake.codes[code] = app
-            self._redirect(f"{manifest['redirect_url']}?code={code}&state={state}")
+            target = f"{manifest['redirect_url']}?code={code}&state={state}"
+            if fake.confirm:
+                fake.pending[code] = {"target": target}
+                page = (
+                    f"<form method=post action='{fake.url}/settings/apps/confirm/{code}'>"
+                    "<button>Create GitHub App</button></form>"
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+            else:
+                self._redirect(target)
+        elif match := re.fullmatch(r"/settings/apps/confirm/([^/]+)", parts.path):
+            self._redirect(fake.pending[match.group(1)]["target"])
         elif match := re.fullmatch(r"/app-manifests/([^/]+)/conversions", parts.path):
             fake.conversions += 1
             fake.hold_conversion.wait(30)
             made = fake.codes.pop(match.group(1), None)
             if made is None or fake.refuse_codes:
                 self._json(404, {"message": "Not Found"})
+                return
+            if fake.garble:
+                raw = b"not json"
+                self.send_response(201)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
                 return
             self._json(
                 201,
@@ -213,11 +260,21 @@ class _Handler(BaseHTTPRequestHandler):
         elif parts.path == "/app/installations":
             app = self._app()
             if app:
+                query = parse_qs(parts.query)
+                size = int(query.get("per_page", ["30"])[0])
+                page = int(query.get("page", ["1"])[0])
+                chosen = app.installations[(page - 1) * size : page * size]
                 self._json(
                     200,
                     [
-                        {"id": i["id"], "account": {"login": i["account"]}, "suspended_at": None}
-                        for i in app.installations
+                        {
+                            "id": i["id"],
+                            "account": {"login": i["account"], "type": i["type"]},
+                            "suspended_at": "2026-01-01T00:00:00Z" if i["suspended"] else None,
+                            "permissions": i["permissions"],
+                            "repository_selection": i["selection"],
+                        }
+                        for i in chosen
                     ],
                 )
         elif match := re.fullmatch(r"/repos/([^/]+)/([^/]+)/installation", parts.path):
@@ -241,9 +298,13 @@ class _Handler(BaseHTTPRequestHandler):
                 for i in a.installations
                 if i["id"] == installation
             )
+            query = parse_qs(parts.query)
+            size = int(query.get("per_page", ["30"])[0])
+            page = int(query.get("page", ["1"])[0])
+            chosen = names[(page - 1) * size : page * size]
             self._json(
                 200,
-                {"total_count": len(names), "repositories": [{"full_name": n} for n in names]},
+                {"total_count": len(names), "repositories": [{"full_name": n} for n in chosen]},
             )
         elif re.fullmatch(r"/apps/[^/]+/installations/new", parts.path):
             self.send_response(200)

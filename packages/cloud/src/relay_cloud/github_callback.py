@@ -14,7 +14,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from relay_cloud.github_manifest import STYLE_HASH, done_page, form_action, manifest, start_page
+from relay_cloud.github_manifest import (
+    STYLE_HASH,
+    another_page,
+    done_page,
+    form_action,
+    manifest,
+    start_page,
+)
 
 CODE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 REQUEST_SECONDS = 10
@@ -30,11 +37,13 @@ class _Server(ThreadingHTTPServer):
 class Callback:
     """Start it, show `address`, `wait` for the code, then `close`."""
 
-    def __init__(self, web: str, name: str, organization: str | None) -> None:
+    def __init__(self, web: str, name: str, organization: str | None, settings: str) -> None:
         self.state = secrets.token_urlsafe(32)
         self._web = web
         self._name = name
         self._organization = organization
+        self._settings = settings
+        self.extra = 0
         self._lock = threading.Lock()
         self._code: str | None = None
         self._taken = False
@@ -60,19 +69,24 @@ class Callback:
         document = manifest(self._name, f"{self.address}callback")
         return start_page(form_action(self._web, self._organization, self.state), document)
 
-    def offer(self, code: str, state: str) -> int:
-        """The status for one callback. Only the first one with the right state is kept."""
+    def another(self) -> str:
+        return another_page(self._settings)
+
+    def offer(self, code: str, state: str) -> str:
+        """`kept` for the first callback with the right state, `extra` for a later one, and
+        `bad` for anything else."""
         if not hmac.compare_digest(state.encode(), self.state.encode()):
-            return 400
+            return "bad"
         if not CODE.match(code):
-            return 400
+            return "bad"
         with self._lock:
             if self._taken:
-                return 410
+                self.extra += 1
+                return "extra"
             self._taken = True
             self._code = code
         self._arrived.set()
-        return 200
+        return "kept"
 
     @property
     def arrived(self) -> bool:
@@ -118,6 +132,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+
     def _refuse(self, status: int) -> None:
         self._send(status, f"{status}\n", "text/plain; charset=utf-8")
 
@@ -133,11 +155,15 @@ class _Handler(BaseHTTPRequestHandler):
             query = parse_qs(parts.query)
             code = query.get("code", [""])[0]
             state = query.get("state", [""])[0]
-            status = shared.offer(code, state)
-            if status == 200:
-                self._send(200, done_page())
+            verdict = shared.offer(code, state)
+            if verdict == "bad":
+                self._refuse(400)
             else:
-                self._refuse(status)
+                self._redirect("/done" if verdict == "kept" else "/another")
+        elif parts.path == "/done" and not parts.query:
+            self._send(200, done_page())
+        elif parts.path == "/another" and not parts.query:
+            self._send(200, shared.another())
         else:
             self._refuse(404)
 
