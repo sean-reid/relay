@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 from fake_github import FakeGitHub, ManualClock, private_pem
 from slice_support import Clock, scripted, submit_slice_to
 
@@ -22,11 +23,12 @@ from relay_broker.broker import Broker
 from relay_broker.sources import KeySource, RepositoryList
 from relay_controller.autopublish import AutoPublisher
 from relay_controller.local import carry
-from relay_controller.publisher import Done, Retry
+from relay_controller.publisher import Done, Retry, Stuck
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_publish.appconfig import NO_KEY, AppConfig
+from relay_publish.brokered import NO_APP
 from relay_publish.publish import PublishError, RefusedError
 from relay_publish.requested import NOTE, Attempt, hidden_strings, publish_pending
 from relay_publish.tokens import PERMISSIONS
@@ -53,6 +55,8 @@ class Key:
         }
 
     def get_parameter(self, Name: str, WithDecryption: bool = False) -> dict[str, Any]:  # noqa: N803
+        if Name not in self.values:
+            raise ClientError({"Error": {"Code": "ParameterNotFound"}}, "GetParameter")
         return {"Parameter": {"Value": self.values[Name]}}
 
 
@@ -190,7 +194,7 @@ def test_a_run_naming_an_unlisted_repository_is_refused_and_stays_retryable(
     refused = world.attempt(unlisted, sessions, clock)
     assert refused.published is None
     assert refused.problem is not None
-    assert "refused a token (repository_not_listed)" in refused.problem
+    assert f"The repository {UNLISTED} is not in the list" in refused.problem
     assert isinstance(refused.error, PublishError)
     assert not isinstance(refused.error, RefusedError)
     assert len(world.github.pulls) == 1
@@ -221,7 +225,7 @@ def test_the_controller_path_retries_a_refusal_and_then_publishes(
     assert request is not None
     outcome = publisher.publish(world.cloud.records.run(run.run_id), request)
     assert isinstance(outcome, Retry)
-    assert "repository_not_listed" in outcome.problem
+    assert "is not in the list of repositories relay may publish to" in outcome.problem
     world.list_repositories(UNLISTED)
     world.github.clock.advance(1)
     failed = world.cloud.records.publish_request(run.run_id)
@@ -240,3 +244,26 @@ def test_one_invoke_serves_every_github_call_of_a_publish(world: World, clock: C
     pulls = [seen for seen in world.github.requests if "/pulls" in seen.path]
     assert len(pulls) > 1
     assert len({seen.authorization for seen in pulls}) == 1
+
+
+def test_a_machine_with_no_app_is_stopped_with_a_plain_message(
+    world: World, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = world.publishing(clock)
+    del world.ssm.values["/relay/secrets/github-app-key"]
+    del world.ssm.values["/relay/secrets/github-app-id"]
+    monkeypatch.setenv("RELAY_GITHUB_TOKEN_FUNCTION", "relay-github-token")
+    monkeypatch.setenv("RELAY_GITHUB_API", world.github.url)
+    monkeypatch.delenv("RELAY_GITHUB_APP_ID", raising=False)
+    monkeypatch.delenv("RELAY_GITHUB_APP_KEY_FILE", raising=False)
+    publisher = AutoPublisher(world.cloud, clock, world.github.clock.sleep, str(world.remote))
+    request = world.cloud.records.publish_request(run.run_id)
+    assert request is not None
+    outcome = publisher.publish(world.cloud.records.run(run.run_id), request)
+    publisher.close()
+    assert isinstance(outcome, Stuck)
+    assert outcome.problem == NO_APP
+    recorded = world.cloud.records.publish_request(run.run_id)
+    assert recorded is not None
+    assert recorded.problem == outcome.problem
+    assert world.github.requests == []

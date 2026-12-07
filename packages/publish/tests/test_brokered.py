@@ -14,7 +14,7 @@ from fake_github import TOKEN, FakeGitHub
 from relay_publish.appconfig import NO_KEY, AppConfig, configuration
 from relay_publish.brokered import BrokeredTokens, lambda_invoker
 from relay_publish.github_app import AppSession
-from relay_publish.publish import PublishError
+from relay_publish.publish import PublishError, RefusedError
 from relay_publish.requested import hidden_strings
 from relay_publish.tokens import REFRESH_MARGIN_SECONDS
 from relay_store.backend import file_backend
@@ -103,6 +103,49 @@ def test_a_refusal_is_a_publish_failure_that_names_the_reason_and_holds_nothing(
     assert type(raised.value) is PublishError
     broker.reply = None
     assert held.current() == "token-2"
+
+
+def test_no_app_is_refused_with_a_plain_message_that_names_the_parameters() -> None:
+    broker, time = Broker(), Time()
+    broker.reply = {"refused": "no_app"}
+    with pytest.raises(RefusedError) as raised:
+        tokens(broker, time).current()
+    assert str(raised.value) == (
+        "No GitHub App is set up, so this run can't be published. Run relay-cloud up to set one "
+        "up, or store its id and key in /relay/secrets/github-app-id and "
+        "/relay/secrets/github-app-key. Then choose Try again."
+    )
+
+
+def test_an_unlisted_repository_is_named_in_a_plain_message_and_is_not_a_stop() -> None:
+    broker, time = Broker(), Time()
+    broker.reply = {"refused": "repository_not_listed"}
+    with pytest.raises(PublishError) as raised:
+        tokens(broker, time).current()
+    assert type(raised.value) is PublishError
+    assert str(raised.value) == (
+        "The repository owner/name is not in the list of repositories relay may publish to. Run relay-cloud up "
+        "to add it, or add it to /relay/config/broker_repositories."
+    )
+
+
+@pytest.mark.parametrize("reason", ["no_app", "repository_not_listed"])
+def test_the_recorded_sentence_keeps_the_names_and_fits_with_the_longest_repository(
+    reason: str,
+) -> None:
+    from relay_publish.scrub import sentence
+
+    longest = "o" * 39 + "/" + "r" * 100
+    broker, time = Broker(), Time()
+    broker.reply = {"refused": reason}
+    broker.clock = time
+    held = BrokeredTokens(RUN_ID, longest, broker, wall=time)
+    with pytest.raises(PublishError) as raised:
+        held.current()
+    recorded = sentence(raised.value)
+    assert recorded == str(raised.value)
+    assert len(recorded) <= 300
+    assert ("/relay/secrets/github-app-id" in recorded) or ("/relay/config/" in recorded)
 
 
 def test_a_reason_that_is_not_a_plain_word_is_not_repeated() -> None:

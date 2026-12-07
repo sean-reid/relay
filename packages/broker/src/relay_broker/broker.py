@@ -18,6 +18,7 @@ from relay_broker.decide import (
     decide,
 )
 from relay_broker.sources import (
+    AppNotSetUpError,
     Key,
     KeySource,
     KeyUnreadableError,
@@ -153,12 +154,20 @@ class Broker:
     def _issue(self, run_id: str, repository: str) -> dict[str, str]:
         try:
             key = self._keys.get()
+        except AppNotSetUpError:
+            return self._refuse(run_id, repository, Refusal.NO_APP)
         except KeyUnreadableError:
             return self._refuse(run_id, repository, Refusal.KEY_UNREADABLE)
         try:
             token, expires_at = self._mint(key, repository)
         except CredentialsRejectedError as error:
-            if not self._keys.refresh():
+            try:
+                changed = self._keys.refresh()
+            except AppNotSetUpError:
+                return self._refuse(run_id, repository, Refusal.NO_APP)
+            except KeyUnreadableError:
+                return self._refuse(run_id, repository, Refusal.KEY_UNREADABLE)
+            if not changed:
                 return self._refuse(run_id, repository, Refusal.MINT_FAILED, error)
             try:
                 token, expires_at = self._mint(self._keys.get(), repository)
