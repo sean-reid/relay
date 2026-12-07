@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 from typing import Final
 
 from relay_domain.lifecycle import AlertKind, Beat, LifecycleRecord
-from relay_domain.recoveries import Action, Recoveries, Recovery
+from relay_domain.owed_notices import Owed, OwedNotices
+from relay_domain.recoveries import Action, Recoveries
 from relay_lifecycle.aws import LOST, Ping
 from relay_lifecycle.decide import Raise, State, utc_text
 
@@ -24,6 +25,7 @@ WINDOW: Final = timedelta(hours=24)
 CAP: Final = 2
 POWER_OFF_BOUND: Final = timedelta(hours=1)
 RESEND_FOR: Final = timedelta(hours=1)
+MAX_RESENDS: Final = 4
 
 
 @dataclass(frozen=True)
@@ -52,24 +54,29 @@ def silence(launched_at: datetime, record: LifecycleRecord | None, now: datetime
 
     Only a beat written since the boot began counts. A boot younger than `NO_BEAT_FOR` with no
     beat of its own is ordinary: an update is running before the loop starts, whose units end at
-    their own timeouts inside that bound. A sleep written since the boot began, or a beat marked
-    stopped, means the loop is powering the machine off; it is quiet only once `POWER_OFF_BOUND`
-    has passed since the latest sign of this boot. The longest honest power-off is the worker
-    unit's `TimeoutStopSec` of 600 s, inside which its after-stop script runs, plus systemd's 90 s
-    shutdown timeout; the failsafe powers a downed worker off about 36 minutes after it exits.
+    their own timeouts inside that bound. When the latest sign of this boot is a sleep record or
+    a beat marked stopped, the loop is powering the machine off, and it is quiet only once
+    `POWER_OFF_BOUND` has passed since that sign. A beat written after the sleep means the loop
+    runs again, and the ordinary rule applies.
+
+    The longest honest power-off is the stop of the worker unit, `TimeoutStopSec` of 600 s, and
+    again its after-stop script under the same limit, then systemd's 90 s shutdown: 1290 s. The
+    failsafe powers off a downed worker once it has been down 1800 s, seen on a 300 s timer:
+    2490 s at most. `POWER_OFF_BOUND` is longer than both.
     """
     sleep = None if record is None else record.sleep
     found = None if record is None else record.beat
     heard = found if found is not None and found.at >= launched_at else None
     slept = sleep.slept_at if sleep is not None and sleep.slept_at >= launched_at else None
-    if slept is not None or (heard is not None and heard.stopped is not None):
-        marks = [slept] if slept is not None else []
-        if heard is not None:
-            marks.append(heard.at)
+    running = heard is not None and heard.stopped is None and (slept is None or slept < heard.at)
+    if heard is not None and running:
+        return Silence(heard.at, heard) if now - heard.at >= BEAT_SILENT else None
+    marks = [slept] if slept is not None else []
+    if heard is not None:
+        marks.append(heard.at)
+    if marks:
         last = max(marks)
         return Silence(last, heard, True) if now - last >= POWER_OFF_BOUND else None
-    if heard is not None:
-        return Silence(heard.at, heard) if now - heard.at >= BEAT_SILENT else None
     return Silence(launched_at, None) if now - launched_at >= NO_BEAT_FOR else None
 
 
@@ -120,16 +127,16 @@ def plan(
     return Plan(stop=True, record=Action.STOP, notice=_stopped(launched_at, quiet, ping, now))
 
 
-def unsent(history: Recoveries | None, launched_at: datetime, now: datetime) -> Recovery | None:
-    """The stop of this boot whose notice is owed and not yet sent, for `RESEND_FOR` after it."""
-    steps = {} if history is None else history.of(launched_at)
-    stop = steps.get(Action.STOP)
-    if stop is None or not stop.owed or Action.NOTICED in steps or Action.FAILED in steps:
-        return None
-    return stop if now - stop.at < RESEND_FOR else None
+def due(owed: OwedNotices | None, now: datetime) -> Owed | None:
+    """The oldest stop whose notice is owed, made less than `RESEND_FOR` ago and sent again fewer
+    than `MAX_RESENDS` times."""
+    for entry in () if owed is None else owed.entries:
+        if now - entry.at < RESEND_FOR and entry.tries < MAX_RESENDS:
+            return entry
+    return None
 
 
-def stopped_again(stop: Recovery) -> Raise:
+def stopped_again(stop: Owed) -> Raise:
     """The stopped notice for a stop whose first notice did not go out."""
     text = (
         f"relay worker hung. relay stopped the machine at {utc_text(stop.at)}, and it starts "

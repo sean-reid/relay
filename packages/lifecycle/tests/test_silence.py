@@ -1,39 +1,50 @@
-"""`silence` and `unsent` over records alone: the bound for a machine that hangs while powering off,
-and the stopped notice that is still owed."""
+"""`silence` and `due` over records alone: the bound for a machine that hangs while powering off,
+the owed notices, and the recoveries shape the function before this one loads."""
 
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from decide_fixture import record, sleep
 
 from relay_domain.lifecycle import Beat, LifecycleRecord, Stopped
-from relay_domain.recoveries import Action, Recoveries, Recovery
+from relay_domain.owed_notices import Owed, OwedNotices
+from relay_domain.recoveries import Action, Recovery
 from relay_lifecycle.hung import (
+    BEAT_SILENT,
+    MAX_RESENDS,
     POWER_OFF_BOUND,
     RESEND_FOR,
     Silence,
+    due,
     silence,
     stopped_again,
-    unsent,
 )
 
+HOST_UNITS = Path(__file__).resolve().parents[3] / "infra" / "worker"
 LAUNCHED = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
 MIN = timedelta(minutes=1)
+SHUTDOWN = timedelta(seconds=90)
+
+
+def unit_value(unit: str, pattern: str) -> str:
+    found = re.search(pattern, (HOST_UNITS / unit).read_text(), re.M)
+    assert found is not None, (unit, pattern)
+    return found.group(1)
 
 
 def beaten(at: datetime, stopped: Stopped | None = None) -> LifecycleRecord:
-    found = record(beat_at=at)
-    assert found.beat is not None
     made = Beat(at=at, host="relay", started_at=at, cycle=1, stopped=stopped)
-    return found.model_copy(update={"beat": made})
+    return record(beat_at=at).model_copy(update={"beat": made})
 
 
-def test_the_bound_is_longer_than_the_slowest_unit_stop_and_the_failsafe_power_off() -> None:
-    worker_stop = timedelta(seconds=600)
-    shutdown = timedelta(seconds=90)
-    failsafe = timedelta(minutes=30 + 5 + 5) + shutdown
-    assert worker_stop + shutdown < POWER_OFF_BOUND
-    assert failsafe < POWER_OFF_BOUND
+def test_the_bound_outlasts_the_worker_stop_and_the_failsafe_power_off() -> None:
+    stop = timedelta(seconds=int(unit_value("relay-worker.service", r"^TimeoutStopSec=(\d+)$")))
+    down = timedelta(seconds=int(unit_value("relay-failsafe", r"DOWN_AFTER=\$\{[A-Z_]+:-(\d+)\}")))
+    step = timedelta(minutes=int(unit_value("relay-failsafe.timer", r"^OnUnitActiveSec=(\d+)min$")))
+    assert 2 * stop + SHUTDOWN < POWER_OFF_BOUND
+    assert down + 2 * step + SHUTDOWN < POWER_OFF_BOUND
 
 
 @pytest.mark.parametrize("how", ["sleep", "stopped beat"])
@@ -54,6 +65,15 @@ def test_the_stopped_beat_after_the_sleep_sets_the_bound() -> None:
     assert quiet == Silence(slept + MIN, made.beat, True)
 
 
+def test_a_beat_after_the_sleep_means_the_loop_runs_and_the_ordinary_rule_applies() -> None:
+    slept = LAUNCHED + 60 * MIN
+    beat_at = slept + 90 * MIN
+    made = beaten(beat_at).model_copy(update={"sleep": sleep(slept_at=slept)})
+    assert silence(LAUNCHED, made, beat_at + BEAT_SILENT - MIN) is None
+    quiet = silence(LAUNCHED, made, beat_at + BEAT_SILENT)
+    assert quiet == Silence(beat_at, made.beat, False)
+
+
 def test_a_sleep_from_an_earlier_boot_is_not_a_power_off() -> None:
     found = record(sleep(slept_at=LAUNCHED - 2 * 60 * MIN))
     assert silence(LAUNCHED, found, LAUNCHED + 3 * 60 * MIN) is None
@@ -70,48 +90,41 @@ def test_a_beat_that_is_not_stopped_is_quiet_after_twenty_minutes() -> None:
     assert quiet.resting is False
 
 
-def stop(at: datetime, owed: bool = True) -> Recovery:
-    return Recovery(launched_at=LAUNCHED, at=at, action=Action.STOP, owed=owed)
+def owed(at: datetime, tries: int = 0, launched: datetime = LAUNCHED) -> Owed:
+    return Owed(launched_at=launched, at=at, tries=tries)
 
 
-def history(*entries: Recovery) -> Recoveries:
-    return Recoveries(schema_version="1.0", version=0, entries=entries)
+def book(*entries: Owed) -> OwedNotices:
+    return OwedNotices(schema_version="1.0", version=0, entries=entries)
 
 
-def test_a_stop_whose_notice_is_owed_is_unsent_for_an_hour() -> None:
+def test_an_owed_stop_is_due_for_an_hour_whatever_the_boot() -> None:
     at = LAUNCHED + 60 * MIN
-    found = history(stop(at))
-    assert unsent(found, LAUNCHED, at + RESEND_FOR - MIN) == stop(at)
-    assert unsent(found, LAUNCHED, at + RESEND_FOR) is None
+    found = book(owed(at))
+    assert due(found, at + RESEND_FOR - MIN) == owed(at)
+    assert due(found, at + RESEND_FOR) is None
+    assert due(None, at) is None
 
 
-def test_a_stop_is_not_unsent_once_noticed_failed_or_for_another_boot() -> None:
+def test_an_owed_stop_is_due_until_it_was_sent_again_the_most_times() -> None:
     at = LAUNCHED + 60 * MIN
-    for later in (Action.NOTICED, Action.FAILED):
-        found = history(stop(at), Recovery(launched_at=LAUNCHED, at=at, action=later))
-        assert unsent(found, LAUNCHED, at + MIN) is None
-    assert unsent(history(stop(at)), LAUNCHED + MIN, at + MIN) is None
-    assert unsent(None, LAUNCHED, at) is None
+    assert due(book(owed(at, MAX_RESENDS - 1)), at + MIN) is not None
+    assert due(book(owed(at, MAX_RESENDS)), at + MIN) is None
 
 
-def test_an_entry_stored_without_the_field_owes_nothing() -> None:
-    text = (
-        '{"schema_version":"1.0","version":0,"entries":[{"launched_at":"2026-12-01T08:00:00Z",'
-        '"at":"2026-12-01T09:00:00Z","action":"stop"}]}'
-    )
-    loaded = Recoveries.model_validate_json(text)
-    assert loaded.entries[0].owed is False
-    assert unsent(loaded, LAUNCHED, LAUNCHED + 61 * MIN) is None
-
-
-def test_an_entry_that_owes_nothing_is_stored_without_the_field() -> None:
-    at = LAUNCHED + 60 * MIN
-    assert "owed" not in stop(at, owed=False).model_dump_json()
-    assert '"owed":true' in stop(at).model_dump_json()
+def test_the_oldest_stop_still_due_comes_first() -> None:
+    old, new = LAUNCHED + 10 * MIN, LAUNCHED + 20 * MIN
+    found = book(owed(old, MAX_RESENDS), owed(new, launched=LAUNCHED + MIN))
+    assert due(found, new + MIN) == owed(new, launched=LAUNCHED + MIN)
 
 
 def test_the_resent_notice_keeps_the_stopped_key_and_the_time_of_the_stop() -> None:
     at = LAUNCHED + 60 * MIN
-    notice = stopped_again(stop(at))
+    notice = stopped_again(owed(at))
     assert notice.key == "no_heartbeat:20261201T080000Z:stopped"
     assert "stopped the machine at 2026-12-01 09:00 UTC" in notice.text
+
+
+def test_a_recovery_keeps_the_fields_and_actions_the_function_before_it_loads() -> None:
+    assert set(Recovery.model_fields) == {"launched_at", "at", "action"}
+    assert {action.value for action in Action} == {"stop", "force", "failed", "gave_up"}

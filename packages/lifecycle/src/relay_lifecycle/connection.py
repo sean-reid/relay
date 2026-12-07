@@ -20,6 +20,7 @@ from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
 from relay_store.dynamo_lifecycle import DynamoLifecycle
+from relay_store.dynamo_owed import DynamoOwed
 from relay_store.dynamo_recoveries import DynamoRecoveries
 from relay_store.errors import StoreError, StoreUnavailableError, UnknownInputsError
 from relay_store.lifecycle import LifecycleRecords
@@ -131,6 +132,7 @@ class Store:
     control: ControlRecords
     lifecycle: LifecycleRecords
     recoveries: DynamoRecoveries
+    owed: DynamoOwed
 
 
 class StoreClients(NamedTuple):
@@ -163,5 +165,10 @@ def open_store(environ: Mapping[str, str], clients: StoreClients | None = None) 
         environ[BUCKET], s3, Path(tempfile.gettempdir()) / "relay-lifecycle", CALL_SECONDS
     )
     return Store(
-        records, inputs, DynamoControl(records), DynamoLifecycle(records), DynamoRecoveries(records)
+        records,
+        inputs,
+        DynamoControl(records),
+        DynamoLifecycle(records),
+        DynamoRecoveries(records),
+        DynamoOwed(records),
     )

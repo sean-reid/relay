@@ -22,21 +22,14 @@ class Action(StrEnum):
     FORCE = "force"
     FAILED = "failed"
     GAVE_UP = "gave_up"
-    NOTICED = "noticed"
 
 
 class Recovery(Contract):
-    """One step taken for the boot that began at `launched_at`, at `at`.
-
-    A stop with `owed` set was recorded before the owner was told; a `noticed` step for the
-    same boot says the notice went out. `owed` is left out of the stored entry when false, so an
-    entry written without it loads as owing nothing.
-    """
+    """One step taken for the boot that began at `launched_at`, at `at`."""
 
     launched_at: UtcDatetime
     at: UtcDatetime
     action: Action
-    owed: bool = Field(default=False, exclude_if=lambda owed: not owed)
 
 
 class Recoveries(Contract):

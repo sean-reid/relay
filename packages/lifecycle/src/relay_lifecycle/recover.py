@@ -5,18 +5,20 @@ and the tick goes on as it did before this step existed.
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_domain.lifecycle import Alert, LifecycleRecord
+from relay_domain.owed_notices import Owed, OwedNotices
 from relay_domain.recoveries import Action, Recovery
 from relay_lifecycle.aws import Aws, Halted, Ping
 from relay_lifecycle.connection import Store
 from relay_lifecycle.deadline import TickDeadlineError
 from relay_lifecycle.decide import Instance, Raise, State
-from relay_lifecycle.hung import Plan, Silence, plan, silence, stopped_again, unsent
+from relay_lifecycle.hung import Plan, Silence, due, plan, silence, stopped_again
 from relay_store.budget import remaining, request_budget
 from relay_store.errors import LifecycleRaceError, StoreError
 
@@ -33,14 +35,16 @@ LATE = "recovery: too little time is left before the alert; nothing was asked of
 class Recovered:
     """What the step did. `notice` is what to tell the owner; `hold` says the machine is still
     quiet and an alert about it is held, so the tick must not clear it. `pending` is a step to
-    record once the notice is out, so a notice that was lost is sent again. `told` is the step
-    that says a stop's notice went out, recorded once it has."""
+    record once the notice is out, so a notice that was lost is sent again. `owed` is the stop
+    whose notice this is, or whose alert is already held; it is forgotten once the notice is out,
+    and with `resend` counted before it is sent."""
 
     notice: Raise | None = None
     hold: bool = False
     step: str | None = None
     pending: Recovery | None = None
-    told: Recovery | None = None
+    owed: Owed | None = None
+    resend: bool = False
 
 
 def recover(
@@ -86,16 +90,15 @@ def _recover(
 ) -> Recovered:
     launched = instance.launched_at
     assert launched is not None
+    owing = _owing(store)
+    if quiet is None:
+        return _resend(owing, held, now, hold)
     try:
         history = store.recoveries.read()
     except StoreError as error:
         LOG.error("recovery cannot read its record: %s", type(error).__name__)
-        if quiet is not None:
-            problems.append(error)
+        problems.append(error)
         return Recovered(hold=hold)
-    owed = unsent(history, launched, now)
-    if quiet is None:
-        return _owed_only(owed, held)
     ping: Ping | None = None
     if instance.state is State.RUNNING and not (history and history.of(launched)):
         left = remaining()
@@ -116,35 +119,90 @@ def _recover(
     if notice is not None and held is not None and held.key == notice.key:
         notice = None
     if notice is None and step.record is None:
-        return _owed_only(owed, held, hold)
-    owes = step.record is Action.STOP and notice is not None
+        return _resend(owing, held, now, hold)
     entry = (
-        None
-        if step.record is None
-        else Recovery(launched_at=launched, at=now, action=step.record, owed=owes)
+        None if step.record is None else Recovery(launched_at=launched, at=now, action=step.record)
     )
     pending = entry if step.record in (Action.FAILED, Action.GAVE_UP) else None
-    if entry is not None and pending is None:
-        record_step(store, entry, problems)
+    owes = None
+    stopped = entry is not None and entry.action is Action.STOP and notice is not None
+    if entry is not None and pending is None and record_step(store, entry, problems) and stopped:
+        owes = Owed(launched_at=launched, at=now, tries=0)
+        _change(store, now, _adding(owes), "keep")
     name = None if step.record is None else step.record.value
-    told = Recovery(launched_at=launched, at=now, action=Action.NOTICED) if owes else None
-    return Recovered(notice, hold or notice is not None, name, pending, told)
+    return Recovered(notice, hold or notice is not None, name, pending, owes)
 
 
-def _owed_only(owed: Recovery | None, held: Alert | None, hold: bool = False) -> Recovered:
-    """A stop's notice that did not go out, sent again; or only noted as sent when the alert held
+def _owing(store: Store) -> OwedNotices | None:
+    """The stops whose notice is owed; an item that is missing or cannot be read owes nothing."""
+    try:
+        return store.owed.read()
+    except StoreError as error:
+        LOG.error("recovery cannot read the owed notices: %s", type(error).__name__)
+        return None
+
+
+def _resend(owing: OwedNotices | None, held: Alert | None, now: datetime, hold: bool) -> Recovered:
+    """The oldest owed stopped notice, to be sent again, or only forgotten when the alert held
     already carries it."""
-    if owed is None:
+    entry = due(owing, now)
+    if entry is None:
         return Recovered(hold=hold)
-    notice = stopped_again(owed)
-    told = Recovery(launched_at=owed.launched_at, at=owed.at, action=Action.NOTICED)
+    notice = stopped_again(entry)
     if held is not None and held.key == notice.key:
-        return Recovered(hold=True, told=told)
-    return Recovered(notice, True, None, None, told)
+        return Recovered(hold=True, owed=entry)
+    return Recovered(notice, True, None, None, entry, True)
 
 
-def record_step(store: Store, entry: Recovery, problems: list[Exception]) -> None:
-    """Store a step, once more after reading again when the record changed meanwhile."""
+def count_resend(store: Store, owed: Owed, now: datetime) -> bool:
+    """Record one more send of `owed`, before it is made; False when that could not be stored."""
+
+    def counted(entries: tuple[Owed, ...]) -> tuple[Owed, ...]:
+        return tuple(
+            e.model_copy(update={"tries": e.tries + 1}) if _same(e, owed) else e for e in entries
+        )
+
+    return _change(store, now, counted, "count")
+
+
+def forget_owed(store: Store, owed: Owed, now: datetime) -> None:
+    """Drop `owed`, whose notice is out."""
+    _change(store, now, lambda entries: tuple(e for e in entries if not _same(e, owed)), "forget")
+
+
+def _adding(owed: Owed) -> Callable[[tuple[Owed, ...]], tuple[Owed, ...]]:
+    def added(entries: tuple[Owed, ...]) -> tuple[Owed, ...]:
+        return (*entries, owed)
+
+    return added
+
+
+def _same(a: Owed, b: Owed) -> bool:
+    return (a.launched_at, a.at) == (b.launched_at, b.at)
+
+
+def _change(
+    store: Store,
+    now: datetime,
+    edit: Callable[[tuple[Owed, ...]], tuple[Owed, ...]],
+    what: str,
+) -> bool:
+    """Apply `edit` to the owed notices, once more after a race. A failure is one line in the log:
+    an owed notice may be lost or repeated, a tick is never failed over it."""
+    try:
+        try:
+            store.owed.change(now, edit)
+        except LifecycleRaceError:
+            store.owed.change(now, edit)
+    except StoreError as error:
+        LOG.error("recovery did not %s an owed notice: %s", what, type(error).__name__)
+        return False
+    return True
+
+
+def record_step(store: Store, entry: Recovery, problems: list[Exception]) -> bool:
+    """Store a step, once more after reading again when the record changed meanwhile; whether it
+    was stored."""
     try:
         try:
             store.recoveries.add(entry)
@@ -155,6 +213,8 @@ def record_step(store: Store, entry: Recovery, problems: list[Exception]) -> Non
     except StoreError as error:
         LOG.error("recovery did not record %s: %s", entry.action.value, type(error).__name__)
         problems.append(error)
+        return False
+    return True
 
 
 def _stopped(aws: Aws, instance_id: str, step: Plan) -> bool:
