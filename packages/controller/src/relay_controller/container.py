@@ -67,7 +67,7 @@ class SetupError(SandboxError):
 
 
 class SetupOutageError(SetupError):
-    """The setup ran out of time, memory or space: the machine's, never what the tree holds."""
+    """The setup was killed or ran out of time, memory or space: the machine's, never what the tree holds."""
 
 
 def _tail(log: Path) -> str:
