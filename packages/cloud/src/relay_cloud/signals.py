@@ -30,9 +30,14 @@ def ending_on_hangup() -> Iterator[None]:
             signal.signal(number, handler)
 
 
+HELD = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
 class Held:
-    """Holds SIGINT and SIGTERM until the block ends, so a short pair of writes is finished and
-    not cut between them. `reraise` then raises the one that arrived, marked as reported."""
+    """Holds SIGINT, SIGTERM and SIGHUP until the block ends, so a short pair of writes is
+    finished and not cut between them. `reraise` then raises the first one that arrived, marked as
+    reported; the others are ignored. The signals are masked while the handlers are swapped, so
+    none arrives with the wrong handler in place."""
 
     def __init__(self) -> None:
         self.signum: int | None = None
@@ -43,16 +48,29 @@ class Held:
             self.signum = number
 
     def __enter__(self) -> "Held":
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
         try:
-            for number in (signal.SIGINT, signal.SIGTERM):
+            for number in HELD:
                 self._previous[number] = signal.signal(number, self._note)
         except ValueError:
-            self._previous.clear()
+            self._restore()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
         return self
 
-    def __exit__(self, *_: object) -> None:
+    def _restore(self) -> None:
         for number, handler in self._previous.items():
             signal.signal(number, handler)
+        self._previous.clear()
+
+    def __exit__(self, *_: object) -> None:
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
+        try:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, HELD)
+            signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
+            self._restore()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
     def reraise(self) -> None:
         if self.signum is None:
@@ -60,5 +78,5 @@ class Held:
         error: BaseException = (
             KeyboardInterrupt() if self.signum == signal.SIGINT else Terminated(self.signum)
         )
-        error.reported = True  # type: ignore[attr-defined]
+        error.__dict__["reported"] = True
         raise error

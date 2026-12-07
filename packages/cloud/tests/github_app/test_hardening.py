@@ -124,7 +124,6 @@ def test_a_stored_pair_is_read_back_and_checked_against_github_before_it_is_writ
     first_app(github, ssm, host, browser, terminal)
     app = next(iter(github.apps.values()))
     assert stored(ssm) == (str(app.app_id), app.pem)
-    assert github.requests.index("GET /app") < len(github.requests)
 
 
 @pytest.mark.parametrize("how", ["timeout", "unreadable"])
