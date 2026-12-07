@@ -47,7 +47,7 @@ ADVICE = (
     "and does not change the tier"
 )
 PROVE_STEPS = (
-    "relay-controller prove {dir} --runner {runner} --json > proof.json",
+    "relay-controller prove {dir} --json > proof.json",
     "agentctl scope {dir} --proof proof.json",
 )
 BRIEF_PREFIX = 12
@@ -241,7 +241,7 @@ def _where(
 
 
 def _build(
-    directory: Path, repo: Path | None, destination: dict[str, Any] | None, runner: str
+    directory: Path, repo: Path | None, destination: dict[str, Any] | None
 ) -> dict[str, Any]:
     try:
         index_path = plain(directory, INDEX_FILE)
@@ -275,9 +275,7 @@ def _build(
     warnings, reasons = _preflight(directory, index)
     if reasons:
         return _not_current(directory, reasons)
-    return _screen(
-        directory, repo, destination, index, kept, manifest, open_decisions, warnings, runner
-    )
+    return _screen(directory, repo, destination, index, kept, manifest, open_decisions, warnings)
 
 
 def _bytes(kept: dict[str, bytes], name: str) -> bytes:
@@ -301,7 +299,6 @@ def _screen(
     manifest: RunManifest,
     open_decisions: list[dict[str, str]],
     prepared_warnings: list[str],
-    runner: str,
 ) -> dict[str, Any]:
     source = SourceRecord.model_validate(load_json(kept[SOURCE_FILE].decode("utf-8")))
     checks_file = manifest.acceptance.checks_manifest
@@ -389,19 +386,16 @@ def _screen(
             "submit_flags": shlex.split(flags(gross_ceiling(manifest), record))
             + (destination or {}).get("flags", []),
         },
-        "prove_steps": [step.format(dir=directory, runner=runner) for step in PROVE_STEPS],
+        "prove_steps": [step.format(dir=directory) for step in PROVE_STEPS],
     }
 
 
 def build(
-    directory: Path,
-    repo: Path | None = None,
-    destination: dict[str, Any] | None = None,
-    runner: str = "container",
+    directory: Path, repo: Path | None = None, destination: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """The whole screen as JSON-ready data; `exit_code` says how the command ends."""
     try:
-        data = _build(directory, repo, destination, runner)
+        data = _build(directory, repo, destination)
     except Exception as error:
         data = _not_current(directory, [f"review could not read this directory: {explain(error)}"])
     return {"directory": str(directory), "repo": str(repo) if repo else None} | data

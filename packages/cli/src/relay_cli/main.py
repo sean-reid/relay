@@ -55,11 +55,6 @@ class Identity(StrEnum):
     OWNER = "owner"
 
 
-class ProveRunner(StrEnum):
-    CONTAINER = "container"
-    LOCAL = "local"
-
-
 app = typer.Typer(
     no_args_is_help=True, add_completion=False, help=__doc__, pretty_exceptions_show_locals=False
 )
@@ -271,14 +266,6 @@ def review(
     as_json: Annotated[
         bool, typer.Option("--json", help="Print the same content as JSON.")
     ] = False,
-    runner: Annotated[
-        ProveRunner,
-        typer.Option(
-            help="The --runner the printed relay-controller prove command passes: container "
-            "runs checks in the worker's images and needs Docker, local runs them on this "
-            "machine.",
-        ),
-    ] = ProveRunner.CONTAINER,
 ) -> None:
     """Show everything a submit agrees to, on one screen. Writes nothing and calls nothing.
 
@@ -307,7 +294,7 @@ def review(
     repo = absolute(repo) if repo is not None else None
     store = absolute(store) if store is not None else None
     auth_dir = absolute(auth_dir) if auth_dir is not None else None
-    data = build_review(path, repo, destination(context, store, api_url, auth_dir), runner.value)
+    data = build_review(path, repo, destination(context, store, api_url, auth_dir))
     typer.echo(json.dumps(data, indent=2) if as_json else render_review(data), nl=as_json)
     raise typer.Exit(data["exit_code"])
 

@@ -170,17 +170,6 @@ def test_a_moved_repository_head_is_stale(prepared: Path, repo: Repo) -> None:
     assert agentctl("review", str(prepared))[0] == 0
 
 
-def test_the_printed_prove_command_carries_the_runner(prepared: Path, repo: Repo) -> None:
-    code, output = agentctl("review", str(prepared), "--repo", str(repo.root))
-    assert code == 0, output
-    assert f"relay-controller prove {prepared} --runner container --json > proof.json" in output
-    code, output = agentctl("review", str(prepared), "--repo", str(repo.root), "--runner", "local")
-    assert code == 0, output
-    assert f"relay-controller prove {prepared} --runner local --json > proof.json" in output
-    code, output = agentctl("review", str(prepared), "--runner", "elsewhere")
-    assert code != 0
-
-
 def test_an_unprepared_directory_is_refused(repo: Repo, tmp_path: Path) -> None:
     out = make(repo, tmp_path)
     code, output = agentctl("review", str(out))
