@@ -190,3 +190,15 @@ def test_an_sso_role_with_a_path_is_passed_on_with_its_path(
     )
     assert variables["controller_principal_arn"] == role["Arn"]
     assert "/aws-reserved/sso.amazonaws.com/" in variables["controller_principal_arn"]
+
+
+def test_a_user_pool_with_the_name_and_no_deployment_is_refused_as_a_name_in_use(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    moto.client("cognito-idp").create_user_pool(PoolName="relay-owner")
+    done = run_with_yes(sandbox, ARGS)
+    assert done.code == 1, done.output[-3000:]
+    assert "uses the names one would use: the user pool relay-owner" in done.output
+    assert "Type yes" not in done.output
+    assert moto.client("s3").list_buckets()["Buckets"] == []

@@ -65,7 +65,8 @@ def test_a_step_that_really_fails_halfway_is_carried_on_after_the_cause_is_fixed
     logs.create_log_group(logGroupName="/aws/lambda/relay-api")
     failed = run_with_yes(sandbox, ARGS)
     assert failed.code == 1, failed.output[-3000:]
-    assert "OpenTofu failed while applying the plan" in failed.output
+    assert "something it was creating already exists" in failed.output
+    assert "I don't adopt or delete anything" in failed.output
     assert "Traceback" not in failed.output
     state = [o["Key"] for o in moto.client("s3").list_objects_v2(Bucket=STATE_BUCKET)["Contents"]]
     assert "platform/terraform.tfstate" in state

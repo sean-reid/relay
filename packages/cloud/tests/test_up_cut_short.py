@@ -6,14 +6,19 @@ would delete and create it; the command plans as if it were whole and then untai
 """
 
 import json
-import re
 import time
 
 import pytest
 
 from aws_sandbox import REGION, Sandbox
 from relay_cloud import bucket, existing, states
-from stand_in_world import ACCOUNT, Moto, Terminal, run_with_yes
+from stand_in_world import (
+    ACCOUNT,
+    Moto,
+    Terminal,
+    run_with_yes,
+    wait_until_only_held_creates_remain,
+)
 
 pytestmark = pytest.mark.tofu
 
@@ -52,41 +57,9 @@ def one_of_everything(moto: Moto) -> None:
 
 
 def finish_line(output: str) -> str:
-    return next(line for line in output.splitlines() if line.strip().startswith("Finish:"))
-
-
-SLOW_WAITS = ("aws_cloudfront_distribution.", "aws_s3_bucket_lifecycle_configuration.")
-
-
-def in_flight(output: str) -> set[str]:
-    """Addresses OpenTofu has started creating in this apply and not yet finished."""
-    applying = output.partition("Applying the plan.")[2]
-    started = set(re.findall(r"^\s*(\S+): Creating\.\.\.", applying, re.MULTILINE))
-    done = set(re.findall(r"^\s*(\S+): Creation complete", applying, re.MULTILINE))
-    return started - done
-
-
-def wait_until_only_the_held_create_can_be_cut(
-    terminal: Terminal, address: str, seconds: float = 300, quiet: float = 4.0
-) -> None:
-    """A quick create cut before its id is saved leaves a resource OpenTofu never recorded, which
-    the next run cannot tell from a new one. So the cut waits until the creates in flight are the
-    held one and the two long waits, which have an id and are only polling, and until nothing has
-    started for a few seconds, since a create that is queued behind OpenTofu's limit of ten at a
-    time starts the moment one finishes."""
-    deadline = time.monotonic() + seconds
-    last, changed = "", time.monotonic()
-    while True:
-        started = terminal.output.partition("Applying the plan.")[2]
-        if started != last:
-            last, changed = started, time.monotonic()
-        others = {a for a in in_flight(terminal.output) if a != address}
-        if not [a for a in others if not a.startswith(SLOW_WAITS)] and (
-            time.monotonic() - changed >= quiet
-        ):
-            return
-        assert time.monotonic() < deadline, terminal.output[-2000:]
-        terminal._read(0.2)
+    """The line that names what an earlier run left half made, whether it is finished or kept."""
+    marks = ("Finish:", "Kept as it is:")
+    return next(line for line in output.splitlines() if line.strip().startswith(marks))
 
 
 def wait_after(terminal: Terminal, marker: str, text: str, seconds: float = 300) -> None:
@@ -107,7 +80,7 @@ def test_a_create_cut_short_by_ctrl_c_is_finished_in_place_by_the_next_run(
     moto.hold(action)
     terminal.send("yes")
     moto.wait_held(action)
-    wait_until_only_the_held_create_can_be_cut(terminal, address)
+    wait_until_only_held_creates_remain(terminal, (address,))
     terminal.send("\x03")
     terminal.wait_for("letting it finish first")
     terminal.send("\x03")
@@ -120,7 +93,7 @@ def test_a_create_cut_short_by_ctrl_c_is_finished_in_place_by_the_next_run(
     resumed = Terminal(sandbox, ARGS)
     resumed.wait_for("Type yes to go ahead")
     assert address in finish_line(resumed.output)
-    assert "which an earlier run left half made" in resumed.output
+    assert "which an earlier run left half made" in finish_line(resumed.output)
     assert "0 to delete" in resumed.output
     resumed.send("yes")
     done = resumed.finish()
@@ -161,7 +134,8 @@ def test_a_table_created_in_aws_but_never_recorded_is_named_and_left_alone(
     moto.undrop("dynamodb:CreateTable")
     again = run_with_yes(sandbox, ARGS)
     assert again.code == 1, again.output[-3000:]
-    assert "was stopped after it created the table relay-main" in again.output
+    assert "the table relay-main is in the account" in again.output
+    assert "does not record it" in again.output
     assert "won't adopt or delete it" in again.output
     assert "Type yes" not in again.output
     assert moto.client("dynamodb").list_tables()["TableNames"] == ["relay-main"]

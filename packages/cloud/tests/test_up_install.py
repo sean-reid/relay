@@ -94,7 +94,8 @@ def subscription_arns(moto: Moto) -> list[str]:
 
 
 def finish_line(output: str) -> str:
-    return next(line for line in output.splitlines() if line.strip().startswith("Finish:"))
+    marks = ("Finish:", "Kept as it is:")
+    return next(line for line in output.splitlines() if line.strip().startswith(marks))
 
 
 def test_a_fresh_install_builds_everything_and_records_it(installed: Installed) -> None:
@@ -265,3 +266,103 @@ def test_a_taint_with_a_real_reason_to_replace_is_still_refused(installed: Insta
         assert states.tainted(platform_state(moto)) == [SUBSCRIPTION]
     finally:
         set_taint(moto, SUBSCRIPTION, on=False)
+
+
+def test_an_apply_that_fails_after_the_untaint_is_carried_on_by_the_next_run(
+    installed: Installed,
+) -> None:
+    moto, sandbox = installed.moto, installed.sandbox
+    names = [b["Name"] for b in moto.client("s3").list_buckets()["Buckets"]]
+    dashboard = next(n for n in names if n.startswith("relay-dashboard-"))
+    moto.client("s3").put_bucket_tagging(
+        Bucket=dashboard, Tagging={"TagSet": [{"Key": "project", "Value": "elsewhere"}]}
+    )
+    before = subscription_arns(moto)
+    set_taint(moto, SUBSCRIPTION, on=True)
+    moto.drop("s3:PutBucketPolicy")
+    try:
+        failed = run_with_yes(sandbox, ARGS)
+    finally:
+        moto.undrop("s3:PutBucketPolicy")
+    assert failed.code == 1, failed.output[-3000:]
+    assert "Finish:" in failed.output or "Kept as it is:" in failed.output
+    assert "OpenTofu failed while applying the plan" in failed.output
+    assert states.tainted(platform_state(moto)) == []
+    assert subscription_arns(moto) == before
+    resumed = run_with_yes(sandbox, ARGS)
+    assert resumed.code == 0, resumed.output[-3000:]
+    assert "Kept as it is:" not in resumed.output
+    assert subscription_arns(moto) == before
+    again = run_with_yes(sandbox, ARGS)
+    assert "Nothing to change" in again.output
+
+
+def test_a_second_user_pool_the_state_does_not_hold_stops_the_run_and_is_named(
+    installed: Installed,
+) -> None:
+    idp = installed.moto.client("cognito-idp")
+    extra = idp.create_user_pool(PoolName="relay-owner")["UserPool"]["Id"]
+    try:
+        done = run_with_yes(installed.sandbox, ARGS)
+    finally:
+        idp.delete_user_pool(UserPoolId=extra)
+    assert done.code == 1, done.output[-3000:]
+    assert f"the user pool relay-owner ({extra}) is in the account" in done.output
+    assert "does not record it" in done.output
+    assert "can't tell it from another thing that uses the name" in done.output
+    assert "Type yes" not in done.output
+    assert "didn't make" not in done.output
+
+
+def test_a_second_http_api_the_state_does_not_hold_stops_the_run_and_is_named(
+    installed: Installed,
+) -> None:
+    gateway = installed.moto.client("apigatewayv2")
+    extra = gateway.create_api(Name="relay-api", ProtocolType="HTTP")["ApiId"]
+    try:
+        done = run_with_yes(installed.sandbox, ARGS)
+    finally:
+        gateway.delete_api(ApiId=extra)
+    assert done.code == 1, done.output[-3000:]
+    assert f"the HTTP API relay-api ({extra}) is in the account" in done.output
+    assert "Type yes" not in done.output
+
+
+def test_a_second_distribution_the_state_does_not_hold_stops_the_run_and_is_named(
+    installed: Installed,
+) -> None:
+    cloudfront = installed.moto.client("cloudfront")
+    config = {
+        "CallerReference": "extra",
+        "Comment": "relay dashboard",
+        "Enabled": False,
+        "Origins": {
+            "Quantity": 1,
+            "Items": [
+                {
+                    "Id": "o",
+                    "DomainName": "example.com",
+                    "CustomOriginConfig": {
+                        "HTTPPort": 80,
+                        "HTTPSPort": 443,
+                        "OriginProtocolPolicy": "https-only",
+                    },
+                }
+            ],
+        },
+        "DefaultCacheBehavior": {
+            "TargetOriginId": "o",
+            "ViewerProtocolPolicy": "allow-all",
+            "MinTTL": 0,
+            "ForwardedValues": {"QueryString": False, "Cookies": {"Forward": "none"}},
+        },
+    }
+    extra = cloudfront.create_distribution(DistributionConfig=config)["Distribution"]["Id"]
+    try:
+        done = run_with_yes(installed.sandbox, ARGS)
+    finally:
+        tag = cloudfront.get_distribution_config(Id=extra)["ETag"]
+        cloudfront.delete_distribution(Id=extra, IfMatch=tag)
+    assert done.code == 1, done.output[-3000:]
+    assert f"the distribution relay dashboard ({extra}) is in the account" in done.output
+    assert "Type yes" not in done.output

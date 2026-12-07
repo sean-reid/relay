@@ -235,6 +235,22 @@ _SCOPE = re.compile(r"Credential=[^/]+/[^/]+/[^/]+/([^/]+)/")
 _dispatch = DomainDispatcherApplication.__call__
 
 
+REST_ACTIONS = (
+    ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
+    ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
+    ("s3", "GET", re.compile(r"^/v20180820/tags/"), "", "ListTagsForResource"),
+)
+
+
+def _rest_action(service: str, environ: dict[str, Any]) -> str:
+    method, path = environ.get("REQUEST_METHOD", ""), environ.get("PATH_INFO", "")
+    query = environ.get("QUERY_STRING", "")
+    for name, verb, pattern, needs, action in REST_ACTIONS:
+        if service == name and method == verb and pattern.match(path) and needs in query:
+            return f"{service}:{action}"
+    return ""
+
+
 def _action(environ: dict[str, Any]) -> str:
     """service:Action of a request, as the control files name it."""
     scope = _SCOPE.search(environ.get("HTTP_AUTHORIZATION", ""))
@@ -249,7 +265,7 @@ def _action(environ: dict[str, Any]) -> str:
         names = parse_qs(body.decode(errors="replace")).get("Action")
         if names:
             return f"{service}:{names[0]}"
-    return ""
+    return _rest_action(service, environ)
 
 
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:

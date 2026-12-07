@@ -3,6 +3,7 @@
 import fcntl
 import os
 import pty
+import re
 import select
 import shutil
 import socket
@@ -167,6 +168,19 @@ class Terminal:
     def send(self, line: str) -> None:
         os.write(self.master, line.encode() + b"\n")
 
+    def hangup(self) -> None:
+        """Close the terminal on the command, as closing its window does."""
+        os.close(self.master)
+        self.master = -1
+
+    def wait(self) -> Result:
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while self.process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if self.process.poll() is None:
+            self.process.kill()
+        return Result(self.process.wait(), self.output)
+
     def finish(self) -> Result:
         deadline = time.monotonic() + COMMAND_SECONDS
         while self.process.poll() is None and time.monotonic() < deadline:
@@ -220,3 +234,34 @@ def objects(moto: Moto) -> dict[str, list[tuple[str, str]]]:
 
 def emails(users: list[dict[str, Any]]) -> list[str]:
     return [a["Value"] for u in users for a in u["Attributes"] if a["Name"] == "email"]
+
+
+SLOW_WAITS = ("aws_cloudfront_distribution.", "aws_s3_bucket_lifecycle_configuration.")
+
+
+def in_flight(output: str) -> set[str]:
+    """Addresses OpenTofu has started creating in this apply and not yet finished."""
+    applying = output.partition("Applying the plan.")[2]
+    started = set(re.findall(r"^\s*(\S+): Creating\.\.\.", applying, re.MULTILINE))
+    done = set(re.findall(r"^\s*(\S+): Creation complete", applying, re.MULTILINE))
+    return started - done
+
+
+def wait_until_only_held_creates_remain(
+    terminal: Terminal, held: tuple[str, ...], seconds: float = 300, quiet: float = 4.0
+) -> None:
+    """A quick create cut before its id is saved leaves a resource OpenTofu never recorded. So a
+    cut waits until the creates in flight are the held ones and the long waits, which have an id
+    and are only polling, and until nothing has started for a few seconds, since a create queued
+    behind OpenTofu's limit of ten at a time starts the moment one finishes."""
+    deadline = time.monotonic() + seconds
+    last, changed = "", time.monotonic()
+    while True:
+        applying = terminal.output.partition("Applying the plan.")[2]
+        if applying != last:
+            last, changed = applying, time.monotonic()
+        loose = [a for a in in_flight(terminal.output) if not a.startswith((*held, *SLOW_WAITS))]
+        if not loose and time.monotonic() - changed >= quiet:
+            return
+        assert time.monotonic() < deadline, terminal.output[-2000:]
+        terminal._read(0.2)
