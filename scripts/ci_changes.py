@@ -27,7 +27,7 @@ PREFIXES = {
     ),
     "dashboard": ("dashboard/",),
     "infra": ("infra/",),
-    "pages": ("site/", "skills/"),
+    "pages": ("site/", "skills/", "tests/pages/"),
 }
 NO_JOBS = frozenset(
     {

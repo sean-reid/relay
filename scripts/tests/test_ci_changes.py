@@ -23,6 +23,7 @@ NONE = {"python": False, "dashboard": False, "infra": False, "pages": False}
         (["images/python/Dockerfile", ".python-version"], NONE | {"python": True}),
         (["site/index.html", "README.md"], NONE | {"pages": True}),
         (["skills/handoff/SKILL.md"], NONE | {"pages": True}),
+        (["site/index.html", "tests/pages/test_site.py"], NONE | {"pages": True}),
         (["dashboard/src/views/runs.ts"], NONE | {"dashboard": True}),
         (["dashboard/tests/real/seed.py"], NONE | {"python": True, "dashboard": True}),
         (["infra/platform/api.tf"], NONE | {"infra": True}),
@@ -90,6 +91,17 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
     gated = {name: job for name, job in jobs.items() if name != "changes"}
     assert {name: job.get("if") for name, job in gated.items()} == expected
     assert {job.get("needs") for job in gated.values()} == {"changes"}
+
+
+def test_the_pages_job_lints_and_runs_the_tests_only_it_may_get() -> None:
+    steps = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["pages"]["steps"]
+    commands = {step["run"] for step in steps if "run" in step}
+    assert commands >= {
+        "uv run ruff check .",
+        "uv run ruff format --check .",
+        "uv run mypy",
+        "uv run pytest -q tests/pages",
+    }
 
 
 def test_runs_on_main_share_no_group_and_only_pull_requests_cancel() -> None:
