@@ -187,7 +187,6 @@ def test_a_connection_with_nothing_listening_upstream_is_closed(short_dir: Path)
         relay_pipe.unix_to_tcp(path, "127.0.0.1", unused),
         closing(unix_client(path)) as client,
     ):
-        client.sendall(b"GET / HTTP/1.1\r\n\r\n")
         assert client.recv(4096) == b""
 
 
