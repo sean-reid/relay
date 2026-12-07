@@ -10,8 +10,10 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import Any
 
 from relay_controller.check_result import Fault, held_out_sandbox_line, held_out_setup_line
+from relay_controller.held_out_names import Declared
 from relay_controller.sandbox_tree import open_up
 from relay_domain.acceptance import AcceptanceManifest, CheckOutcome
 from relay_domain.bundle import BundleIndex
@@ -36,6 +38,40 @@ for line in lines:
             found.setdefault(match.group(0)[:width], None)
 names = list(found)
 json.dump([names[:shown], max(len(names) - shown, 0)], sys.stdout)
+"""
+
+_NAMER = """
+import json, re, sys
+pattern, lines, tiers, shown = json.loads(sys.stdin.read())
+def word(char):
+    return char.isalnum() or char == "_"
+prepared = []
+for tier in tiers:
+    table = {}
+    for text, index in tier:
+        if text:
+            table.setdefault(len(text), {}).setdefault(text, index)
+    prepared.append((sorted(table, reverse=True), table, {text[0] for text, _ in tier if text}))
+def find(match):
+    for sizes, table, firsts in prepared:
+        for at, char in enumerate(match):
+            if char not in firsts or (at and word(char) and word(match[at - 1])):
+                continue
+            for size in sizes:
+                end = at + size
+                head = match[at:end]
+                if head in table[size] and not (end < len(match) and word(head[-1]) and word(match[end])):
+                    return table[size][head]
+    return None
+found = {}
+for line in lines:
+    for match in re.finditer(pattern, line):
+        if match.group(0):
+            index = find(match.group(0))
+            if index is not None:
+                found.setdefault(index, None)
+order = list(found)
+json.dump([order[:shown], max(len(order) - shown, 0)], sys.stdout)
 """
 
 
@@ -130,6 +166,31 @@ def read_scanned(log: Path) -> bytes:
         return handle.read(MAX_SCANNED_BYTES)
 
 
+def _ask(script: str, request: list[object]) -> Any:
+    """The JSON a child process running `script` answers `request` with, or None when it gave
+    none: it ran past the deadline or failed."""
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", script],
+            input=json.dumps(request).encode(),
+            capture_output=True,
+            timeout=MATCH_TIMEOUT_SECONDS,
+            check=False,
+        )
+        if done.returncode != 0:
+            return None
+        return json.loads(done.stdout)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+
+
+def _log_lines(output: bytes) -> list[str]:
+    return [
+        line[:MAX_LINE_CHARS]
+        for line in output[:MAX_SCANNED_BYTES].decode(errors="replace").splitlines()
+    ]
+
+
 def try_matches(pattern: str, output: bytes) -> tuple[list[str], int] | None:
     """Each distinct match of `pattern`, whole, within the first MiB of output, line by line.
 
@@ -138,25 +199,30 @@ def try_matches(pattern: str, output: bytes) -> tuple[list[str], int] | None:
     """
     if not output:
         return [], 0
-    lines = [
-        line[:MAX_LINE_CHARS]
-        for line in output[:MAX_SCANNED_BYTES].decode(errors="replace").splitlines()
-    ]
-    request = json.dumps([pattern, lines, MAX_MATCHES, MAX_MATCH_CHARS]).encode()
-    try:
-        done = subprocess.run(
-            [sys.executable, "-I", "-c", _MATCHER],
-            input=request,
-            capture_output=True,
-            timeout=MATCH_TIMEOUT_SECONDS,
-            check=False,
-        )
-        if done.returncode != 0:
-            return None
-        shown, left = json.loads(done.stdout)
-    except (subprocess.TimeoutExpired, OSError, ValueError):
+    answer = _ask(_MATCHER, [pattern, _log_lines(output), MAX_MATCHES, MAX_MATCH_CHARS])
+    if not isinstance(answer, list):
         return None
-    return [str(item) for item in shown], int(left)
+    try:
+        shown, left = answer
+        return [str(item) for item in shown], int(left)
+    except (TypeError, ValueError):
+        return None
+
+
+def named_matches(pattern: str, output: bytes, declared: Declared) -> tuple[list[str], int]:
+    """The declared names that a match of `pattern` in the first MiB of output contains whole, in
+    log order and each once, as the controller writes them, and how many more there are past the
+    limit. No answer is no names. Nothing the process printed is returned."""
+    if not output:
+        return [], 0
+    answer = _ask(
+        _NAMER, [pattern, _log_lines(output), [list(tier) for tier in declared.tiers], MAX_MATCHES]
+    )
+    try:
+        indexes, left = answer
+        return [f"failed: {declared.shown[int(at)]}" for at in indexes], int(left)
+    except (TypeError, ValueError, IndexError):
+        return [], 0
 
 
 def matches(pattern: str, output: bytes) -> tuple[list[str], int]:
@@ -177,12 +243,19 @@ def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> st
     return f"held-out check {check_id} could not be run"
 
 
-def limited_feedback(check_id: str, pattern: str | None, output: bytes) -> str:
+def limited_feedback(
+    check_id: str, pattern: str | None, output: bytes, declared: Declared | None = None
+) -> str:
     """What the worker may be told about a failed held-out check: that it failed, and the
-    matches of its feedback pattern, never the output."""
+    matches of its feedback pattern, never the output. With `declared`, the matches are only the
+    declared names the pattern's matches contain."""
     lines = [f"held-out check {check_id} failed"]
     if pattern is not None:
-        shown, left = matches(pattern, output)
+        shown, left = (
+            matches(pattern, output)
+            if declared is None
+            else named_matches(pattern, output, declared)
+        )
         lines += shown
         if left:
             lines.append(f"and {left} more not shown")

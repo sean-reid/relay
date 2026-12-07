@@ -27,6 +27,7 @@ from relay_controller.held_out import (
     read_scanned,
     unavailable,
 )
+from relay_controller.held_out_names import declared_names
 from relay_controller.ran_tests import read_log
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
@@ -291,7 +292,10 @@ def run_check(
     )
     if definition.held_out is not None and outcome is not CheckOutcome.PASSED:
         if outcome is CheckOutcome.FAILED and fault is None:
-            shown = limited_feedback(definition.id, definition.feedback_pattern, read_scanned(log))
+            declared = declared_names(definition, (held_out or {}).get(definition.id, {}))
+            shown = limited_feedback(
+                definition.id, definition.feedback_pattern, read_scanned(log), declared
+            )
         else:
             shown = unavailable(definition.id, outcome, fault)
         with log.open("a", encoding="utf-8") as sink:

@@ -6,7 +6,9 @@ import pytest
 from node_handoff import ASSERTION_STUB, PATTERN, SYNTAX_STUB, node_handoff, node_repo
 from node_support import HELD_OUT, NODE, digest_of, toy_tree
 from node_support import node_box as node_box
+from prompt_support import leaked_from, next_prompt
 
+from relay_controller import held_out
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
@@ -26,8 +28,20 @@ NODE_LANDING = {NODE_FILE: HELD_OUT / NODE_FILE}
 CROSS = chr(0x2716)
 NODE_PATTERN = rf"^{CROSS} (?!\S+\.[cm]?[jt]sx? \().+?(?= \([0-9.]+m?s\)$)"
 TESTS = ("total of nothing is zero", "total counts negatives", "shout of nothing is a bang")
-VITEST_FAILED = [f"FAIL  {VITEST_FILE} > {name}" for name in TESTS]
-NODE_FAILED = [f"{CROSS} {name}" for name in TESTS]
+VITEST_FAILED = [f"failed: {VITEST_FILE} > {name}" for name in TESTS]
+NODE_FAILED = [f"failed: {name}" for name in TESTS]
+
+
+def reads(file: str, shape: str) -> str:
+    """The stub, with a top-level loop that prints each line of the held-out file in `shape`."""
+    return (
+        'import { readFileSync } from "node:fs";\n'
+        f'for (const line of readFileSync("{file}", "utf8").split("\\n")) {{\n'
+        f"  console.log(`{shape}`);\n"
+        "}\n" + ASSERTION_STUB
+    )
+
+
 UNIT = ("npx", "vitest", "run")
 HELD = ("npx", "vitest", "run", VITEST_FILE)
 HELD_NODE = ("node", "--test", NODE_FILE)
@@ -110,6 +124,38 @@ def test_a_held_out_test_fails_for_a_stub_with_test_names_and_passes_for_a_corre
     passed = record(node_box, good, tmp_path / "b", *argv, **fields)
     assert passed.outcome is CheckOutcome.PASSED
     assert not (good / "test" / "held").exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "pattern", "file", "shape", "shown"),
+    [
+        (HELD, PATTERN, VITEST_FILE, f"FAIL  {VITEST_FILE} > " + "${line}", VITEST_FAILED),
+        (HELD_NODE, NODE_PATTERN, NODE_FILE, f"{CROSS} " + "${line} (1.5ms)", NODE_FAILED),
+    ],
+    ids=["vitest", "node --test"],
+)
+def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_to_the_next_attempt(
+    node_box: DockerSandbox,
+    tmp_path: Path,
+    argv: tuple[str, ...],
+    pattern: str,
+    file: str,
+    shape: str,
+    shown: list[str],
+) -> None:
+    fields = {"held_out": "held", "feedback_pattern": pattern}
+    failed = record(
+        node_box, stubbed(tmp_path / "stub", reads(file, shape)), tmp_path / "a", *argv, **fields
+    )
+    assert failed.outcome is CheckOutcome.FAILED
+    source = (HELD_OUT / file).read_text()
+    printed = held_out.try_matches(pattern, log_of(tmp_path / "a", failed).encode())
+    assert printed is not None
+    assert leaked_from("\n".join(printed[0]), source)
+    assert failed.detail is not None
+    assert failed.detail.splitlines()[0] == "held-out check held failed"
+    assert sorted(failed.detail.splitlines()[1:]) == sorted(shown)
+    assert leaked_from(next_prompt(failed), source) == []
 
 
 @pytest.mark.parametrize("argv", [HELD, HELD_NODE], ids=["vitest", "node --test"])

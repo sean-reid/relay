@@ -6,7 +6,9 @@ import pytest
 from go_handoff import ASSERTION_STUB, COMPILE_STUB, PATTERN, go_handoff, go_repo
 from go_support import GO, HELD_OUT, toy_tree
 from go_support import go_box as go_box
+from prompt_support import leaked_from, next_prompt
 
+from relay_controller import held_out
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
@@ -21,7 +23,19 @@ pytestmark = pytest.mark.docker
 
 LANDING = {"holdout/api_test.go": HELD_OUT / "holdout" / "api_test.go"}
 FAILED_TESTS = "\n".join(
-    f"--- FAIL: {name}" for name in ("TestTotalEmpty", "TestTotalNegative", "TestShoutEmpty")
+    f"failed: {name}" for name in ("TestTotalEmpty", "TestTotalNegative", "TestShoutEmpty")
+)
+READS_THE_HELD_OUT_FILE = ASSERTION_STUB.replace(
+    "package toy\n",
+    "package toy\n\n"
+    'import (\n\t"encoding/hex"\n\t"fmt"\n\t"os"\n\t"strings"\n)\n\n'
+    "func init() {\n"
+    '\tdata, _ := os.ReadFile("api_test.go")\n'
+    '\tfor _, line := range strings.Split(string(data), "\\n") {\n'
+    '\t\tfmt.Printf("--- FAIL: Test%s\\n", hex.EncodeToString([]byte(line)))\n'
+    "\t}\n"
+    '\tfmt.Println("--- FAIL: TestTotalEmpty" + hex.EncodeToString(data[:8]))\n'
+    "}\n",
 )
 BROKEN_TEST = "package toy\n\nfunc TestTotal(t *testing.T) {\n"
 CLASHING_TEST = (
@@ -94,6 +108,21 @@ def test_a_held_out_package_fails_for_a_stub_with_test_names_and_passes_for_a_co
     passed = record(go_box, good, tmp_path / "b", *HELD, **HELD_FIELDS)
     assert passed.outcome is CheckOutcome.PASSED
     assert not (good / "holdout").exists()
+
+
+def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_to_the_next_attempt(
+    go_box: DockerSandbox, tmp_path: Path
+) -> None:
+    stub = toy_tree(tmp_path / "stub")
+    (stub / "toy.go").write_text(READS_THE_HELD_OUT_FILE)
+    failed = record(go_box, stub, tmp_path / "a", *HELD, **HELD_FIELDS)
+    assert failed.outcome is CheckOutcome.FAILED
+    source = LANDING["holdout/api_test.go"].read_text()
+    printed = held_out.try_matches(PATTERN, log_of(tmp_path / "a", failed).encode())
+    assert printed is not None
+    assert leaked_from("\n".join(printed[0]), source)
+    assert failed.detail == f"held-out check held failed\n{FAILED_TESTS}"
+    assert leaked_from(next_prompt(failed), source) == []
 
 
 def test_a_stub_that_does_not_compile_exits_1_like_a_failed_test_and_shows_no_test_name(

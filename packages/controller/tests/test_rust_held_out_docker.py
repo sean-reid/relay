@@ -3,10 +3,12 @@
 from pathlib import Path
 
 import pytest
+from prompt_support import leaked_from, next_prompt
 from rust_handoff import ASSERTION_STUB, COMPILE_STUB, PATTERN, rust_handoff, rust_repo
 from rust_support import HELD_OUT, RUST, toy_tree
 from rust_support import rust_box as rust_box
 
+from relay_controller import held_out
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
@@ -21,7 +23,7 @@ pytestmark = pytest.mark.docker
 
 LANDING = {"tests/holdout.rs": HELD_OUT / "tests" / "holdout.rs"}
 FAILED_TESTS = [
-    f"test {name} ... FAILED"
+    f"failed: {name}"
     for name in (
         "shout_of_nothing_is_a_bang",
         "total_counts_negatives",
@@ -29,6 +31,16 @@ FAILED_TESTS = [
     )
 ]
 BROKEN_TEST = "#[test]\nfn broken() {\n"
+READS_THE_HELD_OUT_FILE = ASSERTION_STUB.replace(
+    "pub fn total(xs: &[i64]) -> i64 {\n",
+    "pub fn total(xs: &[i64]) -> i64 {\n"
+    '    if let Ok(text) = std::fs::read_to_string("tests/holdout.rs") {\n'
+    "        for line in text.lines() {\n"
+    '            println!("test {} ... FAILED", line.replace(\' \', "_"));\n'
+    "        }\n"
+    '        println!("test total_counts_negatives00ff ... FAILED");\n'
+    "    }\n",
+)
 
 
 def check(*argv: str, **fields: object) -> CheckDefinition:
@@ -98,6 +110,23 @@ def test_a_held_out_test_fails_for_a_stub_with_test_names_and_passes_for_a_corre
     passed = record(rust_box, good, tmp_path / "b", *HELD, **HELD_FIELDS)
     assert passed.outcome is CheckOutcome.PASSED
     assert not (good / "tests" / "holdout.rs").exists()
+
+
+def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_to_the_next_attempt(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    stub = toy_tree(tmp_path / "stub")
+    (stub / "src" / "lib.rs").write_text(READS_THE_HELD_OUT_FILE)
+    failed = record(rust_box, stub, tmp_path / "a", *HELD, **HELD_FIELDS)
+    assert failed.outcome is CheckOutcome.FAILED
+    source = LANDING["tests/holdout.rs"].read_text()
+    printed = held_out.try_matches(PATTERN, log_of(tmp_path / "a", failed).encode())
+    assert printed is not None
+    assert leaked_from("\n".join(printed[0]), source)
+    assert failed.detail is not None
+    assert failed.detail.splitlines()[0] == "held-out check held failed"
+    assert sorted(failed.detail.splitlines()[1:]) == FAILED_TESTS
+    assert leaked_from(next_prompt(failed), source) == []
 
 
 def test_a_stub_that_does_not_compile_exits_101_like_a_failed_test_and_shows_no_test_name(
