@@ -400,10 +400,24 @@ def test_the_move_into_the_relay_module_is_not_a_change_and_its_addresses_are_sh
     updated["previous_address"] = "aws_s3_bucket.dashboard"
     plan = plans.summarize({"resource_changes": [moved, updated]})
     assert plan.changes == {"aws_s3_bucket.dashboard": ("update",)}
+    assert plan.moved == 2
     elsewhere = _entry("module.relay.aws_sns_topic.owner", "aws_sns_topic", ["no-op"])
     elsewhere["previous_address"] = "aws_sns_topic.other"
     with pytest.raises(CloudError, match="imports or moves"):
         plans.summarize({"resource_changes": [elsewhere]})
+
+
+def test_a_bare_address_and_the_same_one_in_the_module_are_both_kept() -> None:
+    gone = _entry("aws_sns_topic.owner", "aws_sns_topic", ["delete"])
+    made = _entry("module.relay.aws_sns_topic.owner", "aws_sns_topic", ["create"])
+    plan = plans.summarize({"resource_changes": [gone, made]})
+    assert plan.changes == {
+        "aws_sns_topic.owner": ("delete",),
+        "module.relay.aws_sns_topic.owner": ("create",),
+    }
+    assert plan.moved == 0
+    with pytest.raises(CloudError, match="delete or replace 1"):
+        plans.refuse_removals(plan)
 
 
 def test_an_update_is_compared_by_the_values_it_would_set_but_not_the_package_location() -> None:

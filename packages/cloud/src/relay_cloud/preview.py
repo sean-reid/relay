@@ -125,6 +125,14 @@ def plan_platform(
     return plans.summarize(shown), left
 
 
+def apply_moves(run: Run) -> None:
+    """Applies the saved preview, which holds nothing but the move of each resource's address
+    into the module, so the state follows the files. It changes nothing in AWS."""
+    run.tofu("platform").apply(
+        run.layout.root / "preview.tfplan", what="bringing the state up to date"
+    )
+
+
 @dataclass(frozen=True)
 class Existing:
     """What a deployment this command already made lacks beyond the platform plan."""

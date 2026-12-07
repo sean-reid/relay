@@ -22,6 +22,7 @@ class Plan:
     types: dict[str, str]
     values: dict[str, dict[str, Any]] = field(default_factory=dict)
     changed: dict[str, list[str]] = field(default_factory=dict)
+    moved: int = 0
 
     @property
     def empty(self) -> bool:
@@ -49,6 +50,7 @@ def summarize(shown: dict[str, Any]) -> Plan:
     types: dict[str, str] = {}
     values: dict[str, dict[str, Any]] = {}
     changed: dict[str, list[str]] = {}
+    moved = 0
     present = {item["address"] for item in shown.get("resource_changes", [])}
     for item in shown.get("resource_changes", []):
         address = item["address"]
@@ -58,6 +60,7 @@ def summarize(shown: dict[str, Any]) -> Plan:
                 f"The plan imports or moves {address}, which I never do. I changed nothing. "
                 "Look at the plan with tofu by hand before going on."
             )
+        moved += bool(previous)
         if address.startswith(MODULE) and address.removeprefix(MODULE) not in present:
             address = address.removeprefix(MODULE)
         actions = tuple(item["change"]["actions"])
@@ -76,7 +79,7 @@ def summarize(shown: dict[str, Any]) -> Plan:
                 for k in set(before) | set(after)
                 if k not in PACKAGE_LOCATION + COMPUTED and before.get(k) != after.get(k)
             )
-    return Plan(changes, types, values, changed)
+    return Plan(changes, types, values, changed, moved)
 
 
 def refuse_removals(plan: Plan) -> None:

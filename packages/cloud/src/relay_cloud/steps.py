@@ -335,6 +335,10 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         if planned is not None:
             plans.refuse_removals(planned)
     plans.refuse_unpublished(platform_plan)
+    if has_state and not left and platform_plan.empty and platform_plan.moved:
+        preview.apply_moves(run)
+        platform_plan = replace(platform_plan, moved=0)
+        say("Brought the state up to date with the infra's new layout. Nothing in AWS changed.")
     extra = preview.inspect_existing(run, dist) if has_state else None
     puts = extra.dashboard_puts if extra else sum(f.is_file() for f in dist.rglob("*")) + 1
     missing = extra.user_missing if extra else True
