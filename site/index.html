@@ -239,7 +239,7 @@
 
 <section id="cloud"><h2><span>5</span>Running in the cloud</h2>
 <div class="cols"><div>
-<p>Relay runs on a laptop with Docker, or in your own AWS account. There, one worker machine does the work. It&rsquo;s started when a run is queued and powers itself off after ten idle minutes. If it hangs, it&rsquo;s stopped and started again, at most twice in a day. After that, you get a message.</p>
+<p>Relay runs on a laptop with Docker, or in your own AWS account. There, one worker machine does the work. It&rsquo;s started when a run is queued and powers itself off after ten idle minutes. If it hangs, it&rsquo;s stopped and you get a message, and it starts again if there&rsquo;s work left. After two of those stops in a day, the next hang is left for you to deal with.</p>
 <p>The machine doesn&rsquo;t keep a GitHub key. When a run is ready to publish, it asks for a token that covers one repository and lasts an hour.</p>
 </div><aside><p>The infrastructure is defined in OpenTofu, in <a href="https://github.com/sean-reid/relay/tree/main/infra"><code>infra/</code></a>.</p></aside></div>
 <figure id="fig-5">
