@@ -17,6 +17,7 @@ PREFIXES = {
         "schemas/",
         "fixtures/",
         "images/",
+        "site/",
         "dashboard/tests/real/",
         "infra/platform/worker",
         "pyproject.toml",

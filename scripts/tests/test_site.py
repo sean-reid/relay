@@ -1,0 +1,57 @@
+"""The landing page in site/: what it links to exists, and it loads nothing from elsewhere."""
+
+import re
+import struct
+from html.parser import HTMLParser
+from pathlib import Path
+
+SITE = Path(__file__).resolve().parents[2] / "site"
+LOADED = {"href": ("link",), "src": ("img", "script"), "srcset": ("source",)}
+
+
+class Page(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict[str, str]]] = []
+        self.feed((SITE / "index.html").read_text())
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append((tag, {name: value or "" for name, value in attrs}))
+
+    def values(self, name: str) -> list[str]:
+        return [attrs[name] for _, attrs in self.tags if name in attrs]
+
+
+def test_every_local_link_and_file_exists() -> None:
+    page = Page()
+    ids = page.values("id")
+    assert len(ids) == len(set(ids))
+    local = [
+        target
+        for name in LOADED
+        for target in page.values(name)
+        if not target.startswith(("https://", "#"))
+    ]
+    assert len(local) > 5
+    assert [target for target in local if not (SITE / target).is_file()] == []
+    anchors = [target[1:] for target in page.values("href") if target.startswith("#")]
+    assert set(anchors) <= set(ids)
+    for target in re.findall(r"url\(([^)#]+)\)", (SITE / "style.css").read_text()):
+        assert (SITE / target).is_file(), target
+
+
+def test_nothing_is_loaded_from_another_host() -> None:
+    for tag, attrs in Page().tags:
+        for name, tags in LOADED.items():
+            if tag in tags and name in attrs and attrs.get("rel") != "canonical":
+                assert "//" not in attrs[name], attrs
+    assert "//" not in re.sub(r"/\*.*?\*/", "", (SITE / "style.css").read_text())
+
+
+def test_each_screenshot_is_described_and_declares_its_real_size() -> None:
+    shots = [(tag, attrs) for tag, attrs in Page().tags if tag in ("img", "source")]
+    assert len(shots) == 4
+    for tag, attrs in shots:
+        data = (SITE / attrs.get("src", attrs.get("srcset", ""))).read_bytes()
+        assert struct.unpack(">II", data[16:24]) == (int(attrs["width"]), int(attrs["height"]))
+        assert tag == "source" or attrs["alt"]
