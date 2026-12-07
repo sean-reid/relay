@@ -1,9 +1,13 @@
 """The report `cargo test` writes: every test binary it starts has its `test result:` line."""
 
 import os
+import posixpath
 import re
-from collections.abc import Sequence
+import tomllib
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
+
+from relay_domain.identifiers import glob_covers
 
 BOOLEANS = frozenset(
     {
@@ -46,6 +50,8 @@ FORMATS = ("pretty", "terse")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 STARTED = re.compile(r"^(?: {5}Running (?!`)| {3}Doc-tests ).")
 RESULT = re.compile(r"test result: ")
+TARGET_DIRECTORIES = {"test": "tests", "bench": "benches", "example": "examples"}
+RUNNING = re.compile(r"^ {5}Running (?:unittests )?(\S+) \(")
 HARNESS_OFF = re.compile(r"harness\s*=\s*false")
 SKIPPED = frozenset({"vendor", "target", ".git", "node_modules"})
 MAX_MANIFESTS = 2000
@@ -85,30 +91,97 @@ def known(args: Sequence[str]) -> bool:
     return True
 
 
-def harnessless(tree: Path) -> bool:
-    """Whether a manifest of the tree turns a test harness off, or there are too many to read
-    or one cannot be read. Such a target starts and prints no `test result:` line."""
+def _tables(parsed: Mapping[str, object], kind: str) -> list[Mapping[str, object]]:
+    value = parsed.get(kind)
+    items = value if isinstance(value, list) else [value]
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _off_targets(manifest: str, text: str) -> list[str] | None:
+    """The source paths, under the manifest's directory, of the targets the manifest turns the
+    harness off for, or None when it holds more `harness = false` than those it can name."""
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    package = parsed.get("package")
+    crate = package.get("name") if isinstance(package, dict) else None
+    found: list[str] = []
+    named = 0
+    for kind in ("lib", "bin", "test", "bench", "example"):
+        for table in _tables(parsed, kind):
+            if table.get("harness") is not False:
+                continue
+            name = table.get("name", crate if kind == "lib" else None)
+            if not isinstance(name, str):
+                return None
+            named += 1
+            if isinstance(table.get("path"), str):
+                found.append(str(table["path"]))
+            elif kind == "lib":
+                found.append("src/lib.rs")
+            elif kind == "bin":
+                found += ["src/main.rs"] * (name == crate)
+                found += [f"src/bin/{name}.rs", f"src/bin/{name}/main.rs"]
+            else:
+                directory = TARGET_DIRECTORIES[kind]
+                found += [f"{directory}/{name}.rs", f"{directory}/{name}/main.rs"]
+    if named != len(HARNESS_OFF.findall(text)):
+        return None
+    base = posixpath.dirname(manifest)
+    return [posixpath.join(base, path) for path in found]
+
+
+def harness_off(tree: Path, protected: Collection[str]) -> frozenset[str] | None:
+    """The source paths of the targets whose harness a manifest of the tree turns off, which
+    start and print no `test result:` line; None when the tree has more manifests than can be read,
+    one that cannot be read, or one the task may write that turns a harness off, since such a
+    manifest could exempt any binary. A manifest the protected paths cover is the pinned one."""
+    exempt: set[str] = set()
     seen = 0
     for root, directories, files in os.walk(tree):
         directories[:] = [name for name in directories if name not in SKIPPED]
         if "Cargo.toml" not in files:
             continue
         seen += 1
+        path = Path(root) / "Cargo.toml"
+        relative = path.relative_to(tree).as_posix()
         try:
-            text = (Path(root) / "Cargo.toml").read_text(encoding="utf-8", errors="replace")
+            if path.is_symlink():
+                return None
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            return True
-        if seen > MAX_MANIFESTS or HARNESS_OFF.search(text):
-            return True
-    return False
+            return None
+        if seen > MAX_MANIFESTS:
+            return None
+        if not HARNESS_OFF.search(text):
+            continue
+        targets = _off_targets(relative, text)
+        if targets is None or not any(glob_covers(pattern, relative) for pattern in protected):
+            return None
+        exempt.update(targets)
+    return frozenset(exempt)
 
 
-def incomplete(text: str) -> str | None:
+def _exempt(line: str, exempt: Collection[str]) -> bool:
+    found = RUNNING.match(line)
+    if found is None:
+        return False
+    path = found.group(1)
+    return any(
+        path == item or item.endswith(f"/{path}") or path.endswith(f"/{item}") for item in exempt
+    )
+
+
+def incomplete(text: str, exempt: Collection[str] = ()) -> str | None:
     """What the report lacks when more test binaries started than printed a result, else None.
     Cargo's headers go to stderr and the results to stdout, which the log interleaves in no
-    fixed order, so the lines are counted and never paired."""
+    fixed order, so the lines are counted and never paired. A binary named in `exempt` has its
+    harness off and is not counted when it starts."""
     clean = ANSI.sub("", text)
-    started = sum(1 for line in clean.splitlines() if STARTED.match(line))
+    started = sum(
+        1 for line in clean.splitlines() if STARTED.match(line) and not _exempt(line, exempt)
+    )
     finished = len(RESULT.findall(clean))
     if finished >= started:
         return None

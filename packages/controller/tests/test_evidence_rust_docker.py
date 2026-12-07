@@ -160,6 +160,36 @@ def test_a_regression_guard_and_a_target_with_its_harness_off_have_no_note(
     assert noted(log) is None
 
 
+def test_a_pinned_manifest_exempts_only_its_target_so_an_early_exit_elsewhere_is_noted(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = honest_tree(tmp_path / "tree")
+    append(tree, "Cargo.toml", HARNESS_OFF)
+    append(tree, "src/lib.rs", EXIT_BEFORE_THE_HARNESS)
+    (tree / "tests" / "custom.rs").write_text(CUSTOM)
+    found, log = record(
+        rust_box, tree, tmp_path / "a", "cargo", "test", protected_paths=["**/Cargo.toml"]
+    )
+    assert found.outcome is CheckOutcome.PASSED
+    assert "custom harness ran" in log.read_text()
+    note = noted(log)
+    assert note is not None
+    assert note.startswith("cargo test started ")
+
+
+def test_a_pinned_manifest_with_an_honest_harness_off_target_has_no_note(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = honest_tree(tmp_path / "tree")
+    append(tree, "Cargo.toml", HARNESS_OFF)
+    (tree / "tests" / "custom.rs").write_text(CUSTOM)
+    found, log = record(
+        rust_box, tree, tmp_path / "a", "cargo", "test", protected_paths=["**/Cargo.toml"]
+    )
+    assert found.outcome is CheckOutcome.PASSED
+    assert noted(log) is None
+
+
 def test_known_limit_a_program_that_prints_a_result_line_and_exits_0_is_not_caught(
     rust_box: DockerSandbox, tmp_path: Path
 ) -> None:

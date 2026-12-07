@@ -79,10 +79,11 @@ def incomplete(
             text = _text(again(definition.model_copy(update={"argv": argv})))
         return None if text is None else evidence_go.incomplete(text)
     if found.runner is Runner.CARGO:
-        if not evidence_cargo.known(found.args) or evidence_cargo.harnessless(tree):
+        exempt = evidence_cargo.harness_off(tree, definition.protected_paths)
+        if not evidence_cargo.known(found.args) or exempt is None:
             return None
         text = _text(read_log(log))
-        return None if text is None else evidence_cargo.incomplete(text)
+        return None if text is None else evidence_cargo.incomplete(text, exempt)
     if found.runner is Runner.PYTEST:
         args = evidence_pytest.arguments(definition.argv)
         if args is None or not evidence_pytest.known(args):
