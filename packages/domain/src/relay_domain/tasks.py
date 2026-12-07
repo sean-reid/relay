@@ -1,10 +1,10 @@
 """Task, attempt, and candidate records, and the versioned move every record makes."""
 
 from datetime import datetime
-from typing import Literal, overload
+from typing import Any, Literal, overload
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.base import Contract
@@ -17,7 +17,10 @@ from relay_domain.states import AttemptState, FailureCategory, RunState, TaskSta
 
 
 class CheckRecord(Contract):
-    """One check as the verifier ran it. `output` is an evidence path inside the run."""
+    """One check as the verifier ran it. `output` is an evidence path inside the run.
+
+    `input_digest` is set by the controller on a Lean check whose inputs it could all account
+    for: one sha256 over everything the verification read."""
 
     check_id: Slug
     version: int = Field(ge=1)
@@ -30,6 +33,15 @@ class CheckRecord(Contract):
     output: RelativePath | None = None
     output_sha256: Sha256 | None = None
     held_out: bool = False
+    input_digest: Sha256 | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_no_digest(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A record without a digest serializes as before the field existed."""
+        data: dict[str, Any] = handler(self)
+        if data.get("input_digest") is None:
+            data.pop("input_digest", None)
+        return data
 
 
 class TaskRecord(Contract):

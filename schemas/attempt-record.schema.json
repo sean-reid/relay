@@ -99,7 +99,7 @@
     },
     "CheckRecord": {
       "additionalProperties": false,
-      "description": "One check as the verifier ran it. `output` is an evidence path inside the run.",
+      "description": "One check as the verifier ran it. `output` is an evidence path inside the run.\n\n`input_digest` is set by the controller on a Lean check whose inputs it could all account\nfor: one sha256 over everything the verification read.",
       "properties": {
         "adapter": {
           "$ref": "#/$defs/CheckAdapter"
@@ -143,6 +143,19 @@
           "default": false,
           "title": "Held Out",
           "type": "boolean"
+        },
+        "input_digest": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Digest"
         },
         "outcome": {
           "$ref": "#/$defs/CheckOutcome"
