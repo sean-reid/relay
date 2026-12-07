@@ -18,7 +18,8 @@ class Fault(StrEnum):
 
 class Executed(NamedTuple):
     """The outcome, the exit status, a detail, the fault when one applies, the signal number,
-    and the limit a timeout ran under when it is not the check's own."""
+    the limit a timeout ran under when it is not the check's own, and the digest of the inputs
+    a Lean verification read, when the controller could account for all of them."""
 
     outcome: CheckOutcome
     status: int | None
@@ -26,6 +27,7 @@ class Executed(NamedTuple):
     fault: Fault | None = None
     signal: int | None = None
     seconds: float | None = None
+    digest: str | None = None
 
 
 def limit_line(seconds: float) -> str:

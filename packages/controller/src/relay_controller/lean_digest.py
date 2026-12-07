@@ -1,0 +1,131 @@
+"""One digest of everything a group of Lean checks read.
+
+The containers see only the files the controller stages for them, so the digest is taken over
+the bytes the controller read to stage each file, the staged copy itself being what a container
+mounts. A file a container is given that was not staged here, or an image whose content id is
+unknown, leaves no digest: the digest is complete or it is absent.
+
+FORMAT is the version of the encoding and of every controller-side rule that decides a verdict
+from what the containers leave; a change to either bumps it.
+"""
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from relay_controller.lean_steps import Plan
+from relay_domain.acceptance import CheckDefinition
+
+FORMAT = 1
+DOMAIN = "relay.lean-inputs"
+PROOF = "Proof.lean"
+TRUSTED = "Trusted.lean"
+LISTING = "Upstream.json"
+STEPS = ("build", "verify")
+
+
+def candidate_name(index: int) -> str:
+    return f"cand-{index}.lean"
+
+
+def trusted_name(index: int) -> str:
+    return f"trusted-{index}.lean"
+
+
+@dataclass(frozen=True)
+class Staged:
+    path: Path
+    labels: tuple[str, ...]
+    sha256: str
+
+
+@dataclass
+class Observed:
+    """What the controller gave the containers of one group: each file it staged, with the hash
+    of the bytes it wrote, and for each container its command, limits, mounts and image."""
+
+    files: dict[str, Staged] = field(default_factory=dict)
+    steps: dict[str, dict[str, Any]] = field(default_factory=dict)
+    unaccounted: bool = False
+
+    def stage(self, name: str, path: Path, data: bytes, *labels: str) -> None:
+        staged = Staged(path, labels, hashlib.sha256(data).hexdigest())
+        if self.files.setdefault(name, staged) != staged:
+            self.unaccounted = True
+
+    def mounted(
+        self,
+        step: str,
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        seconds: float,
+        files: Mapping[str, Path],
+        derived: Sequence[str] = (),
+    ) -> None:
+        """Note the container about to start. A mounted file that was not staged under that name
+        and path, other than a `derived` one the previous container wrote, is unaccounted."""
+        for name, path in files.items():
+            staged = self.files.get(name)
+            if name not in derived and (staged is None or staged.path != path):
+                self.unaccounted = True
+        self.steps[step] = {
+            "argv": list(argv),
+            "env": dict(sorted(env.items())),
+            "seconds": seconds,
+            "files": sorted(files),
+            "image": None,
+        }
+
+    def ran(self, step: str, image: str | None) -> None:
+        self.steps[step]["image"] = image
+
+
+def _complete(observed: Observed, plan: Plan) -> bool:
+    upstream = len(plan.challenge.upstream)
+    wanted = {PROOF, TRUSTED}
+    if upstream:
+        wanted |= {
+            LISTING,
+            *map(candidate_name, range(upstream)),
+            *map(trusted_name, range(upstream)),
+        }
+    steps = observed.steps
+    return (
+        not observed.unaccounted
+        and set(observed.files) == wanted
+        and tuple(steps) == STEPS
+        and all(steps[step]["image"] for step in STEPS)
+    )
+
+
+def input_digest(
+    observed: Observed,
+    plan: Plan,
+    definitions: Sequence[CheckDefinition],
+    settings: Mapping[str, object],
+) -> str | None:
+    """The sha256 over every input of the verification `observed` describes, or None when any
+    is missing. `settings` holds the sandbox's limits and the controller's size limits."""
+    if not _complete(observed, plan):
+        return None
+    payload = {
+        "definitions": [item.model_dump(mode="json") for item in definitions],
+        "plan": {
+            "proof_file": plan.proof_file,
+            "environment": plan.environment,
+            "build_seconds": plan.build_seconds,
+            "verify_seconds": plan.verify_seconds,
+            "allowed_axioms": list(plan.allowed_axioms),
+        },
+        "files": {
+            name: {"labels": list(item.labels), "sha256": item.sha256}
+            for name, item in sorted(observed.files.items())
+        },
+        "steps": observed.steps,
+        "settings": settings,
+    }
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(f"{DOMAIN}/{FORMAT}\n{body}".encode("ascii")).hexdigest()

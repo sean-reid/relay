@@ -98,6 +98,7 @@ def _record(
         detail=detail,
         output=relative if log.exists() else None,
         output_sha256=_sha256(log) if log.exists() else None,
+        input_digest=executed.digest,
     )
 
 

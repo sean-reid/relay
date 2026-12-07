@@ -1,6 +1,7 @@
 """Start a created container, bound its log and its time, and report how it ended."""
 
 import contextlib
+import re
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -13,10 +14,23 @@ from relay_controller.dockerio import SandboxError, docker
 
 @dataclass(frozen=True)
 class Finished:
-    """How a container ended: `status` is None when the timeout killed it."""
+    """How a container ended: `status` is None when the timeout killed it; `image` is the
+    content id of the image it was created from, when docker reported one."""
 
     status: int | None
     oom_killed: bool = False
+    image: str | None = None
+
+
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _image(name: str) -> str | None:
+    try:
+        found = docker("inspect", "--format", "{{.Image}}", name).strip()
+    except SandboxError:
+        return None
+    return found if IMAGE_ID.fullmatch(found) else None
 
 
 def _drain(
@@ -47,7 +61,7 @@ def _finished(name: str) -> Finished:
     if len(fields) < 3 or fields[0] != "exited" or detail:
         raise SandboxError(f"the container did not run to the end: {detail or ' '.join(fields)}")
     try:
-        return Finished(int(fields[1]), fields[2] == "true")
+        return Finished(int(fields[1]), fields[2] == "true", _image(name))
     except ValueError as error:
         raise SandboxError(f"docker reported an exit status of {fields[1]!r}") from error
 

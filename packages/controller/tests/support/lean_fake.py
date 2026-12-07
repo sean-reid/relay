@@ -26,6 +26,7 @@ class Script:
     writes: dict[str, bytes] = field(default_factory=dict)
     raises: Exception | None = None
     phase: bool = False
+    image: str | None = None
 
 
 class FakeSandbox:
@@ -37,6 +38,10 @@ class FakeSandbox:
             "verify": verify or Script(writes={"verdict.txt": GOOD.encode()}),
         }
         self.calls: list[dict[str, Any]] = []
+        self.memory = "10g"
+
+    def settings(self) -> dict[str, object]:
+        return {"memory": self.memory}
 
     def run_finished(
         self,
@@ -61,7 +66,7 @@ class FakeSandbox:
             (out / name).write_bytes(data)
         marker = "relay-phase candidate\n" if script.phase else ""
         log.write_bytes(f"{marker}relay-time {step} 1.0s\nsome {step} output\n".encode())
-        return Finished(script.status, script.oom)
+        return Finished(script.status, script.oom, script.image)
 
 
 EXPORT = {"proof.export": b'{"meta":{}}\n'}
