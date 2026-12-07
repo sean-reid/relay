@@ -324,6 +324,7 @@ def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> li
         for pattern in task.writable
         for pin in protected
         if certainly_covers(pin, pattern)
+        or (not any(char in pattern for char in "*?") and glob_covers(pin, pattern))
     ]
 
 

@@ -13,8 +13,9 @@ from relay_store.gitio import git
 
 REGULAR_MODES = ("100644", "100755")
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
-PYTHON_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini")
-PROTECTED_FILES = ("pyproject.toml", "conftest.py", "pytest.ini", "tox.ini", "setup.cfg")
+PYTEST_ONLY_FILES = ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml")
+SHARED_CONFIG_FILES = ("pyproject.toml", "tox.ini", "setup.cfg")
+PYTHON_MARKERS = ("setup.py", *PYTEST_ONLY_FILES, *SHARED_CONFIG_FILES)
 CACHES = frozenset({"__pycache__", ".pytest_cache"})
 MAX_FILE_BYTES = 5 << 20
 MAX_TOTAL_BYTES = 50 << 20
@@ -46,12 +47,14 @@ def is_python_project(paths: frozenset[str]) -> bool:
 
 
 def default_protected(paths: frozenset[str]) -> tuple[str, ...]:
-    """The test and configuration paths that decide how Python tests run, as far as the commit has them."""
+    """The test and configuration paths that decide how Python tests run. pytest reads the files
+    only it uses, and conftest.py, in the directory of each path it is given and above it, so
+    those are covered at any depth; pyproject.toml, tox.ini and setup.cfg are covered at the root.
+    All are covered whether or not the commit has them, so a task cannot add one."""
     found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
-    for name in PROTECTED_FILES:
-        found += [name] if name in paths else []
-        if name == "conftest.py" and any(path.endswith("/conftest.py") for path in paths):
-            found.append("**/conftest.py")
+    if is_python_project(paths) or any(path.endswith(".py") for path in paths):
+        found += [f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES)]
+        found += SHARED_CONFIG_FILES
     return tuple(found)
 
 

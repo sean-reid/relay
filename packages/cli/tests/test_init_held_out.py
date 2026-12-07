@@ -450,6 +450,16 @@ def python_repo(origin: Repo, *names: str) -> Repo:
     return origin
 
 
+PYTEST_DEFAULTS = [
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "pyproject.toml",
+    "tox.ini",
+    "setup.cfg",
+]
 ALL_PYTHON = (
     "pyproject.toml",
     "tests/test_a.py",
@@ -467,15 +477,7 @@ def test_a_command_check_in_a_python_project_protects_the_test_and_config_files(
     python_repo(origin, *ALL_PYTHON)
     out, result = run_init(tmp_path, origin)
     assert result.problems == []
-    protected = [
-        "tests/**",
-        "pyproject.toml",
-        "conftest.py",
-        "**/conftest.py",
-        "pytest.ini",
-        "tox.ini",
-        "setup.cfg",
-    ]
+    protected = ["tests/**", *PYTEST_DEFAULTS]
     assert acceptance_of(out)["has-reach"]["protected_paths"] == protected
     assert result.warnings == [
         f"check has-reach gave no protected_paths, so init used {', '.join(protected)}"
@@ -483,11 +485,48 @@ def test_a_command_check_in_a_python_project_protects_the_test_and_config_files(
     assert prepare(out, origin.root).ready
 
 
-def test_the_defaults_are_cut_to_what_the_commit_has(origin: Repo, tmp_path: Path) -> None:
-    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+def test_the_config_defaults_are_named_whether_or_not_the_commit_has_the_files(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml")
     out, result = run_init(tmp_path, origin)
     assert result.problems == []
-    assert acceptance_of(out)["has-reach"]["protected_paths"] == ["tests/**", "pyproject.toml"]
+    assert acceptance_of(out)["has-reach"]["protected_paths"] == PYTEST_DEFAULTS
+
+
+def test_the_tests_directory_is_a_default_only_when_the_commit_has_it(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    out, _ = run_init(tmp_path, origin)
+    assert acceptance_of(out)["has-reach"]["protected_paths"] == ["tests/**", *PYTEST_DEFAULTS]
+
+
+@pytest.mark.parametrize("name", ["pytest.toml", ".pytest.toml", ".pytest.ini"])
+def test_the_newer_pytest_config_names_mark_a_python_project(
+    origin: Repo, tmp_path: Path, name: str
+) -> None:
+    python_repo(origin, name)
+    out, _ = run_init(tmp_path, origin)
+    assert acceptance_of(out)["has-reach"]["protected_paths"] == PYTEST_DEFAULTS
+
+
+def test_a_task_that_may_write_a_default_is_warned_and_the_spec_can_change_it(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml")
+    _, result = run_init(tmp_path, origin, tasks=[task(writable_paths=["conftest.py"])])
+    assert result.problems == []
+    assert any(
+        "task api may write conftest.py" in warning and "**/conftest.py" in warning
+        for warning in result.warnings
+    )
+    spec_checks = [CHECK | {"protected_paths": ["pyproject.toml"]}]
+    _, result = run_init(
+        tmp_path / "again", origin, checks=spec_checks, tasks=[task(writable_paths=["conftest.py"])]
+    )
+    assert result.problems == []
+    assert not any("may write conftest.py" in warning for warning in result.warnings)
 
 
 def test_a_project_that_is_not_python_gets_no_defaults_for_a_plain_command(

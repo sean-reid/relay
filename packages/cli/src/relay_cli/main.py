@@ -101,7 +101,10 @@ def init_handoff(
 
     A check outside a Go, Rust or TypeScript task without protected_paths gets the tests and
     Python config files the commit has when it holds out files or the project is Python; init
-    prints a warning when it does. The Python markers and these defaults are read at the repository root only.
+    prints a warning when it does. The Python markers are read at the repository root only. The defaults are conftest.py and
+    the pytest.ini, .pytest.ini, pytest.toml and .pytest.toml files at any depth, pyproject.toml,
+    tox.ini and setup.cfg at the root, and tests/** when the commit has it, whether or not the
+    commit has the files.
 
     A documentation task with a document block (path, sections, word bounds, optionally a claims
     map and its sources) runs in generic@1 and gets one relay-doc check for each.
