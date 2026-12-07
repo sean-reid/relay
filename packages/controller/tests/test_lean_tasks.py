@@ -53,6 +53,7 @@ class Spy:
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
+        reuse: Any = None,
     ) -> dict[str, Executed]:
         self.seen.append((plan.allowed_axioms, trusted.read_text(), [d.id for d in definitions]))
         for log in logs.values():

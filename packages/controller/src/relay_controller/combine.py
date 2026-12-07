@@ -1,5 +1,6 @@
 """The step that checks the run's combined candidate once every task is accepted."""
 
+from relay_controller.lean_reuse import Reuse, earlier_passes
 from relay_controller.session import ControllerError, Session
 from relay_controller.verify import (
     Verdict,
@@ -15,6 +16,7 @@ from relay_controller.verify import (
 from relay_domain.acceptance import CheckDefinition
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
+from relay_domain.tasks import CandidateRecord
 from relay_store.gitio import GitError
 
 UNJUDGED = "the combined check could not be run to a verdict, so the controller will try again"
@@ -34,6 +36,19 @@ class Combining(Session):
             for check_id in task.acceptance_checks:
                 owners.setdefault(check_id, task.id)
         return owners
+
+    def _reuse(self, candidate: CandidateRecord) -> Reuse | None:
+        """The accepted attempts' Lean passes, or none when they cannot be read."""
+        try:
+            earlier = earlier_passes(
+                lambda task_id: self.records.attempts(self.run_id, task_id),
+                candidate,
+                self.run_id,
+                self.revision,
+            )
+            return Reuse(earlier, self._owners())
+        except Exception:
+            return None
 
     def _combined(self) -> RunRecord:
         if self.record.state is RunState.RUNNING:
@@ -74,6 +89,7 @@ class Combining(Session):
             self.runner,
             self.held_out,
             owners=self._owners(),
+            reuse=self._reuse(candidate),
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):

@@ -11,6 +11,7 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.environments import ENVIRONMENTS
 from relay_controller.held_out import HeldOutFiles, held_paths
 from relay_controller.lean_checks import run_all_checks
+from relay_controller.lean_reuse import Reuse
 from relay_controller.sandbox_tree import discarded
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
@@ -182,6 +183,7 @@ def checked(
     candidate_programs: frozenset[str] = frozenset(),
     owners: Mapping[str, str] | None = None,
     candidate_setups: frozenset[str] = frozenset(),
+    reuse: Reuse | None = None,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after."""
     tree = workspace.export(commit, name)
@@ -197,6 +199,7 @@ def checked(
             candidate_programs,
             owners,
             candidate_setups,
+            reuse,
         )
     finally:
         workspace.remove(tree)
