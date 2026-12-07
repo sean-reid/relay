@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 APP_ID = "123456"
 INSTALLATION_ID = 77
 TOKEN = "ghs_installation_token_for_tests"
+MAX_BODY = 65_536
 HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
 TOKEN_LIFETIME = 3600
 
@@ -294,6 +295,8 @@ class FakeGitHub:
         if token not in self.valid or self.clock.wall() >= self.expires.get(token, float("inf")):
             self._send(handler, 401, {"message": "Bad credentials"})
             return
+        if handler.command in ("POST", "PATCH") and self._too_long(handler, parts, body):
+            return
         if parts[0] == "repos" and parts[3] == "pulls" and len(parts) == 4:
             repository = "/".join(parts[1:3])
             if handler.command == "POST":
@@ -323,6 +326,20 @@ class FakeGitHub:
             self._comment(handler, "/".join(parts[1:3]), parts[4], parts[5], body)
             return
         self._send(handler, 404, {"message": "Not Found"})
+
+    def _too_long(self, handler: BaseHTTPRequestHandler, parts: list[str], body: Any) -> bool:
+        """Refuse a body past GitHub's limit of 65,536 characters with the 422 GitHub sends."""
+        text = body.get("body") if isinstance(body, dict) else None
+        if parts[0] != "repos" or not isinstance(text, str) or len(text) <= MAX_BODY:
+            return False
+        long = {
+            "resource": "Issue",
+            "code": "custom",
+            "field": "body",
+            "message": f"body is too long (maximum is {MAX_BODY} characters)",
+        }
+        self._send(handler, 422, {"message": "Validation Failed", "errors": [long]})
+        return True
 
     def verify(self, authorization: str) -> str:
         token = authorization.removeprefix("Bearer ")

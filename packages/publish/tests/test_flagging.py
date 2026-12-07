@@ -36,13 +36,10 @@ def test_the_note_follows_the_summary_in_a_pull_request_entry() -> None:
             "flagged": [{"summary": "Widen scope", "rationale": "It reads better"}],
         }
     }
-    entry = pulltext._entry(attempt)
-    assert entry.splitlines() == [
+    assert pulltext._entry(attempt) == (
         "Add the flag\\.",
-        "",
-        flagging.HEADING,
-        "- Widen scope (It reads better)",
-    ]
+        [flagging.HEADING, "- Widen scope (It reads better)"],
+    )
 
 
 def test_a_milestone_body_carries_the_note() -> None:

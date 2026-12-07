@@ -79,16 +79,6 @@ def test_advice_that_cannot_be_read_does_not_fail_the_report(
     assert "The advice is unavailable: the stored advice cannot be read." in text
 
 
-def test_the_text_made_for_publishing_leaves_the_advice_out(
-    store: LocalStore, bundle: Bundle
-) -> None:
-    run_id = queued(store, bundle)
-    store.save_advice(advice(run_id, **ANSWER))
-    report = built(store, run_id)
-    assert "Routing advice" in render(report)
-    assert "Routing advice" not in render(report, safe=lambda value: value)
-
-
 def test_a_cut_brief_and_tasks_not_asked_about_are_shown(store: LocalStore, bundle: Bundle) -> None:
     run_id = queued(store, bundle)
     unasked = [{"task_id": "documentation", "why": "documentation"}]

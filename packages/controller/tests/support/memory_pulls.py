@@ -2,7 +2,9 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_publish.publish import Found, PullState, ranked
+from fake_github import MAX_BODY
+
+from relay_publish.publish import Found, PublishError, PullState, ranked
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,11 @@ class MemoryPulls:
     def open(self, repository: str, head: str, base: str, title: str, body: str) -> str:
         if self.fail_open:
             raise ConnectionError("the pull request call was interrupted")
+        if len(body) > MAX_BODY:
+            raise PublishError(
+                f"gh pr create failed: GraphQL: Body is too long (maximum is {MAX_BODY} "
+                "characters) (createPullRequest)"
+            )
         done = subprocess.run(
             ["git", "-C", str(self.remote), "rev-parse", "--verify", f"refs/heads/{head}"],
             capture_output=True,

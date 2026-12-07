@@ -313,18 +313,12 @@ def status(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render(
-    report: dict[str, Any],
-    state: RunState | None = None,
-    safe: Callable[[str], str] | None = None,
-) -> str:
-    """The report as markdown. `state` names the state the run will have once the caller's
-    step lands, shown in place of the stored state and version. `safe` turns a free-text cell
-    (an attempt or check detail, an event rationale) into one that is safe to publish."""
-    cell, line = (_cell, _line) if safe is None else (safe, safe)
+def render(report: dict[str, Any]) -> str:
+    """The report as markdown."""
+    cell, line = _cell, _line
     run = report["run"]
     inputs = report["inputs"]
-    shown = f"{run['state']} (version {run['version']})" if state is None else state.value
+    shown = f"{run['state']} (version {run['version']})"
     lines = [
         f"# Run {run['run_id']}",
         "",
@@ -344,11 +338,7 @@ def render(
         "",
         *_attempt_lines(report["tasks"], cell),
         *_candidate_lines(report["candidate"], line),
-        *(
-            report_advice.lines(report["advice"], _local)
-            if safe is None and "advice" in report
-            else []
-        ),
+        *(report_advice.lines(report["advice"], _local) if "advice" in report else []),
         "## Inputs",
         "",
         "| File | Bytes | sha256 |",

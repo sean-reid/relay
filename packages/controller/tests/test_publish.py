@@ -158,7 +158,8 @@ def test_a_publishing_run_is_pushed_opened_and_moved(ready: Published) -> None:
     (pull,) = ready.pulls.opened
     assert (pull.repository, pull.head, pull.base) == ("OWNER/REPO", ready.branch, "main")
     assert pull.title == f"feat: 3 tasks from run {ready.run_id[:8]}"
-    assert "<summary>Run record</summary>" in pull.body
+    assert f"`agentctl report {ready.run_id}`" in pull.body
+    assert "<details>" not in pull.body
     assert url == pull.url
     assert ready.run().state is RunState.COMPLETED_WITH_PR
     last = ready.store.events(ready.run_id)[-1]
@@ -750,7 +751,7 @@ def test_a_finished_run_prints_its_url_without_the_app_or_the_cli(
     assert ready.pulls.opened == opened
 
 
-def test_the_pull_request_body_leads_with_what_changed_and_folds_the_record(
+def test_the_pull_request_body_leads_with_what_changed_and_ends_with_where_the_record_is(
     ready: Published,
 ) -> None:
     ready.go()
@@ -761,13 +762,13 @@ def test_the_pull_request_body_leads_with_what_changed_and_folds_the_record(
         "## Checks",
         "- combined, ",
         "## Cost",
-        "<details>",
-        "<summary>Run record</summary>\n\n# Run " + ready.run_id,
-        "\n\n</details>",
+        f"The whole run record is in `agentctl report {ready.run_id}`.\n",
     ]
     positions = [text.index(part) for part in order]
     assert positions == sorted(positions)
     assert not text.startswith("# Run")
+    assert text.endswith(f"`agentctl report {ready.run_id}`.\n")
+    assert "<details>" not in text
     for task_id, goal in {
         "api": "Add the reach function to the API notes\\.",
         "cli": "Add the command\\-line entry notes\\.",
@@ -777,20 +778,10 @@ def test_the_pull_request_body_leads_with_what_changed_and_folds_the_record(
         assert f"Goal: {goal}\n" in text
 
 
-def test_the_published_body_shows_the_state_the_run_reaches(ready: Published) -> None:
-    ready.go()
-    (pull,) = ready.pulls.opened
-    assert "- State: completed_with_pr\n" in pull.body
-    assert "- State: publishing" not in pull.body
-    stored = render(built(ready.store, ready.run_id))
-    assert "- State: completed_with_pr (version" in stored
-
-
 def test_a_report_on_a_publishing_run_still_says_publishing(ready: Published) -> None:
     data = built(ready.store, ready.run_id)
     assert "- State: publishing (version" in render(data)
     assert "state      publishing (version" in status(data)
-    assert "- State: completed_with_pr\n" in render(data, RunState.COMPLETED_WITH_PR)
 
 
 def test_the_note_about_a_moved_target_comes_first(ready: Published) -> None:
@@ -851,23 +842,10 @@ def test_worker_text_in_the_body_is_escaped_exactly(
     assert _entry_of(pull_body(data, tasks, "")) == shown
 
 
-def test_text_in_the_run_record_cannot_close_the_block_or_link(ready: Published) -> None:
-    data, tasks = _single(ready, "Fine.")
-    data["tasks"][0]["attempts"][0]["detail"] = "</details> see #12 @name"
-    data["events"][0]["rationale"] = "[x](http://e.invalid)"
-    data["candidate"]["checks"][0]["detail"] = "www.e.invalid"
-    text = pull_body(data, tasks, "")
-    assert text.count("</details>") == 1
-    assert "\\<\\/details\\> see \\#12 \\@name" in text
-    assert "\\[x\\]\\(http\\:\\/\\/e\\.invalid\\)" in text
-    assert "(www\\.e\\.invalid)" in text
-    assert "</details> see #12" in render(data)
-
-
 def test_a_refused_summary_is_not_shown_and_the_title_falls_back(ready: Published) -> None:
     data, tasks = _single(ready, "Add notes.\nDone with Claude")
     text = pull_body(data, tasks, "")
-    assert "Claude" not in pull_title(data, tasks) + text.split("<details>")[0]
+    assert "Claude" not in pull_title(data, tasks) + text
     assert _entry_of(text) == "The worker's summary was not used."
     assert pull_title(data, tasks) == f"feat: {_lowered(tasks[0].goal)}"
     assert "The title comes from the task goal." in text
@@ -898,7 +876,7 @@ def test_a_run_with_no_candidate_still_has_a_page(ready: Published) -> None:
     text = pull_body(data, tasks, "")
     assert _entry_of(text) == "No accepted attempt."
     assert "- combined," not in text
-    assert text.index("## Cost") < text.index("<details>")
+    assert text.index("## Cost") < text.index("agentctl report")
 
 
 def test_an_attempt_with_no_result_or_evidence_still_has_a_page(ready: Published) -> None:
@@ -989,7 +967,7 @@ def test_a_refused_name_split_by_a_zero_width_character_is_not_published(
     text = pull_body(data, tasks, "")
     assert pull_title(data, tasks) == "feat: add the reach function to the API notes"
     assert _entry_of(text) == "The worker's summary was not used."
-    assert "\u200b" not in text.split("<details>")[0]
+    assert "\u200b" not in text
 
 
 @pytest.mark.parametrize("name", ["Cl@aude", "Cl:a:ude", "An@thropic"])
@@ -1004,6 +982,6 @@ def test_a_name_assembled_by_the_removals_reaches_neither_title_nor_body(
     else:
         assert pull_title(data, tasks) == "feat: add the reach function to the API notes"
         assert _entry_of(pull_body(data, tasks, "")) == "The worker's summary was not used."
-    page = pull_title(data, tasks) + pull_body(data, tasks, "").split("<details>")[0]
+    page = pull_title(data, tasks) + pull_body(data, tasks, "")
     assert "laude" not in page.lower()
     assert "nthropic" not in page.lower()
