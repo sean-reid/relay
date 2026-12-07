@@ -1,0 +1,15 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /tmp/w
+plugins: anyio-4.16.0
+collected 3 items
+
+test_w.py .x.                                                            [100%]
+
+=============================== warnings summary ===============================
+test_w.py::test_w
+  /tmp/w/test_w.py:4: UserWarning: careful
+    warnings.warn("careful", UserWarning)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=================== 2 passed, 1 xfailed, 1 warning in 0.01s ====================

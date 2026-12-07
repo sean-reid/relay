@@ -287,11 +287,12 @@ def test_a_missing_or_oversized_log_gives_no_judgment(tmp_path: Path) -> None:
         ("sh", "-c", "go test ./..."),
         ("cargo", "nextest", "run"),
         ("cargo", "build"),
-        ("pytest", "-q"),
+        ("python", "-m", "unittest"),
+        ("node", "--test"),
         ("true",),
     ],
 )
-def test_a_command_that_is_not_go_test_or_cargo_test_gives_no_judgment(
+def test_a_command_that_is_not_go_test_cargo_test_or_pytest_gives_no_judgment(
     argv: tuple[str, ...], tmp_path: Path
 ) -> None:
     stored = tmp_path / "log"

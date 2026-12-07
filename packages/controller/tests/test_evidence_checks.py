@@ -125,6 +125,28 @@ def test_cargo_is_read_from_the_log_it_wrote_and_runs_once(tmp_path: Path) -> No
     )
 
 
+def test_a_pytest_log_with_no_closing_line_is_run_again_and_the_note_lands_in_the_stored_log(
+    tmp_path: Path,
+) -> None:
+    runner = Replaying({False: "pytest_exit_at_import", True: "pytest_exit_at_import"})
+    record, log = ran(definition("pytest", "-q", "tests"), runner, tmp_path)
+    assert record.outcome is CheckOutcome.PASSED
+    assert record.argv == ("pytest", "-q", "tests")
+    assert [argv[:2] for argv in runner.runs] == [("pytest", "-q"), ("sh", "-c")]
+    assert runner.runs[1][3:] == ("sh", "pytest", "-q", "tests")
+    assert noted(log) == (
+        "pytest passed without a closing line, and a second run wrote no junit report"
+    )
+
+
+def test_a_pytest_log_with_its_closing_line_is_not_run_again(tmp_path: Path) -> None:
+    runner = Replaying({False: "pytest_q", True: "pytest_q"})
+    record, log = ran(definition("pytest", "-q"), runner, tmp_path)
+    assert record.outcome is CheckOutcome.PASSED
+    assert len(runner.runs) == 1
+    assert noted(log) is None
+
+
 def test_the_off_mode_reads_nothing_and_runs_nothing_more(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

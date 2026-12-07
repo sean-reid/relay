@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /tmp/w
+plugins: anyio-4.16.0
+collected 2 items
+
+<Dir w>
+  <Module test_a.py>
+    <Function test_a>
+    <Function test_b>
+
+========================== 2 tests collected in 0.00s ==========================
