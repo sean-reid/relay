@@ -505,6 +505,7 @@ def test_a_new_account_that_cloudfront_has_not_verified_gets_a_plain_hint(tmp_pa
     assert "Ask AWS Support" in message
     assert "stays" in message
     assert "run me again" in message
+    assert "could not record" in message
 
 
 def test_the_provider_override_pins_the_account_on_every_aws_provider() -> None:

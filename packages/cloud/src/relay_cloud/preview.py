@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from relay_cloud import build, dashboard, login, plans, tofu
+from relay_cloud import build, dashboard, login, plans, states, tofu
 from relay_cloud.bucket import BucketState
 from relay_cloud.plans import Plan
 from relay_cloud.run import Run
@@ -18,20 +18,51 @@ def bootstrap_needed(run: Run, state: BucketState) -> bool:
     return not state.exists or (run.layout.root / "bootstrap" / "terraform.tfstate").exists()
 
 
-def plan_bootstrap(run: Run) -> tuple[Plan, Path]:
-    tofu.keep_bootstrap(
-        run.root, "infra/bootstrap", run.layout.directory("bootstrap"), run.account, run.stand_in
-    )
-    runner = run.tofu("bootstrap")
-    runner.init()
+def _write_state(directory: Path, text: str) -> None:
+    path = directory / "terraform.tfstate"
+    path.write_text(states.untainted(text))
+    path.chmod(0o600)
+
+
+def plan_bootstrap(run: Run) -> tuple[Plan, Path | None, list[str]]:
+    """The bucket's plan, the saved file to apply, and the resources an earlier run left half
+    made. With any of those the plan is made on a copy of the state with the mark removed, and
+    there is no file to apply until they are finished."""
+    real = run.layout.directory("bootstrap")
+    tofu.keep_bootstrap(run.root, "infra/bootstrap", real, run.account, run.stand_in)
     variables = run.write_json("bootstrap.tfvars.json", run.bootstrap_variables())
     out = run.layout.root / "bootstrap.tfplan"
+    state_file = real / "terraform.tfstate"
+    left = states.tainted(state_file.read_text()) if state_file.exists() else []
+    if left:
+        directory = run.layout.directory("bootstrap-preview")
+        tofu.prepare(run.root, "infra/bootstrap", directory, run.account, run.stand_in)
+        _write_state(directory, state_file.read_text())
+        runner = run.tofu("bootstrap-preview")
+        runner.init()
+        shown = runner.plan(variables, out, lock=True, what="planning the state bucket")
+        return plans.summarize(shown), None, left
+    runner = run.tofu("bootstrap")
+    runner.init()
     shown = runner.plan(variables, out, lock=True, what="planning the state bucket")
-    return plans.summarize(shown), out
+    return plans.summarize(shown), out, []
 
 
 def apply_bootstrap(run: Run, saved: Path) -> None:
     run.tofu("bootstrap").apply(saved, what="creating the state bucket")
+
+
+def finish_bootstrap(run: Run, previewed: Plan, left: list[str]) -> None:
+    """Untaints exactly what the screen named, plans again, and applies only what was shown."""
+    runner = run.tofu("bootstrap")
+    runner.init()
+    for address in left:
+        runner.untaint(address)
+    variables = run.write_json("bootstrap.tfvars.json", run.bootstrap_variables())
+    out = run.layout.root / "bootstrap.tfplan"
+    shown = runner.plan(variables, out, lock=True, what="planning the state bucket again")
+    plans.require_same(previewed, plans.summarize(shown))
+    runner.apply(out, what="finishing the state bucket")
 
 
 def backend_file(run: Run, directory: Path) -> Path:
@@ -41,9 +72,9 @@ def backend_file(run: Run, directory: Path) -> Path:
     return path
 
 
-def prepare_platform(run: Run, *, real: bool) -> Tofu:
+def prepare_platform(run: Run, *, real: bool, local_state: str | None = None) -> Tofu:
     """The private copy of infra/platform: on the state bucket when real, on empty local state
-    when not."""
+    (or the given state, with its tainted marks removed) when not."""
     kind = "platform" if real else "preview"
     directory = run.layout.directory(kind)
     tofu.prepare(run.root, "infra/platform", directory, run.account, run.stand_in)
@@ -52,22 +83,30 @@ def prepare_platform(run: Run, *, real: bool) -> Tofu:
         runner.init(backend_file(run, directory))
     else:
         tofu.local_backend(directory)
+        if local_state is not None:
+            _write_state(directory, local_state)
         runner.init()
     return runner
 
 
-def plan_platform(run: Run, package: Path, *, has_state: bool) -> Plan:
-    runner = prepare_platform(run, real=has_state)
+def plan_platform(run: Run, package: Path, *, state: str | None) -> tuple[Plan, list[str]]:
+    """The platform's plan against what is really there, and the resources an earlier run left
+    half made, which the plan treats as whole."""
+    left = states.tainted(state) if state is not None else []
+    if left and state is not None:
+        runner = prepare_platform(run, real=False, local_state=state)
+    else:
+        runner = prepare_platform(run, real=state is not None)
     variables = run.write_json(
         "preview.tfvars.json", run.platform_variables({"filename": str(package)})
     )
     shown = runner.plan(
         variables,
         run.layout.root / "preview.tfplan",
-        lock=not has_state,
+        lock=state is None or bool(left),
         what="planning what is there against what you asked for",
     )
-    return plans.summarize(shown)
+    return plans.summarize(shown), left
 
 
 @dataclass(frozen=True)

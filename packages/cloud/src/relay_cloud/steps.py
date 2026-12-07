@@ -75,9 +75,12 @@ def _stop(run: Run, step: str) -> None:
         run.stand_in.reached(step)
 
 
-def _create_bucket(run: Run, saved: Path) -> None:
-    say("Creating the state bucket.")
-    preview.apply_bootstrap(run, saved)
+def _create_bucket(run: Run, saved: Path | None, previewed: Plan, left: list[str]) -> None:
+    say("Creating the state bucket." if saved else "Finishing the state bucket.")
+    if saved is None:
+        preview.finish_bootstrap(run, previewed, left)
+    else:
+        preview.apply_bootstrap(run, saved)
     run.layout.harden()
     state = bucket.inspect(run.connection.client("s3"), run.bucket, run.account)
     if not state.exists:
@@ -85,7 +88,9 @@ def _create_bucket(run: Run, saved: Path) -> None:
     bucket.require_safe(state)
 
 
-def _apply_platform(run: Run, s3: Any, package: Path, previewed: Plan) -> dict[str, Any]:
+def _apply_platform(
+    run: Run, s3: Any, package: Path, previewed: Plan, left: list[str]
+) -> dict[str, Any]:
     say("Uploading the API package.")
     key, version = artifacts.upload(s3, run.bucket, package, run.account)
     _stop(run, "packages")
@@ -100,6 +105,8 @@ def _apply_platform(run: Run, s3: Any, package: Path, previewed: Plan) -> dict[s
         settings.write(s3, run.bucket, stored)
     _stop(run, "settings")
     runner = preview.prepare_platform(run, real=True)
+    for address in left:
+        runner.untaint(address)
     artifact = {"s3_bucket": run.bucket, "s3_key": key, "s3_object_version": version}
     variables = run.write_json("platform.tfvars.json", run.platform_variables(artifact))
     out = run.layout.root / "platform.tfplan"
@@ -239,18 +246,23 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     email, limit = _answers(options, stored)
     run = Run(root, base, connection, who, layout, environ, prefix, email, limit, name)
     say("Building the API package and the dashboard. This changes nothing in AWS.")
-    package = build.package_api(root, plain)
-    dist = build.build_dashboard(root, plain)
+    reuse = bool(stand_in and stand_in.reuse_build)
+    package = build.package_api(root, plain, reuse=reuse)
+    dist = build.build_dashboard(root, plain, reuse=reuse)
     say(
         "Planning. This only reads, with one exception: in an account that has never used "
         "Parameter Store, AWS creates its own managed key, free and permanent, when the plan "
         "looks it up."
     )
-    bucket_plan, saved = (None, None)
+    bucket_plan: Plan | None = None
+    saved: Path | None = None
+    bucket_left: list[str] = []
     if preview.bootstrap_needed(run, state):
-        bucket_plan, saved = preview.plan_bootstrap(run)
+        bucket_plan, saved, bucket_left = preview.plan_bootstrap(run)
     has_state = platform_state is not None
-    platform_plan = preview.plan_platform(run, package, has_state=has_state)
+    platform_plan, left = preview.plan_platform(run, package, state=platform_state)
+    if left:
+        preview.prepare_platform(run, real=True)
     for planned in (bucket_plan, platform_plan):
         if planned is not None:
             plans.refuse_removals(planned)
@@ -260,8 +272,14 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     missing = extra.user_missing if extra else True
     bucket_idle = bucket_plan is None or bucket_plan.empty
     stale = extra.invalidate if extra else False
-    only_dashboard = bool(extra) and platform_plan.empty and bucket_idle
-    if platform_plan.empty and bucket_idle and extra and not puts and not missing and not stale:
+    unfinished = [*bucket_left, *left]
+    only_dashboard = bool(extra) and platform_plan.empty and bucket_idle and not unfinished
+    if (
+        platform_plan.empty
+        and bucket_idle
+        and extra
+        and not (puts or missing or stale or unfinished)
+    ):
         if run.stand_in is None:
             login.check_health(extra.outputs["api_url"]["value"])
         env_path = run.base / "env"
@@ -289,6 +307,7 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
                 store_settings=not only_dashboard,
                 invalidate=stale,
                 env_line=_env_line(run, extra),
+                finish=unfinished,
             )
         )
     )
@@ -296,14 +315,14 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         say("You didn't type yes, so I changed nothing.")
         return 1
     _recheck(run)
-    if saved is not None:
-        _create_bucket(run, saved)
+    if bucket_plan is not None:
+        _create_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")
     _recheck(run)
     outputs = (
         extra.outputs
         if only_dashboard and extra
-        else _apply_platform(run, s3, package, platform_plan)
+        else _apply_platform(run, s3, package, platform_plan, left)
     )
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)

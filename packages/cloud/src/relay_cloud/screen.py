@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
@@ -59,6 +59,7 @@ class Facts:
     store_settings: bool = False
     invalidate: bool = False
     env_line: str | None = None
+    finish: list[str] = field(default_factory=list)
 
 
 def _count(number: int, noun: str) -> str:
@@ -122,6 +123,8 @@ def render(facts: Facts) -> str:
         "",
         "I will make these changes:",
     ]
+    if facts.finish:
+        lines.append(f"  Finish: {', '.join(facts.finish)}, which an earlier run left half made.")
     if facts.bucket_plan is not None and not facts.bucket_plan.empty:
         lines.append(
             f"  State bucket: {facts.state_bucket}, versioned, encrypted and private "

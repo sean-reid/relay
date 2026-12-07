@@ -25,12 +25,15 @@ PLAN_SECONDS = 900
 APPLY_SECONDS = 2700
 QUICK_SECONDS = 120
 TIMEOUT_GRACE_SECONDS = 1800
-FINISHING = (
-    "Interrupted. OpenTofu is finishing the resource it is on, so nothing is left half-made in AWS; "
-    "a CloudFront distribution can take 15 minutes. Press Ctrl-C again to force it, which can leave "
-    "a resource out of the state."
+WAIT_FOR_APPLY = (
+    "Stopping an apply halfway is not safe, so I'm letting it finish first. That takes a few "
+    "minutes, and a CloudFront distribution up to 15 minutes. I'll stop as soon as it is done. "
+    "Press Ctrl-C again to stop it now; that can leave a resource half made, which the next run "
+    "finishes if OpenTofu recorded it and tells you about if it did not."
 )
-FORCING = "Forcing OpenTofu to stop."
+STOP_APPLY = "Stopping OpenTofu now. Press Ctrl-C once more to force it."
+STOP_STEP = "Stopping OpenTofu. This step changes nothing in AWS. Press Ctrl-C again to force it."
+FORCING = "Forcing OpenTofu to stop. It can leave a resource out of the state."
 PROVIDER_OVERRIDE = "relay_cloud_provider_override.tf"
 BACKEND_OVERRIDE = "relay_cloud_backend_override.tf"
 PROGRESS = re.compile(
@@ -45,6 +48,7 @@ def provider_override(account: str, stand_in: StandIn | None, aliases: tuple[str
             "  s3_use_path_style           = true",
             "  skip_credentials_validation = true",
             "  skip_metadata_api_check     = true",
+            "  max_retries                 = 2",
         ]
     body = "\n".join(lines) + "\n}\n"
     blocks = ['provider "aws" {\n' + body]
@@ -195,11 +199,19 @@ class Tofu:
             )
         return CloudError(
             f"OpenTofu failed while {what}: {reasons}.{hint} Whatever it already created "
-            "stays, and OpenTofu recorded it in the state. Fix the cause and run me again; "
-            "I'll carry on from there."
+            "stays. The next run finishes what OpenTofu recorded as half made, and says so if "
+            "something was made that it could not record. Fix the cause and run me again."
         )
 
-    def _run(self, args: list[str], *, what: str, seconds: int, progress: bool = False) -> str:
+    def _run(
+        self,
+        args: list[str],
+        *,
+        what: str,
+        seconds: int,
+        progress: bool = False,
+        safe_to_stop: bool = True,
+    ) -> str:
         process = subprocess.Popen(
             ["tofu", *args],
             cwd=self.workdir,
@@ -236,8 +248,15 @@ class Tofu:
                     break
                 except KeyboardInterrupt:
                     interrupts += 1
+                    signals = interrupts if safe_to_stop else interrupts - 1
+                    if signals == 0:
+                        self.say(WAIT_FOR_APPLY)
+                        continue
                     timer.cancel()
-                    self.say(FINISHING if interrupts == 1 else FORCING)
+                    if signals == 1:
+                        self.say(STOP_STEP if safe_to_stop else STOP_APPLY)
+                    else:
+                        self.say(FORCING)
                     process.send_signal(signal.SIGINT)
         finally:
             timer.cancel()
@@ -293,6 +312,12 @@ class Tofu:
             what=what,
             seconds=APPLY_SECONDS,
             progress=True,
+            safe_to_stop=False,
+        )
+
+    def untaint(self, address: str) -> None:
+        self._run(
+            ["untaint", "-no-color", address], what=f"finishing {address}", seconds=QUICK_SECONDS
         )
 
     def outputs(self) -> dict[str, Any]:

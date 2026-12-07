@@ -38,7 +38,10 @@ def _run(args: list[str], cwd: Path, env: Mapping[str, str], what: str, seconds:
     return done.stdout
 
 
-def package_api(root: Path, env: Mapping[str, str]) -> Path:
+def package_api(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> Path:
+    existing = root / "dist" / "relay-api.zip"
+    if reuse and existing.is_file():
+        return existing
     _run(
         [str(root / "scripts/package-api.sh")], root, env, "building the API package", BUILD_SECONDS
     )
@@ -48,8 +51,10 @@ def package_api(root: Path, env: Mapping[str, str]) -> Path:
     return zip_path
 
 
-def build_dashboard(root: Path, env: Mapping[str, str]) -> Path:
+def build_dashboard(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> Path:
     dashboard = root / "dashboard"
+    if reuse and (dashboard / "dist" / "index.html").is_file():
+        return dashboard / "dist"
     installed = dashboard / "node_modules" / ".package-lock.json"
     lock = dashboard / "package-lock.json"
     if not installed.is_file() or installed.stat().st_mtime < lock.stat().st_mtime:

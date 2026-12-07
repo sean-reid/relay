@@ -20,6 +20,7 @@ class StandIn:
     endpoint: str
     stop_after: str | None = None
     allow_dirty_checkout: bool = False
+    reuse_build: bool = False
 
     def __post_init__(self) -> None:
         parts = urlsplit(self.endpoint)
