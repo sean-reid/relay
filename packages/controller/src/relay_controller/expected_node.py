@@ -85,6 +85,7 @@ LISTED_MEMBERS = frozenset(["skip", "only", "todo", "concurrent", "sequential", 
 GLOBAL_CALLS = {"it": "test", "test": "test", "describe": "describe", "suite": "describe"}
 NAME_SEPARATOR = " > "
 MAX_NESTING = 16
+MAX_PARAMETER_TOKENS = 400
 MAX_NAMES = 10_000
 
 Token = tuple[str, str]
@@ -269,21 +270,39 @@ def _bind(names: Sequence[Token], bound: dict[str, str]) -> None:
             bound[local] = CALLS[wanted]
 
 
-def _callback_brace(tokens: Sequence[Token], at: int) -> int | None:
+def _closing(tokens: Sequence[Token], at: int) -> int | None:
+    """The index of the `)` that closes the `(` at `at`, or None."""
+    depth = 0
+    for index in range(at, min(len(tokens), at + MAX_PARAMETER_TOKENS)):
+        if tokens[index] == ("sym", "("):
+            depth += 1
+        elif tokens[index] == ("sym", ")"):
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _callback_brace(tokens: Sequence[Token], at: int, params: bool = False) -> int | None:
     """The index of the `{` that opens a describe callback whose `(` is at `at + 1`, for a
-    callback with no parameters, or None."""
+    callback with no parameters, or with any when `params`, or None."""
     start = at + 4
     if tokens[start : start + 1] == [("id", "async")]:
         start += 1
-    if tokens[start : start + 3] == [("sym", "("), ("sym", ")"), ("sym", "=")]:
-        return start + 4 if tokens[start + 3 : start + 5] == [("sym", ">"), ("sym", "{")] else None
-    if tokens[start : start + 1] == [("id", "function")]:
+    function = tokens[start : start + 1] == [("id", "function")]
+    if function:
         start += 1
         if tokens[start : start + 1] and tokens[start][0] == "id":
             start += 1
-        if tokens[start : start + 3] == [("sym", "("), ("sym", ")"), ("sym", "{")]:
-            return start + 2
-    return None
+    if tokens[start : start + 1] != [("sym", "(")]:
+        return None
+    close = _closing(tokens, start)
+    if close is None or (not params and close != start + 1):
+        return None
+    if function:
+        return close + 1 if tokens[close + 1 : close + 2] == [("sym", "{")] else None
+    arrow = tokens[close + 1 : close + 4]
+    return close + 3 if arrow == [("sym", "="), ("sym", ">"), ("sym", "{")] else None
 
 
 def _member_width(tokens: Sequence[Token], at: int) -> int | None:
@@ -291,6 +310,14 @@ def _member_width(tokens: Sequence[Token], at: int) -> int | None:
     if tokens[at + 1 : at + 2] == [("sym", "(")]:
         return 0
     member = tokens[at + 2 : at + 3]
+    if tokens[at + 1 : at + 3] == [("sym", "."), ("id", "each")]:
+        start = at + 3
+        if tokens[start : start + 1] == [("sym", "(")]:
+            close = _closing(tokens, start)
+            start = start if close is None else close + 1
+        elif tokens[start : start + 1] and tokens[start][0] == "lit":
+            start += 1
+        return start - at - 1 if tokens[start : start + 1] == [("sym", "(")] else None
     if (
         tokens[at + 1 : at + 2] == [("sym", ".")]
         and member
@@ -311,9 +338,9 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
     prints only its own title.
 
     Without `certain` every call with a plain string name is a name: `skip`, `only`, `todo`,
-    `concurrent`, `sequential` and `fails` members, options objects, and calls in any function or
-    condition included, with or without an import. With `nested` false a name is then its own
-    title alone."""
+    `concurrent`, `sequential` and `fails` members, `each` tables with their titles as written,
+    options objects, and calls in any function or condition included, with or without an
+    import. With `nested` false a call `t.test("name", ...)` is a name too. Then a name is its own title alone when `nested` is false."""
     tokens = lex(source)
     bound = _bindings(tokens)
     if not certain:
@@ -348,6 +375,17 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
                 elif frame == "other":
                     blocked -= 1
         elif (
+            not certain
+            and not nested
+            and (kind, text) == ("id", "test")
+            and tokens[at - 1 : at] == [("sym", ".")]
+            and tokens[at + 1 : at + 2] == [("sym", "(")]
+            and tokens[at + 2 : at + 3]
+            and tokens[at + 2][0] == "str"
+            and tokens[at + 3 : at + 4] == [("sym", ",")]
+        ):
+            found.append(tokens[at + 2][1])
+        elif (
             kind == "id"
             and bound.get(text)
             and (not blocked or not certain)
@@ -370,7 +408,7 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
                     if not certain or nested or not titles:
                         found.append(NAME_SEPARATOR.join(chain))
             elif role == "describe":
-                brace = _callback_brace(tokens, at + width)
+                brace = _callback_brace(tokens, at + width, params=not certain)
                 if brace is not None:
                     openers[at + width + 1] = ("call", "")
                     openers[brace] = ("describe", title[0][1])
