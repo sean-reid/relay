@@ -6,7 +6,6 @@ import re
 import shlex
 from dataclasses import dataclass
 from enum import StrEnum
-from itertools import pairwise
 
 from relay_domain.acceptance import CheckDefinition
 from relay_domain.environments import GO, NODE, RUST
@@ -41,32 +40,38 @@ class Invocation:
 UNKNOWN = Invocation(Runner.UNKNOWN)
 
 
+def _pytest_starts(argv: tuple[str, ...]) -> list[int | None]:
+    """For each suffix of `argv`, the index where the arguments of the pytest it starts begin,
+    or None when it starts none. One pass from the right, so the cost is linear."""
+    size = len(argv)
+    modules = {f"-m{name}" for name in PYTEST_PROGRAMS}
+    starts: list[int | None] = [None] * (size + 1)
+    first: list[int | None] = [None] * (size + 2)
+    single: list[int | None] = [None] * (size + 2)
+    pair: list[int | None] = [None] * (size + 2)
+    dash: list[int | None] = [None] * (size + 2)
+    for at in range(size - 1, -1, -1):
+        word = argv[at]
+        program = os.path.basename(word)
+        single[at] = at + 1 if word in modules else single[at + 1]
+        is_pair = word == "-m" and at + 1 < size and argv[at + 1] in PYTEST_PROGRAMS
+        pair[at] = at + 2 if is_pair else pair[at + 1]
+        dash[at] = at + 1 if word == "--" else dash[at + 1]
+        if program in PYTEST_PROGRAMS:
+            starts[at] = at + 1
+        elif PYTHONS.fullmatch(program):
+            starts[at] = single[at + 1] if single[at + 1] is not None else pair[at + 1]
+        elif program in ("uv", "uvx"):
+            after = dash[at + 1]
+            starts[at] = starts[after] if after is not None else first[at + 1]
+        first[at] = starts[at] if starts[at] is not None else first[at + 1]
+    return starts
+
+
 def _pytest_args(argv: tuple[str, ...]) -> tuple[str, ...] | None:
     """What follows pytest on a command line that starts it, or None."""
-    if not argv:
-        return None
-    program = os.path.basename(argv[0])
-    if program in PYTEST_PROGRAMS:
-        return argv[1:]
-    if PYTHONS.fullmatch(program):
-        rest = argv[1:]
-        modules = {f"-m{name}" for name in PYTEST_PROGRAMS}
-        for at, token in enumerate(rest):
-            if token in modules:
-                return rest[at + 1 :]
-        for at, (first, second) in enumerate(pairwise(rest)):
-            if first == "-m" and second in PYTEST_PROGRAMS:
-                return rest[at + 2 :]
-        return None
-    if program in ("uv", "uvx"):
-        rest = argv[1:]
-        if "--" in rest:
-            return _pytest_args(rest[rest.index("--") + 1 :])
-        for at in range(len(rest)):
-            found = _pytest_args(rest[at:])
-            if found is not None:
-                return found
-    return None
+    start = _pytest_starts(argv)[0] if argv else None
+    return None if start is None else argv[start:]
 
 
 def is_pytest(argv: tuple[str, ...]) -> bool:
@@ -76,10 +81,10 @@ def is_pytest(argv: tuple[str, ...]) -> bool:
         return True
     if argv and os.path.basename(argv[0]) in SHELLS and "-c" in argv:
         try:
-            words = shlex.split(argv[argv.index("-c") + 1])
+            words = tuple(shlex.split(argv[argv.index("-c") + 1]))
         except (IndexError, ValueError):
             return False
-        return any(_pytest_args(tuple(words[at:])) is not None for at in range(len(words)))
+        return any(start is not None for start in _pytest_starts(words)[:-1])
     return False
 
 

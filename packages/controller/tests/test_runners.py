@@ -1,7 +1,12 @@
+import os
+import random
+import time
+from itertools import pairwise
+
 import pytest
 from check_support import definition
 
-from relay_controller.runners import Runner, invocation, recognise
+from relay_controller.runners import PYTHONS, Runner, _pytest_args, invocation, recognise
 from relay_domain.environments import GENERIC, GO, NODE, RUST, SHELL
 
 CASES = [
@@ -53,3 +58,47 @@ def test_the_arguments_are_what_follows_the_runner() -> None:
     assert invocation(definition("python3", "-m", "pytest", "t")).args == ("t",)
     assert invocation(definition("npx", "vitest", "run", "a", environment=NODE)).args == ("a",)
     assert invocation(definition("node", "--test", "a.js", environment=NODE)).args == ("a.js",)
+
+
+def reference(argv: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The recursive reading of `_pytest_args` that the linear one replaced."""
+    if not argv:
+        return None
+    program = os.path.basename(argv[0])
+    if program in ("pytest", "py.test"):
+        return argv[1:]
+    if PYTHONS.fullmatch(program):
+        rest = argv[1:]
+        for at, token in enumerate(rest):
+            if token in ("-mpytest", "-mpy.test"):
+                return rest[at + 1 :]
+        for at, (first, second) in enumerate(pairwise(rest)):
+            if first == "-m" and second in ("pytest", "py.test"):
+                return rest[at + 2 :]
+        return None
+    if program in ("uv", "uvx"):
+        rest = argv[1:]
+        if "--" in rest:
+            return reference(rest[rest.index("--") + 1 :])
+        for at in range(len(rest)):
+            found = reference(rest[at:])
+            if found is not None:
+                return found
+    return None
+
+
+def test_the_linear_reading_gives_the_answers_of_the_recursive_one() -> None:
+    words = ["uv", "uvx", "run", "pytest", "py.test", "python3", "-m", "-mpytest", "--", "x", "-q"]
+    chooser = random.Random(7)
+    for _ in range(4000):
+        argv = tuple(chooser.choice(words) for _ in range(chooser.randint(0, 9)))
+        assert _pytest_args(argv) == reference(argv), argv
+
+
+def test_a_long_chain_of_uv_is_read_in_linear_time() -> None:
+    argv = (*("uv",) * 20000, "run", "pytest", "-q")
+    started = time.monotonic()
+    assert _pytest_args(argv) == ("-q",)
+    assert _pytest_args((*("uv",) * 20000, "run")) is None
+    assert _pytest_args(("python3",) * 20000) is None
+    assert time.monotonic() - started < 2
