@@ -4,9 +4,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from relay_domain.conventional import prose, usable
+from relay_domain.conventional import cleaned, prose, usable
+from relay_publish.scrub import without_credentials
 
-MAX_LISTED = 20
+MAX_LISTED = 10
 MAX_FLAG_CHARS = 300
 
 
@@ -25,6 +26,16 @@ def clipped(text: str, limit: int) -> str:
     return line[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "..."
 
 
+def screened(text: str, owner: bool = False, lines: bool = False) -> str:
+    """`text` with control characters and credentials gone, before it is cut or escaped, so a
+    credential cut in half by a limit cannot get through. It is one line unless `lines` is set.
+
+    `owner` is for text the owner wrote, which keeps "bearer" as a word.
+    """
+    clean = cleaned(text)
+    return without_credentials(clean if lines else " ".join(clean.split()), owner)
+
+
 def flags_of(result: Mapping[str, Any], task: str = "") -> list[Flag]:
     return [Flag(item["summary"], item["rationale"], task) for item in result.get("flagged") or []]
 
@@ -38,7 +49,7 @@ def capped[T](items: Sequence[T], line: Callable[[T], str], noun: str) -> list[s
 
 
 def _part(text: str) -> str:
-    shown = prose(clipped(text, MAX_FLAG_CHARS)) if usable(text) else "not shown"
+    shown = prose(clipped(screened(text), MAX_FLAG_CHARS)) if usable(text) else "not shown"
     return shown if shown.endswith((".", "!", "?")) else shown + "."
 
 

@@ -14,7 +14,6 @@ from relay_domain.acceptance import CheckOutcome
 from relay_domain.conventional import (
     MAX_SUBJECT,
     choose,
-    cleaned,
     plain,
     prose,
     shared_type,
@@ -24,7 +23,7 @@ from relay_domain.conventional import (
 from relay_domain.manifest import RunManifest, Task
 from relay_domain.tasks import REUSED_FROM
 from relay_publish import flagging
-from relay_publish.scrub import without_credentials
+from relay_publish.scrub import credential_start
 
 MAX_NAMED = 10
 MAX_GOAL = 100
@@ -53,7 +52,7 @@ def rendered_title(text: str | None) -> str | None:
     """
     if text is None:
         return None
-    shown = plain(without_credentials(" ".join(cleaned(text).split())))
+    shown = plain(flagging.screened(text, owner=True))
     return shown if title_problem(shown) is None else None
 
 
@@ -61,7 +60,7 @@ def rendered_description(text: str | None) -> str | None:
     """The owner's description as one escaped line, or None when no words are left."""
     if text is None:
         return None
-    shown = prose(without_credentials(" ".join(cleaned(text).split())))
+    shown = prose(flagging.screened(text, owner=True))
     return shown if any(char.isalnum() for char in shown) else None
 
 
@@ -72,8 +71,9 @@ def text_problems(manifest: RunManifest) -> list[str]:
         ("pull_title", manifest.pull_title),
         ("pull_description", manifest.pull_description),
     ):
-        if value is not None and without_credentials(value) != value:
-            problems.append(f"{name} looks like it holds a credential")
+        start = credential_start(value) if value is not None else None
+        if start is not None:
+            problems.append(f'{name} looks like it holds a credential (it starts with "{start}")')
     return problems
 
 
@@ -140,9 +140,9 @@ def _fallback_title(data: dict[str, Any], standing: Sequence[_Standing]) -> str:
         return choose(
             change,
             None,
-            subject_text=result.get("subject"),
-            summary=result.get("summary") or "",
-            goal=tasks[0].goal,
+            subject_text=flagging.screened(result.get("subject") or "", lines=True),
+            summary=flagging.screened(result.get("summary") or "", lines=True),
+            goal=flagging.screened(tasks[0].goal, owner=True, lines=True),
             neutral=count,
         ).subject
     named = _names([task.id for task in tasks], MAX_SUBJECT - len(f"{change.value}: "))
@@ -199,7 +199,7 @@ def _unchecked(who: str, check_id: str, record: dict[str, Any] | None, commit: s
         return ""
     words = OUTCOMES.get(outcome) or f"ended as {prose(str(outcome))}"
     sentence = f"Check {prose(check_id)} {words} on {who}."
-    if detail := flagging.clipped(record.get("detail") or "", MAX_DETAIL):
+    if detail := flagging.clipped(flagging.screened(record.get("detail") or ""), MAX_DETAIL):
         said = prose(detail)
         sentence += f" It said: {said}" + ("" if said.endswith((".", "!", "?")) else ".")
     return sentence
@@ -270,7 +270,7 @@ def _named(present: Sequence[_Standing], total: int) -> list[str]:
         else (f"This pull request holds {len(present)} of the run's {count}:")
     )
     lines = [
-        f"- {item.task.id}: {prose(flagging.clipped(item.task.goal, MAX_GOAL))}"
+        f"- {item.task.id}: {prose(flagging.clipped(flagging.screened(item.task.goal, owner=True), MAX_GOAL))}"
         for item in present[:MAX_NAMED]
     ]
     if len(present) > MAX_NAMED:

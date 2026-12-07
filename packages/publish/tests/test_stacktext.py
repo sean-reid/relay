@@ -143,34 +143,29 @@ def test_a_body_has_no_heading_and_says_the_order_once() -> None:
     )
 
 
-def test_the_owners_title_and_description_name_the_index_pull_request() -> None:
-    names = LandingText(
-        "add the parser and the printer",
-        text("m1").milestones,
-        "feat: parse and print",
-        "Parses the input and prints the tree.",
+TOKEN = "ghp_0123456789abcdefghij0123456789abcdefgh"
+
+
+def test_a_credential_in_a_title_or_the_summary_never_reaches_a_title_or_a_body() -> None:
+    names = LandingText(f"add {TOKEN}", text("m1", title=f"Use {TOKEN} here").milestones)
+    page = " ".join(
+        [
+            stacktext.index_title(RUN_ID, names),
+            stacktext.index_body(RUN_ID, names, [record("m1", S.CHECKED)]),
+            stacktext.milestone_title(names.milestones[0]),
+            stacktext.milestone_body(RUN_ID, names.milestones[0]),
+        ]
     )
-    assert stacktext.index_title(RUN_ID, names) == "feat: parse and print"
-    body = stacktext.index_body(RUN_ID, names, [])
-    assert body.startswith("Parses the input and prints the tree.\n\nThis run lands in 1 step,")
-    assert "add the parser" not in body
+    assert "ghp_" not in page
+    assert page.count("[redacted]") == 5
 
 
-def test_an_owner_title_that_is_not_usable_leaves_the_summary_title() -> None:
-    names = LandingText("add the parser", text("m1").milestones, "not a subject")
-    assert stacktext.index_title(RUN_ID, names) == "feat: add the parser"
-
-
-def test_the_index_text_with_hostile_owner_text_is_neutralised() -> None:
-    names = LandingText(
-        "add it",
-        text("m1").milestones,
-        "feat: fix #12 for @someone",
-        "Done </details> <!-- @someone #12 ghp_0123456789abcdefghij0123456789abcdefgh",
-    )
-    assert stacktext.index_title(RUN_ID, names) == "feat: fix 12 for someone"
-    first = stacktext.index_body(RUN_ID, names, []).splitlines()[0]
-    assert first == "Done \\</details> \\<!-- someone 12 [redacted]"
+def test_a_credential_cut_by_the_title_limit_is_removed_first() -> None:
+    title = "x" * 60 + " " + TOKEN
+    milestone = MilestoneText("m1", title)
+    found = stacktext.milestone_title(milestone)
+    assert "ghp" not in found
+    assert len(found) <= MAX_SUBJECT
 
 
 @pytest.mark.parametrize("count", [30, MAX_MILESTONES])

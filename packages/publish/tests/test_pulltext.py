@@ -8,7 +8,7 @@ from relay_domain.conventional import ChangeType
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest, Task, TaskKind
 from relay_domain.tasks import REUSED_FROM
-from relay_publish import flagging
+from relay_publish import flagging, pulltext
 from relay_publish.github_app import GitHubApp
 from relay_publish.pulltext import (
     body,
@@ -22,6 +22,9 @@ RUN = "0123456789abcdef"
 RUN_FILE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "local-slice" / "run.yaml"
 HEAD = "d" * 40
 MAX_BODY_BYTES = 60_000
+SECRET = "ghp_0123456789abcdefghij0123456789abcdefgh"
+MAX_GOAL = pulltext.MAX_GOAL
+MAX_DETAIL = pulltext.MAX_DETAIL
 GITHUB_LIMIT = 65_536
 MOVED = "`main` has moved from `aaaaaaaaaaaa` to `bbbbbbbbbbbb` since this run started."
 LAST = f"The full record is in `agentctl report {RUN}`.\n"
@@ -442,17 +445,93 @@ def test_a_title_that_neutralising_would_break_is_not_used() -> None:
     assert rendered_description("...") is None
 
 
-def test_a_credential_in_the_text_is_reported_by_field() -> None:
+def test_a_credential_in_the_text_is_reported_by_field_and_by_its_first_four_characters() -> None:
     manifest = _manifest(
         *TASKS,
-        pull_title="feat: use ghp_0123456789abcdefghij0123456789abcdefgh",
+        pull_title=f"feat: use {SECRET}",
         pull_description="Bearer abcdef0123456789 works.",
     )
     assert text_problems(manifest) == [
-        "pull_title looks like it holds a credential",
-        "pull_description looks like it holds a credential",
+        'pull_title looks like it holds a credential (it starts with "ghp_")',
+        'pull_description looks like it holds a credential (it starts with "Bear")',
     ]
     assert text_problems(_manifest(*TASKS, pull_title="feat: fine")) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "feat: add bearer auth",
+        "Adds bearer auth.",
+        "Sends a bearer token with each request.",
+        "The bearer of the key is the caller.",
+    ],
+)
+def test_bearer_as_a_word_in_the_owners_text_is_not_a_credential(text: str) -> None:
+    manifest = _manifest(*TASKS, pull_title="feat: add bearer auth", pull_description=text)
+    assert text_problems(manifest) == []
+    assert rendered_description(text) == text
+    assert rendered_title("feat: add bearer auth") == "feat: add bearer auth"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Bearer abc.def", "bearer abc123", "Bearer " + "a" * 16, "Authorization: Bearer x1y2z3"],
+)
+def test_bearer_followed_by_something_token_like_is_a_credential(text: str) -> None:
+    assert text_problems(_manifest(*TASKS, pull_description=text))
+    assert "[redacted]" in (rendered_description(text) or "")
+
+
+def test_worker_text_keeps_the_strict_bearer_rule() -> None:
+    assert flagging.screened("sends bearer auth") == "sends [redacted]"
+    assert flagging.screened("sends bearer auth", owner=True) == "sends bearer auth"
+
+
+def _across(width: int, pad: str = "a ") -> str:
+    """Text whose credential starts a few characters before the cut at `width`."""
+    return (pad * width)[: width - 10] + SECRET
+
+
+def test_a_credential_in_worker_text_never_reaches_the_body_even_when_a_limit_cuts_it() -> None:
+    manifest = _manifest(*TASKS)
+    for lead in (_across(flagging.MAX_FLAG_CHARS), "", "short "):
+        data = _data(*TASKS)
+        _attempt(data)["result"]["flagged"] = [
+            {"summary": lead + SECRET, "rationale": lead + SECRET}
+        ]
+        text = body(data, manifest, "")
+        assert "ghp" not in text
+        assert "[redacted]" in text
+
+
+def test_a_credential_in_a_check_detail_never_reaches_the_body_even_when_the_limit_cuts_it() -> (
+    None
+):
+    manifest = _manifest(*TASKS)
+    for detail in (SECRET, _across(MAX_DETAIL)):
+        data = _data(*TASKS)
+        data["candidate"]["checks"] = [_check("unit", "failed", HEAD) | {"detail": detail}]
+        text = body(data, manifest, "")
+        assert "ghp" not in text
+        assert "[redacted]" in text
+
+
+def test_a_credential_in_a_worker_title_or_a_goal_never_reaches_the_page() -> None:
+    task = _task("task-0", goal=_across(MAX_GOAL))
+    for field in ("subject", "summary"):
+        data = _data(task)
+        _attempt(data)["result"] |= {field: f"add {SECRET}"}
+        manifest = _manifest(task)
+        page = title(data, manifest) + body(data, manifest, "")
+        assert "ghp" not in page
+    plain = _task("task-0", goal=f"Use {SECRET} now")
+    data = _data(plain, summary=".")
+    manifest = _manifest(plain)
+    assert title(data, manifest) == "feat: use [redacted] now"
+    assert "ghp" not in body(data, manifest, "")
+    long = _manifest(_task("task-0", goal=_across(MAX_GOAL)))
+    assert "ghp" not in body(_data(_task("task-0")), long, "")
 
 
 def _many(count: int, flagged: bool = True) -> tuple[dict[str, Any], RunManifest]:
@@ -490,7 +569,7 @@ def test_many_tasks_that_are_not_in_the_pull_request_are_counted() -> None:
         _lose(data, f"task-{index}", "failed")
     text = body(data, manifest, "")
     assert text.count("so it is not in this pull request") == flagging.MAX_LISTED
-    assert "40 more tasks are in the full record." in text
+    assert "50 more tasks are in the full record." in text
     assert len(text.encode()) <= MAX_BODY_BYTES
 
 
@@ -500,3 +579,39 @@ def test_a_page_with_the_worst_escaping_is_accepted_by_github(github: FakeGitHub
     text = body(data, manifest, MOVED)
     GitHubApp(TOKEN, github.url).open("sean-reid/relay", "relay/run-01234567", "main", "t", text)
     assert github.pulls[0]["body"] == text
+
+
+def _worst(fill: str, missing: bool) -> tuple[dict[str, Any], RunManifest]:
+    """Every cap reached at once, with `fill` in every worker and owner string."""
+    tasks = [
+        _task(f"{'t' * 55}-{n:04}", goal=fill * 200, checks=("unit", "lint")) for n in range(60)
+    ]
+    data = _data(*tasks, summary=fill * 50)
+    for index, task in enumerate(tasks):
+        if missing and index % 2:
+            _lose(data, task.id, "failed")
+            continue
+        attempt = _attempt(data, index)
+        attempt["checks"] = [
+            _check("unit", "failed") | {"detail": fill * 300},
+            _check("lint", "environment_error") | {"detail": fill * 300},
+        ]
+        attempt["result"]["flagged"] = [
+            {"summary": fill * 400, "rationale": fill * 400},
+            {"summary": fill * 400, "rationale": fill * 400},
+        ]
+    manifest = _manifest(*tasks, pull_title="feat: " + "a" * 60, pull_description=fill * 500)
+    return data, manifest
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("fill", ["\U0001d538", "*", "\\", "<_", "\U0001d538*"])
+def test_the_worst_body_with_four_byte_and_escaped_characters_stays_under_the_limit(
+    fill: str, missing: bool
+) -> None:
+    data, manifest = _worst(fill, missing)
+    text = body(data, manifest, MOVED)
+    assert len(text.encode()) < MAX_BODY_BYTES
+    assert len(text.encode("utf-16-le")) // 2 <= GITHUB_LIMIT
+    assert text.startswith(MOVED)
+    assert text.endswith(LAST)

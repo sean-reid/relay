@@ -117,3 +117,9 @@ def test_a_cloud_key_and_an_api_key_are_redacted_and_the_text_keeps_its_case() -
     key = "AKIAIOSFODNN7EXAMPLE"
     api = "sk-" + "a1" * 12
     assert without_credentials(f"add {key} and {api}, Ok") == "add [redacted] and [redacted], Ok"
+
+
+def test_an_error_message_keeps_the_strict_bearer_rule() -> None:
+    assert said("rejected: bearer auth") == "Rejected: [redacted]."
+    assert without_credentials("bearer auth") == "[redacted]"
+    assert without_credentials("bearer auth", owner=True) == "bearer auth"

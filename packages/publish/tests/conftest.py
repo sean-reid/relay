@@ -1,6 +1,5 @@
 import subprocess
 from collections.abc import Iterator
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -92,7 +91,7 @@ class LandingWorld:
 
     def name(self, milestone_id: str) -> None:
         text = MilestoneText(milestone_id, f"Add {milestone_id}")
-        self.text = replace(self.text, milestones=(*self.text.milestones, text))
+        self.text = LandingText(self.text.summary, (*self.text.milestones, text))
 
     def milestone(self, name: str, head: str | None = None) -> MilestoneRecord:
         """A checked milestone built on the integration tip so far, with its merged commit."""

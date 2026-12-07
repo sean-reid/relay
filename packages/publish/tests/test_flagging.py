@@ -22,10 +22,10 @@ def test_a_flag_with_no_task_does_not_name_one() -> None:
     assert line == "The worker flagged a decision: Widen the scope. Its reason: It reads better."
 
 
-def test_at_most_twenty_are_written_and_the_rest_are_counted() -> None:
+def test_at_most_ten_are_written_and_the_rest_are_counted() -> None:
     lines = flagging.sentences(FLAGS)
     assert len(lines) == flagging.MAX_LISTED + 1
-    assert lines[-1] == "10 more flagged decisions are in the full record."
+    assert lines[-1] == "20 more flagged decisions are in the full record."
 
 
 def test_each_part_is_cut_to_about_three_hundred_characters() -> None:
@@ -51,6 +51,6 @@ def test_a_milestone_body_carries_the_sentences() -> None:
     milestone = MilestoneText("m1", "Add m1", ChangeType.FEAT, tuple(FLAGS))
     text = stacktext.milestone_body("0123456789abcdef", milestone)
     assert text.count("flagged a decision") == flagging.MAX_LISTED
-    assert "10 more flagged decisions" in text
+    assert "20 more flagged decisions" in text
     plain = stacktext.milestone_body("0123456789abcdef", MilestoneText("m1", "Add m1"))
     assert "flagged" not in plain
