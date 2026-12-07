@@ -53,10 +53,13 @@ def _key(facts: WorkerFacts) -> str:
     if facts.key == KEY_KEEP:
         return f"  Provider key: the one already at {PARAMETER} stays. I never read it."
     verb = "replace the one at" if facts.key == KEY_REPLACE else "store it at"
-    return (
+    text = (
         f"  Provider key: after you type yes I {verb} {where}. It goes nowhere else: not a "
         "variable, a file, the state or a log."
     )
+    if facts.key == KEY_REPLACE:
+        text += " A worker that is running keeps the old key until it next starts."
+    return text
 
 
 def lines(facts: WorkerFacts) -> list[str]:
@@ -65,6 +68,11 @@ def lines(facts: WorkerFacts) -> list[str]:
         "  When it runs: it starts when a run needs it, from a check every 5 minutes and when "
         "you submit work, and it powers itself off after about 10 minutes with nothing to do."
     )
+    if not facts.kept:
+        out.append(
+            "  It starts right away, as soon as it is made, to set itself up; that first start "
+            "bills like any other."
+        )
     if not facts.kept:
         out.append(
             "  I do not wait for its first boot, which installs relay on the machine. "
@@ -92,6 +100,12 @@ def cost(facts: WorkerFacts, plan: Plan, region: str) -> list[str]:
         f"disks ({worker.data_volume_gb} GB data and {prices.ROOT_VOLUME_GB} GB root, gp3 at "
         f"{prices.money(prices.GP3_GB_MONTH)} a GB-month). They bill every day, awake or not.",
     ]
+    if known:
+        out.append(
+            "CPU credits: a t4g runs in unlimited mode, so use above its baseline for long "
+            f"enough is billed at {prices.money(prices.CPU_CREDIT_VCPU_HOUR)} per vCPU-hour "
+            "on top of the hourly price."
+        )
     if alarms:
         total = prices.money(prices.ALARM_MONTH * alarms)
         out.append(

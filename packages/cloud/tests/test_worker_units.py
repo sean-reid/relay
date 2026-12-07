@@ -314,3 +314,18 @@ def test_a_worker_that_is_there_keeps_its_release_and_the_screen_says_so() -> No
 def test_the_key_is_never_part_of_what_the_screen_says() -> None:
     for mode in (worker_screen.KEY_STORE, worker_screen.KEY_REPLACE, worker_screen.KEY_KEEP):
         assert KEY not in render(facts("us-west-2", key=mode))
+
+
+def test_the_screen_prices_cpu_credits_and_says_the_machine_starts_at_once() -> None:
+    text = render(facts("us-west-2"))
+    assert "CPU credits: a t4g runs in unlimited mode" in text
+    assert "billed at $0.04 per vCPU-hour on top of the hourly price." in text
+    assert "It starts right away, as soon as it is made, to set itself up" in text
+    kept = render(facts("us-west-2", kept=True, key=worker_screen.KEY_KEEP))
+    assert "It starts right away" not in kept
+
+
+def test_replacing_the_key_says_a_running_worker_keeps_the_old_one() -> None:
+    text = render(facts("us-west-2", key=worker_screen.KEY_REPLACE))
+    assert "A worker that is running keeps the old key until it next starts." in text
+    assert "keeps the old key" not in render(facts("us-west-2", key=worker_screen.KEY_STORE))
