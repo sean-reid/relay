@@ -15,6 +15,7 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_domain.lifecycle import Alert, LifecycleRecord
+from relay_domain.owed_notices import Owed
 from relay_domain.work import NOT_HELD
 from relay_lifecycle.aws import Aws, Started, clients
 from relay_lifecycle.connection import (
@@ -39,7 +40,7 @@ from relay_lifecycle.decide import (
     parse_limit,
 )
 from relay_lifecycle.parking import newest_owner_acts
-from relay_lifecycle.recover import record_step, recover
+from relay_lifecycle.recover import Recovered, count_resend, forget_owed, record_step, recover
 from relay_store.backend import BUCKET, TABLE
 from relay_store.budget import remaining, request_budget
 from relay_store.errors import DamagedLifecycleError, StoreError
@@ -160,12 +161,29 @@ def _tick(
         "problems": [type(problem).__name__ for problem in problems],
     }
     LOG.info(json.dumps(facts, sort_keys=True))
+    notice, owed = _before_tell(store, recovered, notice, now)
     _tell(aws, store, environ[TOPIC], notice, now)
+    if owed is not None:
+        forget_owed(store, owed, now)
     if recovered is not None and recovered.pending is not None:
         record_step(store, recovered.pending, problems)
     if problems:
         raise problems[0]
     return facts
+
+
+def _before_tell(
+    store: Store, recovered: Recovered | None, notice: Notice | None, now: datetime
+) -> tuple[Notice | None, Owed | None]:
+    """The notice to send and the owed stop to forget once it is out. A notice another message took
+    the tick from leaves the stop owed; a resend that could not be counted is not sent."""
+    if recovered is None or recovered.owed is None:
+        return notice, None
+    if recovered.notice is not None and notice is not recovered.notice:
+        return notice, None
+    if recovered.resend and not count_resend(store, recovered.owed, now):
+        return None, None
+    return notice, recovered.owed
 
 
 def _log_problem(what: str, error: Exception) -> None:

@@ -3,7 +3,10 @@
 from datetime import datetime, timedelta
 
 from relay_domain.lifecycle import Beat, HostUpdate, Sleep
+from relay_domain.owed_notices import Owed
 from relay_domain.recoveries import Action, Recovery
+from relay_store.dynamo_items import s
+from relay_store.dynamo_lifecycle import PARTITION
 from rig_fixture import Rig
 
 LOST = "ConnectionLost"
@@ -13,22 +16,18 @@ MIN = timedelta(minutes=1)
 def boot(rig: Rig, launched: datetime, beats: tuple[datetime, ...], **fields: object) -> None:
     """The record a machine that started at `launched` leaves: the loop woke two minutes in and
     beat at each of `beats`."""
-    began = launched + 2 * MIN
-    rig.store.lifecycle.woke(began)
+    rig.store.lifecycle.woke(launched + 2 * MIN)
     for at in beats:
-        rig.store.lifecycle.beat(
-            Beat.model_validate(
-                {
-                    "at": at,
-                    "host": "relay",
-                    "started_at": began,
-                    "cycle": 7,
-                    "boot": "b1",
-                    "step": "carry",
-                }
-                | fields
-            )
+        beat(rig, at, started_at=launched + 2 * MIN, **fields)
+
+
+def beat(rig: Rig, at: datetime, **fields: object) -> None:
+    rig.store.lifecycle.beat(
+        Beat.model_validate(
+            {"at": at, "host": "relay", "started_at": at, "cycle": 7, "boot": "b1", "step": "carry"}
+            | fields
         )
+    )
 
 
 def sleep_record(rig: Rig, at: datetime) -> None:
@@ -78,3 +77,24 @@ def stops(rig: Rig) -> list[bool]:
 
 def add(rig: Rig, launched: datetime, at: datetime, action: Action = Action.STOP) -> None:
     rig.store.recoveries.add(Recovery(launched_at=launched, at=at, action=action))
+
+
+def owe(rig: Rig, launched: datetime, at: datetime, tries: int = 0) -> None:
+    entry = Owed(launched_at=launched, at=at, tries=tries)
+    rig.store.owed.change(at, lambda entries: (*entries, entry))
+
+
+def owing(rig: Rig) -> list[Owed]:
+    found = rig.store.owed.read()
+    return [] if found is None else list(found.entries)
+
+
+def stored(rig: Rig, sort_key: str) -> str | None:
+    """The text of an item in the lifecycle partition, None when it is not there."""
+    records = rig.store.records
+    found = records.client.get_item(  # type: ignore[attr-defined]
+        TableName=records.table_name,  # type: ignore[attr-defined]
+        Key={"pk": s(PARTITION), "sk": s(sort_key)},
+        ConsistentRead=True,
+    ).get("Item")
+    return None if found is None else str(found["record"]["S"])

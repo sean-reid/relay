@@ -6,24 +6,13 @@ import re
 from datetime import datetime, timedelta
 
 import pytest
-from hung_fixture import LOST, MIN, add, boot, running
+from hung_fixture import LOST, MIN, add, boot, running, stored
 
 from relay_domain.lifecycle import KEY_PATTERN, AlertKind, LifecycleRecord
 from relay_domain.recoveries import Action
 from relay_lifecycle.hung import _key
-from relay_store.dynamo_items import s
-from relay_store.dynamo_lifecycle import PARTITION, SORT_KEY
+from relay_store.dynamo_lifecycle import SORT_KEY
 from rig_fixture import Rig
-
-
-def stored(rig: Rig, sort_key: str) -> str | None:
-    records = rig.store.records
-    found = records.client.get_item(  # type: ignore[attr-defined]
-        TableName=records.table_name,  # type: ignore[attr-defined]
-        Key={"pk": s(PARTITION), "sk": s(sort_key)},
-        ConsistentRead=True,
-    ).get("Item")
-    return None if found is None else str(found["record"]["S"])
 
 
 def loads(rig: Rig) -> LifecycleRecord:

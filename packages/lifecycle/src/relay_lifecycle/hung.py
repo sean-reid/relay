@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Final
 
 from relay_domain.lifecycle import AlertKind, Beat, LifecycleRecord
+from relay_domain.owed_notices import Owed, OwedNotices
 from relay_domain.recoveries import Action, Recoveries
 from relay_lifecycle.aws import LOST, Ping
 from relay_lifecycle.decide import Raise, State, utc_text
@@ -22,14 +23,19 @@ FORCE_AFTER: Final = timedelta(minutes=15)
 FAILED_AFTER: Final = timedelta(minutes=15)
 WINDOW: Final = timedelta(hours=24)
 CAP: Final = 2
+POWER_OFF_BOUND: Final = timedelta(hours=1)
+RESEND_FOR: Final = timedelta(hours=1)
+MAX_RESENDS: Final = 4
 
 
 @dataclass(frozen=True)
 class Silence:
-    """The store's last sign of this boot: `beat`, or None with `since` the boot's start."""
+    """The store's last sign of this boot: `beat`, or None with `since` the boot's start. A
+    `resting` boot wrote its sleep or a stopped beat at `since` and has not powered off."""
 
     since: datetime
     beat: Beat | None
+    resting: bool = False
 
 
 @dataclass(frozen=True)
@@ -46,19 +52,31 @@ class Plan:
 def silence(launched_at: datetime, record: LifecycleRecord | None, now: datetime) -> Silence | None:
     """How long this boot has been quiet in the store, None when it is not quiet enough to doubt.
 
-    Only a beat written since the boot began counts. A beat marked stopped, a sleep record
-    written since the boot began or after the last beat, and a boot younger than `NO_BEAT_FOR`
-    with no beat of its own are all ordinary: the loop is powering the machine off, or an update
-    is running before the loop starts, whose units end at their own timeouts inside that bound.
+    Only a beat written since the boot began counts. A boot younger than `NO_BEAT_FOR` with no
+    beat of its own is ordinary: an update is running before the loop starts, whose units end at
+    their own timeouts inside that bound. When the latest sign of this boot is a sleep record or
+    a beat marked stopped, the loop is powering the machine off, and it is quiet only once
+    `POWER_OFF_BOUND` has passed since that sign. A beat written after the sleep means the loop
+    runs again, and the ordinary rule applies.
+
+    The longest honest power-off is the stop of the worker unit, `TimeoutStopSec` of 600 s, and
+    again its after-stop script under the same limit, then systemd's 90 s shutdown: 1290 s. The
+    failsafe powers off a downed worker once it has been down 1800 s, seen on a 300 s timer:
+    2490 s at most. `POWER_OFF_BOUND` is longer than both.
     """
     sleep = None if record is None else record.sleep
-    if sleep is not None and sleep.slept_at >= launched_at:
-        return None
     found = None if record is None else record.beat
-    if found is not None and found.at >= launched_at:
-        if found.stopped is not None or (sleep is not None and sleep.slept_at >= found.at):
-            return None
-        return Silence(found.at, found) if now - found.at >= BEAT_SILENT else None
+    heard = found if found is not None and found.at >= launched_at else None
+    slept = sleep.slept_at if sleep is not None and sleep.slept_at >= launched_at else None
+    running = heard is not None and heard.stopped is None and (slept is None or slept < heard.at)
+    if heard is not None and running:
+        return Silence(heard.at, heard) if now - heard.at >= BEAT_SILENT else None
+    marks = [slept] if slept is not None else []
+    if heard is not None:
+        marks.append(heard.at)
+    if marks:
+        last = max(marks)
+        return Silence(last, heard, True) if now - last >= POWER_OFF_BOUND else None
     return Silence(launched_at, None) if now - launched_at >= NO_BEAT_FOR else None
 
 
@@ -97,7 +115,7 @@ def plan(
             return Plan()
         return Plan(stop=True, force=True, record=Action.FORCE)
     if state is State.STOPPING:
-        return Plan(record=Action.STOP)
+        return Plan() if quiet.resting else Plan(record=Action.STOP)
     if state is not State.RUNNING or not lost(ping, now):
         return Plan()
     earlier = [] if history is None else history.stops_since(now - WINDOW)
@@ -109,12 +127,32 @@ def plan(
     return Plan(stop=True, record=Action.STOP, notice=_stopped(launched_at, quiet, ping, now))
 
 
+def due(owed: OwedNotices | None, now: datetime) -> Owed | None:
+    """The oldest stop whose notice is owed, made less than `RESEND_FOR` ago and sent again fewer
+    than `MAX_RESENDS` times."""
+    for entry in () if owed is None else owed.entries:
+        if now - entry.at < RESEND_FOR and entry.tries < MAX_RESENDS:
+            return entry
+    return None
+
+
+def stopped_again(stop: Owed) -> Raise:
+    """The stopped notice for a stop whose first notice did not go out."""
+    text = (
+        f"relay worker hung. relay stopped the machine at {utc_text(stop.at)}, and it starts "
+        "again when there is work."
+    )
+    return Raise(AlertKind.NO_HEARTBEAT, _key(stop.launched_at, "stopped"), text)
+
+
 def _key(launched_at: datetime, suffix: str) -> str:
     return f"no_heartbeat:{launched_at.strftime('%Y%m%dT%H%M%SZ')}:{suffix}"
 
 
 def _heard(launched_at: datetime, quiet: Silence) -> str:
     beat = quiet.beat
+    if quiet.resting:
+        return f"The loop stopped at {utc_text(quiet.since)} and the machine has not powered off."
     if beat is None:
         return f"It started at {utc_text(launched_at)} and has not beaten since."
     where = f"in step {beat.step}" if beat.step else "between steps"

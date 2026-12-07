@@ -2,10 +2,10 @@
 cap on stops, a stop that does not take, and a role that refuses."""
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
-from hung_fixture import LOST, MIN, add, asked, boot, running, sleep_record, stops
+from hung_fixture import LOST, MIN, add, asked, beat, boot, running, sleep_record, stops
 
 from relay_domain.lifecycle import Alert, AlertKind, Stopped
 from relay_domain.recoveries import Action
@@ -86,7 +86,6 @@ def test_a_stop_is_asked_once_per_boot(rig: Rig) -> None:
         "a start-up phase quiet for nineteen minutes",
         "a long step the host timer is beating",
         "the loop wrote its sleep and is powering off",
-        "the loop's stopped beat, held awake for the owner",
         "a sleep written after the last beat",
         "a sleep written this boot with no beat",
     ],
@@ -106,17 +105,15 @@ def test_a_machine_that_is_only_quiet_is_never_asked_about(rig: Rig, case: str) 
         launched = now - timedelta(hours=10)
         boot(rig, launched, (now - MIN,), step="carry")
     elif "powering off" in case:
-        boot(rig, launched, (now - timedelta(hours=1),), stopped=Stopped.IDLE)
-        sleep_record(rig, now - timedelta(hours=1) + MIN)
-    elif "held awake" in case:
-        boot(rig, launched, (now - timedelta(hours=1),), step=None, stopped=Stopped.IDLE)
+        boot(rig, launched, (now - 55 * MIN,), stopped=Stopped.IDLE)
+        sleep_record(rig, now - 55 * MIN + MIN)
     elif "sleep written after" in case:
         boot(rig, launched, (now - timedelta(hours=1),))
         sleep_record(rig, now - timedelta(minutes=50))
     else:
         launched = now - timedelta(hours=6)
         boot(rig, launched, ())
-        sleep_record(rig, now - timedelta(hours=1))
+        sleep_record(rig, now - 55 * MIN)
     found = running(rig, now, launched)
     assert found["recovery"] is None
     assert asked(rig) == []
@@ -323,3 +320,88 @@ def test_a_steps_record_that_changed_meanwhile_is_not_overwritten(
     found = rig.store.recoveries.read()
     assert found is not None
     assert len(found.entries) == 1
+
+
+def rested(rig: Rig, at: datetime, launched: datetime, how: str) -> None:
+    boot(rig, launched, (at,), step=None, stopped=Stopped.IDLE)
+    if how == "sleep":
+        sleep_record(rig, at + MIN)
+
+
+@pytest.mark.parametrize("how", ["sleep", "stopped beat"])
+def test_a_machine_that_hangs_while_powering_off_is_stopped_past_the_bound(
+    rig: Rig, how: str
+) -> None:
+    rested_at = rig.now
+    launched = rested_at - timedelta(hours=2)
+    rested(rig, rested_at, launched, how)
+    last = rested_at + MIN if how == "sleep" else rested_at
+    lost = (LOST, last + MIN)
+    assert running(rig, last + 59 * MIN, launched)["recovery"] is None
+    assert asked(rig) == []
+
+    found = running(rig, last + 61 * MIN, launched, ping=lost, stop=False, message=True)
+    assert (found["recovery"], found["notice"]) == ("stop", "raise no_heartbeat")
+    assert stops(rig) == [False]
+    text = rig.messages()[0]
+    assert text.startswith("relay worker hung. The loop stopped at")
+    assert f"{last:%Y-%m-%d %H:%M} UTC and the machine has not powered off" in text
+    assert running(rig, last + 66 * MIN, launched, state="stopping")["recovery"] is None
+    found = running(rig, last + 77 * MIN, launched, state="stopping", stop=True)
+    assert found["recovery"] == "force"
+    assert stops(rig) == [False, True]
+
+
+def test_a_slow_power_off_that_systems_manager_still_hears_is_left_alone(rig: Rig) -> None:
+    rested_at = rig.now
+    launched = rested_at - timedelta(hours=2)
+    rested(rig, rested_at, launched, "sleep")
+    found = running(rig, rested_at + 3 * 60 * MIN, launched, ping=("Online", rested_at + 179 * MIN))
+    assert found["recovery"] is None
+    assert stops(rig) == []
+    assert rig.store.recoveries.read() is None
+
+
+def test_a_machine_whose_power_off_is_only_just_lost_waits(rig: Rig) -> None:
+    rested_at = rig.now
+    launched = rested_at - timedelta(hours=2)
+    rested(rig, rested_at, launched, "sleep")
+    now = rested_at + 90 * MIN
+    found = running(rig, now, launched, ping=(LOST, now - 5 * MIN))
+    assert found["recovery"] is None
+    assert stops(rig) == []
+
+
+def test_a_machine_the_owner_woke_again_is_not_a_hung_power_off(rig: Rig) -> None:
+    slept = rig.now
+    launched = slept + 30 * MIN
+    sleep_record(rig, slept)
+    found = running(rig, launched + 2 * 60 * MIN, launched)
+    assert found["recovery"] is None
+    assert asked(rig) == []
+
+
+def test_a_machine_held_awake_after_the_loop_stopped_is_left_alone(rig: Rig) -> None:
+    now = rig.now
+    launched = now - timedelta(hours=5)
+    boot(rig, launched, (now - 2 * 60 * MIN,), step=None, stopped=Stopped.IDLE)
+    found = running(rig, now, launched, ping=("Online", now - MIN))
+    assert found["recovery"] is None
+    assert stops(rig) == []
+    assert rig.store.recoveries.read() is None
+
+
+def test_a_loop_that_started_again_after_its_sleep_is_not_a_hung_power_off(rig: Rig) -> None:
+    now = rig.now
+    launched = now - timedelta(hours=5)
+    boot(rig, launched, ())
+    sleep_record(rig, now - 2 * 60 * MIN)
+    beat(rig, now - MIN)
+    found = running(rig, now, launched)
+    assert found["recovery"] is None
+    assert asked(rig) == []
+    found = running(
+        rig, now + 30 * MIN, launched, ping=(LOST, now + 5 * MIN), stop=False, message=True
+    )
+    assert found["recovery"] == "stop"
+    assert "Its last beat was" in rig.messages()[0]
