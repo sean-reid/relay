@@ -19,6 +19,15 @@ POLL_SECONDS = 15
 REPORT_SECONDS = 5 * 60
 READ_FAILURE_SECONDS = 5 * 60
 ENDED = ("stopped", "terminated")
+CLEAN_STATUS = (0, 10, 130)
+STATUS_MEANING = {
+    1: "it could not write its own sleep record",
+    3: "the gateway stopped serving",
+    4: "another loop took over the store's loop lock",
+    5: "its loop lock expired without a confirmed renewal",
+    11: "another loop already held the store's loop lock when it started",
+    12: "the lifecycle record could not be cleared at its start",
+}
 EXPIRED = {
     "ExpiredToken",
     "ExpiredTokenException",
@@ -43,6 +52,7 @@ class Seen:
     launched: datetime | None
     beat: datetime | None
     slept: datetime | None = None
+    status: int | None = None
 
     @property
     def last(self) -> datetime | None:
@@ -53,6 +63,23 @@ class Seen:
         if found is None or (self.launched is not None and found < self.launched):
             return None
         return found
+
+
+def problem(seen: Seen, connection: Connection, instance_id: str) -> str | None:
+    """What went wrong when the newest sign of the loop since the machine started is a sleep it
+    wrote after a failed exit, None otherwise."""
+    last = seen.last
+    if last is None or seen.slept != last or seen.status in (None, *CLEAN_STATUS):
+        return None
+    if seen.beat is not None and seen.beat > last:
+        return None
+    meaning = STATUS_MEANING.get(seen.status, "see the boot log")
+    return (
+        f"The worker machine {instance_id} ran, but its loop stopped at {last:%Y-%m-%d %H:%M} UTC "
+        f"with exit status {seen.status} ({meaning}), so it is not running. The boot log may "
+        f"say more:\n  {_console(connection, instance_id)}\n"
+        "Once you have fixed the cause, start the machine, and run me again to look again."
+    )
 
 
 def look(connection: Connection, table: str, instance_id: str) -> Seen:
@@ -79,6 +106,7 @@ def look(connection: Connection, table: str, instance_id: str) -> Seen:
         found.get("LaunchTime"),
         beat.at if beat else None,
         sleep.slept_at if sleep else None,
+        sleep.status if sleep else None,
     )
 
 
@@ -119,10 +147,12 @@ def _terminated(instance_id: str, volume_id: str | None) -> CloudError:
 def _silent(connection: Connection, instance_id: str, minutes: int) -> CloudError:
     return CloudError(
         f"The worker machine {instance_id} is running but has not beaten in {minutes} minutes. "
-        "I stopped waiting; I did not stop the machine. Its setup finished, since it would "
-        "otherwise have powered itself off at 45 minutes, so the worker's own failsafe powers "
-        "it off once the worker has been down for 30 minutes. The boot log may say why it is "
-        f"not beating:\n  {_console(connection, instance_id)}\n"
+        "I stopped waiting; I did not stop the machine. I can't tell from here whether its "
+        "setup is still going or has finished and the worker did not start. A setup that has "
+        "not finished powers the machine off 45 minutes after that attempt began and runs "
+        "again when the machine next starts; a finished one leaves the worker's failsafe, "
+        "which powers the machine off once the worker has been down for 30 minutes. The boot "
+        f"log may say which:\n  {_console(connection, instance_id)}\n"
         "Run me again to look again."
     )
 
@@ -159,6 +189,9 @@ def wait(
             sleep(min(poll, 5))
             continue
         if seen.last is not None:
+            failure = problem(seen, connection, instance_id)
+            if failure:
+                raise CloudError(failure)
             return seen.last
         waited = time.monotonic() - started
         if seen.state == "terminated":

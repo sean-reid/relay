@@ -5,6 +5,8 @@ import subprocess
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,7 +14,7 @@ from botocore.exceptions import ClientError
 from github_stand_in import GitHub
 
 from aws_sandbox import REGION, Sandbox
-from relay_cloud import beat, limits, provider_key, release, steps, worker_screen
+from relay_cloud import beat, limits, provider_key, release, steps, worker_screen, worker_step
 from relay_cloud.aws import Connection
 from relay_cloud.checkout import find
 from relay_cloud.errors import CloudError
@@ -20,7 +22,7 @@ from relay_cloud.plans import summarize
 from relay_cloud.prices import Worker
 from relay_cloud.screen import Facts, render
 from relay_cloud.standin import StandIn
-from relay_domain.lifecycle import Beat
+from relay_domain.lifecycle import Beat, HostUpdate, Sleep
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_lifecycle import DynamoLifecycle
 from stand_in_world import Moto
@@ -417,6 +419,7 @@ def test_a_running_machine_that_stays_silent_is_reported_when_the_wait_ends(
     assert time.monotonic() - started < 10
     assert "aws ec2 get-console-output" in str(raised.value)
     assert "ssm" not in str(raised.value)
+    assert "can't tell from here whether its setup is still going" in str(raised.value)
 
 
 def facts(region: str, kept: bool = False, key: str = worker_screen.KEY_STORE) -> Facts:
@@ -522,3 +525,66 @@ def test_replacing_the_key_says_a_running_worker_keeps_the_old_one() -> None:
     text = render(facts("us-west-2", key=worker_screen.KEY_REPLACE))
     assert "A worker that is running keeps the old key until it next starts." in text
     assert "keeps the old key" not in render(facts("us-west-2", key=worker_screen.KEY_STORE))
+
+
+def write_sleep(dynamodb: Any, table: str, at: datetime, status: int) -> None:
+    store = DynamoLifecycle(DynamoRecords(table, dynamodb))
+    store.sleep(
+        Sleep(
+            slept_at=at,
+            wake_at=None,
+            cutover_at=at,
+            parked=(),
+            release="abcdef1",
+            limit_usd=Decimal("5"),
+            status=status,
+            host_update=HostUpdate.OK,
+        ),
+        at,
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "words"), [(3, "the gateway stopped serving"), (12, "lifecycle record")]
+)
+def test_a_sleep_written_after_a_failed_exit_is_not_reported_as_running(
+    world: tuple[Moto, Sandbox], status: int, words: str
+) -> None:
+    moto, _ = world
+    table, dynamodb = beating_table(moto)
+    instance = machine(moto)
+    write_sleep(dynamodb, table, datetime.now(UTC), status)
+    moto.client("ec2").stop_instances(InstanceIds=[instance])
+    with pytest.raises(
+        CloudError, match=rf"loop stopped at .* with exit status {status} \(.*{words}"
+    ) as raised:
+        beat.wait(connection(moto), table, instance, print, seconds=60, poll=0)
+    assert "start the machine" in str(raised.value)
+
+
+def test_a_sleep_after_an_idle_exit_is_a_healthy_machine(world: tuple[Moto, Sandbox]) -> None:
+    moto, _ = world
+    table, dynamodb = beating_table(moto)
+    instance = machine(moto)
+    ended = datetime.now(UTC)
+    write_sleep(dynamodb, table, ended, 10)
+    moto.client("ec2").stop_instances(InstanceIds=[instance])
+    assert beat.wait(connection(moto), table, instance, print, seconds=60, poll=0) == ended
+
+
+def test_the_first_read_of_the_wait_is_ridden_out_like_the_rest(
+    world: tuple[Moto, Sandbox], capsys: pytest.CaptureFixture[str]
+) -> None:
+    moto, _ = world
+    table, dynamodb = beating_table(moto)
+    instance = machine(moto)
+    write_beat(dynamodb, table, datetime.now(UTC))
+    failing: Any = Failing(connection(moto), 1, "Throttling")
+    run: Any = SimpleNamespace(
+        connection=failing, stand_in=StandIn(moto.endpoint, beat_poll_seconds=0.01)
+    )
+    outputs = {"worker_instance_id": {"value": instance}, "table_name": {"value": table}}
+    assert worker_step.wait_for_beat(run, outputs)
+    out = capsys.readouterr().out
+    assert "I will keep trying while I wait." in out
+    assert "Worker: the first beat came at" in out

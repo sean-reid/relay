@@ -107,14 +107,23 @@ def wait_for_beat(run: Run, outputs: Mapping[str, Any]) -> bool:
     if not instance:
         return True
     table = outputs["table_name"]["value"]
-    seen = beat.look(run.connection, table, instance)
-    if seen.last is not None:
+    try:
+        seen = beat.look(run.connection, table, instance)
+    except beat.ReadError as error:
+        if error.expired:
+            raise
+        say(f"{error} I will keep trying while I wait.")
+        seen = None
+    if seen is not None and seen.last is not None:
+        failure = beat.problem(seen, run.connection, instance)
+        if failure:
+            raise CloudError(failure)
         say(f"Worker: it last beat at {seen.last:%Y-%m-%d %H:%M} UTC, and is {seen.state}.")
         return True
     stand_in = run.stand_in
     seconds = stand_in.beat_wait_seconds if stand_in and stand_in.beat_wait_seconds else None
     poll = stand_in.beat_poll_seconds if stand_in and stand_in.beat_poll_seconds else None
-    if seen.state not in beat.ENDED:
+    if seen is None or seen.state not in beat.ENDED:
         say(
             f"Waiting for the worker's first beat, for up to {int((seconds or beat.WAIT_SECONDS) // 60)} "
             "minutes. The machine is installing relay on its first boot; the loop beats once a "
