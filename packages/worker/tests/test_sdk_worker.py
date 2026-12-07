@@ -70,7 +70,7 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
     assert sent.feedback == assignment.feedback
     assert sent.writable_paths == assignment.task.writable_paths
     assert (sent.model, sent.effort) == ("claude-sonnet-5-5", "medium")
-    assert (sent.max_output_tokens, sent.max_turns) == (16_000, 60)
+    assert (sent.max_output_tokens, sent.max_turns) == (32_000, 60)
     assert sent.result_schema == ShownReport.model_json_schema()
     assert not {"candidate_commit", "artifacts"} & set(sent.result_schema["properties"])
     assert result.artifacts == ()

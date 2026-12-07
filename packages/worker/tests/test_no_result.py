@@ -504,7 +504,7 @@ def test_a_cut_reply_is_a_failed_attempt_that_says_how_long_it_may_be_and_what_t
     assert result.status is ResultStatus.FAILED
     assert result.candidate_commit is None
     assert result.summary == (
-        "a single reply was longer than the 16000 token output limit, "
+        "a single reply was longer than the 32000 token output limit, "
         "so the session ended after 5 turns with no result"
     )
     assert result.next_context == SMALLER_STEPS

@@ -88,7 +88,7 @@ def test_a_real_session_edits_the_tree_reports_and_is_metered(
     for request in sent:
         body = request["body"]
         assert body["model"] == "claude-sonnet-5-5"
-        assert body["max_tokens"] <= 16_000
+        assert body["max_tokens"] == DEFAULT_ROUTES["standard-code@1"].max_output_tokens
         assert body["output_config"]["effort"] == "medium"
         assert request["headers"]["x-api-key"] == "sk-ant-provider-secret-for-tests"
         assert not any(name == "Agent" for name in (t["name"] for t in body["tools"]))
@@ -322,7 +322,7 @@ def test_a_session_whose_every_reply_is_cut_is_a_failed_attempt_not_a_crash(
     result = make_worker(LocalSandbox()).work(assignment)
     assert result.status is ResultStatus.FAILED
     assert result.summary == (
-        "a single reply was longer than the 16000 token output limit, "
+        "a single reply was longer than the 32000 token output limit, "
         "so the session ended after 4 turns with no result"
     )
     assert result.next_context == SMALLER_STEPS

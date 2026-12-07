@@ -2,23 +2,31 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from scripted import ScriptedSandbox, evidence_of, writes
 
+from relay_cli.init import budget_block
+from relay_cli.init_spec import CODE_ROUTES, TIER_BUDGETS, Tier
 from relay_controller.worker import Assignment
-from relay_domain.routes import ROUTE_POLICY_NAMES
+from relay_domain.money import to_nanos
+from relay_domain.routes import ROUTE_POLICY_NAMES, STANDARD_CODE
+from relay_gateway.admission import Admitter, AttemptBinding
 from relay_gateway.catalog import load_catalog
 from relay_gateway.cost import reservation_nanos
+from relay_gateway.ledger import InsufficientFundsError, MemoryLedger
 from relay_worker import DEFAULT_ROUTES, Route, RouteError, SdkWorker
 from relay_worker.models import AssignmentFile
 from relay_worker.month_hold import least_request
 from relay_worker.run import Overrides
 from relay_worker.sdk_worker import check_route
 
+USD = 1_000_000_000
+
 TABLE = {
-    "standard-code@1": ("claude-sonnet-5-5", "medium", 60, 16_000),
+    "standard-code@1": ("claude-sonnet-5-5", "medium", 60, 32_000),
     "grounded-writing@1": ("claude-sonnet-5-5", "medium", 60, 16_000),
     "small-code@1": ("claude-haiku-5-5", "medium", 60, 16_000),
     "top-code@1": ("claude-opus-5-5", "high", 120, 32_000),
@@ -110,3 +118,95 @@ def test_the_month_floor_is_the_cheapest_routes_reservation() -> None:
     small = reservation_nanos(0, 16_000, catalog.price("claude-haiku-5-5"))
     assert small == 40_000_000
     assert least_request(DEFAULT_ROUTES) == small
+
+
+def test_the_routes_output_maxima() -> None:
+    maxima = {policy: route.max_output_tokens for policy, route in DEFAULT_ROUTES.items()}
+    assert maxima == {
+        "small-code@1": 16_000,
+        "standard-code@1": 32_000,
+        "top-code@1": 32_000,
+        "grounded-writing@1": 16_000,
+    }
+
+
+def test_grounded_writing_does_not_share_the_standard_route() -> None:
+    standard = DEFAULT_ROUTES["standard-code@1"]
+    grounded = DEFAULT_ROUTES["grounded-writing@1"]
+    assert grounded is not standard
+    assert grounded.max_output_tokens != standard.max_output_tokens
+
+
+def _standard_attempt(task_left: int) -> tuple[Admitter, AttemptBinding, MemoryLedger]:
+    route = DEFAULT_ROUTES[STANDARD_CODE]
+    task_limit = to_nanos(TIER_BUDGETS[Tier.STANDARD])
+    run_limit = to_nanos(Decimal(budget_block([TIER_BUDGETS[Tier.STANDARD]])["model_usd"]))
+    binding = AttemptBinding(
+        run_id="r1",
+        task_id="t1",
+        attempt_id="a1",
+        month="2026-11",
+        model=route.model,
+        max_output_tokens=route.max_output_tokens,
+    )
+    month, run, task, attempt = binding.scopes
+    ledger = MemoryLedger({month: 50 * USD, run: run_limit, task: task_limit, attempt: task_limit})
+    for scope in (run, task, attempt):
+        ledger.seed(scope, task_limit - task_left)
+    return Admitter(ledger, load_catalog()), binding, ledger
+
+
+def _standard_reservation(prompt_tokens: int) -> int:
+    route = DEFAULT_ROUTES[STANDARD_CODE]
+    return reservation_nanos(
+        prompt_tokens, route.max_output_tokens, load_catalog().price(route.model)
+    )
+
+
+def test_a_standard_first_request_with_a_large_prompt_is_admitted_under_the_default_budget() -> (
+    None
+):
+    task_limit = to_nanos(TIER_BUDGETS[Tier.STANDARD])
+    admitter, binding, ledger = _standard_attempt(task_limit)
+    held = admitter.admit(
+        binding,
+        "q1",
+        model=binding.model,
+        prompt_tokens=300_000,
+        max_tokens=binding.max_output_tokens,
+    )
+    assert held.reserved == _standard_reservation(300_000)
+    assert ledger.allowance(binding.scopes[2]).available == task_limit - held.reserved
+
+
+def test_a_standard_request_is_refused_by_the_task_below_its_reservation_and_admitted_at_it() -> (
+    None
+):
+    need = _standard_reservation(0)
+    admitter, binding, _ = _standard_attempt(need - 1)
+    with pytest.raises(InsufficientFundsError) as refused:
+        admitter.admit(
+            binding,
+            "q1",
+            model=binding.model,
+            prompt_tokens=0,
+            max_tokens=binding.max_output_tokens,
+        )
+    assert refused.value.scope == binding.scopes[2]
+    assert refused.value.scope.startswith("task:")
+    admitter, binding, _ = _standard_attempt(need)
+    admitter.admit(
+        binding, "q1", model=binding.model, prompt_tokens=0, max_tokens=binding.max_output_tokens
+    )
+
+
+def test_one_first_request_reserves_at_most_an_eighth_of_its_default_budget() -> None:
+    catalog = load_catalog()
+    for tier, policy in CODE_ROUTES.items():
+        route = DEFAULT_ROUTES[policy]
+        reserved = reservation_nanos(0, route.max_output_tokens, catalog.price(route.model))
+        budget = to_nanos(TIER_BUDGETS[tier])
+        assert reserved * 8 <= budget, (
+            f"{policy} reserves {reserved} nanodollars for one first request, "
+            f"over an eighth of its {budget} nanodollar default budget"
+        )
