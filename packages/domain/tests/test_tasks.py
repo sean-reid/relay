@@ -3,6 +3,7 @@ from uuid import UUID
 
 import pytest
 
+from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.events import (
     Actor,
     ActorKind,
@@ -12,7 +13,14 @@ from relay_domain.events import (
     StaleVersionError,
 )
 from relay_domain.states import AttemptState, RunState, TaskState
-from relay_domain.tasks import AttemptRecord, TaskRecord, advance, attempt_route_policy
+from relay_domain.tasks import (
+    AttemptRecord,
+    CandidateRecord,
+    CheckRecord,
+    TaskRecord,
+    advance,
+    attempt_route_policy,
+)
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
@@ -121,3 +129,46 @@ def test_an_attempt_is_reported_under_its_own_policy_before_its_tasks() -> None:
     assert attempt_route_policy(own, "standard-code@1") == "top-code@1"
     assert attempt_route_policy(own, None) == "top-code@1"
     assert attempt_route_policy(bare, None) is None
+
+
+def _check(**changes: object) -> CheckRecord:
+    return CheckRecord(
+        check_id="proof-build",
+        version=1,
+        adapter=CheckAdapter.LEAN_BUILD,
+        outcome=CheckOutcome.PASSED,
+        commit="1" * 40,
+        **changes,
+    )
+
+
+def test_a_check_stored_before_the_digest_existed_loads_without_one() -> None:
+    stored = (
+        '{"check_id":"proof-build","version":1,"adapter":"lean_build","outcome":"passed",'
+        '"commit":"' + "1" * 40 + '","argv":[],"exit_status":null,"detail":"",'
+        '"output":null,"output_sha256":null,"held_out":false}'
+    )
+    assert CheckRecord.model_validate_json(stored).input_digest is None
+
+
+def test_a_check_without_a_digest_serializes_without_the_key() -> None:
+    assert "input_digest" not in _check().model_dump_json()
+    attempt = _attempt().model_copy(update={"checks": (_check(),)})
+    assert "input_digest" not in attempt.model_dump_json()
+
+
+def test_a_digest_survives_a_round_trip_inside_a_candidate() -> None:
+    candidate = CandidateRecord(
+        schema_version="1.0",
+        run_id="run-0001",
+        base_commit="1" * 40,
+        head="2" * 40,
+        checks=(_check(input_digest="d" * 64),),
+    )
+    again = CandidateRecord.model_validate_json(candidate.model_dump_json())
+    assert again.checks[0].input_digest == "d" * 64
+
+
+def test_a_digest_must_be_a_sha256() -> None:
+    with pytest.raises(ValueError, match="input_digest"):
+        _check(input_digest="not-a-digest")
