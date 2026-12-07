@@ -218,7 +218,20 @@ def _env_line(run: Run, extra: Any) -> str | None:
     return f"Settings file: write {path}."
 
 
-def _answers(options: Options, stored: settings.Settings | None) -> tuple[str, str]:
+def _prefix(options: Options) -> str:
+    return prompts.ask(
+        "Name prefix",
+        "--name-prefix",
+        prompts.PREFIX,
+        "3 to 12 lowercase letters, digits or hyphens, starting with a letter, "
+        "without aws, amazon or cognito in it",
+        given=options.name_prefix,
+    )
+
+
+def _answers(options: Options, stored: Any) -> tuple[str, str]:
+    """The email and month limit, from the flags, else what an earlier run stored (anything with
+    owner_email and month_limit_usd), else a question."""
     email = prompts.ask(
         "Your email address",
         "--email",
@@ -274,14 +287,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     tools.check_tofu(root, plain)
     if not (stand_in and stand_in.allow_dirty_checkout):
         checkout.require_clean(root, plain)
-    prefix = prompts.ask(
-        "Name prefix",
-        "--name-prefix",
-        prompts.PREFIX,
-        "3 to 12 lowercase letters, digits or hyphens, starting with a letter, "
-        "without aws, amazon or cognito in it",
-        given=options.name_prefix,
-    )
+    prefix = _prefix(options)
     connection = Connection(options.profile, _region(options, environ), stand_in)
     who = identity.resolve(connection)
     s3 = connection.client("s3")

@@ -16,6 +16,42 @@ from relay_cloud.standin import StandIn
 from relay_cloud.tofu import Tofu
 
 
+def platform_values(
+    *,
+    region: str,
+    prefix: str,
+    email: str,
+    principal_arn: str,
+    month_limit: str,
+    worker: Worker | None,
+    artifact: dict[str, str],
+    broker: dict[str, str] | None,
+) -> dict[str, Any]:
+    """The inputs of the platform, which `up` hands to infra/platform and `module` prints."""
+    values: dict[str, Any] = {
+        "region": region,
+        "name_prefix": prefix,
+        "owner_email": email,
+        "controller_principal_arn": principal_arn,
+        "month_limit_usd": month_limit,
+        "worker_month_limit_usd": month_limit,
+        "worker_enabled": worker is not None,
+        "api_artifact": artifact,
+    }
+    if broker is not None:
+        values["broker_artifact"] = broker
+    if worker is not None:
+        values |= {
+            "worker_release": worker.release,
+            "worker_availability_zone": worker.zone,
+            "worker_instance_type": worker.instance_type,
+            "worker_data_volume_gb": worker.data_volume_gb,
+            "lifecycle_schedule_enabled": True,
+            "budget_usd": BUDGET_USD,
+        }
+    return values
+
+
 @dataclass(frozen=True)
 class Run:
     root: Path
@@ -59,28 +95,16 @@ class Run:
     def platform_variables(
         self, artifact: dict[str, str], broker: dict[str, str] | None = None
     ) -> dict[str, Any]:
-        values: dict[str, Any] = {
-            "region": self.region,
-            "name_prefix": self.prefix,
-            "owner_email": self.email,
-            "controller_principal_arn": self.identity.principal_arn,
-            "month_limit_usd": self.month_limit,
-            "worker_month_limit_usd": self.month_limit,
-            "worker_enabled": self.worker is not None,
-            "api_artifact": artifact,
-        }
-        if broker is not None:
-            values["broker_artifact"] = broker
-        if self.worker is not None:
-            values |= {
-                "worker_release": self.worker.release,
-                "worker_availability_zone": self.worker.zone,
-                "worker_instance_type": self.worker.instance_type,
-                "worker_data_volume_gb": self.worker.data_volume_gb,
-                "lifecycle_schedule_enabled": True,
-                "budget_usd": BUDGET_USD,
-            }
-        return values
+        return platform_values(
+            region=self.region,
+            prefix=self.prefix,
+            email=self.email,
+            principal_arn=self.identity.principal_arn,
+            month_limit=self.month_limit,
+            worker=self.worker,
+            artifact=artifact,
+            broker=broker,
+        )
 
     def bootstrap_variables(self) -> dict[str, Any]:
         return {"region": self.region, "state_bucket_name": self.bucket}

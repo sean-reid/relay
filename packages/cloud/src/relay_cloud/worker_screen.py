@@ -63,13 +63,13 @@ def _key(facts: WorkerFacts) -> str:
     return text
 
 
-def lines(facts: WorkerFacts) -> list[str]:
+def lines(facts: WorkerFacts, *, wait: bool = True) -> list[str]:
     out = [*_machine(facts), _key(facts)]
     out.append(
         "  When it runs: it starts when a run needs it, from a check every 5 minutes and when "
         "you submit work, and it powers itself off after about 10 minutes with nothing to do."
     )
-    if not facts.kept:
+    if not facts.kept and wait:
         out.append(
             "  It starts right away, as soon as it is made, to set itself up; that first start "
             "bills like any other."
