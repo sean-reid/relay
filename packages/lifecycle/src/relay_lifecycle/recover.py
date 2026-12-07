@@ -16,7 +16,7 @@ from relay_lifecycle.aws import Aws, Halted, Ping
 from relay_lifecycle.connection import Store
 from relay_lifecycle.deadline import TickDeadlineError
 from relay_lifecycle.decide import Instance, Raise, State
-from relay_lifecycle.hung import Plan, Silence, plan, silence
+from relay_lifecycle.hung import Plan, Silence, plan, silence, stopped_again, unsent
 from relay_store.budget import remaining, request_budget
 from relay_store.errors import LifecycleRaceError, StoreError
 
@@ -33,12 +33,14 @@ LATE = "recovery: too little time is left before the alert; nothing was asked of
 class Recovered:
     """What the step did. `notice` is what to tell the owner; `hold` says the machine is still
     quiet and an alert about it is held, so the tick must not clear it. `pending` is a step to
-    record once the notice is out, so a notice that was lost is sent again."""
+    record once the notice is out, so a notice that was lost is sent again. `told` is the step
+    that says a stop's notice went out, recorded once it has."""
 
     notice: Raise | None = None
     hold: bool = False
     step: str | None = None
     pending: Recovery | None = None
+    told: Recovery | None = None
 
 
 def recover(
@@ -54,18 +56,18 @@ def recover(
     """Work inside what is left of the tick's time less `reserve`, which the alert keeps: with
     less than `STOP_SECONDS` of it nothing is done, and a ping needs `PING_SECONDS` more."""
     launched = instance.launched_at
-    if launched is None or instance.state not in (State.RUNNING, State.STOPPING):
+    if launched is None:
         return Recovered()
-    quiet = silence(launched, record, now)
-    if quiet is None:
-        return Recovered()
+    watched = instance.state in (State.RUNNING, State.STOPPING)
+    quiet = silence(launched, record, now) if watched else None
     held = None if record is None else record.alert
     prefix = f"no_heartbeat:{launched.strftime('%Y%m%dT%H%M%SZ')}:"
-    hold = held is not None and held.key.startswith(prefix)
+    hold = quiet is not None and held is not None and held.key.startswith(prefix)
     left = remaining()
     spare = None if left is None else left - reserve
     if spare is not None and spare < STOP_SECONDS:
-        LOG.warning(LATE)
+        if quiet is not None:
+            LOG.warning(LATE)
         return Recovered(hold=hold)
     with request_budget(float("inf") if spare is None else spare):
         return _recover(aws, store, instance_id, instance, quiet, held, hold, now, problems)
@@ -76,7 +78,7 @@ def _recover(
     store: Store,
     instance_id: str,
     instance: Instance,
-    quiet: Silence,
+    quiet: Silence | None,
     held: Alert | None,
     hold: bool,
     now: datetime,
@@ -88,8 +90,12 @@ def _recover(
         history = store.recoveries.read()
     except StoreError as error:
         LOG.error("recovery cannot read its record: %s", type(error).__name__)
-        problems.append(error)
+        if quiet is not None:
+            problems.append(error)
         return Recovered(hold=hold)
+    owed = unsent(history, launched, now)
+    if quiet is None:
+        return _owed_only(owed, held)
     ping: Ping | None = None
     if instance.state is State.RUNNING and not (history and history.of(launched)):
         left = remaining()
@@ -109,14 +115,32 @@ def _recover(
     notice = step.notice
     if notice is not None and held is not None and held.key == notice.key:
         notice = None
+    if notice is None and step.record is None:
+        return _owed_only(owed, held, hold)
+    owes = step.record is Action.STOP and notice is not None
     entry = (
-        None if step.record is None else Recovery(launched_at=launched, at=now, action=step.record)
+        None
+        if step.record is None
+        else Recovery(launched_at=launched, at=now, action=step.record, owed=owes)
     )
     pending = entry if step.record in (Action.FAILED, Action.GAVE_UP) else None
     if entry is not None and pending is None:
         record_step(store, entry, problems)
     name = None if step.record is None else step.record.value
-    return Recovered(notice, hold or notice is not None, name, pending)
+    told = Recovery(launched_at=launched, at=now, action=Action.NOTICED) if owes else None
+    return Recovered(notice, hold or notice is not None, name, pending, told)
+
+
+def _owed_only(owed: Recovery | None, held: Alert | None, hold: bool = False) -> Recovered:
+    """A stop's notice that did not go out, sent again; or only noted as sent when the alert held
+    already carries it."""
+    if owed is None:
+        return Recovered(hold=hold)
+    notice = stopped_again(owed)
+    told = Recovery(launched_at=owed.launched_at, at=owed.at, action=Action.NOTICED)
+    if held is not None and held.key == notice.key:
+        return Recovered(hold=True, told=told)
+    return Recovered(notice, True, None, None, told)
 
 
 def record_step(store: Store, entry: Recovery, problems: list[Exception]) -> None:

@@ -1,14 +1,16 @@
 """What a tick does when the work after a hung machine's stop is lost: a notice that did not go out,
 a record that was not written, time that ran short, a record that is full or damaged."""
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
 from botocore.exceptions import ClientError
 from hung_fixture import LOST, MIN, add, asked, boot, running, sleep_record, stops
 
-from relay_domain.lifecycle import Stopped
+from relay_domain.lifecycle import Alert, AlertKind, Stopped
 from relay_domain.recoveries import Action, Recovery
+from relay_lifecycle.hung import _key
 from relay_store.budget import request_budget
 from relay_store.dynamo_items import n, s
 from relay_store.dynamo_recoveries import DamagedRecoveriesError
@@ -163,8 +165,8 @@ def test_a_record_that_changed_while_it_was_written_is_read_and_written_again(
         rig, hung + 25 * MIN, launched, ping=(LOST, hung + MIN), stop=False, message=True
     )
     assert found["problems"] == []
-    assert len(tries) == 2
-    assert steps(rig) == [Action.STOP]
+    assert len(tries) == 3
+    assert steps(rig) == [Action.STOP, Action.NOTICED]
 
 
 @pytest.mark.parametrize("quiet", ["a sleep after the last beat", "a stopped beat"])
@@ -237,3 +239,98 @@ def test_a_damaged_steps_record_does_not_keep_the_alert_from_going_out(rig: Rig)
     assert len(rig.messages()) == 1
     assert "not beating" in rig.messages()[0]
     assert stops(rig) == []
+
+
+def test_a_stopped_notice_that_did_not_go_out_is_sent_by_a_later_tick(rig: Rig) -> None:
+    hung, launched = hang(rig)
+    rig.parameters()
+    rig.instance("running", launched)
+    rig.ping(LOST, hung + MIN)
+    rig.stop_accepted()
+    rig.message_failed()
+    with pytest.raises(ClientError):
+        rig.tick(hung + 25 * MIN)
+    assert steps(rig) == [Action.STOP]
+    assert stops(rig) == [False]
+
+    found = running(rig, hung + 30 * MIN, launched, state="stopping", message=True)
+    assert (found["recovery"], found["notice"]) == (None, "raise no_heartbeat")
+    assert f"stopped the machine at {hung + 25 * MIN:%Y-%m-%d %H:%M} UTC" in rig.messages()[0]
+    held = rig.alert()
+    assert held is not None
+    assert held.key.endswith(":stopped")
+    assert steps(rig) == [Action.STOP, Action.NOTICED]
+
+    assert running(rig, hung + 35 * MIN, launched, state="stopping")["notice"] is None
+    assert published(rig) == 2
+    assert stops(rig) == [False]
+
+
+def test_a_stopped_notice_is_sent_once_when_the_first_one_went_out(rig: Rig) -> None:
+    hung, launched = hang(rig)
+    running(rig, hung + 25 * MIN, launched, ping=(LOST, hung + MIN), stop=False, message=True)
+    assert steps(rig) == [Action.STOP, Action.NOTICED]
+    for minutes in (30, 35, 40):
+        assert running(rig, hung + minutes * MIN, launched, state="stopping")["notice"] is None
+    assert published(rig) == 1
+
+
+def test_a_lost_stopped_notice_is_sent_after_the_machine_has_stopped(rig: Rig) -> None:
+    hung, launched = hang(rig)
+    rig.parameters()
+    rig.instance("running", launched)
+    rig.ping(LOST, hung + MIN)
+    rig.stop_accepted()
+    rig.message_failed()
+    with pytest.raises(ClientError):
+        rig.tick(hung + 25 * MIN)
+
+    found = running(rig, hung + 30 * MIN, launched, state="stopped", message=True)
+    assert found["notice"] == "raise no_heartbeat"
+    assert steps(rig) == [Action.STOP, Action.NOTICED]
+    assert running(rig, hung + 35 * MIN, launched, state="stopped")["notice"] is None
+
+
+def test_a_stopped_notice_that_keeps_failing_is_dropped_after_an_hour(rig: Rig) -> None:
+    hung, launched = hang(rig)
+    add(rig, launched, hung + 25 * MIN, owed=True)
+    for minutes in (30, 35):
+        rig.parameters()
+        rig.instance("stopping", launched)
+        rig.message_failed()
+        with pytest.raises(ClientError):
+            rig.tick(hung + minutes * MIN)
+    found = running(rig, hung + 86 * MIN, launched, state="stopped")
+    assert found["notice"] is None
+    assert published(rig) == 2
+    assert Action.NOTICED not in steps(rig)
+
+
+def test_a_stop_stored_before_the_notice_field_never_sets_off_a_notice(rig: Rig) -> None:
+    hung, launched = hang(rig)
+    entry = {"launched_at": launched.isoformat(), "at": (hung + 25 * MIN).isoformat()}
+    old = json.dumps(
+        {"schema_version": "1.0", "version": 0, "entries": [entry | {"action": "stop"}]}
+    )
+    rig.store.records.client.put_item(  # type: ignore[attr-defined]
+        TableName=rig.store.records.table_name,  # type: ignore[attr-defined]
+        Item={"pk": s("LIFECYCLE"), "sk": s("RECOVERY"), "record": s(old), "version": n(0)},
+    )
+    assert steps(rig) == [Action.STOP]
+    found = running(rig, hung + 30 * MIN, launched, state="stopping")
+    assert (found["notice"], found["recovery"]) == (None, None)
+    found = running(rig, hung + 35 * MIN, launched, state="stopped")
+    assert found["notice"] is None
+    assert published(rig) == 0
+
+
+def test_a_stopped_notice_the_alert_already_carries_is_only_marked_sent(rig: Rig) -> None:
+    hung, launched = hang(rig)
+    add(rig, launched, hung + 25 * MIN, owed=True)
+    rig.store.lifecycle.alerted(
+        Alert(kind=AlertKind.NO_HEARTBEAT, at=hung + 25 * MIN, key=_key(launched, "stopped"))
+    )
+    found = running(rig, hung + 30 * MIN, launched, state="stopping")
+    assert found["notice"] is None
+    assert steps(rig) == [Action.STOP, Action.NOTICED]
+    assert published(rig) == 0

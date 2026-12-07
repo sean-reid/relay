@@ -76,5 +76,7 @@ def stops(rig: Rig) -> list[bool]:
     return [bool(p["Force"]) for n, p in rig.history if n == "StopInstances"]
 
 
-def add(rig: Rig, launched: datetime, at: datetime, action: Action = Action.STOP) -> None:
-    rig.store.recoveries.add(Recovery(launched_at=launched, at=at, action=action))
+def add(
+    rig: Rig, launched: datetime, at: datetime, action: Action = Action.STOP, owed: bool = False
+) -> None:
+    rig.store.recoveries.add(Recovery(launched_at=launched, at=at, action=action, owed=owed))

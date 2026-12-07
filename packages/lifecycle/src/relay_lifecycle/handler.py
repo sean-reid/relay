@@ -163,6 +163,12 @@ def _tick(
     _tell(aws, store, environ[TOPIC], notice, now)
     if recovered is not None and recovered.pending is not None:
         record_step(store, recovered.pending, problems)
+    if (
+        recovered is not None
+        and recovered.told is not None
+        and (recovered.notice is None or notice is recovered.notice)
+    ):
+        record_step(store, recovered.told, problems)
     if problems:
         raise problems[0]
     return facts
