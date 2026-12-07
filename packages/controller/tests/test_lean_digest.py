@@ -1,8 +1,13 @@
 """The digest of a Lean group's inputs: what moves it, what does not, and when there is none."""
 
+import ast
+import dataclasses
 import hashlib
 import inspect
+import json
+import sys
 import tempfile
+import textwrap
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -10,18 +15,30 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from lean_fake import GOOD, FakeSandbox, Script, built, make_plan, runner_for
+from lean_fake import GOOD, FakeSandbox, Script, built, make_plan
 from lean_support import lean
 
-from relay_controller import container_start, lean_container, lean_digest, lean_steps, sandbox_tree
-from relay_controller.check_result import blamed
+from relay_controller import (
+    check_result,
+    container,
+    container_start,
+    lean_checks,
+    lean_container,
+    lean_digest,
+    lean_steps,
+    sandbox_tree,
+)
 from relay_controller.container import DockerSandbox, SandboxError
+from relay_controller.container_checks import ContainerRunner
 from relay_controller.container_start import Finished
+from relay_controller.dockerio import docker
+from relay_controller.environments import Sandboxes
 from relay_controller.feedback import failures
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_digest import Observed, input_digest
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
-from relay_domain.lean_imports import held_landing
+from relay_domain import lean_imports
+from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.lean_imports import held_landing, module_path
 from relay_domain.states import AttemptState
 from relay_domain.tasks import AttemptRecord, CheckRecord
 
@@ -59,6 +76,10 @@ class Case:
     axioms: tuple[str, ...] = ("propext",)
     version: int = 1
     modules: tuple[str, str] = ("Lib.Defs", "Lib.One")
+    environment: str = "lean@4.36.0"
+    challenge_seconds: int = 700
+    axioms_seconds: int = 800
+    extra_upstream: tuple[tuple[str, str, str], ...] = ()
 
 
 def definitions(case: Case, name: str = "a") -> list[CheckDefinition]:
@@ -69,12 +90,14 @@ def definitions(case: Case, name: str = "a") -> list[CheckDefinition]:
         | ({"owner": pins[m][1]} if pins[m][1] else {})
         for m in case.modules
     ]
-    base = {"proof_file": case.proof_file}
+    for module, path, trusted in case.extra_upstream:
+        upstream.append({"module": module, "path": path, "sha256": sha(trusted), "owner": "a"})
+    base = {"proof_file": case.proof_file, "environment": case.environment}
     return [
         lean("lean_build", case.build_seconds, id=f"{name}-build", **base),
         lean(
             "lean_challenge",
-            700,
+            case.challenge_seconds,
             id=f"{name}-challenge",
             target="t/A.lean",
             target_sha256=sha(case.statement),
@@ -82,7 +105,13 @@ def definitions(case: Case, name: str = "a") -> list[CheckDefinition]:
             version=case.version,
             **base,
         ),
-        lean("lean_axioms", 800, id=f"{name}-axioms", allowed_axioms=list(case.axioms), **base),
+        lean(
+            "lean_axioms",
+            case.axioms_seconds,
+            id=f"{name}-axioms",
+            allowed_axioms=list(case.axioms),
+            **base,
+        ),
         lean("lean_recheck", case.verify_seconds, id=f"{name}-recheck", **base),
     ]
 
@@ -109,17 +138,16 @@ def tree_of(parent: Path, case: Case) -> Path:
 
 def held_of(parent: Path, case: Case, name: str = "a") -> dict[str, dict[str, Path]]:
     root = Path(tempfile.mkdtemp(dir=parent))
-    write(
-        root,
-        {"target": case.statement, "defs": case.defs, "one": case.trusted_one},
-    )
-    return {
-        f"{name}-challenge": {
-            "t/A.lean": root / "target",
-            held_landing("Lib.Defs"): root / "defs",
-            held_landing("Lib.One"): root / "one",
-        }
+    write(root, {"target": case.statement, "defs": case.defs, "one": case.trusted_one})
+    landing = {
+        "t/A.lean": root / "target",
+        held_landing("Lib.Defs"): root / "defs",
+        held_landing("Lib.One"): root / "one",
     }
+    for index, (module, _, trusted) in enumerate(case.extra_upstream):
+        write(root, {f"extra-{index}": trusted})
+        landing[held_landing(module)] = root / f"extra-{index}"
+    return {f"{name}-challenge": landing}
 
 
 def sandbox_of(case: Case) -> FakeSandbox:
@@ -129,7 +157,13 @@ def sandbox_of(case: Case) -> FakeSandbox:
     return sandbox
 
 
-def run(parent: Path, case: Case, sandbox: FakeSandbox | None = None) -> dict[str, CheckRecord]:
+def runner_of(sandbox: Any, environment: str = "lean@4.36.0") -> ContainerRunner:
+    boxes = Sandboxes()
+    boxes._built[environment] = sandbox
+    return ContainerRunner(boxes)
+
+
+def run(parent: Path, case: Case, sandbox: Any = None) -> dict[str, CheckRecord]:
     sandbox = sandbox or sandbox_of(case)
     records = run_all_checks(
         definitions(case),
@@ -137,7 +171,7 @@ def run(parent: Path, case: Case, sandbox: FakeSandbox | None = None) -> dict[st
         "c" * 40,
         Path(tempfile.mkdtemp(dir=parent)),
         "evidence",
-        runner_for(sandbox),
+        runner_of(sandbox, case.environment),
         held_of(parent, case),
     )
     return {record.check_id: record for record in records}
@@ -167,6 +201,9 @@ EACH_INPUT = {
     "the verify timeout": Case(verify_seconds=901),
     "the allowed axioms": Case(axioms=("propext", "Quot.sound")),
     "a check's version": Case(version=2),
+    "the environment": Case(environment="lean@9.9.9"),
+    "the challenge's timeout": Case(challenge_seconds=701),
+    "the axioms check's timeout": Case(axioms_seconds=801),
 }
 
 
@@ -220,7 +257,7 @@ def test_a_combined_tree_of_several_tasks_gives_a_task_its_own_digest(tmp_path: 
         "c" * 40,
         tmp_path / "combined",
         "evidence",
-        runner_for(sandbox_of(BASE)),
+        runner_of(sandbox_of(BASE)),
         held,
         owners=owners,
     )
@@ -228,6 +265,40 @@ def test_a_combined_tree_of_several_tasks_gives_a_task_its_own_digest(tmp_path: 
     assert found["a-challenge"] == alone
     assert found["b-challenge"] is not None
     assert found["b-challenge"] != alone
+
+
+def combined(parent: Path, first: Case, second: Case) -> dict[str, str | None]:
+    """The digests of two tasks checked together in one tree, `second` importing `first`'s proof."""
+    both = definitions(first) + definitions(second, "b")
+    owners = {item.id: item.id.split("-")[0] for item in both}
+    tree = tree_of(parent, first)
+    write(tree, {second.proof_file: second.proof})
+    records = run_all_checks(
+        both,
+        tree,
+        "c" * 40,
+        Path(tempfile.mkdtemp(dir=parent)),
+        "evidence",
+        runner_of(sandbox_of(first)),
+        held_of(parent, first) | held_of(parent, second, "b"),
+        owners=owners,
+    )
+    return {record.check_id: record.input_digest for record in records}
+
+
+def test_a_task_whose_proof_file_is_another_tasks_upstream_file(tmp_path: Path) -> None:
+    importing = Case(
+        proof="import Proofs.A\n\ntheorem u : True := trivial\n",
+        proof_file="Proofs/B.lean",
+        extra_upstream=(("Proofs.A", "Proofs/A.lean", STATEMENT),),
+    )
+    alone = digest(tmp_path, BASE)
+    found = combined(tmp_path, BASE, importing)
+    assert found["a-challenge"] == alone
+    assert found["b-challenge"] is not None
+    changed = combined(tmp_path, dataclasses.replace(BASE, proof=PROOF + "-- changed\n"), importing)
+    assert changed["a-challenge"] != alone
+    assert changed["b-challenge"] not in (None, found["b-challenge"])
 
 
 def test_an_upstream_module_that_differs_in_the_combined_tree_changes_the_digest(
@@ -239,16 +310,24 @@ def test_an_upstream_module_that_differs_in_the_combined_tree_changes_the_digest
     assert combined != alone
 
 
-def test_the_files_a_container_mounts_are_copies_of_the_bytes_that_were_hashed(
-    tmp_path: Path,
+def test_the_digest_uses_the_bytes_each_container_read_when_it_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mounted: list[dict[str, bytes]] = []
+    originals: list[Observed] = []
 
     class Reading(FakeSandbox):
         def run_finished(self, argv: Any, tree: Any, **kwargs: Any) -> Finished:
             mounted.append({n: p.read_bytes() for n, p in kwargs["files"].items() if p.is_file()})
             return super().run_finished(argv, tree, **kwargs)
 
+    real = lean_container.LeanContainers._digest
+
+    def spy(self: Any, observed: Observed, *rest: Any) -> Any:
+        originals.append(observed)
+        return real(self, observed, *rest)
+
+    monkeypatch.setattr(lean_container.LeanContainers, "_digest", spy)
     verify = Script(writes={"verdict.txt": GOOD.encode()}, image=IMAGE_A)
     sandbox = Reading(built(image=IMAGE_A), verify)
     tree = tree_of(tmp_path, BASE)
@@ -259,7 +338,7 @@ def test_the_files_a_container_mounts_are_copies_of_the_bytes_that_were_hashed(
         "c" * 40,
         tmp_path / "run",
         "evidence",
-        runner_for(sandbox),
+        runner_of(sandbox),
         held,
     )
     sources = {
@@ -268,12 +347,19 @@ def test_the_files_a_container_mounts_are_copies_of_the_bytes_that_were_hashed(
         "trusted-0.lean": held["a-challenge"][held_landing("Lib.Defs")],
         "trusted-1.lean": held["a-challenge"][held_landing("Lib.One")],
     }
+    (observed,) = originals
     assert len(mounted) == 2
+    checked = 0
     for call, seen in zip(sandbox.calls, mounted, strict=True):
+        for name, staged in observed.files.items():
+            if name in seen:
+                assert staged.sha256 == hashlib.sha256(seen[name]).hexdigest()
+                checked += 1
         for name, original in sources.items():
             if name in call["files"]:
                 assert call["files"][name] != original
                 assert seen[name] == original.read_bytes()
+    assert checked == 11
 
 
 @pytest.mark.parametrize(
@@ -309,55 +395,143 @@ def test_a_build_that_never_reaches_the_verify_step_has_no_digest(tmp_path: Path
     assert {r.input_digest for r in records.values()} == {None}
 
 
+ALL_FOUR = [
+    lean("lean_build", 100),
+    lean("lean_challenge", 200),
+    lean("lean_axioms", 300, allowed_axioms=["propext"]),
+    lean("lean_recheck", 400),
+]
+
+
+def run_containers(tmp_path: Path, boxes: type, sandbox: Any = None) -> dict[str, Any]:
+    root = Path(tempfile.mkdtemp(dir=tmp_path))
+    tree = root / "tree"
+    write(tree, {"Proofs/A.lean": PROOF})
+    trusted = root / "trusted.lean"
+    trusted.write_text(STATEMENT)
+    logs = {item.id: root / f"{item.id}.log" for item in ALL_FOUR}
+    sandbox = sandbox or FakeSandbox(
+        built(image=IMAGE_A), Script(writes={"verdict.txt": GOOD.encode()}, image=IMAGE_A)
+    )
+    plan = make_plan()
+    return boxes(sandbox).run(plan, ALL_FOUR, tree, trusted, logs)  # type: ignore[no-any-return]
+
+
 def test_a_container_given_a_file_nobody_staged_leaves_no_digest(tmp_path: Path) -> None:
-    class Extra(lean_container.LeanContainers):
+    class Stray(lean_container.LeanContainers):
         def _step(self, argv: Any, root: Path, name: str, files: Any, *rest: Any) -> Any:
             stray = root / "stray.lean"
             stray.write_text("theorem x : True := trivial\n")
             return super()._step(argv, root, name, {**files, "stray.lean": stray}, *rest)
 
-    plan = make_plan()
-    observed = Observed()
-    sandbox = sandbox_of(BASE)
-    tree = tree_of(tmp_path, BASE)
-    root = Path(tempfile.mkdtemp(dir=tmp_path))
-    trusted = root / "t.lean"
-    trusted.write_text(STATEMENT)
-    boxes = Extra(sandbox)  # type: ignore[arg-type]
-    boxes.build(plan, tree, trusted, root, root / "build.log", observed)
-    assert observed.unaccounted
+    plain = run_containers(tmp_path, lean_container.LeanContainers)
+    assert {done.digest for done in plain.values()} != {None}
+    assert len({done.digest for done in plain.values()}) == 1
+    strayed = run_containers(tmp_path, Stray)
+    assert {done.digest for done in strayed.values()} == {None}
+    assert {k: v.outcome for k, v in strayed.items()} == {k: v.outcome for k, v in plain.items()}
 
 
-def observed_for(plan: Any, **labels: tuple[str, bytes]) -> Observed:
-    """An Observed holding the proof and trusted file, both containers run on IMAGE_A."""
+@pytest.mark.parametrize("name", ["Proof.lean", "Trusted.lean"])
+def test_a_staged_name_mounted_from_another_path_leaves_no_digest(
+    tmp_path: Path, name: str
+) -> None:
+    class Elsewhere(lean_container.LeanContainers):
+        def _step(self, argv: Any, root: Path, step: str, files: Any, *rest: Any) -> Any:
+            if name not in files:
+                return super()._step(argv, root, step, files, *rest)
+            other = root / f"other-{name}"
+            other.write_bytes(files[name].read_bytes())
+            return super()._step(argv, root, step, {**files, name: other}, *rest)
+
+    found = run_containers(tmp_path, Elsewhere)
+    assert {done.digest for done in found.values()} == {None}
+
+
+def fully_observed(
+    *,
+    files: Mapping[str, tuple[tuple[str, ...], bytes]] | None = None,
+    argv: tuple[str, ...] = ("driver", "build"),
+    env: Mapping[str, str] | None = None,
+    seconds: float = 600,
+    mounts: tuple[str, ...] | None = None,
+    image: str = IMAGE_A,
+) -> Observed:
+    """An Observed for the plan without upstream files, every field of it settable."""
+    held = {
+        lean_digest.PROOF: (("Proofs/A.lean",), b"proof"),
+        lean_digest.TRUSTED: (("t/A.lean",), b"statement"),
+    } | dict(files or {})
     observed = Observed()
-    for name, (label, data) in labels.items():
-        observed.stage(name, Path(name), data, label)
+    for name, (labels, data) in held.items():
+        observed.stage(name, Path(name), data, *labels)
+    names = mounts if mounts is not None else tuple(held)
     for step in lean_digest.STEPS:
-        observed.mounted(step, ["driver", step], {"LANG": "C.UTF-8"}, 600, {})
-        observed.ran(step, IMAGE_A)
+        observed.mounted(
+            step,
+            (*argv[:-1], step),
+            env or {"LANG": "C.UTF-8"},
+            seconds,
+            {name: Path(name) for name in names},
+        )
+        observed.ran(step, image)
     return observed
 
 
-def test_bytes_moved_between_files_and_names_shifted_across_labels_change_the_digest() -> None:
+def digest_observed(observed: Observed, **settings: object) -> str | None:
     plan = make_plan()
-    names = [lean_digest.PROOF, lean_digest.TRUSTED]
+    return input_digest(observed, plan, [plan.challenge], settings)
 
-    def digest_of(proof: tuple[str, bytes], trusted: tuple[str, bytes]) -> str | None:
-        observed = observed_for(plan, **{names[0]: proof, names[1]: trusted})
-        return input_digest(observed, plan, [plan.challenge], {})
 
-    base = digest_of(("p", b"xy"), ("t", b"z"))
+OBSERVED_CHANGES: dict[str, Any] = {
+    "a file's bytes": {"files": {lean_digest.PROOF: (("Proofs/A.lean",), b"other")}},
+    "a file's label": {"files": {lean_digest.PROOF: (("Proofs/B.lean",), b"proof")}},
+    "a label shifted across two": {"files": {lean_digest.PROOF: (("Proofs", "/A.lean"), b"proof")}},
+    "a container's command": {"argv": ("driver2", "build")},
+    "a container's environment": {"env": {"LANG": "C"}},
+    "a container's time limit": {"seconds": 601},
+    "a container's mounts": {"mounts": (lean_digest.PROOF,)},
+    "a container's image": {"image": IMAGE_B},
+}
+
+
+@pytest.mark.parametrize("changes", OBSERVED_CHANGES.values(), ids=OBSERVED_CHANGES.keys())
+def test_every_field_of_what_was_observed_is_in_the_digest(changes: dict[str, Any]) -> None:
+    base = digest_observed(fully_observed())
     assert base is not None
-    assert digest_of(("p", b"x"), ("t", b"yz")) != base
-    assert digest_of(("p", b"z"), ("t", b"xy")) != base
-    assert digest_of(("ab", b"xy"), ("c", b"z")) != digest_of(("a", b"xy"), ("bc", b"z"))
+    assert digest_observed(fully_observed(**changes)) != base
+
+
+def test_the_settings_are_in_the_digest() -> None:
+    base = digest_observed(fully_observed(), sandbox={"memory": "1g"})
+    assert digest_observed(fully_observed(), sandbox={"memory": "2g"}) != base
+    assert digest_observed(fully_observed(), sandbox={"memory": "1g"}, limits={}) != base
+
+
+def test_bytes_moved_between_files_change_the_digest() -> None:
+    def moved(proof: bytes, trusted: bytes) -> str | None:
+        return digest_observed(
+            fully_observed(
+                files={
+                    lean_digest.PROOF: (("p",), proof),
+                    lean_digest.TRUSTED: (("t",), trusted),
+                }
+            )
+        )
+
+    base = moved(b"xy", b"z")
+    assert base is not None
+    assert moved(b"x", b"yz") != base
+    assert moved(b"z", b"xy") != base
 
 
 def test_the_digest_is_none_unless_every_expected_file_was_staged() -> None:
-    plan = make_plan()
-    observed = observed_for(plan, **{lean_digest.PROOF: ("p", b"x")})
-    assert input_digest(observed, plan, [plan.challenge], {}) is None
+    observed = Observed()
+    observed.stage(lean_digest.PROOF, Path("p"), b"x", "p")
+    for step in lean_digest.STEPS:
+        observed.mounted(step, [step], {}, 1, {})
+        observed.ran(step, IMAGE_A)
+    assert digest_observed(observed) is None
 
 
 def test_records_stored_without_a_digest_still_load() -> None:
@@ -421,45 +595,138 @@ def test_a_container_whose_image_lookup_fails_still_reports_how_it_ended(
     assert container_start._finished("name") == Finished(0, False, None)
 
 
-def test_every_limit_of_a_sandbox_is_in_its_settings() -> None:
-    base = DockerSandbox("img").settings()
-    for change in (
-        {"memory": "1g"},
-        {"tmp_size": "1m"},
-        {"home_size": "1m"},
-        {"pids_limit": 1},
-        {"max_bytes": 1},
-        {"max_entries": 1},
-        {"max_log_bytes": 1},
-        {"variables": {"A": "1"}},
-        {"setup": ("true",)},
-        {"setup_seconds": 1},
-        {"discard": ("x",)},
-    ):
-        assert DockerSandbox("img", **change).settings() != base, change
+SANDBOX_SETTINGS: dict[str, Any] = {
+    "memory": {"memory": "1g"},
+    "tmp_size": {"tmp_size": "1m"},
+    "home_size": {"home_size": "1m"},
+    "pids_limit": {"pids_limit": 1},
+    "max_bytes": {"max_bytes": 1},
+    "max_entries": {"max_entries": 1},
+    "max_log_bytes": {"max_log_bytes": 1},
+    "variables": {"variables": {"A": "1"}},
+    "setup": {"setup": ("true",)},
+    "setup_seconds": {"setup_seconds": 1},
+    "discard": {"discard": ("x",)},
+}
 
 
-SOURCES_PINNED = {1: "a7f3e129fc24ab7bffb5293119ec7fc2b9d23b9e5f67ab7f50baac57bd8f641b"}
+class Standing(DockerSandbox):
+    """A real sandbox object whose containers are the scripted ones."""
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__("img", **options)
+        verify = Script(writes={"verdict.txt": GOOD.encode()}, image=IMAGE_A)
+        self.scripted = FakeSandbox(built(image=IMAGE_A), verify)
+
+    def run_finished(self, *args: Any, **kwargs: Any) -> Finished:
+        return self.scripted.run_finished(*args, **kwargs)
+
+
+def standing_digest(tmp_path: Path, **options: Any) -> str | None:
+    found = run_containers(tmp_path, lean_container.LeanContainers, Standing(**options))
+    digest: str | None = next(iter(found.values())).digest
+    return digest
+
+
+@pytest.mark.parametrize("options", SANDBOX_SETTINGS.values(), ids=SANDBOX_SETTINGS.keys())
+def test_every_setting_of_the_sandbox_changes_the_digest(
+    tmp_path: Path, options: dict[str, Any]
+) -> None:
+    base = standing_digest(tmp_path)
+    assert base is not None
+    assert standing_digest(tmp_path, **options) != base
+
+
+@pytest.mark.parametrize("key", sorted(lean_container.LIMITS))
+def test_every_size_limit_changes_the_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    base = standing_digest(tmp_path)
+    monkeypatch.setitem(lean_container.LIMITS, key, lean_container.LIMITS[key] + 1)
+    assert standing_digest(tmp_path) != base
+
+
+def test_the_container_environment_and_command_change_the_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = standing_digest(tmp_path)
+    monkeypatch.setitem(lean_container.ENVIRONMENT, "LANG", "C")
+    changed_environment = standing_digest(tmp_path)
+    monkeypatch.undo()
+    monkeypatch.setattr(lean_container, "DRIVER", [*lean_container.DRIVER[:-1], "/other.py"])
+    changed_command = standing_digest(tmp_path)
+    assert None not in (base, changed_environment, changed_command)
+    assert len({base, changed_environment, changed_command}) == 3
+
+
+def _normal(source: str) -> str:
+    """The structure of `source` with no docstrings, comments, formatting or line numbers,
+    walked by hand so the text does not depend on how a Python version prints its tree."""
+    tree = ast.parse(textwrap.dedent(source))
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(node, DOCUMENTED):
+            first = body[0]
+            text = isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+            if text and isinstance(first.value.value, str):
+                body[:] = body[1:] or [ast.Pass()]
+
+    def walk(node: object) -> object:
+        if isinstance(node, ast.AST):
+            fields = {
+                name: walk(value)
+                for name, value in ast.iter_fields(node)
+                if value is not None and value != []
+            }
+            return [type(node).__name__, fields]
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        return repr(node)
+
+    return json.dumps(walk(tree), sort_keys=True)
+
+
+DOCUMENTED = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+PINNED_MODULES = (
+    lean_steps,
+    lean_container,
+    lean_digest,
+    lean_checks,
+    check_result,
+    container,
+    container_start,
+    sandbox_tree,
+)
+PINNED_FUNCTIONS = (docker, module_path, held_landing)
+SOURCES_PINNED = {1: "c65ee4e2143fb34f9e44f95c8cf234b8f4540c05b675f8f38cf41340c988c81d"}
 
 
 def _sources() -> str:
-    parts = [
-        inspect.getsource(module)
-        for module in (lean_steps, lean_container, lean_digest, container_start)
-    ]
+    parts = [_normal(inspect.getsource(module)) for module in PINNED_MODULES]
+    parts += [_normal(inspect.getsource(function)) for function in PINNED_FUNCTIONS]
     parts += [
-        inspect.getsource(DockerSandbox.run_finished),
-        inspect.getsource(DockerSandbox._launch),
-        inspect.getsource(DockerSandbox._create),
-        inspect.getsource(DockerSandbox.settings),
-        inspect.getsource(sandbox_tree.check_output),
-        inspect.getsource(blamed),
+        repr(sorted(LEAN_ADAPTERS, key=str)),
+        repr(
+            [
+                (n, getattr(lean_imports, n))
+                for n in sorted(vars(lean_imports))
+                if n.startswith("MAX_")
+            ]
+        ),
+        repr([(member.name, member.value) for member in CheckAdapter]),
     ]
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
+@pytest.mark.skipif(sys.version_info[:2] != (3, 12), reason="the pinned hash is of the 3.12 tree")
 def test_a_change_to_what_decides_a_verdict_comes_with_a_new_digest_format() -> None:
-    assert SOURCES_PINNED.get(lean_digest.FORMAT) == _sources(), (
-        "the controller code that decides a Lean verdict changed: bump lean_digest.FORMAT and "
-        f"pin {_sources()} under the new number in SOURCES_PINNED"
+    found = _sources()
+    assert SOURCES_PINNED.get(lean_digest.FORMAT) == found, (
+        "Code that decides a Lean verdict, or the digest itself, has changed. A digest recorded "
+        "before this change may no longer stand for the same verification, and a later run that "
+        "reuses a passed result on a matching digest would accept a proof nobody checked. "
+        "Read the diff for what it does to a verdict. If it can change one, raise "
+        "lean_digest.FORMAT by one and add this hash under the new number in SOURCES_PINNED: "
+        f"{found}. Only a change that cannot touch a verdict may keep the number, and then the "
+        "existing hash is replaced; say why in the commit."
     )

@@ -5,6 +5,9 @@ the bytes the controller read to stage each file, the staged copy itself being w
 mounts. A file a container is given that was not staged here, or an image whose content id is
 unknown, leaves no digest: the digest is complete or it is absent.
 
+The export the verify container reads is derived from the hashed inputs by the recorded build,
+and is not hashed itself.
+
 FORMAT is the version of the encoding and of every controller-side rule that decides a verdict
 from what the containers leave; a change to either bumps it.
 """
@@ -113,13 +116,6 @@ def input_digest(
         return None
     payload = {
         "definitions": [item.model_dump(mode="json") for item in definitions],
-        "plan": {
-            "proof_file": plan.proof_file,
-            "environment": plan.environment,
-            "build_seconds": plan.build_seconds,
-            "verify_seconds": plan.verify_seconds,
-            "allowed_axioms": list(plan.allowed_axioms),
-        },
         "files": {
             name: {"labels": list(item.labels), "sha256": item.sha256}
             for name, item in sorted(observed.files.items())
