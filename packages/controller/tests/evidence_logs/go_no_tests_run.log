@@ -1,0 +1,7 @@
+testing: warning: no tests to run
+PASS
+ok  	example.test/toy/b	0.002s [no tests to run]
+testing: warning: no tests to run
+PASS
+tail
+ok  	example.test/toy/c	0.002s [no tests to run]

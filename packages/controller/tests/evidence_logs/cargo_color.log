@@ -1,0 +1,40 @@
+[1m[92m   Compiling[0m paste v1.0.15
+[1m[92m   Compiling[0m itoa v1.0.19
+[1m[92m   Compiling[0m toy v0.1.0 (/work)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 1.06s
+[1m[92m     Running[0m unittests src/lib.rs (/tmp/target/debug/build/toy/a2307b83c4d63d26/out/toy-a2307b83c4d63d26)
+
+running 2 tests
+test tests::shout_uppercases ... ok
+test tests::total_adds ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/main.rs (/tmp/target/debug/build/toy/e9d4ae0ab4bad3ef/out/toy-e9d4ae0ab4bad3ef)
+
+running 1 test
+test tests::lines_shouts_each_word ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/printing.rs (/tmp/target/debug/build/toy/0fbc4590c5fc19fd/out/printing-0fbc4590c5fc19fd)
+
+running 1 test
+test prints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/render.rs (/tmp/target/debug/build/toy/af37405787fbabb1/out/render-af37405787fbabb1)
+
+running 1 test
+test renders_signed_and_unsigned ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m toy
+
+running 1 test
+test src/lib.rs - inc (line 40) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+

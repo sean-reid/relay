@@ -1,0 +1,33 @@
+   Compiling paste v1.0.15
+   Compiling itoa v1.0.19
+   Compiling toy v0.1.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.11s
+     Running unittests src/lib.rs (/tmp/target/debug/build/toy/a2307b83c4d63d26/out/toy-a2307b83c4d63d26)
+     Running unittests src/main.rs (/tmp/target/debug/build/toy/e9d4ae0ab4bad3ef/out/toy-e9d4ae0ab4bad3ef)
+
+running 1 test
+test tests::lines_shouts_each_word ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/printing.rs (/tmp/target/debug/build/toy/0fbc4590c5fc19fd/out/printing-0fbc4590c5fc19fd)
+
+running 1 test
+test prints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/render.rs (/tmp/target/debug/build/toy/af37405787fbabb1/out/render-af37405787fbabb1)
+
+running 1 test
+test renders_signed_and_unsigned ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests toy
+
+running 1 test
+test src/lib.rs - inc (line 40) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+

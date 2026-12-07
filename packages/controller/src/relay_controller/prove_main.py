@@ -14,7 +14,13 @@ from relay_controller.dockerio import SandboxError
 from relay_controller.environments import UnknownEnvironmentError
 from relay_controller.prove import prove
 from relay_controller.prove_handoff import NotReadyError, load_handoff
-from relay_controller.prove_report import LOCAL_NOTE, as_json, as_table, expectation_notes
+from relay_controller.prove_report import (
+    LOCAL_NOTE,
+    as_json,
+    as_table,
+    evidence_notes,
+    expectation_notes,
+)
 from relay_controller.prove_runner import (
     CONTAINER,
     LOCAL_RUNNER,
@@ -79,7 +85,7 @@ def prove_command(args: argparse.Namespace) -> int:
     if report.runner == LOCAL_RUNNER:
         print(LOCAL_NOTE, file=sys.stderr)
     if args.json:
-        for note in expectation_notes(report):
+        for note in [*evidence_notes(report), *expectation_notes(report)]:
             print(note, file=sys.stderr)
     print(as_json(report) if args.json else as_table(report))
     return 0 if report.proven else 1

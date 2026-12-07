@@ -44,6 +44,7 @@ class CheckLine:
     ok: bool = False
     advice: str | None = None
     expectation: Expectation | None = None
+    evidence: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,7 +127,7 @@ def as_table(report: Report) -> str:
             line.task,
             line.check,
             line.kind,
-            line.classification.value + ("*" if line.caution else ""),
+            line.classification.value + ("*" if line.caution or line.evidence else ""),
             line.strength.value,
             "-" if line.exit_status is None else str(line.exit_status),
             f"{line.seconds:.1f}",
@@ -142,6 +143,7 @@ def as_table(report: Report) -> str:
         for row in rows
     ]
     notes = [f"* {line.check}: {line.caution}" for line in report.lines if line.caution]
+    notes += [f"* {note}" for note in evidence_notes(report)]
     weak = [
         f"! task {task} is weak: {found.reason}"
         for task, found in report.tasks.items()
@@ -161,6 +163,16 @@ def as_table(report: Report) -> str:
             _verdict(report),
         ]
     )
+
+
+def evidence_notes(report: Report) -> list[str]:
+    """The checks that passed on their exit status without a complete test report. Like the
+    expectation notes, they are advice for the owner and are not in the JSON document."""
+    return [
+        f"evidence: {line.check}: its test report is incomplete, {line.evidence}"
+        for line in report.lines
+        if line.evidence is not None
+    ]
 
 
 def expectation_notes(report: Report) -> list[str]:

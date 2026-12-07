@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from relay_controller.check_result import Executed, Fault, blamed, limit_line
+from relay_controller.evidence import Mode, append_note, incomplete, mode
 from relay_controller.held_out import (
     HeldOutFiles,
     OverlayError,
@@ -26,6 +27,7 @@ from relay_controller.held_out import (
     read_scanned,
     unavailable,
 )
+from relay_controller.ran_tests import read_log
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
@@ -277,6 +279,15 @@ def run_check(
         )
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
+    if outcome is CheckOutcome.PASSED and mode() is not Mode.OFF:
+        note = incomplete(
+            definition,
+            tree,
+            log,
+            lambda repeat: _passing_log(repeat, tree, runner, held_out),
+        )
+        if note is not None:
+            append_note(log, note)
     blame = blamed(
         definition.id,
         definition.timeout_seconds,
@@ -315,6 +326,21 @@ def _execute_in(
         raise OverlayError("no held-out files were given")
     with laid_over(tree, files) as copy:
         return runner.execute(definition, copy, log)
+
+
+def _passing_log(
+    definition: CheckDefinition, tree: Path, runner: CheckRunner, held_out: HeldOutFiles | None
+) -> bytes | None:
+    """The log of one more run of `definition`, if it passed, kept nowhere."""
+    with tempfile.TemporaryDirectory() as scratch:
+        log = Path(scratch) / "log"
+        try:
+            executed = Executed(*_execute_in(definition, tree, log, runner, held_out))
+        except OverlayError:
+            return None
+        if executed.outcome is not CheckOutcome.PASSED:
+            return None
+        return read_log(log)
 
 
 def run_checks(

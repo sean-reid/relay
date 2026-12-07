@@ -7,6 +7,7 @@ from pathlib import Path
 
 from relay_controller.backfill import backfill
 from relay_controller.candidate_scan import parse_command
+from relay_controller.evidence import mode as evidence_mode
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
 from relay_controller.loop_main import add_loop_options, loop
@@ -89,6 +90,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     add_prove_options(proving)
     args = parser.parse_args(argv)
+    if args.command in ("run", "loop", "prove"):
+        try:
+            evidence_mode()
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
     if args.command == "prove":
         return prove_command(args)
     if args.command == "summarise":

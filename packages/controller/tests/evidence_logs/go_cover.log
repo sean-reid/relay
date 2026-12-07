@@ -1,0 +1,11 @@
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+PASS
+coverage: 100.0% of statements
+ok  	example.test/toy/b	0.006s	coverage: 100.0% of statements
+=== RUN   TestC
+partial--- PASS: TestC (0.00s)
+PASS
+coverage: 0.0% of statements
+tail
+ok  	example.test/toy/c	0.005s	coverage: 0.0% of statements
