@@ -110,11 +110,11 @@ def test_a_release_that_fails_at_the_start_is_tried_again_between_cycles(
     real = LocalControl.set_store
     failures: list[bool] = []
 
-    def flaky(self: LocalControl, paused: bool, actor: Any, at: Any) -> Any:
+    def flaky(self: LocalControl, paused: bool, actor: Any, at: Any, **kept: Any) -> Any:
         if not paused and not failures:
             failures.append(True)
             raise OSError("disk busy")
-        return real(self, paused, actor, at)
+        return real(self, paused, actor, at, **kept)
 
     monkeypatch.setattr(LocalControl, "set_store", flaky)
     cycles(machine, 4, month_limit_usd=LARGER)

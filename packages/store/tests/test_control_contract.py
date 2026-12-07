@@ -373,3 +373,17 @@ def test_the_cloud_backend_carries_the_control_beside_the_records(
     switched = cloud.control.set_store(True, PHONE, at(2))
     assert cloud.control.control(run) == saved.control
     assert cloud.control.store_control() == switched.control
+
+
+def test_a_release_conditional_on_a_version_that_moved_changes_nothing(
+    control: ControlRecords,
+) -> None:
+    month = Actor(kind=ActorKind.CONTROLLER, id="month-limit")
+    paused = control.set_store(True, month, at(1))
+    control.set_store(True, OWNER, at(2))
+    kept = control.set_store(False, month, at(3), if_version=paused.control.version)
+    assert not kept.changed
+    assert control.store_control().paused
+    released = control.set_store(False, OWNER, at(4), if_version=control.store_control().version)
+    assert released.changed
+    assert not control.store_control().paused

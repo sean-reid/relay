@@ -78,7 +78,9 @@ class DynamoControl:
         item = self._db._get(STORE_PK, SORT_KEY, self._db._deadline())
         return NEVER_PAUSED if item is None else _store_control(item)
 
-    def set_store(self, paused: bool, actor: Actor, at: datetime) -> Decided[StoreControl]:
+    def set_store(
+        self, paused: bool, actor: Actor, at: datetime, if_version: int | None = None
+    ) -> Decided[StoreControl]:
         db = self._db
         deadline = db._deadline()
         token = uuid4().hex
@@ -86,6 +88,8 @@ class DynamoControl:
         while True:
             item = db._get(STORE_PK, SORT_KEY, deadline)
             held = NEVER_PAUSED if item is None else _store_control(item)
+            if if_version is not None and held.version != if_version:
+                return Decided(held, False)
             decided = decide_store(held, paused, actor, at)
             if not decided.changed:
                 return decided
