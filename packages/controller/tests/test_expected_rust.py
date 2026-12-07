@@ -210,7 +210,7 @@ def test_a_declared_path_is_compared_after_it_is_normalised(tmp_path: Path, path
 
 
 @pytest.mark.parametrize(
-    "table",
+    "target",
     [
         'name = "two"\nharness = false\n',
         'name = "two"\nrequired-features = ["slow"]\n',
@@ -218,7 +218,7 @@ def test_a_declared_path_is_compared_after_it_is_normalised(tmp_path: Path, path
     ],
 )
 def test_targets_without_the_default_harness_or_behind_features_are_out(
-    tmp_path: Path, table: str
+    tmp_path: Path, target: str
 ) -> None:
-    tree = {"Cargo.toml": MANIFEST + f"[[test]]\n{table}", "tests/one.rs": A, "tests/two.rs": B}
+    tree = {"Cargo.toml": MANIFEST + f"[[test]]\n{target}", "tests/one.rs": A, "tests/two.rs": B}
     assert listed(tmp_path, tree, TEST, RUST) == ["tests/one.rs::a"]
