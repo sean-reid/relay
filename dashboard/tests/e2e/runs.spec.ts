@@ -209,6 +209,7 @@ test("a poll leaves keyboard focus where it was, with or without new data", asyn
 test("touch targets are at least 44 px @layout", async ({ page }) => {
   await seedDefault();
   await signIn(page);
+  await expect(page.locator("a.run-card")).toHaveCount(6);
   const targets = page.locator("button, a.run-card, nav a");
   const count = await targets.count();
   expect(count).toBeGreaterThan(8);
