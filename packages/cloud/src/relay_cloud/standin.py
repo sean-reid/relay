@@ -24,13 +24,16 @@ class StandIn:
     github: str | None = None
     app_github: str | None = None
     health_url: str | None = None
+    api_url: str | None = None
     beat_wait_seconds: float | None = None
     beat_poll_seconds: float | None = None
 
     def __post_init__(self) -> None:
-        for url in (self.github, self.app_github):
-            if url is not None and urlsplit(url).hostname != "127.0.0.1":
-                raise CloudError(f"A stand-in's GitHub must be http://127.0.0.1:PORT, not {url}.")
+        for name, address in (("GitHub", self.github), ("GitHub", self.app_github), ("API", self.api_url)):
+            if address is not None and urlsplit(address).hostname != "127.0.0.1":
+                raise CloudError(
+                    f"A stand-in's {name} must be http://127.0.0.1:PORT, not {address}."
+                )
         parts = urlsplit(self.endpoint)
         try:
             loopback = (

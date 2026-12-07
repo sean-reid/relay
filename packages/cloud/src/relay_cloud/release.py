@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from relay_cloud.aws import without_aws
 from relay_cloud.errors import CloudError
@@ -37,16 +38,20 @@ def head(root: Path, environ: Mapping[str, str]) -> str:
     return found
 
 
+def _fetch(url: str) -> dict[str, Any]:
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/vnd.github+json", "User-Agent": "relay-cloud"}
+    )
+    with urllib.request.urlopen(request, timeout=SECONDS) as reply:
+        found = json.load(reply)
+    return dict(found) if isinstance(found, dict) else {}
+
+
 def _compare(sha: str, api: str) -> str | None:
     """GitHub's word for how the commit sits against main, or None when the repository has no
     such commit. The repository is public, so no credentials are sent."""
-    request = urllib.request.Request(
-        f"{api}/repos/{REPOSITORY}/compare/main...{sha}",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "relay-cloud"},
-    )
     try:
-        with urllib.request.urlopen(request, timeout=SECONDS) as reply:
-            return str(json.load(reply).get("status"))
+        return str(_fetch(f"{api}/repos/{REPOSITORY}/compare/main...{sha}").get("status"))
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
@@ -75,3 +80,24 @@ def require_on_main(sha: str, api: str = API) -> None:
         "worker machine downloads exactly that commit from GitHub, and would power itself off "
         "without installing it. I changed nothing."
     )
+
+
+def behind_main(sha: str, api: str = API) -> tuple[str, int] | None:
+    """How the commit sits against main and how many commits main has that it lacks, or None
+    when the repository has no such commit. Raises OSError, ValueError or HTTPError otherwise."""
+    try:
+        found = _fetch(f"{api}/repos/{REPOSITORY}/compare/main...{sha}")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    count = found.get("behind_by")
+    return str(found.get("status")), count if isinstance(count, int) else 0
+
+
+def newest_tag(api: str = API) -> str:
+    """The tag of the repository's latest release, without a leading v."""
+    tag = str(_fetch(f"{api}/repos/{REPOSITORY}/releases/latest").get("tag_name") or "")
+    if not tag:
+        raise ValueError("no tag")
+    return tag.removeprefix("v")

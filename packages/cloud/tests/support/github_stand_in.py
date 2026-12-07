@@ -1,6 +1,7 @@
 """A server on loopback that answers the one GitHub call the command makes, the way GitHub does:
-GET /repos/OWNER/NAME/compare/main...SHA gives {"status": "identical"|"behind"|"ahead"|"diverged"},
-or 404 for a commit the repository does not have, or another status when it is told to."""
+GET /repos/OWNER/NAME/compare/main...SHA gives {"status": "identical"|"behind"|"ahead"|"diverged",
+"behind_by": N}, or 404 for a commit the repository does not have, or another status when it is
+told to. GET /repos/OWNER/NAME/releases/latest gives {"tag_name": ...}."""
 
 import json
 import re
@@ -9,12 +10,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 PATH = re.compile(r"^/repos/sean-reid/relay/compare/main\.\.\.([0-9a-f]+)$")
+LATEST = "/repos/sean-reid/relay/releases/latest"
 
 
 class GitHub:
     def __init__(self, default: str | int | None = "identical") -> None:
         self.default = default
         self.answers: dict[str, str | int | None] = {}
+        self.behind: dict[str, int] = {}
+        self.newest: str | int = "v0.15.0"
         self.asked: list[tuple[str, dict[str, str]]] = []
         owner = self
 
@@ -23,12 +27,16 @@ class GitHub:
                 found = PATH.match(self.path)
                 sha = found.group(1) if found else ""
                 owner.asked.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+                if self.path == LATEST:
+                    self._send(owner.newest, tag=True)
+                    return
                 answer = owner.answers.get(sha, owner.default) if found else 404
-                self._send(answer)
+                self._send(answer, behind=owner.behind.get(sha, 0))
 
-            def _send(self, answer: str | int | None) -> None:
+            def _send(self, answer: str | int | None, behind: int = 0, tag: bool = False) -> None:
                 if isinstance(answer, str):
-                    code, body = 200, {"status": answer}
+                    code = 200
+                    body = {"tag_name": answer} if tag else {"status": answer, "behind_by": behind}
                 else:
                     code, body = answer or 404, {"message": "Not Found"}
                 data = json.dumps(body).encode()
