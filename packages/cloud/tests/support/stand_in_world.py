@@ -1,0 +1,173 @@
+"""A moto server on loopback, the command run as a child process, and a terminal for it."""
+
+import os
+import pty
+import select
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import boto3
+
+from aws_sandbox import REGION, Sandbox, assert_sandboxed
+
+HERE = Path(__file__).resolve().parent
+SERVER = HERE / "stand_in_server.py"
+MAIN = HERE / "stand_in_main.py"
+ACCOUNT = "123456789012"
+COMMAND_SECONDS = int(os.environ.get("RELAY_TEST_COMMAND_SECONDS", "900"))
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+class Moto:
+    def __init__(self, log: Path) -> None:
+        self.port = free_port()
+        self.endpoint = f"http://127.0.0.1:{self.port}"
+        self.process = subprocess.Popen(
+            [sys.executable, str(SERVER), "-H", "127.0.0.1", "-p", str(self.port)],
+            stdout=log.open("w"),
+            stderr=subprocess.STDOUT,
+        )
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                urllib.request.urlopen(f"{self.endpoint}/moto-api/", timeout=2).read()
+                return
+            except OSError:
+                time.sleep(0.3)
+        self.process.kill()
+        raise RuntimeError("the stand-in server did not start")
+
+    def reset(self) -> None:
+        request = urllib.request.Request(f"{self.endpoint}/moto-api/reset", method="POST")
+        urllib.request.urlopen(request, timeout=30).read()
+
+    def stop(self) -> None:
+        self.process.terminate()
+        self.process.wait(timeout=30)
+
+    def client(
+        self, service: str, key: str = "testing", secret: str = "testing", **extra: Any
+    ) -> Any:
+        """A direct client for setting up and inspecting the stand-in, keys given, nothing read."""
+        factory: Any = boto3.client
+        return factory(
+            service,
+            endpoint_url=self.endpoint,
+            region_name=REGION,
+            aws_access_key_id=key,
+            aws_secret_access_key=secret,
+            **extra,
+        )
+
+
+@dataclass
+class Result:
+    code: int
+    output: str
+
+
+class Terminal:
+    """The command on a pseudo-terminal, so it can ask and the test can answer."""
+
+    def __init__(self, sandbox: Sandbox, args: list[str], stop_after: str | None = None) -> None:
+        assert_sandboxed(sandbox)
+        master, slave = pty.openpty()
+        self.master = master
+        self.output = ""
+        self.process = subprocess.Popen(
+            [sys.executable, str(MAIN), sandbox.endpoint, stop_after or "-", "up", *args],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=sandbox.env,
+            close_fds=True,
+        )
+        os.close(slave)
+
+    def _read(self, wait: float) -> bool:
+        ready, _, _ = select.select([self.master], [], [], wait)
+        if not ready:
+            return False
+        try:
+            data = os.read(self.master, 65536)
+        except OSError:
+            return False
+        self.output += data.decode(errors="replace")
+        return bool(data)
+
+    def wait_for(self, text: str, seconds: float = COMMAND_SECONDS) -> None:
+        deadline = time.monotonic() + seconds
+        while text not in self.output:
+            if time.monotonic() > deadline or (
+                self.process.poll() is not None and not self._read(0.2)
+            ):
+                raise AssertionError(f"never saw {text!r}; got:\n{self.output[-3000:]}")
+            self._read(0.5)
+
+    def send(self, line: str) -> None:
+        os.write(self.master, line.encode() + b"\n")
+
+    def finish(self) -> Result:
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while self.process.poll() is None and time.monotonic() < deadline:
+            self._read(0.5)
+        while self._read(0.2):
+            pass
+        os.close(self.master)
+        if self.process.poll() is None:
+            self.process.kill()
+        return Result(self.process.wait(), self.output)
+
+
+def run_without_terminal(
+    sandbox: Sandbox, args: list[str], stop_after: str | None = None
+) -> Result:
+    assert_sandboxed(sandbox)
+    done = subprocess.run(
+        [sys.executable, str(MAIN), sandbox.endpoint, stop_after or "-", "up", *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=sandbox.env,
+        timeout=COMMAND_SECONDS,
+        check=False,
+    )
+    return Result(done.returncode, done.stdout + done.stderr)
+
+
+def run_with_yes(
+    sandbox: Sandbox, args: list[str], stop_after: str | None = None, answer: str = "yes"
+) -> Result:
+    terminal = Terminal(sandbox, args, stop_after)
+    try:
+        terminal.wait_for("Type yes to go ahead")
+    except AssertionError:
+        return terminal.finish()
+    terminal.send(answer)
+    return terminal.finish()
+
+
+def objects(moto: Moto) -> dict[str, list[tuple[str, str]]]:
+    """Every object version in every bucket, to compare before and after."""
+    s3 = moto.client("s3")
+    found: dict[str, list[tuple[str, str]]] = {}
+    for bucket in s3.list_buckets()["Buckets"]:
+        name = bucket["Name"]
+        versions = s3.list_object_versions(Bucket=name).get("Versions", [])
+        found[name] = sorted((v["Key"], v["VersionId"]) for v in versions)
+    return found
+
+
+def emails(users: list[dict[str, Any]]) -> list[str]:
+    return [a["Value"] for u in users for a in u["Attributes"] if a["Name"] == "email"]

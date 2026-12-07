@@ -1,0 +1,260 @@
+"""`up`, in order. Nothing in AWS changes before the owner types yes."""
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import boto3
+
+from relay_cloud import (
+    artifacts,
+    bucket,
+    build,
+    checkout,
+    envfile,
+    existing,
+    identity,
+    login,
+    plans,
+    preview,
+    prompts,
+    screen,
+    settings,
+    tools,
+)
+from relay_cloud.aws import Connection, refuse_endpoint_variables
+from relay_cloud.errors import CloudError
+from relay_cloud.layout import Layout, home_directory
+from relay_cloud.plans import Plan
+from relay_cloud.prompts import say
+from relay_cloud.run import Run
+from relay_cloud.standin import StandIn
+
+
+@dataclass(frozen=True)
+class Options:
+    profile: str | None = None
+    region: str | None = None
+    email: str | None = None
+    name_prefix: str = "relay"
+    month_limit_usd: str | None = None
+
+
+def _region(options: Options) -> str:
+    if options.region:
+        return prompts.ask(
+            "Region", "--region", prompts.REGION, "like us-west-2", given=options.region
+        )
+    configured = boto3.session.Session(profile_name=options.profile).region_name
+    return prompts.ask(
+        "Region", "--region", prompts.REGION, "like us-west-2", given=None, default=configured
+    )
+
+
+def _recheck(run: Run) -> None:
+    again = identity.current_account(run.connection)
+    if again != run.account:
+        raise CloudError(
+            f"The profile now answers as account {again}, and you read account "
+            f"{run.account} on the screen. I changed nothing. Run me again."
+        )
+
+
+def _stop(run: Run, step: str) -> None:
+    if run.stand_in is not None:
+        run.stand_in.reached(step)
+
+
+def _create_bucket(run: Run, saved: Path) -> None:
+    say("Creating the state bucket.")
+    preview.apply_bootstrap(run, saved)
+    run.layout.harden()
+    state = bucket.inspect(run.connection.client("s3"), run.bucket, run.account)
+    if not state.exists:
+        raise CloudError(f"The state bucket {run.bucket} is still not there. Run me again.")
+    bucket.require_safe(state)
+
+
+def _apply_platform(run: Run, s3: Any, package: Path, previewed: Plan) -> dict[str, Any]:
+    say("Uploading the API package.")
+    key, version = artifacts.upload(s3, run.bucket, package)
+    _stop(run, "packages")
+    stored = settings.Settings(
+        account=run.account,
+        region=run.region,
+        name_prefix=run.prefix,
+        owner_email=run.email,
+        month_limit_usd=run.month_limit,
+    )
+    if settings.read(s3, run.bucket) != stored:
+        settings.write(s3, run.bucket, stored)
+    _stop(run, "settings")
+    runner = preview.prepare_platform(run, real=True)
+    artifact = {"s3_bucket": run.bucket, "s3_key": key, "s3_object_version": version}
+    variables = run.write_json("platform.tfvars.json", run.platform_variables(artifact))
+    out = run.layout.root / "platform.tfplan"
+    shown = runner.plan(variables, out, lock=True, what="planning the install")
+    plans.require_same(previewed, plans.summarize(shown))
+    if not previewed.empty:
+        say("Applying the plan.")
+        runner.apply(out, what="applying the plan")
+    run.layout.harden()
+    _stop(run, "apply")
+    return runner.outputs()
+
+
+def _finish_login(run: Run, outputs: Mapping[str, Any]) -> None:
+    pool = outputs["user_pool_id"]["value"]
+    if login.ensure_user(run.connection.client("cognito-idp"), pool, run.email):
+        say(f"Created the login {run.email}. Cognito emails it a temporary password.")
+    _stop(run, "login")
+
+
+def _deploy_dashboard(run: Run, outputs: Mapping[str, Any], dist: Path) -> None:
+    listing = run.write_json("outputs.json", dict(outputs))
+    env = run.connection.dashboard_env(run.environ)
+    puts, skipped, _ = build.deploy_dashboard(run.root, env, listing, dist, dry_run=False)
+    say(f"Dashboard: {puts} uploaded, {skipped} already there.")
+    _stop(run, "dashboard")
+    if run.stand_in is None:
+        login.check_health(outputs["api_url"]["value"])
+    else:
+        say("The API health check is only for real AWS; skipped.")
+
+
+def _save_env(run: Run, outputs: Mapping[str, Any]) -> Path:
+    path, outcome = envfile.save(outputs["cli_env"]["value"], run.base, run.prefix)
+    if outcome == envfile.BESIDE:
+        say(
+            f"You already have a different {run.base / 'env'}, so I left it alone and wrote {path}."
+        )
+        say(f"To use this deployment: cp {path} {run.base / 'env'}")
+    elif outcome == envfile.WRITTEN:
+        say(f"Wrote {path}.")
+    _stop(run, "env")
+    return path
+
+
+def _finish(run: Run, outputs: Mapping[str, Any]) -> None:
+    say("")
+    say(f"Dashboard: {outputs['dashboard_url']['value']}")
+    say(f"Sign in as {run.email} with the temporary password Cognito emailed you.")
+    say(f"Confirm the subscription emails AWS sent to {run.email} to receive notices.")
+    say("Not set up yet: the worker machine, the GitHub App and a model provider key.")
+    say("Until they are, relay accepts nothing it can run.")
+
+
+def _answers(options: Options, stored: settings.Settings | None) -> tuple[str, str]:
+    email = prompts.ask(
+        "Your email address",
+        "--email",
+        prompts.EMAIL,
+        "an email address",
+        given=options.email or (stored.owner_email if stored else None),
+    )
+    limit = prompts.ask(
+        "Monthly limit on model spend, in USD",
+        "--month-limit-usd",
+        prompts.MONEY,
+        "a number such as 5 or 12.50",
+        given=options.month_limit_usd or (stored.month_limit_usd if stored else None),
+        default=prompts.DEFAULT_MONTH_LIMIT,
+    )
+    return email, limit
+
+
+def up(
+    options: Options,
+    *,
+    stand_in: StandIn | None = None,
+    environ: Mapping[str, str] | None = None,
+    base: Path | None = None,
+) -> int:
+    environ = os.environ if environ is None else environ
+    previous = os.umask(0o077)
+    try:
+        return _up(options, stand_in, environ, base or home_directory())
+    finally:
+        os.umask(previous)
+
+
+def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], base: Path) -> int:
+    refuse_endpoint_variables(environ)
+    tools.require(environ)
+    root = checkout.find()
+    tools.check_tofu(root, environ)
+    if not (stand_in and stand_in.allow_dirty_checkout):
+        checkout.require_clean(root)
+    if not options.name_prefix:
+        raise CloudError("--name-prefix is empty.")
+    connection = Connection(options.profile, _region(options), stand_in)
+    who = identity.resolve(connection)
+    s3 = connection.client("s3")
+    name = bucket.name_for(who.account, connection.region, options.name_prefix)
+    state = bucket.inspect(s3, name, who.account)
+    layout = Layout.for_target(base, who.account, connection.region)
+    layout.create()
+    resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
+    if not resuming:
+        bucket.require_safe(state)
+    stored = settings.read(s3, name) if state.exists else None
+    platform_state = settings.state_text(s3, name) if state.exists else None
+    found = existing.look(connection, options.name_prefix)
+    target = (who.account, connection.region, options.name_prefix)
+    existing.refuse_if_not_ours(found, stored, platform_state, target)
+    email, limit = _answers(options, stored)
+    run = Run(root, base, connection, who, layout, environ, options.name_prefix, email, limit, name)
+    script_env = connection.dashboard_env(environ)
+    say("Building the API package and the dashboard. This changes nothing in AWS.")
+    package = build.package_api(root, script_env)
+    dist = build.build_dashboard(root, script_env)
+    say("Planning. This only reads.")
+    bucket_plan, saved = (None, None)
+    if preview.bootstrap_needed(run, state):
+        bucket_plan, saved = preview.plan_bootstrap(run)
+    has_state = platform_state is not None
+    platform_plan = preview.plan_platform(run, package, has_state=has_state)
+    plans.refuse_removals(platform_plan)
+    extra = preview.inspect_existing(run, dist) if has_state else None
+    puts = extra.dashboard_puts if extra else None
+    missing = extra.user_missing if extra else True
+    bucket_idle = bucket_plan is None or bucket_plan.empty
+    if platform_plan.empty and bucket_idle and extra and not puts and not missing:
+        _save_env(run, extra.outputs)
+        say(
+            f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
+        )
+        return 0
+    say(
+        screen.render(
+            screen.Facts(
+                account=who.account,
+                region=connection.region,
+                profile=options.profile,
+                caller=who.caller_arn,
+                prefix=options.name_prefix,
+                email=email,
+                month_limit=limit,
+                state_bucket=name,
+                bucket_plan=bucket_plan,
+                plan=platform_plan,
+                dashboard_files=puts if puts else (None if extra else 1),
+                user_missing=missing,
+            )
+        )
+    )
+    if not prompts.confirm():
+        say("You didn't type yes, so I changed nothing.")
+        return 1
+    _recheck(run)
+    if saved is not None:
+        _create_bucket(run, saved)
+    _stop(run, "bucket")
+    outputs = _apply_platform(run, s3, package, platform_plan)
+    _finish_login(run, outputs)
+    _deploy_dashboard(run, outputs, dist)
+    _save_env(run, outputs)
+    _finish(run, outputs)
+    return 0
