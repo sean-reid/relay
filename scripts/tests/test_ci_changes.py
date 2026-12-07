@@ -21,6 +21,7 @@ NONE = dict.fromkeys(ALL, False)
         (["uv.lock"], NONE | {"python": True, "cloud": True}),
         (["pyproject.toml", "schemas/run-summary.schema.json"], NONE | {"python": True}),
         (["scripts/package-api.sh"], NONE | {"python": True, "cloud": True}),
+        (["scripts/package-broker.sh"], NONE | {"python": True, "cloud": True}),
         (["packages/cloud/tests/conftest.py"], NONE | {"python": True, "cloud": True}),
         (["infra/worker/relay-disk"], NONE | {"infra": True}),
         (["images/python/Dockerfile"], NONE | {"python": True}),
