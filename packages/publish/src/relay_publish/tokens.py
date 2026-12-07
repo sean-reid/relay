@@ -10,6 +10,7 @@ from relay_publish.appconfig import (
     JWT_LIFETIME_SECONDS,
     KEY_FILE_VARIABLE,
     AppConfig,
+    CredentialsRejectedError,
     app_jwt,
     read_key,
 )
@@ -27,10 +28,6 @@ _Key = tuple[str, int, str, tuple[tuple[str, str], ...]]
 class _Minted:
     token: str = field(repr=False)
     expires_at: float
-
-
-class CredentialsRejectedError(PublishError):
-    """GitHub answered 401: it does not accept the App's id and key."""
 
 
 class RepositoryUnavailableError(RefusedError):

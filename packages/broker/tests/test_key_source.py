@@ -185,3 +185,19 @@ def test_an_unreadable_parameter_is_not_the_same_as_no_app(ssm_server: Ssm) -> N
     with pytest.raises(KeyUnreadableError) as raised:
         KeySource(ssm_server.client(), KEY, IDENTIFIER).get()
     assert not isinstance(raised.value, AppNotSetUpError)
+
+
+def test_a_held_key_that_cannot_be_parsed_is_read_again_once_per_request(
+    ssm_server: Ssm, github: Any
+) -> None:
+    from fake_github import private_pem
+
+    good = ssm_server.values[KEY]
+    ssm_server.values[KEY] = "not a key"
+    broker = _broker(ssm_server, github)
+    assert broker._issue("run-a", "OWNER/REPO") == {"refused": "mint_failed"}
+    assert ssm_server.reads_of(KEY) == 2
+    ssm_server.values[KEY] = good
+    assert "token" in broker._issue("run-a", "OWNER/REPO")
+    assert ssm_server.reads_of(KEY) == 3
+    assert private_pem(github.key).decode() == good

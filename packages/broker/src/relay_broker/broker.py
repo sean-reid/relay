@@ -29,8 +29,8 @@ from relay_broker.sources import (
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
-from relay_publish.appconfig import NO_KEY, AppConfig
-from relay_publish.tokens import CredentialsRejectedError, InstallationTokens
+from relay_publish.appconfig import NO_KEY, AppConfig, CredentialsRejectedError
+from relay_publish.tokens import InstallationTokens
 from relay_publish.transport import ApiError
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_broker import HOURLY, BrokerCounters, Counters, Slot

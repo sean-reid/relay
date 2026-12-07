@@ -379,3 +379,12 @@ def test_an_error_from_the_call_names_its_type_and_nothing_else(
     ) as raised:
         lambda_invoker("relay-github-token")(RUN_ID)
     assert "ghs_leaked" not in str(raised.value)
+
+
+def test_a_nul_in_a_message_is_dropped_and_the_names_come_back_in_order() -> None:
+    from relay_publish.scrub import sentence
+
+    text = "bad \x000\x00 /relay/secrets/github-app-id then /relay/config/broker_repositories"
+    assert sentence(PublishError(text)) == (
+        "Bad 0 /relay/secrets/github-app-id then /relay/config/broker_repositories."
+    )
