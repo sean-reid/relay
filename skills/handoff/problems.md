@@ -10,7 +10,7 @@ Step numbers below are the skill's steps.
 
 ## Docker is missing
 
-Only then pass `--runner local` to both prove commands, which runs the checks on this machine with its own tools, and the table says so.
+Pass `--runner local` only when prove exited 4 because Docker is missing, and to both prove commands. It runs the checks on this machine with its own tools, and the table says so.
 
 ## Sign-in on the review screen
 
