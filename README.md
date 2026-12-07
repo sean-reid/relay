@@ -9,50 +9,35 @@ Relay runs coding tasks and Lean proofs that you've already scoped, without you 
   <img src="site/images/run-diagram.svg" alt="You submit a handoff. For each task, an agent works in a sandbox and its commit goes to checks in fresh containers. A failed check goes back to the agent. When every task has passed, all the checks run on the combined result, and you get a pull request to review and merge.">
 </picture>
 
+## Hand off a plan
+
+Design a change with your coding agent, as you normally would. When you're happy with the plan, type:
+
+```
+/handoff
+```
+
+It splits the plan into tasks, writes the brief and the checks, and shows you what will run and the most it can cost. Nothing is submitted until you say yes.
+
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/), Docker, git and a model provider API key.
+You need [uv](https://docs.astral.sh/uv/), Docker, git, a model provider API key and a coding agent that can use skills, such as Claude Code.
 
 ```sh
 git clone https://github.com/sean-reid/relay
 cd relay
 uv sync
 uv run relay-worker images build
+mkdir -p ~/.claude/skills
+cp -r skills/handoff ~/.claude/skills/
 source .venv/bin/activate
 ```
 
-The last line puts relay's commands on your path. The Lean image is the slow one to build, because it includes all of Mathlib.
+The last line puts relay's commands on your path, so start your agent from that shell. The Lean image is the slow one to build, because it includes all of Mathlib.
 
-## Run a task
+## Work the run
 
-Describe the work in a spec, next to a `brief.md` that gives the agent the background:
-
-```yaml
-brief: brief.md
-tasks:
-  - id: slugify
-    kind: code
-    goal: Make slugify return the title in lower case, with hyphens for spaces.
-    writable_paths: ["src/**"]
-    checks: [slug-tests]
-checks:
-  - id: slug-tests
-    argv: [python3, -m, pytest, -q, tests/test_slug.py]
-    timeout_seconds: 60
-    protected_paths: ["tests/**"]
-```
-
-Then, from the top of your project's checkout:
-
-```sh
-agentctl init ../spec.yaml --out ../handoff   # write the handoff
-agentctl prepare ../handoff                   # check it and package your commit
-relay-controller prove ../handoff             # show that each check fails today
-agentctl review ../handoff                    # see the tasks, the checks and the most it can cost
-agentctl submit ../handoff                    # queue it and print the run's id
-```
-
-With `RELAY_PROVIDER_API_KEY` set, work the run and open its pull request:
+In AWS, the run starts by itself. On your own machine, set `RELAY_PROVIDER_API_KEY` and use the run id that `/handoff` gives you:
 
 ```sh
 relay-worker run RUN --month-limit-usd 20
@@ -60,9 +45,9 @@ agentctl status RUN
 agentctl publish RUN --as owner
 ```
 
-`--as owner` publishes with your own SSH key and GitHub CLI login. Without it, relay publishes as a GitHub App. It never merges.
+`--as owner` opens the pull request with your own SSH key and GitHub CLI login. Without it, relay publishes as a GitHub App. It never merges.
 
-`relay-worker loop` keeps working through whatever is queued. Every command explains its options with `--help`.
+You can also write a handoff yourself. `agentctl init --help` describes the spec, and [the skill](skills/handoff/SKILL.md) has an example with every step.
 
 ## What it can check
 

@@ -55,7 +55,7 @@ th, td { padding: 8px 12px 8px 0; text-align: left; vertical-align: top; }
 thead { border-bottom: 1px solid var(--ink); }
 code { font: .84em/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 pre { margin: 0 0 18px; padding: 14px 16px; overflow-x: auto; border: 1px solid var(--rule); line-height: 1.5; }
-.go a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+pre.say { border: 1.5px solid var(--blue); background: var(--wash); font-size: 22px; }
 footer { margin-top: 72px; padding-block: 20px 40px; font-size: 16px; color: var(--soft); }
 footer p { margin: 0; padding-top: 16px; border-top: 1px solid var(--rule); }
 @media (max-width: 860px) {
