@@ -6,6 +6,7 @@ logs every SIGINT it gets, logs "finished" if it runs to its own end, and logs "
 it can catch, which a SIGKILL would prevent.
 """
 
+import io
 import os
 import pty
 import select
@@ -39,6 +40,21 @@ POINTS = ("before-popen", "inside-popen", "after-popen", "line", "reaped")
 SIGNALS = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 
 
+class Signalling(io.FileIO):
+    """The terminal's raw write, which fires a signal from inside a print, while the buffered
+    writer holds its lock, as a signal can arrive at any instruction."""
+
+    def __init__(self, fd: int, number: int | None) -> None:
+        super().__init__(fd, "w", closefd=True)
+        self.number = number
+
+    def write(self, data: Any) -> int:
+        if self.number is not None:
+            number, self.number = self.number, None
+            fire(number)
+        return super().write(data)
+
+
 class Screen:
     """The real `say` goes to the slave end of a pseudo-terminal; this reads the other end."""
 
@@ -47,6 +63,7 @@ class Screen:
         self.text = ""
         self.open = True
         self.monkeypatch = monkeypatch
+        self.slave_fd = slave
         self.slave = os.fdopen(slave, "w")
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -63,6 +80,10 @@ class Screen:
             if not data:
                 return
             self.text += data.decode(errors="replace")
+
+    def fire_inside_the_next_print(self, number: int) -> None:
+        raw = Signalling(os.dup(self.slave_fd), number)
+        self.slave = io.TextIOWrapper(io.BufferedWriter(raw), line_buffering=True)
 
     def attach(self) -> None:
         """Called inside the test, because pytest puts its own capture on sys.stdout around each
@@ -386,3 +407,27 @@ def test_progress_and_messages_reach_the_real_terminal(tmp_path: Path, screen: S
 def test_the_apply_message_says_what_a_stop_does() -> None:
     assert "starts nothing new" in supervise.STOP_APPLY
     assert "abandons what is in flight" in supervise.STOP_APPLY
+
+
+@pytest.mark.parametrize("number", SIGNALS)
+def test_a_signal_that_arrives_inside_a_print_never_kills_an_apply(
+    tmp_path: Path, screen: Screen, number: signal.Signals
+) -> None:
+    child = Child(tmp_path)
+    screen.fire_inside_the_next_print(number)
+    with pytest.raises(expected(number)):
+        run(screen, child.runner(), apply=True)
+    assert child.ints() == 0
+    assert child.seen()[-2:] == ["finished", "end"]
+    assert child.code() == 0
+
+
+@pytest.mark.parametrize("number", SIGNALS)
+def test_a_signal_that_arrives_inside_a_print_never_kills_a_plan_either(
+    tmp_path: Path, screen: Screen, number: signal.Signals
+) -> None:
+    child = Child(tmp_path, FAKE_EXIT_ON_INT="1")
+    screen.fire_inside_the_next_print(number)
+    with pytest.raises(expected(number)):
+        run(screen, child.runner(), apply=False)
+    assert child.code() in (0, 130, -signal.SIGINT)
