@@ -8,17 +8,20 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from relay_cli.source import looks_secret
-from relay_domain.identifiers import RelativePath
+from relay_domain.identifiers import RelativeGlob, RelativePath
 from relay_store.gitio import git
 
 REGULAR_MODES = ("100644", "100755")
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
-PYTHON_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini")
-PROTECTED_FILES = ("pyproject.toml", "conftest.py", "pytest.ini", "tox.ini", "setup.cfg")
+PYTEST_ONLY_FILES = ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml")
+SHARED_CONFIG_FILES = ("pyproject.toml", "tox.ini", "setup.cfg")
+PYTHON_MARKERS = ("setup.py", *PYTEST_ONLY_FILES, *SHARED_CONFIG_FILES)
 CACHES = frozenset({"__pycache__", ".pytest_cache"})
 MAX_FILE_BYTES = 5 << 20
 MAX_TOTAL_BYTES = 50 << 20
 _PLAIN = TypeAdapter(RelativePath)
+_GLOB = TypeAdapter(RelativeGlob)
+VENDORED = ("vendor", "node_modules")
 
 
 def tracked_file(repo: Path, path: str) -> bytes | None:
@@ -45,13 +48,47 @@ def is_python_project(paths: frozenset[str]) -> bool:
     return any(marker in paths for marker in PYTHON_MARKERS)
 
 
-def default_protected(paths: frozenset[str]) -> tuple[str, ...]:
-    """The test and configuration paths that decide how Python tests run, as far as the commit has them."""
+def looks_python(paths: frozenset[str]) -> bool:
+    """Whether the commit has a Python marker at its root or any .py file."""
+    return is_python_project(paths) or any(path.endswith(".py") for path in paths)
+
+
+def literal_pattern(path: str) -> bool:
+    """Whether a committed path can stand as its own protected path: one `protected_paths` takes,
+    and with no `*` or `?` to act as a wildcard."""
+    if any(char in path for char in "*?"):
+        return False
+    try:
+        _GLOB.validate_python(path)
+    except ValidationError:
+        return False
+    return True
+
+
+def default_protected(paths: frozenset[str], left_out: list[str] | None = None) -> tuple[str, ...]:
+    """The test and configuration paths that decide how Python tests run. pytest reads the files
+    only it uses, and conftest.py, in the directory of each path it is given and above it, so
+    those are covered at any depth. pyproject.toml, tox.ini and setup.cfg are covered at the root
+    and by path wherever the commit has one, since pytest takes the nearest; one inside a vendored
+    directory is covered by that directory's own pattern, as the Go and Rust defaults cover
+    vendor/. All of these are covered in a Python project whether or not the commit has them, so a
+    task cannot add one. A committed path that cannot stand as a pattern is added to `left_out`."""
     found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
-    for name in PROTECTED_FILES:
-        found += [name] if name in paths else []
-        if name == "conftest.py" and any(path.endswith("/conftest.py") for path in paths):
-            found.append("**/conftest.py")
+    if not looks_python(paths):
+        return tuple(found)
+    found += [f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES)]
+    vendored: set[str] = set()
+    for name in SHARED_CONFIG_FILES:
+        found.append(name)
+        for path in sorted(p for p in paths if p.endswith(f"/{name}")):
+            inside = [part for part in path.split("/")[:-1] if part in VENDORED]
+            if inside:
+                vendored.add(inside[0])
+            elif literal_pattern(path):
+                found.append(path)
+            elif left_out is not None:
+                left_out.append(path)
+    found += [f"**/{name}/**" for name in VENDORED if name in vendored]
     return tuple(found)
 
 
@@ -75,18 +112,20 @@ RUST_MANIFEST_FILES = (
 )
 
 
-def rust_protected(paths: frozenset[str]) -> tuple[str, ...]:
+def rust_protected(paths: frozenset[str], left_out: list[str] | None = None) -> tuple[str, ...]:
     """The manifests, cargo config and vendored sources at any depth, and the tests/ and benches/
     directories that sit beside a Cargo.toml the commit has and hold files, outside vendor/."""
     own = [p for p in paths if "/vendor/" not in f"/{p}"]
     crates = sorted(p.removesuffix("Cargo.toml") for p in own if p.split("/")[-1] == "Cargo.toml")
     found = list(RUST_MANIFEST_FILES)
     for directory in ("tests", "benches"):
-        found += [
-            f"{crate}{directory}/**"
-            for crate in crates
-            if any(p.startswith(f"{crate}{directory}/") for p in own)
-        ]
+        for crate in crates:
+            if not any(p.startswith(f"{crate}{directory}/") for p in own):
+                continue
+            if literal_pattern(f"{crate}{directory}"):
+                found.append(f"{crate}{directory}/**")
+            elif left_out is not None:
+                left_out.append(f"{crate}{directory}")
     return tuple(found)
 
 

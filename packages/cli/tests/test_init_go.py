@@ -9,6 +9,7 @@ import pytest
 import yaml
 from go_handoff import SPEC, go_repo, write_spec
 from go_support import HELD_OUT
+from pydantic import TypeAdapter
 from test_init import manifest_of
 from typer.testing import CliRunner
 
@@ -17,7 +18,7 @@ from relay_cli.init_files import GO_MODULE_FILES, go_protected
 from relay_cli.init_spec import read_spec
 from relay_cli.main import app
 from relay_cli.prepare import prepare
-from relay_domain.identifiers import glob_covers
+from relay_domain.identifiers import RelativeGlob, glob_covers
 from relay_domain.loading import load_json, load_yaml
 from repo_fixture import Repo
 
@@ -228,3 +229,9 @@ def test_the_help_states_the_go_defaults_and_what_they_cannot_close() -> None:
     assert "**/*_test.go and **/testdata/**" in plain
     assert "inside the test process" in plain
     assert "A check outside a Go, Rust or TypeScript task without protected_paths" in plain
+
+
+def test_no_go_default_is_built_from_a_committed_name() -> None:
+    patterns = go_protected(frozenset({"a[1]/x_test.go", "we?rd/testdata/y", "{b}/z_test.go"}))
+    for pattern in patterns:
+        TypeAdapter(RelativeGlob).validate_python(pattern)

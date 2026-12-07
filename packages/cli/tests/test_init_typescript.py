@@ -9,6 +9,7 @@ import pytest
 import yaml
 from node_handoff import SPEC, node_repo, write_spec
 from node_support import HELD_OUT
+from pydantic import TypeAdapter
 from test_init import manifest_of
 from typer.testing import CliRunner
 
@@ -17,7 +18,7 @@ from relay_cli.init_files import TYPESCRIPT_PROJECT_FILES, typescript_protected
 from relay_cli.init_spec import read_spec
 from relay_cli.main import app
 from relay_cli.prepare import prepare
-from relay_domain.identifiers import glob_covers
+from relay_domain.identifiers import RelativeGlob, glob_covers
 from relay_domain.loading import load_json, load_yaml
 from repo_fixture import Repo
 
@@ -369,3 +370,9 @@ def test_a_plain_spec_over_a_project_without_a_cache_gets_no_such_warning(
 
     made = initialize(spec_in(tmp_path, plain), tmp_path / "handoff", repo.root)
     assert not [warning for warning in made.warnings if "npm ci" in warning]
+
+
+def test_no_typescript_default_is_built_from_a_committed_name() -> None:
+    committed = frozenset({"a[1]/x.test.ts", "we?rd/test-y.js", "{b}/__tests__/z.ts", "s*/q.snap"})
+    for pattern in typescript_protected(committed):
+        TypeAdapter(RelativeGlob).validate_python(pattern)

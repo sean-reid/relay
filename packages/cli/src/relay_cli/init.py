@@ -21,7 +21,7 @@ from relay_cli.init_files import (
     head_paths,
     held_out_files,
     inside,
-    is_python_project,
+    looks_python,
     rust_protected,
     tracked_file,
     typescript_inputs_missing,
@@ -227,8 +227,12 @@ def _manifest(
     }
 
 
-def _protection(spec: HandoffSpec, repo: Path, warnings: list[str]) -> dict[str, tuple[str, ...]]:
-    """The protected paths of each command check: the spec's, else the defaults the commit supports."""
+def _protection(
+    spec: HandoffSpec, repo: Path, warnings: list[str], problems: list[str]
+) -> dict[str, tuple[str, ...]]:
+    """The protected paths of each command check: the spec's, else the defaults the commit supports.
+    A task whose every writable path a default covers is a problem, since each attempt would be
+    refused."""
     paths = head_paths(repo)
     found: dict[str, tuple[str, ...]] = {}
     for check in spec.checks:
@@ -236,18 +240,25 @@ def _protection(spec: HandoffSpec, repo: Path, warnings: list[str]) -> dict[str,
             found[check.id] = check.protected_paths
             continue
         language = check_environment(spec, check.id)
+        left_out: list[str] = []
         if language == GO:
             found[check.id] = go_protected(paths)
         elif language == RUST:
-            found[check.id] = rust_protected(paths)
+            found[check.id] = rust_protected(paths, left_out)
         elif language == NODE:
             found[check.id] = typescript_protected(paths)
-        elif check.held_out is not None or is_python_project(paths):
-            found[check.id] = default_protected(paths)
+        elif check.held_out is not None or looks_python(paths):
+            found[check.id] = default_protected(paths, left_out)
         if found.get(check.id):
             used = ", ".join(found[check.id])
             warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
+            warnings += [
+                f"check {check.id}: {path} is left out of the default protected paths because "
+                "its name cannot stand as a pattern; list it in protected_paths to protect it"
+                for path in left_out
+            ]
             warnings += _blocked(spec, check.id, found[check.id])
+            problems += _unwritable(spec, check.id, found[check.id])
     return found
 
 
@@ -315,15 +326,49 @@ def _packages(spec: HandoffSpec, repo: Path) -> list[str]:
     ]
 
 
+def _covered(pin: str, pattern: str) -> bool:
+    """Whether the protected path `pin` covers every path the writable `pattern` can name, or a
+    literal one it names."""
+    return certainly_covers(pin, pattern) or (
+        not any(char in pattern for char in "*?") and glob_covers(pin, pattern)
+    )
+
+
+def _change(check_id: str) -> str:
+    return (
+        f"give check {check_id} protected_paths in the spec, without the paths the task must "
+        "write, to let it write them; that list replaces every default"
+    )
+
+
 def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
+    """A warning for each writable path of a task that a default protected path covers, unless
+    `_unwritable` refuses the task."""
     return [
         f"task {task.id} may write {pattern}, which the default protected path {pin} of check "
-        f"{check_id} now blocks; give protected_paths in the spec to change that"
+        f"{check_id} blocks; {_change(check_id)}"
         for task in spec.tasks
-        if check_id in task.check_ids
+        if check_id in task.check_ids and not _every_path_covered(task.writable, protected)
         for pattern in task.writable
         for pin in protected
-        if certainly_covers(pin, pattern)
+        if _covered(pin, pattern)
+    ]
+
+
+def _every_path_covered(writable: tuple[str, ...], protected: tuple[str, ...]) -> bool:
+    return all(any(_covered(pin, pattern) for pin in protected) for pattern in writable)
+
+
+def _unwritable(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
+    """A problem for each task whose every writable path a default protected path covers: every
+    attempt would be refused after it was paid for."""
+    return [
+        f"task {task.id} may write only {', '.join(task.writable)}, which the default protected "
+        f"paths of check {check_id} cover, so every attempt would be refused; {_change(check_id)}"
+        for task in spec.tasks
+        if check_id in task.check_ids
+        and task.writable
+        and _every_path_covered(task.writable, protected)
     ]
 
 
@@ -492,7 +537,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         return result
 
     project = spec.project_id or slug(repository.split("/")[1])
-    protection = _protection(spec, repo, result.warnings)
+    protection = _protection(spec, repo, result.warnings, result.problems)
+    if result.problems:
+        return result
     result.warnings += (
         _vendoring(spec, repo) + _packages(spec, repo) + _links(spec, repo, protection)
     )
