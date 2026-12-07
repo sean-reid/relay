@@ -1,6 +1,6 @@
 """Talking to the owner. Every question has a flag, and only a terminal can answer one."""
 
-import contextlib
+import os
 import re
 import sys
 from collections.abc import Callable
@@ -14,15 +14,26 @@ PREFIX = re.compile(r"^(?!.*(?:aws|amazon|cognito))[a-z][a-z0-9-]{1,10}[a-z0-9]$
 DEFAULT_MONTH_LIMIT = "5"
 
 
+def _gone() -> None:
+    """The terminal is gone. Later writes, and the flush when the interpreter exits, would fail
+    again and end the process with a status of its own, so output goes nowhere from here on."""
+    sys.stdout = open(os.devnull, "w")  # noqa: SIM115
+    sys.stderr = open(os.devnull, "w")  # noqa: SIM115
+
+
 def say(text: str = "") -> None:
     """Prints, and carries on when the terminal is gone."""
-    with contextlib.suppress(OSError, ValueError):
+    try:
         print(text, flush=True)
+    except (OSError, ValueError):
+        _gone()
 
 
 def warn(text: str) -> None:
-    with contextlib.suppress(OSError, ValueError):
+    try:
         print(text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        _gone()
 
 
 def interactive() -> bool:

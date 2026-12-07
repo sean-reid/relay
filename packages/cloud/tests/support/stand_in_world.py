@@ -176,7 +176,10 @@ class Terminal:
     def wait(self) -> Result:
         deadline = time.monotonic() + COMMAND_SECONDS
         while self.process.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.2)
+            if self.master >= 0:
+                self._read(0.2)
+            else:
+                time.sleep(0.2)
         if self.process.poll() is None:
             self.process.kill()
         return Result(self.process.wait(), self.output)

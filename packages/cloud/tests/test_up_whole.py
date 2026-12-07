@@ -39,7 +39,7 @@ ARGS = [
 STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
 HELD = {
     "dynamodb:UpdateContinuousBackups": "aws_dynamodb_table.",
-    "lambda:PublishVersion": "aws_lambda_function.",
+    "lambda:GetFunction": "aws_lambda_function.",
     "cognito-idp:SetUserPoolMfaConfig": "aws_cognito_user_pool.",
     "s3:ListTagsForResource": "aws_s3_bucket.",
 }

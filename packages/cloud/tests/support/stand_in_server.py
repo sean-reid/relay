@@ -237,6 +237,7 @@ _dispatch = DomainDispatcherApplication.__call__
 
 REST_ACTIONS = (
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
+    ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
     ("s3", "GET", re.compile(r"^/v20180820/tags/"), "", "ListTagsForResource"),
 )

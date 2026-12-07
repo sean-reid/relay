@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -248,9 +249,13 @@ def test_writing_to_a_terminal_that_is_gone_does_not_end_the_run(
     def gone(*_: object, **__: object) -> None:
         raise OSError(5, "Input/output error")
 
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
     monkeypatch.setattr("builtins.print", gone)
     prompts.say("anything")
     prompts.warn("anything")
+    assert sys.stdout.name == os.devnull
+    assert sys.stderr.name == os.devnull
 
 
 def test_the_handlers_are_put_back_after_the_run_that_installed_them() -> None:
