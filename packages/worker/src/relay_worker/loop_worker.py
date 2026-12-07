@@ -5,6 +5,8 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+from relay_controller.crashes import is_network_outage
+from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.worker import Assignment
 from relay_domain.results import TaskResult
@@ -26,7 +28,8 @@ class LoopWorker:
     The gateway and its seeding are the loop's, shared by every attempt and created once.
     `serve` returns them, starting them if they are not up. `month_closed` is told the month
     when an attempt ends because the month's limit refused it, and `provider_failed` when an
-    attempt that produced no candidate met a provider that was away or refused the key.
+    attempt that produced no candidate met a provider that was away or refused the key, or the
+    network was. `docker_failed` is told when an attempt ends in a Docker error.
     """
 
     isolated = True
@@ -46,6 +49,7 @@ class LoopWorker:
         clock: Callable[[], datetime],
         month_closed: Callable[[str], None] = lambda month: None,
         provider_failed: Callable[[], None] = lambda: None,
+        docker_failed: Callable[[], None] = lambda: None,
     ) -> None:
         self._records = records
         self._inputs = inputs
@@ -59,6 +63,7 @@ class LoopWorker:
         self._clock = clock
         self._month_closed = month_closed
         self._provider_failed = provider_failed
+        self._docker_failed = docker_failed
 
     def work(self, assignment: Assignment) -> TaskResult:
         gateway, seeding = self._serve()
@@ -85,7 +90,11 @@ class LoopWorker:
         except MonthClosedError:
             self._month_closed(month)
             raise
-        except Exception:
+        except Exception as error:
+            if isinstance(error, SandboxError):
+                self._docker_failed()
+            if is_network_outage(error):
+                self._provider_failed()
             self._note_provider(gateway, scope)
             raise
         if result.candidate_commit is None:

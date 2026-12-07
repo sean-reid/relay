@@ -7,18 +7,24 @@ are counted from the stored records, which hold the attempt's state and its deta
 
 import errno
 import re
+import socket
 import tempfile
 from pathlib import Path
 
-from relay_controller.container import SetupOutageError
-from relay_controller.scripted import OutageError
+from relay_controller.container import SetupError, SetupOutageError
+from relay_controller.dockerio import SandboxError, available
+from relay_controller.scripted import OutageError, ProviderRefusedError
 from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
 from relay_store.errors import StoreUnavailableError
 
 OUTAGES = (OutageError, SetupOutageError, ConnectionError, TimeoutError, StoreUnavailableError)
-CLEARS_BY_ITSELF = frozenset({errno.ENOSPC, errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN})
+UNREACHABLE = frozenset({errno.ENETUNREACH, errno.ENETDOWN, errno.EHOSTUNREACH, errno.EHOSTDOWN})
+CLEARS_BY_ITSELF = frozenset(
+    {errno.ENOSPC, errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN} | UNREACHABLE
+)
 CRASHED = "the worker crashed: "
+REFUSED = "the provider refused the worker's key: "
 CUT_OFF = "the worker was cut off by an outage: "
 QUOTE_CHARS = 300
 UNITS = r"seconds?|secs?|ms|milliseconds?|minutes?|hours?|bytes|[KMG]i?B|tokens?"
@@ -31,18 +37,32 @@ _CLOCK = re.compile(r"(?<![\w:.])\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![\w:])")
 _CLASS_NAME = re.compile(r"\b[A-Z]\w*(?:Error|Exception):\s*")
 
 
+def is_network_outage(error: Exception) -> bool:
+    """Whether the exception is the network being away: a name that does not resolve, an
+    unreachable network or host, a lost connection, or a timeout."""
+    if isinstance(error, ConnectionError | TimeoutError | socket.gaierror):
+        return True
+    return isinstance(error, OSError) and error.errno in UNREACHABLE
+
+
 def is_outage(error: Exception) -> bool:
     """Whether the worker's exception means something it depends on was away or too slow: the
-    provider, a lost connection, a timeout, an unavailable store, a setup that ran out of time,
+    provider, the network, the Docker daemon, an unavailable store, a setup that ran out of time,
     memory or space, or the machine out of disk, memory or descriptors, which an operator or time
-    fixes. Any other OSError, a missing file or a refused permission, is the request's own."""
-    if isinstance(error, OUTAGES):
+    fixes. A SandboxError is one only when the daemon did not answer when it was raised or does
+    not answer now, and a setup that ran and exited is never one, since a candidate can cause one while the daemon is well. Any other OSError,
+    a missing file or a refused permission, is the request's own."""
+    if isinstance(error, OUTAGES) or is_network_outage(error):
         return True
+    if isinstance(error, SandboxError) and not isinstance(error, SetupError):
+        return error.daemon_away or not available()
     return isinstance(error, OSError) and error.errno in CLEARS_BY_ITSELF
 
 
 def crash_detail(error: Exception) -> str:
     """The detail the attempt keeps. Its start tells a later reader which kind it was."""
+    if isinstance(error, ProviderRefusedError):
+        return f"{REFUSED}{error}"
     return f"{CUT_OFF if is_outage(error) else CRASHED}{error}"
 
 
@@ -70,11 +90,12 @@ def stable(detail: str) -> str:
 
 
 def crashed_on_its_own(attempt: AttemptRecord) -> bool:
-    """Whether the worker's crash ended the attempt, and no outage explains it."""
+    """Whether the worker's crash ended the attempt, and no outage explains it. A refusal of the
+    key counts as one, since the provider's model list does not show it ending."""
     return (
         attempt.state is AttemptState.CRASHED
         and attempt.failure_category is FailureCategory.INFRASTRUCTURE
-        and attempt.detail.startswith(CRASHED)
+        and attempt.detail.startswith((CRASHED, REFUSED))
     )
 
 
@@ -112,5 +133,7 @@ def _scrubbed(text: str) -> str:
 def quoted(detail: str) -> str:
     """The failure as the report shows it: without the controller's prefix or an exception name,
     with this machine's home and temporary paths replaced, and cut short."""
-    text = _CLASS_NAME.sub("", _scrubbed(detail.removeprefix(CRASHED))).strip()
+    text = _CLASS_NAME.sub(
+        "", _scrubbed(detail.removeprefix(CRASHED).removeprefix(REFUSED))
+    ).strip()
     return text if len(text) <= QUOTE_CHARS else f"{text[:QUOTE_CHARS]}..."

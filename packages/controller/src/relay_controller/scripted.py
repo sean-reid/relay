@@ -43,6 +43,12 @@ class OutageError(WorkerCrashError):
     model provider, and the same request goes through once it is back."""
 
 
+class ProviderRefusedError(OutageError):
+    """A worker's attempt ended because the provider refused the attempt's key. A refusal the
+    provider's model list does not share can repeat for as long as the key is used, so the
+    attempts it ends are counted."""
+
+
 def load_script(path: Path) -> Script:
     try:
         return Script.model_validate(load_json(path.read_text(encoding="utf-8")))

@@ -13,8 +13,30 @@ COPY = re.compile(r"^\s*COPY\s+(.+)$", re.MULTILINE)
 BUILD_TIMEOUT_SECONDS = 1800
 
 
+PROBE_SECONDS = 10
+
+
 class SandboxError(Exception):
-    """Docker itself failed: the candidate is not at fault."""
+    """Docker itself failed: the candidate is not at fault. `daemon_away` is set when the daemon
+    did not answer a probe right after the failure."""
+
+    def __init__(self, message: str = "", *, daemon_away: bool = False) -> None:
+        super().__init__(message)
+        self.daemon_away = daemon_away
+
+
+def _daemon_answers() -> bool:
+    try:
+        done = subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=PROBE_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
 
 
 def docker(*args: str, check: bool = True, timeout: float | None = 120) -> str:
@@ -28,11 +50,18 @@ def docker(*args: str, check: bool = True, timeout: float | None = 120) -> str:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise SandboxError(f"docker {args[0]} failed: {error}") from error
+        raise SandboxError(f"docker {args[0]} failed: {error}", daemon_away=_away(args)) from error
     if check and done.returncode != 0:
         lines = done.stderr.strip().splitlines()
-        raise SandboxError(f"docker {args[0]} failed: {lines[-1] if lines else done.returncode}")
+        raise SandboxError(
+            f"docker {args[0]} failed: {lines[-1] if lines else done.returncode}",
+            daemon_away=_away(args),
+        )
     return done.stdout
+
+
+def _away(args: tuple[str, ...]) -> bool:
+    return args[0] != "info" and not _daemon_answers()
 
 
 def available() -> bool:

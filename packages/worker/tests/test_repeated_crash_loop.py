@@ -13,7 +13,7 @@ from loop_harness import machine as machine
 from loop_harness import submit as submit
 from scripted import ScriptedSandbox
 
-from relay_controller.crashes import CUT_OFF
+from relay_controller.crashes import CUT_OFF, REFUSED
 from relay_controller.enduring import NOTICE_REASON, REPEATED_REASON
 from relay_controller.notices import NOTICES
 from relay_domain.states import AttemptState, TaskState
@@ -96,7 +96,6 @@ AWAY_OR_REFUSED = [
     (429, "rate_limit_error"),
     (500, "api_error"),
     (529, "overloaded_error"),
-    (401, "authentication_error"),
 ]
 
 
@@ -115,6 +114,25 @@ def test_ten_attempts_whose_last_answer_was_a_provider_fault_do_not_fail_the_tas
     assert len(attempts) == 10
     assert all(a.detail.startswith(f"{CUT_OFF}the model provider did not serve") for a in attempts)
     assert {n["reason"] for n in _notices(machine)} == {NOTICE_REASON}
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_key_only_the_messages_endpoint_refuses_fails_the_task_with_one_notice(
+    machine: Machine, submit: Callable[..., str], status: int
+) -> None:
+    run_id = submit("one")
+    machine.sandbox = _gateway_then(
+        machine, [((status, "authentication_error"), 1)], ENDED | {"api_error_status": status}
+    )
+    for _ in range(2):
+        _cycle(machine)
+    task = _task(machine, run_id)
+    assert task.state is TaskState.FAILED
+    assert task.blocker is not None
+    assert "the model provider refused the attempt's key" in task.blocker
+    assert [n["reason"] for n in _notices(machine)] == [REPEATED_REASON]
+    attempts = machine.store.attempts(run_id, "api")
+    assert all(a.detail.startswith(REFUSED) for a in attempts)
 
 
 def test_a_fault_then_an_answer_then_the_attempts_own_failure_stays_bounded(
