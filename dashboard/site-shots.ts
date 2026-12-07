@@ -6,7 +6,9 @@ import { monthLimit, seedSample, urls } from "./tests/e2e/backend.ts";
 
 const OUT = new URL("../site/images/", import.meta.url).pathname;
 const SAMPLE_LIMIT = "30.00";
-const MARGIN = 24;
+// One size for the three desktop images, tall enough for the whole runs list.
+const DESKTOP = { width: 800, height: 1228 };
+const PHONE = { width: 360, height: 740, scale: 2.5 };
 
 async function ready(stack: ChildProcess): Promise<void> {
   let failed: Error | undefined;
@@ -24,24 +26,7 @@ async function ready(stack: ChildProcess): Promise<void> {
   throw new Error("the stack did not come up in 240 seconds");
 }
 
-/** Sizes the viewport to end just below the content, so the tab bar sits under it and not mid-page. */
-async function shoot(page: Page, name: string, endsAt?: string): Promise<void> {
-  const end = await page.locator(endsAt ?? "main").boundingBox();
-  const bar = await page.getByRole("navigation", { name: "Primary" }).boundingBox();
-  if (end === null || bar === null) throw new Error(`nothing to crop ${name} to`);
-  const scrolled = await page.evaluate(() => window.scrollY);
-  const content = await page.evaluate(
-    () =>
-      Math.max(
-        ...[...document.querySelectorAll("main *")].map((el) => el.getBoundingClientRect().bottom),
-      ) + window.scrollY,
-  );
-  const bottom = endsAt === undefined ? content : end.y + scrolled;
-  const width = page.viewportSize()?.width ?? 800;
-  await page.setViewportSize({
-    width,
-    height: Math.ceil(bottom + (endsAt === undefined ? MARGIN : -4) + bar.height),
-  });
+async function shoot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${OUT}${name}.png` });
 }
 
@@ -64,7 +49,7 @@ async function main(): Promise<void> {
     await monthLimit(SAMPLE_LIMIT);
 
     const desktop = await browser.newContext({
-      viewport: { width: 800, height: 900 },
+      viewport: DESKTOP,
       deviceScaleFactor: 2,
       colorScheme: "light",
     });
@@ -75,7 +60,7 @@ async function main(): Promise<void> {
 
     await page.getByText("supplier-import-duplicates").click();
     await page.getByRole("heading", { name: "History" }).waitFor();
-    await shoot(page, "run", 'h2:has-text("History")');
+    await shoot(page, "run");
 
     await page
       .getByRole("navigation", { name: "Primary" })
@@ -85,8 +70,8 @@ async function main(): Promise<void> {
     await shoot(page, "budget");
 
     const phone = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      deviceScaleFactor: 2,
+      viewport: { width: PHONE.width, height: PHONE.height },
+      deviceScaleFactor: PHONE.scale,
       colorScheme: "light",
       hasTouch: true,
     });
