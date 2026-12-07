@@ -19,9 +19,9 @@ Three files sit beside this one. Open each only when its condition holds. A hand
 
 | File | Open it when |
 | --- | --- |
-| `checks.md` | a task is code or documentation: before you write a check, and when prove reports a check as weak, unproven or the wrong reason |
+| `checks.md` | a task is code or documentation: before you write a check, and when prove reports one of its checks as weak, unproven or the wrong reason |
 | `lean.md` | a task is a Lean proof (`kind: lean_proof`) |
-| `problems.md` | a command refuses or exits other than 0, Docker is missing, signing in fails, or `git status` shows uncommitted work |
+| `problems.md` | a command refuses or exits other than 0, the review screen says a submit could not sign in, or `git status` shows uncommitted work |
 
 Always pass `--repo`: it must be the top of a checkout whose origin is the repository the handoff names, and prepare refuses any other before it writes anything.
 
@@ -59,7 +59,7 @@ Steps:
    relay-controller prove $WORK/handoff --json > $WORK/proof.json
    ```
 
-   Each command check runs in the image of its environment, as a worker runs it, so Docker must be running (a Lean-only handoff needs none); the first run builds the images. Without Docker, prove exits 4 and says so; read problems.md before you go on.
+   Each command check runs in the image of its environment, as a worker runs it, so Docker must be running (a Lean-only handoff needs none); the first run builds the images. Without Docker, prove exits 4 and says so. Only then pass `--runner local` to both commands, which runs the checks on this machine with its own tools, and the table says so.
 
    Read the table. Exit 0 and a closing line of `every check fails as a check` is the goal; a handoff with Lean checks closes with how many were not executed (lean.md has the line). Fix every `unproven` and `wrong_reason` line; checks.md says what each strength means. Weak is allowed; tell the owner which task is weak and why.
 10. Scope. The tier is small unless the owner chose another. Leave `--chosen-by` off when you used small by default. When the owner named the tier of one task, pass `--chosen-by TASK=owner` for that task; a bare `--chosen-by owner` claims every task.

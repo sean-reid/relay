@@ -8,10 +8,6 @@ Step numbers below are the skill's steps.
 - `--include .env` is refused: `looks like a credential file and is never captured; exclude it`.
 - `--include` of real work also needs `--owner-email ADDRESS`, then it changes the pinned commit, so the proof and scoping go stale. Prefer to ask the owner to commit, then start at step 7.
 
-## Docker is missing
-
-Pass `--runner local` only when prove exited 4 because Docker is missing, and to both prove commands. It runs the checks on this machine with its own tools, and the table says so.
-
 ## Sign-in on the review screen
 
 For the cloud the line ends one of three ways: `and this shell is signed in`; `and this shell has a login whose access token has expired; submit will refresh it, which review cannot check`; or `but it would stop: REASON`, followed by each unset or unusable setting and, when a login is what is missing, the command that signs in.

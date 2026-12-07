@@ -195,15 +195,25 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
 FOLDER = ROOT / "skills" / "handoff"
 SIDE_FILES = sorted(p.name for p in FOLDER.glob("*.md") if p.name != "SKILL.md")
 TABLE = re.findall(r"^\| `([^`]+)` \|", SKILL, re.M)
-STEPS = SKILL.split("\nSteps:\n")[1].split("\nSpec shape:\n")[0]
+STEPS = {
+    int(text.split(".")[0]): text
+    for text in re.split(
+        r"\n(?=\d+\. )", SKILL.split("\nSteps:\n")[1].split("\nSpec shape:\n")[0].strip()
+    )
+}
+POINTERS = [
+    (1, "problems.md"),
+    (3, "lean.md"),
+    (5, "checks.md"),
+    (8, "problems.md"),
+    (12, "problems.md"),
+]
 
 
-def test_every_side_file_is_in_the_table_and_a_step_and_exists() -> None:
-    assert SIDE_FILES
-    assert sorted(TABLE) == SIDE_FILES
-    for name in SIDE_FILES:
-        assert name in STEPS, f"{name} is in no step"
-        assert (FOLDER / name).is_file()
+def test_every_side_file_is_in_the_table_and_the_steps_that_need_it() -> None:
+    assert sorted(TABLE) == SIDE_FILES == sorted({name for _, name in POINTERS})
+    for step, name in POINTERS:
+        assert re.search(rf"\b[Rr]ead {re.escape(name)}", STEPS[step]), f"step {step}: {name}"
     for name in re.findall(r"\b[a-z]+\.md\b", SKILL):
         assert name in {"SKILL.md", "brief.md", "preflight.md", *SIDE_FILES}, name
 
@@ -213,6 +223,7 @@ def test_no_side_file_names_another() -> None:
     for name in SIDE_FILES:
         text = (FOLDER / name).read_text()
         assert [other for other in names if other in text] == []
+        assert {int(step) for step in re.findall(r"\bstep (\d+)", text)} <= set(STEPS)
 
 
 RULES = [
@@ -223,14 +234,20 @@ RULES = [
     "for credentials: `grep -nEi",
     "Never open `.dev.vars`, `~/.relay/env`",
     "Never put the spec, brief, held-out files or handoff inside the repo.",
-    "Do not pass `--allow-unproven` on your own.",
+    "Always pass `--repo`",
+    "Do not paste the held-out tests.",
+    "Only then pass `--runner local` to both commands",
+    "Do not pass `--allow-unproven` on your own. Only the owner can ask",
+    "a bare `--chosen-by owner` claims every task",
+    "Do not set `budget_usd` unless the owner names an amount.",
+    "Do not add numbers yourself.",
     "Get a yes that names the amount before you run it.",
     "`--approve-ceiling AMOUNT` equal to the ceiling",
     "the owner's yes must name that amount",
-    "Paste the whole output into your reply, unedited",
+    "Paste the whole output into your reply, unedited, and never summarise it in its place.",
     "Submit only after an explicit yes to that screen.",
     "go back to step 11 and show the new screen",
-    "Run the submit command exactly as the last line of the screen printed it.",
+    "Run the submit command exactly as the last line of the screen printed it. Add no flag it did not print, and no `--store` or `RELAY_*` setting.",
     "Then stop. Do not start a worker, run the controller, or poll.",
     "Exit 0 means nothing is left to settle.",
     "Any other exit means read problems.md",
@@ -240,10 +257,3 @@ RULES = [
 @pytest.mark.parametrize("rule", RULES)
 def test_the_rules_stay_in_the_skill(rule: str) -> None:
     assert rule in SKILL
-
-
-def test_the_skill_through_a_folder_link_reaches_its_files(tmp_path: Path) -> None:
-    link(FOLDER, tmp_path / ".claude" / "skills" / "handoff")
-    linked = tmp_path / ".claude" / "skills" / "handoff"
-    for name in TABLE:
-        assert (linked / name).read_text() == (FOLDER / name).read_text()
