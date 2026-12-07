@@ -3585,6 +3585,7 @@ source = { editable = "packages/cloud" }
 dependencies = [
     { name = "boto3" },
     { name = "relay-cli" },
+    { name = "relay-publish" },
     { name = "relay-store" },
     { name = "typer" },
 ]
@@ -3593,6 +3594,7 @@ dependencies = [
 requires-dist = [
     { name = "boto3", specifier = "==1.44.15" },
     { name = "relay-cli", editable = "packages/cli" },
+    { name = "relay-publish", editable = "packages/publish" },
     { name = "relay-store", editable = "packages/store" },
     { name = "typer", specifier = ">=0.29.2" },
 ]
