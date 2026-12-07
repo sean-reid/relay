@@ -37,16 +37,22 @@ class Secret:
 
 def exists(ssm: Any) -> bool:
     """Whether the parameter is there, found by name without reading its value."""
+    options: dict[str, Any] = {
+        "ParameterFilters": [{"Key": "Name", "Option": "Equals", "Values": [PARAMETER]}]
+    }
     try:
-        found = ssm.describe_parameters(
-            ParameterFilters=[{"Key": "Name", "Option": "Equals", "Values": [PARAMETER]}]
-        )
+        while True:
+            found = ssm.describe_parameters(**options)
+            if found.get("Parameters"):
+                return True
+            if not found.get("NextToken"):
+                return False
+            options["NextToken"] = found["NextToken"]
     except (ClientError, BotoCoreError):
         raise CloudError(
             f"I couldn't look for {PARAMETER}. I changed nothing. Allow the profile to run "
             "ssm:DescribeParameters and run me again."
         ) from None
-    return bool(found.get("Parameters"))
 
 
 def _from_variable(name: str, environ: Mapping[str, str]) -> Secret:
@@ -85,16 +91,17 @@ def obtain(
     return _prompt(), there
 
 
-def store(ssm: Any, key: Secret, *, replace: bool) -> None:
-    """Writes the key with the account's default Parameter Store key. Without `replace`, a key
-    that appeared since the look is kept."""
+def store(ssm: Any, key: Secret, *, replace: bool) -> bool:
+    """Writes the key with the account's default Parameter Store key and says whether it did.
+    Without `replace`, a key that appeared since the look is kept and False comes back."""
     try:
         ssm.put_parameter(
             Name=PARAMETER, Value=key.reveal(), Type="SecureString", Overwrite=replace
         )
+        return True
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") == "ParameterAlreadyExists":
-            return
+            return False
         raise CloudError(
             f"Parameter Store would not take the key ({_code(error)}). Nothing else was changed "
             "by this step. Run me again once that is fixed."

@@ -26,7 +26,9 @@ class WorkerFacts:
 
 def _machine(facts: WorkerFacts) -> list[str]:
     worker = facts.worker
-    size = f"{worker.instance_type} ({prices.SIZE})"
+    size = worker.instance_type + (
+        f" ({prices.SIZE})" if worker.instance_type == prices.INSTANCE_TYPE else ""
+    )
     where = f"in {worker.zone}, with a {worker.data_volume_gb} GB data volume"
     if facts.kept:
         return [
@@ -76,12 +78,17 @@ def cost(facts: WorkerFacts, plan: Plan, region: str) -> list[str]:
     worker = facts.worker
     awake = prices.awake_per_hour()
     machine = prices.money(prices.INSTANCE_HOURLY)
+    known = worker.instance_type == prices.INSTANCE_TYPE
     out = [
-        f"Worker, while awake: {prices.money(awake)} an hour ({machine} for the "
-        f"{worker.instance_type}, {prices.money(prices.PUBLIC_IPV4_HOURLY)} for its public "
-        f"IPv4 address), or {prices.money(awake * prices.HOURS_PER_MONTH)} for a month it "
-        "never slept.",
-        f"Worker, while stopped: {prices.money(prices.stopped_per_month())} a month for the "
+        (
+            f"Worker, while awake: {prices.money(awake)} an hour ({machine} for the "
+            f"{worker.instance_type}, {prices.money(prices.PUBLIC_IPV4_HOURLY)} for its public "
+            f"IPv4 address), or {prices.money(awake * prices.HOURS_PER_MONTH)} for a month it "
+            "never slept."
+            if known
+            else f"Worker, while awake: I do not know the price of a {worker.instance_type}."
+        ),
+        f"Worker, while stopped: {prices.money(prices.stopped_per_month(worker.data_volume_gb))} a month for the "
         f"disks ({worker.data_volume_gb} GB data and {prices.ROOT_VOLUME_GB} GB root, gp3 at "
         f"{prices.money(prices.GP3_GB_MONTH)} a GB-month). They bill every day, awake or not.",
     ]

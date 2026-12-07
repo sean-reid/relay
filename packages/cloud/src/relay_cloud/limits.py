@@ -97,6 +97,13 @@ def check(connection: Connection, instance_type: str, kept_zone: str | None = No
     except (ClientError, BotoCoreError) as error:
         raise _denied("which zones offer the machine", error) from None
     where = kept_zone or (zones[0] if zones else None)
+    if kept_zone and kept_zone not in zones:
+        raise CloudError(
+            f"The worker's subnet or data volume is already in {kept_zone}, which does not offer "
+            f"{instance_type} in {connection.region}, and a volume cannot move to another zone. "
+            "I changed nothing. Whether a zone has capacity right now is not something I can "
+            "read: if the apply fails for lack of it, run me again later."
+        )
     if where is None or where not in zones:
         raise CloudError(
             f"{'The zone ' + where if where else 'No zone'} in {connection.region} offers "

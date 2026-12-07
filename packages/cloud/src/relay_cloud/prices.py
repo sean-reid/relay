@@ -34,8 +34,8 @@ def awake_per_hour() -> Decimal:
     return INSTANCE_HOURLY + PUBLIC_IPV4_HOURLY
 
 
-def stopped_per_month() -> Decimal:
-    return (DATA_VOLUME_GB + ROOT_VOLUME_GB) * GP3_GB_MONTH
+def stopped_per_month(data_gb: int = DATA_VOLUME_GB) -> Decimal:
+    return (data_gb + ROOT_VOLUME_GB) * GP3_GB_MONTH
 
 
 def money(amount: Decimal) -> str:

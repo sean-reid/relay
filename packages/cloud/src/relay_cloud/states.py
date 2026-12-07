@@ -54,6 +54,34 @@ def tainted(text: str) -> list[str]:
     return sorted(found)
 
 
+def _attributes(text: str, kind: str, name: str) -> dict[str, Any]:
+    for resource in _parse(text):
+        if resource["type"] == kind and resource["name"] == name:
+            for instance in resource.get("instances", []):
+                return dict(instance.get("attributes", {}))
+    return {}
+
+
+def worker_of(text: str) -> dict[str, Any]:
+    """What the state holds of the worker: its zone (from the machine, else the data volume,
+    else the subnet, since an apply that was cut can leave the last two without the machine),
+    the machine's type, the volume's size, and whether the machine itself is there."""
+    machine = _attributes(text, "aws_instance", "worker")
+    volume = _attributes(text, "aws_ebs_volume", "worker_data")
+    subnet = _attributes(text, "aws_subnet", "worker")
+    zone = (
+        machine.get("availability_zone")
+        or volume.get("availability_zone")
+        or subnet.get("availability_zone")
+    )
+    return {
+        "zone": str(zone) if zone else None,
+        "instance_type": machine.get("instance_type"),
+        "volume_gb": volume.get("size"),
+        "machine": bool(machine),
+    }
+
+
 def worker_zone(text: str) -> str | None:
     """The zone of the worker machine the state holds, or None when it holds none."""
     for resource in _parse(text):
