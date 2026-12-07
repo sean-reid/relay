@@ -5,12 +5,12 @@ import sys
 from collections.abc import Callable
 from datetime import datetime
 
-from relay_controller.publisher import Done, Outcome, Retry, RetryAfter, Stuck
+from relay_controller.publisher import Done, Late, Outcome, Retry, RetryAfter, Stuck
 from relay_domain.events import Actor, ActorKind
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_publish.github_app import AppSession, configuration
-from relay_publish.publish import PublishError, RefusedError
+from relay_publish.publish import OpenedLateError, PublishError, RefusedError
 from relay_publish.requested import NOTE, hidden_strings, publish_pending
 from relay_publish.stack_pulls import head_unseen
 from relay_publish.transport import ApiError
@@ -82,6 +82,8 @@ class AutoPublisher:
 def _outcome(error: Exception | None, problem: str) -> Outcome:
     if isinstance(error, ApiError) and error.rate_limited and error.retry_after is not None:
         return RetryAfter(min(max(error.retry_after, 1.0), LONGEST_WAIT_SECONDS), problem)
+    if isinstance(error, OpenedLateError):
+        return Late(problem)
     if isinstance(error, RefusedError):
         return Stuck(problem)
     if isinstance(error, ApiError) and error.status == 422 and not head_unseen(error):

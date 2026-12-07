@@ -36,7 +36,14 @@ class Stuck:
     problem: str
 
 
-Outcome = Done | RetryAfter | Retry | Stuck
+@dataclass(frozen=True)
+class Late:
+    """A pull request is open for a run that ended first; the owner has to close it."""
+
+    problem: str
+
+
+Outcome = Done | RetryAfter | Retry | Stuck | Late
 
 
 class Publisher(Protocol):

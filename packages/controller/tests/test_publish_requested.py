@@ -15,7 +15,10 @@ from typer.testing import CliRunner
 import relay_publish.publish as publish_module
 import relay_publish.requested as requested
 from relay_cli.main import app
+from relay_controller.control import Wishes
 from relay_controller.local import carry
+from relay_controller.notices import FileNotifier
+from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
@@ -394,3 +397,51 @@ def test_a_fake_that_has_stood_for_a_minute_still_publishes_after_a_taken_branch
     assert not failed, said
     assert said[0].split()[-1] == machine.github.pulls[0]["html_url"]
     assert machine.store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
+
+
+def cancel(machine: Machine) -> None:
+    """The owner's cancel, asked and applied by the controller, as the loop does."""
+    backend = file_backend(machine.store.root)
+    run_id = machine.carried
+    backend.control.request(run_id, Wanted.CANCELLED, OWNER, START + timedelta(hours=3))
+    Wishes(
+        backend.records,
+        backend.inputs,
+        backend.control,
+        backend.evidence,
+        FileNotifier(machine.store.root),
+        lambda: START + timedelta(hours=4),
+    ).settle(run_id)
+    assert machine.store.run(run_id).state is RunState.CANCELLED
+
+
+def cancel_before(monkeypatch: pytest.MonkeyPatch, name: str, machine: Machine) -> None:
+    real: Callable[..., Any] = getattr(publish_module, name)
+
+    def first(*args: Any, **kwargs: Any) -> Any:
+        cancel(machine)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(publish_module, name, first)
+
+
+def test_a_cancel_applied_while_the_branch_is_pushed_opens_no_pull_request(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    cancel_before(monkeypatch, "_push", machine)
+    failed, _, _ = go(machine)
+    assert failed
+    assert machine.github.pulls == []
+    assert machine.store.run(machine.carried).state is RunState.CANCELLED
+
+
+def test_a_cancel_asked_but_not_yet_applied_stops_a_publish(machine: Machine) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    file_backend(machine.store.root).control.request(
+        machine.carried, Wanted.CANCELLED, OWNER, START
+    )
+    failed, said, _ = go(machine)
+    assert failed
+    assert machine.github.pulls == []
+    assert "cancel" in said[0]

@@ -30,7 +30,7 @@ from relay_controller.loop_steps import RunView, Step, choose
 from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
 from relay_controller.notifying import Telling
-from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAfter, Stuck
+from relay_controller.publisher import Done, Late, Outcome, Publisher, Retry, RetryAfter, Stuck
 from relay_controller.session import ControllerError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
@@ -491,6 +491,9 @@ class _Loop:
             self.state.publish_ok(run.run_id)
             return True
         now = self.clock()
+        if isinstance(outcome, Late):
+            self._tell(run, outcome.problem, 1, now)
+            return True
         count, not_before, stuck = self._failed_publish(run, request.requested_at, now, outcome)
         done.wakes.append(not_before)
         if isinstance(outcome, Stuck):

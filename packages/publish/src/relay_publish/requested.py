@@ -60,6 +60,7 @@ def publish_as_app(
             session.token,
             evidence=backend.evidence,
             note=note,
+            control=backend.control,
         )
     finally:
         if owned:
