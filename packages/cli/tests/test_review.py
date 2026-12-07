@@ -78,7 +78,7 @@ def prepared(repo: Repo, tmp_path: Path) -> Path:
 
 
 def proved(repo: Repo, out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert controller(["prove", str(out), "--json"]) in (0, 1)
+    assert controller(["prove", str(out), "--runner", "local", "--json"]) in (0, 1)
     proof = tmp_path / "proof.json"
     proof.write_text(capsys.readouterr().out)
     code, output = agentctl("scope", str(out), "--proof", str(proof), "--allow-unproven")
@@ -588,7 +588,7 @@ def test_a_handoff_proved_without_allow_unproven_shows_strong_and_adequate(
     made = agentctl("init", str(spec / "spec.yaml"), "--out", str(out), "--repo", str(repo.root))
     assert made[0] == 0, made[1]
     prepare(repo, out)
-    assert controller(["prove", str(out), "--json"]) == 0
+    assert controller(["prove", str(out), "--runner", "local", "--json"]) == 0
     proof = tmp_path / "proof.json"
     proof.write_text(capsys.readouterr().out)
     code, output = agentctl("scope", str(out), "--proof", str(proof), "--chosen-by", "owner")

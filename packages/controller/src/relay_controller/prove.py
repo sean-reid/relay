@@ -242,6 +242,7 @@ def prove(handoff: Handoff, scratch: Path, runner: CheckRunner = LOCAL) -> Repor
         handoff.acceptance_sha256,
         handoff.manifest_sha256,
         handoff.held_out_sha256,
+        runner="container" if getattr(runner, "isolated", False) else "local",
     )
     tracked = frozenset(workspace.paths(handoff.commit))
     for task in handoff.manifest.tasks:

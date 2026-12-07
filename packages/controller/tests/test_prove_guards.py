@@ -27,7 +27,7 @@ def edits(*changes: tuple[str, dict[str, Any]]) -> Callable[[dict[str, Any]], No
 def prove(
     directory: Path, capsys: pytest.CaptureFixture[str]
 ) -> tuple[int, dict[str, Any], dict[str, dict[str, Any]]]:
-    code = main(["prove", str(directory), "--json"])
+    code = main(["prove", str(directory), "--runner", "local", "--json"])
     document = json.loads(capsys.readouterr().out)
     found = {c["id"]: c for task in document["tasks"] for c in task["checks"]}
     return code, document, found
@@ -103,7 +103,7 @@ def test_a_plain_check_that_passes_says_how_to_proceed(
     code, _, found = prove(directory, capsys)
     assert code == 1
     assert "regression guard" in found["api-has-reach"]["advice"]
-    assert main(["prove", str(directory)]) == 1
+    assert main(["prove", str(directory), "--runner", "local"]) == 1
     assert "next: mark it a regression guard" in capsys.readouterr().out
 
 
@@ -115,7 +115,7 @@ def test_a_task_of_unprotected_checks_is_weak_marked_and_still_proven(
     assert code == 0
     assert {c["strength"] for c in found.values()} == {"weak"}
     assert {task["strength"] for task in document["tasks"]} == {"weak"}
-    assert main(["prove", str(directory)]) == 0
+    assert main(["prove", str(directory), "--runner", "local"]) == 0
     table = capsys.readouterr().out
     assert "! task api is weak" in table
     for word in ("strong:", "adequate:", "weak:", "guard:", "unproven:"):
@@ -325,7 +325,7 @@ def test_the_weak_line_says_what_was_found_and_nothing_more(
     repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     directory = prepared(repo)
-    assert main(["prove", str(directory)]) == 0
+    assert main(["prove", str(directory), "--runner", "local"]) == 0
     table = capsys.readouterr().out
     assert "! task api is weak: api-has-reach: it runs or reads src/api.txt" in table
     assert "satisfy it without doing the work" not in table

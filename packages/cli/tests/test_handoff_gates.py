@@ -55,7 +55,7 @@ def scope_unproven(
     """Make `cli-present` pass on the pinned commit, so no proof can prove it, and record that."""
     edit(out / "acceptance.json", '["test", "-s", "cli/main.txt"]', '["true"]')
     prepare(repo, out)
-    assert controller(["prove", str(out), "--json"]) == 1
+    assert controller(["prove", str(out), "--runner", "local", "--json"]) == 1
     proof = tmp_path / "proof.json"
     proof.write_text(capsys.readouterr().out)
     code, output = agentctl("scope", str(out), "--proof", str(proof), "--allow-unproven")
@@ -564,7 +564,7 @@ def test_relative_paths_from_a_third_directory_work_in_every_command(
     handoff, project = "../handoff", "../project"
     code, output = agentctl("prepare", handoff, "--repo", project)
     assert code == 0, output
-    assert controller(["prove", handoff, "--json"]) in (0, 1)
+    assert controller(["prove", handoff, "--runner", "local", "--json"]) in (0, 1)
     Path("proof.json").write_text(capsys.readouterr().out)
     code, output = agentctl("scope", handoff, "--proof", "proof.json", "--allow-unproven")
     assert code == 0, output
@@ -617,7 +617,7 @@ def test_hints_name_the_repo_flag(prepared: Path, repo: Repo, tmp_path: Path) ->
 def test_a_proof_for_another_state_says_to_prepare_with_repo(
     repo: Repo, prepared: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert controller(["prove", str(prepared), "--json"]) in (0, 1)
+    assert controller(["prove", str(prepared), "--runner", "local", "--json"]) in (0, 1)
     proof = tmp_path / "proof.json"
     document = json.loads(capsys.readouterr().out)
     document["held_out_sha256"] = {"x": "0" * 64}
@@ -631,7 +631,7 @@ def test_the_prover_names_the_repo_flag_when_the_handoff_is_not_prepared(
     prepared: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (prepared / "stray.txt").write_text("x")
-    assert controller(["prove", str(prepared)]) == 2
+    assert controller(["prove", str(prepared), "--runner", "local"]) == 2
     assert f"run agentctl prepare {prepared.resolve()} --repo REPO" in capsys.readouterr().err
 
 

@@ -19,7 +19,7 @@ SECRET = "the hidden answer"
 def prove(
     directory: Path, capsys: pytest.CaptureFixture[str], *flags: str
 ) -> tuple[int, dict[str, Any], str]:
-    code = main(["prove", str(directory), "--json", *flags])
+    code = main(["prove", str(directory), "--runner", "local", "--json", *flags])
     out = capsys.readouterr()
     return code, json.loads(out.out) if out.out else {}, out.out + out.err
 
@@ -50,7 +50,7 @@ def test_every_check_failing_properly_proves_the_handoff(
 
 def test_the_table_lists_each_check(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
     directory = prepared(repo)
-    assert main(["prove", str(directory)]) == 0
+    assert main(["prove", str(directory), "--runner", "local"]) == 0
     table = capsys.readouterr().out
     for name in ("api-has-reach", "cli-present", "guide-covers-both", "fails"):
         assert name in table
@@ -144,7 +144,7 @@ def test_held_out_checks_report_counts_and_never_content(
     assert found["api-held-out"]["classification"] == "fails"
     assert found["api-held-out"]["reason"] == "exit status 1, 3 distinct pattern matches"
     assert found["api-no-overlay"]["classification"] == "passes"
-    table = main(["prove", str(directory)])
+    table = main(["prove", str(directory), "--runner", "local"])
     text += capsys.readouterr().out
     assert table == 1
     for leaked in (SECRET, "case-1", "expected 1", "grep -q"):
@@ -256,7 +256,7 @@ def test_an_interrupt_removes_the_temporary_trees(
     scratch.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     with pytest.raises(KeyboardInterrupt):
-        main(["prove", str(directory)])
+        main(["prove", str(directory), "--runner", "local"])
     assert list(scratch.iterdir()) == []
 
 
@@ -367,7 +367,7 @@ def test_a_stop_signal_removes_the_temporary_trees(
     scratch.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     with pytest.raises(SystemExit):
-        main(["prove", str(directory)])
+        main(["prove", str(directory), "--runner", "local"])
     assert list(scratch.iterdir()) == []
 
 

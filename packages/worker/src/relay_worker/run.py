@@ -15,7 +15,12 @@ from urllib.parse import urlsplit
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.environments import Sandboxes, UnknownEnvironmentError, names_in
+from relay_controller.environments import (
+    Sandboxes,
+    UnknownEnvironmentError,
+    container_sandboxes,
+    names_in,
+)
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
 from relay_controller.notices import FileNotifier, Notice
@@ -51,7 +56,7 @@ from relay_worker.spend import prior_spend
 
 def make_sandboxes() -> Sandboxes:
     """Sandboxes built from each environment's spec; images build when first needed."""
-    return Sandboxes(build=build_image)
+    return container_sandboxes(build=build_image)
 
 
 def _stderr(message: str) -> None:

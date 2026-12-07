@@ -16,7 +16,7 @@ from relay_controller.channels import Channel
 from relay_controller.checks import CheckRunner
 from relay_controller.container import SandboxError, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.environments import Sandboxes, names_in
+from relay_controller.environments import Sandboxes, container_sandboxes, names_in
 from relay_controller.heartbeat_limits import START_LIMIT
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.idling import IDLE, NOT_RECORDED
@@ -79,7 +79,7 @@ def _now() -> datetime:
 
 def make_sandboxes(labels: dict[str, str]) -> Sandboxes:
     """Sandboxes whose containers and networks carry `labels`; images build when first needed."""
-    return Sandboxes(labels=labels, build=build_image)
+    return container_sandboxes(labels, build_image)
 
 
 class _Gateway:

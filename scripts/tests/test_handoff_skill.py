@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -54,21 +55,90 @@ def work(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_a_linked_skill_finds_its_relay_checkout(tmp_path: Path) -> None:
+def lookup() -> str:
+    found = re.search(r"^RELAY=\nfor d in .*?^done$", SKILL, re.S | re.M)
+    assert found is not None
+    return found.group(0)
+
+
+def link(target: Path, name: Path) -> None:
+    name.parent.mkdir(parents=True, exist_ok=True)
+    name.symlink_to(target)
+
+
+def fake_checkout(root: Path) -> Path:
+    (root / "skills" / "handoff").mkdir(parents=True)
+    (root / "skills" / "handoff" / "SKILL.md").write_text("x")
+    (root / "packages" / "controller").mkdir(parents=True)
+    return root
+
+
+SHELLS = ["sh", "zsh", "bash"]
+PLACES = [
+    "home",
+    "project",
+    "project through home",
+    "both",
+    "home from a subdirectory",
+    "nothing",
+    "a stale RELAY",
+    "a path with a space",
+    "a copied project folder",
+    "a project without relay's files",
+]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("place", PLACES)
+def test_a_linked_skill_finds_its_relay_checkout(tmp_path: Path, shell: str, place: str) -> None:
+    if shutil.which(shell) is None:
+        pytest.skip(f"no {shell} here")
     for page in ("README.md", "site/index.html"):
         assert 'ln -s "$PWD/skills/handoff" ~/.claude/skills/' in (ROOT / page).read_text()
-    (tmp_path / ".claude" / "skills").mkdir(parents=True)
-    link = f'cd "{ROOT}" && ln -s "$PWD/skills/handoff" ~/.claude/skills/'
-    found = re.search(r"^RELAY=.*$", SKILL, re.M)
-    assert found is not None
+    skill = ROOT / "skills" / "handoff"
+    home, project = tmp_path / "home", tmp_path / "project"
+    (project / "sub").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("[project]\n")
+    other = fake_checkout(tmp_path / "other") / "skills" / "handoff"
+    ours, theirs = home / ".claude" / "skills" / "handoff", project / ".claude/skills/handoff"
+    wanted: Path | None = ROOT
+    if place == "project through home":
+        link(skill, ours)
+        link(ours, theirs)
+    elif place == "both":
+        link(other, ours)
+        link(skill, theirs)
+    elif place == "project":
+        link(skill, theirs)
+    elif place == "nothing":
+        wanted = None
+    elif place == "a stale RELAY":
+        link(skill, ours)
+    elif place == "a path with a space":
+        spaced = fake_checkout(tmp_path / "my relay")
+        link(spaced / "skills" / "handoff", ours)
+        wanted = spaced
+    elif place == "a copied project folder":
+        theirs.parent.mkdir(parents=True)
+        shutil.copytree(skill, theirs)
+        link(skill, ours)
+    elif place == "a project without relay's files":
+        link(tmp_path / "project", theirs)
+        wanted = None
+    else:
+        link(skill, ours)
+    subprocess.run(["git", "-C", str(project), "init", "-q"], check=True)
+    where = project / "sub" if "subdirectory" in place else project
     done = subprocess.run(
-        ["sh", "-c", f'{link} && cd / && {found.group(0)} && echo "$RELAY"'],
-        env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+        [shell, "-c", f'{lookup()}\necho "$RELAY"'],
+        cwd=where,
+        env={"HOME": str(home), "PATH": os.environ["PATH"], "RELAY": "/stale/relay"},
         capture_output=True,
         text=True,
         check=True,
     )
-    assert Path(done.stdout.strip()) == ROOT
+    found = done.stdout.strip()
+    assert (Path(found) if found else None) == wanted
 
 
 def steps() -> list[str]:
@@ -86,14 +156,18 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
         "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
     }
 
-    def run(command: str) -> str:
-        done = subprocess.run(
-            ["sh", "-c", command], cwd=work, env=env, capture_output=True, text=True
+    def run_apart(command: str, apart: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["sh", "-c", command], cwd=work, env=apart, capture_output=True, text=True
         )
+
+    def run(command: str) -> str:
+        done = run_apart(command, env)
         assert done.returncode == 0, f"{command}\n{done.stdout}{done.stderr}"
         return done.stdout
 
     commands = steps()
+    assert "`--runner local`" in SKILL
     names = [" ".join(command.split()[:2]) for command in commands]
     assert names == [
         "agentctl init",
@@ -104,7 +178,13 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
         "agentctl prepare",
         "agentctl review",
     ]
-    outputs = [run(command) for command in commands]
+    outputs = []
+    for command in commands:
+        if command == commands[2]:
+            docker = run_apart(command, env | {"DOCKER_HOST": f"unix://{work}/no-docker.sock"})
+            assert docker.returncode == 4
+            assert "start Docker, or pass --runner local" in docker.stderr
+        outputs.append(run(command + (" --runner local" if "prove" in command else "")))
     assert "ready  content sha256" in outputs[1]
     assert "every check fails as a check" in outputs[2]
     submit = outputs[-1].rstrip().splitlines()[-1].strip()
