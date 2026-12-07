@@ -4,6 +4,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 SUPPORT = ROOT / "scripts" / "tests" / "support"
-TESTPATHS = ["packages", "scripts"]
+PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
+TESTPATHS = PYPROJECT["tool"]["pytest"]["ini_options"]["testpaths"]
 ENDPOINTS = {"RELAY_DYNAMODB_ENDPOINT": "dynamodb_endpoint", "RELAY_S3_ENDPOINT": "s3_endpoint"}
 UV_VALUE_OPTIONS = {"--group", "--with", "--package", "-p", "--extra", "--python", "--project"}
 PYTEST_VALUE_OPTIONS = {"-p", "-c", "-o", "-n", "--maxfail", "--rootdir", "--durations", "--tb"}

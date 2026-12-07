@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -102,6 +103,12 @@ def test_the_pages_job_lints_and_runs_the_tests_only_it_may_get() -> None:
         "uv run mypy",
         "uv run pytest -q tests/pages",
     }
+
+
+def test_the_pages_tests_also_run_and_are_typed_with_the_rest() -> None:
+    tool = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["tool"]
+    assert "tests" in tool["pytest"]["ini_options"]["testpaths"]
+    assert "tests" in tool["mypy"]["files"]
 
 
 def test_runs_on_main_share_no_group_and_only_pull_requests_cancel() -> None:
