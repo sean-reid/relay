@@ -3584,7 +3584,11 @@ name = "relay-cloud"
 source = { editable = "packages/cloud" }
 dependencies = [
     { name = "boto3" },
+    { name = "httpx2" },
+    { name = "pydantic" },
     { name = "relay-cli" },
+    { name = "relay-domain" },
+    { name = "relay-publish" },
     { name = "relay-store" },
     { name = "typer" },
 ]
@@ -3592,7 +3596,11 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "boto3", specifier = "==1.44.15" },
+    { name = "httpx2", specifier = "==2.17.0" },
+    { name = "pydantic", specifier = ">=2.14.4" },
     { name = "relay-cli", editable = "packages/cli" },
+    { name = "relay-domain", editable = "packages/domain" },
+    { name = "relay-publish", editable = "packages/publish" },
     { name = "relay-store", editable = "packages/store" },
     { name = "typer", specifier = ">=0.29.2" },
 ]

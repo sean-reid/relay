@@ -59,3 +59,81 @@ def test_a_blank_parameter_is_unreadable(ssm_server: Ssm, blank: str) -> None:
     ssm_server.values[blank] = "  "
     with pytest.raises(KeyUnreadableError):
         KeySource(ssm_server.client(), KEY, IDENTIFIER).get()
+
+
+def test_a_replaced_pair_is_read_again_after_github_refuses_the_old_one(
+    ssm_server: Ssm, github: Any
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fake_github import private_pem
+
+    from relay_broker.broker import Broker
+    from relay_broker.sources import RepositoryList
+
+    client = ssm_server.client()
+    broker = Broker(
+        None,  # type: ignore[arg-type]
+        None,
+        "bucket",
+        KeySource(client, KEY, IDENTIFIER),
+        RepositoryList(client, "/relay/config/broker_repositories"),
+        github.url,
+        github.clock.wall,
+    )
+    assert "token" in broker._issue("run-a", "OWNER/REPO")
+    replacement = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    github.key = replacement
+    assert broker._issue("run-a", "OWNER/REPO") == {"refused": "mint_failed"}
+    ssm_server.values[KEY] = private_pem(replacement).decode()
+    assert "token" in broker._issue("run-a", "OWNER/REPO")
+
+
+def test_a_refused_key_that_is_unchanged_in_ssm_is_not_replaced(ssm_server: Ssm) -> None:
+    source = KeySource(ssm_server.client(), KEY, IDENTIFIER)
+    source.get()
+    assert source.refresh() is False
+    ssm_server.failing.add(KEY)
+    assert source.refresh() is False
+    assert source.get().pem.decode() == ssm_server.values[KEY]
+
+
+def _broker(ssm_server: Ssm, github: Any) -> Any:
+    from relay_broker.broker import Broker
+    from relay_broker.sources import RepositoryList
+
+    client = ssm_server.client()
+    return Broker(
+        None,  # type: ignore[arg-type]
+        None,
+        "bucket",
+        KeySource(client, KEY, IDENTIFIER),
+        RepositoryList(client, "/relay/config/broker_repositories"),
+        github.url,
+        github.clock.wall,
+    )
+
+
+def test_only_a_401_reads_the_pair_again(ssm_server: Ssm, github: Any) -> None:
+    from fake_github import Reply
+
+    broker = _broker(ssm_server, github)
+    github.script(Reply(503, "unavailable"))
+    assert broker._issue("run-a", "OWNER/REPO") == {"refused": "mint_failed"}
+    github.installed.discard("OWNER/REPO")
+    assert broker._issue("run-a", "OWNER/REPO") == {"refused": "mint_failed"}
+    github.installed.add("OWNER/REPO")
+    github.script(Reply(429, "limited"))
+    assert broker._issue("run-a", "OWNER/REPO") == {"refused": "mint_failed"}
+    assert ssm_server.reads_of(KEY) == 1
+    assert ssm_server.reads_of(IDENTIFIER) == 1
+
+
+def test_a_401_reads_the_pair_once_more_and_no_further(ssm_server: Ssm, github: Any) -> None:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    broker = _broker(ssm_server, github)
+    assert "token" in broker._issue("run-a", "OWNER/REPO")
+    github.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    for _ in range(3):
+        assert broker._issue("run-a", "OWNER/REPO") == {"refused": "mint_failed"}
+    assert ssm_server.reads_of(KEY) == 4

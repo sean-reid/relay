@@ -28,3 +28,37 @@ def ending_on_hangup() -> Iterator[None]:
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
+
+
+class Held:
+    """Holds SIGINT and SIGTERM until the block ends, so a short pair of writes is finished and
+    not cut between them. `reraise` then raises the one that arrived, marked as reported."""
+
+    def __init__(self) -> None:
+        self.signum: int | None = None
+        self._previous: dict[signal.Signals, Any] = {}
+
+    def _note(self, number: int, _frame: Any) -> None:
+        if self.signum is None:
+            self.signum = number
+
+    def __enter__(self) -> "Held":
+        try:
+            for number in (signal.SIGINT, signal.SIGTERM):
+                self._previous[number] = signal.signal(number, self._note)
+        except ValueError:
+            self._previous.clear()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        for number, handler in self._previous.items():
+            signal.signal(number, handler)
+
+    def reraise(self) -> None:
+        if self.signum is None:
+            return
+        error: BaseException = (
+            KeyboardInterrupt() if self.signum == signal.SIGINT else Terminated(self.signum)
+        )
+        error.reported = True  # type: ignore[attr-defined]
+        raise error

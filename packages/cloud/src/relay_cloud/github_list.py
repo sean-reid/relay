@@ -1,0 +1,128 @@
+"""The token function's own list of repositories: /relay/config/broker_repositories.
+
+The list bounds what a broken worker machine could reach, so the owner chooses what goes in it.
+Entries already there are kept as they are and none is ever removed.
+"""
+
+from dataclasses import dataclass
+from typing import Any
+
+from botocore.exceptions import BotoCoreError, ClientError
+from pydantic import TypeAdapter, ValidationError
+
+from relay_cloud import prompts
+from relay_cloud.errors import CloudError
+from relay_cloud.github_types import AGAIN, Request, Tools
+from relay_cloud.prompts import say
+from relay_domain.identifiers import Repository
+
+PARAMETER = "/relay/config/broker_repositories"
+MAX_BYTES = 4096
+_REPOSITORY = TypeAdapter(Repository)
+
+
+@dataclass(frozen=True)
+class Listed:
+    value: str
+    version: int
+    entries: tuple[str, ...]
+
+
+def valid(name: str) -> bool:
+    try:
+        _REPOSITORY.validate_python(name)
+    except ValidationError:
+        return False
+    return True
+
+
+def read(ssm: Any) -> Listed | None:
+    """The list as stored, or None when the parameter does not exist."""
+    try:
+        reply = ssm.get_parameter(Name=PARAMETER)["Parameter"]
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ParameterNotFound":
+            return None
+        raise CloudError(f"Parameter Store would not let me read {PARAMETER}.") from None
+    except BotoCoreError:
+        raise CloudError(f"I couldn't reach Parameter Store to read {PARAMETER}.") from None
+    value = str(reply["Value"])
+    entries = tuple(part.strip() for part in value.split(",") if part.strip())
+    return Listed(value, int(reply.get("Version", 0)), entries)
+
+
+def _joined(entries: tuple[str, ...]) -> str:
+    return ",".join(entries) if entries else ","
+
+
+def add(ssm: Any, seen: Listed, names: list[str]) -> Listed:
+    """Appends `names` to the list `seen`. The list is read again just before the write and the
+    write is refused if it changed. Parameter Store has no conditional write, so a change in the
+    moment between that read and the write is not caught."""
+    fresh = [name for name in names if name not in seen.entries]
+    bad = [name for name in fresh if not valid(name)]
+    if bad:
+        raise CloudError(f"{', '.join(bad)} is not an owner/name repository. I changed nothing.")
+    entries = (*seen.entries, *fresh)
+    value = _joined(entries)
+    if len(value.encode()) > MAX_BYTES:
+        raise CloudError(
+            f"The list would be {len(value.encode())} bytes and Parameter Store holds {MAX_BYTES}. "
+            "I changed nothing. Add fewer repositories."
+        )
+    now = read(ssm)
+    if now is None or (now.value, now.version) != (seen.value, seen.version):
+        raise CloudError(
+            f"{PARAMETER} changed while you were choosing, so I wrote nothing. Run {AGAIN} again."
+        )
+    try:
+        ssm.put_parameter(Name=PARAMETER, Value=value, Type="String", Overwrite=True)
+    except (ClientError, BotoCoreError):
+        raise CloudError(f"Parameter Store would not take the new {PARAMETER}.") from None
+    after = read(ssm)
+    if after is None or not set(entries) <= set(after.entries):
+        raise CloudError(f"I wrote {PARAMETER} but it does not read back as I wrote it.")
+    return after
+
+
+def _parse(answer: str, candidates: list[str]) -> list[str] | None:
+    text = answer.strip()
+    if text == "all":
+        return list(candidates)
+    if text in ("", "none"):
+        return []
+    names = [part.strip() for part in text.replace(" ", ",").split(",") if part.strip()]
+    unknown = [name for name in names if name not in candidates]
+    if unknown:
+        say(f"  {', '.join(unknown)} is not one of the repositories above.")
+        return None
+    return names
+
+
+def choose(candidates: list[str], request: Request, tools: Tools, *, everything: bool) -> list[str]:
+    """Which of the installed repositories not yet listed to allow."""
+    if request.allow is not None:
+        picked = _parse(request.allow, candidates)
+        if picked is None:
+            raise CloudError("--github-allow names a repository the App is not installed on.")
+        return picked
+    suggestion = [name for name in request.wanted if name in candidates]
+    say("")
+    say("The App is installed on these repositories, which relay may not use yet:")
+    say("  " + ", ".join(candidates))
+    if everything:
+        say("The App is installed on every repository you own. Add only the ones you need.")
+    say(
+        "relay's list of allowed repositories bounds where a broken worker could open pull requests."
+    )
+    if not prompts.interactive():
+        say("There is no terminal, so I added none.")
+        return []
+    default = ",".join(suggestion) or "none"
+    while True:
+        answer = tools.read(
+            f"Allow which? Type all, none, or names separated by commas [{default}]: "
+        ).strip()
+        picked = _parse(answer or default, candidates)
+        if picked is not None:
+            return picked
