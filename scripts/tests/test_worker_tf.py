@@ -70,36 +70,49 @@ def user_data_lines() -> list[str]:
     return [line for line in re.findall(r'^\s*"(.*)",$', inside, re.M) if line]
 
 
-def test_the_first_boot_arms_a_power_off_and_cancels_it_last() -> None:
+FIRST_BOOT = (ROOT / "infra" / "platform" / "first-boot.sh").read_text("utf-8")
+USER_DATA_LIMIT = 16384
+
+
+def test_user_data_arms_a_power_off_first_and_runs_nothing_that_can_stop_it_arming() -> None:
     lines = user_data_lines()
-    assert lines[:3] == ["#!/bin/bash", "set -euo pipefail", "shutdown -P +45"]
-    assert lines[-2].endswith('/infra/worker/bootstrap.sh\\"')
-    assert lines[-1] == "shutdown -c"
-    assert sum(line.startswith("shutdown") for line in lines) == 2
+    assert lines[:2] == ["#!/bin/bash", "shutdown -P +45"]
+    assert not any("set -e" in line for line in lines)
+    assert "shutdown -c" not in "\n".join(lines)
+    assert lines[-1] == "/usr/local/sbin/relay-first-boot --install"
+    assert 'file("${path.module}/first-boot.sh")' in block("resource", "aws_instance", "worker")
+
+
+def test_user_data_fits_the_limit_with_the_script_in_it() -> None:
+    body = "\n".join(user_data_lines()) + FIRST_BOOT
+    assert len(body.encode()) < USER_DATA_LIMIT // 2
+
+
+def test_the_script_arms_first_cancels_last_and_marks_itself_done() -> None:
+    main = FIRST_BOOT[FIRST_BOOT.index("main() {") :]
+    assert main.index('shutdown -P "+$MINUTES"') < main.index("setup")
+    assert main.index("shutdown -c") > main.index("setup")
+    assert main.index("touch") > main.index("shutdown -c")
+    assert "MINUTES=${RELAY_FIRST_BOOT_MINUTES:-45}" in FIRST_BOOT
+    assert "set -e" not in FIRST_BOOT
 
 
 def test_the_first_boot_installs_only_the_verified_commit() -> None:
-    lines = user_data_lines()
-    text = "\n".join(lines)
-    assert "--depth 1 https://github.com/" in text
-    assert "${var.worker_release}" in text
-    assert "checkout --quiet FETCH_HEAD" in text
-    check = next(line for line in lines if "rev-parse HEAD" in line)
-    assert check.endswith("= ${var.worker_release} ]")
-    assert lines.index(check) > lines.index('git -C \\"$src\\" checkout --quiet FETCH_HEAD')
-    assert lines.index(check) < next(i for i, line in enumerate(lines) if "bootstrap.sh" in line)
-    assert "--branch" not in text
-    assert "main" not in text.replace("rev-parse", "")
+    assert "--depth 1" in FIRST_BOOT
+    assert "checkout --quiet FETCH_HEAD" in FIRST_BOOT
+    assert FIRST_BOOT.index("checkout --quiet") < FIRST_BOOT.index("rev-parse HEAD")
+    assert FIRST_BOOT.index("rev-parse HEAD") < FIRST_BOOT.index("bootstrap.sh")
+    assert "--branch" not in FIRST_BOOT
+    assert "RELAY_RELEASE:-} =~ ^[0-9a-f]{40}$" in FIRST_BOOT
+    assert "${var.worker_release}" in block("resource", "aws_instance", "worker")
     assert re.search(r'regex\("\^\[0-9a-f\]\{40\}\$", var\.worker_release\)', ALL)
 
 
 def test_the_first_boot_url_is_the_one_the_updates_use() -> None:
     update = (ROOT / "infra" / "worker" / "relay-update-code").read_text("utf-8")
-    bootstrap = (ROOT / "infra" / "worker" / "bootstrap.sh").read_text("utf-8")
     url = re.search(r"REPO_URL=\$\{RELAY_REPO_URL:-(\S+)\}", update)
     assert url
-    assert url.group(1) in TEXT
-    assert url.group(1) in bootstrap
+    assert url.group(1) in FIRST_BOOT
     assert "worker_repo_url" not in ALL
 
 

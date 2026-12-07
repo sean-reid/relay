@@ -10,6 +10,8 @@ for file in * tests/*; do
   scripts+=("$file")
 done
 
+scripts+=(../platform/first-boot.sh)
+
 for file in "${scripts[@]}"; do
   bash -n "$file"
 done

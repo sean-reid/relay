@@ -139,17 +139,14 @@ resource "aws_instance" "worker" {
   instance_initiated_shutdown_behavior = "stop"
   user_data = join("\n", [
     "#!/bin/bash",
-    "set -euo pipefail",
     "shutdown -P +45",
-    "dnf install -y --setopt=install_weak_deps=False git",
-    "src=/var/lib/relay/src",
-    "install -d -m 0755 /var/lib/relay \"$src\"",
-    "git -C \"$src\" init --quiet",
-    "git -C \"$src\" fetch --quiet --depth 1 https://github.com/sean-reid/relay.git ${var.worker_release}",
-    "git -C \"$src\" checkout --quiet FETCH_HEAD",
-    "[ \"$(git -C \"$src\" rev-parse HEAD)\" = ${var.worker_release} ]",
-    "RELAY_DATA_VOLUME_ID=${aws_ebs_volume.worker_data[0].id} \"$src/infra/worker/bootstrap.sh\"",
-    "shutdown -c",
+    "install -d -m 0755 /var/lib/relay /usr/local/sbin",
+    "printf 'RELAY_RELEASE=%s\\nRELAY_DATA_VOLUME_ID=%s\\n' ${var.worker_release} ${aws_ebs_volume.worker_data[0].id} >/etc/relay-first-boot.env",
+    "cat >/usr/local/sbin/relay-first-boot <<'RELAY_FIRST_BOOT_SCRIPT'",
+    file("${path.module}/first-boot.sh"),
+    "RELAY_FIRST_BOOT_SCRIPT",
+    "chmod 0755 /usr/local/sbin/relay-first-boot",
+    "/usr/local/sbin/relay-first-boot --install",
     "",
   ])
 
