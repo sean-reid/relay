@@ -1,0 +1,9 @@
+# Lean proof handoffs
+
+Run no `lake` or `lean`.
+
+- Task shape: `kind: lean_proof`, `proof_file`, `theorem`. No `goal`, `writable_paths` or `checks` are needed. The worker may write only the proof file.
+- The proof file must be committed and clean, and the named theorem must still hold `sorry`. Its text at HEAD becomes the trusted statement, kept at `heldout/TASK/trusted/NAME.lean`.
+- Init derives four checks per task: `TASK-builds`, `TASK-statement`, `TASK-axioms`, `TASK-kernel`. Only `propext`, `Classical.choice` and `Quot.sound` are allowed as axioms.
+- `prove` runs no Lean. It confirms the proof file and the trusted statement both hold a `sorry`, and reports each check as `not_executed`, `unproven`, with `structure: ok`. Its closing line reads `4 Lean checks were not executed and their structure is in order; the run is their real test` (after `every other check fails as a check;` when the handoff has other checks). `scope` accepts that proof without `--allow-unproven`, and `review` shows the task as unproven and still exits 0. Say so to the owner; the real test is the run.
+
