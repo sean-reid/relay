@@ -3,6 +3,7 @@ with only the containers scripted. The container starts are what each case count
 tasks take two each in their own attempts, and the combined check takes more only for the groups
 it does not reuse."""
 
+import hashlib
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -79,6 +80,7 @@ def scene(
         changed: str | None = None,
         code: bool = False,
         lean: Lean | None = None,
+        inside: Callable[[Combining], None] | None = None,
     ) -> Run:
         run_id = submitted(tmp_path, repo, store, code)
         lean = lean or Lean()
@@ -88,6 +90,8 @@ def scene(
         def combined(self: Combining) -> Any:
             if before is not None:
                 before(store, run_id, lean)
+            if inside is not None:
+                inside(self)
             return original(self)
 
         monkeypatch.setattr(Combining, "_combined", combined)
@@ -391,6 +395,57 @@ def test_a_record_of_another_adapter_or_version_is_not_taken() -> None:
     assert (
         Reuse({"x": Earlier("x-1", {"x-build": newer})}, names).for_group(group)("a" * 64) is None
     )
+
+
+def other_manifest(session: Combining, check_id: str, **changes: Any) -> None:
+    session.acceptance = session.acceptance.model_copy(
+        update={
+            "checks": tuple(
+                item.model_copy(update=changes) if item.id == check_id else item
+                for item in session.acceptance.checks
+            )
+        }
+    )
+
+
+def test_a_sandbox_with_other_settings_runs_every_group(scene: Callable[..., Run]) -> None:
+    def smaller(store: LocalStore, run_id: str, lean: Lean) -> None:
+        lean.memory = "4g"
+
+    run = scene(before=smaller)
+    assert run.starts == 2 * PER_TASK
+    assert not any(run.reused(task) for task in ("one", "two", "solo"))
+
+
+def test_other_held_out_trusted_bytes_run_the_group_they_belong_to(
+    scene: Callable[..., Run], tmp_path: Path
+) -> None:
+    statement = tmp_path / "other.lean"
+    statement.write_text("import Lib.Defs\n\ntheorem solo (n : Nat) : n = n := by\n  sorry\n")
+    digest = hashlib.sha256(statement.read_bytes()).hexdigest()
+
+    def swap(session: Combining) -> None:
+        challenge = session.acceptance.check("solo-statement")
+        assert challenge.target is not None
+        held = session.held_out["solo-statement"]
+        session.held_out = {
+            **session.held_out,
+            "solo-statement": {**held, challenge.target: statement},
+        }
+        other_manifest(session, "solo-statement", target_sha256=digest)
+
+    run = scene(inside=swap)
+    assert run.starts == PER_TASK + 2
+    assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, True, False)
+
+
+def test_another_timeout_on_a_check_runs_its_group(scene: Callable[..., Run]) -> None:
+    def longer(session: Combining) -> None:
+        other_manifest(session, "two-axioms", timeout_seconds=1501)
+
+    run = scene(inside=longer)
+    assert run.starts == PER_TASK + 2
+    assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, False, True)
 
 
 def test_a_group_reused_after_an_unjudged_try_has_no_output_and_no_leftover_log(
