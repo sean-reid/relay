@@ -79,6 +79,10 @@ class MonthClosedError(Exception):
     the owner is not asked."""
 
 
+def month_closed_message(month: str) -> str:
+    return f"the limit for {month} is reached"
+
+
 def check_route(catalog: PriceCatalog, policy: str, route: Route) -> None:
     """Refuse a route whose model the catalog does not price, whose effort the model lacks, or
     whose output ceiling the model cannot honor."""
@@ -124,8 +128,10 @@ class SdkWorker:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         month: str | None = None,
         month_ends_attempt: bool = False,
+        month_closed: Callable[[str], None] = lambda month: None,
     ) -> None:
         self._month = month
+        self._month_closed = month_closed
         self._month_ends_attempt = month_ends_attempt
         self._sandbox = sandbox
         self._gateway = gateway
@@ -233,16 +239,20 @@ class SdkWorker:
             raise error from failure
         refusal = self._settle(binding, facts)
         result: TaskResult | None = None
-        if (
+        if refusal is not None and report is not None and report.status is ResultStatus.CANDIDATE:
+            result = self._keep(assignment, report, refusal, binding, facts)
+        if result is not None:
+            pass
+        elif (
             self._month_ends_attempt
             and refusal is not None
             and refusal.scope == month_scope(binding.month)
         ):
-            closed = MonthClosedError(f"the limit for {binding.month} is reached")
+            closed = MonthClosedError(month_closed_message(binding.month))
             facts |= {"outcome": "month_closed", "detail": str(closed), "commit": None}
             self._record(assignment, route, stem, facts)
             raise closed from failure
-        if refusal is not None:
+        elif refusal is not None:
             result = _out_of_funds(refusal, binding)
             earlier = f"; the attempt had also failed: {facts['detail']}" if failure else ""
             facts |= {"outcome": "out_of_funds", "detail": result.summary + earlier, "commit": None}
@@ -275,6 +285,27 @@ class SdkWorker:
                     raise OutageError(f"the model provider did not serve the attempt: {failure}")
             raise failure or RuntimeError("the attempt produced no result")
         return result
+
+    def _keep(
+        self,
+        assignment: Assignment,
+        report: Report,
+        refusal: FundsRefusal,
+        binding: AttemptBinding,
+        facts: dict[str, Any],
+    ) -> TaskResult | None:
+        """The finished candidate of an attempt whose later request was refused for funds, or
+        None when it cannot be committed. A spent month is told to the loop at once and leaves
+        the budget unmarked, so the candidate is judged like any other."""
+        try:
+            result = self._conclude(assignment, report, facts)
+        except Exception:
+            return None
+        facts["detail"] = f"{_out_of_funds(refusal, binding).summary} after the candidate was in"
+        if self._month_ends_attempt and refusal.scope == month_scope(binding.month):
+            self._month_closed(binding.month)
+            return result
+        return result.model_copy(update={"budget_spent": refusal.scope in binding.scopes[1:]})
 
     def _timed_out(self) -> TaskResult:
         return TaskResult(

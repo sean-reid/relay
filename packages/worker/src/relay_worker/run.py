@@ -50,7 +50,12 @@ from relay_worker.recovery import Invocation, recover_attempts
 from relay_worker.request_journal import AttemptJournals
 from relay_worker.script_hold import script_problem
 from relay_worker.scripted_attempts import STARTED, ScriptedAttempts
-from relay_worker.sdk_worker import MonthClosedError, SdkWorker, check_route
+from relay_worker.sdk_worker import (
+    MonthClosedError,
+    SdkWorker,
+    check_route,
+    month_closed_message,
+)
 from relay_worker.spend import prior_spend
 
 
@@ -332,6 +337,7 @@ def work_run(
                         routes=routes,
                         month=month,
                         month_ends_attempt=True,
+                        month_closed=lambda month: closed.append(month_closed_message(month)),
                     )
                     return _MonthWatch(sdk, closed)
 

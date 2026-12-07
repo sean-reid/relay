@@ -83,6 +83,7 @@ class LoopWorker:
             clock=self._clock,
             month=month,
             month_ends_attempt=True,
+            month_closed=self._month_closed,
         )
         scope = attempt_scope(assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:
