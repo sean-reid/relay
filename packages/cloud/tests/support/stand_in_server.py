@@ -28,6 +28,7 @@ from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
 from moto.core.exceptions import JsonRESTError
 from moto.core.responses import ActionResult, EmptyResult
+from moto.core.utils import utcnow
 from moto.ec2.models.instances import Instance
 from moto.kms.models import KmsBackend
 from moto.s3.models import S3Backend
@@ -210,6 +211,16 @@ def _set_groups(self: Instance, groups: list[Any]) -> None:
 
 
 Instance.security_groups = property(_groups_of, _set_groups)
+_start = Instance.start
+
+
+def _start_afresh(self: Instance) -> Any:
+    """EC2 reports the time of the latest start as the launch time; moto keeps the first."""
+    self.launch_time = utcnow()
+    return _start(self)
+
+
+Instance.start = _start_afresh
 
 PATCHES = (
     publish_function,
@@ -355,6 +366,13 @@ _dispatch = DomainDispatcherApplication.__call__
 REST_ACTIONS = (
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
+    (
+        "lambda",
+        "PUT",
+        re.compile(r"^/2015-03-31/functions/[^/]+/aliases/[^/]+$"),
+        "",
+        "UpdateAlias",
+    ),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "tagging", "PutBucketTagging"),
     ("s3", "POST", re.compile(r"^/v20180820/tags/"), "", "TagResource"),

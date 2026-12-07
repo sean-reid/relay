@@ -283,21 +283,126 @@ def test_the_wait_ends_at_the_first_beat_written_after_the_machine_started(
     assert any("running; no beat yet" in line for line in lines)
 
 
-def test_a_machine_that_stopped_without_ever_beating_is_a_failed_first_boot(
+def test_a_stopped_machine_with_only_an_old_beat_gets_both_possible_causes_and_the_start_command(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    table, dynamodb = beating_table(moto)
+    instance = machine(moto)
+    write_beat(dynamodb, table, datetime.now(UTC) - timedelta(days=1))
+    moto.client("ec2").stop_instances(InstanceIds=[instance])
+    with pytest.raises(CloudError) as raised:
+        beat.wait(connection(moto), table, instance, print, seconds=60, poll=0)
+    text = str(raised.value)
+    assert f"{instance} is stopped and has not beaten since it last started" in text
+    assert "I can't tell which from here" in text
+    assert f"aws ec2 get-console-output --instance-id {instance} --latest" in text
+    assert f"aws ec2 start-instances --instance-ids {instance}" in text
+    assert "--profile stand-in --region us-west-2" in text
+    assert "bootstrap.sh" not in text
+    assert "ssm" not in text
+
+
+def test_a_healthy_machine_asleep_after_its_work_is_not_reported_as_failed(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    table, dynamodb = beating_table(moto)
+    instance = machine(moto)
+    ended = datetime.now(UTC)
+    write_beat(dynamodb, table, ended)
+    moto.client("ec2").stop_instances(InstanceIds=[instance])
+    found = beat.wait(connection(moto), table, instance, print, seconds=60, poll=0)
+    assert found == ended
+
+
+def test_a_sleep_written_since_the_machine_started_counts_as_a_sign_of_the_loop() -> None:
+    launched = datetime.now(UTC)
+    earlier = launched - timedelta(hours=1)
+    later = launched + timedelta(minutes=5)
+    assert beat.Seen("stopped", launched, earlier, later).last == later
+    assert beat.Seen("stopped", launched, earlier, earlier).last is None
+    assert beat.Seen("stopped", launched, None, None).last is None
+
+
+def test_a_terminated_machine_gets_its_own_message(world: tuple[Moto, Sandbox]) -> None:
+    moto, _ = world
+    table, _ = beating_table(moto)
+    instance = machine(moto)
+    moto.client("ec2").terminate_instances(InstanceIds=[instance])
+    with pytest.raises(
+        CloudError, match=r"was terminated.*can't be started.*vol-0abc.*I changed nothing"
+    ) as raised:
+        beat.wait(
+            connection(moto), table, instance, print, seconds=60, poll=0, volume_id="vol-0abc"
+        )
+    assert "start-instances" not in str(raised.value)
+
+
+class Failing:
+    """A client wrapper whose first calls fail the way AWS fails, then answers for real."""
+
+    def __init__(self, real: Connection, failures: int, code: str) -> None:
+        self.real, self.failures, self.code = real, failures, code
+        self.profile, self.region = real.profile, real.region
+
+    def client(self, service: str) -> Any:
+        client = self.real.client(service)
+        if service != "ec2":
+            return client
+        original = client.describe_instances
+
+        def describe(**options: Any) -> Any:
+            if self.failures:
+                self.failures -= 1
+                raise ClientError({"Error": {"Code": self.code}}, "DescribeInstances")
+            return original(**options)
+
+        client.describe_instances = describe
+        return client
+
+
+def test_a_read_that_fails_for_a_while_does_not_end_the_wait(world: tuple[Moto, Sandbox]) -> None:
+    moto, _ = world
+    table, dynamodb = beating_table(moto)
+    instance = machine(moto)
+    write_beat(dynamodb, table, datetime.now(UTC))
+    failing: Any = Failing(connection(moto), 3, "Throttling")
+    found = beat.wait(failing, table, instance, print, seconds=60, poll=0, sleep=lambda _: None)
+    assert found is not None
+    assert failing.failures == 0
+
+
+def test_reads_that_keep_failing_end_the_wait_and_say_the_machine_carries_on(
     world: tuple[Moto, Sandbox],
 ) -> None:
     moto, _ = world
     table, _ = beating_table(moto)
     instance = machine(moto)
-    moto.client("ec2").stop_instances(InstanceIds=[instance])
-    with pytest.raises(CloudError) as raised:
-        beat.wait(connection(moto), table, instance, print, seconds=60, poll=0)
-    text = str(raised.value)
-    assert f"{instance} is stopped and has never beaten" in text
-    assert "powers the machine off 45 minutes after it starts" in text
-    assert f"aws ec2 get-console-output --instance-id {instance} --latest" in text
-    assert "--profile stand-in --region us-west-2" in text
-    assert "Do not submit work" in text
+    failing: Any = Failing(connection(moto), 10**6, "InternalError")
+    with pytest.raises(CloudError, match=r"kept failing for 0 minutes.*carries on without me"):
+        beat.wait(
+            failing,
+            table,
+            instance,
+            print,
+            seconds=60,
+            poll=0,
+            tolerate=0.2,
+            sleep=lambda _: time.sleep(0.1),
+        )
+
+
+def test_expired_credentials_say_to_sign_in_again_at_once(world: tuple[Moto, Sandbox]) -> None:
+    moto, _ = world
+    table, _ = beating_table(moto)
+    instance = machine(moto)
+    failing: Any = Failing(connection(moto), 10**6, "ExpiredToken")
+    with pytest.raises(
+        CloudError, match=r"sign-in has expired.*carries on without me.*Sign in again"
+    ):
+        beat.wait(failing, table, instance, print, seconds=60, poll=0, sleep=lambda _: None)
+    assert failing.failures == 10**6 - 1
 
 
 def test_a_running_machine_that_stays_silent_is_reported_when_the_wait_ends(
@@ -310,8 +415,8 @@ def test_a_running_machine_that_stays_silent_is_reported_when_the_wait_ends(
     with pytest.raises(CloudError, match="running but has not beaten in 0 minutes") as raised:
         beat.wait(connection(moto), table, instance, print, seconds=1, poll=0.2)
     assert time.monotonic() - started < 10
-    assert "aws ssm start-session" in str(raised.value)
-    assert "journalctl -u relay-fetch-secrets -u relay-worker -u relay-beat" in str(raised.value)
+    assert "aws ec2 get-console-output" in str(raised.value)
+    assert "ssm" not in str(raised.value)
 
 
 def facts(region: str, kept: bool = False, key: str = worker_screen.KEY_STORE) -> Facts:

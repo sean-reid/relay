@@ -65,8 +65,8 @@ def test_a_machine_that_stays_silent_is_reported_and_left_running(parked: Parked
     assert done.code == 1, done.output[-3000:]
     assert "Waiting for the worker's first beat, for up to 0 minutes" in done.output
     assert "is running but has not beaten in 0 minutes" in done.output
-    assert "aws ssm start-session --target" in done.output
-    assert "journalctl -u relay-fetch-secrets -u relay-worker -u relay-beat" in done.output
+    assert "aws ec2 get-console-output" in done.output
+    assert "ssm" not in done.output
     assert instance_of(parked.moto)["State"]["Name"] == "running"
 
 
@@ -89,14 +89,12 @@ def test_a_machine_that_powered_off_without_a_beat_is_a_failed_first_boot(parked
     moto.client("ec2").stop_instances(InstanceIds=[machine])
     done = run_with_yes(parked.sandbox, ARGS)
     assert done.code == 1, done.output[-3000:]
-    assert f"The worker machine {machine} is stopped and has never beaten" in done.output
-    assert "powers the machine off 45 minutes after it starts" in done.output
+    assert f"The worker machine {machine} is stopped and has not beaten since" in done.output
+    assert "I can't tell which from here" in done.output
     assert f"aws ec2 get-console-output --instance-id {machine} --latest" in done.output
     assert "--profile stand-in --region us-west-2" in done.output
     assert f"aws ec2 start-instances --instance-ids {machine}" in done.output
-    assert "sudo RELAY_DATA_VOLUME_ID=vol-" in done.output
-    assert "/var/lib/relay/src/infra/worker/bootstrap.sh" in done.output
-    assert "Do not submit work" in done.output
+    assert "bootstrap.sh" not in done.output
     assert "Nothing to change" in done.output
 
 
@@ -104,10 +102,30 @@ def test_once_the_machine_is_started_and_beats_the_next_run_finishes(parked: Par
     moto = parked.moto
     machine = instance_of(moto)["InstanceId"]
     moto.client("ec2").start_instances(InstanceIds=[machine])
+    terminal = Terminal(parked.sandbox, ARGS)
+    terminal.wait_for("Waiting for the worker's first beat")
     moto.beats = True
-    done = run_with_yes(parked.sandbox, ARGS)
+    done = terminal.finish()
     assert done.code == 0, done.output[-3000:]
     assert "Nothing to change" in done.output
-    assert "Worker: the first beat came at" in done.output or "Worker: it last beat at" in (
-        done.output
-    )
+    assert "Worker: the first beat came at" in done.output
+
+
+def test_a_run_killed_during_the_wait_is_finished_by_the_next_run(parked: Parked) -> None:
+    moto = parked.moto
+    machine = instance_of(moto)["InstanceId"]
+    ec2 = moto.client("ec2")
+    ec2.stop_instances(InstanceIds=[machine])
+    ec2.start_instances(InstanceIds=[machine])
+    moto.beats = False
+    terminal = Terminal(parked.sandbox, ARGS)
+    terminal.wait_for("Waiting for the worker's first beat")
+    terminal.process.kill()
+    killed = terminal.finish()
+    assert killed.code != 0
+    resumed = Terminal(parked.sandbox, ARGS)
+    resumed.wait_for("Waiting for the worker's first beat")
+    moto.beats = True
+    done = resumed.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert "Worker: the first beat came at" in done.output

@@ -23,7 +23,7 @@ from stand_in_world import ACCOUNT, Moto, Released, Terminal, require_programs, 
 
 pytestmark = pytest.mark.tofu
 
-BASE = os.environ.get("RELAY_PLAN_BASE", "origin/main")
+BASE = os.environ.get("RELAY_PLAN_BASE", "abba392d46eb863c4588657a5e827b3b53d823ca")
 STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
 OLD_ARGS = [
     "--profile",
