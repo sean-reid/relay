@@ -139,10 +139,12 @@ def test_what_a_cut_leaves_unapplied_is_applied_when_the_resource_is_finished(
     moto, sandbox = world
     terminal = Terminal(sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
+    for action in HELD:
+        if not action.startswith("s3:"):
+            moto.hold(action)
     terminal.send("yes")
     terminal.wait_for("Applying the plan.")
-    for action in HELD:
-        moto.hold(action)
+    moto.hold("s3:ListTagsForResource")
     for action in HELD:
         moto.wait_held(action)
     wait_until_only_held_creates_remain(terminal, tuple(HELD.values()))
