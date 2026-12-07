@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import litellm
 import pytest
 import yaml
 from starlette.testclient import TestClient
@@ -926,6 +927,28 @@ def test_a_client_that_leaves_after_the_final_usage_is_settled_at_its_cost(
     assert len(_audit_of(proxy, "settled")) == 1
     assert _audit_of(proxy, "unknown") == []
     assert proxy.ledger.allowance(binding.attempt_scope).reserved == 0
+    assert health.calls == [("answered", binding.attempt_scope)]
+
+
+def test_a_failure_reported_after_the_stream_settled_changes_nothing(
+    proxy: Harness, health: HealthCalls
+) -> None:
+    binding, request_id = _admit(proxy)
+    asyncio.run(_drive(request_id, Stream(_finished())))
+    error = litellm.exceptions.APIConnectionError("cut", "anthropic", MODEL)
+    failed = {"litellm_call_id": request_id, "exception": error}
+    asyncio.run(hooks.async_log_failure_event(failed, None, None, None))
+    asyncio.run(
+        hooks.async_post_call_failure_hook(
+            {"litellm_call_id": request_id},
+            error,
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert len(_audit_of(proxy, "settled")) == 1
+    assert _audit_of(proxy, "unknown") == []
+    allowance = proxy.ledger.allowance(binding.attempt_scope)
+    assert (allowance.reserved, allowance.settled) == (0, _FINAL_COST)
     assert health.calls == [("answered", binding.attempt_scope)]
 
 
