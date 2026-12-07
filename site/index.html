@@ -345,8 +345,7 @@ cd relay
 uv sync
 uv run relay-worker images build
 mkdir -p ~/.claude/skills
-cp -r skills/handoff ~/.claude/skills/
-source .venv/bin/activate</code></pre>
+ln -s "$PWD/skills/handoff" ~/.claude/skills/</code></pre>
 </div><aside><p>In AWS the run starts by itself. On your own machine, you start it with <code>relay-worker run</code>.</p><p>The Lean image is the slow one to build, because it includes all of Mathlib.</p></aside></div></section>
 </main>
 <footer><p>Relay is open source under the MIT license. Made by <a href="https://seanre.id">Sean Reid</a>.</p></footer>

@@ -54,6 +54,23 @@ def work(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def test_a_linked_skill_finds_its_relay_checkout(tmp_path: Path) -> None:
+    for page in ("README.md", "site/index.html"):
+        assert 'ln -s "$PWD/skills/handoff" ~/.claude/skills/' in (ROOT / page).read_text()
+    (tmp_path / ".claude" / "skills").mkdir(parents=True)
+    link = f'cd "{ROOT}" && ln -s "$PWD/skills/handoff" ~/.claude/skills/'
+    found = re.search(r"^RELAY=.*$", SKILL, re.M)
+    assert found is not None
+    done = subprocess.run(
+        ["sh", "-c", f'{link} && cd / && {found.group(0)} && echo "$RELAY"'],
+        env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert Path(done.stdout.strip()) == ROOT
+
+
 def steps() -> list[str]:
     """The skill's fenced commands in order: one for each line of an unlabelled block."""
     blocks = re.findall(r"^ +```\n(.*?)^ +```", SKILL, re.S | re.M)

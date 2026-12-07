@@ -29,25 +29,24 @@ cd relay
 uv sync
 uv run relay-worker images build
 mkdir -p ~/.claude/skills
-cp -r skills/handoff ~/.claude/skills/
-source .venv/bin/activate
+ln -s "$PWD/skills/handoff" ~/.claude/skills/
 ```
 
-The last line puts relay's commands on your path, so start your agent from that shell. The Lean image is the slow one to build, because it includes all of Mathlib.
+The last line links the skill to this checkout, so keep the folder where it is. The Lean image is the slow one to build, because it includes all of Mathlib.
 
 ## Work the run
 
-In AWS, the run starts by itself. On your own machine, set `RELAY_PROVIDER_API_KEY` and use the run id that `/handoff` gives you:
+In AWS, the run starts by itself. On your own machine, set `RELAY_PROVIDER_API_KEY` and use the run id that `/handoff` gives you, from the relay folder:
 
 ```sh
-relay-worker run RUN --month-limit-usd 20
-agentctl status RUN
-agentctl publish RUN --as owner
+uv run relay-worker run RUN --month-limit-usd 20
+uv run agentctl status RUN
+uv run agentctl publish RUN --as owner
 ```
 
 `--as owner` opens the pull request with your own SSH key and GitHub CLI login. Without it, relay publishes as a GitHub App. It never merges.
 
-You can also write a handoff yourself. `agentctl init --help` describes the spec, and [the skill](skills/handoff/SKILL.md) has an example with every step.
+You can also write a handoff yourself. `uv run agentctl init --help` describes the spec, and [the skill](skills/handoff/SKILL.md) has an example with every step.
 
 ## What it can check
 
