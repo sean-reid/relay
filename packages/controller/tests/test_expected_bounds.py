@@ -14,6 +14,7 @@ from relay_controller import expected_go as go
 from relay_controller import expected_node as node
 from relay_controller import expected_pytest as pytest_lister
 from relay_controller import expected_rust as rust
+from relay_controller import expected_tests as expected_tests_module
 from relay_controller.expected_files import MAX_FILE_BYTES, Reader
 from relay_domain.environments import GO, NODE, RUST, SHELL
 
@@ -212,3 +213,22 @@ def test_a_file_that_is_not_utf8_reads_as_nothing(tmp_path: Path) -> None:
     tree = tree_of(tmp_path, {})
     (tree / "bad.py").write_bytes(b"def test_a(): pass\n\xff\xfe")
     assert Reader(tree).read("bad.py") is None
+
+
+def test_a_symlinked_starting_directory_has_no_children(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.rs").write_text("x")
+    tree = tree_of(tmp_path, {"real/b.rs": "x"})
+    os.symlink(outside, tree / "tests")
+    assert Reader(tree).children("tests") == []
+    assert Reader(tree).children("real") == [("b.rs", False)]
+
+
+def test_a_lister_that_fails_gives_no_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*arguments: object) -> None:
+        raise KeyError("any failure")
+
+    monkeypatch.setattr(expected_tests_module, "go_tests", broken)
+    files = {"go.mod": "module example.test/toy\n"}
+    assert listed(tmp_path, files, ("go", "test", "./..."), GO) is None

@@ -60,6 +60,19 @@ class Reader:
                 return False
         return stat.S_ISREG(mode)
 
+    def _plain_directory(self, relative: str) -> bool:
+        path = self.root
+        mode = 0
+        for part in relative.split("/"):
+            path = path / part
+            try:
+                mode = path.lstat().st_mode
+            except OSError:
+                return False
+            if stat.S_ISLNK(mode):
+                return False
+        return stat.S_ISDIR(mode)
+
     def read(self, relative: str) -> str | None:
         if self._files >= MAX_FILES or not self._plain(relative):
             return None
@@ -91,6 +104,8 @@ class Reader:
     def children(self, relative: str) -> list[tuple[str, bool]]:
         """The entries of a directory as (name, is a plain directory); files are plain files."""
         found: list[tuple[str, bool]] = []
+        if relative and not self._plain_directory(relative):
+            return found
         try:
             with os.scandir(self.root / relative if relative else self.root) as entries:
                 for entry in entries:
@@ -114,7 +129,10 @@ class Reader:
         seen = 0
         while stack:
             directory, depth = stack.pop()
-            for name, is_directory in self.children(directory):
+            entries = self.children(directory)
+            if ("pyvenv.cfg", False) in entries:
+                continue
+            for name, is_directory in entries:
                 seen += 1
                 if seen > MAX_ENTRIES:
                     return found

@@ -23,13 +23,14 @@ def expected_tests(
     Only files the protected paths cover, or the overlay landed, are read for names. None means
     the runner is not recognised or its arguments select tests in a way the lister does not
     follow, so no list is made; an empty tuple means the arguments select no listed file. A
-    file that is too big, not UTF-8 or not parseable gives no names."""
+    file that is too big, not UTF-8 or not parseable gives no names, and so does any other
+    failure of a lister, since the list is advice."""
     call = invocation(definition)
     if call.runner is Runner.UNKNOWN:
         return None
-    reader = Reader(tree)
-    trust = Trust(definition.protected_paths, landed)
     try:
+        reader = Reader(tree)
+        trust = Trust(definition.protected_paths, landed)
         match call.runner:
             case Runner.GO:
                 return go_tests(reader, trust, call.args)
@@ -41,6 +42,6 @@ def expected_tests(
                 return vitest_tests(reader, trust, call.args)
             case Runner.NODE_TEST:
                 return node_test_tests(reader, trust, call.args)
-    except (OSError, ValueError, RecursionError, MemoryError):
+    except Exception:
         return None
     return None
