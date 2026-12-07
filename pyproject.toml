@@ -103,7 +103,7 @@ known-first-party = [
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["packages", "scripts"]
+files = ["packages", "scripts", "tests"]
 explicit_package_bases = true
 mypy_path = [
   "scripts",
@@ -138,7 +138,7 @@ module = "claude_agent_sdk.*"
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["packages", "scripts"]
+testpaths = ["packages", "scripts", "tests"]
 addopts = "--import-mode=importlib"
 markers = [
   "docker: runs real containers and needs a Docker daemon",
