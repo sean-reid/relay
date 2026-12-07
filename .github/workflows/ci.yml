@@ -50,7 +50,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest -q -m "not docker"
+      - run: uv run pytest -q -m "not docker and not tofu"
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
 
@@ -160,6 +160,52 @@ jobs:
         if: matrix.dir == 'infra/bootstrap'
         run: docker run --rm -v "$PWD/infra/worker:/work:ro" amazonlinux:2023 bash /work/tests/verify-units.sh
         working-directory: .
+
+  infra-latest:
+    name: infra latest (${{ matrix.dir }})
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dir: [infra/bootstrap, infra/platform]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: 1.13.10
+      - run: tofu fmt -check -recursive
+      - run: tofu init -backend=false
+      - run: tofu validate
+
+  cloud:
+    name: cloud (tofu ${{ matrix.tofu }})
+    needs: changes
+    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tofu: [1.12.4, 1.13.10]
+    env:
+      RELAY_REQUIRE_TOFU: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ matrix.tofu }}
+          tofu_wrapper: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: uv run pytest -q -rs --durations=10 -m tofu packages/cloud
 
   dynamodb:
     needs: changes

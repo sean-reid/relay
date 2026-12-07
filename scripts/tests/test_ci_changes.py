@@ -88,6 +88,8 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
         "dashboard": f"{python} || {dashboard}",
         "infra": infra,
         "pages": "needs.changes.outputs.pages == 'true'",
+        "infra-latest": infra,
+        "cloud": f"{python} || {infra}",
     }
     gated = {name: job for name, job in jobs.items() if name != "changes"}
     assert {name: job.get("if") for name, job in gated.items()} == expected
