@@ -111,7 +111,7 @@ def test_enduring_mode_checks_a_kept_candidate_again_after_a_sandbox_failure_and
     assert [n.count for n in run.heard] == [3]
 
 
-def test_ordinary_mode_checks_a_kept_candidate_again_after_a_sandbox_failure(
+def test_a_kept_candidate_is_accepted_once_docker_is_back_outside_enduring_mode(
     tmp_path: Path,
 ) -> None:
     run, shell = Run(tmp_path), Shell(down=True)
