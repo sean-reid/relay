@@ -167,9 +167,9 @@ test("a month hold is one sentence, with the store button under it on the margin
   }
 });
 
-test("Questions, Budget and Decisions put Sign out on the margin", async ({ page }) => {
+test("Questions and Budget put Sign out on the margin", async ({ page }) => {
   await signIn(page);
-  for (const name of ["Questions", "Budget", "Decisions"]) {
+  for (const name of ["Questions", "Budget"]) {
     await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name }).click();
     await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
     await atEachWidth(page, async () => {

@@ -8,7 +8,7 @@ export function formatMoney(amount: string): string {
 }
 
 /**
- * Spend on the Budget and Decisions screens: dollars to four decimal places, rounded half up,
+ * Spend on the Budget screen: dollars to four decimal places, rounded half up,
  * thousands grouped, and "<$0.0001" for a non-zero amount below that.
  */
 export function formatSpend(amount: string): string {

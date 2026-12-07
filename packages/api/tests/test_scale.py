@@ -45,20 +45,11 @@ def test_a_page_of_50_runs_with_many_attempts_stays_inside_the_request_budget(
     crowd(api, idp, bundle, cloud)
 
     started = time.monotonic()
-    decisions = call(api, idp, "GET", "/decisions", params={"limit": 50})
-    decided = time.monotonic() - started
-    assert decisions.status_code == 200
-    assert len(decisions.json()["items"]) == RUNS * len(TASKS) * ATTEMPTS
-
-    started = time.monotonic()
     budget = call(api, idp, "GET", "/budget")
     summed = time.monotonic() - started
     body = budget.json()
     assert (budget.status_code, body["attempts"], body["settled_usd"]) == (200, 300, "3.00")
     assert len(body["by_run"]) == RUNS
 
-    print(
-        f"GET /decisions over {RUNS} runs: {decided:.2f} s; GET /budget over 300 records: {summed:.2f} s"
-    )
-    assert decided < REQUEST_SECONDS / 2
+    print(f"GET /budget over 300 records: {summed:.2f} s")
     assert summed < REQUEST_SECONDS / 2

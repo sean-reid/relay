@@ -75,7 +75,7 @@ test("the tab lists waiting questions oldest first and the tab bar counts them @
     await tall(first.getByRole("button", { name }));
   }
   await tall(send(first));
-  for (const name of ["Runs", "Questions", "Budget", "Decisions"]) {
+  for (const name of ["Runs", "Questions", "Budget"]) {
     await tall(tabs(page).getByRole("link", { name: new RegExp(`^${name}`) }));
   }
   await expect(send(first)).toBeDisabled();

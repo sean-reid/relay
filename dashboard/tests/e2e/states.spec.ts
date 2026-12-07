@@ -67,6 +67,12 @@ test("an address that is not a screen shows a not-found page", async ({ page }, 
   await shot(page, info, "not-found");
 });
 
+test("the old Decisions address shows the not-found page", async ({ page }) => {
+  await signIn(page, "/decisions");
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("link")).toHaveCount(3);
+});
+
 // The next four answer the page with bodies the real API cannot be made to send on demand.
 
 test("a server error shows the API's sentence", async ({ page }) => {

@@ -7,7 +7,6 @@ import { forgetAll } from "./memo.ts";
 import type { Visibility } from "./poll.ts";
 import { matchRoute, tabFor, type Route } from "./router.ts";
 import { budgetScreen } from "./views/budget.ts";
-import { decisionsScreen } from "./views/decisions.ts";
 import { loginScreen } from "./views/login.ts";
 import { runDetailScreen } from "./views/run-detail.ts";
 import { runsScreen } from "./views/runs.ts";
@@ -43,12 +42,6 @@ const TABS = [
       "M12 3v18",
       "M16 7.5c0-1.4-1.8-2.5-4-2.5s-4 1.1-4 2.5 1.8 2.5 4 2.5 4 1.1 4 2.5-1.8 2.5-4 2.5-4-1.1-4-2.5",
     ],
-  },
-  {
-    id: "decisions",
-    label: "Decisions",
-    href: "/decisions",
-    paths: ["M4 8h14l-3-3", "M20 16H6l3 3"],
   },
 ] as const;
 
@@ -264,8 +257,6 @@ export class App {
         return runDetailScreen(ctx, route.id);
       case "budget":
         return budgetScreen(ctx);
-      case "decisions":
-        return decisionsScreen(ctx);
       case "questions":
         return questionsScreen(ctx);
       case "notfound":

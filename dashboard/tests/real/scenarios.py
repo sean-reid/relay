@@ -14,7 +14,6 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         "default",
         "paged",
         "spend",
-        "decisions",
         "unusable",
         "publish",
         "control",
@@ -27,10 +26,8 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         ids |= seeder.controlled()
     if name == "paged":
         ids["archive"] = seeder.finished(60)
-    if name in ("spend", "decisions", "unusable"):
+    if name in ("spend", "unusable"):
         ids |= seeder.spend()
-    if name == "decisions":
-        ids["bulk"] = seeder.bulk(25)
     if name == "unusable":
         seeder.damaged()
     ids |= question_controls.seed(seeder, name)

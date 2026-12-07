@@ -53,8 +53,7 @@ from relay_domain.money import format_usd, to_nanos
 from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.runs import RunRecord
-from relay_domain.states import AttemptState, RunState, TaskState
-from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_domain.states import RunState
 from relay_store.answering import find, record
 from relay_store.backend import Backend
 from relay_store.dynamo import create_table
@@ -515,56 +514,3 @@ class Seeder:
     def damaged(self) -> None:
         """One evidence object that is not JSON, in the running run's directory."""
         self.backend.evidence.write(self.state_ids["running"], "api", "api-77", b"{broken")
-
-    def bulk(self, count: int) -> list[str]:
-        """`count` runs with one accepted attempt and its evidence each: the stored bundle queued
-        again under new keys, the task and attempt records written and moved directly."""
-        now = datetime.now(UTC)
-        first = self.submit("bulk", now - 40 * HOUR)
-        index = self.backend.inputs.index(first.input_revision)
-        manifest = self.backend.inputs.manifest(first.input_revision)
-        runs = [first]
-        for number in range(1, count):
-            key = f"bulk-{uuid.uuid4().hex}"
-            at = now - 40 * HOUR - number * MINUTE
-            runs.append(self.backend.records.submit(index, manifest, key, OWNER, at).run)
-        records = self.backend.records
-        for number, run in enumerate(runs):
-            at = now - 39 * HOUR - number * MINUTE
-            records.create(
-                TaskRecord(
-                    schema_version="1.0",
-                    run_id=run.run_id,
-                    task_id="api",
-                    input_revision=run.input_revision,
-                    state=TaskState.PENDING,
-                    version=0,
-                    updated_at=at,
-                )
-            )
-            attempt = AttemptRecord(
-                schema_version="1.0",
-                run_id=run.run_id,
-                task_id="api",
-                attempt_id="api-1",
-                number=1,
-                input_revision=run.input_revision,
-                state=AttemptState.CLAIMED,
-                version=0,
-                holder="controller-1",
-                fencing_token=1,
-                base_commit="1" * 40,
-                updated_at=at,
-            )
-            records.create(attempt)
-            steps = (AttemptState.RUNNING, AttemptState.SUBMITTED, AttemptState.ACCEPTED)
-            for step, target in enumerate(steps):
-                attempt = records.advance(
-                    attempt,
-                    target,
-                    actor=CONTROLLER,
-                    at=at + timedelta(seconds=step + 1),
-                    rationale=f"the attempt moved to {target.value}",
-                )
-            self.evidence(run.run_id, "api", "api-1", "0.0010", "sonnet" if number % 2 else "haiku")
-        return [run.run_id for run in runs]

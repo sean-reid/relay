@@ -74,27 +74,15 @@ def test_the_routes_answer_as_recorded(cloud: Backend, idp: FakeIdp) -> None:
             "GET /runs/{id}/events": f"/runs/{mid}/events",
             "GET /runs/{id}/report": f"/runs/{mid}/report",
             "GET /runs/{other}/report": f"/runs/{other}/report",
-            "GET /runs/{id}/decisions": f"/runs/{mid}/decisions",
-            "GET /runs/{other}/decisions": f"/runs/{other}/decisions",
             "GET /runs/{id}/questions": f"/runs/{mid}/questions",
             "GET /questions": "/questions",
             "GET /budget": "/budget",
             "GET /budget?month": "/budget?month=2026-10",
-            "GET /decisions": "/decisions?limit=50",
             "GET /worker": "/worker",
             "GET /control": "/control",
         }
         answers = {label: get(api, idp, path) for label, path in paths.items()}
         answers["GET /runs/{id}/report markdown"] = get(api, idp, f"/runs/{mid}/report", MARKDOWN)
-        before: str | None = None
-        for page in range(1, 6):
-            suffix = "" if before is None else f"&before={before}"
-            answer = get(api, idp, f"/decisions?limit=10{suffix}")
-            answers[f"GET /decisions page {page}"] = answer
-            before = answer.json()["next"]
-            if before is None:
-                break
-        assert page >= 3
 
     for label, answer in answers.items():
         assert answer.status_code == 200, (label, answer.text)

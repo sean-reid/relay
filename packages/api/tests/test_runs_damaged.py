@@ -1,4 +1,4 @@
-"""GET /runs and GET /decisions name a run whose record cannot be read, on DynamoDB."""
+"""GET /runs names a run whose record cannot be read, on DynamoDB."""
 
 import pytest
 from idp_fixture import FakeIdp
@@ -39,14 +39,3 @@ def test_a_filtered_page_of_only_damaged_runs_names_them_instead_of_looking_empt
 def test_the_key_is_absent_when_every_run_loads(api: str, idp: FakeIdp, bundle: Bundle) -> None:
     queued(api, idp, bundle, "key-1")
     assert set(call(api, idp, "GET", "/runs").json()) == {"items", "next"}
-    assert set(call(api, idp, "GET", "/decisions").json()) == {"items", "next"}
-
-
-def test_the_decisions_page_names_a_damaged_run(
-    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
-) -> None:
-    bad = queued(api, idp, bundle, "key-1")
-    damage_run(cloud.records, bad)
-    body = call(api, idp, "GET", "/decisions").json()
-    assert body["items"] == []
-    assert body["damaged"] == [bad]

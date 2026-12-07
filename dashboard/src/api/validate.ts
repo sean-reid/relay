@@ -1,6 +1,5 @@
 import type {
   Budget,
-  Decision,
   Page,
   PublishAnswer,
   PublishRequest,
@@ -177,38 +176,6 @@ export function budget(value: unknown): Budget {
     if (project !== null && typeof project !== "string") throw new MalformedError("the budget");
   }
   return body as unknown as Budget;
-}
-
-const DECISION_TEXT = ["run_id", "project_id", "task_id", "attempt_id", "state", "chosen_by", "at"];
-const DECISION_OPTIONAL_TEXT = ["route_policy", "model", "effort"];
-const DECISION_OPTIONAL_COUNTS = ["turns", "requests", "input_tokens", "output_tokens"];
-
-function decision(value: unknown): Decision {
-  const record = obj(value, "a decision");
-  strings(record, DECISION_TEXT, "a decision");
-  for (const key of DECISION_OPTIONAL_TEXT) {
-    if (record[key] !== null && typeof record[key] !== "string") {
-      throw new MalformedError("a decision");
-    }
-  }
-  for (const key of DECISION_OPTIONAL_COUNTS) {
-    if (record[key] !== null) count(record, key, "a decision");
-  }
-  if (record["ledger_usd"] !== null) money(record, ["ledger_usd"], "a decision");
-  count(record, "number", "a decision");
-  if (record["rung"] === undefined) record["rung"] = 0;
-  count(record, "rung", "a decision");
-  record["escalated_from"] ??= null;
-  if (record["escalated_from"] !== null && typeof record["escalated_from"] !== "string") {
-    throw new MalformedError("a decision");
-  }
-  if (typeof record["detail"] !== "string") throw new MalformedError("a decision");
-  return record as unknown as Decision;
-}
-
-export function decisionPage(value: unknown): Page<Decision> {
-  const { items, next } = page(value, "the decision list");
-  return { items: items.map(decision), next };
 }
 
 function lenientRequest(value: unknown): PublishRequest | null {
