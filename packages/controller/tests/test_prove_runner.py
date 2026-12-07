@@ -18,6 +18,7 @@ from relay_controller.main import main
 from relay_controller.prove import prove
 from relay_controller.prove_handoff import load_handoff
 from relay_controller.prove_report import LOCAL_NOTE
+from relay_controller.sandbox_labels import STORE, sandbox_labels
 from repo_fixture import Repo
 
 
@@ -149,6 +150,32 @@ def test_a_runner_that_is_not_offered_is_refused(repo: Repo) -> None:
     with pytest.raises(SystemExit) as stopped:
         main(["prove", str(prepared(repo)), "--runner", "remote"])
     assert stopped.value.code == 2
+
+
+@pytest.mark.parametrize("flags", [[], ["--runner", "container"], ["--runner", "local"]])
+def test_a_lean_only_handoff_needs_no_docker_and_records_no_runner(
+    repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/no-such-docker.sock")
+    proof = {PROOF_FILE: TRUSTED.read_text(encoding="utf-8")}
+    directory = prepared(repo, "lean-proof", files=proof)
+    assert main(["prove", str(directory), *flags]) == 0
+    out = capsys.readouterr()
+    assert "runner:" not in out.out + out.err
+    assert main(["prove", str(directory), "--json", *flags]) == 0
+    assert "runner" not in json.loads(capsys.readouterr().out)
+
+
+def test_the_labels_of_a_prove_are_not_those_of_a_worker_store(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    worker = sandbox_labels(store)
+    proving = sandbox_labels(tmp_path / "relay-prove-x")
+    assert proving[STORE] != worker[STORE]
 
 
 def test_the_container_runner_is_recorded(repo: Repo, tmp_path: Path) -> None:

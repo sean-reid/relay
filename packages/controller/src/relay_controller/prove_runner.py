@@ -10,9 +10,10 @@ from relay_controller.environments import container_sandboxes
 from relay_controller.prove_handoff import Handoff
 from relay_controller.sandbox_labels import sandbox_labels
 from relay_domain.acceptance import CheckAdapter
+from relay_domain.proof import Runner
 
-CONTAINER = "container"
-LOCAL_RUNNER = "local"
+CONTAINER: Runner = "container"
+LOCAL_RUNNER: Runner = "local"
 RUNNERS = (CONTAINER, LOCAL_RUNNER)
 
 
@@ -33,22 +34,26 @@ def command_environments(handoff: Handoff) -> list[str]:
     )
 
 
-def runner_for(kind: str, handoff: Handoff, scratch: Path) -> CheckRunner:
-    """The runner named `kind`. The container runner is the worker's, over the images of the
+def runner_for(kind: str, handoff: Handoff, scratch: Path) -> tuple[CheckRunner, Runner | None]:
+    """The runner named `kind`, and the name to record for it: none when the handoff has no
+    command check, which needs no runner and no Docker. The container runner is the worker's, over the images of the
     environments the handoff's command checks name, built before any check starts.
 
     Raises DockerUnavailableError when `kind` is container and Docker does not answer, and
     SandboxError, UnknownEnvironmentError or OSError when an image cannot be had.
     """
+    names = command_environments(handoff)
+    if not names:
+        return LOCAL, None
     if kind == LOCAL_RUNNER:
-        return LOCAL
+        return LOCAL, LOCAL_RUNNER
     if not available():
         raise DockerUnavailableError(
             "Docker is not answering, so the checks cannot run in the worker's image; "
             "start Docker, or pass --runner local to run them on this machine"
         )
     sandboxes = container_sandboxes(sandbox_labels(scratch))
-    for name in command_environments(handoff):
+    for name in names:
         print(f"relay-controller: preparing the {name} image", file=sys.stderr, flush=True)
         sandboxes.get(name)
-    return ContainerRunner(sandboxes)
+    return ContainerRunner(sandboxes), CONTAINER

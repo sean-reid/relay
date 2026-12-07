@@ -6,6 +6,7 @@ import signal
 import sys
 import tempfile
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import FrameType
 
@@ -67,8 +68,8 @@ def prove_command(args: argparse.Namespace) -> int:
             return NOT_READY
         try:
             with tempfile.TemporaryDirectory(prefix="relay-prove-") as scratch:
-                runner = runner_for(args.runner, handoff, Path(scratch))
-                report = prove(handoff, Path(scratch), runner)
+                runner, recorded = runner_for(args.runner, handoff, Path(scratch))
+                report = replace(prove(handoff, Path(scratch), runner), runner=recorded)
         except DockerUnavailableError as error:
             print(error, file=sys.stderr)
             return NO_DOCKER
