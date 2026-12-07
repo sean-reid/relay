@@ -142,6 +142,7 @@ class Seeder:
         at: datetime,
         attempts: int | None = None,
         edit: Callable[[dict[str, Any]], None] | None = None,
+        acceptance: dict[str, Any] | None = None,
     ) -> RunRecord:
         """Prepare the local-slice handoff from the checkout under `project` and submit it."""
         directory = self.repo.root / ".relay" / "handoffs" / "slice"
@@ -154,7 +155,8 @@ class Seeder:
         if edit is not None:
             edit(manifest)
         (directory / "run.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
-        (directory / "acceptance.json").write_text((SLICE / "acceptance.json").read_text())
+        checks = json.dumps(acceptance) if acceptance else (SLICE / "acceptance.json").read_text()
+        (directory / "acceptance.json").write_text(checks)
         (directory / "brief.md").write_text("# Goal\n\nDescribe reach in three places.\n")
         (directory / "context.json").write_text('{"schema_version": "1.0", "tasks": {}}')
         decision = {"id": "wording", "summary": "Call it reach.", "status": "decided"}
@@ -189,6 +191,8 @@ class Seeder:
         stored_as_before: bool = False,
         edit: Callable[[dict[str, Any]], None] | None = None,
         worker: Callable[[Workspace], Worker] | None = None,
+        acceptance: dict[str, Any] | None = None,
+        enduring: bool = False,
     ) -> RunRecord:
         """Submit, then carry with the scripted worker, as `relay-controller run --script` does.
 
@@ -196,7 +200,7 @@ class Seeder:
         no stop choice, so the run holds one with no choices, as questions stored before choices
         were required do.
         """
-        run = self.submit(project, started, attempts, edit)
+        run = self.submit(project, started, attempts, edit, acceptance)
         self.scripts[run.run_id] = script
         ticks = iter(range(1, 100_000))
 
@@ -212,6 +216,7 @@ class Seeder:
                 worker or scripted(script),
                 clock,
                 evidence=self.backend.evidence,
+                enduring=enduring,
             )
 
     @staticmethod
@@ -307,8 +312,12 @@ class Seeder:
         held: str = "0",
         month: str | None = None,
         detail: str = "",
+        usage: tuple[int, int, int, int] = (5, 3, 40792, 3058),
     ) -> None:
-        """Write an attempt's evidence object the way a worker leaves it, so spend shows."""
+        """Write an attempt's evidence object the way a worker leaves it, so spend shows.
+
+        `usage` is turns, requests, input tokens and output tokens.
+        """
         settled, holding = to_nanos(Decimal(cost)), to_nanos(Decimal(held))
         body = Evidence(
             run_id=run_id,
@@ -322,10 +331,10 @@ class Seeder:
             outcome="candidate",
             month=month or datetime.now(UTC).strftime("%Y-%m"),
             detail=detail,
-            turns=5,
-            requests=3,
-            input_tokens=40792,
-            output_tokens=3058,
+            turns=usage[0],
+            requests=usage[1],
+            input_tokens=usage[2],
+            output_tokens=usage[3],
             ledger_nanos=settled,
             ledger_usd=format_usd(Decimal(settled).scaleb(-9)),
             held_nanos=holding,
