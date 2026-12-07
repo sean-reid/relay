@@ -55,3 +55,10 @@ def test_each_screenshot_is_described_and_declares_its_real_size() -> None:
         data = (SITE / attrs.get("src", attrs.get("srcset", ""))).read_bytes()
         assert struct.unpack(">II", data[16:24]) == (int(attrs["width"]), int(attrs["height"]))
         assert tag == "source" or attrs["alt"]
+
+
+def test_every_command_block_gets_a_copy_button() -> None:
+    page = (SITE / "index.html").read_text()
+    assert page.count("<pre") == page.count('<pre tabindex="0"><code>') > 0
+    assert len(re.findall(r'<div class="cmd[^"]*"><pre', page)) == page.count("<pre")
+    assert ("script", {"src": "copy.js", "defer": ""}) in Page().tags

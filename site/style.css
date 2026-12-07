@@ -55,7 +55,14 @@ th, td { padding: 8px 12px 8px 0; text-align: left; vertical-align: top; }
 thead { border-bottom: 1px solid var(--ink); }
 code { font: .84em/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 pre { margin: 0 0 18px; padding: 14px 16px; overflow-x: auto; border: 1px solid var(--rule); line-height: 1.5; }
-pre.say { border: 1.5px solid var(--blue); background: var(--wash); font-size: 22px; }
+.cmd { display: flex; align-items: flex-start; margin: 0 0 18px; border: 1px solid var(--rule); }
+.cmd pre { flex: 1; margin: 0; border: 0; }
+.cmd button { flex: none; min-width: 76px; min-height: 44px; margin: 6px; padding: 0 12px; border: 1px solid var(--blue); border-radius: 2px; background: #fff; color: var(--blue); font: inherit; font-size: 16px; cursor: pointer; }
+.cmd button:hover { background: var(--wash); }
+.cmd button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.say { align-items: center; border: 1.5px solid var(--blue); background: var(--wash); }
+.say pre { font-size: 22px; }
+.say button:hover { background: #fff; text-decoration: underline; }
 footer { margin-top: 72px; padding-block: 20px 40px; font-size: 16px; color: var(--soft); }
 footer p { margin: 0; padding-top: 16px; border-top: 1px solid var(--rule); }
 @media (max-width: 860px) {
