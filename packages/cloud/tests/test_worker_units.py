@@ -89,7 +89,9 @@ def test_the_first_zone_that_offers_the_type_is_chosen(world: tuple[Moto, Sandbo
 def test_a_zone_that_no_longer_offers_the_type_is_refused(world: tuple[Moto, Sandbox]) -> None:
     moto, _ = world
     moto.set_quota(default=5)
-    with pytest.raises(CloudError, match=r"The zone us-west-2z in us-west-2 offers t4g.large"):
+    with pytest.raises(
+        CloudError, match=r"already in us-west-2z, which does not offer t4g.large.*cannot move"
+    ):
         limits.check(connection(moto), "t4g.large", kept_zone="us-west-2z")
 
 
