@@ -198,3 +198,27 @@ def test_a_declared_test_target_is_left_out(tmp_path: Path) -> None:
 
 def test_a_missing_manifest_gives_no_list(tmp_path: Path) -> None:
     assert listed(tmp_path, {"tests/one.rs": A}, TEST, RUST) is None
+
+
+@pytest.mark.parametrize(
+    "path", ["./tests/two.rs", "tests//two.rs", "tests/../tests/two.rs", "tests\\two.rs"]
+)
+def test_a_declared_path_is_compared_after_it_is_normalised(tmp_path: Path, path: str) -> None:
+    manifest = MANIFEST + f'[[test]]\nname = "x"\npath = {path!r}\n'
+    tree = {"Cargo.toml": manifest, "tests/one.rs": A, "tests/two.rs": B}
+    assert listed(tmp_path, tree, TEST, RUST) == ["tests/one.rs::a"]
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        'name = "two"\nharness = false\n',
+        'name = "two"\nrequired-features = ["slow"]\n',
+        'name = "two"\ntest = false\n',
+    ],
+)
+def test_targets_without_the_default_harness_or_behind_features_are_out(
+    tmp_path: Path, table: str
+) -> None:
+    tree = {"Cargo.toml": MANIFEST + f"[[test]]\n{table}", "tests/one.rs": A, "tests/two.rs": B}
+    assert listed(tmp_path, tree, TEST, RUST) == ["tests/one.rs::a"]

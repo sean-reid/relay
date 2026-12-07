@@ -1,5 +1,6 @@
 """The tests `cargo test` runs from a crate's `tests` directory, read without running cargo."""
 
+import posixpath
 import tomllib
 from collections.abc import Sequence
 from typing import Any
@@ -308,7 +309,7 @@ def _declared_targets(manifest: dict[str, Any]) -> tuple[set[str], set[str]] | N
             return None
         names.add(str(item.get("name", "")))
         if "path" in item:
-            paths.add(str(item["path"]))
+            paths.add(posixpath.normpath(str(item["path"]).replace("\\", "/")))
     return names, paths
 
 
