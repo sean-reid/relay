@@ -23,6 +23,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.stacking import run_prefix
 from relay_domain.states import RunState, is_terminal
 from relay_publish import pulltext
+from relay_publish.refusals import refused_push
 from relay_store import report as reports
 from relay_store.control import ControlRecords
 from relay_store.errors import DamagedControlError
@@ -442,6 +443,8 @@ def _plain_git(repo: Path, env: Mapping[str, str] | None, *args: str) -> str:
         message = done.stderr.strip()
         for secret in _secrets(env):
             message = message.replace(secret, "[redacted]")
+        if args[0] == "push" and (words := refused_push(message)):
+            raise RefusedError(words)
         raise PublishError(f"git {args[0]} failed: {message}")
     return done.stdout
 
