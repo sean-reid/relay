@@ -404,6 +404,21 @@ def test_progress_and_messages_reach_the_real_terminal(tmp_path: Path, screen: S
     assert supervise.WAIT_FOR_APPLY[:40] in screen.text.replace("\r\n", " ")
 
 
+def test_output_that_is_not_text_never_stops_the_reading_of_an_apply(tmp_path: Path) -> None:
+    """More than a pipe holds, so a child nobody reads would hang."""
+    script = r"printf '\377\n'; head -c 300000 /dev/zero | tr '\0' 'a'; echo; echo finished"
+    done = supervise.run(
+        ["/bin/bash", "-c", script],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin"},
+        seconds=60,
+        safe_to_stop=False,
+        say=lambda _: None,
+    )
+    assert done.returncode == 0
+    assert done.text.endswith("finished\n")
+
+
 def test_the_apply_message_says_what_a_stop_does() -> None:
     assert "starts nothing new" in supervise.STOP_APPLY
     assert "abandons what is in flight" in supervise.STOP_APPLY
