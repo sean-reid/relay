@@ -40,9 +40,8 @@ def test_an_in_place_update_is_shown_and_needs_a_yes(world: tuple[Moto, Sandbox]
     terminal = Terminal(sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
     assert "0 to create, 2 to update in place, 0 to delete" in terminal.output, terminal.output
-    assert "Updated in place: aws_s3_bucket.dashboard, aws_s3_bucket_policy.dashboard" in (
-        terminal.output
-    )
+    assert "    aws_s3_bucket.dashboard (tags_all" in terminal.output
+    assert "    aws_s3_bucket_policy.dashboard" in terminal.output
     assert "Emails to" not in terminal.output
     assert "Login: create" not in terminal.output
     assert objects(moto) == before
@@ -94,7 +93,7 @@ def test_a_different_env_file_is_left_alone(world: tuple[Moto, Sandbox]) -> None
     done = run_with_yes(sandbox, ARGS)
     assert done.code == 0, done.output[-3000:]
     assert env.read_text() == "RELAY_API_URL=https://other.example.com\n"
-    beside = env.with_name("env.relay")
+    beside = env.with_name(f"env.{ACCOUNT}-{REGION}-relay")
     assert beside.read_text().startswith("RELAY_API_URL=https://")
     assert "left it alone" in done.output
 
