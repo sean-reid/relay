@@ -77,7 +77,11 @@ class Moto:
                 raise AssertionError(f"no call of {action} was held")
             time.sleep(0.05)
 
-    def release(self, action: str) -> None:
+    def release(self, action: str, *, abandon: bool = False) -> None:
+        """Let a held call go on. With abandon the call is dropped unprocessed instead, as when the
+        caller has already given up on it and the cut must leave its effect unapplied."""
+        if abandon:
+            (self.control / f"abandon-{action}").touch()
         (self.control / f"hold-{action}").unlink(missing_ok=True)
 
     def drop(self, action: str) -> None:
@@ -93,6 +97,8 @@ class Moto:
         for path in self.control.glob("held-*"):
             path.unlink()
         for path in self.control.glob("drop-*"):
+            path.unlink()
+        for path in self.control.glob("abandon-*"):
             path.unlink()
         request = urllib.request.Request(f"{self.endpoint}/moto-api/reset", method="POST")
         urllib.request.urlopen(request, timeout=30).read()

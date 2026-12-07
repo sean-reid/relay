@@ -280,6 +280,9 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
             deadline = time.monotonic() + HOLD_SECONDS
             while os.path.exists(hold) and time.monotonic() < deadline:
                 time.sleep(0.05)
+            if os.path.exists(os.path.join(CONTROL or "", f"abandon-{action}")):
+                respond("503 Service Unavailable", [("Content-Length", "0")])
+                return [b""]
         if os.path.exists(os.path.join(CONTROL or "", f"drop-{action}")):
             for _ in _dispatch(self, environ, lambda *a, **k: None):
                 pass

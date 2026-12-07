@@ -135,6 +135,18 @@ def platform_state(moto: Moto) -> str:
     return str(body["Body"].read().decode())
 
 
+def unapplied(moto: Moto) -> None:
+    """What the cut stopped from being applied really is not there yet."""
+    ddb, idp = moto.client("dynamodb"), moto.client("cognito-idp")
+    backups = ddb.describe_continuous_backups(TableName="relay-main")[
+        "ContinuousBackupsDescription"
+    ]
+    assert backups["PointInTimeRecoveryDescription"]["PointInTimeRecoveryStatus"] != "ENABLED"
+    pool = idp.list_user_pools(MaxResults=10)["UserPools"][0]["Id"]
+    mfa = idp.get_user_pool_mfa_config(UserPoolId=pool)
+    assert not mfa.get("SoftwareTokenMfaConfiguration", {}).get("Enabled")
+
+
 @pytest.mark.parametrize("which", list(CUTS))
 def test_what_a_cut_leaves_unapplied_is_applied_when_the_resource_is_finished(
     world: tuple[Moto, Sandbox], clean: dict[str, Any], which: str
@@ -159,8 +171,10 @@ def test_what_a_cut_leaves_unapplied_is_applied_when_the_resource_is_finished(
     terminal.wait_for("Stopping OpenTofu now")
     cut = terminal.finish()
     for action in held:
-        moto.release(action)
+        moto.release(action, abandon=True)
     assert cut.code == 130, cut.output[-3000:]
+    if which.startswith("table"):
+        unapplied(moto)
     cut_kinds = {a.split(".")[0] + "." for a in states.tainted(platform_state(moto))}
     assert cut_kinds >= set(held.values()), cut_kinds
     time.sleep(1)
