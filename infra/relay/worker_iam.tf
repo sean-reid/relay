@@ -33,6 +33,8 @@ resource "aws_iam_role" "worker" {
   name               = "${var.name_prefix}-worker"
   assume_role_policy = data.aws_iam_policy_document.ec2_assume.json
 
+  permissions_boundary = var.permissions_boundary_arn
+
   tags = var.tags
 }
 

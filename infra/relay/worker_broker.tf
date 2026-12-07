@@ -26,6 +26,8 @@ resource "aws_iam_role" "broker" {
   name               = "${var.name_prefix}-github-token"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 
+  permissions_boundary = var.permissions_boundary_arn
+
   tags = var.tags
 }
 

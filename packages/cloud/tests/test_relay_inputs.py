@@ -1,13 +1,15 @@
 """The optional inputs of infra/relay, planned set and not set on a stack that calls it."""
 
+import re
 from pathlib import Path
 
 import pytest
 from module_caller import Caller, created
 
 from aws_sandbox import Sandbox
+from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
-from stand_in_world import Moto, require_programs
+from stand_in_world import ACCOUNT, Moto, require_programs
 
 pytestmark = pytest.mark.tofu
 
@@ -91,3 +93,25 @@ def test_every_resource_that_takes_tags_gets_the_callers_tags(
     assert tagged["aws_vpc.worker[0]"]["tags_all"]["Name"] == "relay-worker"
 
     assert "cannot start with aws:" in call.refused(tags={"aws:cloudformation:stack-name": "x"})
+
+
+def test_every_role_gets_the_permissions_boundary_when_one_is_given(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    call = caller(world, tmp_path)
+    ci = {"ci_deploy_repository": "owner/name", "ci_deploy_repository_id": "123"}
+    boundary = f"arn:aws:iam::{ACCOUNT}:policy/team-boundary"
+
+    free = created(call.plan(**ci))
+    bounded = created(call.plan(**ci, permissions_boundary_arn=boundary))
+    roles = [address for address in bounded if address.startswith("aws_iam_role.")]
+    declared = sum(
+        len(re.findall(r'^resource "aws_iam_role"', path.read_text(), re.MULTILINE))
+        for path in (find() / "infra" / "relay").glob("*.tf")
+    )
+    assert len(roles) == declared == 7
+    for address in roles:
+        assert bounded[address]["permissions_boundary"] == boundary, address
+        assert free[address]["permissions_boundary"] is None, address
+
+    assert "must be the ARN of an IAM policy" in call.refused(permissions_boundary_arn="boundary")

@@ -14,6 +14,8 @@ resource "aws_iam_role" "controller" {
   assume_role_policy   = data.aws_iam_policy_document.controller_assume.json
   max_session_duration = 3600
 
+  permissions_boundary = var.permissions_boundary_arn
+
   tags = var.tags
 }
 

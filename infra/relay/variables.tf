@@ -375,3 +375,14 @@ variable "tags" {
     error_message = "A tag key cannot start with aws:, which AWS reserves."
   }
 }
+
+variable "permissions_boundary_arn" {
+  description = "ARN of an IAM policy set as the permissions boundary of every role the module makes. Null sets none. A boundary that lacks what a role is granted, such as the worker role or the CI deploy role, stops it from using the grant, so check the boundary before the first apply."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.permissions_boundary_arn == null || can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+$", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn must be the ARN of an IAM policy."
+  }
+}

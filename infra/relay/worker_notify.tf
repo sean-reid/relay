@@ -34,6 +34,8 @@ resource "aws_iam_role" "notify" {
   name               = local.notify_name
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 
+  permissions_boundary = var.permissions_boundary_arn
+
   tags = var.tags
 }
 
