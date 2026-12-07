@@ -227,9 +227,41 @@ def test_a_workspace_or_a_missing_module_gives_no_list(tmp_path: Path) -> None:
     assert listed(tmp_path / "m", {"a_test.go": source}, UNIT, GO) is None
 
 
-def test_a_file_that_is_not_utf8_gives_no_names(tmp_path: Path) -> None:
+def test_a_package_with_a_test_file_that_is_not_utf8_gives_no_names(tmp_path: Path) -> None:
     source = HEAD + "func TestA(t *testing.T) {}\n"
-    tree = files(**{"a_test.go": source})
-    (tmp_path / "tree").mkdir()
-    (tmp_path / "tree" / "bad_test.go").write_bytes(b"package toy\n\xff\xfe func TestB() {}")
+    tree = files(**{"a_test.go": source, "sub/c_test.go": source})
+    (tmp_path / "tree" / "sub").mkdir(parents=True, exist_ok=True)
+    bad = tmp_path / "tree" / "sub" / "bad_test.go"
+    bad.write_bytes(b"package toy\n\xff\xfe func TestB() {}")
     assert listed(tmp_path, tree, UNIT, GO) == ["example.test/toy::TestA"]
+
+
+MAIN = HEAD + "func TestMain(m *testing.M) { os.Exit(m.Run()) }\n"
+
+
+def test_a_package_that_declares_test_main_lists_nothing(tmp_path: Path) -> None:
+    source = HEAD + "func TestA(t *testing.T) {}\n"
+    tree = files(
+        **{
+            "a_test.go": source,
+            "b_test.go": MAIN,
+            "other/o_test.go": source,
+            "other/main_test.go": MAIN.replace("package toy", "package other_test"),
+            "free/f_test.go": source,
+        }
+    )
+    assert listed(tmp_path, tree, UNIT, GO) == ["example.test/toy/free::TestA"]
+
+
+def test_test_main_in_an_untrusted_or_constrained_file_still_decides(tmp_path: Path) -> None:
+    source = HEAD + "func TestA(t *testing.T) {}\n"
+    tree = files(**{"a_test.go": source, "z_linux_test.go": MAIN, "free/f_test.go": source})
+    assert listed(tmp_path / "1", tree, UNIT, GO) == ["example.test/toy/free::TestA"]
+    tree = files(**{"a_test.go": source, "main_test.go": MAIN})
+    assert listed(tmp_path / "2", tree, UNIT, GO, protected=("a_test.go",)) == []
+
+
+def test_a_test_main_in_a_comment_or_string_does_not_count(tmp_path: Path) -> None:
+    text = '// func TestMain(m *testing.M) {}\nvar s = "func TestMain("\n'
+    source = HEAD + text + "func TestA(t *testing.T) {}\n"
+    assert listed(tmp_path, files(**{"a_test.go": source}), UNIT, GO) == ["example.test/toy::TestA"]

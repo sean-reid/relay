@@ -229,6 +229,28 @@ def _declared(code: Sequence[Token], at: int, alias: str) -> str | None:
     return name if wanted and _is_runner(name, wanted) else None
 
 
+def declares_test_main(source: str) -> bool:
+    """Whether a Go test file declares `TestMain` at its top level, constraints aside."""
+    code = [token for token in _lex(source) if token[0] != "comment"]
+    depth = 0
+    for at, (kind, text) in enumerate(code):
+        if kind == "sym" and text in "({[":
+            depth += 1
+        elif kind == "sym" and text in ")}]":
+            depth -= 1
+        elif (
+            depth == 0
+            and (kind, text) == ("id", "func")
+            and code[at + 1 : at + 3]
+            == [
+                ("id", "TestMain"),
+                ("sym", "("),
+            ]
+        ):
+            return True
+    return False
+
+
 def _module(reader: Reader) -> str | None:
     if reader.exists("go.work"):
         return None
@@ -293,7 +315,8 @@ def go_tests(reader: Reader, trust: Trust, args: Sequence[str]) -> tuple[Expecte
     """The top-level `Test*` and `Fuzz*` functions of the trusted `_test.go` files in the
     packages the arguments name, or None when they select by anything but package.
 
-    Left out: files with a build constraint or a GOOS or GOARCH name suffix, `TestMain`, and
+    Left out: files with a build constraint or a GOOS or GOARCH name suffix, every package with a
+    `TestMain` in any of its test files, or a test file that cannot be read, and
     packages in nested modules, vendor and testdata directories."""
     module = _module(reader)
     if module is None:
@@ -303,18 +326,26 @@ def go_tests(reader: Reader, trust: Trust, args: Sequence[str]) -> tuple[Expecte
         return None
     files = reader.walk(_skipped)
     nested = {posixpath.dirname(path) for path in files if path.endswith("/go.mod")}
-    found: list[ExpectedTest] = []
+    candidates: dict[str, list[str]] = {}
     for path in files:
         directory, _, name = path.rpartition("/")
-        if not name.endswith("_test.go") or name[0] in "._" or constrained_name(name):
+        if not name.endswith("_test.go") or name[0] in "._":
             continue
         if any(directory == inner or directory.startswith(f"{inner}/") for inner in nested):
             continue
-        if not trust(path) or not _within(directory or ".", selected):
+        if _within(directory or ".", selected):
+            candidates.setdefault(directory, []).append(path)
+    found: list[ExpectedTest] = []
+    for directory, paths in candidates.items():
+        read = {path: reader.read(path) for path in paths}
+        if None in read.values() or any(declares_test_main(text or "") for text in read.values()):
             continue
-        source = reader.read(path)
+        sources = {path: text or "" for path, text in read.items()}
         group = f"{module}/{directory}" if directory else module
-        found += [ExpectedTest(group, test) for test in names_in(source or "")]
+        for path, source in sources.items():
+            name = path.rpartition("/")[2]
+            if trust(path) and not constrained_name(name):
+                found += [ExpectedTest(group, test) for test in names_in(source)]
     return tuple(sorted(set(found)))
 
 
