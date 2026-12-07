@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from relay_controller.candidate_scan import printable
 from relay_controller.held_out import HeldOutFiles, held_paths
-from relay_controller.prove_classify import PYTHONS, SHELLS, is_pytest
+from relay_controller.runners import PYTHONS, SHELLS, is_pytest
 from relay_controller.verify import tree_path
 from relay_domain.acceptance import CheckDefinition
 from relay_domain.identifiers import glob_covers, is_reserved, may_write
