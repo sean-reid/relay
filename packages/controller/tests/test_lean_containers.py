@@ -177,7 +177,7 @@ def test_a_proof_file_that_is_a_link_or_missing_or_huge_is_failed_without_a_cont
     (tree / "Proofs/A.lean").write_bytes(b"x" * ((1 << 20) + 1))
     assert (
         build_step(sandbox, plan, tree, trusted, tmp_path)[1].detail
-        == f"the proof file is {(1 << 20) + 1} bytes, over the limit of {1 << 20}"
+        == "the proof file is too large"
     )
     assert sandbox.calls == []
 

@@ -8,7 +8,6 @@ from typing import Any
 
 from relay_controller.container import DockerSandbox, build_image, check_variables
 from relay_controller.dockerio import IMAGES
-from relay_domain import lean_limits
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
 
@@ -122,7 +121,7 @@ LEAN_NOTE = (
     "be installed or fetched. The root filesystem is read-only. You can write in the tree, "
     "where your task allows, and in /tmp (3 GB) and /home/sandbox (256 MB), which start empty "
     "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, "
-    "is limited to 10 GB. The tree has no .git. " + lean_limits.note()
+    "is limited to 10 GB. The tree has no .git."
 )
 
 ENVIRONMENTS: dict[str, Environment] = {

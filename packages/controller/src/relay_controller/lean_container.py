@@ -29,11 +29,11 @@ from relay_controller.lean_steps import (
 )
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.lean_imports import MAX_UPSTREAM_FILE_BYTES, MAX_UPSTREAM_TOTAL_BYTES
-from relay_domain.lean_limits import MAX_PROOF_BYTES, refusal
 
 DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
 EXPORT = "proof.export"
+MAX_PROOF_BYTES = 1 << 20
 EXPORT_LOG = "export.log"
 MESSAGE_PREFIX = "  | "
 MAX_EXPORT_LOG_BYTES = 4096
@@ -219,16 +219,8 @@ class LeanContainers:
         proof = _regular(tree, plan.proof_file)
         if proof is None:
             return None, Step(Ended.FAILED, None, "the proof file is missing")
-        length = proof.stat().st_size
-        if length > MAX_PROOF_BYTES:
-            line = f"the proof file is {length} bytes, over the limit of {MAX_PROOF_BYTES}"
-            return None, Step(Ended.FAILED, None, line)
-        try:
-            text = proof.read_bytes().decode(errors="replace")
-        except OSError:
-            return None, Step(Ended.FAILED, None, "the proof file cannot be read")
-        if (asked := refusal(text, plan.proof_file)) is not None:
-            return None, Step(Ended.FAILED, None, asked)
+        if proof.stat().st_size > MAX_PROOF_BYTES:
+            return None, Step(Ended.FAILED, None, "the proof file is too large")
         staged, blame = _candidate_inputs(plan, tree, root)
         if blame is not None:
             return None, Step(Ended.FAILED, None, blame)
