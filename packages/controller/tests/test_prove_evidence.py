@@ -47,6 +47,14 @@ def test_a_passed_check_without_a_complete_report_gets_a_mark_and_a_line_in_the_
     assert f"* evidence: guard: its test report is incomplete, {NOTE}" in table
 
 
+def test_a_pattern_note_gets_a_line_in_the_table_and_stays_out_of_the_json() -> None:
+    said = "the worker is never shown what the pattern matches"
+    shown = report(replace(FAILING, check="held", note=said))
+    assert f"* held: {said}" in as_table(shown)
+    assert said not in as_json(shown)
+    assert said not in as_table(report())
+
+
 def test_a_check_with_a_complete_report_reads_as_before() -> None:
     table = as_table(report(GUARD))
     assert "passes*" not in table

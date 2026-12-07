@@ -341,20 +341,24 @@ def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> st
 
 
 def limited_feedback(
-    check_id: str, pattern: str | None, output: bytes, declared: Declared | None = None
+    check_id: str,
+    pattern: str | None,
+    output: bytes,
+    declared: Declared | None = None,
+    shows_output: bool = False,
 ) -> str:
     """What the worker may be told about a failed held-out check: that it failed, and the
-    matches of its feedback pattern, never the output. With `declared`, the matches are only the
-    declared names the pattern's matches contain."""
+    declared names the pattern's matches contain. Without declared names that is nothing more,
+    unless `shows_output` lets the matched text through."""
     lines = [f"held-out check {check_id} failed"]
     if pattern is not None:
-        if declared is None:
+        if declared is not None:
+            lines += named_lines(pattern, output, declared)
+        elif shows_output:
             shown, left = matches(pattern, output)
             lines += shown
             if left:
                 lines.append(f"and {left} more not shown")
-        else:
-            lines += named_lines(pattern, output, declared)
     return "\n".join(lines)
 
 

@@ -45,6 +45,7 @@ class CheckLine:
     advice: str | None = None
     expectation: Expectation | None = None
     evidence: str | None = None
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,7 @@ def as_table(report: Report) -> str:
         for row in rows
     ]
     notes = [f"* {line.check}: {line.caution}" for line in report.lines if line.caution]
+    notes += [f"* {line.check}: {line.note}" for line in report.lines if line.note]
     notes += [f"* {note}" for note in evidence_notes(report)]
     weak = [
         f"! task {task} is weak: {found.reason}"

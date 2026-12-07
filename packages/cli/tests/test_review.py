@@ -490,6 +490,18 @@ def test_the_publication_sentence_is_the_same_in_both_places(
     assert (f"{mode} does not merge." in output) == (mode == "auto_merge_after_checks")
 
 
+def test_a_check_that_shows_feedback_output_says_so_on_the_screen(
+    prepared: Path, repo: Repo
+) -> None:
+    document = json.loads(agentctl("review", str(prepared), "--json")[1])
+    checks = [check for task in document["tasks"] for check in task["checks"]]
+    assert checks
+    assert not any(check["feedback_shows_output"] for check in checks)
+    assert "feedback shows the worker" not in render(document)
+    checks[0]["feedback_shows_output"] = True
+    assert "feedback shows the worker matched output" in render(document)
+
+
 def test_sandbox_and_milestones_are_on_the_screen(repo: Repo, tmp_path: Path) -> None:
     slice_repo(repo)
     out = make(repo, tmp_path)

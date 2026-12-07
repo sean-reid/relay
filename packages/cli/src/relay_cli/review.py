@@ -130,6 +130,7 @@ def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[
         "caution": shown(item.caution) if item and item.caution else None,
         "command": shlex.join(argv) if argv else None,
         "held_out": bool(found and found.held_out),
+        "feedback_shows_output": bool(found and found.feedback_shows_output),
         "timeout_seconds": found.timeout_seconds if found else None,
     }
 

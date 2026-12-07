@@ -186,7 +186,12 @@ def test_matches_past_the_scanned_size_of_a_real_log_are_not_reported(
     tree: Path, run_dir: Path, tmp_path: Path
 ) -> None:
     script = "echo early; head -c 3000000 /dev/zero | tr '\\0' x; echo; echo late\n"
-    failing = sh(f"sh {HIDDEN}", held_out="heldout", feedback_pattern="early|late")
+    failing = sh(
+        f"sh {HIDDEN}",
+        held_out="heldout",
+        feedback_pattern="early|late",
+        feedback_shows_output=True,
+    )
     record = check(tree, run_dir, held(tmp_path, script + "exit 1\n"), failing)
     assert record.detail == "held-out check unit failed\nearly"
 
@@ -194,7 +199,7 @@ def test_matches_past_the_scanned_size_of_a_real_log_are_not_reported(
 def test_a_long_match_is_cut_before_distinct_matches_are_counted() -> None:
     first, second = "a" * 200 + "b", "a" * 200 + "c"
     output = f"{first}\n{second}\n".encode()
-    text = held_out.limited_feedback("unit", "a+[bc]", output)
+    text = held_out.limited_feedback("unit", "a+[bc]", output, shows_output=True)
     assert text == "held-out check unit failed\n" + "a" * 200
 
 
@@ -288,3 +293,60 @@ def test_source_conflicts_fold_case_and_see_a_gitlink(tmp_path: Path) -> None:
         "held-out check unit lands a file at vendor/lib, which the source has",
         "held-out check unit lands vendor/lib/t.py under a file the source has",
     ]
+
+
+LEAK = "case-7: expected 9183"
+PRINTS_HIDDEN = f"cat {HIDDEN}; exit 1"
+
+
+def test_candidate_code_printing_the_hidden_file_shows_the_worker_nothing_of_it(
+    tree: Path, run_dir: Path, tmp_path: Path
+) -> None:
+    files = held(tmp_path, f"echo '{LEAK}'\n")
+    failing = sh(PRINTS_HIDDEN, held_out="heldout", feedback_pattern=r"case-\d+: expected \d+")
+    record = check(tree, run_dir, files, failing)
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.detail == "held-out check unit failed"
+    assert record.output is not None
+    assert LEAK in (run_dir / record.output).read_text()
+
+
+def test_the_opt_in_shows_the_matched_text_of_an_unknown_runner(
+    tree: Path, run_dir: Path, tmp_path: Path
+) -> None:
+    files = held(tmp_path, f"echo '{LEAK}'\n")
+    failing = sh(
+        PRINTS_HIDDEN,
+        held_out="heldout",
+        feedback_pattern=r"case-\d+: expected \d+",
+        feedback_shows_output=True,
+    )
+    record = check(tree, run_dir, files, failing)
+    assert record.detail == f"held-out check unit failed\n{LEAK}"
+
+
+def test_the_opt_in_does_not_replace_declared_names(
+    tree: Path, run_dir: Path, tmp_path: Path
+) -> None:
+    stored = tmp_path / "test_hidden.py"
+    stored.write_text("def test_reach():\n    assert False, 'expected 9183'\n")
+    files = {"unit": {"checks/test_hidden.py": stored}}
+    for shows in (False, True):
+        failing = definition(
+            "pytest",
+            "-q",
+            "checks/test_hidden.py",
+            held_out="heldout",
+            feedback_pattern=r"FAILED .*",
+            feedback_shows_output=shows,
+        )
+        record = check(tree, run_dir, files, failing)
+        assert record.detail.startswith("held-out check unit failed\nfailed: ")
+        assert "test_reach" in record.detail
+        assert "9183" not in record.detail
+
+
+def test_a_failure_with_no_pattern_is_one_line_with_or_without_the_opt_in() -> None:
+    assert held_out.limited_feedback("unit", None, b"x\n", shows_output=True) == (
+        "held-out check unit failed"
+    )

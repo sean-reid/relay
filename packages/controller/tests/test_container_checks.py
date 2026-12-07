@@ -207,7 +207,12 @@ def test_a_held_out_check_runs_its_files_in_the_container_and_leaves_the_export_
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     record = run_check(
-        sh("sh checks/hidden.sh", held_out="heldout", feedback_pattern=r"case-\d+: expected \d+"),
+        sh(
+            "sh checks/hidden.sh",
+            held_out="heldout",
+            feedback_pattern=r"case-\d+: expected \d+",
+            feedback_shows_output=True,
+        ),
         tree,
         COMMIT,
         run_dir,

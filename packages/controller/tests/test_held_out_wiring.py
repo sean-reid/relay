@@ -29,7 +29,13 @@ class Writing:
         return Executed(CheckOutcome.FAILED, 1, "exited with status 1")
 
 
-def failed(tmp_path: Path, *argv: str, environment: str, source: str = GO_SOURCE) -> str:
+def failed(
+    tmp_path: Path,
+    *argv: str,
+    environment: str,
+    source: str = GO_SOURCE,
+    shows_output: bool = False,
+) -> str:
     stored = tmp_path / "stored_test.go"
     stored.write_text(source)
     tree = tmp_path / "tree"
@@ -40,6 +46,7 @@ def failed(tmp_path: Path, *argv: str, environment: str, source: str = GO_SOURCE
             environment=environment,
             held_out="held",
             feedback_pattern=r"^--- FAIL: Test\w+",
+            feedback_shows_output=shows_output,
         ),
         tree,
         "c" * 40,
@@ -66,8 +73,15 @@ def test_a_recognised_runner_gives_declared_names_and_no_text_the_process_printe
     assert "--- FAIL" not in detail
 
 
-def test_an_unknown_runner_keeps_the_text_the_pattern_matched(tmp_path: Path) -> None:
+def test_an_unknown_runner_gives_only_that_the_check_failed(tmp_path: Path) -> None:
     detail = failed(tmp_path, "sh", "-c", "go test ./p", environment=SHELL)
+    assert detail == "held-out check unit failed"
+
+
+def test_an_unknown_runner_with_the_opt_in_keeps_the_text_the_pattern_matched(
+    tmp_path: Path,
+) -> None:
+    detail = failed(tmp_path, "sh", "-c", "go test ./p", environment=SHELL, shows_output=True)
     assert detail.splitlines() == [
         "held-out check unit failed",
         "--- FAIL: TestBeta",
@@ -76,8 +90,17 @@ def test_an_unknown_runner_keeps_the_text_the_pattern_matched(tmp_path: Path) ->
     ]
 
 
-def test_a_recognised_runner_whose_files_declare_no_name_keeps_the_text_the_pattern_matched(
+def test_a_recognised_runner_whose_files_declare_no_name_gives_only_that_the_check_failed(
     tmp_path: Path,
 ) -> None:
     detail = failed(tmp_path, "go", "test", "./p", environment=GO, source="package p\n")
+    assert detail == "held-out check unit failed"
+
+
+def test_the_opt_in_keeps_the_text_when_a_recognised_runner_declares_no_name(
+    tmp_path: Path,
+) -> None:
+    detail = failed(
+        tmp_path, "go", "test", "./p", environment=GO, source="package p\n", shows_output=True
+    )
     assert "--- FAIL: Testpackage_p_test" in detail
