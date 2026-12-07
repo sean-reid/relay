@@ -12,18 +12,30 @@ REQUIRED = ("tofu", "node", "npm", "uv", "zip", "git")
 DEAD_ENDPOINT = "http://127.0.0.1:9"
 
 
-@pytest.fixture(autouse=True)
-def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
-    """No test in this package can read the real ~/.aws or reach a real endpoint."""
+def _isolate(monkeypatch: pytest.MonkeyPatch, home: Path) -> Sandbox:
     for name in list(os.environ):
         if name.startswith(("AWS_", "RELAY_AWS")):
             monkeypatch.delenv(name)
-    box = make_sandbox(tmp_path / "home", DEAD_ENDPOINT)
+    box = make_sandbox(home, DEAD_ENDPOINT)
     for name, value in box.env.items():
         if name != "PATH":
             monkeypatch.setenv(name, value)
     monkeypatch.setenv("AWS_ENDPOINT_URL", DEAD_ENDPOINT)
     return box
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _module_sandbox(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Module-scoped fixtures run before any test's own, so they get the same protection."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _isolate(monkeypatch, tmp_path_factory.mktemp("module") / "home")
+        yield
+
+
+@pytest.fixture(autouse=True)
+def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
+    """No test in this package can read the real ~/.aws or reach a real endpoint."""
+    return _isolate(monkeypatch, tmp_path / "home")
 
 
 @pytest.fixture(scope="module")

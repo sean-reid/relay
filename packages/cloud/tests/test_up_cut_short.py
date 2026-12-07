@@ -11,7 +11,7 @@ import time
 import pytest
 
 from aws_sandbox import REGION, Sandbox
-from relay_cloud import bucket, states
+from relay_cloud import bucket, existing, states
 from stand_in_world import ACCOUNT, Moto, Terminal, run_with_yes
 
 pytestmark = pytest.mark.tofu
@@ -120,7 +120,7 @@ def test_a_table_created_in_aws_but_never_recorded_is_named_and_left_alone(
     failed = run_with_yes(sandbox, ARGS)
     assert failed.code == 1, failed.output[-3000:]
     assert TABLE not in states.tainted(platform_state(moto))
-    assert "relay-main" not in platform_state(moto)
+    assert ("aws_dynamodb_table", "relay-main") not in existing.recorded(platform_state(moto))
     assert moto.client("dynamodb").list_tables()["TableNames"] == ["relay-main"]
     moto.undrop("dynamodb:CreateTable")
     again = run_with_yes(sandbox, ARGS)

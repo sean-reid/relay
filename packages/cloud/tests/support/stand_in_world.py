@@ -104,14 +104,12 @@ class Moto:
         self, service: str, key: str = "testing", secret: str = "testing", **extra: Any
     ) -> Any:
         """A direct client for setting up and inspecting the stand-in, keys given, nothing read."""
-        factory: Any = boto3.client
-        return factory(
-            service,
-            endpoint_url=self.endpoint,
+        session: Any = boto3.session.Session(
             aws_access_key_id=key,
             aws_secret_access_key=secret,
-            **{"region_name": REGION, **extra},
+            region_name=extra.pop("region_name", REGION),
         )
+        return session.client(service, endpoint_url=self.endpoint, **extra)
 
 
 @dataclass
