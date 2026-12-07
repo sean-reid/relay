@@ -20,13 +20,13 @@ from scripted import agent_answers, evidence_of
 
 from relay_controller.scripted import OutageError
 from relay_controller.worker import Assignment
+from relay_domain.catalog import load_catalog
+from relay_domain.cost import settled_nanos
 from relay_domain.results import ResultStatus
+from relay_domain.usage import normalize
 from relay_gateway import fake_provider
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import USAGE, FakeUpstream
 from relay_gateway.serve import Serving
-from relay_gateway.usage import normalize
 from relay_worker import DEFAULT_ROUTES, SdkWorker
 from relay_worker.agent_files import MAX_SESSION_TEXT, _session
 from relay_worker.no_result import SMALLER_STEPS, ended_without_result

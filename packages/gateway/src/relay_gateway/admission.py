@@ -7,7 +7,9 @@ from typing import Any
 from pydantic import Field
 
 from relay_domain.base import Contract
+from relay_domain.cost import reservation_nanos, settled_nanos
 from relay_domain.identifiers import Slug
+from relay_domain.pricing import PriceCatalog, UnknownModelError
 from relay_domain.scopes import (
     ATTEMPT_PREFIX,
     attempt_scope,
@@ -17,10 +19,8 @@ from relay_domain.scopes import (
     run_scope,
     task_scope,
 )
-from relay_gateway.cost import reservation_nanos, settled_nanos
+from relay_domain.usage import UnpricedUsageError, normalize
 from relay_gateway.ledger import Ledger, RequestRecord, ScopeBusyError
-from relay_gateway.pricing import PriceCatalog, UnknownModelError
-from relay_gateway.usage import UnpricedUsageError, normalize
 
 __all__ = [
     "ATTEMPT_PREFIX",

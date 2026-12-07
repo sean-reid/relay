@@ -8,14 +8,14 @@ from typing import Any
 import httpx
 import pytest
 
+from relay_domain.catalog import load_catalog
+from relay_domain.cost import settled_nanos
+from relay_domain.usage import normalize
 from relay_gateway.admission import AttemptBinding, attempt_ids, attempt_scope
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
 from relay_gateway.journal import Folded, JournaledLedger, fold, header
 from relay_gateway.ledger import RequestState
 from relay_gateway.serve import Limits, run_app, serving
-from relay_gateway.usage import normalize
 
 MODEL = "claude-sonnet-5-5"
 SCOPE = attempt_scope("r1", "lean-proof", "lean-proof-1")

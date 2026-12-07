@@ -24,11 +24,11 @@ from relay_controller.scripted import Script
 from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.catalog import load_catalog
 from relay_domain.loading import load_json
 from relay_domain.results import TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
-from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
 from relay_store.control import ControlRecords

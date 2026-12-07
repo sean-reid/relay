@@ -17,11 +17,11 @@ import uvicorn
 import yaml
 
 from relay_domain.base import Contract
+from relay_domain.catalog import load_catalog
+from relay_domain.pricing import PriceCatalog
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.catalog import load_catalog
 from relay_gateway.journal import Journal, JournaledLedger
 from relay_gateway.ledger import MemoryLedger
-from relay_gateway.pricing import PriceCatalog
 from relay_gateway.provider_count import provider_counter
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV, render_config
 from relay_gateway.proxy_hooks import hooks, registered

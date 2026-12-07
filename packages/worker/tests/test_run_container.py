@@ -22,15 +22,15 @@ from bundle_fixture import file_evidence, seam
 from relay_cli.main import app
 from relay_controller.container import DockerSandbox
 from relay_controller.container_start import start
+from relay_domain.catalog import load_catalog
 from relay_domain.control import Wanted
+from relay_domain.cost import settled_nanos
 from relay_domain.events import Actor, ActorKind
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import settled_nanos
+from relay_domain.usage import normalize
 from relay_gateway.fake_provider import USAGE, FakeUpstream
 from relay_gateway.serve import run_app
-from relay_gateway.usage import normalize
 from relay_store.local import LocalStore
 from relay_store.local_control import LocalControl
 from relay_worker.main import main

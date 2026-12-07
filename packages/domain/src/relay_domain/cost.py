@@ -3,8 +3,8 @@
 from decimal import Decimal
 
 from relay_domain.money import ceil_nanos
-from relay_gateway.pricing import TOKENS_PER_UNIT, ModelPrice, Rates
-from relay_gateway.usage import UnpricedUsageError, Usage
+from relay_domain.pricing import TOKENS_PER_UNIT, ModelPrice, Rates
+from relay_domain.usage import UnpricedUsageError, Usage
 
 
 def _per_token(rate: Decimal) -> Decimal:

@@ -13,9 +13,10 @@ import litellm
 import pytest
 from litellm.proxy.auth import auth_utils, login_throttle
 
+from relay_domain.catalog import load_catalog
+from relay_domain.cost import settled_nanos
+from relay_domain.usage import normalize
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
 from relay_gateway.proxy_config import render_config
 from relay_gateway.proxy_hooks import hooks, registered
@@ -33,7 +34,6 @@ from relay_gateway.startup_log import (
     PROXY_LOGGER,
     ExpectedStartup,
 )
-from relay_gateway.usage import normalize
 
 MODEL = "claude-sonnet-5-5"
 USD = 10**9

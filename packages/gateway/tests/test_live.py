@@ -21,15 +21,15 @@ from typing import Any
 import anthropic
 import pytest
 
+from relay_domain.catalog import load_catalog
+from relay_domain.cost import settled_nanos
 from relay_domain.money import ceil_nanos
+from relay_domain.usage import normalize
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import settled_nanos
 from relay_gateway.proxy_auth import BINDING_KEY
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.proxy_hooks import hooks
 from relay_gateway.serve import Limits, Serving, serving
-from relay_gateway.usage import normalize
 
 pytestmark = pytest.mark.skipif(
     not (os.environ.get("RELAY_LIVE") and os.environ.get(PROVIDER_KEY_ENV)),

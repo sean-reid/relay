@@ -6,10 +6,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from relay_domain.pricing import PriceCatalog
 from relay_gateway.admission import Admitter
 from relay_gateway.credentials import CredentialStore
 from relay_gateway.ledger import Ledger
-from relay_gateway.pricing import PriceCatalog
 
 REFUSED = "refused"
 AWAY = "away"

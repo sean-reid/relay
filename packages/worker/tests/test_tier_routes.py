@@ -11,11 +11,11 @@ from scripted import ScriptedSandbox, evidence_of, writes
 from relay_cli.init import budget_block
 from relay_cli.init_spec import CODE_ROUTES, TIER_BUDGETS, Tier
 from relay_controller.worker import Assignment
+from relay_domain.catalog import load_catalog
+from relay_domain.cost import reservation_nanos
 from relay_domain.money import to_nanos
 from relay_domain.routes import ROUTE_POLICY_NAMES, STANDARD_CODE
 from relay_gateway.admission import Admitter, AttemptBinding
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import reservation_nanos
 from relay_gateway.ledger import InsufficientFundsError, MemoryLedger
 from relay_worker import DEFAULT_ROUTES, Route, RouteError, SdkWorker
 from relay_worker.models import AssignmentFile

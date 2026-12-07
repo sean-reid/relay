@@ -20,6 +20,7 @@ from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
 from relay_domain.manifest import Budget, Execution, Task
 from relay_domain.money import format_usd, from_nanos, to_nanos
+from relay_domain.pricing import PriceCatalog, UnknownModelError
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.routes import (
     GROUNDED_WRITING,
@@ -30,7 +31,6 @@ from relay_domain.routes import (
 )
 from relay_domain.scopes import budget_words
 from relay_gateway.admission import AttemptBinding, month_scope
-from relay_gateway.pricing import PriceCatalog, UnknownModelError
 from relay_gateway.runtime import ANSWERED, AWAY, BILLING, REFUSED
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
