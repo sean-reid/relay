@@ -2,6 +2,7 @@
 
 import json
 import stat
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ STATE_BUCKET = bucket.name_for(ACCOUNT, "us-west-2", "relay")
 
 
 def cloud_dir(sandbox: Sandbox) -> Path:
-    return sandbox.home / ".relay" / "cloud" / f"{ACCOUNT}-us-west-2"
+    return sandbox.home / ".relay" / "cloud" / f"{ACCOUNT}-us-west-2-relay"
 
 
 def test_a_fresh_install_then_a_repeat_that_changes_nothing(world: tuple[Moto, Sandbox]) -> None:
@@ -52,6 +53,11 @@ def test_a_fresh_install_then_a_repeat_that_changes_nothing(world: tuple[Moto, S
     assert emails(users) == ["owner@example.com"]
     assert (sandbox.home / ".relay" / "env").read_text().startswith("RELAY_API_URL=")
     assert moto.client("lambda").get_function(FunctionName="relay-api")
+
+    package = Path(__file__).resolve().parents[3] / "dist" / "relay-api.zip"
+    with zipfile.ZipFile(package) as archive:
+        unreadable = [i.filename for i in archive.infolist() if not (i.external_attr >> 16) & 0o004]
+    assert unreadable == []
 
     before = objects(moto)
     second = run_with_yes(sandbox, ARGS)

@@ -26,9 +26,9 @@ class Settings:
     format: int = 1
 
 
-def read(s3: Any, bucket: str) -> Settings | None:
+def read(s3: Any, bucket: str, account: str) -> Settings | None:
     try:
-        body = s3.get_object(Bucket=bucket, Key=KEY)["Body"].read()
+        body = s3.get_object(Bucket=bucket, Key=KEY, ExpectedBucketOwner=account)["Body"].read()
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
             return None
@@ -48,14 +48,31 @@ def read(s3: Any, bucket: str) -> Settings | None:
 
 def write(s3: Any, bucket: str, settings: Settings) -> None:
     body = json.dumps(asdict(settings), indent=2, sort_keys=True).encode() + b"\n"
-    s3.put_object(Bucket=bucket, Key=KEY, Body=body, ContentType="application/json")
+    try:
+        s3.put_object(
+            Bucket=bucket,
+            Key=KEY,
+            Body=body,
+            ContentType="application/json",
+            ExpectedBucketOwner=settings.account,
+        )
+    except (ClientError, BotoCoreError):
+        raise CloudError(
+            f"I couldn't write {KEY} to {bucket}. Check the profile's S3 access and run me again."
+        ) from None
 
 
-def state_text(s3: Any, bucket: str) -> str | None:
+def state_text(s3: Any, bucket: str, account: str) -> str | None:
     """The platform state's text when there is one."""
     try:
-        return str(s3.get_object(Bucket=bucket, Key=STATE_KEY)["Body"].read().decode())
+        return str(
+            s3.get_object(Bucket=bucket, Key=STATE_KEY, ExpectedBucketOwner=account)["Body"]
+            .read()
+            .decode()
+        )
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
             return None
         raise CloudError(f"I couldn't read the platform state in {bucket}.") from None
+    except BotoCoreError:
+        raise CloudError(f"I couldn't reach S3 to read the platform state in {bucket}.") from None

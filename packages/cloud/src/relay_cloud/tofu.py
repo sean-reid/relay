@@ -6,6 +6,7 @@ directory, so the checkout's own .terraform and state files are never read or wr
 
 import json
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from relay_cloud import checkout
 from relay_cloud.errors import CloudError
 from relay_cloud.standin import StandIn
 
@@ -28,12 +30,9 @@ BACKEND_OVERRIDE = "relay_cloud_backend_override.tf"
 PROGRESS = re.compile(
     r": (Creating|Modifying|Destroying)\.\.\.|: (Creation|Modifications) complete"
 )
-LEFT_OUT = shutil.ignore_patterns(
-    ".terraform", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "*override.tf"
-)
 
 
-def provider_override(account: str, stand_in: StandIn | None) -> str:
+def provider_override(account: str, stand_in: StandIn | None, aliases: tuple[str, ...] = ()) -> str:
     lines = [f'  allowed_account_ids = ["{account}"]']
     if stand_in is not None:
         lines += [
@@ -41,7 +40,19 @@ def provider_override(account: str, stand_in: StandIn | None) -> str:
             "  skip_credentials_validation = true",
             "  skip_metadata_api_check     = true",
         ]
-    return 'provider "aws" {\n' + "\n".join(lines) + "\n}\n"
+    body = "\n".join(lines) + "\n}\n"
+    blocks = ['provider "aws" {\n' + body]
+    blocks += [f'provider "aws" {{\n  alias = "{alias}"\n' + body for alias in aliases]
+    return "\n".join(blocks)
+
+
+def _aliases(directory: Path) -> tuple[str, ...]:
+    found: list[str] = []
+    for path in sorted(directory.glob("*.tf")):
+        found += re.findall(
+            r'provider\s+"aws"\s*\{[^}]*?alias\s*=\s*"([^"]+)"', path.read_text(), re.DOTALL
+        )
+    return tuple(found)
 
 
 def backend_config(bucket: str, region: str, account: str, stand_in: StandIn | None) -> str:
@@ -61,22 +72,38 @@ def backend_config(bucket: str, region: str, account: str, stand_in: StandIn | N
     return "\n".join(lines) + "\n"
 
 
-def prepare(source: Path, destination: Path, account: str, stand_in: StandIn | None) -> None:
-    """A fresh private copy of an infra directory, pinned to the account."""
+def _copy_tracked(root: Path, relative: str, destination: Path) -> None:
+    for path in checkout.tracked(root, relative):
+        target = destination / path.relative_to(relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / path, target)
+
+
+def _pin(destination: Path, account: str, stand_in: StandIn | None) -> None:
+    text = provider_override(account, stand_in, _aliases(destination))
+    (destination / PROVIDER_OVERRIDE).write_text(text)
+
+
+def prepare(
+    root: Path, relative: str, destination: Path, account: str, stand_in: StandIn | None
+) -> None:
+    """A fresh private copy of an infra directory's tracked files, pinned to the account."""
     if destination.exists():
         shutil.rmtree(destination)
-    shutil.copytree(source, destination, ignore=LEFT_OUT)
-    destination.chmod(0o700)
-    (destination / PROVIDER_OVERRIDE).write_text(provider_override(account, stand_in))
+    destination.mkdir(mode=0o700, parents=True)
+    _copy_tracked(root, relative, destination)
+    _pin(destination, account, stand_in)
 
 
-def keep_bootstrap(source: Path, destination: Path, account: str, stand_in: StandIn | None) -> None:
+def keep_bootstrap(
+    root: Path, relative: str, destination: Path, account: str, stand_in: StandIn | None
+) -> None:
     """The bootstrap copy keeps its local state between runs; only its code is refreshed."""
     destination.mkdir(mode=0o700, exist_ok=True)
-    for path in source.iterdir():
-        if path.is_file() and not LEFT_OUT(str(source), [path.name]):
-            shutil.copy2(path, destination / path.name)
-    (destination / PROVIDER_OVERRIDE).write_text(provider_override(account, stand_in))
+    for old in destination.glob("*.tf"):
+        old.unlink()
+    _copy_tracked(root, relative, destination)
+    _pin(destination, account, stand_in)
 
 
 def local_backend(directory: Path) -> None:
@@ -104,18 +131,35 @@ class Tofu:
             "CHECKPOINT_DISABLE": "1",
         }
 
+    def _unlock_command(self, text: str) -> str:
+        found = re.search(r"^\s*ID:\s+(\S+)", text, re.MULTILINE)
+        lock = found.group(1) if found else "LOCK_ID"
+        parts = [f"TF_DATA_DIR={shlex.quote(str(self.data_dir))}"]
+        for name in ("AWS_PROFILE", "AWS_REGION"):
+            if name in self.env:
+                parts.append(f"{name}={shlex.quote(self.env[name])}")
+        parts.append(f"tofu -chdir={shlex.quote(str(self.workdir))} force-unlock {lock}")
+        return " ".join(parts)
+
     def _failure(self, what: str, text: str) -> CloudError:
         if "Error acquiring the state lock" in text:
             return CloudError(
                 f"Another run holds the state lock while I was {what}. If one is still going, "
-                "wait for it. If none is, find the lock ID in the state bucket's platform/ "
-                "folder, run `tofu force-unlock ID` there, and run me again."
+                f"wait for it. If none is, release the lock with:\n  {self._unlock_command(text)}\n"
+                "and run me again."
             )
         tail = text.strip().splitlines()
         reasons = "; ".join(_errors(text)) or (tail[-1] if tail else "it printed nothing")
+        hint = ""
+        if "must be verified" in text or "verify your account" in text.lower():
+            hint = (
+                " AWS has not yet verified this account for CloudFront, which new accounts "
+                "often wait on. Ask AWS Support to enable it, then run me again."
+            )
         return CloudError(
-            f"OpenTofu failed while {what}: {reasons}. Nothing is lost. "
-            "Fix that and run me again, and I'll carry on."
+            f"OpenTofu failed while {what}: {reasons}.{hint} Whatever it already created "
+            "stays, and OpenTofu recorded it in the state. Fix the cause and run me again; "
+            "I'll carry on from there."
         )
 
     def _run(self, args: list[str], *, what: str, seconds: int, progress: bool = False) -> str:
@@ -141,18 +185,28 @@ class Tofu:
         timer.daemon = True
         timer.start()
         lines: list[str] = []
+        interrupted = False
+        assert process.stdout is not None
         try:
-            assert process.stdout is not None
-            for line in process.stdout:
-                lines.append(line)
-                if progress and PROGRESS.search(line):
-                    self.say(line.strip())
-            process.wait()
-        except KeyboardInterrupt:
-            process.wait(timeout=GRACE_SECONDS)
-            raise
+            while True:
+                try:
+                    for line in process.stdout:
+                        lines.append(line)
+                        if progress and PROGRESS.search(line):
+                            self.say(line.strip())
+                    process.wait()
+                    break
+                except KeyboardInterrupt:
+                    if not interrupted:
+                        interrupted = True
+                        timer.cancel()
+                        killer = threading.Timer(GRACE_SECONDS, process.kill)
+                        killer.daemon = True
+                        killer.start()
         finally:
             timer.cancel()
+        if interrupted:
+            raise KeyboardInterrupt
         text = "".join(lines)
         if timed_out.is_set():
             raise CloudError(

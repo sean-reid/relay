@@ -4,8 +4,8 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
-from relay_cloud.prices import cost_lines
 
 
 def _dashboard(type_: str, address: str) -> bool:
@@ -53,8 +53,12 @@ class Facts:
     state_bucket: str
     bucket_plan: Plan | None
     plan: Plan
-    dashboard_files: int | None
+    dashboard_files: int
     user_missing: bool
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 def _groups(plan: Plan) -> list[str]:
@@ -70,20 +74,35 @@ def _groups(plan: Plan) -> list[str]:
     lines = []
     for title, description, _ in GROUPS:
         if counts[title]:
-            lines.append(f"  {title}: {description} ({counts[title]} resources)")
+            lines.append(f"  {title}: {description} ({_count(counts[title], 'resource')})")
     for type_, count in sorted(other.items()):
         lines.append(f"  Other: {type_} ({count})")
     return lines
 
 
-def _changes(plan: Plan) -> list[str]:
+def _changes(plan: Plan) -> str:
     creates, updates = plan.of("create"), plan.of("update")
-    lines = [f"  {len(creates)} to create, {len(updates)} to update in place, 0 to delete."]
-    if updates:
-        lines.append(
-            "  Updated in place: " + ", ".join(updates[:6]) + (", ..." if len(updates) > 6 else "")
-        )
-    return lines
+    return f"{len(creates)} to create, {len(updates)} to update in place, 0 to delete"
+
+
+def _updated(plan: Plan) -> list[str]:
+    updates = plan.of("update")
+    if not updates:
+        return []
+    shown = ", ".join(updates[:6]) + (", ..." if len(updates) > 6 else "")
+    return [f"  Updated in place: {shown}"]
+
+
+def _emails(facts: Facts) -> list[str]:
+    parts = []
+    if facts.user_missing:
+        parts.append("a temporary password from Cognito")
+    creates = facts.plan.of("create")
+    if any(facts.plan.types[a] == "aws_sns_topic_subscription" for a in creates):
+        parts.append("an SNS subscription to confirm")
+    if not parts:
+        return []
+    return ["", f"Emails to {facts.email}: " + " and ".join(parts) + "."]
 
 
 def render(facts: Facts) -> str:
@@ -97,30 +116,27 @@ def render(facts: Facts) -> str:
     if facts.bucket_plan is not None and not facts.bucket_plan.empty:
         lines.append(
             f"  State bucket: {facts.state_bucket}, versioned, encrypted and private "
-            f"({len(facts.bucket_plan.changes)} resources)"
+            f"({_changes(facts.bucket_plan)})"
         )
+        lines += _updated(facts.bucket_plan)
     if facts.plan.empty:
         lines.append("  Nothing in the platform changes.")
     else:
         lines += _groups(facts.plan)
-        lines += _changes(facts.plan)
+        lines.append(f"  Platform: {_changes(facts.plan)}.")
+        lines += _updated(facts.plan)
     if facts.dashboard_files:
-        lines.append(f"  Dashboard: upload {facts.dashboard_files} files.")
+        lines.append(f"  Dashboard: upload {_count(facts.dashboard_files, 'file')}.")
     if facts.user_missing:
         lines.append(f"  Login: create the user {facts.email}.")
     lines += ["", "Cost:"]
-    lines += [
-        f"  {line}"
-        for line in cost_lines([p for p in (facts.bucket_plan, facts.plan) if p], facts.region)
-    ]
+    lines += [f"  {line}" for line in cost_lines([p for p in (facts.bucket_plan, facts.plan) if p])]
     lines += [
         "",
         f"Month limit on model spend: ${facts.month_limit}. The worker is off, so nothing spends "
         "yet, and the API only reports this figure; nothing enforces it.",
+        *_emails(facts),
         "",
-        f"Emails to {facts.email}: a temporary password from Cognito, and an SNS "
-        "subscription to confirm.",
-        "",
-        "Nothing has been changed so far.",
+        "Nothing has been changed in AWS so far.",
     ]
     return "\n".join(lines)

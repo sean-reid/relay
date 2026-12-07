@@ -20,7 +20,7 @@ def bootstrap_needed(run: Run, state: BucketState) -> bool:
 
 def plan_bootstrap(run: Run) -> tuple[Plan, Path]:
     tofu.keep_bootstrap(
-        run.root / "infra/bootstrap", run.layout.directory("bootstrap"), run.account, run.stand_in
+        run.root, "infra/bootstrap", run.layout.directory("bootstrap"), run.account, run.stand_in
     )
     runner = run.tofu("bootstrap")
     runner.init()
@@ -46,7 +46,7 @@ def prepare_platform(run: Run, *, real: bool) -> Tofu:
     when not."""
     kind = "platform" if real else "preview"
     directory = run.layout.directory(kind)
-    tofu.prepare(run.root / "infra/platform", directory, run.account, run.stand_in)
+    tofu.prepare(run.root, "infra/platform", directory, run.account, run.stand_in)
     runner = run.tofu(kind)
     if real:
         runner.init(backend_file(run, directory))

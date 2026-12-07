@@ -28,14 +28,16 @@ def _code(error: ClientError) -> str:
     return str(error.response.get("Error", {}).get("Code", ""))
 
 
-def _versioning(s3: Any, name: str) -> list[str]:
-    status = s3.get_bucket_versioning(Bucket=name).get("Status")
+def _versioning(s3: Any, name: str, account: str) -> list[str]:
+    status = s3.get_bucket_versioning(Bucket=name, ExpectedBucketOwner=account).get("Status")
     return [] if status == "Enabled" else ["versioning is not enabled"]
 
 
-def _encryption(s3: Any, name: str) -> list[str]:
+def _encryption(s3: Any, name: str, account: str) -> list[str]:
     try:
-        rules = s3.get_bucket_encryption(Bucket=name)["ServerSideEncryptionConfiguration"]["Rules"]
+        rules = s3.get_bucket_encryption(Bucket=name, ExpectedBucketOwner=account)[
+            "ServerSideEncryptionConfiguration"
+        ]["Rules"]
     except ClientError as error:
         if _code(error) == "ServerSideEncryptionConfigurationNotFoundError":
             return ["default encryption is not set"]
@@ -43,9 +45,11 @@ def _encryption(s3: Any, name: str) -> list[str]:
     return [] if rules else ["default encryption is not set"]
 
 
-def _public_block(s3: Any, name: str) -> list[str]:
+def _public_block(s3: Any, name: str, account: str) -> list[str]:
     try:
-        block = s3.get_public_access_block(Bucket=name)["PublicAccessBlockConfiguration"]
+        block = s3.get_public_access_block(Bucket=name, ExpectedBucketOwner=account)[
+            "PublicAccessBlockConfiguration"
+        ]
     except ClientError as error:
         if _code(error) == "NoSuchPublicAccessBlockConfiguration":
             return ["the public access block is not set"]
@@ -73,7 +77,7 @@ def inspect(s3: Any, name: str, account: str) -> BucketState:
     problems: list[str] = []
     try:
         for check in (_versioning, _encryption, _public_block):
-            problems += check(s3, name)
+            problems += check(s3, name, account)
     except (ClientError, BotoCoreError) as error:
         raise CloudError(
             f"I couldn't read the settings of the state bucket {name}: "

@@ -64,10 +64,9 @@ class Moto:
         return factory(
             service,
             endpoint_url=self.endpoint,
-            region_name=REGION,
             aws_access_key_id=key,
             aws_secret_access_key=secret,
-            **extra,
+            **{"region_name": REGION, **extra},
         )
 
 

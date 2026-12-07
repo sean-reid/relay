@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import boto3
+from botocore.exceptions import BotoCoreError
 
 from relay_cloud import (
     artifacts,
@@ -24,7 +25,7 @@ from relay_cloud import (
     settings,
     tools,
 )
-from relay_cloud.aws import Connection, refuse_endpoint_variables
+from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.layout import Layout, home_directory
 from relay_cloud.plans import Plan
@@ -47,7 +48,13 @@ def _region(options: Options) -> str:
         return prompts.ask(
             "Region", "--region", prompts.REGION, "like us-west-2", given=options.region
         )
-    configured = boto3.session.Session(profile_name=options.profile).region_name
+    try:
+        configured = boto3.session.Session(profile_name=options.profile).region_name
+    except BotoCoreError:
+        raise CloudError(
+            f"The profile {options.profile} is not in your AWS config. "
+            "Check the name, or run `aws configure list-profiles`."
+        ) from None
     return prompts.ask(
         "Region", "--region", prompts.REGION, "like us-west-2", given=None, default=configured
     )
@@ -79,7 +86,7 @@ def _create_bucket(run: Run, saved: Path) -> None:
 
 def _apply_platform(run: Run, s3: Any, package: Path, previewed: Plan) -> dict[str, Any]:
     say("Uploading the API package.")
-    key, version = artifacts.upload(s3, run.bucket, package)
+    key, version = artifacts.upload(s3, run.bucket, package, run.account)
     _stop(run, "packages")
     stored = settings.Settings(
         account=run.account,
@@ -88,7 +95,7 @@ def _apply_platform(run: Run, s3: Any, package: Path, previewed: Plan) -> dict[s
         owner_email=run.email,
         month_limit_usd=run.month_limit,
     )
-    if settings.read(s3, run.bucket) != stored:
+    if settings.read(s3, run.bucket, run.account) != stored:
         settings.write(s3, run.bucket, stored)
     _stop(run, "settings")
     runner = preview.prepare_platform(run, real=True)
@@ -105,14 +112,18 @@ def _apply_platform(run: Run, s3: Any, package: Path, previewed: Plan) -> dict[s
     return runner.outputs()
 
 
-def _finish_login(run: Run, outputs: Mapping[str, Any]) -> None:
+def _finish_login(run: Run, outputs: Mapping[str, Any]) -> bool:
+    _recheck(run)
     pool = outputs["user_pool_id"]["value"]
-    if login.ensure_user(run.connection.client("cognito-idp"), pool, run.email):
+    created = login.ensure_user(run.connection.client("cognito-idp"), pool, run.email)
+    if created:
         say(f"Created the login {run.email}. Cognito emails it a temporary password.")
     _stop(run, "login")
+    return created
 
 
 def _deploy_dashboard(run: Run, outputs: Mapping[str, Any], dist: Path) -> None:
+    _recheck(run)
     listing = run.write_json("outputs.json", dict(outputs))
     env = run.connection.dashboard_env(run.environ)
     puts, skipped, _ = build.deploy_dashboard(run.root, env, listing, dist, dry_run=False)
@@ -137,11 +148,15 @@ def _save_env(run: Run, outputs: Mapping[str, Any]) -> Path:
     return path
 
 
-def _finish(run: Run, outputs: Mapping[str, Any]) -> None:
+def _finish(run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic: bool) -> None:
     say("")
     say(f"Dashboard: {outputs['dashboard_url']['value']}")
-    say(f"Sign in as {run.email} with the temporary password Cognito emailed you.")
-    say(f"Confirm the subscription emails AWS sent to {run.email} to receive notices.")
+    if new_login:
+        say(f"Sign in as {run.email} with the temporary password Cognito emailed you.")
+    else:
+        say(f"Sign in as {run.email}.")
+    if new_topic:
+        say(f"Confirm the subscription email AWS sent to {run.email} to receive notices.")
     say("Not set up yet: the worker machine, the GitHub App and a model provider key.")
     say("Until they are, relay accepts nothing it can run.")
 
@@ -182,11 +197,12 @@ def up(
 
 def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], base: Path) -> int:
     refuse_endpoint_variables(environ)
-    tools.require(environ)
+    plain = without_aws(environ)
+    tools.require(plain)
     root = checkout.find()
-    tools.check_tofu(root, environ)
+    tools.check_tofu(root, plain)
     if not (stand_in and stand_in.allow_dirty_checkout):
-        checkout.require_clean(root)
+        checkout.require_clean(root, plain)
     prefix = prompts.ask(
         "Name prefix",
         "--name-prefix",
@@ -199,31 +215,33 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     s3 = connection.client("s3")
     name = bucket.name_for(who.account, connection.region, prefix)
     state = bucket.inspect(s3, name, who.account)
-    layout = Layout.for_target(base, who.account, connection.region)
+    layout = Layout.for_target(base, who.account, connection.region, prefix)
     layout.create()
     resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
     if not resuming:
         bucket.require_safe(state)
-    stored = settings.read(s3, name) if state.exists else None
-    platform_state = settings.state_text(s3, name) if state.exists else None
+    stored = settings.read(s3, name, who.account) if state.exists else None
+    platform_state = settings.state_text(s3, name, who.account) if state.exists else None
     found = existing.look(connection, prefix)
     target = (who.account, connection.region, prefix)
     existing.refuse_if_not_ours(found, stored, platform_state, target)
     email, limit = _answers(options, stored)
     run = Run(root, base, connection, who, layout, environ, prefix, email, limit, name)
-    script_env = connection.dashboard_env(environ)
     say("Building the API package and the dashboard. This changes nothing in AWS.")
-    package = build.package_api(root, script_env)
-    dist = build.build_dashboard(root, script_env)
+    package = build.package_api(root, plain)
+    dist = build.build_dashboard(root, plain)
     say("Planning. This only reads.")
     bucket_plan, saved = (None, None)
     if preview.bootstrap_needed(run, state):
         bucket_plan, saved = preview.plan_bootstrap(run)
     has_state = platform_state is not None
     platform_plan = preview.plan_platform(run, package, has_state=has_state)
-    plans.refuse_removals(platform_plan)
+    for planned in (bucket_plan, platform_plan):
+        if planned is not None:
+            plans.refuse_removals(planned)
+    plans.refuse_unpublished(platform_plan)
     extra = preview.inspect_existing(run, dist) if has_state else None
-    puts = extra.dashboard_puts if extra else None
+    puts = extra.dashboard_puts if extra else sum(f.is_file() for f in dist.rglob("*")) + 1
     missing = extra.user_missing if extra else True
     bucket_idle = bucket_plan is None or bucket_plan.empty
     if platform_plan.empty and bucket_idle and extra and not puts and not missing:
@@ -237,7 +255,7 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
             screen.Facts(
                 account=who.account,
                 region=connection.region,
-                profile=options.profile,
+                profile=options.profile or environ.get("AWS_PROFILE"),
                 caller=who.caller_arn,
                 prefix=prefix,
                 email=email,
@@ -245,7 +263,7 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
                 state_bucket=name,
                 bucket_plan=bucket_plan,
                 plan=platform_plan,
-                dashboard_files=puts if puts else (None if extra else 1),
+                dashboard_files=puts,
                 user_missing=missing,
             )
         )
@@ -257,9 +275,13 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     if saved is not None:
         _create_bucket(run, saved)
     _stop(run, "bucket")
+    _recheck(run)
     outputs = _apply_platform(run, s3, package, platform_plan)
-    _finish_login(run, outputs)
+    new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
-    _finish(run, outputs)
+    topic = any(
+        platform_plan.types[a] == "aws_sns_topic_subscription" for a in platform_plan.of("create")
+    )
+    _finish(run, outputs, new_login=new_login, new_topic=topic)
     return 0

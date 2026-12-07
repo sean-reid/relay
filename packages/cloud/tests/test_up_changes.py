@@ -1,9 +1,19 @@
 """What a second run does when the answers differ from the first."""
 
+import dataclasses
+
 import pytest
 
 from aws_sandbox import REGION, Sandbox
-from stand_in_world import Moto, Terminal, objects, run_with_yes
+from relay_cloud import bucket
+from stand_in_world import (
+    ACCOUNT,
+    Moto,
+    Terminal,
+    objects,
+    run_with_yes,
+    run_without_terminal,
+)
 
 pytestmark = pytest.mark.tofu
 
@@ -22,19 +32,38 @@ ARGS = [
 def test_an_in_place_update_is_shown_and_needs_a_yes(world: tuple[Moto, Sandbox]) -> None:
     moto, sandbox = world
     assert run_with_yes(sandbox, ARGS).code == 0
+    names = [b["Name"] for b in moto.client("s3").list_buckets()["Buckets"]]
+    dashboard = next(n for n in names if n.startswith("relay-dashboard-"))
+    tags = [{"Key": "project", "Value": "elsewhere"}]
+    moto.client("s3").put_bucket_tagging(Bucket=dashboard, Tagging={"TagSet": tags})
     before = objects(moto)
-    terminal = Terminal(sandbox, [*ARGS[:-1], "9"])
+    terminal = Terminal(sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
-    assert "0 to delete" in terminal.output
-    assert "to update in place" in terminal.output
-    assert "Month limit on model spend: $9" in terminal.output
+    assert "0 to create, 1 to update in place, 0 to delete" in terminal.output
+    assert "Updated in place: aws_s3_bucket.dashboard" in terminal.output
+    assert "Emails to" not in terminal.output
+    assert "Login: create" not in terminal.output
     assert objects(moto) == before
     terminal.send("yes")
-    assert terminal.finish().code == 0
-    settings = moto.client("s3").list_buckets()["Buckets"]
-    assert settings
-    again = run_with_yes(sandbox, [*ARGS[:-1], "9"])
+    done = terminal.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert "Sign in as owner@example.com." in done.output
+    assert "temporary password" not in done.output.split("Type yes")[1]
+    again = run_with_yes(sandbox, ARGS)
     assert "Nothing to change" in again.output
+
+
+def test_a_new_month_limit_that_the_running_api_would_not_see_is_refused(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    assert run_with_yes(sandbox, ARGS).code == 0
+    before = objects(moto)
+    done = run_with_yes(sandbox, [*ARGS[:-1], "9"])
+    assert done.code == 1, done.output[-3000:]
+    assert "deploy_api.py --republish" in done.output
+    assert "Type yes" not in done.output
+    assert objects(moto) == before
 
 
 def test_a_plan_that_replaces_something_is_refused_and_nothing_moves(
@@ -82,3 +111,66 @@ def test_a_terminal_is_asked_for_what_the_flags_left_out(world: tuple[Moto, Sand
     terminal.send("no")
     assert terminal.finish().code == 1
     assert moto.client("s3").list_buckets()["Buckets"] == []
+
+
+def test_a_second_prefix_does_not_pick_up_the_first_ones_bootstrap_state(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    first = run_with_yes(sandbox, ARGS, stop_after="bucket")
+    assert first.code == 3, first.output[-3000:]
+    second = run_with_yes(sandbox, [*ARGS, "--name-prefix", "other"], stop_after="bucket")
+    assert second.code == 3, second.output[-3000:]
+    assert "would delete or replace" not in second.output
+    names = sorted(b["Name"] for b in moto.client("s3").list_buckets()["Buckets"])
+    assert len(names) == 2
+    assert names == sorted([bucket.name_for(ACCOUNT, REGION, p) for p in ("relay", "other")])
+    cloud = sandbox.home / ".relay" / "cloud"
+    assert {p.name for p in cloud.iterdir() if p.name != "plugins"} == {
+        f"{ACCOUNT}-{REGION}-relay",
+        f"{ACCOUNT}-{REGION}-other",
+    }
+
+
+def test_a_deployment_in_another_region_is_refused_before_the_yes(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    moto.client("iam").create_role(RoleName="relay-api", AssumeRolePolicyDocument="{}")
+    other = ["--profile", "stand-in", "--region", "eu-west-1", "--email", "owner@example.com"]
+    done = run_with_yes(sandbox, [*other, "--month-limit-usd", "5"])
+    assert done.code == 1, done.output[-3000:]
+    assert "the IAM role relay-api" in done.output
+    assert "Type yes" not in done.output
+    assert moto.client("s3", region_name="eu-west-1").list_buckets()["Buckets"] == []
+
+
+def test_an_exported_local_endpoint_is_refused_up_front(world: tuple[Moto, Sandbox]) -> None:
+    moto, sandbox = world
+    env = {**sandbox.env, "RELAY_AWS_ENDPOINT_S3": "http://127.0.0.1:9"}
+    exported = dataclasses.replace(sandbox, env=env)
+    done = run_without_terminal(exported, ARGS)
+    assert done.code == 1
+    assert "RELAY_AWS_ENDPOINT_S3 is set" in done.output
+    assert moto.client("s3").list_buckets()["Buckets"] == []
+
+
+def test_a_state_bucket_name_taken_in_another_account_is_refused(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    elsewhere = moto.client("sts").assume_role(
+        RoleArn="arn:aws:iam::210987654321:role/elsewhere", RoleSessionName="x"
+    )["Credentials"]
+    foreign = moto.client(
+        "s3",
+        elsewhere["AccessKeyId"],
+        elsewhere["SecretAccessKey"],
+        aws_session_token=elsewhere["SessionToken"],
+    )
+    name = bucket.name_for(ACCOUNT, REGION, "relay")
+    foreign.create_bucket(Bucket=name, CreateBucketConfiguration={"LocationConstraint": REGION})
+    done = run_with_yes(sandbox, ARGS)
+    assert done.code == 1, done.output[-3000:]
+    assert "is taken" in done.output
+    assert "Type yes" not in done.output

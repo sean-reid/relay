@@ -24,6 +24,13 @@ def run_command(options: Options, stand_in: StandIn | None = None) -> int:
     except CloudError as error:
         typer.echo(str(error), err=True)
         return 1
+    except Exception as error:
+        typer.echo(
+            f"Something I didn't expect stopped me ({type(error).__name__}). "
+            "Whatever finished stays finished. Run me again and I'll carry on.",
+            err=True,
+        )
+        return 1
     except KeyboardInterrupt:
         typer.echo(
             "Interrupted. Whatever finished stays finished. Run me again and I'll carry on.",

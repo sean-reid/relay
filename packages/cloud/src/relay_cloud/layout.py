@@ -1,4 +1,4 @@
-"""Where the command keeps its files: ~/.relay/cloud/<account>-<region>/, private to the owner."""
+"""Where the command keeps its files: ~/.relay/cloud/<account>-<region>-<prefix>/, private to the owner."""
 
 import os
 import stat
@@ -19,9 +19,9 @@ class Layout:
     plugins: Path
 
     @classmethod
-    def for_target(cls, base: Path, account: str, region: str) -> "Layout":
+    def for_target(cls, base: Path, account: str, region: str, prefix: str) -> "Layout":
         cloud = base / "cloud"
-        return cls(root=cloud / f"{account}-{region}", plugins=cloud / "plugins")
+        return cls(root=cloud / f"{account}-{region}-{prefix}", plugins=cloud / "plugins")
 
     def create(self) -> None:
         for path in (self.root.parent.parent, self.root.parent, self.root, self.plugins):

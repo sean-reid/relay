@@ -18,17 +18,35 @@ CREDENTIAL_VARIABLES = (
     "AWS_SECURITY_TOKEN",
     "AWS_CREDENTIAL_EXPIRATION",
 )
-STRIPPED_PREFIXES = ("AWS_ENDPOINT_URL", "TF_VAR_", "TF_CLI_ARGS", "TF_LOG")
-STRIPPED = ("TF_WORKSPACE", "TF_DATA_DIR", "TF_REATTACH_PROVIDERS")
+ENDPOINT_PREFIXES = ("AWS_ENDPOINT_URL", "RELAY_AWS_ENDPOINT")
+STRIPPED_PREFIXES = (*ENDPOINT_PREFIXES, "TF_VAR_", "TF_CLI_ARGS", "TF_LOG")
+STRIPPED = (
+    "TF_WORKSPACE",
+    "TF_DATA_DIR",
+    "TF_REATTACH_PROVIDERS",
+    "TF_CLI_CONFIG_FILE",
+    "TF_ENCRYPTION",
+    "AWS_S3_ENDPOINT",
+    "AWS_STS_ENDPOINT",
+    "AWS_IAM_ENDPOINT",
+    "AWS_DYNAMODB_ENDPOINT",
+)
 
 
 def refuse_endpoint_variables(environ: Mapping[str, str]) -> None:
     for name in sorted(environ):
-        if name.startswith("AWS_ENDPOINT_URL"):
+        if name.startswith(ENDPOINT_PREFIXES):
             raise CloudError(
                 f"{name} is set, so AWS calls could go somewhere other than AWS. "
                 "Unset it and run the command again."
             )
+
+
+def without_aws(environ: Mapping[str, str]) -> dict[str, str]:
+    """For npm, git and the package script, which have no business with AWS."""
+    return {
+        name: value for name, value in environ.items() if not name.startswith(("AWS_", "RELAY_AWS"))
+    }
 
 
 @dataclass(frozen=True)

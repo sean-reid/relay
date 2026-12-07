@@ -178,7 +178,9 @@ def test_an_sso_role_with_a_path_is_passed_on_with_its_path(
     done = run_without_terminal(sandbox, ARGS)
     assert "no terminal to type yes in" in done.output, done.output[-2000:]
     variables = json.loads(
-        (sandbox.home / ".relay/cloud" / f"{ACCOUNT}-{REGION}" / "preview.tfvars.json").read_text()
+        (
+            sandbox.home / ".relay/cloud" / f"{ACCOUNT}-{REGION}-relay" / "preview.tfvars.json"
+        ).read_text()
     )
     assert variables["controller_principal_arn"] == role["Arn"]
     assert "/aws-reserved/sso.amazonaws.com/" in variables["controller_principal_arn"]

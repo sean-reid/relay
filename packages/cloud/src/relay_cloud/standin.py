@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from relay_cloud.errors import CloudError
 
 
-class StoppedForTestError(Exception):
+class StoppedForTestError(BaseException):
     """Raised after a named step, to leave the install as a crash there would."""
 
 

@@ -23,9 +23,12 @@ def _digest(path: Path) -> str:
     return sha.hexdigest()[:12]
 
 
-def _version(s3: Any, bucket: str, key: str) -> str | None:
+def _version(s3: Any, bucket: str, key: str, account: str) -> str | None:
     try:
-        return str(s3.head_object(Bucket=bucket, Key=key).get("VersionId") or "")
+        return str(
+            s3.head_object(Bucket=bucket, Key=key, ExpectedBucketOwner=account).get("VersionId")
+            or ""
+        )
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
             return None
@@ -38,14 +41,20 @@ def _reason(error: Exception) -> str:
     return type(error).__name__
 
 
-def upload(s3: Any, bucket: str, package: Path) -> tuple[str, str]:
+def upload(s3: Any, bucket: str, package: Path, account: str) -> tuple[str, str]:
     """The key and version id of the package, uploaded in parts unless it is already there."""
     key = f"artifacts/relay-api-{_digest(package)}.zip"
     try:
-        version = _version(s3, bucket, key)
+        version = _version(s3, bucket, key, account)
         if version is None:
-            s3.upload_file(str(package), bucket, key, Config=TRANSFER)
-            version = _version(s3, bucket, key)
+            s3.upload_file(
+                str(package),
+                bucket,
+                key,
+                Config=TRANSFER,
+                ExtraArgs={"ExpectedBucketOwner": account},
+            )
+            version = _version(s3, bucket, key, account)
     except (ClientError, BotoCoreError, OSError) as error:
         raise CloudError(
             f"I couldn't upload the API package to {bucket} ({_reason(error)}). "

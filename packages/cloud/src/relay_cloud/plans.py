@@ -1,17 +1,20 @@
 """What a saved OpenTofu plan would do, read from its JSON."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from relay_cloud.errors import CloudError
 
 SAFE = {"create", "update"}
+PACKAGE_LOCATION = ("filename", "source_code_hash", "s3_bucket", "s3_key", "s3_object_version")
+API_FUNCTION = "aws_lambda_function.api"
 
 
 @dataclass(frozen=True)
 class Plan:
     changes: dict[str, tuple[str, ...]]
     types: dict[str, str]
+    values: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def empty(self) -> bool:
@@ -28,13 +31,23 @@ class Plan:
 def summarize(shown: dict[str, Any]) -> Plan:
     changes: dict[str, tuple[str, ...]] = {}
     types: dict[str, str] = {}
+    values: dict[str, dict[str, Any]] = {}
     for item in shown.get("resource_changes", []):
+        address = item["address"]
+        if item["change"].get("importing") or item.get("previous_address"):
+            raise CloudError(
+                f"The plan imports or moves {address}, which I never do. I changed nothing. "
+                "Look at the plan with tofu by hand before going on."
+            )
         actions = tuple(item["change"]["actions"])
         if item.get("mode", "managed") != "managed" or actions in (("no-op",), ("read",)):
             continue
-        changes[item["address"]] = actions
-        types[item["address"]] = item["type"]
-    return Plan(changes, types)
+        changes[address] = actions
+        types[address] = item["type"]
+        if actions == ("update",):
+            after = item["change"].get("after") or {}
+            values[address] = {k: v for k, v in after.items() if k not in PACKAGE_LOCATION}
+    return Plan(changes, types, values)
 
 
 def refuse_removals(plan: Plan) -> None:
@@ -47,12 +60,25 @@ def refuse_removals(plan: Plan) -> None:
         )
 
 
+def refuse_unpublished(plan: Plan) -> None:
+    """A change to the API function's settings reaches the live alias only after a republish."""
+    if API_FUNCTION in plan.of("update"):
+        raise CloudError(
+            "That change updates the API function's settings, and the API serves them only after "
+            "a new version is published, which I don't do yet. I changed nothing. To make it, "
+            "apply it with tofu yourself and then run: uv run python scripts/deploy_api.py "
+            "--republish --function NAME --check-url API_URL/health"
+        )
+
+
 def differences(preview: Plan, real: Plan) -> list[str]:
     lines = []
     for address in sorted(set(preview.changes) | set(real.changes)):
         before, after = preview.changes.get(address), real.changes.get(address)
         if before != after:
             lines.append(f"{address}: previewed {before or 'nothing'}, now {after or 'nothing'}")
+        elif preview.values.get(address) != real.values.get(address):
+            lines.append(f"{address}: the values it would set differ from the preview")
     return lines
 
 

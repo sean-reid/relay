@@ -4,12 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from relay_cloud import envfile, existing, identity, plans, prompts, screen, tools
-from relay_cloud.aws import Connection, refuse_endpoint_variables
+from relay_cloud import costs, envfile, existing, identity, plans, prompts, screen, tools
+from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.layout import Layout
 from relay_cloud.settings import Settings
 from relay_cloud.standin import StandIn
+from relay_cloud.tofu import Tofu, prepare, provider_override
+from repo_fixture import Repo, isolated_git
 
 PLAN = {
     "resource_changes": [
@@ -176,7 +178,7 @@ def test_the_dashboard_script_never_sees_the_general_endpoint_variable() -> None
 
 
 def test_the_layout_is_private_and_leaves_programs_alone(tmp_path: Path) -> None:
-    layout = Layout.for_target(tmp_path / ".relay", "123456789012", "us-west-2")
+    layout = Layout.for_target(tmp_path / ".relay", "123456789012", "us-west-2", "relay")
     layout.create()
     inner = layout.directory("platform")
     plain, program = inner / "state", inner / "tofu-provider"
@@ -250,14 +252,17 @@ def test_the_screen_lists_groups_without_inventing_prices() -> None:
             user_missing=True,
         )
     )
-    assert "Dashboard: a CloudFront site and the bucket behind it (1 resources)" in text
+    assert "Dashboard: a CloudFront site and the bucket behind it (1 resource)" in text
     assert "Data: " in text
     assert "API: " in text
     assert "nothing in this plan bills by the hour" in text
-    assert "no confirmed prices" in text
+    assert "no confirmed prices" not in text
     assert "$" not in text.split("Month limit")[0]
     assert "Month limit on model spend: $5" in text
-    assert "Nothing has been changed so far." in text
+    assert "Nothing has been changed in AWS so far." in text
+    assert "upload 12 files" in text
+    assert "a temporary password from Cognito" in text
+    assert "SNS subscription" not in text
 
 
 def test_an_env_file_that_is_not_there_is_written_private(tmp_path: Path) -> None:
@@ -316,3 +321,171 @@ def test_a_question_with_a_default_takes_it_when_there_is_no_terminal_to_ask() -
         "Limit", "--month-limit-usd", prompts.MONEY, "a number", given=None, default="5"
     )
     assert answer == "5"
+
+
+def _entry(address: str, type_: str, actions: list[str], **change: object) -> dict[str, object]:
+    return {
+        "address": address,
+        "type": type_,
+        "mode": "managed",
+        "change": {"actions": actions, **change},
+    }
+
+
+def test_a_plan_that_imports_or_moves_is_refused() -> None:
+    importing = {
+        "resource_changes": [_entry("aws_sns_topic.a", "t", ["no-op"], importing={"id": "x"})]
+    }
+    with pytest.raises(CloudError, match=r"imports or moves aws_sns_topic\.a"):
+        plans.summarize(importing)
+    moved = _entry("aws_sns_topic.b", "t", ["no-op"])
+    moved["previous_address"] = "aws_sns_topic.old"
+    with pytest.raises(CloudError, match=r"imports or moves aws_sns_topic\.b"):
+        plans.summarize({"resource_changes": [moved]})
+
+
+def test_an_update_is_compared_by_the_values_it_would_set_but_not_the_package_location() -> None:
+    def plan(**after: object) -> plans.Plan:
+        entry = _entry("aws_lambda_function.api", "aws_lambda_function", ["update"], after=after)
+        return plans.summarize({"resource_changes": [entry]})
+
+    base = {"memory_size": 512, "filename": "/a/relay-api.zip", "s3_key": None}
+    same = {"memory_size": 512, "filename": None, "s3_key": "artifacts/x.zip"}
+    plans.require_same(plan(**base), plan(**same))
+    with pytest.raises(CloudError, match="values it would set differ"):
+        plans.require_same(plan(**base), plan(**{**same, "memory_size": 1024}))
+
+
+def test_a_change_to_the_api_functions_settings_is_not_made_without_a_republish() -> None:
+    api = plans.summarize(
+        {"resource_changes": [_entry("aws_lambda_function.api", "aws_lambda_function", ["update"])]}
+    )
+    with pytest.raises(CloudError, match=r"deploy_api\.py --republish"):
+        plans.refuse_unpublished(api)
+    other = plans.summarize(
+        {"resource_changes": [_entry("aws_s3_bucket.dashboard", "b", ["update"])]}
+    )
+    plans.refuse_unpublished(other)
+
+
+class _Pages:
+    def __init__(self, pages: list[dict[str, object]]) -> None:
+        self.pages = pages
+        self.calls: list[dict[str, object]] = []
+
+    def get_parameters_by_path(self, **options: object) -> dict[str, object]:
+        self.calls.append(options)
+        return self.pages[len(self.calls) - 1]
+
+
+def test_an_empty_page_with_a_next_token_does_not_end_the_look() -> None:
+    ssm = _Pages([{"Parameters": [], "NextToken": "t1"}, {"Parameters": [{"Name": "/relay/a"}]}])
+    assert existing._parameters(ssm) == ["/relay/a"]
+    assert ssm.calls[1]["NextToken"] == "t1"
+    assert existing._parameters(_Pages([{"Parameters": []}])) == []
+
+
+def test_what_a_stopped_run_left_behind_is_named_and_not_called_someone_elses() -> None:
+    ours = made_here()
+    found = existing.Found(function="relay-api", role="relay-api")
+    state = '{"resources": [{"name": "relay-api"}]}'
+    existing.refuse_if_not_ours(found, ours, state, TARGET)
+    only_a_role = existing.Found(role="relay-api")
+    with pytest.raises(
+        CloudError, match=r"earlier run of this command was stopped.*relay-api"
+    ) as raised:
+        existing.refuse_if_not_ours(only_a_role, ours, '{"resources": []}', TARGET)
+    assert "didn't make" not in str(raised.value)
+    assert "won't adopt or delete" in str(raised.value)
+
+
+def test_an_endpoint_variable_of_either_family_is_refused_and_stripped() -> None:
+    with pytest.raises(CloudError, match="RELAY_AWS_ENDPOINT_S3 is set"):
+        refuse_endpoint_variables({"RELAY_AWS_ENDPOINT_S3": "http://127.0.0.1:1"})
+    environ = {
+        "PATH": "/bin",
+        "RELAY_AWS_ENDPOINT_S3": "http://127.0.0.1:1",
+        "TF_CLI_CONFIG_FILE": "/x",
+        "TF_ENCRYPTION": "x",
+        "AWS_S3_ENDPOINT": "x",
+        "AWS_STS_ENDPOINT": "x",
+        "AWS_IAM_ENDPOINT": "x",
+        "AWS_DYNAMODB_ENDPOINT": "x",
+    }
+    for env in (
+        Connection("p", "us-west-2").tofu_env(environ),
+        Connection("p", "us-west-2").dashboard_env(environ),
+    ):
+        leaked = [n for n in env if n in environ and n != "PATH"]
+        assert leaked == []
+
+
+def test_npm_git_and_the_package_script_get_no_aws_variable() -> None:
+    plain = without_aws(
+        {
+            "PATH": "/bin",
+            "AWS_PROFILE": "p",
+            "AWS_REGION": "r",
+            "RELAY_AWS_ENDPOINT_S3": "x",
+            "HOME": "/h",
+        }
+    )
+    assert plain == {"PATH": "/bin", "HOME": "/h"}
+
+
+def test_the_costs_state_no_prices() -> None:
+    plan = plans.summarize(
+        {"resource_changes": [_entry("aws_instance.w", "aws_instance", ["create"])]}
+    )
+    assert costs.cost_lines([plan])[0].startswith("While idle: an EC2 machine bill")
+    assert not hasattr(costs, "PRICES")
+
+
+def test_the_lock_message_gives_a_command_that_runs_as_typed(tmp_path: Path) -> None:
+    runner = Tofu(
+        workdir=tmp_path / "my dir" / "platform",
+        data_dir=tmp_path / "my dir" / "data-platform",
+        env={"AWS_PROFILE": "work", "AWS_REGION": "us-west-2"},
+        say=print,
+    )
+    text = "Error: Error acquiring the state lock\n\nLock Info:\n  ID:        3f2a-11\n  Path: x\n"
+    message = str(runner._failure("applying", text))
+    assert "tofu -chdir='" in message
+    assert "my dir/platform' force-unlock 3f2a-11" in message
+    assert "TF_DATA_DIR='" in message
+    assert "AWS_PROFILE=work" in message
+
+
+def test_a_new_account_that_cloudfront_has_not_verified_gets_a_plain_hint(tmp_path: Path) -> None:
+    runner = Tofu(tmp_path, tmp_path, {}, print)
+    text = "Error: creating CloudFront Distribution: AccessDenied: Your account must be verified before you can add new CloudFront resources."
+    message = str(runner._failure("applying the plan", text))
+    assert "Ask AWS Support" in message
+    assert "stays" in message
+    assert "run me again" in message
+
+
+def test_the_provider_override_pins_the_account_on_every_aws_provider() -> None:
+    text = provider_override("123456789012", None, ("us_east_1",))
+    assert text.count('allowed_account_ids = ["123456789012"]') == 2
+    assert 'alias = "us_east_1"' in text
+
+
+def test_only_tracked_files_are_copied_into_the_private_infra_directory(tmp_path: Path) -> None:
+    with isolated_git(tmp_path / "git-home"):
+        (tmp_path / "git-home").mkdir()
+        repo = Repo(tmp_path / "work")
+        repo.root.mkdir()
+        repo.git("init", "--quiet")
+        repo.write(
+            "infra/platform/main.tf", 'provider "aws" {\n}\nprovider "aws" {\n  alias = "east"\n}\n'
+        )
+        repo.commit("first")
+        repo.write("infra/platform/scratch.tf", "untracked\n")
+        repo.write("infra/platform/stray_override.tf", "untracked\n")
+        target = tmp_path / "private"
+        prepare(repo.root, "infra/platform", target, "123456789012", None)
+        names = sorted(path.name for path in target.iterdir())
+        assert names == ["main.tf", "relay_cloud_provider_override.tf"]
+        override = (target / "relay_cloud_provider_override.tf").read_text()
+        assert 'alias = "east"' in override
