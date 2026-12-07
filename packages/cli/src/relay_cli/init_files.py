@@ -46,15 +46,23 @@ def is_python_project(paths: frozenset[str]) -> bool:
     return any(marker in paths for marker in PYTHON_MARKERS)
 
 
+def looks_python(paths: frozenset[str]) -> bool:
+    """Whether the commit has a Python marker at its root or any .py file."""
+    return is_python_project(paths) or any(path.endswith(".py") for path in paths)
+
+
 def default_protected(paths: frozenset[str]) -> tuple[str, ...]:
     """The test and configuration paths that decide how Python tests run. pytest reads the files
     only it uses, and conftest.py, in the directory of each path it is given and above it, so
-    those are covered at any depth; pyproject.toml, tox.ini and setup.cfg are covered at the root.
-    All are covered whether or not the commit has them, so a task cannot add one."""
+    those are covered at any depth. pyproject.toml, tox.ini and setup.cfg are covered at the root
+    and in each directory the commit has one, since pytest takes the nearest. All of these are
+    covered in a Python project whether or not the commit has them, so a task cannot add one."""
     found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
-    if is_python_project(paths) or any(path.endswith(".py") for path in paths):
+    if looks_python(paths):
         found += [f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES)]
-        found += SHARED_CONFIG_FILES
+        for name in SHARED_CONFIG_FILES:
+            nested = sorted(path for path in paths if path.endswith(f"/{name}"))
+            found += [name, *nested]
     return tuple(found)
 
 

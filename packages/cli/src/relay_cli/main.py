@@ -99,12 +99,14 @@ def init_handoff(
 ) -> None:
     """Write a handoff directory from a spec. Reads the checkout, writes only into --out.
 
-    A check outside a Go, Rust or TypeScript task without protected_paths gets the tests and
-    Python config files the commit has when it holds out files or the project is Python; init
-    prints a warning when it does. The Python markers are read at the repository root only. The defaults are conftest.py and
-    the pytest.ini, .pytest.ini, pytest.toml and .pytest.toml files at any depth, pyproject.toml,
-    tox.ini and setup.cfg at the root, and tests/** when the commit has it, whether or not the
-    commit has the files.
+    A check outside a Go, Rust or TypeScript task without protected_paths gets Python defaults
+    when it holds out files, or when the commit has a root pyproject.toml, setup.py, setup.cfg,
+    pytest.ini, .pytest.ini, pytest.toml, .pytest.toml or tox.ini, or any .py file. The defaults
+    are tests/** when the commit has a tests directory, and in a Python commit, whether or not
+    it has them: conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth;
+    pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one. init
+    prints a warning for a task that may write one of them, and refuses a task whose every
+    writable path is covered; give the check protected_paths to change that.
 
     A documentation task with a document block (path, sections, word bounds, optionally a claims
     map and its sources) runs in generic@1 and gets one relay-doc check for each.
