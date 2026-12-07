@@ -1,0 +1,137 @@
+"""The block `module` prints: the providers, the module call and the outputs `finish` reads.
+
+It is made from the record alone, so it is the same every time, and holds no secret.
+"""
+
+import json
+from typing import Any
+
+from relay_cloud.module_record import Record
+from relay_cloud.prices import Worker
+from relay_cloud.release import REPOSITORY
+from relay_cloud.run import platform_values
+
+FINISH_OUTPUTS = (
+    "api_url",
+    "auth_url",
+    "issuer_url",
+    "cli_env",
+    "dashboard_url",
+    "dashboard_bucket",
+    "dashboard_distribution_id",
+    "user_pool_id",
+    "dashboard_client_id",
+    "cli_client_id",
+    "api_function_name",
+    "table_name",
+    "github_token_function_name",
+    "lifecycle_function_name",
+    "worker_instance_id",
+    "worker_data_volume_id",
+    "worker_zone",
+    "worker_ssm_parameters",
+)
+OPTIONAL = (
+    "  # The worker's own network is made unless you give it one:",
+    '  # worker_network = { subnet_id = "subnet-...", security_group_id = "sg-..." }',
+    '  # tags = { team = "..." }',
+    '  # permissions_boundary_arn = "arn:aws:iam::...:policy/..."',
+    '  # alarm_topic = { arn = "arn:aws:sns:...:..." }',
+)
+
+
+def source(release: str) -> str:
+    return f"git::https://github.com/{REPOSITORY}.git//infra/relay?ref={release}"
+
+
+class Reference(str):
+    """An expression, printed as it is."""
+
+
+def _text(value: str) -> str:
+    return json.dumps(value).replace("${", "$${").replace("%{", "%%{")
+
+
+def _value(value: Any, indent: str) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, Reference):
+        return str(value)
+    if isinstance(value, str):
+        return _text(value)
+    inner = indent + "  "
+    return "{\n" + _rows(value, inner) + f"\n{indent}}}"
+
+
+def _rows(values: dict[str, Any], indent: str) -> str:
+    """One `key = value` per line. A value that spans lines ends the group of lines above it, as
+    `tofu fmt` aligns them: each group to its own longest name."""
+    out: list[str] = []
+    group: list[tuple[str, str]] = []
+
+    def flush() -> None:
+        width = max((len(key) for key, _ in group), default=0)
+        out.extend(f"{indent}{key.ljust(width)} = {text}" for key, text in group)
+        group.clear()
+
+    for key, item in values.items():
+        text = _value(item, indent)
+        if "\n" in text:
+            flush()
+            out.append(f"{indent}{key} = {text}")
+        else:
+            group.append((key, text))
+    flush()
+    return "\n".join(out)
+
+
+def render(record: Record) -> str:
+    worker = Worker(record.release, record.zone)
+    values = platform_values(
+        region=record.region,
+        prefix=record.name_prefix,
+        email=record.owner_email,
+        principal_arn=record.controller_principal_arn,
+        month_limit=record.month_limit_usd,
+        worker=worker,
+        artifact=record.api_artifact,
+        broker=record.broker_artifact,
+    )
+    del values["region"]
+    arguments = _rows(values, "  ")
+    outputs = _rows({name: Reference(f"module.relay.{name}") for name in FINISH_OUTPUTS}, "    ")
+    return f"""# Apply this as usual, then run `uv run relay-cloud finish`.
+# An account and region hold one relay. The worker's data volume is protected from destroy
+# only while this module block exists.
+
+provider "aws" {{
+  region = {_text(record.region)}
+}}
+
+provider "aws" {{
+  alias  = "us_east_1"
+  region = "us-east-1"
+}}
+
+module "relay" {{
+  source = {_text(source(record.release))}
+
+  providers = {{
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }}
+
+{arguments}
+
+{chr(10).join(OPTIONAL)}
+}}
+
+output "relay" {{
+  description = "What `relay-cloud finish` reads."
+  value = {{
+{outputs}
+  }}
+}}
+"""

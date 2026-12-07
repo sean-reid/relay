@@ -1,6 +1,6 @@
 """The relay-cloud command with a stand-in endpoint, for the tests. Nothing ships this file.
 
-    python stand_in_main.py ENDPOINT STOP_AFTER|- up|status [--email ...] [--region ...]
+    python stand_in_main.py ENDPOINT STOP_AFTER|- up|module|status [--email ...] [--region ...]
 
 It runs the same `run_command` as the installed script, with a StandIn that only accepts a
 loopback address, and it works on the checkout it sits in, uncommitted changes allowed.
@@ -14,8 +14,9 @@ from pathlib import Path
 import typer
 
 from relay_cloud.github_step import AppOptions
-from relay_cloud.main import run_command, run_status
+from relay_cloud.main import run_command, run_module, run_status
 from relay_cloud.standin import StandIn, StoppedForTestError
+from relay_cloud.module_step import ModuleOptions
 from relay_cloud.status import StatusOptions
 from relay_cloud.steps import Options
 
@@ -84,6 +85,29 @@ def main(argv: list[str]) -> int:
             ),
         )
         stopped(lambda: run_command(options, stand_in()))
+
+    @app.command()
+    def module(
+        profile: str | None = None,
+        region: str | None = None,
+        email: str | None = None,
+        name_prefix: str = "relay",
+        month_limit_usd: str | None = None,
+        provider_key_env: str | None = None,
+        replace_provider_key: bool = False,
+        out: Path | None = None,
+    ) -> None:
+        options = ModuleOptions(
+            profile=profile,
+            region=region,
+            email=email,
+            name_prefix=name_prefix,
+            month_limit_usd=month_limit_usd,
+            provider_key_env=provider_key_env or os.environ.get("RELAY_TEST_KEY_ENV"),
+            replace_provider_key=replace_provider_key,
+            out=out,
+        )
+        stopped(lambda: run_module(options, stand_in()))
 
     @app.command()
     def status(

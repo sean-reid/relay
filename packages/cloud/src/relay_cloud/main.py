@@ -8,6 +8,7 @@ import typer
 
 from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.github_step import AppOptions
+from relay_cloud.module_step import ModuleOptions, module
 from relay_cloud.prompts import warn
 from relay_cloud.standin import StandIn
 from relay_cloud.status import StatusOptions, status
@@ -45,6 +46,10 @@ UP_CARRY_ON = "Whatever finished stays finished. Run me again and I'll carry on.
 
 def run_command(options: Options, stand_in: StandIn | None = None) -> int:
     return _guarded(lambda: up(options, stand_in=stand_in), UP_CARRY_ON)
+
+
+def run_module(options: ModuleOptions, stand_in: StandIn | None = None) -> int:
+    return _guarded(lambda: module(options, stand_in=stand_in), UP_CARRY_ON)
 
 
 def run_status(options: StatusOptions, stand_in: StandIn | None = None) -> int:
@@ -161,3 +166,49 @@ def status_command(
     AWS could not be read well enough to tell.
     """
     raise typer.Exit(run_status(StatusOptions(profile, region, name_prefix)))
+
+
+@app.command("module", hidden=True)
+def module_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    email: Annotated[
+        str | None, typer.Option(help="Your email address, for the login and notices.")
+    ] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix for every resource name.")] = "relay",
+    month_limit_usd: Annotated[
+        str | None, typer.Option(help="Monthly limit on model spend, in USD.")
+    ] = None,
+    provider_key_env: Annotated[
+        str | None,
+        typer.Option(
+            help="Name of an environment variable that holds the model provider's API key. "
+            "Without it I ask at a terminal, with the typing hidden."
+        ),
+    ] = None,
+    replace_provider_key: Annotated[
+        bool, typer.Option(help="Replace the provider key that is already stored.")
+    ] = False,
+    out: Annotated[
+        Path | None, typer.Option(help="Write the block to this file. It must not exist.")
+    ] = None,
+) -> None:
+    """Get a module block for your own Terraform or OpenTofu stack.
+
+    It asks what `up` asks and makes the same checks, then stores the provider key, uploads the
+    packages to a versioned state bucket, and prints a block to paste into your stack. It looks
+    first, shows what it would create and what it costs, and changes nothing until you type yes at
+    a terminal. Run it again and it prints the same block. Apply the block as usual, then run
+    `relay-cloud finish`.
+    """
+    options = ModuleOptions(
+        profile=profile,
+        region=region,
+        email=email,
+        name_prefix=name_prefix,
+        month_limit_usd=month_limit_usd,
+        provider_key_env=provider_key_env,
+        replace_provider_key=replace_provider_key,
+        out=out,
+    )
+    raise typer.Exit(run_module(options))

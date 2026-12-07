@@ -1,0 +1,320 @@
+"""`module`: what the owner of their own Terraform or OpenTofu stack needs before the relay module
+can be applied there. It makes the state bucket `up` makes, stores the provider key, uploads the
+two packages to the bucket, and prints the module block with the inputs filled in.
+
+Nothing in AWS changes before the owner types yes. Run again, it only reads and prints the same
+block."""
+
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from relay_cloud import (
+    artifacts,
+    bucket,
+    build,
+    checkout,
+    existing,
+    identity,
+    module_block,
+    module_record,
+    preview,
+    prompts,
+    provider_key,
+    settings,
+    signals,
+    tools,
+    worker_screen,
+    worker_step,
+)
+from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
+from relay_cloud.costs import cost_lines
+from relay_cloud.errors import CloudError
+from relay_cloud.layout import Layout, home_directory
+from relay_cloud.module_record import Record
+from relay_cloud.plans import Plan
+from relay_cloud.prices import Worker
+from relay_cloud.prompts import say
+from relay_cloud.run import Run
+from relay_cloud.standin import StandIn
+from relay_cloud.steps import (
+    Options,
+    _answers,
+    _prefix,
+    _recheck,
+    _region,
+    _settle_bucket,
+    _stop,
+    without_variable,
+)
+from relay_cloud.worker_screen import KEY_KEEP, KEY_REPLACE, KEY_STORE, WorkerFacts
+
+ALARM, BUDGET = "aws_cloudwatch_metric_alarm", "aws_budgets_budget"
+
+
+@dataclass(frozen=True)
+class ModuleOptions(Options):
+    out: Path | None = None
+
+
+@dataclass(frozen=True)
+class Work:
+    """What this run would change. With none of it, the run only reads and prints."""
+
+    bucket_plan: Plan | None
+    saved: Path | None
+    left: list[str]
+    upload: tuple[Path, Path] | None
+    key: str
+
+
+def module(
+    options: ModuleOptions,
+    *,
+    stand_in: StandIn | None = None,
+    environ: Mapping[str, str] | None = None,
+    base: Path | None = None,
+) -> int:
+    environ = os.environ if environ is None else environ
+    previous = os.umask(0o077)
+    try:
+        with signals.ending_on_hangup():
+            return _module(options, stand_in, environ, base or home_directory())
+    finally:
+        os.umask(previous)
+
+
+def _require_new(
+    found: existing.Found, record: Record | None, made_by_up: bool, target: tuple[str, str, str]
+) -> None:
+    if made_by_up:
+        raise CloudError(
+            f"Account {target[0]} already holds a relay that `up` set up under the prefix "
+            f"{target[2]}. I changed nothing. Use `up` to keep it up to date, or another "
+            "--name-prefix for one in your own stack."
+        )
+    if record is None:
+        existing.refuse_if_not_ours(found, None, None, target)
+
+
+def _same_answers(options: ModuleOptions, record: Record) -> None:
+    for flag, given, held in (
+        ("--email", options.email, record.owner_email),
+        ("--month-limit-usd", options.month_limit_usd, record.month_limit_usd),
+    ):
+        if given is not None and given != held:
+            raise CloudError(
+                f"{flag} {given} is not what the block was made with ({held}). I changed nothing. "
+                f"To start over, remove {module_record.KEY} from the state bucket."
+            )
+
+
+def _module_plan(root: Path) -> Plan:
+    """The alarms and the budget the module makes with a worker, counted from its own files, for
+    the lines of the screen that depend on them."""
+    text = "".join(p.read_text() for p in (root / "infra" / "relay").glob("worker*.tf"))
+    types = {
+        f"{kind}.{n}": kind
+        for kind in (ALARM, BUDGET)
+        for n in range(len(re.findall(rf'^resource "{kind}"', text, re.MULTILINE)))
+    }
+    return Plan({}, types)
+
+
+def _megabytes(path: Path) -> str:
+    return f"{path.stat().st_size / 1048576:.1f} MB"
+
+
+def _screen(
+    run: Run, who: identity.Identity, profile: str | None, work: Work, facts: WorkerFacts
+) -> str:
+    plan = _module_plan(run.root)
+    lines = [
+        "",
+        f"Account {run.account}, region {run.region}, using {profile or 'the default credentials'} "
+        f"({who.caller_arn}).",
+        "",
+        "I will make these changes, which are everything this command does in AWS:",
+    ]
+    if work.bucket_plan is not None and not work.bucket_plan.empty:
+        lines.append(
+            f"  State bucket: {run.bucket}, versioned, encrypted and private (1 to create). "
+            "It holds the packages below and the record of your answers."
+        )
+    else:
+        lines.append(f"  State bucket: {run.bucket} is already there, and I keep to it.")
+    if work.upload is not None:
+        package, broker = work.upload
+        lines += [
+            f"  API package: upload it ({_megabytes(package)}) to the bucket, in parts.",
+            f"  Token function package: upload it ({_megabytes(broker)}) the same way.",
+            f"  Record: save your answers, with no secret, as {module_record.KEY} in the bucket "
+            f"and as {run.layout.root / module_record.LOCAL}.",
+        ]
+    lines += worker_screen.lines(facts, wait=False)
+    lines += [
+        "",
+        "The bucket and the packages stay after the module is applied, and nothing removes them. "
+        "The functions are made from those objects, and the bucket is yours to delete when you "
+        "take relay out.",
+        "",
+        "Cost, of this command and of the block when you apply it:",
+        *[f"  {line}" for line in costs_of(work, plan, facts, run.region)],
+        "",
+        *worker_screen.limits(run.email, run.month_limit, plan, kept=False),
+        "",
+        "Nothing has been changed in AWS so far.",
+    ]
+    return "\n".join(lines)
+
+
+def costs_of(work: Work, plan: Plan, facts: WorkerFacts, region: str) -> list[str]:
+    plans = [p for p in (work.bucket_plan, plan) if p is not None]
+    return [
+        *cost_lines(plans, frozenset(worker_screen.MACHINE_TYPES)),
+        *worker_screen.cost(facts, plan, region),
+    ]
+
+
+def _write_block(record: Record, out: Path | None) -> None:
+    text = module_block.render(record)
+    if out is None:
+        say("")
+        say("Paste this into your Terraform or OpenTofu stack:")
+        say("")
+        say(text)
+        say("Apply it as usual, then run: uv run relay-cloud finish")
+        return
+    try:
+        with out.open("x") as handle:
+            handle.write(text)
+    except FileExistsError:
+        raise CloudError(f"{out} already exists, and I never overwrite a file.") from None
+    except OSError as error:
+        raise CloudError(f"I couldn't write {out}: {error.strerror}.") from None
+    say(f"Wrote the block to {out}. Paste it into your stack and apply it as usual,")
+    say("then run: uv run relay-cloud finish")
+
+
+def _module(
+    options: ModuleOptions, stand_in: StandIn | None, given: Mapping[str, str], base: Path
+) -> int:
+    refuse_endpoint_variables(given)
+    if options.out is not None and options.out.exists():
+        raise CloudError(f"{options.out} already exists, and I never overwrite a file.")
+    environ = without_variable(given, options.provider_key_env)
+    plain = without_aws(environ)
+    tools.require(plain)
+    root = checkout.find()
+    tools.check_tofu(root, plain)
+    if not (stand_in and stand_in.allow_dirty_checkout):
+        checkout.require_clean(root, plain)
+    prefix = _prefix(options)
+    connection = Connection(options.profile, _region(options, environ), stand_in)
+    who = identity.resolve(connection)
+    s3 = connection.client("s3")
+    name = bucket.name_for(who.account, connection.region, prefix)
+    state = bucket.inspect(s3, name, who.account)
+    layout = Layout.for_target(base, who.account, connection.region, prefix)
+    layout.create()
+    resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
+    if not resuming:
+        bucket.require_safe(state)
+    record = module_record.read(s3, name, who.account) if state.exists else None
+    made_by_up = state.exists and settings.read(s3, name, who.account) is not None
+    found = existing.look(connection, prefix)
+    _require_new(found, record, made_by_up, (who.account, connection.region, prefix))
+    if record is not None:
+        _same_answers(options, record)
+        email, limit = record.owner_email, record.month_limit_usd
+        chosen = worker_step.Chosen(Worker(record.release, record.zone), False, record.release)
+    else:
+        email, limit = _answers(options, None)
+        chosen = worker_step.choose(connection, root, plain, None, None, stand_in)
+    secret, there = provider_key.obtain(
+        connection.client("ssm"),
+        variable=options.provider_key_env,
+        replace=options.replace_provider_key,
+        environ=given,
+    )
+    mode = KEY_KEEP if secret is None else KEY_REPLACE if there else KEY_STORE
+    run = Run(
+        root, base, connection, who, layout, environ, prefix, email, limit, name, chosen.worker
+    )
+    if record is not None and secret is None and state.exists:
+        bucket.require_safe(state)
+        _write_block(record, options.out)
+        return 0
+    packages = _packages(root, plain, stand_in) if record is None else None
+    bucket_plan: Plan | None = None
+    saved: Path | None = None
+    left: list[str] = []
+    if preview.bootstrap_needed(run, state):
+        bucket_plan, saved, left = preview.plan_bootstrap(run)
+    work = Work(bucket_plan, saved, left, packages, mode)
+    facts = WorkerFacts(chosen.worker, False, chosen.head, mode, chosen.quota, chosen.in_use)
+    say(_screen(run, who, options.profile or given.get("AWS_PROFILE"), work, facts))
+    if not prompts.confirm():
+        say("You didn't type yes, so I changed nothing.")
+        return 1
+    _recheck(run)
+    if bucket_plan is not None:
+        _settle_bucket(run, saved, bucket_plan, left)
+    _stop(run, "bucket")
+    made = _upload_and_record(run, s3, packages, record, chosen)
+    _stop(run, "record")
+    _recheck(run)
+    worker_step.store_key(run, secret, replace=mode == KEY_REPLACE)
+    _stop(run, "secrets")
+    run.layout.harden()
+    _write_block(made, options.out)
+    return 0
+
+
+def _upload_and_record(
+    run: Run,
+    s3: Any,
+    packages: tuple[Path, Path] | None,
+    record: Record | None,
+    chosen: worker_step.Chosen,
+) -> Record:
+    if record is not None or packages is None:
+        assert record is not None
+        return record
+    package, broker = packages
+    say("Uploading the API package and the token function's package.")
+    key, version = artifacts.upload(s3, run.bucket, package, run.account)
+    broker_key, broker_version = artifacts.upload(
+        s3, run.bucket, broker, run.account, name="relay-broker"
+    )
+    _stop(run, "packages")
+    made = Record(
+        account=run.account,
+        region=run.region,
+        name_prefix=run.prefix,
+        owner_email=run.email,
+        month_limit_usd=run.month_limit,
+        controller_principal_arn=run.identity.principal_arn,
+        state_bucket=run.bucket,
+        release=chosen.worker.release,
+        zone=chosen.worker.zone,
+        api_artifact={"s3_bucket": run.bucket, "s3_key": key, "s3_object_version": version},
+        broker_artifact={
+            "s3_bucket": run.bucket,
+            "s3_key": broker_key,
+            "s3_object_version": broker_version,
+        },
+    )
+    module_record.write(s3, made, run.layout.root)
+    return made
+
+
+def _packages(root: Path, plain: Mapping[str, str], stand_in: StandIn | None) -> tuple[Path, Path]:
+    say("Building the API package and the token function's package. This changes nothing in AWS.")
+    reuse = bool(stand_in and stand_in.reuse_build)
+    return build.package_api(root, plain, reuse=reuse), build.package_broker(
+        root, plain, reuse=reuse
+    )
