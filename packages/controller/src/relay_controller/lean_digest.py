@@ -82,6 +82,13 @@ class Observed:
             "image": None,
         }
 
+    def copy(self) -> "Observed":
+        return Observed(
+            dict(self.files),
+            {step: dict(found) for step, found in self.steps.items()},
+            self.unaccounted,
+        )
+
     def ran(self, step: str, image: str | None) -> None:
         self.steps[step]["image"] = image
 

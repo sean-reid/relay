@@ -28,6 +28,7 @@ from relay_controller import (
     lean_steps,
     sandbox_tree,
 )
+from relay_controller.check_result import Executed
 from relay_controller.container import DockerSandbox, SandboxError
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.container_start import Finished
@@ -534,6 +535,72 @@ def test_the_digest_is_none_unless_every_expected_file_was_staged() -> None:
     assert digest_observed(observed) is None
 
 
+class Imaged(FakeSandbox):
+    def image_id(self) -> str | None:
+        return IMAGE_A
+
+
+def run_deciding(tmp_path: Path, decide: Any) -> tuple[Imaged, dict[str, Any]]:
+    sandbox = Imaged(
+        built(image=IMAGE_A), Script(writes={"verdict.txt": GOOD.encode()}, image=IMAGE_A)
+    )
+    root = Path(tempfile.mkdtemp(dir=tmp_path))
+    tree = root / "tree"
+    write(tree, {"Proofs/A.lean": PROOF})
+    trusted = root / "trusted.lean"
+    trusted.write_text(STATEMENT)
+    logs = {item.id: root / f"{item.id}.log" for item in ALL_FOUR}
+    found = lean_container.LeanContainers(sandbox).run(  # type: ignore[arg-type]
+        make_plan(), ALL_FOUR, tree, trusted, logs, decide
+    )
+    return sandbox, found
+
+
+def test_the_digest_asked_for_before_the_run_is_the_one_the_run_records(tmp_path: Path) -> None:
+    asked: list[str | None] = []
+
+    def decide(digest: str | None) -> None:
+        asked.append(digest)
+
+    sandbox, found = run_deciding(tmp_path, decide)
+    assert len(sandbox.calls) == 2
+    (before,) = asked
+    assert before is not None
+    assert {done.digest for done in found.values()} == {before}
+
+
+def test_the_run_after_a_refusal_mounts_the_copies_staged_for_the_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = []
+    for name in ("_stage_trusted", "_stage_candidate"):
+        real = getattr(lean_container, name)
+
+        def counted(*args: Any, real: Any = real, name: str = name) -> Any:
+            staged.append(name)
+            return real(*args)
+
+        monkeypatch.setattr(lean_container, name, counted)
+    run_deciding(tmp_path, lambda digest: None)
+    assert staged == ["_stage_trusted", "_stage_candidate"]
+
+
+def test_results_that_stand_start_no_container_and_write_no_log(tmp_path: Path) -> None:
+    standing = {item.id: Executed(CheckOutcome.PASSED, 0, "kept") for item in ALL_FOUR}
+    sandbox, found = run_deciding(tmp_path, lambda digest: standing)
+    assert sandbox.calls == []
+    assert found == standing
+
+
+def test_a_decision_that_fails_runs_the_containers(tmp_path: Path) -> None:
+    def broken(digest: str | None) -> None:
+        raise RuntimeError("no")
+
+    sandbox, found = run_deciding(tmp_path, broken)
+    assert len(sandbox.calls) == 2
+    assert {done.outcome for done in found.values()} == {CheckOutcome.PASSED}
+
+
 def test_records_stored_without_a_digest_still_load() -> None:
     old = (
         '{"check_id":"a-build","version":1,"adapter":"lean_build","outcome":"passed",'
@@ -698,7 +765,7 @@ PINNED_MODULES = (
     sandbox_tree,
 )
 PINNED_FUNCTIONS = (docker, module_path, held_landing)
-SOURCES_PINNED = {1: "c65ee4e2143fb34f9e44f95c8cf234b8f4540c05b675f8f38cf41340c988c81d"}
+SOURCES_PINNED = {1: "768140b1c76e28cda8d7be6ee22dea9515b891f1771e449426a5a278afc80afa"}
 
 
 def _sources() -> str:

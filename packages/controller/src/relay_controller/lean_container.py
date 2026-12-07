@@ -7,7 +7,8 @@ import hashlib
 import json
 import shutil
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from relay_controller.check_result import SIGNALS, Executed, limit_line, sandbox_failed_line
@@ -195,6 +196,74 @@ def _write_export_log(root: Path, out: Path, size: int | None) -> None:
     (root / EXPORT_LOG).write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
 
 
+@dataclass
+class Prepared:
+    """A group's inputs as staged under `root`: what the containers will mount, and the record
+    of how each file was read. `blame` is the build's end when staging found the candidate at
+    fault, and then no container runs."""
+
+    plan: Plan
+    trusted: Path
+    root: Path
+    observed: Observed
+    proof: Path | None = None
+    candidate: dict[str, Path] = field(default_factory=dict)
+    blame: Step | None = None
+
+
+def _stage_candidate(plan: Plan, tree: Path, root: Path, observed: Observed) -> Prepared:
+    prepared = Prepared(plan, root / TRUSTED, root, observed)
+    source = _regular(tree, plan.proof_file)
+    if source is None:
+        prepared.blame = Step(Ended.FAILED, None, "the proof file is missing")
+        return prepared
+    if source.stat().st_size > MAX_PROOF_BYTES:
+        prepared.blame = Step(Ended.FAILED, None, "the proof file is too large")
+        return prepared
+    text = source.read_bytes()
+    if len(text) > MAX_PROOF_BYTES:
+        prepared.blame = Step(Ended.FAILED, None, "the proof file is too large")
+        return prepared
+    proof = root / PROOF
+    proof.write_bytes(text)
+    observed.stage(PROOF, proof, text, plan.proof_file)
+    files, blame = _candidate_inputs(plan, tree, root, observed)
+    if blame is not None:
+        prepared.blame = Step(Ended.FAILED, None, blame)
+        return prepared
+    prepared.proof, prepared.candidate = proof, files
+    return prepared
+
+
+def _build_argv() -> list[str]:
+    return [*DRIVER, "build"]
+
+
+def _verify_argv(plan: Plan) -> list[str]:
+    return [*DRIVER, "verify", str(plan.verify_seconds), *plan.allowed_axioms]
+
+
+def _build_files(prepared: Prepared, observed: Observed | None) -> dict[str, Path]:
+    assert prepared.proof is not None
+    return {
+        PROOF: prepared.proof,
+        TRUSTED: prepared.trusted,
+        **_trusted_inputs(prepared.plan, prepared.root, observed),
+        **prepared.candidate,
+    }
+
+
+def _verify_files(prepared: Prepared, export: Path, observed: Observed | None) -> dict[str, Path]:
+    return {
+        EXPORT: export,
+        TRUSTED: prepared.trusted,
+        **_trusted_inputs(prepared.plan, prepared.root, observed),
+    }
+
+
+Decide = Callable[[str | None], dict[str, Executed] | None]
+
+
 class LeanContainers:
     def __init__(self, sandbox: DockerSandbox) -> None:
         self._sandbox = sandbox
@@ -206,20 +275,31 @@ class LeanContainers:
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
+        reuse: Decide | None = None,
     ) -> dict[str, Executed]:
-        """Build once, verify once on that build's export, and give each check its own result."""
+        """Build once, verify once on that build's export, and give each check its own result.
+
+        `reuse` is asked, before any container starts, whether the results of an earlier run
+        stand for the digest these inputs would have; what it returns is the answer. Any error
+        while it is asked means the containers run."""
         with tempfile.TemporaryDirectory(prefix="relay-lean-") as scratch:
             root = Path(scratch)
+            observed = Observed()
+            trusted, plan = _stage_trusted(plan, trusted, root, observed)
+            prepared = _stage_candidate(plan, tree, root, observed)
+            prepared.trusted = trusted
+            if reuse is not None:
+                standing = self._standing(prepared, definitions, reuse)
+                if standing is not None:
+                    return standing
             build_log, verify_log = root / "build.log", root / "verify.log"
             build_log.touch()
             verify_log.touch()
             verify: Step | None = None
             verdict: dict[str, str] | None = None
-            observed = Observed()
-            trusted, plan = _stage_trusted(plan, trusted, root, observed)
-            export, build = self.build(plan, tree, trusted, root, build_log, observed)
+            export, build = self._build(prepared, build_log)
             if export is not None:
-                verify, verdict = self.verify(plan, export, trusted, root, verify_log, observed)
+                verify, verdict = self._verify(prepared, export, verify_log)
             found = results(
                 definitions,
                 build,
@@ -235,6 +315,44 @@ class LeanContainers:
                 shutil.copyfile(build_log if building else verify_log, logs[item.id])
             digest = self._digest(observed, plan, definitions)
             return {check_id: done._replace(digest=digest) for check_id, done in found.items()}
+
+    def _standing(
+        self, prepared: Prepared, definitions: Sequence[CheckDefinition], reuse: Decide
+    ) -> dict[str, Executed] | None:
+        try:
+            return reuse(self._predicted(prepared, definitions))
+        except Exception:
+            return None
+
+    def _predicted(self, prepared: Prepared, definitions: Sequence[CheckDefinition]) -> str | None:
+        """The digest the group would have if it ran now, from its staged files and the content
+        id of the image a container would be created from; None when either is not known."""
+        if prepared.blame is not None:
+            return None
+        image = self._sandbox.image_id()
+        if image is None:
+            return None
+        plan = prepared.plan
+        ahead = prepared.observed.copy()
+        ahead.mounted(
+            "build",
+            _build_argv(),
+            ENVIRONMENT,
+            plan.build_seconds,
+            _build_files(prepared, ahead),
+            derived=(EXPORT,),
+        )
+        ahead.ran("build", image)
+        ahead.mounted(
+            "verify",
+            _verify_argv(plan),
+            ENVIRONMENT,
+            plan.verify_seconds,
+            _verify_files(prepared, prepared.root / EXPORT, ahead),
+            derived=(EXPORT,),
+        )
+        ahead.ran("verify", image)
+        return self._digest(ahead, plan, definitions)
 
     def _digest(
         self, observed: Observed, plan: Plan, definitions: Sequence[CheckDefinition]
@@ -287,32 +405,23 @@ class LeanContainers:
         log: Path,
         observed: Observed | None = None,
     ) -> tuple[Path | None, Step]:
-        source = _regular(tree, plan.proof_file)
-        if source is None:
-            return None, Step(Ended.FAILED, None, "the proof file is missing")
-        if source.stat().st_size > MAX_PROOF_BYTES:
-            return None, Step(Ended.FAILED, None, "the proof file is too large")
-        text = source.read_bytes()
-        if len(text) > MAX_PROOF_BYTES:
-            return None, Step(Ended.FAILED, None, "the proof file is too large")
-        proof = root / PROOF
-        proof.write_bytes(text)
-        if observed is not None:
-            observed.stage(PROOF, proof, text, plan.proof_file)
-        staged, blame = _candidate_inputs(plan, tree, root, observed)
-        if blame is not None:
-            return None, Step(Ended.FAILED, None, blame)
+        prepared = _stage_candidate(plan, tree, root, observed or Observed())
+        prepared.trusted = trusted
+        return self._build(prepared, log, observed)
+
+    def _build(
+        self, prepared: Prepared, log: Path, observed: Observed | None = None
+    ) -> tuple[Path | None, Step]:
+        if prepared.blame is not None:
+            return None, prepared.blame
+        plan, root = prepared.plan, prepared.root
+        observed = observed or prepared.observed
         try:
             finished, out = self._step(
-                [*DRIVER, "build"],
+                _build_argv(),
                 root,
                 "build",
-                {
-                    PROOF: proof,
-                    TRUSTED: trusted,
-                    **_trusted_inputs(plan, root, observed),
-                    **staged,
-                },
+                _build_files(prepared, observed),
                 plan.build_seconds,
                 log,
                 observed,
@@ -349,12 +458,20 @@ class LeanContainers:
         log: Path,
         observed: Observed | None = None,
     ) -> tuple[Step, dict[str, str] | None]:
+        prepared = Prepared(plan, trusted, root, observed or Observed())
+        return self._verify(prepared, export, log, observed)
+
+    def _verify(
+        self, prepared: Prepared, export: Path, log: Path, observed: Observed | None = None
+    ) -> tuple[Step, dict[str, str] | None]:
+        plan, root = prepared.plan, prepared.root
+        observed = observed or prepared.observed
         try:
             finished, out = self._step(
-                [*DRIVER, "verify", str(plan.verify_seconds), *plan.allowed_axioms],
+                _verify_argv(plan),
                 root,
                 "verify",
-                {EXPORT: export, TRUSTED: trusted, **_trusted_inputs(plan, root, observed)},
+                _verify_files(prepared, export, observed),
                 plan.verify_seconds,
                 log,
                 observed,
