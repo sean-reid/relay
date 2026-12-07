@@ -2,13 +2,13 @@
 
 from pathlib import Path
 
-from relay_cli.lean_source import sorry_theorems
 from relay_cli.source import Capture
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
 from relay_domain.bundle import BundleFile
 from relay_domain.held_out import held_out_problems as bundle_held_out_problems
 from relay_domain.held_out import landings
 from relay_domain.identifiers import fold
+from relay_domain.lean_source import sorry_theorems
 from relay_domain.manifest import RunManifest
 from relay_store.gitio import GitError, git, text
 
