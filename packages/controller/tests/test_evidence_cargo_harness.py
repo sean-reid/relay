@@ -54,7 +54,7 @@ def test_a_manifest_without_the_setting_exempts_nothing_whoever_may_write_it(
         "[target.x.lib]\nharness = false\n",
         "[[test]]\nharness = false\n",
         "[[test]\nharness = false\n",
-        '[package]\nname = "toy"\n[[test]]\nname = "a"\nharness = false\n# harness = false\n',
+        '[[test]]\nname = "a"\nharness = false\n[package.metadata.x]\nharness = false\n',
     ],
 )
 def test_a_setting_that_cannot_be_matched_to_a_target_gives_no_judgment(
@@ -71,16 +71,45 @@ def test_every_kind_of_target_and_an_explicit_path_are_named(tmp_path: Path) -> 
         '[[bin]]\nname = "a"\nharness = false\n'
         '[[bin]]\nname = "tool"\nharness = false\npath = "tools/tool.rs"\n'
         '[[bench]]\nname = "speed"\nharness = false\n'
+        '[[test]]\nname = "up"\nharness = false\npath = "../shared/./up.rs"\n'
     )
     found = harness_off(tmp_path, ("**/Cargo.toml",))
     assert found == frozenset(
         {
-            "crates/a/src/lib.rs",
-            "crates/a/src/main.rs",
-            "crates/a/src/bin/a.rs",
-            "crates/a/src/bin/a/main.rs",
-            "crates/a/tools/tool.rs",
-            "crates/a/benches/speed.rs",
-            "crates/a/benches/speed/main.rs",
+            "src/lib.rs",
+            "src/main.rs",
+            "src/bin/a.rs",
+            "src/bin/a/main.rs",
+            "tools/tool.rs",
+            "benches/speed.rs",
+            "benches/speed/main.rs",
+            "../shared/up.rs",
         }
     )
+
+
+def test_a_quoted_key_is_read_from_the_parsed_tables(tmp_path: Path) -> None:
+    (tmp_path / "Cargo.toml").write_text('[[test]]\n"name" = "q"\n"harness" = false\n')
+    assert harness_off(tmp_path, ("**/Cargo.toml",)) == frozenset({"tests/q.rs", "tests/q/main.rs"})
+
+
+def test_a_workspace_with_a_virtual_manifest_and_hyphenated_targets_is_judged_from_its_log(
+    tmp_path: Path,
+) -> None:
+    """The log is a real run: cargo prints each path relative to its own package."""
+    (tmp_path / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/a-b"]\n')
+    member = tmp_path / "crates" / "a-b"
+    member.mkdir(parents=True)
+    (member / "Cargo.toml").write_text(
+        '[package]\nname = "a-b"\n[[test]]\nname = "my-custom"\nharness = false\n'
+        '[[test]]\n"name" = "quoted"\n"harness" = false\npath = "../shared/quoted.rs"\n'
+    )
+    assert harness_off(tmp_path, ("**/Cargo.toml",)) == frozenset(
+        {"tests/my-custom.rs", "tests/my-custom/main.rs", "../shared/quoted.rs"}
+    )
+    stored = tmp_path / "log"
+    stored.write_bytes((LOGS / "cargo_workspace_harnessless.log").read_bytes())
+    check = definition("cargo", "test", environment=RUST, protected_paths=("**/Cargo.toml",))
+    assert incomplete(check, tmp_path, stored, lambda _: None) is None
+    (member / "Cargo.toml").write_text('[package]\nname = "a-b"\n')
+    assert incomplete(check, tmp_path, stored, lambda _: None) is not None
