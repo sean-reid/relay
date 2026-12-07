@@ -62,3 +62,16 @@ def test_every_command_block_gets_a_copy_button() -> None:
     assert page.count("<pre") == page.count('<pre tabindex="0"><code>') > 0
     assert len(re.findall(r'<div class="cmd[^"]*"><pre', page)) == page.count("<pre")
     assert ("script", {"src": "copy.js", "defer": ""}) in Page().tags
+
+
+def test_the_share_image_is_published_with_the_site_at_its_declared_size() -> None:
+    tags = [attrs for tag, attrs in Page().tags if tag == "meta"]
+    shared = {attrs["property"]: attrs["content"] for attrs in tags if "property" in attrs}
+    home = next(attrs["href"] for _, attrs in Page().tags if attrs.get("rel") == "canonical")
+    assert shared["og:url"] == home
+    assert shared["og:image"].startswith(home)
+    data = (SITE / shared["og:image"].removeprefix(home)).read_bytes()
+    size = (int(shared["og:image:width"]), int(shared["og:image:height"]))
+    assert struct.unpack(">II", data[16:24]) == size == (1200, 630)
+    assert shared["og:image:alt"]
+    assert {"name": "twitter:card", "content": "summary_large_image"} in tags
