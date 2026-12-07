@@ -1,7 +1,7 @@
-# Trims Docker's build cache and removes superseded sandbox images before the worker starts, and on a timer while neither it nor an update runs.
+# Trims Docker's build cache to its size limit and removes superseded sandbox images before the worker starts, once the host files are refreshed.
 [Unit]
 Description=relay build cache and image prune
-After=docker.service relay-update-code.service
+After=docker.service relay-update-code.service relay-sync-host.service
 Wants=docker.service
 Before=relay-worker.service
 RequiresMountsFor=/data

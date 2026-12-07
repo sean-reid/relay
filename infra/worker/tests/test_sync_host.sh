@@ -29,6 +29,14 @@ check "units are installed readable" test "$(mode "$RELAY_UNIT_DIR/relay-worker.
 check "the docker drop-in is installed" test -f "$RELAY_DROPIN_DIR/relay.conf"
 check "a first sync reloads systemd" called "systemctl daemon-reload"
 
+mkdir -p "$RELAY_UNIT_DIR"
+printf '[Timer]\n' >"$RELAY_UNIT_DIR/relay-disk-prune.timer"
+run
+check "a retired timer is disabled and stopped" called "systemctl disable --now relay-disk-prune.timer"
+check "a retired timer's file is removed" test ! -e "$RELAY_UNIT_DIR/relay-disk-prune.timer"
+check "removing a retired timer reloads systemd" called "systemctl daemon-reload"
+check "the release no longer ships the prune timer" test ! -e "$TREE/relay-disk-prune.timer"
+
 run
 check "a second sync installs nothing" not grep -q installed "$T/out"
 check "a second sync does not reload" not called "daemon-reload"

@@ -142,7 +142,7 @@ line_of() { grep -n -- "$1" "$CALLS" | head -1 | cut -d: -f1; }
 : >"$CALLS"
 RELAY_ENABLE_WORKER=yes enable_units
 check "the first boot starts the metadata block" called "systemctl start relay-imds-block.service"
-for timer in relay-beat relay-disk-check relay-disk-prune relay-failsafe; do
+for timer in relay-beat relay-disk-check relay-failsafe; do
   check "the first boot starts $timer.timer" grep -Eq "^systemctl start .*$timer.timer" "$CALLS"
 done
 check "the first boot starts the worker without blocking" called "systemctl start --no-block relay-worker.service"

@@ -15,7 +15,7 @@ DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
 DEVICE_WAIT=${RELAY_DEVICE_WAIT:-60}
 FSTAB=${RELAY_FSTAB:-/etc/fstab}
 SERVICE_USER=relay
-TIMERS=(relay-beat.timer relay-disk-check.timer relay-disk-prune.timer relay-failsafe.timer)
+TIMERS=(relay-beat.timer relay-disk-check.timer relay-failsafe.timer)
 ENABLED=(docker.service relay-imds-block.service chronyd.service amazon-ssm-agent.service relay-fetch-secrets.service
   relay-update-os.service relay-update-code.service relay-sync-host.service "${TIMERS[@]}")
 SRC=
