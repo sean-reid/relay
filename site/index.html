@@ -86,7 +86,7 @@
 <section id="run"><h2><span>1</span>A run</h2>
 <div class="cols"><div>
 <p>You start with a handoff: a brief, a list of tasks, the checks each one has to pass, and what you&rsquo;re willing to spend. Your coding agent writes it from the plan you made together, using relay&rsquo;s <code>/handoff</code> skill. You see everything on one screen before you submit, with your code pinned to a commit.</p>
-<p>Relay works the tasks in order. A task starts from your commit plus the accepted work it depends on. If a check fails, the next attempt is told what failed. When every task has passed, all the checks run again on the combined result.</p>
+<p>Relay works the tasks in order. A task starts from your commit plus the accepted work it depends on. If a check fails, the next attempt is told what failed. When every task has passed, all the checks run again on the combined result, except an unchanged Lean proof that passed.</p>
 </div><aside><p>The run opens its pull request when you ask, or by itself if the handoff says so. Relay never merges.</p><p>Tasks run one at a time.</p></aside></div></section>
 
 <section id="sandbox"><h2><span>2</span>The sandbox and the gateway</h2>
