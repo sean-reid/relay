@@ -155,9 +155,8 @@ def test_a_missing_proof_file_fails_the_build_check(
 def test_a_proof_file_over_the_size_cap_says_it_is_too_large(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
-    proof = "-- " + "x" * (2 << 20) + "\n"
-    found = verdicts(runner, tmp_path, proof)
-    assert found[0] == (F, f"the proof file is {len(proof)} bytes, over the limit of {1 << 20}")
+    found = verdicts(runner, tmp_path, "-- " + "x" * (2 << 20) + "\n")
+    assert found[0] == (F, "the proof file is too large")
 
 
 def run_log(tmp_path: Path, check: str = "proof-builds") -> Path:

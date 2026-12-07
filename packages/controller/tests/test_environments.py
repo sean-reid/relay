@@ -317,7 +317,7 @@ def test_every_environment_has_a_short_one_paragraph_note_without_control_charac
 ) -> None:
     note = environment(name).note
     assert note.strip() == note
-    assert 40 <= len(note.split()) <= 170
+    assert 40 <= len(note.split()) <= 135
     assert not CONTROL.search(note)
     assert note.isprintable()
 

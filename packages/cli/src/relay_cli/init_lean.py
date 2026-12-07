@@ -6,6 +6,7 @@ from typing import Any
 
 from relay_cli.init_files import head_paths, tracked_file
 from relay_cli.init_spec import PROOF_SUFFIXES, HandoffSpec, TaskSpec
+from relay_cli.lean_source import sorry_theorems
 from relay_domain.acceptance import CheckAdapter
 from relay_domain.environments import LEAN
 from relay_domain.identifiers import may_write
@@ -20,7 +21,6 @@ from relay_domain.lean_imports import (
     is_module,
     module_path,
 )
-from relay_domain.lean_source import sorry_theorems
 from relay_store.gitio import git
 
 ALLOWED_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
