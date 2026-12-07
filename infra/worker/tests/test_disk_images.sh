@@ -18,7 +18,9 @@ state=$(cat "$T/unit-state")
 echo "$state"
 [[ $state == active ]]
 EOF
-fake docker <<<'exit 0'
+fake docker <<'EOF'
+[[ ! -f $T/cache-prune-fails ]]
+EOF
 fake timeout <<'EOF'
 shift 3
 exec "$@"
@@ -79,6 +81,14 @@ touch "$T/prune-fails"
 check "a failed image prune still exits zero" test $? -eq 0
 check "a failed image prune is logged" grep -q 'the image prune exited 1' "$T/err"
 rm "$T/prune-fails"
+
+: >"$CALLS"
+touch "$T/cache-prune-fails"
+"$WORKER_DIR/relay-disk" prune 2>"$T/err"
+check "a failed cache prune still exits zero" test $? -eq 0
+check "a failed cache prune is logged" grep -q 'the cache prune exited 1' "$T/err"
+check "a failed cache prune still runs the image prune" called "relay-worker images prune"
+rm "$T/cache-prune-fails"
 
 : >"$CALLS"
 touch "$T/no-images-commands"
