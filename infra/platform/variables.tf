@@ -286,7 +286,7 @@ variable "budget_usd" {
 }
 
 variable "lifecycle_handler" {
-  description = "Handler of the relay-lifecycle function. The package that provides it is not written yet; this is the infrastructure half of that contract. The function starts the worker when the store has work, on a five-minute schedule and when the API invokes it. It reads RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET and RELAY_TOPIC_ARN, and gets the names of two parameters, RELAY_INSTANCE_ID_PARAMETER and RELAY_MONTH_LIMIT_PARAMETER, which it reads at run time on every invocation, so a replaced instance needs no deploy. The API invokes it with Qualifier live through RELAY_LIFECYCLE_FUNCTION; the API's live alias sees that variable only after scripts/deploy_api.py --republish, and an invoke error must not fail the API request."
+  description = "Handler of the relay-lifecycle function, which packages/lifecycle provides. The function starts the worker when the store has work, on a five-minute schedule and when the API invokes it. It reads RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET and RELAY_TOPIC_ARN, and gets the names of two parameters, RELAY_INSTANCE_ID_PARAMETER and RELAY_MONTH_LIMIT_PARAMETER, which it reads at run time on every invocation, so a replaced instance needs no deploy. The API invokes it with Qualifier live through RELAY_LIFECYCLE_FUNCTION; the API's live alias sees that variable only after scripts/deploy_api.py --republish, and an invoke error must not fail the API request."
   type        = string
   default     = "relay_lifecycle.handler.handle"
 }
