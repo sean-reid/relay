@@ -1,21 +1,24 @@
 """Routing advice in shadow mode: ask a classification service which tier each task of a new run
 needs, and keep the answer with the run. Nothing here changes how the run is routed.
 
-The client and its SDK are imported when an ask is made, so a failure to import them is a stored
-reason and never stops the API starting. Every failure becomes a stored reason; `advise` raises
+The client and its SDK are imported when an advisor is built, and `warm` does that at start, so
+a request never imports them. A failure to import or build is kept and stored as the reason,
+and never stops the API starting. Every failure becomes a stored reason; `advise` raises
 nothing the caller must handle.
 """
 
 import contextvars
+import importlib
 import logging
 import threading
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from types import ModuleType
+from typing import Any, NamedTuple
 
-import boto3
 from botocore.config import Config
 
+from relay_api import aws
 from relay_domain.advice import AdviceRecord, AdviceUsage, NoAdvice
 from relay_domain.manifest import RunManifest
 from relay_routing.wording import WORDING_VERSION
@@ -50,7 +53,32 @@ class _Held:
 
 
 def ssm_client() -> Any:
-    return boto3.session.Session().client("ssm", config=_SSM)
+    return aws.client("ssm", _SSM)
+
+
+class _Client(NamedTuple):
+    jev: ModuleType
+    questions: ModuleType
+
+
+def _load_client() -> _Client:
+    return _Client(
+        importlib.import_module("relay_routing.jev"),
+        importlib.import_module("relay_routing.tier_questions"),
+    )
+
+
+def warm(environ: Mapping[str, str]) -> None:
+    """Import the advice client and build the SSM client, for an environment that lists
+    repositories and names the key parameter. Makes no request and reads no key. Raises nothing:
+    what fails here fails again, and is kept as the reason, when the advisor is built."""
+    if not environ.get(REPOSITORIES, "").strip() or not environ.get(KEY_PARAMETER, "").strip():
+        return
+    for build in (_load_client, ssm_client):
+        try:
+            build()
+        except Exception as error:
+            LOG.warning("could not prepare routing advice: %s", type(error).__name__)
 
 
 def _quiet() -> None:
@@ -140,6 +168,12 @@ class Advisor:
         self._key = key
         self._base_url = base_url
         self._ask_seconds = ask_seconds
+        self._client: _Client | Exception = ImportError("nothing can be asked")
+        if repositories and key is not None:
+            try:
+                self._client = _load_client()
+            except Exception as error:
+                self._client = error
 
     def __repr__(self) -> str:
         return "Advisor()"
@@ -163,25 +197,19 @@ class Advisor:
         key = None if self._key is None else self._key.get()
         if key is None:
             return _none(run_id, NoAdvice.NO_KEY)
+        if isinstance(self._client, Exception):
+            raise ImportError("the advice client could not be imported") from self._client
+        jev, questions = self._client
         manifest, brief = load()
-        from relay_routing.jev import (
-            DEFAULT_BASE_URL,
-            JevClient,
-            JevRequestError,
-            JevUnavailableError,
-            JevUnusableError,
-        )
-        from relay_routing.tier_questions import estimates, prompt_for
-
-        prompt = prompt_for(brief.decode("utf-8", errors="replace"), manifest)
+        prompt = questions.prompt_for(brief.decode("utf-8", errors="replace"), manifest)
         unasked = {"brief_cut": prompt.brief_cut, "unasked": prompt.unasked}
         if not prompt.questions:
             return _none(run_id, NoAdvice.NO_CODE_TASKS, **unasked)
         seconds = self._ask_seconds
         try:
-            client = JevClient(
+            client = jev.JevClient(
                 key,
-                base_url=self._base_url or DEFAULT_BASE_URL,
+                base_url=self._base_url or jev.DEFAULT_BASE_URL,
                 timeout_seconds=seconds * 0.4,
                 deadline_seconds=seconds * 0.75,
                 max_attempts=1,
@@ -193,13 +221,13 @@ class Advisor:
         try:
             with client:
                 advice = client.ask(prompt.state, prompt.questions)
-        except JevRequestError as error:
+        except jev.JevRequestError as error:
             if error.status in CREDENTIAL_STATUSES and self._key is not None:
                 self._key.forget()
             return _none(run_id, NoAdvice.REFUSED)
-        except JevUnusableError:
+        except jev.JevUnusableError:
             return _none(run_id, NoAdvice.UNUSABLE)
-        except JevUnavailableError:
+        except jev.JevUnavailableError:
             return _none(run_id, NoAdvice.UNAVAILABLE)
         return AdviceRecord(
             schema_version="1.0",
@@ -207,7 +235,7 @@ class Advisor:
             asked_at=datetime.now(UTC),
             wording_version=WORDING_VERSION,
             model=advice.model,
-            estimates=estimates(advice),
+            estimates=questions.estimates(advice),
             usage=AdviceUsage(
                 input_tokens=advice.input_tokens,
                 output_tokens=advice.output_tokens,
