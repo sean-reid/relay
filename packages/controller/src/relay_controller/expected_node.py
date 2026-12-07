@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from relay_controller.expected_files import ExpectedTest, Reader, Trust
 from relay_domain.identifiers import glob_matches
 
-MODULES = frozenset({"vitest", "node:test", "test"})
+MODULES = frozenset({"vitest", "node:test"})
 CALLS = {"it": "test", "test": "test", "describe": "describe", "suite": "describe"}
 REGEX_AFTER_WORDS = frozenset(
     [
@@ -44,6 +44,12 @@ DENIED_CONFIG = frozenset(
         "includeSource",
         "browser",
         "testNamePattern",
+        "name",
+        "setupFiles",
+        "globalSetup",
+        "mergeConfig",
+        "defineWorkspace",
+        "defineProject",
     ]
 )
 DENIED_FLAGS = frozenset(
@@ -191,7 +197,8 @@ def lex(source: str) -> list[Token]:
             tokens.append(("lit", ""))
             at = _skip_template(source, at)
         elif char == "/":
-            allowed = _regex_allowed(tokens[-1] if tokens else None)
+            after_tag = source[at + 1 : at + 2] == ">" or tokens[-1:] == [("sym", "<")]
+            allowed = not after_tag and _regex_allowed(tokens[-1] if tokens else None)
             closed = _skip_regex(source, at, budget) if allowed else None
             tokens.append(("lit", "") if closed else ("sym", "/"))
             at = closed or at + 1
@@ -211,6 +218,15 @@ def lex(source: str) -> list[Token]:
             tokens.append(("sym", char))
             at += 1
     return tokens
+
+
+def _markup(tokens: Sequence[Token]) -> bool:
+    """Whether the file closes a JSX tag, which a lexer without a grammar cannot tell from a
+    regular expression."""
+    return any(
+        pair in ([("sym", "<"), ("sym", "/")], [("sym", "/"), ("sym", ">")])
+        for pair in (list(tokens[at : at + 2]) for at in range(len(tokens)))
+    )
 
 
 def _bindings(tokens: Sequence[Token]) -> dict[str, str]:
@@ -268,18 +284,24 @@ def _callback_brace(tokens: Sequence[Token], at: int) -> int | None:
     return None
 
 
-def names_in(source: str) -> list[str]:
+def names_in(source: str, nested: bool = True) -> list[str]:
     """The tests of one file: calls `it("name", fn)` and `test("name", fn)` at the top level or
     in the body of a `describe("name", () => {...})`, named `describe > ... > name`.
 
     Left out: a call whose name is not a plain string literal, `skip`, `todo`, `each`, `only` and
     any other member form, a call with an options object, a call in any other function, loop or
-    condition, and the whole file when it uses `.only` or does not import the functions."""
+    condition, and the whole file when it uses `.only`, does not import the functions or closes a
+    JSX tag. With `nested` false a test inside `describe` is left out too, because `node --test`
+    prints only its own title."""
     tokens = lex(source)
     bound = _bindings(tokens)
-    if not bound or any(
-        tokens[at : at + 3] == [("sym", "."), ("id", "only"), ("sym", "(")]
-        for at in range(len(tokens))
+    if (
+        not bound
+        or _markup(tokens)
+        or any(
+            tokens[at : at + 3] == [("sym", "."), ("id", "only"), ("sym", "(")]
+            for at in range(len(tokens))
+        )
     ):
         return []
     frames: list[str] = []
@@ -310,7 +332,7 @@ def names_in(source: str) -> list[str]:
             if not title or title[0][0] != "str" or comma != [("sym", ",")]:
                 continue
             if role == "test" and tokens[at + 4 : at + 5] != [("sym", "{")]:
-                if len(titles) <= MAX_NESTING and len(found) < MAX_NAMES:
+                if (nested or not titles) and len(titles) <= MAX_NESTING and len(found) < MAX_NAMES:
                     found.append(NAME_SEPARATOR.join([*titles, title[0][1]]))
             elif role == "describe":
                 brace = _callback_brace(tokens, at)
@@ -330,10 +352,10 @@ def _matches_default(path: str) -> bool:
 
 
 def _config(reader: Reader) -> list[str] | None:
-    """The include patterns of the vitest config, [] for the defaults, None when the config is
-    anything the lister cannot read."""
+    """The `test.include` patterns of the vitest config, [] for the defaults, None when the config
+    is anything the lister cannot read."""
     for name in ("vitest.workspace", "vitest.projects"):
-        if any(reader.exists(f"{name}.{ext}") for ext in CONFIG_EXTENSIONS):
+        if any(reader.exists(f"{name}.{ext}") for ext in (*CONFIG_EXTENSIONS, "json")):
             return None
     for base in ("vitest.config", "vite.config"):
         for ext in CONFIG_EXTENSIONS:
@@ -342,19 +364,45 @@ def _config(reader: Reader) -> list[str] | None:
     return []
 
 
+def _borrows(tokens: Sequence[Token]) -> bool:
+    """Whether the config pulls in a relative module or spreads another object into itself."""
+    for at, (kind, text) in enumerate(tokens):
+        if kind == "str" and text.startswith("."):
+            before = tokens[at - 1 : at]
+            if before in ([("id", "from")], [("id", "import")]) or (
+                before == [("sym", "(")]
+                and tokens[at - 2 : at - 1] in ([("id", "require")], [("id", "import")])
+            ):
+                return True
+        if tokens[at : at + 3] == [("sym", "."), ("sym", "."), ("sym", ".")]:
+            return True
+    return False
+
+
 def _include(text: str | None) -> list[str] | None:
     if text is None:
         return None
     tokens = lex(text)
+    if _markup(tokens) or _borrows(tokens):
+        return None
     if any(kind == "id" and word in DENIED_CONFIG for kind, word in tokens):
         return None
-    at = [i for i, token in enumerate(tokens) if token == ("id", "include")]
-    if not at:
+    keys: list[str] = []
+    found: list[int] = []
+    for at, (kind, word) in enumerate(tokens):
+        if (kind, word) == ("sym", "{"):
+            named = tokens[at - 2][1] if tokens[at - 1 : at] == [("sym", ":")] else ""
+            keys.append(named)
+        elif (kind, word) == ("sym", "}") and keys:
+            keys.pop()
+        elif (kind, word) == ("id", "include") and keys[-1:] == ["test"]:
+            found.append(at)
+    if not found:
         return []
-    if len(at) > 1 or tokens[at[0] + 1 : at[0] + 3] != [("sym", ":"), ("sym", "[")]:
+    if len(found) > 1 or tokens[found[0] + 1 : found[0] + 3] != [("sym", ":"), ("sym", "[")]:
         return None
     patterns: list[str] = []
-    for kind, word in tokens[at[0] + 3 :]:
+    for kind, word in tokens[found[0] + 3 :]:
         if (kind, word) == ("sym", "]"):
             break
         if kind == "str" and not any(char in word for char in "{}[]()!"):
@@ -404,5 +452,7 @@ def node_test_tests(
         if path.startswith(("/", "..")) or not reader.exists(path):
             return None
         if trust(path):
-            found += [ExpectedTest(path, name) for name in names_in(reader.read(path) or "")]
+            found += [
+                ExpectedTest(path, name) for name in names_in(reader.read(path) or "", nested=False)
+            ]
     return tuple(sorted(set(found)))

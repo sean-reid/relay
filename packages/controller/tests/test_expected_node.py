@@ -131,7 +131,6 @@ def test_a_config_with_include_patterns_picks_the_files(tmp_path: Path) -> None:
         "export default { test: { typecheck: { enabled: true } } };",
         "export default { test: { include: ['**/*.{test,spec}.ts'] } };",
         "export default { test: { include: pattern } };",
-        "export default { test: { include: ['a/**'], coverage: { include: ['b/**'] } } };",
         "export default { test: { root: 'sub' } };",
     ],
 )
@@ -197,8 +196,7 @@ def test_node_test_lists_the_files_it_is_given(tmp_path: Path) -> None:
     run = ("node", "--test", "--test-reporter=spec")
     assert listed(tmp_path / "1", tree, (*run, "test/a.test.mjs"), NODE) == ["test/a.test.mjs::a"]
     assert listed(tmp_path / "2", tree, (*run, "test/a.test.mjs", "test/b.test.mjs"), NODE) == [
-        "test/a.test.mjs::a",
-        "test/b.test.mjs::g > b",
+        "test/a.test.mjs::a"
     ]
 
 
@@ -221,3 +219,66 @@ def test_node_test_without_named_files_or_with_a_filter_gives_no_list(
 ) -> None:
     tree = {"test/a.test.mjs": NODE_TEST + 'test("a", () => {});\n'}
     assert listed(tmp_path, tree, ("node", "--test", *arguments), NODE) is None
+
+
+def test_node_test_leaves_nested_tests_out_because_it_prints_only_their_own_title() -> None:
+    source = NODE_TEST + (
+        'test("top", () => {});\n'
+        'describe("g", () => { it("b", () => {}); describe("h", () => { it("c", () => {}); }); });\n'
+    )
+    assert names_in(source, nested=False) == ["top"]
+    assert names_in(source) == ["top", "g > b", "g > h > c"]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "import base from './base';\nexport default { test: { include: ['test/**'] } };",
+        "const base = require('./base');\nexport default { test: { include: ['test/**'] } };",
+        "import './setup';\nexport default { test: { include: ['test/**'] } };",
+        "export default { ...base, test: { include: ['test/**'] } };",
+        "export default { test: { ...shared, include: ['test/**'] } };",
+        "export default mergeConfig(base, { test: { include: ['test/**'] } });",
+        "export default { test: { name: 'unit', include: ['test/**'] } };",
+        "export default { test: { setupFiles: ['./setup.ts'] } };",
+        "export default { test: { globalSetup: './global.ts' } };",
+    ],
+)
+def test_a_config_that_borrows_from_elsewhere_or_sets_up_the_run_gives_no_list(
+    tmp_path: Path, config: str
+) -> None:
+    assert listed(tmp_path, files(**{"vitest.config.ts": config}), RUN, NODE) is None
+
+
+def test_only_test_include_counts_as_the_include_list(tmp_path: Path) -> None:
+    mixed = (
+        "export default { test: { include: ['test/**/*.ts'], coverage: { include: ['x/**'] } } };"
+    )
+    swapped = (
+        "export default { test: { include: ['nothing/**'], coverage: { include: ['test/**'] } } };"
+    )
+    plain = "export default { test: { coverage: { include: ['src/**'] } } };"
+    for name, config, expected in (
+        ("a", plain, ["test/a.test.ts::a"]),
+        ("b", mixed, ["test/a.test.ts::a"]),
+        ("c", swapped, []),
+    ):
+        found = listed(tmp_path / name, files(**{"vitest.config.ts": config}), RUN, NODE)
+        assert found == expected
+
+
+@pytest.mark.parametrize(
+    "name", ["vitest.workspace.json", "vitest.workspace.ts", "vitest.projects.js"]
+)
+def test_every_vitest_workspace_file_gives_no_list(tmp_path: Path, name: str) -> None:
+    assert listed(tmp_path, files(**{name: "[]"}), RUN, NODE) is None
+
+
+def test_a_closing_jsx_tag_does_not_shift_what_follows_it() -> None:
+    source = VITEST + 'const view = <a><b>text</b>{"x"}</a>;\nit("real", () => {});\n'
+    assert names_in(source) == []
+    assert names_in(VITEST + 'const x = <Foo a={1} />;\nit("real", () => {});\n') == []
+
+
+def test_the_bare_module_name_test_is_not_an_import_of_the_runner() -> None:
+    assert names_in('import { it } from "test";\nit("a", () => {});\n') == []
