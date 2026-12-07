@@ -2,11 +2,13 @@
 
 import base64
 import stat
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from relay_domain.bundle import INDEX_FILE, BundleIndex
+from relay_domain.manifest import RunManifest
 from relay_store.errors import StoreError, UnknownInputsError
 from relay_store.local import CONTENT_HASH, FILES_DIR, UPLOAD_ID
 from relay_store.s3_errors import translate
@@ -17,6 +19,16 @@ if TYPE_CHECKING:
 PART = 8 << 20
 SWEEP_INTERVAL = 60 * 60
 DELETE_BATCH = 1000
+
+
+@dataclass(frozen=True)
+class Kept:
+    """Verified inputs: their index and manifest, and the brief's bytes when they were read to
+    verify it and it is at most 1 MiB."""
+
+    index: BundleIndex
+    manifest: RunManifest
+    brief: bytes | None = None
 
 
 def upload_prefix(upload_id: str) -> str:

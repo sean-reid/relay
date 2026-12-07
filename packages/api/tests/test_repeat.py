@@ -5,10 +5,11 @@ from idp_fixture import FakeIdp
 
 from api_server import make_app, queue, serve, upload
 from bundle_fixture import Bundle
-from relay_domain.manifest import RunManifest
+from relay_domain.bundle import BundleIndex
 from relay_store.backend import Backend
 from relay_store.errors import StoreUnavailableError
 from relay_store.s3 import S3Inputs
+from relay_store.s3_uploads import Kept
 
 pytestmark = pytest.mark.docker
 
@@ -39,11 +40,14 @@ def test_a_submit_retried_after_a_failure_between_finalize_and_submit_queues_one
     failures = [1]
 
     class Failing(S3Inputs):
-        def manifest(self, content_sha256: str) -> RunManifest:
+        def accept(
+            self, upload_id: str, keep: bool = False, declared: BundleIndex | None = None
+        ) -> Kept:
+            kept = super().accept(upload_id, keep, declared)
             if failures:
                 failures.pop()
                 raise StoreUnavailableError("the store went away")
-            return super().manifest(content_sha256)
+            return kept
 
     flaky = Failing(inputs.bucket, inputs.client, inputs.cache)
     with serve(make_app(replace(cloud, inputs=flaky), idp)) as url:

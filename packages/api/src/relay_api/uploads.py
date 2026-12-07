@@ -29,6 +29,7 @@ from relay_store.errors import (
 )
 from relay_store.presign import MAX_PUT_BYTES, Presigned
 from relay_store.records import Submission
+from relay_store.s3_uploads import Kept
 
 LOG = logging.getLogger("relay_api")
 URL_SECONDS = 900
@@ -118,14 +119,14 @@ def queue_run(
     owner: Owner,
     key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> JSONResponse:
-    queued = _submit(body, stores, owner, key)
-    if queued.created:
+    queued, kept = _submit(body, stores, owner, key)
+    if queued.created and kept is not None:
         stores.nudge()
-        _advise(stores, queued.run)
+        _advise(stores, queued.run, kept)
     return _answer(queued)
 
 
-def _advise(stores: Stores, run: RunRecord) -> None:
+def _advise(stores: Stores, run: RunRecord, kept: Kept) -> None:
     """Ask for and store the run's routing advice, on top of the submit: at most 4 s to ask and
     2 s to store, and only while the request has 6 s of its budget left. The worker is already
     nudged, and whatever happens here, the submit goes on."""
@@ -136,7 +137,9 @@ def _advise(stores: Stores, run: RunRecord) -> None:
         if left is not None and left < MIN_REMAINING_SECONDS:
             LOG.info("no routing advice for %s: the request has %.1f s left", run.run_id, left)
             return
-        record = stores.advisor.advise(run.run_id, run.repository, lambda: _inputs(stores, run))
+        record = stores.advisor.advise(
+            run.run_id, run.repository, lambda: _inputs(stores, run, kept)
+        )
         left = remaining()
         seconds = WRITE_SECONDS if left is None else min(WRITE_SECONDS, left)
         if seconds > 0:
@@ -146,19 +149,24 @@ def _advise(stores: Stores, run: RunRecord) -> None:
         LOG.warning("could not store routing advice for %s: %s", run.run_id, type(error).__name__)
 
 
-def _inputs(stores: Stores, run: RunRecord) -> tuple[RunManifest, bytes]:
-    manifest = stores.inputs.manifest(run.input_revision)
+def _inputs(stores: Stores, run: RunRecord, kept: Kept) -> tuple[RunManifest, bytes]:
+    manifest = kept.manifest
     if manifest.brief != BRIEF_FILE:
         raise BriefError
+    if kept.brief is not None:
+        return manifest, kept.brief[:MAX_BRIEF_BYTES]
     try:
-        path = stores.inputs.input_file(run.input_revision, BRIEF_FILE)
+        path = stores.inputs.input_file(run.input_revision, BRIEF_FILE, kept.index)
         with path.open("rb") as brief:
             return manifest, brief.read(MAX_BRIEF_BYTES)
     except (OSError, StoreError) as error:
         raise BriefError from error
 
 
-def _submit(body: RunRequest, stores: Stores, owner: Owner, key: str) -> Submission:
+def _submit(
+    body: RunRequest, stores: Stores, owner: Owner, key: str
+) -> tuple[Submission, Kept | None]:
+    """The submission, and the verified inputs behind it unless it is a repeat."""
     try:
         _KEY.validate_python(key)
     except ValidationError:
@@ -168,27 +176,27 @@ def _submit(body: RunRequest, stores: Stores, owner: Owner, key: str) -> Submiss
     actor = Actor(kind=ActorKind.OWNER, id=owner.subject)
     sha = body.content_sha256
     if body.upload_id is None:
-        index = stores.inputs.index(sha)
-        return stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
+        kept = stores.inputs.kept(sha)
+        return stores.records.submit(kept.index, kept.manifest, key, actor, _now()), kept
     try:
         declared = stores.inputs.declared(body.upload_id)
         if declared.content_sha256 != sha:
             raise ApiError(
                 400, "malformed_request", "The upload holds other contents than content_sha256."
             )
-        index = stores.inputs.finalize(body.upload_id, keep=True)
+        kept = stores.inputs.accept(body.upload_id, keep=True, declared=declared)
     except (UnknownUploadError, UploadError) as error:
         done = stores.records.existing(key, sha)
         if done is None:
             raise error from None
-        return Submission(done, False)
+        return Submission(done, False), None
     try:
-        queued = stores.records.submit(index, stores.inputs.manifest(sha), key, actor, _now())
+        queued = stores.records.submit(kept.index, kept.manifest, key, actor, _now())
     except IdempotencyConflictError:
         _drop(stores, body.upload_id)
         raise
     _drop(stores, body.upload_id)
-    return queued
+    return queued, kept
 
 
 def _answer(queued: Submission) -> JSONResponse:
