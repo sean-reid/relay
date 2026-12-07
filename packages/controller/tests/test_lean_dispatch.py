@@ -1,6 +1,7 @@
 import hashlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 from check_support import sh
@@ -32,6 +33,7 @@ class Recording:
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
+        reuse: Any = None,
     ) -> dict[str, Executed]:
         self.calls.append((plan, [d.id for d in definitions], tree, trusted.read_bytes()))
         for log in logs.values():

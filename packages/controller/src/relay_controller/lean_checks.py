@@ -10,6 +10,8 @@ from typing import Protocol, runtime_checkable
 from relay_controller.check_result import Executed, blamed
 from relay_controller.checks import CheckRunner, _sha256, run_checks
 from relay_controller.held_out import HeldOutFiles
+from relay_controller.lean_container import Decide
+from relay_controller.lean_reuse import Reuse
 from relay_controller.lean_steps import Plan, groups, shared_steps
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckDefinition, CheckOutcome
 from relay_domain.lean_imports import (
@@ -29,8 +31,10 @@ class LeanRunner(Protocol):
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
+        reuse: Decide | None = None,
     ) -> dict[str, Executed]:
-        """Verify the proof in `tree` against the file `trusted`, once for all `definitions`."""
+        """Verify the proof in `tree` against the file `trusted`, once for all `definitions`,
+        unless `reuse` says the results of an earlier run stand."""
         ...
 
 
@@ -96,8 +100,8 @@ def _record(
         commit=commit,
         exit_status=status,
         detail=detail,
-        output=relative if log.exists() else None,
-        output_sha256=_sha256(log) if log.exists() else None,
+        output=relative if log.exists() and not executed.reused else None,
+        output_sha256=_sha256(log) if log.exists() and not executed.reused else None,
         input_digest=executed.digest,
     )
 
@@ -111,6 +115,7 @@ def run_lean_checks(
     runner: LeanRunner,
     held_out: HeldOutFiles | None,
     owners: Mapping[str, str] | None = None,
+    reuse: Reuse | None = None,
 ) -> list[CheckRecord]:
     """Verify each proof among `definitions` on its own and give every check its record."""
     relatives = {item.id: f"{evidence}/{item.id}.log" for item in definitions}
@@ -129,7 +134,16 @@ def run_lean_checks(
             found |= dict.fromkeys((item.id for item in group), unavailable)
         else:
             plan = dataclasses.replace(steps, trusted_upstream=upstream)
-            found |= runner.lean(plan, group, tree, trusted, {i.id: logs[i.id] for i in group})
+            files = {i.id: logs[i.id] for i in group}
+            ran = (
+                runner.lean(plan, group, tree, trusted, files)
+                if reuse is None
+                else runner.lean(plan, group, tree, trusted, files, reuse.for_group(group))
+            )
+            for check_id, done in ran.items():
+                if done.reused:
+                    logs[check_id].unlink(missing_ok=True)
+            found |= ran
     return [
         _record(
             item,
@@ -153,9 +167,11 @@ def run_all_checks(
     candidate_programs: frozenset[str] = frozenset(),
     owners: Mapping[str, str] | None = None,
     candidate_setups: frozenset[str] = frozenset(),
+    reuse: Reuse | None = None,
 ) -> tuple[CheckRecord, ...]:
     """`run_checks`, with each proof's Lean checks run together when the runner can verify
-    proofs. `owners` names the task of each check id when several tasks are checked at once."""
+    proofs. `owners` names the task of each check id when several tasks are checked at once;
+    `reuse` says which Lean passes of earlier attempts may stand in place of a run."""
     lean = [item for item in definitions if item.adapter in LEAN_ADAPTERS]
     if not lean or not isinstance(runner, LeanRunner):
         return run_checks(
@@ -180,6 +196,8 @@ def run_all_checks(
         candidate_programs,
         candidate_setups,
     )
-    proofs = run_lean_checks(lean, tree, commit, run_directory, evidence, runner, held_out, owners)
+    proofs = run_lean_checks(
+        lean, tree, commit, run_directory, evidence, runner, held_out, owners, reuse
+    )
     by_id = {record.check_id: record for record in (*others, *proofs)}
     return tuple(by_id[item.id] for item in definitions)

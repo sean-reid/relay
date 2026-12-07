@@ -6,7 +6,7 @@ Relay runs coding tasks and Lean proofs that you've already scoped, without you 
 
 <picture>
   <source media="(max-width: 600px)" srcset="site/images/run-diagram-phone.svg">
-  <img src="site/images/run-diagram.svg" alt="You submit a handoff. For each task, an agent works in a sandbox and its commit goes to checks in fresh containers. A failed check goes back to the agent. When every task has passed, all the checks run on the combined result, and you get a pull request to review and merge.">
+  <img src="site/images/run-diagram.svg" alt="You submit a handoff. For each task, an agent works in a sandbox and its commit goes to checks in fresh containers. A failed check goes back to the agent. When every task has passed, all the checks run on the combined result, except an unchanged Lean proof that passed, and you get a pull request to review and merge.">
 </picture>
 
 ## Hand off a plan

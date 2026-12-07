@@ -15,7 +15,7 @@ from relay_controller.check_result import (
 from relay_controller.checks import is_regular
 from relay_controller.container import DockerSandbox, SandboxError, SetupError, SetupOutageError
 from relay_controller.environments import Sandboxes
-from relay_controller.lean_container import LeanContainers
+from relay_controller.lean_container import Decide, LeanContainers
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
@@ -37,10 +37,11 @@ class ContainerRunner:
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
+        reuse: Decide | None = None,
     ) -> dict[str, Executed]:
         try:
             containers = LeanContainers(self._sandboxes.get(plan.environment))
-            return containers.run(plan, definitions, tree, trusted, logs)
+            return containers.run(plan, definitions, tree, trusted, logs, reuse)
         except (SandboxError, ValueError, OSError) as error:
             detail = sandbox_failed_line(error)
             failed = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)

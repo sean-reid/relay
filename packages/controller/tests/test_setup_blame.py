@@ -193,7 +193,9 @@ def lean_and_command() -> tuple[Any, Any]:
 class LeanToo(ContainerRunner):
     """The real container runner, also able to verify proofs, as the lean branch needs."""
 
-    def lean(self, plan: Any, definitions: Any, tree: Any, trusted: Any, logs: Any) -> Any:
+    def lean(
+        self, plan: Any, definitions: Any, tree: Any, trusted: Any, logs: Any, *rest: Any
+    ) -> Any:
         raise AssertionError("the proof is stubbed out below")
 
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from relay_controller import sandbox_tree
-from relay_controller.container_start import Finished, start
+from relay_controller.container_start import IMAGE_ID, Finished, start
 from relay_controller.dockerio import (
     SandboxError,
     available,
@@ -195,6 +195,15 @@ class DockerSandbox:
         self._max_log = max_log_bytes
         self._labels = dict(labels or {})
         self._inherited: tuple[str, ...] | None = None
+
+    def image_id(self) -> str | None:
+        """The content id the image has now, which is what a container created now is made
+        from; None when docker does not say."""
+        try:
+            found = docker("image", "inspect", "--format", "{{.Id}}", self._image).strip()
+        except SandboxError:
+            return None
+        return found if IMAGE_ID.fullmatch(found) else None
 
     def settings(self) -> dict[str, object]:
         """Every setting of this sandbox that changes what a container does or what is taken

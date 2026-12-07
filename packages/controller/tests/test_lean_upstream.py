@@ -292,6 +292,7 @@ class Spy:
         tree: Path,
         trusted: Path,
         logs: Mapping[str, Path],
+        reuse: Any = None,
     ) -> dict[str, Executed]:
         self.plans.append(plan)
         for log in logs.values():

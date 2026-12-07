@@ -1,0 +1,88 @@
+"""When the combined check may take a Lean group's pass from the attempt that was accepted.
+
+A group is reused only if every one of its checks has a PASSED record, from one attempt of the
+same run that was accepted and whose candidate the run branch integrated, and each of those
+records holds the digest the group would have now. An absent digest matches nothing.
+"""
+
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+
+from relay_controller.check_result import Executed
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.states import AttemptState
+from relay_domain.tasks import AttemptRecord, CandidateRecord, CheckRecord
+
+
+@dataclass(frozen=True)
+class Earlier:
+    """The checks of the accepted attempt of one task, by check id."""
+
+    attempt_id: str
+    checks: Mapping[str, CheckRecord]
+
+
+def earlier_passes(
+    attempts: Callable[[str], Sequence[AttemptRecord]],
+    candidate: CandidateRecord,
+    run_id: str,
+    revision: str,
+) -> dict[str, Earlier]:
+    """The accepted attempt of each task the run branch integrated once, with its checks as they
+    ran on the candidate commit that was merged."""
+    integrated = Counter(step.task_id for step in candidate.integrated)
+    found: dict[str, Earlier] = {}
+    for step in candidate.integrated:
+        if integrated[step.task_id] != 1:
+            continue
+        for attempt in attempts(step.task_id):
+            ours = (
+                attempt.attempt_id == step.attempt_id
+                and attempt.task_id == step.task_id
+                and attempt.run_id == run_id
+                and attempt.input_revision == revision
+                and attempt.state is AttemptState.ACCEPTED
+            )
+            records = [item for item in attempt.checks if item.commit == step.candidate_commit]
+            ids = [item.check_id for item in records]
+            if ours and len(set(ids)) == len(ids):
+                found[step.task_id] = Earlier(attempt.attempt_id, {i.check_id: i for i in records})
+    return found
+
+
+class Reuse:
+    """The earlier passes a combined check may stand on, and the task that owns each check."""
+
+    def __init__(self, earlier: Mapping[str, Earlier], owners: Mapping[str, str]) -> None:
+        self._earlier = earlier
+        self._owners = owners
+
+    def for_group(
+        self, group: Sequence[CheckDefinition]
+    ) -> Callable[[str | None], dict[str, Executed] | None]:
+        """The question to ask once the digest of `group` is known: its results if they stand,
+        else None."""
+        earlier = self._earlier.get(self._owners.get(group[0].id, ""))
+
+        def standing(digest: str | None) -> dict[str, Executed] | None:
+            if digest is None or earlier is None:
+                return None
+            found: dict[str, Executed] = {}
+            for item in group:
+                record = earlier.checks.get(item.id)
+                if (
+                    record is None
+                    or record.outcome is not CheckOutcome.PASSED
+                    or record.input_digest != digest
+                    or record.adapter is not item.adapter
+                    or record.version != item.version
+                ):
+                    return None
+                note = f"reused from attempt {earlier.attempt_id}: every input is unchanged"
+                found[item.id] = Executed(
+                    CheckOutcome.PASSED, record.exit_status, note, digest=digest, reused=True
+                )
+            return found
+
+        return standing
