@@ -18,9 +18,10 @@ from typing import Protocol
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, StaleVersionError
 from relay_domain.identifiers import RUN_ID_PATTERN
+from relay_domain.publishing import late_problem
 from relay_domain.runs import RunRecord
 from relay_domain.stacking import run_prefix
-from relay_domain.states import RunState
+from relay_domain.states import RunState, is_terminal
 from relay_publish import pulltext
 from relay_store import report as reports
 from relay_store.control import ControlRecords
@@ -298,7 +299,7 @@ def publish(
         url = mine.url
         rationale = f"{mine.url} was merged before publishing finished"
     else:
-        _unmoved(records, control, run)
+        _unmoved(records, control, run, mine.url if mine else None)
         with _git_environment(secret) as env:
             page = (
                 ("", "")
@@ -321,33 +322,47 @@ def publish(
             evidence=(url,),
         )
     except StaleVersionError:
-        ended = records.run(run.run_id).state
-        if ended in (RunState.PUBLISHING, RunState.COMPLETED_WITH_PR):
-            raise
-        raise OpenedLateError(
-            f"A pull request is open at {url}, but the run was {ended.value} before that was recorded; close it"
-        ) from None
+        if (ended := _ended(records, run)) is not None:
+            raise OpenedLateError(late_problem(url, f"the run was {ended.value}")) from None
+        raise
     if problem := refresh(records, evidence, run.run_id):
         print(f"run {run.run_id}: the summary was not saved ({problem})", file=sys.stderr)
     return Published(url, branch)
 
 
-def _unmoved(records: Records, control: ControlRecords | None, run: RunRecord) -> None:
-    """Refuse to push or open a pull request for a run that moved or that the owner cancelled."""
+def _ended(records: Records, run: RunRecord) -> RunState | None:
+    """The state the run ended in, or None while it can still be recorded."""
+    state = records.run(run.run_id).state
+    return state if is_terminal(state) and state is not RunState.COMPLETED_WITH_PR else None
+
+
+def _unmoved(
+    records: Records, control: ControlRecords | None, run: RunRecord, open_at: str | None = None
+) -> None:
+    """Refuse to push or open a pull request for a run that moved, ended or is being cancelled.
+
+    With `open_at`, the address of a pull request already open, a run that ended or is being
+    cancelled raises `OpenedLateError` for it, since closing it is the owner's.
+    """
+    ended = _ended(records, run)
+    cancelling = False
+    if control is not None:
+        try:
+            wanted = control.control(run.run_id)
+        except DamagedControlError:
+            raise PublishError(
+                "the owner's request for this run cannot be read, so no pull request was opened"
+            ) from None
+        cancelling = wanted is not None and wanted.wanted is Wanted.CANCELLED
+    if open_at is not None and (ended is not None or cancelling):
+        what = f"the run was {ended.value}" if ended else "the owner asked to cancel the run"
+        raise OpenedLateError(late_problem(open_at, what))
+    if ended is not None:
+        raise PublishError(f"run {run.run_id} is {ended.value}; no pull request was opened")
     stored = records.run(run.run_id)
-    if stored.state is not RunState.PUBLISHING and stored.state is not RunState.COMPLETED_WITH_PR:
-        raise PublishError(f"run {run.run_id} is {stored.state.value}; no pull request was opened")
     if stored.version != run.version:
         raise StaleVersionError(run.version, stored.version)
-    if control is None:
-        return
-    try:
-        wanted = control.control(run.run_id)
-    except DamagedControlError:
-        raise PublishError(
-            "the owner's request for this run cannot be read, so no pull request was opened"
-        ) from None
-    if wanted is not None and wanted.wanted is Wanted.CANCELLED:
+    if cancelling:
         raise RefusedError("the owner asked to cancel this run, so no pull request was opened")
 
 

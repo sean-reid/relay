@@ -47,3 +47,17 @@ def retry_not_before(request: PublishRequest | None) -> datetime | None:
     if request is None or request.attempted_at is None:
         return None
     return request.attempted_at + FIRST_BACKOFF
+
+
+OPENED_LATE = "A pull request is open at "
+
+
+def late_problem(url: str, what: str) -> str:
+    """The problem recorded on a request whose pull request is open for a run that ended or is
+    being cancelled."""
+    return f"{OPENED_LATE}{url}, but {what} before that was recorded; close it"
+
+
+def opened_late(request: PublishRequest | None) -> bool:
+    """Whether the request records a pull request left open on a run that ended."""
+    return request is not None and (request.problem or "").startswith(OPENED_LATE)
