@@ -1,7 +1,5 @@
 """infra/platform is also applied by hand. With the variable values such an install already has,
-the files in this checkout must plan the same as the base branch's files do against what those
-files made. The stand-in answers some reads differently from AWS, so a second plan of the base
-files itself can show updates; this checkout may show no other."""
+the files in this checkout must plan no difference against what the base branch's files made."""
 
 import io
 import json
@@ -94,15 +92,18 @@ def test_this_checkouts_files_plan_no_difference_for_what_the_base_files_made(
     out = tmp_path / "old.tfplan"
     first.plan(var_file, out, lock=True, what="planning the base files")
     first.apply(out, what="applying the base files")
-    again = plans.summarize(first.plan(var_file, out, lock=True, what="planning the base files"))
+    again = first.plan(var_file, out, lock=True, what="planning the base files")
+    assert plans.summarize(again).empty, plans.summarize(again).changed
 
     new = prepared(new_files / "infra" / "platform", tmp_path / "new", stand_in)
     shutil.copy2(old / "terraform.tfstate", new / "terraform.tfstate")
     second = runner(new, tmp_path / "new-data", sandbox, stand_in)
     second.init()
     shown = second.plan(var_file, tmp_path / "new.tfplan", lock=True, what="planning this checkout")
-    now = plans.summarize(shown)
-    assert now.changes == again.changes
-    assert plans.differences(again, now) == []
-    assert now.of("create") == [] and now.unsafe == []
-    assert enabled or now.empty
+    assert plans.summarize(shown).empty
+    if enabled:
+        other = json.loads(var_file.read_text())
+        other["broker_artifact"] = {"filename": other["api_artifact"]["filename"]}
+        var_file.write_text(json.dumps(other))
+        shown = second.plan(var_file, tmp_path / "new.tfplan", lock=True, what="planning again")
+        assert plans.summarize(shown).empty

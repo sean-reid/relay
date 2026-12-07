@@ -91,7 +91,16 @@ class Moto:
     def undrop(self, action: str) -> None:
         (self.control / f"drop-{action}").unlink(missing_ok=True)
 
+    def set_quota(self, default: int, applied: int | None = None) -> None:
+        """The vCPUs of standard instances the account is allowed: its applied value, when it has
+        one, and the AWS default."""
+        (self.control / "quota").write_text(str(default))
+        if applied is not None:
+            (self.control / "quota-applied").write_text(str(applied))
+
     def reset(self) -> None:
+        for name in ("quota", "quota-applied"):
+            (self.control / name).unlink(missing_ok=True)
         for path in self.control.glob("hold-*"):
             path.unlink()
         for path in self.control.glob("held-*"):
@@ -135,7 +144,12 @@ def _take_terminal() -> None:
 class Terminal:
     """The command on a pseudo-terminal, so it can ask and the test can answer."""
 
-    def __init__(self, sandbox: Sandbox, args: list[str], stop_after: str | None = None) -> None:
+    def __init__(
+        self,
+        sandbox: Sandbox,
+        args: list[str],
+        stop_after: str | None = None,
+    ) -> None:
         assert_sandboxed(sandbox)
         master, slave = pty.openpty()
         self.master = master
@@ -219,7 +233,10 @@ def run_without_terminal(
 
 
 def run_with_yes(
-    sandbox: Sandbox, args: list[str], stop_after: str | None = None, answer: str = "yes"
+    sandbox: Sandbox,
+    args: list[str],
+    stop_after: str | None = None,
+    answer: str = "yes",
 ) -> Result:
     terminal = Terminal(sandbox, args, stop_after)
     try:

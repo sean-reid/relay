@@ -27,16 +27,30 @@ def main(argv: list[str]) -> int:
         email: str | None = None,
         name_prefix: str = "relay",
         month_limit_usd: str | None = None,
+        provider_key_env: str | None = None,
+        replace_provider_key: bool = False,
     ) -> None:
         stand_in = StandIn(
             endpoint,
             None if stop == "-" else stop,
             allow_dirty_checkout=True,
             reuse_build=os.environ.get("RELAY_TEST_REUSE_BUILD") == "1",
+            github=os.environ.get("RELAY_TEST_GITHUB"),
+            beat_wait_seconds=float(os.environ.get("RELAY_TEST_BEAT_WAIT", "0")) or None,
+            beat_poll_seconds=float(os.environ.get("RELAY_TEST_BEAT_POLL", "0")) or None,
         )
         try:
             code = run_command(
-                Options(profile, region, email, name_prefix, month_limit_usd), stand_in
+                Options(
+                    profile,
+                    region,
+                    email,
+                    name_prefix,
+                    month_limit_usd,
+                    provider_key_env or os.environ.get("RELAY_TEST_KEY_ENV"),
+                    replace_provider_key,
+                ),
+                stand_in,
             )
         except StoppedForTestError as reached:
             print(f"stopped after {reached}", file=sys.stderr)
