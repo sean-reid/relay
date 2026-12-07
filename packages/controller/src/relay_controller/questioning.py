@@ -2,9 +2,11 @@
 
 from relay_controller import feedback
 from relay_controller.held import deadline_with
+from relay_controller.kept import SETTLED, awaiting_checks, kept
 from relay_controller.questions import (
     DROPPED,
     ESCALATED_REPEAT,
+    KEPT_NOTE,
     STOPPED_CLOSED,
     STOPPED_CLOSER,
     ask,
@@ -16,7 +18,7 @@ from relay_controller.questions import (
 from relay_controller.session import Session
 from relay_controller.worker import Answered
 from relay_domain.questions import Question, drops
-from relay_domain.states import RunState, TaskState
+from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.errors import AlreadyAnsweredError, DamagedQuestionError
 
@@ -89,6 +91,20 @@ class Questioning(Session):
             self._ask([stuck_question(record, earlier, latest, held, self.clock(), note)])
         self._move(record, TaskState.BLOCKED, reason, semantic_attempts=used, blocker=reason)
 
+    def _block_kept(self, record: TaskRecord, detail: str) -> None:
+        """Block a task whose kept candidate cannot be checked, asking what trying again means."""
+        held = self._held(record.task_id)
+        if not any(question.pending for question in held):
+            asked = blocked_question(record, detail, held, self.clock(), tail=KEPT_NOTE)
+            self._ask([asked])
+        Session._block(self, record, detail)
+
+    def _settle_kept(self, task_id: str, why: str) -> None:
+        """End the open attempt of a kept candidate that will not be checked."""
+        for attempt in self.records.attempts(self.run_id, task_id):
+            if kept(attempt):
+                self._move(attempt, AttemptState.CANCELLED, f"{why}; {SETTLED}")
+
     def _resume(self) -> None:
         """Queue a waiting run and take its answered tasks back to work.
 
@@ -135,6 +151,15 @@ class Questioning(Session):
         for task_id in resumable:
             if any(drops(question) for question in self._held(task_id)):
                 self._close_open(task_id)
+                self._settle_kept(task_id, DROPPED)
                 self._move(tasks[task_id], TaskState.FAILED, DROPPED, blocker=DROPPED)
             else:
-                self._move(tasks[task_id], TaskState.READY, "every question on it was answered")
+                task = tasks[task_id]
+                attempts = self.records.attempts(self.run_id, task_id)
+                retries = 0 if awaiting_checks(task, attempts) else task.infrastructure_retries
+                self._move(
+                    task,
+                    TaskState.READY,
+                    "every question on it was answered",
+                    infrastructure_retries=retries,
+                )

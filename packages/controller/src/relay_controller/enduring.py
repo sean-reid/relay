@@ -5,6 +5,7 @@ from datetime import datetime
 
 from relay_controller.check_result import is_sandbox_failure
 from relay_controller.crashes import crash_key, crash_rung, passed_over, quoted
+from relay_controller.kept import kept
 from relay_controller.notices import Notice
 from relay_controller.session import Session
 from relay_domain.acceptance import CheckOutcome
@@ -13,7 +14,7 @@ from relay_domain.backoff import MAX_BACKOFF as MAX_BACKOFF
 from relay_domain.backoff import backoff as backoff
 from relay_domain.questions import Question
 from relay_domain.quoted import QUOTE_INTRO
-from relay_domain.states import AttemptState, FailureCategory, TaskState
+from relay_domain.states import FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.records import Records
 
@@ -32,15 +33,7 @@ def failed_for_infrastructure(record: TaskRecord, attempts: Sequence[AttemptReco
     if record.attempts < 1:
         return False
     latest = next((a for a in attempts if a.number == record.attempts), None)
-    return (
-        latest is None
-        or latest.failure_category in INFRASTRUCTURE
-        or (
-            latest.state is AttemptState.SUBMITTED
-            and latest.result is not None
-            and latest.result.budget_spent
-        )
-    )
+    return latest is None or latest.failure_category in INFRASTRUCTURE or kept(latest)
 
 
 def environment_error(attempt: AttemptRecord) -> bool:
@@ -113,14 +106,16 @@ def not_before(
     """When a ready task whose latest attempt failed for infrastructure reasons may start again.
 
     A task whose latest attempt has an answered question starts at once: the owner has said to
-    try again.
+    try again. A kept candidate's attempt stays open after the answer, so it is not exempt; the
+    answer resets the task's retries instead.
     """
     if record.state is not TaskState.READY or record.infrastructure_retries < 1:
         return None
     if not failed_for_infrastructure(record, attempts):
         return None
     latest = f"{record.task_id}-{record.attempts}"
-    if any(q.attempt_id == latest and not q.pending for q in questions):
+    held = any(a.number == record.attempts and kept(a) for a in attempts)
+    if not held and any(q.attempt_id == latest and not q.pending for q in questions):
         return None
     return record.updated_at + backoff(record.infrastructure_retries)
 

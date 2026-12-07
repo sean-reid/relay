@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from relay_controller import feedback
 from relay_controller.busy import exclusive
 from relay_controller.candidate_scan import CandidateScan
+from relay_controller.check_result import is_sandbox_failure
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
 from relay_controller.combine import Combining
@@ -17,6 +18,7 @@ from relay_controller.environments import note_of
 from relay_controller.held import read_store
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
+from relay_controller.kept import awaiting_checks
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.questioning import Questioning
 from relay_controller.questions import classified, gave_up, heal, workability
@@ -35,6 +37,7 @@ from relay_controller.verify import (
 )
 from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace, WorkspaceError
+from relay_domain.acceptance import CheckOutcome
 from relay_domain.leases import FencedError, claim, require_acceptable_submission
 from relay_domain.manifest import Task
 from relay_domain.results import ResultStatus, SubmittedResult, TaskResult
@@ -141,22 +144,15 @@ def _spent(attempt: AttemptRecord) -> bool:
     return attempt.result is not None and attempt.result.budget_spent
 
 
-def _awaiting_checks(
-    record: TaskRecord, attempts: tuple[AttemptRecord, ...]
-) -> AttemptRecord | None:
-    """The task's latest attempt when it handed in a candidate beside a spent budget and no
-    verdict on it has been reached yet."""
-    last = attempts[-1] if attempts else None
-    if (
-        last is not None
-        and last.number == record.attempts
-        and last.state is AttemptState.SUBMITTED
-        and last.result is not None
-        and last.result.candidate_commit is not None
-        and last.result.budget_spent
-    ):
-        return last
-    return None
+def _recoverable(verdict: Verdict) -> bool:
+    """Whether a rerun of the checks may reach a verdict: one was cut short, or the only faults
+    are the sandbox's own."""
+    if verdict.refuted:
+        return False
+    faults = [c for c in verdict.checks if c.outcome is CheckOutcome.ENVIRONMENT_ERROR]
+    if not faults:
+        return verdict.transient
+    return all(is_sandbox_failure(c.detail) for c in faults)
 
 
 class _Session(Stopping, Enduring, Combining, Questioning):
@@ -279,12 +275,11 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         verdict = Verdict(checks=attempt.checks)
         if result is not None and result.asks:
             self._put_to_owner(record, attempt, attempt.detail)
-        elif (
-            result is not None
-            and result.budget_spent
-            and attempt.failure_category is not FailureCategory.INFRASTRUCTURE
-        ):
-            self._out_of_budget(record, attempt, attempt.detail)
+        elif result is not None and result.budget_spent:
+            if attempt.failure_category is FailureCategory.INFRASTRUCTURE:
+                self._retry_infrastructure(record, attempt.detail)
+            else:
+                self._out_of_budget(record, attempt, attempt.detail)
         elif verdict.passed:
             self._block(record, attempt.detail)
         elif verdict.transient:
@@ -327,7 +322,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
 
     def _attempt(self, record: TaskRecord) -> None:
         task = self.manifest.task(record.task_id)
-        waiting = _awaiting_checks(record, self.records.attempts(self.run_id, task.id))
+        waiting = awaiting_checks(record, self.records.attempts(self.run_id, task.id))
         if waiting is not None:
             self._verify_again(record, task, waiting)
             return
@@ -437,17 +432,18 @@ class _Session(Stopping, Enduring, Combining, Questioning):
     def _await_checks(
         self, record: TaskRecord, attempt: AttemptRecord, detail: str, verdict: Verdict
     ) -> None:
-        """A kept candidate's checks reached no verdict. A transient failure leaves the attempt
-        open and the task ready to check it again, under the bounds and backoff of an
-        infrastructure retry. Anything else blocks the task for the owner."""
-        if not verdict.transient:
-            self._block(record, detail)
+        """A kept candidate's checks reached no verdict. A transient failure, or a sandbox that
+        failed, leaves the attempt open and the task ready to check it again under the bounds and
+        backoff of an infrastructure retry, with the reason as its blocker. Any other fault, one
+        no rerun mends, blocks the task for the owner."""
+        if not _recoverable(verdict):
+            self._block_kept(record, detail)
             return
         if not self.enduring and record.infrastructure_retries >= (
             self.manifest.execution.max_infrastructure_retries
         ):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
-        self._retry_infrastructure(record, detail)
+        self._retry_infrastructure(record.model_copy(update={"blocker": detail}), detail)
 
     def _ran_out(self, attempt: AttemptRecord, detail: str) -> str:
         """`detail` followed, for a candidate kept beside a spent budget, by the limit that ran

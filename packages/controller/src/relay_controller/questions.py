@@ -45,6 +45,10 @@ STOP_NOTE = (
     f'Choose "{STOP}" exactly to fail the task; any other answer is passed to the next attempt.'
 )
 
+KEPT_NOTE = (
+    f'Choose "{STOP}" exactly to fail the task; any other answer checks the same result again.'
+)
+
 
 def worth_asking(asked: AskedQuestion) -> bool:
     """Whether a question is a decision for the owner: not a stuck report, with alternatives.
@@ -151,7 +155,11 @@ def controller_question(
 
 
 def blocked_question(
-    record: TaskRecord, detail: str, held: Sequence[Question], at: datetime
+    record: TaskRecord,
+    detail: str,
+    held: Sequence[Question],
+    at: datetime,
+    tail: str = STOP_NOTE,
 ) -> Question:
     """The question for a task blocked by something no worker asked about."""
     body = f"Task {record.task_id} is blocked: {detail or 'no reason was recorded'}"
@@ -164,7 +172,7 @@ def blocked_question(
         QuestionKind.OTHER,
         (TRY_AGAIN, STOP),
         at,
-        tail=STOP_NOTE,
+        tail=tail,
     )
 
 
