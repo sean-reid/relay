@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 from dataclasses import replace as changed
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from prove_support import prepared, replace
 
+from relay_controller import prove_expected
 from relay_controller.main import main
 from relay_controller.prove_classify import Kind
 from relay_controller.prove_expected import Expectation
@@ -70,7 +72,10 @@ def test_the_caution_changes_neither_the_classification_nor_the_strength_nor_the
 
     directory = prepared(repo, acceptance=edit, files={"tests/test_reach.py": TESTS})
     assert prove(directory, "--json") == 0
-    document = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    assert "api-has-reach: 1 of 2 listed tests show no result" in captured.err
+    assert "cli-present: 1 of 2" not in captured.err
+    document = json.loads(captured.out)
     found = {c["id"]: c for task in document["tasks"] for c in task["checks"]}
     stopped, plain = found["api-has-reach"], found["cli-present"]
     for key in ("classification", "strength", "ok", "exit_status", "caution", "advice", "guard"):
@@ -138,3 +143,19 @@ def test_a_line_with_an_expectation_serialises_exactly_as_one_without() -> None:
     after = as_json(Report("a" * 40, "b" * 64, "c" * 64, {}, [noted], task))
     assert before == after
     ProofDocument.model_validate_json(after)
+
+
+def test_the_seconds_of_a_check_do_not_include_the_time_spent_listing_its_tests(
+    repo: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = prove_expected.expected_tests
+
+    def slow(*arguments: Any) -> Any:
+        time.sleep(2)
+        return real(*arguments)
+
+    monkeypatch.setattr(prove_expected, "expected_tests", slow)
+    assert prove(handoff(repo, TESTS), "--json") == 0
+    document = json.loads(capsys.readouterr().out)
+    found = {c["id"]: c for task in document["tasks"] for c in task["checks"]}
+    assert 0 < found["api-has-reach"]["seconds"] < 2

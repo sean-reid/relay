@@ -152,8 +152,8 @@ def _prove_task(
 ) -> list[CheckLine]:
     definitions = [handoff.acceptance.check(check_id) for check_id in task.acceptance_checks]
     commands = [item for item in definitions if item.adapter is CheckAdapter.COMMAND]
-    listing = Listing(runner, handoff.held_out)
-    recording = Recording(listing)
+    recording = Recording(runner)
+    listing = Listing(recording, handoff.held_out)
     records = (
         checked(
             workspace,
@@ -162,7 +162,7 @@ def _prove_task(
             f"prove-{task.id}",
             logs,
             task.id,
-            recording,
+            listing,
             handoff.held_out,
         )
         if commands
