@@ -103,7 +103,21 @@ def test_this_checkouts_files_plan_no_difference_for_what_the_base_files_made(
     assert plans.summarize(shown).empty
     if enabled:
         other = json.loads(var_file.read_text())
-        other["broker_artifact"] = {"filename": other["api_artifact"]["filename"]}
+        other["broker_artifact"] = {
+            "s3_bucket": "somewhere-else",
+            "s3_key": "artifacts/relay-broker-other.zip",
+            "s3_object_version": "v2",
+        }
         var_file.write_text(json.dumps(other))
         shown = second.plan(var_file, tmp_path / "new.tfplan", lock=True, what="planning again")
         assert plans.summarize(shown).empty
+        broker_file = new / "worker_broker.tf"
+        text = broker_file.read_text()
+        function = text.index('resource "aws_lambda_function" "broker"')
+        ignored = text.index("    ignore_changes", function)
+        line_end = text.index("\n", ignored)
+        broker_file.write_text(text[:ignored] + "    ignore_changes = []" + text[line_end:])
+        shown = second.plan(
+            var_file, tmp_path / "mutated.tfplan", lock=True, what="planning once more"
+        )
+        assert plans.summarize(shown).changes == {"aws_lambda_function.broker[0]": ("update",)}
