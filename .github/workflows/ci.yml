@@ -131,7 +131,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [infra/bootstrap, infra/platform]
+        dir: [infra/bootstrap, infra/relay, infra/platform, infra/examples/existing-stack]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -169,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [infra/bootstrap, infra/platform]
+        dir: [infra/bootstrap, infra/relay, infra/platform, infra/examples/existing-stack]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -191,7 +191,7 @@ jobs:
       fail-fast: false
       matrix:
         tofu: [1.12.4, 1.13.10]
-        group: [install, interrupt, signals, whole, plan, worker, boot, upgrade, republish, app, status]
+        group: [install, interrupt, signals, whole, plan, example, worker, boot, upgrade, republish, app, status]
         include:
           - group: install
             paths: packages/cloud/tests/test_up_install.py packages/cloud/tests/test_up_changes.py packages/cloud/tests/test_up_refusals.py packages/cloud/tests/test_up_recovery.py
@@ -202,7 +202,9 @@ jobs:
           - group: whole
             paths: packages/cloud/tests/test_up_whole.py
           - group: plan
-            paths: packages/cloud/tests/test_platform_plan.py
+            paths: packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_relay_inputs.py
+          - group: example
+            paths: packages/cloud/tests/test_example_stack.py
           - group: worker
             paths: packages/cloud/tests/test_up_worker.py
           - group: boot
@@ -217,6 +219,7 @@ jobs:
             paths: packages/cloud/tests/test_status.py
     env:
       RELAY_REQUIRE_TOFU: "1"
+      RELAY_REQUIRE_TERRAFORM: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -227,6 +230,11 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu }}
           tofu_wrapper: false
+      - uses: hashicorp/setup-terraform@v3
+        if: matrix.group == 'example'
+        with:
+          terraform_version: 1.13.0
+          terraform_wrapper: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24

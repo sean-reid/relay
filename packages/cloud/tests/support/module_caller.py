@@ -18,6 +18,30 @@ RELEASE = "0123456789abcdef0123456789abcdef01234567"
 IGNORED = shutil.ignore_patterns(".terraform*", "*.tfstate*", "*.tfplan")
 
 
+def environment(sandbox: Sandbox, stand_in: StandIn, data: Path) -> dict[str, str]:
+    return {
+        **Connection("stand-in", REGION, stand_in).tofu_env(sandbox.env),
+        "TF_DATA_DIR": str(data),
+        "TF_IN_AUTOMATION": "1",
+        "TF_INPUT": "0",
+        "CHECKPOINT_DISABLE": "1",
+    }
+
+
+def execute(
+    binary: str, directory: Path, env: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [binary, *args],
+        cwd=directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+
+
 class Caller:
     def __init__(self, tmp_path: Path, sandbox: Sandbox, stand_in: StandIn, binary: str = "tofu"):
         self.binary = binary
@@ -31,13 +55,7 @@ class Caller:
         self.package = str(package)
         override = tofu.provider_override(ACCOUNT, stand_in, ("us_east_1",))
         (self.directory / tofu.PROVIDER_OVERRIDE).write_text(override)
-        self.env = {
-            **Connection("stand-in", REGION, stand_in).tofu_env(sandbox.env),
-            "TF_DATA_DIR": str(self.data),
-            "TF_IN_AUTOMATION": "1",
-            "TF_INPUT": "0",
-            "CHECKPOINT_DISABLE": "1",
-        }
+        self.env = environment(sandbox, stand_in, self.data)
         self.write()
 
     def write(self, **inputs: Any) -> None:
@@ -60,15 +78,7 @@ class Caller:
         (self.directory / "main.tf.json").write_text(json.dumps(stack))
 
     def run(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [self.binary, *args],
-            cwd=self.directory,
-            env=self.env,
-            capture_output=True,
-            text=True,
-            timeout=900,
-            check=False,
-        )
+        return execute(self.binary, self.directory, self.env, *args)
 
     def init(self) -> None:
         done = self.run("init", "-input=false", "-no-color")
