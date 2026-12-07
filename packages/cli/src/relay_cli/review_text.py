@@ -212,6 +212,20 @@ def _destination(found: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def _pull_request(found: dict[str, Any]) -> list[str]:
+    if found["title"] is None and found["description"] is None:
+        return _wrap(
+            "no title or description was written; the pull request names the tasks instead",
+            INDENT,
+            INDENT * 2,
+        )
+    unset = "none written; the pull request names the tasks instead"
+    return [
+        *_field("title", shown(found["title"] or unset)),
+        *_field("description", shown(found["description"] or unset)),
+    ]
+
+
 def _brief(brief: dict[str, Any]) -> str:
     words = "word count not read" if brief["words"] is None else _count(brief["words"], "word")
     return (
@@ -334,6 +348,7 @@ def render(data: dict[str, Any]) -> str:
     pub = data["publication"]
     sentence = _wrap(_publish(pub), INDENT)
     lines = [f"REVIEW  {directory}", *note]
+    lines += _section("PULL REQUEST", _pull_request(data["pull_request"]))
     lines += _section("WHAT AND WHERE", _where(data["where"]))
     steps = [shown(step) for step in data["prove_steps"]]
     prepare = _prepare(directory, data["repo"])

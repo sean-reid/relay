@@ -108,6 +108,12 @@ def init_handoff(
     prints a warning for a task that may write one of them, and refuses a task whose every
     writable path is covered; give the check protected_paths to change that.
 
+    pull_title and pull_description are optional and give the pull request its title and its
+    first paragraph. The title is one line, a Conventional Commit subject, at most 72
+    characters. The description is at most 500 characters once its whitespace is collapsed.
+    Neither may hold a credential. agentctl review shows both as the pull request will have
+    them; without them the pull request names the tasks.
+
     A documentation task with a document block (path, sections, word bounds, optionally a claims
     map and its sources) runs in generic@1 and gets one relay-doc check for each.
 

@@ -1,51 +1,56 @@
 from relay_domain.conventional import ChangeType
-from relay_publish import flagging, pulltext, stacktext
+from relay_publish import flagging, stacktext
 from relay_publish.flagging import Flag
 from relay_publish.stacktext import MilestoneText
 
-FLAGS = [Flag(f"Change number {n}", f"Reason {n}") for n in range(1, 9)]
+FLAGS = [Flag(f"Change number {n}", f"Reason {n}", "parser") for n in range(1, 31)]
 
 
-def test_no_flags_make_no_note() -> None:
-    assert flagging.note([]) == []
+def test_no_flags_make_no_sentences() -> None:
+    assert flagging.sentences([]) == []
 
 
-def test_at_most_five_flags_are_listed_and_the_rest_are_counted() -> None:
-    lines = flagging.note(FLAGS)
-    assert lines[0] == flagging.HEADING
-    assert lines[1:-1] == [f"- Change number {n} (Reason {n})" for n in range(1, 6)]
-    assert lines[-1] == "and 3 more"
+def test_each_flag_is_one_sentence_naming_its_task() -> None:
+    assert flagging.sentences(FLAGS[:2]) == [
+        "On task parser, the worker flagged a decision: Change number 1. Its reason: Reason 1.",
+        "On task parser, the worker flagged a decision: Change number 2. Its reason: Reason 2.",
+    ]
+
+
+def test_a_flag_with_no_task_does_not_name_one() -> None:
+    (line,) = flagging.sentences([Flag("Widen the scope.", "It reads better")])
+    assert line == "The worker flagged a decision: Widen the scope. Its reason: It reads better."
+
+
+def test_at_most_ten_are_written_and_the_rest_are_counted() -> None:
+    lines = flagging.sentences(FLAGS)
+    assert len(lines) == flagging.MAX_LISTED + 1
+    assert lines[-1] == "20 more flagged decisions are in the full record."
 
 
 def test_each_part_is_cut_to_about_three_hundred_characters() -> None:
     long = "word " * 200
-    (_, line) = flagging.note([Flag(long, long)])
-    assert len(line) < 2 * flagging.MAX_FLAG_CHARS + 20
-    assert line.count("\\.\\.\\.") == 2
+    (line,) = flagging.sentences([Flag(long, long)])
+    assert len(line) < 2 * flagging.MAX_FLAG_CHARS + 80
+    assert line.count("...") == 2
 
 
 def test_a_part_that_is_refused_is_not_shown() -> None:
-    (_, line) = flagging.note([Flag("Co-authored-by: someone", "Reason")])
-    assert line.startswith("- not shown")
+    (line,) = flagging.sentences([Flag("Co-authored-by: someone", "Reason")])
+    assert "decision: not shown. Its reason: Reason." in line
 
 
-def test_the_note_follows_the_summary_in_a_pull_request_entry() -> None:
-    attempt = {
-        "result": {
-            "summary": "Add the flag.",
-            "flagged": [{"summary": "Widen scope", "rationale": "It reads better"}],
-        }
-    }
-    assert pulltext._entry(attempt) == (
-        "Add the flag\\.",
-        [flagging.HEADING, "- Widen scope (It reads better)"],
-    )
+def test_text_is_escaped_only_where_markdown_acts_on_it() -> None:
+    (line,) = flagging.sentences([Flag("Keep `a_b` in SpareColour.lean, see #12", "@owner agreed")])
+    assert "Keep \\`a_b\\` in SpareColour.lean, see 12." in line
+    assert "owner agreed." in line
+    assert "@" not in line
 
 
-def test_a_milestone_body_carries_the_note() -> None:
+def test_a_milestone_body_carries_the_sentences() -> None:
     milestone = MilestoneText("m1", "Add m1", ChangeType.FEAT, tuple(FLAGS))
     text = stacktext.milestone_body("0123456789abcdef", milestone)
-    assert flagging.HEADING in text
-    assert "and 3 more" in text
+    assert text.count("flagged a decision") == flagging.MAX_LISTED
+    assert "20 more flagged decisions" in text
     plain = stacktext.milestone_body("0123456789abcdef", MilestoneText("m1", "Add m1"))
-    assert flagging.HEADING not in plain
+    assert "flagged" not in plain

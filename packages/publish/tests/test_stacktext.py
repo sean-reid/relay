@@ -125,11 +125,47 @@ def test_a_follow_up_names_the_index_it_follows() -> None:
 def test_a_title_cannot_make_a_link_or_a_mention() -> None:
     names = text("m1", title="Fix #12 for @someone")
     body = stacktext.index_body(RUN_ID, names, [record("m1", S.CHECKED)])
-    assert "#12" not in body.replace("\\#12", "")
-    assert "\\@someone" in body
-    assert "@someone" not in stacktext.milestone_body(RUN_ID, names.milestones[0]).replace(
-        "\\@", ""
+    assert "- `m1`: Fix 12 for someone, next" in body
+    assert "#" not in body
+    assert "@" not in stacktext.milestone_body(RUN_ID, names.milestones[0])
+
+
+def test_a_body_has_no_heading_and_says_the_order_once() -> None:
+    body = stacktext.index_body(RUN_ID, text("m1", "m2"), [record("m1", S.MERGED)])
+    assert body == (
+        "add the parser and the printer.\n\n"
+        "This run lands in 2 steps, one pull request per milestone into "
+        "`relay/run-abcd1234/integration`. Merge this pull request with a merge commit, "
+        "not a squash or a rebase, so each milestone stays its own commit.\n\n"
+        "The steps, in the order they land:\n\n"
+        "- `m1`: Add m1, merged, https://github.com/sean-reid/relay/pull/1\n"
+        "- `m2`: Add m2, waiting\n"
     )
+
+
+TOKEN = "ghp_0123456789abcdefghij0123456789abcdefgh"
+
+
+def test_a_credential_in_a_title_or_the_summary_never_reaches_a_title_or_a_body() -> None:
+    names = LandingText(f"add {TOKEN}", text("m1", title=f"Use {TOKEN} here").milestones)
+    page = " ".join(
+        [
+            stacktext.index_title(RUN_ID, names),
+            stacktext.index_body(RUN_ID, names, [record("m1", S.CHECKED)]),
+            stacktext.milestone_title(names.milestones[0]),
+            stacktext.milestone_body(RUN_ID, names.milestones[0]),
+        ]
+    )
+    assert "ghp_" not in page
+    assert page.count("[redacted]") == 5
+
+
+def test_a_credential_cut_by_the_title_limit_is_removed_first() -> None:
+    title = "x" * 60 + " " + TOKEN
+    milestone = MilestoneText("m1", title)
+    found = stacktext.milestone_title(milestone)
+    assert "ghp" not in found
+    assert len(found) <= MAX_SUBJECT
 
 
 @pytest.mark.parametrize("count", [30, MAX_MILESTONES])
@@ -159,4 +195,5 @@ def test_the_titles_are_conventional_subjects_within_the_limit() -> None:
 def test_a_milestone_body_says_where_it_merges_and_who_merges_it() -> None:
     body = stacktext.milestone_body(RUN_ID, MilestoneText("m1", "Add m1"))
     assert "`relay/run-abcd1234/integration`" in body
-    assert "pushing the merged commit" in body
+    assert "pushing the merged commit, so nobody merges it here" in body
+    assert "Milestone `m1` of run `abcd1234`: Add m1." in body

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from relay_controller.check_result import Executed
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.states import AttemptState
-from relay_domain.tasks import AttemptRecord, CandidateRecord, CheckRecord
+from relay_domain.tasks import REUSED_FROM, AttemptRecord, CandidateRecord, CheckRecord
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ class Reuse:
                     or record.version != item.version
                 ):
                     return None
-                note = f"reused from attempt {earlier.attempt_id}: every input is unchanged"
+                note = f"{REUSED_FROM} {earlier.attempt_id}: every input is unchanged"
                 found[item.id] = Executed(
                     CheckOutcome.PASSED, record.exit_status, note, digest=digest, reused=True
                 )

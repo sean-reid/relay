@@ -15,6 +15,8 @@ from relay_domain.results import TaskResult
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 
+REUSED_FROM = "reused from attempt"
+
 
 class CheckRecord(Contract):
     """One check as the verifier ran it. `output` is an evidence path inside the run.

@@ -453,6 +453,30 @@
       "title": "Project Id",
       "type": "string"
     },
+    "pull_description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pull Description"
+    },
+    "pull_title": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pull Title"
+    },
     "schema_version": {
       "const": "1.0",
       "title": "Schema Version",

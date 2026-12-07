@@ -2,12 +2,18 @@
 
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from relay_domain.base import Contract
-from relay_domain.conventional import ChangeType
+from relay_domain.conventional import ChangeType, description_problem, title_problem
 from relay_domain.graphs import find_cycle
 from relay_domain.identifiers import (
     BranchName,
@@ -24,6 +30,22 @@ from relay_domain.money import Usd
 
 PLATFORM_WORKER_CEILING = 6
 PROJECT_PROFILE = "personal-standard@1"
+
+
+def _pull_title(value: str) -> str:
+    if problem := title_problem(value):
+        raise ValueError(f"pull_title {problem}")
+    return value
+
+
+def _pull_description(value: str) -> str:
+    if problem := description_problem(value):
+        raise ValueError(f"pull_description {problem}")
+    return value
+
+
+PullTitle = Annotated[str, AfterValidator(_pull_title)]
+PullDescription = Annotated[str, AfterValidator(_pull_description)]
 
 
 class TaskKind(StrEnum):
@@ -183,15 +205,20 @@ class RunManifest(Contract):
     execution: Execution
     tasks: tuple[Task, ...] = Field(min_length=1)
     milestones: tuple[Milestone, ...] = Field(default=(), max_length=MAX_MILESTONES)
+    pull_title: PullTitle | None = None
+    pull_description: PullDescription | None = None
     acceptance: Acceptance
 
     @model_serializer(mode="wrap")
-    def _omit_no_milestones(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A manifest without milestones serializes as it did before the field existed, so the
-        hash of every earlier manifest holds."""
+    def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A manifest without milestones or pull request text serializes as it did before those
+        fields existed, so the hash of every earlier manifest holds."""
         data: dict[str, Any] = handler(self)
         if not data.get("milestones"):
             data.pop("milestones", None)
+        for name in ("pull_title", "pull_description"):
+            if data.get(name) is None:
+                data.pop(name, None)
         return data
 
     @model_validator(mode="after")

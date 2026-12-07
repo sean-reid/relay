@@ -202,12 +202,21 @@ def _manifest(
             "max_attempts": spec.escalation_max_attempts or ESCALATION_MAX_ATTEMPTS,
         }
         budget["escalation_model_usd"] = format_usd(spec.escalation_pool)
+    pull_text = {
+        name: value
+        for name, value in (
+            ("pull_title", spec.pull_title),
+            ("pull_description", spec.pull_description),
+        )
+        if value is not None
+    }
     return {
         "schema_version": "1.0",
         "project_id": project,
         "source": {"repository": repository, "commit": commit, "target_branch": branch},
         "brief": BRIEF_FILE,
         "context": CONTEXT_FILE,
+        **pull_text,
         "policy": {
             "project_profile": PROJECT_PROFILE,
             "autonomy": "routine_choices",

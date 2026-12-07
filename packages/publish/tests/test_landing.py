@@ -93,6 +93,30 @@ def test_three_milestones_land_one_step_at_a_time(world: LandingWorld) -> None:
     assert "merge commit" in index["body"]
 
 
+def test_a_live_index_body_in_the_old_format_is_rewritten_once_and_then_stays(
+    world: LandingWorld,
+) -> None:
+    world.records(world.milestone("m1"))
+    landed(world, "m1")
+    index = world.github.pulls[1]
+    fresh = index["body"]
+    index["body"] = fresh.replace("The steps, in the order they land:", "## Milestones").replace(
+        "the printer.", "the printer\\."
+    )
+    assert index["body"] != fresh
+    title = index["title"]
+    before = world.patches()
+    *_, last = world.drive()
+    assert last == Published(index["html_url"])
+    assert world.patches() == before + 1
+    assert index["body"] == fresh
+    assert index["title"] == title
+    again = world.drive()
+    assert again == [last]
+    assert world.patches() == before + 1
+    assert world.stack.index_body_sha256 == sha256(fresh)
+
+
 def settle(world: LandingWorld) -> Any:
     """Step to the end, calling every step twice with the same records."""
     for _ in range(60):

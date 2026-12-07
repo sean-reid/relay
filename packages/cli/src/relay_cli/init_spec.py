@@ -4,16 +4,16 @@ import re
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import yaml
-from pydantic import Field, field_validator, model_validator
+from pydantic import BeforeValidator, Field, field_validator, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, GO, LEAN, NODE, RUST, SHELL
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
-from relay_domain.manifest import Publication, TaskKind
+from relay_domain.manifest import Publication, PullDescription, PullTitle, TaskKind
 from relay_domain.money import Usd
 from relay_domain.routes import (
     GROUNDED_WRITING,
@@ -31,6 +31,18 @@ MARKDOWN = (".md", ".markdown")
 BUILD_SECONDS = 600
 CHECK_SECONDS = 900
 VERIFY_SECONDS = 1500
+
+
+def _stripped(value: Any) -> Any:
+    return value.strip() if isinstance(value, str) else value
+
+
+def _collapsed(value: Any) -> Any:
+    return " ".join(value.split()) if isinstance(value, str) else value
+
+
+SpecTitle = Annotated[PullTitle, BeforeValidator(_stripped)]
+SpecDescription = Annotated[PullDescription, BeforeValidator(_collapsed)]
 
 
 class Tier(StrEnum):
@@ -266,6 +278,8 @@ class HandoffSpec(Contract):
     schema_version: Literal["1.0"] = "1.0"
     project_id: Slug | None = None
     target_branch: BranchName | None = None
+    pull_title: SpecTitle | None = None
+    pull_description: SpecDescription | None = None
     publication: Publication = Publication.ON_REQUEST
     deadline_hours: int | None = Field(default=None, ge=1, le=720)
     brief: RelativePath
