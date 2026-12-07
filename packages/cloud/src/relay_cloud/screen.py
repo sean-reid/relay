@@ -53,7 +53,7 @@ GROUPS: tuple[tuple[str, str, Callable[[str, str], bool]], ...] = (
     ),
     (
         "Access",
-        "IAM roles and policies for the API, the controller and the lifecycle function",
+        "IAM roles and policies for the API, the controller, the worker and the other functions",
         lambda t, a: t.startswith("aws_iam_"),
     ),
     ("Notices", "SNS topics that email you", lambda t, a: t.startswith("aws_sns_")),
