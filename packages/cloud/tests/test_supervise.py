@@ -419,6 +419,83 @@ def test_output_that_is_not_text_never_stops_the_reading_of_an_apply(tmp_path: P
     assert done.text.endswith("finished\n")
 
 
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_child_that_ended_is_not_waited_for_when_its_output_stays_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: bool
+) -> None:
+    monkeypatch.setattr(supervise, "PIPE_GRACE_SECONDS", 0.5)
+
+    def hook(point: str) -> None:
+        if broken and point == "line":
+            raise RuntimeError("broken")
+
+    def start() -> supervise.Outcome:
+        return supervise.run(
+            ["/bin/bash", "-c", "sleep 20 & echo finished"],
+            cwd=tmp_path,
+            env={"PATH": "/usr/bin:/bin"},
+            seconds=60,
+            safe_to_stop=False,
+            say=lambda _: None,
+            hook=hook,
+        )
+
+    began = time.monotonic()
+    if broken:
+        with pytest.raises(RuntimeError, match="broken"):
+            start()
+    else:
+        assert start().text == "finished\n"
+    assert time.monotonic() - began < 10
+
+
+def test_a_plan_that_ignores_its_stop_is_killed_with_what_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(supervise, "TIMEOUT_GRACE_SECONDS", 0.5)
+    done = supervise.run(
+        ["/bin/bash", "-c", "trap '' INT; sleep 20 & echo $!; wait; sleep 20"],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin"},
+        seconds=1,
+        safe_to_stop=True,
+        say=lambda _: None,
+    )
+    assert done.timed_out
+    assert done.returncode == -signal.SIGKILL
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", done.text.strip()], capture_output=True, text=True, check=False
+    )
+    assert state.stdout.strip() in {"", "Z"}
+
+
+def test_a_signal_while_the_handlers_are_put_back_leaves_none_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = signal.signal
+    before = [signal.getsignal(number) for number in SIGNALS]
+    reaped: list[str] = []
+
+    def set_and_fire(number: int, handler: Any) -> Any:
+        old = real(number, handler)
+        if reaped and number == signal.SIGINT:
+            raise KeyboardInterrupt
+        return old
+
+    monkeypatch.setattr(signal, "signal", set_and_fire)
+    with pytest.raises(KeyboardInterrupt):
+        supervise.run(
+            ["/bin/bash", "-c", "true"],
+            cwd=tmp_path,
+            env={"PATH": "/usr/bin:/bin"},
+            seconds=60,
+            safe_to_stop=False,
+            say=lambda _: None,
+            hook=lambda point: reaped.append(point) if point == "reaped" else None,
+        )
+    assert [signal.getsignal(number) for number in SIGNALS] == before
+
+
 def test_the_apply_message_says_what_a_stop_does() -> None:
     assert "starts nothing new" in supervise.STOP_APPLY
     assert "abandons what is in flight" in supervise.STOP_APPLY

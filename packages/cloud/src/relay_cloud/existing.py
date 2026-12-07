@@ -4,11 +4,10 @@ Read-only. A deployment is this command's own when the state bucket derived from
 region and prefix holds the settings file this command writes, and, once the platform state
 exists, that state names everything found. Anything else is left alone.
 
-A function, table and role have unique names, so one that was made and not recorded fails on the
-name when it is made again. A user pool, an HTTP API and a distribution have no unique name, so
-one that was made and not recorded would be made twice; they are looked up by name too, and a
-match that the state does not hold stops the run. The name is all that is known of them, so they
-are never called relay's, only named.
+A function, table, role, user pool, HTTP API or distribution that the state does not hold stops
+the run. Making it again would fail on the name of the first three, and would make a second one of
+the others, whose names are not unique. The name is all that is known of them, so they are never
+called relay's, only named.
 """
 
 import json

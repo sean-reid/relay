@@ -146,9 +146,12 @@ def test_files_under_the_cloud_directory_are_private(installed: Installed) -> No
 
 def test_a_repeat_changes_nothing_and_says_so(installed: Installed) -> None:
     before = objects(installed.moto)
+    loose = next(cloud_dir(installed.sandbox).rglob("bootstrap/terraform.tfstate"))
+    loose.chmod(0o644)
     second = run_with_yes(installed.sandbox, ARGS)
     assert second.code == 0, second.output[-4000:]
     assert "Nothing to change" in second.output, second.output
+    assert stat.S_IMODE(loose.stat().st_mode) == 0o600
     assert "Type yes" not in second.output
     assert objects(installed.moto) == before
 

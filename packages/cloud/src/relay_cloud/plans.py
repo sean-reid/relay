@@ -96,8 +96,8 @@ def _after_a_clear(error: CloudError, cleared: list[str]) -> CloudError:
     """A refusal that comes after the half-made marks were cleared must not say nothing changed."""
     said = str(error).replace(" I changed nothing.", "")
     return CloudError(
-        f"{said} I had already cleared the half-made mark on {', '.join(cleared)} in the state, "
-        "which changes nothing in AWS, so the next run shows it again."
+        f"{said} I had already cleared the half-made mark on {', '.join(cleared)} in the state. "
+        "That changes nothing in AWS, and the next run plans it as a resource that is there."
     )
 
 

@@ -111,4 +111,4 @@ def test_a_refusal_after_the_marks_were_cleared_does_not_say_nothing_changed() -
     text = str(cleared.value)
     assert "I changed nothing" not in text
     assert "already cleared the half-made mark on aws_sns_topic.owner" in text
-    assert "changes nothing in AWS" in text
+    assert "the next run plans it as a resource that is there" in text

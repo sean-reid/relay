@@ -14,6 +14,7 @@ kills one. The design is small on purpose:
 """
 
 import contextlib
+import os
 import queue
 import signal
 import subprocess
@@ -27,6 +28,7 @@ from typing import Any
 WATCHED = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 POLL_SECONDS = 0.2
 TIMEOUT_GRACE_SECONDS = 1800
+PIPE_GRACE_SECONDS = 5
 HALF_MADE = (
     "The next run finishes what OpenTofu recorded as half made. A function, table, role, user "
     "pool, API or dashboard distribution that it made and did not record, the next run stops "
@@ -51,7 +53,7 @@ HOLD_APPLY = (
 STOP_ON_SIGNAL = "{reason}. Stopping OpenTofu. This step changes nothing in AWS."
 SLOW_APPLY = (
     "OpenTofu is taking longer than I expected, {minutes} minutes so far. I'm not stopping it: "
-    "stopping an apply halfway is not safe. Press Ctrl-C if you want to stop it."
+    "stopping an apply halfway is not safe. If you do want to stop it, a second Ctrl-C does that."
 )
 REASONS = {
     signal.SIGHUP: "The terminal closed",
@@ -81,6 +83,7 @@ class _State:
     timed_out: bool = False
     slow_said: bool = False
     kill_at: float | None = None
+    gone_at: float | None = None
 
 
 def _send(process: "subprocess.Popen[str]", state: _State) -> None:
@@ -126,7 +129,8 @@ def _deadline(process: "subprocess.Popen[str]", state: _State, say: Callable[[st
     now = time.monotonic()
     if state.kill_at is not None:
         if now >= state.kill_at and process.poll() is None:
-            process.kill()
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
             state.kill_at = None
         return
     if now - state.started < state.seconds or state.timed_out:
@@ -139,6 +143,28 @@ def _deadline(process: "subprocess.Popen[str]", state: _State, say: Callable[[st
     state.timed_out = True
     _send(process, state)
     state.kill_at = now + TIMEOUT_GRACE_SECONDS
+
+
+def _gone(process: "subprocess.Popen[str]", state: _State) -> bool:
+    """The child has ended and something it started still holds its output open."""
+    if process.poll() is None:
+        return False
+    if state.gone_at is None:
+        state.gone_at = time.monotonic()
+    return time.monotonic() - state.gone_at >= PIPE_GRACE_SECONDS
+
+
+def _put_back(previous: Mapping[int, Any]) -> None:
+    """Puts back every handler, though one that is already back can raise on a new signal."""
+    if not previous:
+        return
+    try:
+        signal.signal(signal.SIGINT, previous[signal.SIGINT])
+    finally:
+        try:
+            signal.signal(signal.SIGHUP, previous[signal.SIGHUP])
+        finally:
+            signal.signal(signal.SIGTERM, previous[signal.SIGTERM])
 
 
 def run(
@@ -163,7 +189,7 @@ def run(
         if hook is not None:
             hook(point)
 
-    previous: dict[int, Any] = {}
+    previous: dict[int, Any] = {number: signal.getsignal(number) for number in WATCHED}
     state = _State(safe=safe_to_stop, seconds=seconds)
     lines: list[str] = []
     failure: BaseException | None = None
@@ -171,9 +197,9 @@ def run(
     try:
         try:
             for watched in WATCHED:
-                previous[watched] = signal.signal(watched, record)
+                signal.signal(watched, record)
         except ValueError:
-            previous.clear()
+            previous = {}
         at("before-popen")
         process = popen(
             args,
@@ -208,6 +234,7 @@ def run(
                     item = output.get(timeout=POLL_SECONDS)
                 except queue.Empty:
                     item = None
+                    ended = _gone(process, state)
                 if item is _END:
                     ended = True
                 elif isinstance(item, str):
@@ -227,14 +254,14 @@ def run(
                     if output.get(timeout=1) is _END:
                         break
                 except queue.Empty:
-                    continue
+                    if _gone(process, state):
+                        break
                 except BaseException:
                     continue
         process.wait()
         at("reaped")
     finally:
-        for watched_number, handler in previous.items():
-            signal.signal(watched_number, handler)
+        _put_back(previous)
     if failure is not None:
         raise failure
     late = received[state.seen :]

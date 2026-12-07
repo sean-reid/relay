@@ -286,6 +286,8 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         and extra
         and not (puts or missing or stale or unfinished)
     ):
+        layout.harden()
+        bucket.require_safe(state)
         if run.stand_in is None:
             login.check_health(extra.outputs["api_url"]["value"])
         env_path = run.base / "env"
