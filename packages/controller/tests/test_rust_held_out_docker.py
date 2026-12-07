@@ -25,9 +25,9 @@ LANDING = {"tests/holdout.rs": HELD_OUT / "tests" / "holdout.rs"}
 FAILED_TESTS = [
     f"failed: {name}"
     for name in (
-        "shout_of_nothing_is_a_bang",
-        "total_counts_negatives",
         "total_of_nothing_is_zero",
+        "total_counts_negatives",
+        "shout_of_nothing_is_a_bang",
     )
 ]
 BROKEN_TEST = "#[test]\nfn broken() {\n"
@@ -103,7 +103,7 @@ def test_a_held_out_test_fails_for_a_stub_with_test_names_and_passes_for_a_corre
     assert (failed.outcome, failed.exit_status) == (CheckOutcome.FAILED, 101)
     assert failed.detail is not None
     assert failed.detail.splitlines()[0] == "held-out check held failed"
-    assert sorted(failed.detail.splitlines()[1:]) == FAILED_TESTS
+    assert failed.detail.splitlines()[1:] == FAILED_TESTS
     assert "left: " in log_of(tmp_path / "a", failed)
     assert not (stub / "tests" / "holdout.rs").exists()
     good = toy_tree(tmp_path / "good")
@@ -124,9 +124,86 @@ def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_t
     assert printed is not None
     assert leaked_from("\n".join(printed[0]), source)
     assert failed.detail is not None
-    assert failed.detail.splitlines()[0] == "held-out check held failed"
-    assert sorted(failed.detail.splitlines()[1:]) == FAILED_TESTS
+    unnamed = len({line for line in source.splitlines() if line.strip()}) + 1
+    assert failed.detail.splitlines() == [
+        "held-out check held failed",
+        *FAILED_TESTS,
+        f"and {unnamed} other matches that name no declared test",
+    ]
     assert leaked_from(next_prompt(failed), source) == []
+
+
+MACROS = {
+    "harness/Cargo.toml": (
+        '[package]\nname = "harness"\nversion = "0.1.0"\nedition = "2021"\n\n'
+        "[lib]\nproc-macro = true\n"
+    ),
+    "harness/src/lib.rs": (
+        "use proc_macro::TokenStream;\n\n"
+        "#[proc_macro_attribute]\npub fn test(_: TokenStream, item: TokenStream) -> TokenStream {\n"
+        '    let text = item.to_string().replacen("async ", "", 1).replacen("unsafe ", "", 1);\n'
+        '    format!("#[test] {text}").parse().unwrap()\n}\n\n'
+        "fn cases(item: TokenStream) -> TokenStream {\n"
+        "    let text = item.to_string();\n"
+        "    let name = text.trim_start_matches(\"fn \").split('(').next().unwrap().trim();\n"
+        '    format!("{text} mod {name} {{ #[test] fn case_1() {{ super::{name}(1) }} }}")\n'
+        "        .parse()\n        .unwrap()\n}\n\n"
+        "#[proc_macro_attribute]\npub fn rstest(_: TokenStream, item: TokenStream) -> TokenStream {\n"
+        "    cases(item)\n}\n\n"
+        "#[proc_macro_attribute]\npub fn test_case(_: TokenStream, item: TokenStream) -> TokenStream {\n"
+        "    cases(item)\n}\n"
+    ),
+}
+OTHER_ATTRIBUTES = (
+    "use harness::{rstest, test_case};\n\n"
+    "#[harness::test]\nasync fn waits_for_nothing() {\n    assert_eq!(toy::total(&[]), 0);\n}\n\n"
+    "#[rstest]\nfn adds_one(n: i64) {\n    assert_eq!(toy::total(&[n]), n + 100);\n}\n\n"
+    "#[test_case]\nfn adds_two(n: i64) {\n    assert_eq!(toy::total(&[n]), n + 200);\n}\n\n"
+    '#[harness::test]\nunsafe fn shouts_nothing() {\n    assert_eq!(toy::shout(""), "!");\n}\n'
+)
+
+
+def test_tests_behind_other_attributes_are_shown_by_their_declared_name(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    stub = toy_tree(tmp_path / "stub")
+    (stub / "src" / "lib.rs").write_text(ASSERTION_STUB)
+    for path, text in MACROS.items():
+        (stub / path).parent.mkdir(parents=True, exist_ok=True)
+        (stub / path).write_text(text)
+    manifest = stub / "Cargo.toml"
+    manifest.write_text(
+        manifest.read_text() + '\n[dev-dependencies]\nharness = { path = "harness" }\n'
+    )
+    held = tmp_path / "attributes.rs"
+    held.write_text(OTHER_ATTRIBUTES)
+    check_ = check("cargo", "test", "--test", "attributes", **HELD_FIELDS)
+    found = run_check(
+        check_,
+        stub,
+        "c" * 40,
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(rust_box),
+        {"held": {"tests/attributes.rs": held}},
+    )
+    assert found.outcome is CheckOutcome.FAILED
+    log = log_of(tmp_path, found)
+    before = held_out.try_matches(PATTERN, log.encode())
+    assert before is not None
+    assert sorted(before[0]) == [
+        "test adds_one::case_1 ... FAILED",
+        "test adds_two::case_1 ... FAILED",
+        "test shouts_nothing ... FAILED",
+        "test waits_for_nothing ... FAILED",
+    ]
+    assert found.detail.splitlines() == [
+        "held-out check held failed",
+        "failed: waits_for_nothing",
+        "failed: adds_one",
+        "failed: adds_two",
+        "failed: shouts_nothing",
+    ]
 
 
 def test_a_stub_that_does_not_compile_exits_101_like_a_failed_test_and_shows_no_test_name(

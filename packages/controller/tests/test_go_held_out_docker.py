@@ -121,8 +121,46 @@ def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_t
     printed = held_out.try_matches(PATTERN, log_of(tmp_path / "a", failed).encode())
     assert printed is not None
     assert leaked_from("\n".join(printed[0]), source)
-    assert failed.detail == f"held-out check held failed\n{FAILED_TESTS}"
+    unnamed = len({line for line in source.splitlines() if line}) + 1
+    assert failed.detail == (
+        f"held-out check held failed\n{FAILED_TESTS}\n"
+        f"and {unnamed} other matches that name no declared test"
+    )
     assert leaked_from(next_prompt(failed), source) == []
+
+
+def test_a_failing_example_is_shown_by_its_declared_name(
+    go_box: DockerSandbox, tmp_path: Path
+) -> None:
+    example = tmp_path / "example_test.go"
+    example.write_text(
+        'package holdout_test\n\nimport (\n\t"fmt"\n\n\t"example.test/toy"\n)\n\n'
+        'func ExampleShout() {\n\tfmt.Println(toy.Shout("a"))\n\t// Output: A!\n}\n'
+    )
+    stub = toy_tree(tmp_path / "stub")
+    (stub / "toy.go").write_text(ASSERTION_STUB)
+    pattern = r"^--- FAIL: (Test|Example)\w+"
+    held = {"held": {**LANDING, "holdout/example_test.go": example}}
+    found = run_check(
+        check(*HELD, held_out="heldout/held", feedback_pattern=pattern),
+        stub,
+        "c" * 40,
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(go_box),
+        held,
+    )
+    log = (tmp_path / "run" / str(found.output)).read_text()
+    before = held_out.try_matches(pattern, log.encode())
+    assert before is not None
+    assert "--- FAIL: ExampleShout" in before[0]
+    assert found.detail.splitlines() == [
+        "held-out check held failed",
+        "failed: TestTotalEmpty",
+        "failed: TestTotalNegative",
+        "failed: TestShoutEmpty",
+        "failed: ExampleShout",
+    ]
 
 
 def test_a_stub_that_does_not_compile_exits_1_like_a_failed_test_and_shows_no_test_name(

@@ -25,6 +25,8 @@ HeldOutFiles = Mapping[str, Mapping[str, Path]]
 MAX_SCANNED_BYTES = 1 << 20
 MAX_LINE_CHARS = 4096
 MAX_MATCHES = 20
+MAX_FEEDBACK_LINES = 20
+MAX_UNNAMED = 20
 MAX_MATCH_CHARS = 200
 MATCH_TIMEOUT_SECONDS = 5
 
@@ -42,36 +44,83 @@ json.dump([names[:shown], max(len(names) - shown, 0)], sys.stdout)
 
 _NAMER = """
 import json, re, sys
-pattern, lines, tiers, shown = json.loads(sys.stdin.read())
+pattern, lines, tiers, cap = json.loads(sys.stdin.read())
+GAP = 200
 def word(char):
     return char.isalnum() or char == "_"
+def compatible(left, right):
+    left, right = left.removeprefix("./"), right.removeprefix("./")
+    return left == right or left.endswith("/" + right) or right.endswith("/" + left)
 prepared = []
-for tier in tiers:
+for separator, literals, templates in tiers:
     table = {}
-    for text, index in tier:
+    for text, index, groups in literals:
         if text:
-            table.setdefault(len(text), {}).setdefault(text, index)
-    prepared.append((sorted(table, reverse=True), table, {text[0] for text, _ in tier if text}))
-def find(match):
-    for sizes, table, firsts in prepared:
-        for at, char in enumerate(match):
-            if char not in firsts or (at and word(char) and word(match[at - 1])):
-                continue
-            for size in sizes:
-                end = at + size
-                head = match[at:end]
-                if head in table[size] and not (end < len(match) and word(head[-1]) and word(match[end])):
-                    return table[size][head]
+            table.setdefault(len(text), {}).setdefault(text, (index, groups))
+    firsts = {text[0] for text, _, _ in literals if text}
+    prepared.append((separator, sorted(table, reverse=True), table, firsts, templates))
+def names_no_other_file(line, at, separator, groups):
+    before = line[:at]
+    if not separator or not groups or not before.endswith(separator):
+        return True
+    words = before[: -len(separator)].split()
+    token = words[-1] if words else ""
+    if separator in token or not ("/" in token or "." in token):
+        return False
+    return any(compatible(token, group) for group in groups)
+def template_hit(line, template, start, end):
+    parts, _, lead, trail = template
+    first = parts[0]
+    at = line.find(first)
+    while at != -1 and at < end:
+        if lead or not (at and word(first[0]) and word(line[at - 1])):
+            last = at + len(first)
+            for part in parts[1:]:
+                found = line.find(part, last, last + GAP + len(part))
+                if found < 0:
+                    last = -1
+                    break
+                last = found + len(part)
+            if last > start and (
+                trail or not (last < len(line) and word(parts[-1][-1]) and word(line[last]))
+            ):
+                return True
+        at = line.find(first, at + 1)
+    return False
+def find(line, start, end):
+    for separator, sizes, table, firsts, templates in prepared:
+        if sizes:
+            for at in range(max(0, start - sizes[0] + 1), min(end, len(line))):
+                char = line[at]
+                if char not in firsts or (at and word(char) and word(line[at - 1])):
+                    continue
+                for size in sizes:
+                    stop = at + size
+                    hit = table[size].get(line[at:stop]) if stop > start else None
+                    if hit is None or (stop < len(line) and word(line[stop - 1]) and word(line[stop])):
+                        continue
+                    if names_no_other_file(line, at, separator, hit[1]):
+                        return hit[0]
+        for template in templates:
+            if template_hit(line, template, start, end):
+                return template[1]
     return None
-found = {}
+found = set()
+unnamed = set()
+seen = {}
 for line in lines:
     for match in re.finditer(pattern, line):
-        if match.group(0):
-            index = find(match.group(0))
-            if index is not None:
-                found.setdefault(index, None)
-order = list(found)
-json.dump([order[:shown], max(len(order) - shown, 0)], sys.stdout)
+        if not match.group(0):
+            continue
+        key = (line, match.start(), match.end())
+        if key not in seen:
+            seen[key] = find(line, match.start(), match.end()) if len(seen) < 20000 else None
+        index = seen[key]
+        if index is not None:
+            found.add(index)
+        elif len(unnamed) <= cap:
+            unnamed.add(match.group(0))
+json.dump([sorted(found), min(len(unnamed), cap + 1)], sys.stdout)
 """
 
 
@@ -209,20 +258,35 @@ def try_matches(pattern: str, output: bytes) -> tuple[list[str], int] | None:
         return None
 
 
-def named_matches(pattern: str, output: bytes, declared: Declared) -> tuple[list[str], int]:
-    """The declared names that a match of `pattern` in the first MiB of output contains whole, in
-    log order and each once, as the controller writes them, and how many more there are past the
-    limit. No answer is no names. Nothing the process printed is returned."""
+def named_lines(pattern: str, output: bytes, declared: Declared) -> list[str]:
+    """The lines that tell the worker which declared names a match of `pattern` in the first MiB
+    of output holds as whole names, in the order the held-out files declare them, and how many
+    matches name none. Nothing the process printed is returned, and the lines fit one prompt
+    entry. No answer is no lines."""
     if not output:
-        return [], 0
+        return []
     answer = _ask(
-        _NAMER, [pattern, _log_lines(output), [list(tier) for tier in declared.tiers], MAX_MATCHES]
+        _NAMER,
+        [pattern, _log_lines(output), [list(tier) for tier in declared.tiers], MAX_UNNAMED],
     )
     try:
-        indexes, left = answer
-        return [f"failed: {declared.shown[int(at)]}" for at in indexes], int(left)
+        indexes, unnamed = answer
+        names = [f"failed: {declared.shown[int(at)]}" for at in indexes]
+        unnamed = int(unnamed)
     except (TypeError, ValueError, IndexError):
-        return [], 0
+        return []
+    room = MAX_FEEDBACK_LINES - 1 - (1 if unnamed else 0)
+    more = len(names) - room if len(names) > room else 0
+    if more:
+        names = names[: room - 1]
+        more += 1
+    lines = names + ([f"and {more} more not shown"] if more else [])
+    if unnamed > MAX_UNNAMED:
+        return [*lines, f"and more than {MAX_UNNAMED} other matches that name no declared test"]
+    if unnamed:
+        plural = "matches that name" if unnamed > 1 else "match that names"
+        lines.append(f"and {unnamed} other {plural} no declared test")
+    return lines
 
 
 def matches(pattern: str, output: bytes) -> tuple[list[str], int]:
@@ -251,14 +315,13 @@ def limited_feedback(
     declared names the pattern's matches contain."""
     lines = [f"held-out check {check_id} failed"]
     if pattern is not None:
-        shown, left = (
-            matches(pattern, output)
-            if declared is None
-            else named_matches(pattern, output, declared)
-        )
-        lines += shown
-        if left:
-            lines.append(f"and {left} more not shown")
+        if declared is None:
+            shown, left = matches(pattern, output)
+            lines += shown
+            if left:
+                lines.append(f"and {left} more not shown")
+        else:
+            lines += named_lines(pattern, output, declared)
     return "\n".join(lines)
 
 

@@ -93,8 +93,8 @@ def test_a_name_the_lists_leave_out_is_still_declared() -> None:
         "if (x) { it('f', () => {}); }\n"
     )
     assert expected_node.names_in(js) == []
-    assert expected_node.names_in(js, certain=False) == ["a", "b", "c > d", "f"]
-    assert expected_node.names_in(js, nested=False, certain=False) == ["a", "b", "d", "f"]
+    assert expected_node.names_in(js, certain=False) == ["a", "b", "c > d", "e", "f"]
+    assert expected_node.names_in(js, nested=False, certain=False) == ["a", "b", "d", "e", "f"]
 
 
 def test_names_that_are_certain_stay_as_they_were() -> None:
@@ -150,7 +150,7 @@ def test_the_same_name_in_two_files_is_told_apart_by_its_file(tmp_path: Path) ->
     found = declared_names(definition("pytest", "t", environment=SHELL), files)
     assert found is not None
     assert found.shown == ("t/test_a.py::test_x", "t/test_b.py::test_x", "test_x")
-    assert [text for text, _ in found.tiers[1]] == ["test_x"]
+    assert [text for text, _, _ in found.tiers[1].literals] == ["test_x"]
 
 
 def test_a_huge_file_declares_a_bounded_number_of_names(tmp_path: Path) -> None:
@@ -159,3 +159,48 @@ def test_a_huge_file_declares_a_bounded_number_of_names(tmp_path: Path) -> None:
     found = declared_names(definition("go", "test", "./a", environment=GO), files)
     assert found is not None
     assert len(found.shown) <= MAX_NAMES
+
+
+def test_rust_tests_behind_other_test_attributes_are_declared() -> None:
+    source = (
+        '#[tokio::test(flavor = "multi_thread")]\nasync fn a() {}\n'
+        "#[rstest]\nfn b(#[case] x: i32) {}\n"
+        '#[test_case(1; "one")]\nfn c(x: i32) {}\n'
+        "#[test]\nunsafe fn d() {}\n"
+        "#[test]\npub async fn e() {}\n"
+        "#[derive(Debug)]\nfn not_a_test() {}\n"
+        "#[macros::helper]\nfn also_not() {}\n"
+        '#[cfg_attr(feature = "x", test)]\nfn left_out() {}\n'
+    )
+    assert expected_rust.names_in(source) == []
+    assert expected_rust.names_in(source, certain=False) == ["a", "b", "c", "d", "e"]
+
+
+def test_go_examples_are_declared_in_a_file_that_does_not_import_testing() -> None:
+    source = "package p_test\n\nfunc ExampleShout() {}\nfunc Example_second() {}\nfunc Examplelower() {}\n"
+    assert expected_go.names_in(source) == []
+    assert expected_go.names_in(source, certain=False) == ["ExampleShout", "Example_second"]
+
+
+def test_vitest_each_tables_are_declared_with_their_titles_as_written() -> None:
+    source = (
+        "describe.each([1, 2])('group %i', (n) => {\n  it('works', () => {});\n});\n"
+        "test.each([[1, 2]])('adds %i and %i', (a, b) => {});\n"
+        "it.each`\n  a | b\n  ${1} | ${2}\n`('adds $a and $b', ({ a, b }) => {});\n"
+        "test.each(cases)(name, () => {});\n"
+    )
+    assert expected_node.names_in(source, certain=False) == [
+        "group %i > works",
+        "adds %i and %i",
+        "adds $a and $b",
+    ]
+
+
+def test_node_subtests_are_declared_by_their_own_title() -> None:
+    source = (
+        "import { test } from 'node:test';\n"
+        "test('parent', async (t) => {\n  await t.test('child one', () => {});\n"
+        "  await t.test(name, () => {});\n});\n"
+    )
+    assert expected_node.names_in(source, nested=False, certain=False) == ["parent", "child one"]
+    assert expected_node.names_in(source, nested=False) == ["parent"]

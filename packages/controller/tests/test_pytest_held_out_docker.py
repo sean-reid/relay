@@ -1,5 +1,6 @@
 """A held-out pytest file whose code prints it back, through the real Python image."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -95,12 +96,58 @@ def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_t
     printed = held_out.try_matches(PATTERN, log_of(tmp_path, failed).encode())
     assert printed is not None
     assert "FAILED checks/test_x.py::test_def_test_alpha_" in "\n".join(printed[0])
-    assert failed.detail.splitlines() == [
+    lines = failed.detail.splitlines()
+    assert lines[:3] == [
         "held-out check held failed",
         "failed: checks/test_x.py::test_alpha",
         "failed: checks/test_x.py::test_beta_gamma",
     ]
+    assert re.fullmatch(
+        r"and (\d+|more than 20) other matches that name no declared test", lines[3]
+    )
+    assert len(lines) == 4
     prompt = next_prompt(failed)
     assert "test_def_" not in prompt
     assert "deadbeef" not in prompt
     assert leaked_from(prompt, HELD) == []
+
+
+def test_a_pattern_that_matches_only_a_methods_own_name_still_shows_the_method(
+    python_box: DockerSandbox, tmp_path: Path
+) -> None:
+    pattern = r"::test_\w+"
+    stored = tmp_path / "stored.py"
+    stored.write_text(HELD)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "lib.py").write_text(HONEST)
+    check = CheckDefinition.model_validate(
+        {
+            "id": "held",
+            "adapter": "command",
+            "version": 1,
+            "environment": SHELL,
+            "argv": ["python", "-m", "pytest", "-q", "checks"],
+            "timeout_seconds": 120,
+            "held_out": "held",
+            "feedback_pattern": pattern,
+        }
+    )
+    found = run_check(
+        check,
+        tree,
+        "c" * 40,
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(python_box),
+        {"held": {"checks/test_x.py": stored}},
+    )
+    before = held_out.try_matches(pattern, log_of(tmp_path, found).encode())
+    assert before is not None
+    assert before[0] == ["::test_alpha", "::test_beta_gamma", "::test_delta"]
+    assert found.detail.splitlines() == [
+        "held-out check held failed",
+        "failed: checks/test_x.py::test_alpha",
+        "failed: checks/test_x.py::test_beta_gamma",
+        "failed: checks/test_x.py::TestGroup::test_delta",
+    ]
