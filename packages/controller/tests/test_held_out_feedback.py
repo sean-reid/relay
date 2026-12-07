@@ -152,14 +152,14 @@ def test_source_lines_printed_in_the_shape_of_the_pattern_show_nothing_but_a_cou
     printed += "--- FAIL: Test secret and more\n--- FAIL: Testfunc\n"
     lines = told(GO_PATTERN, printed, go)
     assert lines[0] == HEADER
-    assert lines[1:] == ["and 6 other matches that name no declared test"]
+    assert lines[1:] == ["and 6 other matches not tied to a test name"]
 
 
 def test_a_name_with_hex_data_behind_it_shows_nothing(go: Declared) -> None:
     log = "--- FAIL: TestTotalEmpty6162\n--- FAIL: TestShoutEmpty_00ff\n--- FAIL: TestTotalNegativeé\n"
     assert told(GO_PATTERN, log, go) == [
         HEADER,
-        "and 3 other matches that name no declared test",
+        "and 3 other matches not tied to a test name",
     ]
 
 
@@ -171,7 +171,7 @@ def test_a_declared_name_glued_to_other_text_is_not_a_whole_name(pytest_names: D
     )
     assert told(r"FAILED checks/test_x\.py::\w+", log, pytest_names) == [
         HEADER,
-        "and 3 other matches that name no declared test",
+        "and 3 other matches not tied to a test name",
     ]
 
 
@@ -201,7 +201,7 @@ def test_a_pattern_that_stops_inside_a_failing_name_shows_that_name_and_not_its_
     only_prefix = pytest_file(tmp_path, "def test_case(): pass\n")
     assert told(PYTEST_PATTERN, log, only_prefix) == [
         HEADER,
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
 
 
@@ -213,7 +213,7 @@ def test_a_pattern_that_stops_inside_a_failing_name_shows_that_name_and_not_its_
     assert told(r"^--- FAIL: Test[A-Z][a-z]+", log, declared) == [HEADER, "failed: TestTotalEmpty"]
     assert told(r"^--- FAIL: Test[A-Z][a-z]+", log, go_names(tmp_path, "TestTotal")) == [
         HEADER,
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
 
 
@@ -227,7 +227,7 @@ def test_a_pattern_that_stops_inside_a_failing_name_shows_that_name_and_not_its_
     prefix = names(tmp_path, ("cargo", "test"), RUST, "tests/h.rs", "#[test]\nfn total() {}\n")
     assert told(r"^test [a-z]+", log, prefix) == [
         HEADER,
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
 
 
@@ -244,7 +244,7 @@ def test_a_test_of_the_same_name_in_another_file_is_not_the_held_out_one(
     assert told(r"FAILED \S+", log, pytest_names) == [
         HEADER,
         "failed: checks/test_x.py::test_alpha",
-        "and 2 other matches that name no declared test",
+        "and 2 other matches not tied to a test name",
     ]
 
 
@@ -267,7 +267,7 @@ def test_a_class_method_of_another_class_is_not_a_function_of_the_same_name(
 ) -> None:
     assert told(r"FAILED \S+", "FAILED checks/test_x.py::Other::test_alpha\n", pytest_names) == [
         HEADER,
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
 
 
@@ -290,7 +290,7 @@ def test_the_title_as_declared_is_shown_for_a_table_whatever_filled_its_placehol
         HEADER,
         f"failed: {VITEST_FILE} > adds %i and %i",
         f"failed: {VITEST_FILE} > multiplies $a by $b",
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
 
 
@@ -323,14 +323,14 @@ def test_matches_that_name_nothing_are_counted_up_to_twenty_and_then_only_said_t
     go: Declared,
 ) -> None:
     few = "".join(f"--- FAIL: Testx{n}\n" for n in range(3))
-    assert told(GO_PATTERN, few, go)[1:] == ["and 3 other matches that name no declared test"]
+    assert told(GO_PATTERN, few, go)[1:] == ["and 3 other matches not tied to a test name"]
     some = "".join(f"--- FAIL: Testx{n}\n" for n in range(20))
-    assert told(GO_PATTERN, some, go)[1:] == ["and 20 other matches that name no declared test"]
+    assert told(GO_PATTERN, some, go)[1:] == ["and 20 other matches not tied to a test name"]
     many = "".join(f"--- FAIL: Testx{n}\n" for n in range(21))
     most = "".join(f"--- FAIL: Testx{n}\n" for n in range(900))
     assert told(GO_PATTERN, many, go) == told(GO_PATTERN, most, go)
     assert told(GO_PATTERN, many, go)[1:] == [
-        "and more than 20 other matches that name no declared test"
+        "and more than 20 other matches not tied to a test name"
     ]
 
 
@@ -339,7 +339,7 @@ def test_a_named_match_and_a_nameless_one_each_get_their_line(go: Declared) -> N
     assert told(GO_PATTERN, log, go) == [
         HEADER,
         "failed: TestShoutEmpty",
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
 
 
@@ -352,7 +352,7 @@ def test_thousands_of_matches_cost_one_line_per_declared_name_and_a_count(go: De
         HEADER,
         "failed: TestTotalEmpty",
         "failed: TestShoutEmpty",
-        "and more than 20 other matches that name no declared test",
+        "and more than 20 other matches not tied to a test name",
     ]
     assert time.monotonic() - started < 5
 
@@ -366,7 +366,7 @@ def test_the_lines_of_a_full_report_all_reach_the_prompt(tmp_path: Path) -> None
     assert lines[1:3] == ["failed: TestN00", "failed: TestN01"]
     assert lines[-2:] == [
         "and 23 more not shown",
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
     entry = Feedback(attempt=1, check_id="held", lines=tuple(lines))
     assert feedback._bounded(entry).lines == entry.lines
@@ -387,7 +387,7 @@ def test_a_very_long_line_cannot_carry_a_name_past_the_line_cap(go: Declared) ->
     log = "--- FAIL: Test" + "a" * 100_000 + " TestTotalEmpty\n"
     assert told(r"--- FAIL: .+", log, go) == [
         HEADER,
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
     short = "--- FAIL: " + "x" * 3000 + " TestTotalEmpty\n"
     assert told(r"--- FAIL: .+", short, go) == [HEADER, "failed: TestTotalEmpty"]
@@ -402,7 +402,7 @@ def test_text_the_process_printed_never_reaches_the_worker(go: Declared) -> None
         HEADER,
         "failed: TestTotalEmpty",
         "failed: TestShoutEmpty",
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
 
 
@@ -429,3 +429,188 @@ def test_hostile_code_can_still_choose_which_declared_names_to_list(go: Declared
     ]
     other = "--- FAIL: TestTotalNegative\n"
     assert told(GO_PATTERN, other, go) == [HEADER, "failed: TestTotalNegative"]
+
+
+def vitest_file(root: Path, source: str) -> Declared:
+    return names(root, ("npx", "vitest", "run"), NODE, VITEST_FILE, source)
+
+
+def test_a_title_with_a_dollar_sign_is_a_table_only_when_it_comes_from_each(
+    tmp_path: Path,
+) -> None:
+    declared = vitest_file(tmp_path, "import { it } from 'vitest';\nit('costs $5', () => {});\n")
+    assert told(VITEST_PATTERN, f"FAIL  {VITEST_FILE} > costs $5\n", declared) == [
+        HEADER,
+        f"failed: {VITEST_FILE} > costs $5",
+    ]
+    assert told(VITEST_PATTERN, f"FAIL  {VITEST_FILE} > costs 7\n", declared) == [
+        HEADER,
+        "and 1 other match not tied to a test name",
+    ]
+
+
+def test_a_table_title_with_little_of_its_own_is_found_only_by_its_file_and_last(
+    tmp_path: Path,
+) -> None:
+    source = (
+        "import { it } from 'vitest';\nit.each([1])('%s %s', () => {});\nit('plain', () => {});\n"
+    )
+    declared = vitest_file(tmp_path, source)
+    log = (
+        f"FAIL  other.test.ts > one two\nFAIL  {VITEST_FILE} > plain\n"
+        f"FAIL  {VITEST_FILE} > one two\nFAIL  one two\n"
+    )
+    assert told(VITEST_PATTERN, log, declared) == [
+        HEADER,
+        f"failed: {VITEST_FILE} > %s %s",
+        f"failed: {VITEST_FILE} > plain",
+        "and 1 other match not tied to a test name",
+    ]
+    only = told(VITEST_PATTERN, f"FAIL  {VITEST_FILE} > plain\n", declared)
+    assert only == [HEADER, f"failed: {VITEST_FILE} > plain"]
+
+
+def test_a_stronger_template_wins_over_a_weak_one_for_the_same_line(tmp_path: Path) -> None:
+    source = (
+        "import { it } from 'vitest';\n"
+        "it.each([1])('%s %s', () => {});\n"
+        "it.each([1])('adds %i and %i', () => {});\n"
+    )
+    declared = vitest_file(tmp_path, source)
+    log = f"FAIL  {VITEST_FILE} > adds 1 and 2\n"
+    assert told(VITEST_PATTERN, log, declared) == [
+        HEADER,
+        f"failed: {VITEST_FILE} > adds %i and %i",
+    ]
+
+
+def test_a_title_for_node_test_is_never_a_template(tmp_path: Path) -> None:
+    source = "import { test } from 'node:test';\ntest.each([1])('sums %s', () => {});\n"
+    declared = names(
+        tmp_path, ("node", "--test", "test/held/h.node.ts"), NODE, "test/held/h.node.ts", source
+    )
+    cross = chr(0x2716)
+    assert told(rf"{cross} .+", f"{cross} sums %s\n{cross} sums 1\n", declared) == [
+        HEADER,
+        "failed: sums %s",
+        "and 1 other match not tied to a test name",
+    ]
+
+
+def test_double_percent_is_a_percent_sign_and_not_the_start_of_a_placeholder(
+    tmp_path: Path,
+) -> None:
+    source = (
+        "import { it } from 'vitest';\n"
+        "it.each([1])('rate 50%%s ok', () => {});\n"
+        "it.each([1])('half 50%% of %s', () => {});\n"
+    )
+    declared = vitest_file(tmp_path, source)
+    log = (
+        f"FAIL  {VITEST_FILE} > rate 50%s ok\nFAIL  {VITEST_FILE} > rate 50x ok\n"
+        f"FAIL  {VITEST_FILE} > half 50% of cats\nFAIL  {VITEST_FILE} > half 50x of cats\n"
+    )
+    assert told(VITEST_PATTERN, log, declared) == [
+        HEADER,
+        f"failed: {VITEST_FILE} > rate 50%%s ok",
+        f"failed: {VITEST_FILE} > half 50%% of %s",
+        "and 2 other matches not tied to a test name",
+    ]
+
+
+def test_a_test_in_a_describe_table_is_a_table_title_too(tmp_path: Path) -> None:
+    source = (
+        "import { describe, it } from 'vitest';\n"
+        "describe.each([1])('group %i', () => {\n  it('fails', () => {});\n});\n"
+    )
+    declared = vitest_file(tmp_path, source)
+    log = f"FAIL  {VITEST_FILE} > group 7 > fails\n"
+    assert told(VITEST_PATTERN, log, declared) == [
+        HEADER,
+        f"failed: {VITEST_FILE} > group %i > fails",
+    ]
+
+
+def test_a_rust_name_that_follows_a_module_path_is_another_test(tmp_path: Path) -> None:
+    declared = names(
+        tmp_path,
+        ("cargo", "test"),
+        RUST,
+        "tests/h.rs",
+        "#[test]\nfn total() {}\nmod inner {\n    #[test]\n    fn deep() {}\n}\n",
+    )
+    log = (
+        "test other::total ... FAILED\ntest total ... FAILED\n"
+        "test inner::deep ... FAILED\ntest x::inner::deep ... FAILED\n"
+    )
+    assert told(RUST_PATTERN, log, declared) == [
+        HEADER,
+        "failed: total",
+        "failed: inner::deep",
+        "and 2 other matches not tied to a test name",
+    ]
+
+
+def test_a_shown_line_fits_the_prompts_line_cap(tmp_path: Path) -> None:
+    declared = go_names(tmp_path, "TestLong" + "x" * 400, "TestShort")
+    log = f"--- FAIL: TestLong{'x' * 400}\n--- FAIL: TestShort\n"
+    lines = told(r"^--- FAIL: \w+", log, declared)
+    assert [len(line) for line in lines[1:]] == [feedback.FEEDBACK_LINE_CHARS, 17]
+    entry = Feedback(attempt=1, check_id="held", lines=tuple(lines))
+    assert feedback._bounded(entry).lines == entry.lines
+
+
+@pytest.mark.parametrize(
+    ("named", "tail"),
+    [
+        (17, []),
+        (18, []),
+        (19, ["and 2 more not shown"]),
+        (21, ["and 4 more not shown"]),
+    ],
+)
+def test_a_report_with_an_unnamed_match_stays_within_the_prompts_lines(
+    tmp_path: Path, named: int, tail: list[str]
+) -> None:
+    declared = go_names(tmp_path, *(f"TestN{n:02d}" for n in range(30)))
+    log = "".join(f"--- FAIL: TestN{n:02d}\n" for n in range(named)) + "--- FAIL: Testother\n"
+    lines = told(GO_PATTERN, log, declared)
+    shown = min(named, 18) if not tail else 17
+    assert lines[1 : 1 + shown] == [f"failed: TestN{n:02d}" for n in range(shown)]
+    assert lines[1 + shown :] == [*tail, "and 1 other match not tied to a test name"]
+    assert len(lines) <= feedback.FEEDBACK_ENTRY_LINES
+    entry = Feedback(attempt=1, check_id="held", lines=tuple(lines))
+    assert feedback._bounded(entry).lines == entry.lines
+
+
+def test_a_search_that_runs_out_of_time_says_so_and_keeps_what_it_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(held_out, "NAME_BUDGET_SECONDS", 1.0)
+    tables = "".join(f"it.each([1])('x%s y%s z{n:03d}', () => {{}});\n" for n in range(200))
+    declared = vitest_file(
+        tmp_path, f"import {{ it }} from 'vitest';\nit('plain', () => {{}});\n{tables}"
+    )
+    heavy = "".join(f"{'x ' * 2040}{n}\n" for n in range(256))
+    log = f"FAIL  {VITEST_FILE} > plain\n{heavy}"
+    started = time.monotonic()
+    lines = told(r"FAIL  .+|x .+", log, declared)
+    assert time.monotonic() - started < 5
+    assert lines[:2] == [HEADER, f"failed: {VITEST_FILE} > plain"]
+    assert lines[-1] == held_out.PARTLY_READ
+    assert len(lines) <= feedback.FEEDBACK_ENTRY_LINES
+
+
+def test_the_worst_case_search_ends_near_its_budget_with_one_fixed_line(
+    tmp_path: Path,
+) -> None:
+    tables = "".join(f"it.each([1])('x%s y%s z{n:03d}', () => {{}});\n" for n in range(200))
+    declared = vitest_file(tmp_path, f"import {{ it }} from 'vitest';\n{tables}")
+    log = "".join(f"{'x ' * 2040}{n}\n" for n in range(256))
+    assert len(log) > (1 << 20) - 100_000
+    started = time.monotonic()
+    lines = told(r".+", log, declared)
+    assert time.monotonic() - started < held_out.NAME_BUDGET_SECONDS + 3
+    assert lines[0] == HEADER
+    assert lines[-1] == held_out.PARTLY_READ
+    assert len(lines) <= feedback.FEEDBACK_ENTRY_LINES

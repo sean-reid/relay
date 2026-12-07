@@ -124,7 +124,7 @@ def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_t
     unnamed = len({line for line in source.splitlines() if line}) + 1
     assert failed.detail == (
         f"held-out check held failed\n{FAILED_TESTS}\n"
-        f"and {unnamed} other matches that name no declared test"
+        f"and {unnamed} other matches not tied to a test name"
     )
     assert leaked_from(next_prompt(failed), source) == []
 

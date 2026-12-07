@@ -3,7 +3,7 @@ and the owner's answers, each bounded."""
 
 from collections.abc import Sequence
 
-from relay_controller.held_out import MAX_FEEDBACK_LINES
+from relay_controller.held_out import MAX_FEEDBACK_LINE_CHARS, MAX_FEEDBACK_LINES
 from relay_controller.worker import Answered, Feedback
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.questions import Question
@@ -12,7 +12,7 @@ from relay_domain.tasks import AttemptRecord
 
 FEEDBACK_ATTEMPTS = 3
 FEEDBACK_ENTRY_LINES = MAX_FEEDBACK_LINES
-FEEDBACK_LINE_CHARS = 200
+FEEDBACK_LINE_CHARS = MAX_FEEDBACK_LINE_CHARS
 NOTES = 2
 NOTE_CHARS = 2000
 ANSWERS = 10

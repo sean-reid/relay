@@ -3,14 +3,14 @@
 import posixpath
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
 from relay_controller.expected_files import MAX_FILE_BYTES, MAX_FILES
 from relay_controller.expected_go import names_in as go_names
-from relay_controller.expected_node import EXTENSIONS
+from relay_controller.expected_node import EXTENSIONS, declared_names_in
 from relay_controller.expected_node import names_in as node_names
 from relay_controller.expected_pytest import names_in as pytest_names
 from relay_controller.expected_rust import names_in as rust_names
@@ -18,24 +18,26 @@ from relay_controller.runners import Runner, invocation
 from relay_domain.acceptance import CheckDefinition
 
 MAX_NAMES = 10_000
-MAX_SHOWN_CHARS = 200
 MAX_TEMPLATES = 200
-PLACEHOLDER = re.compile(r"%[sdifjoOp#]|\$[A-Za-z_][\w.]*|\$\d+")
-JS_RUNNERS = (Runner.VITEST, Runner.NODE_TEST)
+MIN_TEMPLATE_CHARS = 3
+PLACEHOLDER = re.compile(r"%%|%[sdifjoOp#]|\$[A-Za-z_][\w.]*|\$\d+")
 SEPARATORS = {Runner.PYTEST: "::", Runner.VITEST: " > "}
+FORBIDDEN_BEFORE = {Runner.CARGO: "::"}
 
 Literal = tuple[str, int, tuple[str, ...]]
 Entry = Literal
-Template = tuple[tuple[str, ...], int, bool, bool]
+Template = tuple[tuple[str, ...], int, bool, bool, tuple[str, ...]]
 
 
 class Tier(NamedTuple):
     """Texts a log line is searched for. A name that follows `separator` after a path must be in
-    one of the `groups` of its entry. A template is literal parts with anything between them."""
+    one of the `groups` of its entry, and one that follows `forbidden` is another test's. A
+    template is literal parts with anything between them."""
 
     separator: str
     literals: tuple[Literal, ...]
     templates: tuple[Template, ...]
+    forbidden: str = ""
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,7 @@ class Name(NamedTuple):
     qualified: str
     bare: str
     group: str
+    table: bool = False
 
 
 def _source(path: Path) -> str | None:
@@ -75,7 +78,7 @@ def _in_file(runner: Runner, landing: str, source: str) -> list[Name]:
         return [Name(f"{landing}::{n}", n, landing) for n in pytest_names(source, certain=False)]
     extension = landing.rpartition(".")[2]
     if runner is Runner.VITEST and extension in EXTENSIONS:
-        return [Name(f"{landing} > {n}", n, landing) for n in node_names(source, certain=False)]
+        return [Name(f"{landing} > {n}", n, landing, t) for n, t in declared_names_in(source)]
     if runner is Runner.NODE_TEST and extension in EXTENSIONS:
         return [Name(n, n, landing) for n in node_names(source, nested=False, certain=False)]
     return []
@@ -105,35 +108,65 @@ def declared_names(definition: CheckDefinition, files: Mapping[str, Path]) -> De
                 names.setdefault(name.qualified, name)
     if not names:
         return None
-    return _declared(list(names.values()), SEPARATORS.get(runner, ""), runner in JS_RUNNERS)
+    return _declared(
+        list(names.values()), SEPARATORS.get(runner, ""), FORBIDDEN_BEFORE.get(runner, "")
+    )
 
 
-def _template(text: str, index: int) -> Template | None:
-    found = list(PLACEHOLDER.finditer(text))
-    literals = tuple(part.replace("%%", "%") for part in PLACEHOLDER.split(text) if part)
-    if not found or not literals:
-        return None
-    return literals, index, found[0].start() == 0, found[-1].end() == len(text)
+class Pieces(NamedTuple):
+    literals: tuple[str, ...]
+    lead: bool
+    trail: bool
 
 
-def _tier(separator: str, entries: Sequence[Entry], templated: bool) -> Tier:
-    literals: list[Literal] = []
-    templates: list[Template] = []
-    for text, index, groups in entries:
-        template = _template(text, index) if templated and len(templates) < MAX_TEMPLATES else None
-        if template is not None:
-            templates.append(template)
+def _pieces(text: str) -> Pieces | None:
+    """The literal parts of a table's title, `%%` read as a percent sign, or None when it has no
+    placeholder or no literal part."""
+    parts = [""]
+    at = 0
+    holes = False
+    for found in PLACEHOLDER.finditer(text):
+        parts[-1] += text[at : found.start()]
+        at = found.end()
+        if found.group() == "%%":
+            parts[-1] += "%"
         else:
-            literals.append((text, index, groups))
-    return Tier(separator, tuple(literals), tuple(templates))
+            parts.append("")
+            holes = True
+    parts[-1] += text[at:]
+    literals = tuple(part for part in parts if part)
+    if not holes or not literals:
+        return None
+    return Pieces(literals, parts[0] == "", parts[-1] == "")
 
 
-def _declared(names: list[Name], separator: str, templated: bool) -> Declared:
+def _declared(names: list[Name], separator: str, forbidden: str) -> Declared:
     shown = list(dict.fromkeys(name.qualified for name in names))
     index = {text: at for at, text in enumerate(shown)}
+    qualified: list[Entry] = []
+    strong: list[Template] = []
+    bare_strong: list[Template] = []
+    weak: list[Template] = []
     owners: dict[str, list[Name]] = {}
     for name in names:
-        owners.setdefault(name.bare, []).append(name)
+        whole = _pieces(name.qualified) if name.table else None
+        title = _pieces(name.bare) if name.table else None
+        if whole is None or title is None or len(strong) + len(weak) >= MAX_TEMPLATES:
+            text = name.bare.replace("%%", "%") if name.table else name.bare
+            owners.setdefault(text, []).append(name)
+            if name.qualified != name.bare:
+                whole_text = name.qualified.replace("%%", "%") if name.table else name.qualified
+                qualified.append((whole_text, index[name.qualified], ()))
+            continue
+        at = index[name.qualified]
+        table_groups: tuple[str, ...] = (name.group,)
+        chars = len("".join("".join(title.literals).split()))
+        if chars < MIN_TEMPLATE_CHARS:
+            weak.append((whole.literals, at, whole.lead, whole.trail, table_groups))
+            continue
+        strong.append((whole.literals, at, whole.lead, whole.trail, table_groups))
+        if not title.lead:
+            bare_strong.append((title.literals, at, False, title.trail, table_groups))
     bare: list[Entry] = []
     for text, group in owners.items():
         groups = tuple(dict.fromkeys(name.group for name in group))
@@ -144,11 +177,9 @@ def _declared(names: list[Name], separator: str, templated: bool) -> Declared:
             index[text] = len(shown)
             shown.append(text)
         bare.append((text, index[text], groups))
-    qualified = [(n.qualified, index[n.qualified], ()) for n in names if n.qualified != n.bare]
     tiers = [
-        _tier("", qualified, templated),
-        _tier(separator, bare, templated),
+        Tier("", tuple(qualified), tuple(strong)),
+        Tier(separator, tuple(bare), tuple(bare_strong), forbidden),
+        Tier("", (), tuple(weak)),
     ]
-    return Declared(
-        tuple(text[:MAX_SHOWN_CHARS] for text in shown), tuple(t for t in tiers if t[1] or t[2])
-    )
+    return Declared(tuple(shown), tuple(tier for tier in tiers if tier[1] or tier[2]))

@@ -1,5 +1,6 @@
 """The names a held-out check declares, read from the stored copies and not from any tree."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -204,3 +205,43 @@ def test_node_subtests_are_declared_by_their_own_title() -> None:
     )
     assert expected_node.names_in(source, nested=False, certain=False) == ["parent", "child one"]
     assert expected_node.names_in(source, nested=False) == ["parent"]
+
+
+def test_only_names_from_each_are_marked_as_table_titles() -> None:
+    source = (
+        "describe.each([1])('group %i', () => {\n  it('fails', () => {});\n});\n"
+        "describe('plain', () => {\n  it('costs $5', () => {});\n});\n"
+        "test.each([1])('adds %i', () => {});\n"
+    )
+    assert expected_node.declared_names_in(source) == [
+        ("group %i > fails", True),
+        ("plain > costs $5", False),
+        ("adds %i", True),
+    ]
+    assert expected_node.names_in(source, certain=False) == [
+        "group %i > fails",
+        "plain > costs $5",
+        "adds %i",
+    ]
+
+
+def test_a_long_each_table_is_read_to_its_end() -> None:
+    rows = ", ".join(f"[{n}, {n + 1}]" for n in range(2000))
+    source = f"test.each([{rows}])('adds %i and %i', () => {{}});\nit('after', () => {{}});\n"
+    assert expected_node.names_in(source, certain=False) == ["adds %i and %i", "after"]
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["it.each(", "describe('a', (", "test.each([[1]])(", "it('a', async function ("],
+)
+def test_a_file_of_unclosed_parentheses_is_read_in_linear_time(unit: str) -> None:
+    started = time.monotonic()
+    for count in (20_000, 40_000):
+        expected_node.names_in(unit * count, certain=False)
+    assert time.monotonic() - started < 5
+
+
+def test_the_lister_prove_uses_is_the_same_for_tables_and_parentheses() -> None:
+    source = "describe('a', () => { it('b', () => {}); });\n" + "it.each(" * 5
+    assert expected_node.names_in("import { describe, it } from 'vitest';\n" + source) == ["a > b"]

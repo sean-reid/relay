@@ -85,7 +85,6 @@ LISTED_MEMBERS = frozenset(["skip", "only", "todo", "concurrent", "sequential", 
 GLOBAL_CALLS = {"it": "test", "test": "test", "describe": "describe", "suite": "describe"}
 NAME_SEPARATOR = " > "
 MAX_NESTING = 16
-MAX_PARAMETER_TOKENS = 400
 MAX_NAMES = 10_000
 
 Token = tuple[str, str]
@@ -270,20 +269,22 @@ def _bind(names: Sequence[Token], bound: dict[str, str]) -> None:
             bound[local] = CALLS[wanted]
 
 
-def _closing(tokens: Sequence[Token], at: int) -> int | None:
-    """The index of the `)` that closes the `(` at `at`, or None."""
-    depth = 0
-    for index in range(at, min(len(tokens), at + MAX_PARAMETER_TOKENS)):
-        if tokens[index] == ("sym", "("):
-            depth += 1
-        elif tokens[index] == ("sym", ")"):
-            depth -= 1
-            if depth == 0:
-                return index
-    return None
+def _pairs(tokens: Sequence[Token]) -> dict[int, int]:
+    """For each `(` that is closed, the index of its `)`. One pass, so a file of unclosed `(` is
+    no slower to read than any other."""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for index, token in enumerate(tokens):
+        if token == ("sym", "("):
+            stack.append(index)
+        elif token == ("sym", ")") and stack:
+            pairs[stack.pop()] = index
+    return pairs
 
 
-def _callback_brace(tokens: Sequence[Token], at: int, params: bool = False) -> int | None:
+def _callback_brace(
+    tokens: Sequence[Token], closes: dict[int, int], at: int, params: bool = False
+) -> int | None:
     """The index of the `{` that opens a describe callback whose `(` is at `at + 1`, for a
     callback with no parameters, or with any when `params`, or None."""
     start = at + 4
@@ -296,7 +297,7 @@ def _callback_brace(tokens: Sequence[Token], at: int, params: bool = False) -> i
             start += 1
     if tokens[start : start + 1] != [("sym", "(")]:
         return None
-    close = _closing(tokens, start)
+    close = closes.get(start)
     if close is None or (not params and close != start + 1):
         return None
     if function:
@@ -305,7 +306,7 @@ def _callback_brace(tokens: Sequence[Token], at: int, params: bool = False) -> i
     return close + 3 if arrow == [("sym", "="), ("sym", ">"), ("sym", "{")] else None
 
 
-def _member_width(tokens: Sequence[Token], at: int) -> int | None:
+def _member_width(tokens: Sequence[Token], closes: dict[int, int], at: int) -> int | None:
     """The tokens a `.skip`-style member adds to the call at `at`, or None when it is no call."""
     if tokens[at + 1 : at + 2] == [("sym", "(")]:
         return 0
@@ -313,7 +314,7 @@ def _member_width(tokens: Sequence[Token], at: int) -> int | None:
     if tokens[at + 1 : at + 3] == [("sym", "."), ("id", "each")]:
         start = at + 3
         if tokens[start : start + 1] == [("sym", "(")]:
-            close = _closing(tokens, start)
+            close = closes.get(start)
             start = start if close is None else close + 1
         elif tokens[start : start + 1] and tokens[start][0] == "lit":
             start += 1
@@ -327,22 +328,11 @@ def _member_width(tokens: Sequence[Token], at: int) -> int | None:
     return None
 
 
-def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str]:
-    """The tests of one file: calls `it("name", fn)` and `test("name", fn)` at the top level or
-    in the body of a `describe("name", () => {...})`, named `describe > ... > name`.
-
-    Left out: a call whose name is not a plain string literal, `skip`, `todo`, `each`, `only` and
-    any other member form, a call with an options object, a call in any other function, loop or
-    condition, and the whole file when it uses `.only`, does not import the functions or closes a
-    JSX tag. With `nested` false a test inside `describe` is left out too, because `node --test`
-    prints only its own title.
-
-    Without `certain` every call with a plain string name is a name: `skip`, `only`, `todo`,
-    `concurrent`, `sequential` and `fails` members, `each` tables with their titles as written,
-    options objects, and calls in any function or condition included, with or without an
-    import. With `nested` false a call `t.test("name", ...)` is a name too. Then a name is its own title alone when `nested` is false."""
+def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
+    """Each test of one file, and whether its title is a table's, written for `each` rows."""
     tokens = lex(source)
     bound = _bindings(tokens)
+    closes = _pairs(tokens)
     if not certain:
         bound = {**GLOBAL_CALLS, **bound}
     elif (
@@ -355,16 +345,16 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
     ):
         return []
     frames: list[str] = []
-    titles: list[str] = []
+    titles: list[tuple[str, bool]] = []
     blocked = 0
-    openers: dict[int, tuple[str, str]] = {}
-    found: list[str] = []
+    openers: dict[int, tuple[str, str, bool]] = {}
+    found: list[tuple[str, bool]] = []
     for at, (kind, text) in enumerate(tokens):
         if kind == "sym" and text in "({[":
-            frame, name = openers.get(at, ("other", ""))
+            frame, name, table = openers.get(at, ("other", "", False))
             frames.append(frame)
             if frame == "describe":
-                titles.append(name)
+                titles.append((name, table))
             elif frame == "other":
                 blocked += 1
         elif kind == "sym" and text in ")}]":
@@ -384,7 +374,7 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
             and tokens[at + 2][0] == "str"
             and tokens[at + 3 : at + 4] == [("sym", ",")]
         ):
-            found.append(tokens[at + 2][1])
+            found.append((tokens[at + 2][1], False))
         elif (
             kind == "id"
             and bound.get(text)
@@ -392,7 +382,8 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
             and _statement(tokens, at)
         ):
             role = bound[text]
-            width = _member_width(tokens, at)
+            width = _member_width(tokens, closes, at)
+            table = tokens[at + 1 : at + 3] == [("sym", "."), ("id", "each")]
             if width is None or (width and certain):
                 continue
             title, comma = (
@@ -404,15 +395,47 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
             options = tokens[at + width + 4 : at + width + 5] == [("sym", "{")]
             if role == "test" and (not certain or not options):
                 if len(titles) <= MAX_NESTING and len(found) < MAX_NAMES:
-                    chain = [*titles, title[0][1]] if nested else [title[0][1]]
+                    chain = (
+                        [*(name for name, _ in titles), title[0][1]] if nested else [title[0][1]]
+                    )
                     if not certain or nested or not titles:
-                        found.append(NAME_SEPARATOR.join(chain))
+                        tabled = table or (nested and any(flag for _, flag in titles))
+                        found.append((NAME_SEPARATOR.join(chain), tabled))
             elif role == "describe":
-                brace = _callback_brace(tokens, at + width, params=not certain)
+                brace = _callback_brace(tokens, closes, at + width, params=not certain)
                 if brace is not None:
-                    openers[at + width + 1] = ("call", "")
-                    openers[brace] = ("describe", title[0][1])
-    return list(dict.fromkeys(found))
+                    openers[at + width + 1] = ("call", "", False)
+                    openers[brace] = ("describe", title[0][1], table)
+    unique: dict[str, bool] = {}
+    for name, tabled in found:
+        unique[name] = unique.get(name, False) or tabled
+    return list(unique.items())
+
+
+def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str]:
+    """The tests of one file: calls `it("name", fn)` and `test("name", fn)` at the top level or
+    in the body of a `describe("name", () => {...})`, named `describe > ... > name`.
+
+    Left out: a call whose name is not a plain string literal, `skip`, `todo`, `each`, `only` and
+    any other member form, a call with an options object, a call in any other function, loop or
+    condition, and the whole file when it uses `.only`, does not import the functions or closes a
+    JSX tag. With `nested` false a test inside `describe` is left out too, because `node --test`
+    prints only its own title.
+
+    Without `certain` every call with a plain string name is a name, in any function or
+    condition, with or without an import:
+    - the members `skip`, `only`, `todo`, `concurrent`, `sequential` and `fails`;
+    - `each` tables, named by their titles as written;
+    - calls with an options object;
+    - with `nested` false, a call `t.test("name", ...)`.
+    With `nested` false a name is its own title alone."""
+    return [name for name, _ in _scan(source, nested, certain)]
+
+
+def declared_names_in(source: str, nested: bool = True) -> list[tuple[str, bool]]:
+    """The names `names_in` gives without `certain`, each with whether its title is a table's,
+    so its `%s` and `$name` stand for values."""
+    return _scan(source, nested, False)
 
 
 def _statement(tokens: Sequence[Token], at: int) -> bool:

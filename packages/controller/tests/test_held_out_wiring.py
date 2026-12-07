@@ -60,7 +60,7 @@ def test_a_recognised_runner_gives_declared_names_and_no_text_the_process_printe
         "held-out check unit failed",
         "failed: TestAlpha",
         "failed: TestBeta",
-        "and 1 other match that names no declared test",
+        "and 1 other match not tied to a test name",
     ]
     assert "package_p_test" not in detail
     assert "--- FAIL" not in detail

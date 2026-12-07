@@ -102,9 +102,7 @@ def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_t
         "failed: checks/test_x.py::test_alpha",
         "failed: checks/test_x.py::test_beta_gamma",
     ]
-    assert re.fullmatch(
-        r"and (\d+|more than 20) other matches that name no declared test", lines[3]
-    )
+    assert re.fullmatch(r"and (\d+|more than 20) other matches not tied to a test name", lines[3])
     assert len(lines) == 4
     prompt = next_prompt(failed)
     assert "test_def_" not in prompt

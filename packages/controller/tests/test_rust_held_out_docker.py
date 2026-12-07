@@ -128,7 +128,7 @@ def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_t
     assert failed.detail.splitlines() == [
         "held-out check held failed",
         *FAILED_TESTS,
-        f"and {unnamed} other matches that name no declared test",
+        f"and {unnamed} other matches not tied to a test name",
     ]
     assert leaked_from(next_prompt(failed), source) == []
 
@@ -203,6 +203,36 @@ def test_tests_behind_other_attributes_are_shown_by_their_declared_name(
         "failed: adds_one",
         "failed: adds_two",
         "failed: shouts_nothing",
+    ]
+
+
+def test_a_test_inside_a_module_is_shown_by_its_path_in_the_target_and_not_after_another_path(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    stub = toy_tree(tmp_path / "stub")
+    (stub / "src" / "lib.rs").write_text(ASSERTION_STUB)
+    held = tmp_path / "nested.rs"
+    held.write_text(
+        "mod inner {\n    #[test]\n    fn deep_fails() {\n"
+        "        assert_eq!(toy::total(&[]), 0);\n    }\n}\n\n"
+        "#[test]\nfn top_fails() {\n    assert_eq!(toy::total(&[]), 0);\n}\n"
+    )
+    found = run_check(
+        check("cargo", "test", "--test", "nested", **HELD_FIELDS),
+        stub,
+        "c" * 40,
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(rust_box),
+        {"held": {"tests/nested.rs": held}},
+    )
+    log = log_of(tmp_path, found)
+    assert "test inner::deep_fails ... FAILED" in log
+    assert "test top_fails ... FAILED" in log
+    assert found.detail.splitlines() == [
+        "held-out check held failed",
+        "failed: inner::deep_fails",
+        "failed: top_fails",
     ]
 
 

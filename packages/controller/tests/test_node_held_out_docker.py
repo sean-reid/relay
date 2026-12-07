@@ -157,9 +157,7 @@ def test_code_that_prints_the_held_out_file_in_the_patterns_shape_is_not_shown_t
     assert failed.detail.splitlines()[0] == "held-out check held failed"
     lines = failed.detail.splitlines()
     assert lines[1:4] == shown
-    assert re.fullmatch(
-        r"and (\d+|more than 20) other matches that name no declared test", lines[4]
-    )
+    assert re.fullmatch(r"and (\d+|more than 20) other matches not tied to a test name", lines[4])
     assert len(lines) == 5
     assert leaked_from(next_prompt(failed), source) == []
 
