@@ -267,8 +267,8 @@ def test_the_first_attempt_on_the_dearer_policy_is_the_lowest_number_whatever_th
         def __getattr__(self, name: str) -> Any:
             return getattr(store, name)
 
-        def attempts(self, run_id: str, task_id: str) -> Any:
-            return tuple(reversed(store.attempts(run_id, task_id)))
+        def attempts_by_task(self, run_id: str, task_ids: Any) -> Any:
+            return {task: tuple(reversed(store.attempts(run_id, task))) for task in task_ids}
 
     report = build(Backwards(), store, file_evidence(store), run[0])
     assert [a["number"] for a in report["tasks"][0]["attempts"]] == [4, 3, 2, 1]
@@ -283,9 +283,9 @@ def test_the_report_reads_each_tasks_attempts_once(store: LocalStore, bundle: Bu
         def __getattr__(self, name: str) -> Any:
             return getattr(store, name)
 
-        def attempts(self, run_id: str, task_id: str) -> Any:
-            calls.append(task_id)
-            return store.attempts(run_id, task_id)
+        def attempts_by_task(self, run_id: str, task_ids: Any) -> Any:
+            calls.extend(task_ids)
+            return store.attempts_by_task(run_id, task_ids)
 
     build(Counting(), store, file_evidence(store), run[0])
     assert sorted(calls) == sorted(set(calls))

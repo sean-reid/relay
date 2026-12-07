@@ -1,10 +1,9 @@
 """A run as its owner reads it, built only from what the store holds."""
 
-import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from relay_domain.base import Contract
@@ -21,33 +20,56 @@ from relay_store.evidence import (
     PROVISIONAL_DETAIL,
     UNAVAILABLE,
     EvidenceStore,
+    Found,
     names,
     reading,
 )
+from relay_store.evidence_digest import DigestedEvidence, Seen
 from relay_store.inputs import Inputs
+from relay_store.metering import EVIDENCE_COUNTS, EVIDENCE_TEXT, fields_of
 from relay_store.records import Records
 
 OWNER_ZONE = ZoneInfo("America/Los_Angeles")
-EVIDENCE_COUNTS = ("turns", "requests", "input_tokens", "output_tokens")
-EVIDENCE_TEXT = ("model", "effort")
-USD = re.compile(r"\d{1,15}\.\d{2,12}")
 
 
-def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str) -> dict[str, Any]:
-    """The run record, its tasks and attempts, its candidate, inputs, and history, as data."""
+class Reading(NamedTuple):
+    """What the report takes from one attempt's evidence: the cells it shows, and what the
+    controller reads as the attempt's cost."""
+
+    shown: dict[str, Any]
+    spent: int | None
+
+
+Readings = dict[tuple[str, str], Reading]
+
+
+def build(
+    records: Records,
+    inputs: Inputs,
+    evidence: EvidenceStore,
+    run_id: str,
+    digested: DigestedEvidence | None = None,
+    *,
+    brief: bool = False,
+) -> dict[str, Any]:
+    """The run record, its tasks and attempts, its candidate, inputs, and history, as data.
+
+    With `digested`, the run's evidence is read through its digests. With `brief`, the routing
+    advice and the input index, which a caller that does not show them need not read, are left out.
+    """
     run = records.run(run_id)
     manifest = inputs.manifest(run.input_revision)
     held = {record.task_id: record for record in records.tasks(run.run_id)}
     candidate = records.candidate(run.run_id)
-    data = evidence_data(evidence, run.run_id)
-    metered = {key: _fields(each) for key, each in data.items()}
-    attempts = {task.id: records.attempts(run.run_id, task.id) for task in manifest.tasks}
+    readings = evidence_readings(evidence, run.run_id, digested)
+    metered = {key: reading.shown for key, reading in readings.items()}
+    attempts = records.attempts_by_task(run.run_id, [task.id for task in manifest.tasks])
     events = records.events(run.run_id)
     escalation = manifest.execution.escalation
     pooled = (
         None
         if escalation is None
-        else _pool(manifest, escalation, attempts, held, data, metered, run.run_id)
+        else _pool(manifest, escalation, attempts, held, readings, metered)
     )
     return {
         "run": run.model_dump(mode="json"),
@@ -75,9 +97,9 @@ def build(records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
             for task in manifest.tasks
         ],
         "candidate": _dump(candidate),
-        "advice": report_advice.view(records, run.run_id),
+        **({} if brief else {"advice": report_advice.view(records, run.run_id)}),
         "pull_request": pull_request(events),
-        "inputs": inputs.index(run.input_revision).model_dump(mode="json"),
+        **({} if brief else {"inputs": inputs.index(run.input_revision).model_dump(mode="json")}),
         "events": [event.model_dump(mode="json") for event in events],
     }
 
@@ -88,17 +110,14 @@ def _settled(attempt: AttemptRecord, metered: dict[tuple[str, str], dict[str, An
     return ceil_nanos(Decimal(cost)) if cost else 0
 
 
-def _spent(
-    data: dict[tuple[str, str], dict[str, Any]], run_id: str, attempt: AttemptRecord
-) -> int | None:
-    """What the attempt's final evidence says it cost, settled and held funds together, as the
-    controller reads it; None when the evidence is absent, another attempt's, provisional or damaged."""
-    found = data.get((attempt.task_id, attempt.attempt_id))
-    if found is None or not names(found, run_id, attempt.task_id, attempt.attempt_id):
+def spent_of(data: dict[str, Any], run_id: str) -> int | None:
+    """What an attempt's final evidence says it cost, settled and held funds together, as the
+    controller reads it; None when the evidence is another attempt's, provisional or damaged."""
+    if not names(data, run_id, str(data.get("task_id")), str(data.get("attempt_id"))):
         return None
-    if found.get("detail") == PROVISIONAL_DETAIL:
+    if data.get("detail") == PROVISIONAL_DETAIL:
         return None
-    settled, held = found.get("ledger_nanos"), found.get("held_nanos", 0)
+    settled, held = data.get("ledger_nanos"), data.get("held_nanos", 0)
     if any(
         not isinstance(each, int) or isinstance(each, bool) or each < 0 for each in (settled, held)
     ):
@@ -106,14 +125,18 @@ def _spent(
     return int(settled) + int(held)  # type: ignore[arg-type]
 
 
+def _spent(readings: Readings, attempt: AttemptRecord) -> int | None:
+    found = readings.get((attempt.task_id, attempt.attempt_id))
+    return None if found is None else found.spent
+
+
 def _pool(
     manifest: RunManifest,
     block: Escalation,
     attempts: dict[str, tuple[AttemptRecord, ...]],
     held: dict[str, TaskRecord],
-    data: dict[tuple[str, str], dict[str, Any]],
+    readings: Readings,
     metered: dict[tuple[str, str], dict[str, Any]],
-    run_id: str,
 ) -> dict[str, Any]:
     """The escalation settings and the pool, and each task's escalation.
 
@@ -141,7 +164,7 @@ def _pool(
         }
         if moved:
             done = bool(record and record.state in FINISHED)
-            costs = [_spent(data, run_id, attempt) for attempt in above] if done else []
+            costs = [_spent(readings, attempt) for attempt in above] if done else []
             total = (
                 None if any(each is None for each in costs) else sum(each or 0 for each in costs)
             )
@@ -182,29 +205,49 @@ def evidence_data(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str],
     return found
 
 
+def evidence_readings(
+    evidence: EvidenceStore, run_id: str, digested: DigestedEvidence | None = None
+) -> Readings:
+    """A reading of each attempt's evidence, keyed by the task and attempt ids inside it."""
+    if digested is None:
+        return {
+            key: Reading(fields_of(data), spent_of(data, run_id))
+            for key, data in evidence_data(evidence, run_id).items()
+        }
+    found: Readings = {}
+    with reading(digested.read(run_id)) as items:
+        for item in _usable(items):
+            if isinstance(item, Seen):
+                found[item.task_id, item.attempt_id] = Reading(
+                    item.meter.shown.model_dump(), item.meter.spent
+                )
+            else:
+                data = item.data or {}
+                task, attempt = data.get("task_id"), data.get("attempt_id")
+                if isinstance(task, str) and isinstance(attempt, str):
+                    found[task, attempt] = Reading(fields_of(data), spent_of(data, run_id))
+    return found
+
+
+def _usable(items: Iterable[Found | Seen]) -> Iterable[Found | Seen]:
+    """`items` that hold evidence; one that could not be read raises, one that is damaged is left out."""
+    for item in items:
+        if isinstance(item, Found) and item.data is None:
+            if item.reason == UNAVAILABLE:
+                raise StoreUnavailableError("some of the run's evidence could not be read")
+            if item.reason == FAILED:
+                raise StoreError("some of the run's evidence could not be read")
+            continue
+        yield item
+
+
 def attempt_evidence(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
     """What each attempt's evidence file says, keyed by the task and attempt ids inside it.
 
     A file that cannot be read, or a field of the wrong type, leaves that attempt's cells empty
     and nothing else.
     """
-    return {key: _fields(data) for key, data in evidence_data(evidence, run_id).items()}
-
-
-def _fields(data: dict[str, Any]) -> dict[str, Any]:
-    fields: dict[str, Any] = {}
-    for name in EVIDENCE_TEXT:
-        value = data.get(name)
-        fields[name] = value if isinstance(value, str) else None
-    for name in EVIDENCE_COUNTS:
-        value = data.get(name)
-        counted = isinstance(value, int) and not isinstance(value, bool) and value >= 0
-        fields[name] = value if counted else None
-    replaced = data.get("subject_replaced")
-    fields["subject_replaced"] = replaced if isinstance(replaced, bool) else None
-    cost = data.get("ledger_usd")
-    fields["ledger_usd"] = cost if isinstance(cost, str) and USD.fullmatch(cost) else None
-    return fields
+    return {key: fields_of(data) for key, data in evidence_data(evidence, run_id).items()}
 
 
 def pull_request(events: tuple[Event, ...]) -> str | None:

@@ -89,7 +89,7 @@ def lookup(stores: Stores, key: IdempotencyKey, content_sha256: Sha256) -> dict[
 def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
     known = known_run(stores, run_id)
     return detail(
-        build_report(stores, known),
+        build_report(stores, known, brief=True),
         stores.records.publish_request(known),
         run_questions(stores, known),
         *held_control(stores, known),

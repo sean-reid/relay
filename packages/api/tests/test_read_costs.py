@@ -42,6 +42,7 @@ def routes(ids: list[str]) -> dict[str, str]:
     return {
         "GET /runs": "/runs",
         "GET /runs/{id}": f"/runs/{mid}",
+        "GET /runs/{id}/report": f"/runs/{mid}/report",
         "GET /runs/{id}/events": f"/runs/{mid}/events",
         "GET /questions": "/questions",
         "GET /budget": "/budget",
@@ -131,6 +132,11 @@ def check_calls(runs: int, found: Found, digests: bool = True) -> None:
     assert calls["GET /runs"][0] <= 4, calls
     assert calls["GET /runs/{id}"][0] <= 30, calls
     assert calls["GET /runs/{id}"][1] <= ATTEMPTS_PER_RUN + 10, calls
+    if digests:
+        unfiled = DAMAGED_OBJECTS_UNFILED
+        assert calls["GET /runs/{id}"][1] == 1 + unfiled, calls
+        assert calls["GET /runs/{id}/report"][1] == 1 + unfiled, calls
+        assert calls["GET /runs/{id}/report"][0] <= calls["GET /runs/{id}"][0] + 4, calls
 
 
 def test_the_read_routes_make_few_calls_for_the_size_of_the_store(
@@ -139,6 +145,7 @@ def test_the_read_routes_make_few_calls_for_the_size_of_the_store(
     watch(cloud.records.client, "dynamodb")  # type: ignore[attr-defined]
     lines: list[str] = []
     digests = os.environ.get("RELAY_PERF_DIGESTS") != "0"
+    cloud.inputs.keep_verified(64 if digests else 0)  # type: ignore[attr-defined]
     app = make_app(cloud, idp, request_seconds=UNBOUNDED, log_line=lines.append, digests=digests)
     with serve(app) as api:
         paths = routes(seed(cloud, SIZE))

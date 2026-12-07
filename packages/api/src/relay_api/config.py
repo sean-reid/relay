@@ -17,11 +17,13 @@ from relay_api.nudge import make_nudge
 from relay_domain.money import Usd
 from relay_store.backend import WORK, open_backend
 from relay_store.clients import Limits
+from relay_store.s3 import S3Inputs
 
 # One store call ends within attempts x (connect + read) = 2 x (1 + 3) = 8 s, plus backoff, so a
 # request budget of 18 s and one call in flight past it end inside the function's 29.
 API_LIMITS = Limits(connect=1, read=3, attempts=2)
 MONTH_LIMIT = "RELAY_MONTH_LIMIT_USD"
+INPUTS_KEPT = 64
 LOG = logging.getLogger("relay_api")
 
 
@@ -59,6 +61,8 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         limit = None
     work = environ.get(WORK) or str(Path(tempfile.gettempdir()) / "relay-api")
     backend = open_backend(None, {**environ, WORK: work}, API_LIMITS)
+    if isinstance(backend.inputs, S3Inputs):
+        backend.inputs.keep_verified(INPUTS_KEPT)
     return create_app(
         backend.records,
         backend.inputs,

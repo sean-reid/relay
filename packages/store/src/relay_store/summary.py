@@ -13,8 +13,9 @@ from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.evidence import EvidenceStore
+from relay_store.metering import USD
 from relay_store.records import Records
-from relay_store.report import USD, attempt_evidence
+from relay_store.report import attempt_evidence
 
 SENTENCE_LIMIT = 239
 LISTED = 3

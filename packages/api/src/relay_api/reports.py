@@ -11,9 +11,11 @@ from relay_store import report
 from relay_store.errors import DamagedControlError
 
 
-def build_report(stores: Services, run_id: str) -> dict[str, Any]:
+def build_report(stores: Services, run_id: str, *, brief: bool = False) -> dict[str, Any]:
     """The single place the API reads evidence for a report; it takes what `build` takes."""
-    return report.build(stores.records, stores.inputs, stores.evidence, run_id)
+    return report.build(
+        stores.records, stores.inputs, stores.evidence, run_id, stores.digested, brief=brief
+    )
 
 
 def render_report(data: dict[str, Any]) -> str:
