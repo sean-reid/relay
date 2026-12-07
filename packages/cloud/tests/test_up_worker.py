@@ -7,6 +7,7 @@ import base64
 import dataclasses
 import hashlib
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -300,3 +301,29 @@ def test_a_cut_after_the_key_is_stored_is_carried_on_without_asking_again(
     assert "Model provider API key" not in resumed.output
     assert "Provider key: the one already at" in resumed.output
     assert key_parameter(moto)["version"] == 1
+
+
+def test_no_child_process_of_a_real_run_sees_the_variable_that_holds_the_key(
+    fresh: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    _, sandbox = fresh
+    shims, record = tmp_path / "shims", tmp_path / "environments"
+    shims.mkdir()
+    record.mkdir()
+    for name in ("git", "tofu", "node", "npm", "uv", "zip"):
+        real = shutil.which(name)
+        assert real
+        shim = shims / name
+        shim.write_text(f'#!/bin/bash\nenv >"{record}/{name}.$$"\nexec "{real}" "$@"\n')
+        shim.chmod(0o755)
+    env = {**sandbox.env, "PATH": f"{shims}:{sandbox.env['PATH']}"}
+    assert env["RELAY_TEST_PROVIDER_KEY"] == PROVIDER_KEY
+    done = run_with_yes(dataclasses.replace(sandbox, env=env), ARGS)
+    assert done.code == 0, done.output[-3000:]
+    seen = sorted(record.iterdir())
+    assert {path.name.split(".")[0] for path in seen} >= {"git", "tofu"}
+    assert len(seen) > 10
+    for path in seen:
+        text = path.read_text()
+        assert "RELAY_TEST_PROVIDER_KEY=" not in text, path.name
+        assert PROVIDER_KEY not in text, path.name

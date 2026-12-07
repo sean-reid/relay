@@ -241,7 +241,10 @@ def up(
     environ: Mapping[str, str] | None = None,
     base: Path | None = None,
 ) -> int:
-    environ = os.environ if environ is None else environ
+    if environ is None:
+        environ = dict(os.environ)
+        if options.provider_key_env:
+            os.environ.pop(options.provider_key_env, None)
     previous = os.umask(0o077)
     try:
         with signals.ending_on_hangup():
