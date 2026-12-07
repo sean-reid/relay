@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from prove_support import prepared, replace
 
-from relay_controller import prove_expected
+from relay_controller.expected_tests import expected_tests
 from relay_controller.main import main
 from relay_controller.prove_classify import Kind
 from relay_controller.prove_expected import Expectation
@@ -148,13 +148,13 @@ def test_a_line_with_an_expectation_serialises_exactly_as_one_without() -> None:
 def test_the_seconds_of_a_check_do_not_include_the_time_spent_listing_its_tests(
     repo: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = prove_expected.expected_tests
+    real = expected_tests
 
     def slow(*arguments: Any) -> Any:
         time.sleep(2)
         return real(*arguments)
 
-    monkeypatch.setattr(prove_expected, "expected_tests", slow)
+    monkeypatch.setattr("relay_controller.prove_expected.expected_tests", slow)
     assert prove(handoff(repo, TESTS), "--json") == 0
     document = json.loads(capsys.readouterr().out)
     found = {c["id"]: c for task in document["tasks"] for c in task["checks"]}
