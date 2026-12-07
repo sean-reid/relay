@@ -192,11 +192,12 @@ def _test_function(code: Sequence[Token], at: int) -> str | None:
     return None
 
 
-def names_in(source: str) -> list[str]:
+def names_in(source: str, certain: bool = True) -> list[str]:
     """The `#[test]` functions a Rust file declares at module level, as `module::name`.
 
     Left out: `#[ignore]`, anything behind `#[cfg]` or `#[cfg_attr]`, a test with an attribute
-    macro of any other kind, `async` or `unsafe` functions, and anything a macro generates."""
+    macro of any other kind, `async` or `unsafe` functions, and anything a macro generates. Without
+    `certain` only `async` and `unsafe` functions and macro output stay out."""
     code = _lex(source)
     found: list[str] = []
     blocks: list[tuple[str, bool] | None] = []
@@ -211,12 +212,12 @@ def names_in(source: str) -> list[str]:
             continue
         if kind == "sym" and text == "#" and code[at + 1 : at + 3] == [("sym", "!"), ("sym", "[")]:
             words, at = _attribute(code, at + 2)
-            if words[:1] in (["cfg"], ["cfg_attr"]):
+            if certain and words[:1] in (["cfg"], ["cfg_attr"]):
                 return []
             continue
         if kind == "id" and text == "mod" and code[at + 2 : at + 3] == [("sym", "{")]:
             heads = [words[0] if words else "" for words in attributes]
-            skipped = any(head not in MODULE_ATTRIBUTES for head in heads)
+            skipped = certain and any(head not in MODULE_ATTRIBUTES for head in heads)
             blocks.append((code[at + 1][1], skipped))
             attributes = []
             at += 3
@@ -226,7 +227,8 @@ def names_in(source: str) -> list[str]:
             before = code[at - 1] if at else ("", "")
             plain = before[0] not in ("id", "lit") or before == ("id", "pub")
             modules = [item for item in blocks if item is not None]
-            if name and plain and _eligible(attributes) and not any(m[1] for m in modules):
+            listed = _eligible(attributes) if certain else (["test"] in attributes)
+            if name and plain and listed and not any(m[1] for m in modules):
                 found.append("::".join([*(m[0] for m in modules), name]))
         if kind == "sym":
             if text == "{":

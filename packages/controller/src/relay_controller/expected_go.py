@@ -181,10 +181,11 @@ def _is_runner(name: str, prefix: str) -> bool:
     return rest == "" or not rest[0].islower()
 
 
-def names_in(source: str) -> list[str]:
-    """The `Test*` and `Fuzz*` functions a Go test file declares at its top level."""
+def names_in(source: str, certain: bool = True) -> list[str]:
+    """The `Test*` and `Fuzz*` functions a Go test file declares at its top level. With `certain`
+    a file with a build constraint declares none, since it may not be built."""
     tokens = _lex(source)
-    if _constrained_source(tokens):
+    if certain and _constrained_source(tokens):
         return []
     alias = _testing_alias(tokens)
     if alias is None:

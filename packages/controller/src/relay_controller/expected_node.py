@@ -81,6 +81,8 @@ DENIED_NODE_FLAGS = (
     "--watch",
     "--run",
 )
+LISTED_MEMBERS = frozenset(["skip", "only", "todo", "concurrent", "sequential", "fails"])
+GLOBAL_CALLS = {"it": "test", "test": "test", "describe": "describe", "suite": "describe"}
 NAME_SEPARATOR = " > "
 MAX_NESTING = 16
 MAX_NAMES = 10_000
@@ -284,7 +286,21 @@ def _callback_brace(tokens: Sequence[Token], at: int) -> int | None:
     return None
 
 
-def names_in(source: str, nested: bool = True) -> list[str]:
+def _member_width(tokens: Sequence[Token], at: int) -> int | None:
+    """The tokens a `.skip`-style member adds to the call at `at`, or None when it is no call."""
+    if tokens[at + 1 : at + 2] == [("sym", "(")]:
+        return 0
+    member = tokens[at + 2 : at + 3]
+    if (
+        tokens[at + 1 : at + 2] == [("sym", ".")]
+        and member
+        and tokens[at + 3 : at + 4] == [("sym", "(")]
+    ):
+        return 2 if member[0] in [("id", name) for name in LISTED_MEMBERS] else None
+    return None
+
+
+def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str]:
     """The tests of one file: calls `it("name", fn)` and `test("name", fn)` at the top level or
     in the body of a `describe("name", () => {...})`, named `describe > ... > name`.
 
@@ -292,10 +308,17 @@ def names_in(source: str, nested: bool = True) -> list[str]:
     any other member form, a call with an options object, a call in any other function, loop or
     condition, and the whole file when it uses `.only`, does not import the functions or closes a
     JSX tag. With `nested` false a test inside `describe` is left out too, because `node --test`
-    prints only its own title."""
+    prints only its own title.
+
+    Without `certain` every call with a plain string name is a name: `skip`, `only`, `todo`,
+    `concurrent`, `sequential` and `fails` members, options objects, and calls in any function or
+    condition included, with or without an import. With `nested` false a name is then its own
+    title alone."""
     tokens = lex(source)
     bound = _bindings(tokens)
-    if (
+    if not certain:
+        bound = {**GLOBAL_CALLS, **bound}
+    elif (
         not bound
         or _markup(tokens)
         or any(
@@ -324,20 +347,32 @@ def names_in(source: str, nested: bool = True) -> list[str]:
                     titles.pop()
                 elif frame == "other":
                     blocked -= 1
-        elif kind == "id" and bound.get(text) and not blocked and _statement(tokens, at):
+        elif (
+            kind == "id"
+            and bound.get(text)
+            and (not blocked or not certain)
+            and _statement(tokens, at)
+        ):
             role = bound[text]
-            if tokens[at + 1 : at + 2] != [("sym", "(")]:
+            width = _member_width(tokens, at)
+            if width is None or (width and certain):
                 continue
-            title, comma = tokens[at + 2 : at + 3], tokens[at + 3 : at + 4]
+            title, comma = (
+                tokens[at + width + 2 : at + width + 3],
+                tokens[at + width + 3 : at + width + 4],
+            )
             if not title or title[0][0] != "str" or comma != [("sym", ",")]:
                 continue
-            if role == "test" and tokens[at + 4 : at + 5] != [("sym", "{")]:
-                if (nested or not titles) and len(titles) <= MAX_NESTING and len(found) < MAX_NAMES:
-                    found.append(NAME_SEPARATOR.join([*titles, title[0][1]]))
+            options = tokens[at + width + 4 : at + width + 5] == [("sym", "{")]
+            if role == "test" and (not certain or not options):
+                if len(titles) <= MAX_NESTING and len(found) < MAX_NAMES:
+                    chain = [*titles, title[0][1]] if nested else [title[0][1]]
+                    if not certain or nested or not titles:
+                        found.append(NAME_SEPARATOR.join(chain))
             elif role == "describe":
-                brace = _callback_brace(tokens, at)
+                brace = _callback_brace(tokens, at + width)
                 if brace is not None:
-                    openers[at + 1] = ("call", "")
+                    openers[at + width + 1] = ("call", "")
                     openers[brace] = ("describe", title[0][1])
     return list(dict.fromkeys(found))
 

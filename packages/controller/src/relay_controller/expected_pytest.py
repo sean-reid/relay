@@ -216,18 +216,36 @@ def _class_tests(item: ast.ClassDef, name: str) -> list[str]:
     return _in_class(item.body, name)
 
 
-def names_in(source: str) -> list[str]:
+def _declared(body: Sequence[ast.stmt], prefix: str = "") -> list[str]:
+    found: list[str] = []
+    for item in body:
+        if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef) and item.name.startswith(
+            "test"
+        ):
+            found.append(f"{prefix}{item.name}")
+        elif isinstance(item, ast.ClassDef) and (
+            item.name.startswith("Test")
+            or any(_dotted(base).endswith("TestCase") for base in item.bases)
+        ):
+            found += _declared(item.body, f"{prefix}{item.name}::")
+    return found
+
+
+def names_in(source: str, certain: bool = True) -> list[str]:
     """The tests of one module under pytest's default names: functions `test*` and methods
     `test*` of classes `Test*` that derive from nothing and have no `__init__`.
 
     Left out: skip, skipif and xfail marks, any other decorator, a parameter set that may be
     empty, generators, async functions, and the whole module when it has a `pytestmark` other
     than harmless marks, sets `__test__`, calls `pytest.skip`, `importorskip`, `xfail` or
-    `skipTest` anywhere, or has an autouse fixture."""
+    `skipTest` anywhere, or has an autouse fixture. Without `certain`, every `test*` function and
+    method of a `Test*` or `TestCase` class is a name, whatever marks, decorators or hooks it has."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return []
+    if not certain:
+        return list(dict.fromkeys(_declared(tree.body)))
     if _module_left_out(tree) or _may_skip(tree):
         return []
     found: list[str] = []
