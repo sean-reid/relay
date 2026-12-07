@@ -125,7 +125,7 @@ output "worker_instance_id" {
 }
 
 output "worker_data_volume_id" {
-  description = "Id of the worker's data volume; null while worker_enabled is false."
+  description = "Id of the worker's data volume; null while worker_enabled is false. Its prevent_destroy ends with the module block: removing the block plans to destroy the volume, so take it out of the state first (tofu state rm) if you mean to keep it."
   value       = one(aws_ebs_volume.worker_data[*].id)
 }
 

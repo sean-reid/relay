@@ -1,3 +1,9 @@
+# The worker's data volume has prevent_destroy, which ends with the module block: removing the
+# block plans to destroy the volume. Run tofu state rm on it first if you mean to keep it.
+data "aws_caller_identity" "here" {}
+
+data "aws_partition" "here" {}
+
 data "aws_availability_zones" "here" {
   state = "available"
 
@@ -68,6 +74,18 @@ resource "aws_sns_topic" "alarms" {
 
 data "aws_iam_policy_document" "alarms" {
   statement {
+    sid       = "AccountOwner"
+    actions   = ["sns:Publish", "sns:Subscribe", "sns:GetTopicAttributes", "sns:SetTopicAttributes"]
+    resources = [aws_sns_topic.alarms.arn]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${data.aws_partition.here.partition}:iam::${data.aws_caller_identity.here.account_id}:root"]
+    }
+  }
+
+  statement {
+    sid       = "AlarmsOfThisAccount"
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.alarms.arn]
 
@@ -75,12 +93,30 @@ data "aws_iam_policy_document" "alarms" {
       type        = "Service"
       identifiers = ["cloudwatch.amazonaws.com"]
     }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.here.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:${data.aws_partition.here.partition}:cloudwatch:${var.region}:${data.aws_caller_identity.here.account_id}:alarm:*"]
+    }
   }
 }
 
 resource "aws_sns_topic_policy" "alarms" {
   arn    = aws_sns_topic.alarms.arn
   policy = data.aws_iam_policy_document.alarms.json
+}
+
+resource "aws_sns_topic_subscription" "alarms_email" {
+  topic_arn = aws_sns_topic.alarms.arn
+  protocol  = "email"
+  endpoint  = var.owner_email
 }
 
 module "relay" {

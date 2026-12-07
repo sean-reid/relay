@@ -1,5 +1,5 @@
 variable "name_prefix" {
-  description = "Short prefix for resource names. It ends up in bucket names, so it stays under 13 characters."
+  description = "Short prefix for resource names. It ends up in bucket names, so it stays under 13 characters. An account and region hold one relay, whatever the prefix, since the parameter path /relay/ is fixed."
   type        = string
   default     = "relay"
 

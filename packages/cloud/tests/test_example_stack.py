@@ -73,4 +73,8 @@ def test_the_example_validates_and_plans_with_each_program(
     assert "aws_instance.worker[0]" in made
     assert "aws_vpc.worker[0]" not in made
     assert "aws_sns_topic.notify_alarms[0]" not in made
+    text = (stack / "main.tf").read_text()
+    assert '"aws:SourceAccount"' in text
+    assert ":alarm:*" in text
+    assert made["aws_sns_topic_subscription.alarms_email"]["endpoint"] == "owner@example.com"
     assert made["aws_dynamodb_table.main"]["tags_all"]["stack"] == "existing-stack"
