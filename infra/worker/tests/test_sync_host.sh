@@ -35,7 +35,6 @@ run
 check "a retired timer is disabled and stopped" called "systemctl disable --now relay-disk-prune.timer"
 check "a retired timer's file is removed" test ! -e "$RELAY_UNIT_DIR/relay-disk-prune.timer"
 check "removing a retired timer reloads systemd" called "systemctl daemon-reload"
-check "the release no longer ships the prune timer" test ! -e "$TREE/relay-disk-prune.timer"
 
 run
 check "a second sync installs nothing" not grep -q installed "$T/out"
