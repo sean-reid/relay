@@ -23,6 +23,7 @@ jobs:
       python: ${{ steps.paths.outputs.python }}
       dashboard: ${{ steps.paths.outputs.dashboard }}
       infra: ${{ steps.paths.outputs.infra }}
+      cloud: ${{ steps.paths.outputs.cloud }}
       pages: ${{ steps.paths.outputs.pages }}
     steps:
       - uses: actions/checkout@v7
@@ -50,7 +51,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest -q -m "not docker"
+      - run: uv run pytest -q -m "not docker and not tofu"
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
 
@@ -160,6 +161,62 @@ jobs:
         if: matrix.dir == 'infra/bootstrap'
         run: docker run --rm -v "$PWD/infra/worker:/work:ro" amazonlinux:2023 bash /work/tests/verify-units.sh
         working-directory: .
+
+  infra-latest:
+    name: infra latest (${{ matrix.dir }})
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dir: [infra/bootstrap, infra/platform]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: 1.13.10
+      - run: tofu fmt -check -recursive
+      - run: tofu init -backend=false
+      - run: tofu validate
+
+  cloud:
+    name: cloud (${{ matrix.group }}, tofu ${{ matrix.tofu }})
+    needs: changes
+    if: needs.changes.outputs.cloud == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tofu: [1.12.4, 1.13.10]
+        group: [install, interrupt, signals, whole]
+        include:
+          - group: install
+            paths: packages/cloud/tests/test_up_install.py packages/cloud/tests/test_up_changes.py packages/cloud/tests/test_up_refusals.py packages/cloud/tests/test_up_recovery.py
+          - group: interrupt
+            paths: packages/cloud/tests/test_up_cut_short.py
+          - group: signals
+            paths: packages/cloud/tests/test_up_signals.py
+          - group: whole
+            paths: packages/cloud/tests/test_up_whole.py
+    env:
+      RELAY_REQUIRE_TOFU: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ matrix.tofu }}
+          tofu_wrapper: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: uv run pytest -q -rs --durations=10 -m tofu ${{ matrix.paths }}
 
   dynamodb:
     needs: changes

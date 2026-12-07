@@ -1,0 +1,78 @@
+"""The answers this command was run with, kept in the state bucket so the next run (or another
+laptop) starts from them. It holds no secret."""
+
+import json
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+from relay_cloud.errors import CloudError
+
+KEY = "settings/platform.json"
+STATE_KEY = "platform/terraform.tfstate"
+MARKER = "relay-cloud"
+
+
+@dataclass(frozen=True)
+class Settings:
+    account: str
+    region: str
+    name_prefix: str
+    owner_email: str
+    month_limit_usd: str
+    worker_enabled: bool = False
+    created_by: str = MARKER
+    format: int = 1
+
+
+def read(s3: Any, bucket: str, account: str) -> Settings | None:
+    try:
+        body = s3.get_object(Bucket=bucket, Key=KEY, ExpectedBucketOwner=account)["Body"].read()
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+            return None
+        raise CloudError(
+            f"I couldn't read {KEY} from {bucket}. Check the profile's S3 access."
+        ) from None
+    except BotoCoreError:
+        raise CloudError(f"I couldn't reach S3 to read {KEY} from {bucket}.") from None
+    try:
+        return Settings(**json.loads(body))
+    except (ValueError, TypeError):
+        raise CloudError(
+            f"{KEY} in {bucket} is not something I wrote. I changed nothing. "
+            "Look at it, and remove it if it is stale."
+        ) from None
+
+
+def write(s3: Any, bucket: str, settings: Settings) -> None:
+    body = json.dumps(asdict(settings), indent=2, sort_keys=True).encode() + b"\n"
+    try:
+        s3.put_object(
+            Bucket=bucket,
+            Key=KEY,
+            Body=body,
+            ContentType="application/json",
+            ExpectedBucketOwner=settings.account,
+        )
+    except (ClientError, BotoCoreError):
+        raise CloudError(
+            f"I couldn't write {KEY} to {bucket}. Check the profile's S3 access and run me again."
+        ) from None
+
+
+def state_text(s3: Any, bucket: str, account: str) -> str | None:
+    """The platform state's text when there is one."""
+    try:
+        return str(
+            s3.get_object(Bucket=bucket, Key=STATE_KEY, ExpectedBucketOwner=account)["Body"]
+            .read()
+            .decode()
+        )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+            return None
+        raise CloudError(f"I couldn't read the platform state in {bucket}.") from None
+    except BotoCoreError:
+        raise CloudError(f"I couldn't reach S3 to read the platform state in {bucket}.") from None

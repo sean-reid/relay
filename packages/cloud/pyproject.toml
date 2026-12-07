@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-cloud"
+dynamic = ["version"]
+description = "Sets relay up in an AWS account"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-cli",
+  "relay-store",
+  "boto3==1.44.15",
+  "typer>=0.29.2",
+]
+
+[project.scripts]
+relay-cloud = "relay_cloud.main:app"
+
+[tool.uv.sources]
+relay-cli = { workspace = true }
+relay-store = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_cloud"]
+
+[tool.hatch.version]
+source = "regex"
+path = "../../version.txt"
+pattern = '(?P<version>\S+)'
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "../../version.txt" }]

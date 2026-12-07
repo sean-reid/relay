@@ -2,14 +2,14 @@
 
     git diff --no-renames --name-only BASE HEAD | python3 scripts/ci_changes.py
 
-Prints `python=`, `dashboard=`, `infra=`, and `pages=` lines, each `true` or `false`. A path this file does
-not know turns every group on.
+Prints `python=`, `dashboard=`, `infra=`, `cloud=` and `pages=` lines, each `true` or `false`. A path
+this file does not know turns every group on.
 """
 
 import sys
 from collections.abc import Iterable
 
-GROUPS = ("python", "dashboard", "infra", "pages")
+GROUPS = ("python", "dashboard", "infra", "cloud", "pages")
 PREFIXES = {
     "python": (
         "packages/",
@@ -27,6 +27,16 @@ PREFIXES = {
     ),
     "dashboard": ("dashboard/",),
     "infra": ("infra/",),
+    "cloud": (
+        "packages/cloud/",
+        "packages/cli/src/relay_cli/config.py",
+        "infra/bootstrap/",
+        "infra/platform/",
+        "scripts/package-api.sh",
+        "scripts/deploy_dashboard.py",
+        "uv.lock",
+        ".python-version",
+    ),
     "pages": ("site/", "skills/", "tests/pages/"),
 }
 NO_JOBS = frozenset(

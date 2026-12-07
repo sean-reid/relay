@@ -1,0 +1,309 @@
+# mypy: disable-error-code="attr-defined,assignment,import-untyped"
+"""The AWS stand-in: a moto server with the CloudFront calls that infra/platform needs.
+
+moto 5.2 cannot list cache policies, hold response headers policies or publish a function, and
+the dashboard's distribution uses all three. They are added here the way moto's own origin access control
+is, with the config stored as sent and returned as stored. Run as
+`python stand_in_server.py --host 127.0.0.1 --port N`.
+"""
+
+import io
+import json
+import os
+import re
+import secrets
+import socket
+import sys
+import time
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import parse_qs
+
+import xmltodict
+from moto.awslambda.models import LambdaFunction
+from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
+from moto.cloudfront.responses import CloudFrontResponse
+from moto.core.responses import ActionResult, EmptyResult
+from moto.s3.models import S3Backend
+from moto.s3.responses import S3Response
+from moto.server import DomainDispatcherApplication, main
+
+CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+_MANAGED_CONFIG = {
+    "Name": "Managed-CachingOptimized",
+    "Comment": "Policy with caching enabled.",
+    "DefaultTTL": 86400,
+    "MaxTTL": 31536000,
+    "MinTTL": 1,
+    "ParametersInCacheKeyAndForwardedToOrigin": {
+        "EnableAcceptEncodingGzip": True,
+        "EnableAcceptEncodingBrotli": True,
+        "HeadersConfig": {"HeaderBehavior": "none"},
+        "CookiesConfig": {"CookieBehavior": "none"},
+        "QueryStringsConfig": {"QueryStringBehavior": "none"},
+    },
+}
+_POLICIES: dict[str, dict[str, Any]] = {}
+
+
+def _managed() -> dict[str, Any]:
+    return {
+        "Id": CACHING_OPTIMIZED,
+        "LastModifiedTime": datetime(2020, 1, 1, tzinfo=UTC),
+        "CachePolicyConfig": _MANAGED_CONFIG,
+    }
+
+
+def _policy(identifier: str) -> dict[str, Any]:
+    return _POLICIES[identifier]
+
+
+def list_cache_policies(self: CloudFrontResponse) -> ActionResult:
+    items = [{"Type": "managed", "CachePolicy": _managed()}]
+    return ActionResult(
+        {"CachePolicyList": {"MaxItems": 100, "Quantity": len(items), "Items": items}}
+    )
+
+
+def get_cache_policy(self: CloudFrontResponse) -> ActionResult:
+    if self._get_param("Id") != CACHING_OPTIMIZED:
+        raise KeyError("only the managed caching policy exists in the stand-in")
+    return ActionResult({"CachePolicy": _managed(), "ETag": "E1"})
+
+
+def _stored(config: dict[str, Any], identifier: str) -> dict[str, Any]:
+    return {
+        "Id": identifier,
+        "LastModifiedTime": datetime.now(UTC),
+        "ResponseHeadersPolicyConfig": config,
+    }
+
+
+def create_response_headers_policy(self: CloudFrontResponse) -> ActionResult:
+    identifier = secrets.token_hex(16)
+    _POLICIES[identifier] = _stored(self._get_param("ResponseHeadersPolicyConfig", {}), identifier)
+    return ActionResult({"ResponseHeadersPolicy": _POLICIES[identifier], "ETag": "E1"})
+
+
+def get_response_headers_policy(self: CloudFrontResponse) -> ActionResult:
+    return ActionResult({"ResponseHeadersPolicy": _policy(self._get_param("Id")), "ETag": "E1"})
+
+
+def update_response_headers_policy(self: CloudFrontResponse) -> ActionResult:
+    identifier = self._get_param("Id")
+    _policy(identifier)
+    config = self._get_param("ResponseHeadersPolicyConfig", {})
+    _POLICIES[identifier] = _stored(config, identifier)
+    return ActionResult({"ResponseHeadersPolicy": _POLICIES[identifier], "ETag": "E1"})
+
+
+def delete_response_headers_policy(self: CloudFrontResponse) -> EmptyResult:
+    _POLICIES.pop(self._get_param("Id"), None)
+    return EmptyResult()
+
+
+def publish_function(self: CloudFrontResponse) -> ActionResult:
+    function = self.backend.describe_function(name=self._get_param("Name"))
+    function.stage = "LIVE"
+    function.status = "UNASSOCIATED"
+    return ActionResult({"FunctionSummary": function.function_summary})
+
+
+PATCHES = (
+    publish_function,
+    list_cache_policies,
+    get_cache_policy,
+    create_response_headers_policy,
+    get_response_headers_policy,
+    update_response_headers_policy,
+    delete_response_headers_policy,
+)
+
+for _patch in PATCHES:
+    setattr(CloudFrontResponse, _patch.__name__, _patch)
+
+# moto stores or returns these differently from what it was given, which makes a second plan of
+# an unchanged deployment show updates that AWS would not.
+
+_cache_behaviour_init = DefaultCacheBehaviour.__init__
+
+
+def _behaviour_init(self: DefaultCacheBehaviour, config: dict[str, Any]) -> None:
+    _cache_behaviour_init(self, config)
+    self.function_associations = config.get("FunctionAssociations") or {"Quantity": 0}
+    if "ForwardedValues" not in config:
+        self.forwarded_values = None
+
+
+_certificate_init = ViewerCertificate.__init__
+
+
+def _certificate_init_as_sent(self: ViewerCertificate, config: dict[str, Any]) -> None:
+    _certificate_init(self, config)
+    self.ssl_support_method = config.get("SSLSupportMethod") or ""
+
+
+_lambda_init = LambdaFunction.__init__
+_lambda_configuration = LambdaFunction.get_configuration
+_lambda_update = LambdaFunction.update_configuration
+
+
+def _function_init(
+    self: LambdaFunction, account_id: str, spec: dict[str, Any], *a: Any, **k: Any
+) -> None:
+    _lambda_init(self, account_id, spec, *a, **k)
+    self.logging_config = spec.get("LoggingConfig")
+
+
+def _function_configuration(self: LambdaFunction, on_create: bool = False) -> dict[str, Any]:
+    config = _lambda_configuration(self, on_create)
+    config["LoggingConfig"] = self.logging_config or {
+        "LogFormat": "Text",
+        "LogGroup": f"/aws/lambda/{self.function_name}",
+    }
+    return config
+
+
+def _function_update(self: LambdaFunction, updates: dict[str, Any]) -> dict[str, Any]:
+    if "LoggingConfig" in updates:
+        self.logging_config = updates["LoggingConfig"]
+    return _lambda_update(self, updates)
+
+
+_create_bucket = S3Response._bucket_response_put
+
+
+def _bucket_with_tags(self: S3Response, request: Any, bucket_name: str, querystring: Any) -> Any:
+    result = _create_bucket(self, request, bucket_name, querystring)
+    if "lifecycle" in querystring:
+        return 200, {"x-amz-transition-default-minimum-object-size": "all_storage_classes_128K"}, ""
+    if not querystring and self.body:
+        tags = (
+            (xmltodict.parse(self.body).get("CreateBucketConfiguration") or {}).get("Tags") or {}
+        ).get("Tag", [])
+        tags = [tags] if isinstance(tags, dict) else tags
+        if tags:
+            bucket = self.backend.get_bucket(bucket_name)
+            self.backend.tagger.tag_resource(bucket.arn, tags)
+    return result
+
+
+_head_bucket = S3Response.head_bucket
+
+
+def _head_bucket_for_owner(self: S3Response) -> Any:
+    """moto ignores ExpectedBucketOwner. S3 answers 403 when the bucket is another account's."""
+    expected = self.headers.get("x-amz-expected-bucket-owner")
+    if expected:
+        try:
+            owner = self.backend.get_bucket(self.bucket_name).account_id
+        except Exception:
+            return _head_bucket(self)
+        if owner != expected:
+            return 403, {}, ""
+    return _head_bucket(self)
+
+
+S3Response.head_bucket = _head_bucket_for_owner
+_put_policy = S3Backend.put_bucket_policy
+_get_policy = S3Backend.get_bucket_policy
+INSECURE = {"Bool": {"aws:SecureTransport": "false"}}
+_AS_SENT: dict[str, bytes] = {}
+
+
+def _put_policy_over_http(self: S3Backend, bucket_name: str, policy: bytes) -> None:
+    """moto reads a Deny with a Condition as an unconditional Deny. The stand-in speaks plain http
+    to loopback, so the one condition infra uses, deny when not on TLS, is left out of what it
+    enforces. The policy is read back as it was sent."""
+    document = json.loads(policy)
+    statements = document["Statement"]
+    statements = [statements] if isinstance(statements, dict) else statements
+    document["Statement"] = [s for s in statements if s.get("Condition") != INSECURE]
+    _AS_SENT[bucket_name] = policy
+    _put_policy(self, bucket_name, json.dumps(document).encode())
+
+
+def _read_policy_as_sent(self: S3Backend, bucket_name: str) -> bytes | None:
+    return _AS_SENT.get(bucket_name) if _get_policy(self, bucket_name) else None
+
+
+S3Backend.put_bucket_policy = _put_policy_over_http
+S3Backend.get_bucket_policy = _read_policy_as_sent
+CONTROL = os.environ.get("STAND_IN_CONTROL_DIR")
+HOLD_SECONDS = 300
+_SCOPE = re.compile(r"Credential=[^/]+/[^/]+/[^/]+/([^/]+)/")
+_dispatch = DomainDispatcherApplication.__call__
+
+
+REST_ACTIONS = (
+    ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
+    ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
+    ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
+    ("s3", "PUT", re.compile(r"^/[^/]+$"), "tagging", "PutBucketTagging"),
+    ("s3", "POST", re.compile(r"^/v20180820/tags/"), "", "TagResource"),
+    ("s3", "GET", re.compile(r"^/v20180820/tags/"), "", "ListTagsForResource"),
+)
+
+
+def _rest_action(service: str, environ: dict[str, Any]) -> str:
+    method, path = environ.get("REQUEST_METHOD", ""), environ.get("PATH_INFO", "")
+    query = environ.get("QUERY_STRING", "")
+    for name, verb, pattern, needs, action in REST_ACTIONS:
+        if service == name and method == verb and pattern.match(path) and needs in query:
+            return f"{service}:{action}"
+    return ""
+
+
+def _action(environ: dict[str, Any]) -> str:
+    """service:Action of a request, as the control files name it."""
+    scope = _SCOPE.search(environ.get("HTTP_AUTHORIZATION", ""))
+    service = scope.group(1) if scope else ""
+    target = environ.get("HTTP_X_AMZ_TARGET")
+    if target:
+        return f"{service}:{target.rsplit('.', 1)[-1]}"
+    length = int(environ.get("CONTENT_LENGTH") or 0)
+    if environ.get("REQUEST_METHOD") == "POST" and length:
+        body = environ["wsgi.input"].read(length)
+        environ["wsgi.input"] = io.BytesIO(body)
+        names = parse_qs(body.decode(errors="replace")).get("Action")
+        if names:
+            return f"{service}:{names[0]}"
+    return _rest_action(service, environ)
+
+
+def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
+    """A test can hold a call until it removes its hold file, or have a call done and its answer
+    dropped by closing the connection, to cut a create short at a known place."""
+    action = _action(environ) if CONTROL else ""
+    if action:
+        hold = os.path.join(CONTROL or "", f"hold-{action}")
+        if os.path.exists(hold):
+            open(os.path.join(CONTROL or "", f"held-{action}"), "w").close()
+            deadline = time.monotonic() + HOLD_SECONDS
+            while os.path.exists(hold) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if os.path.exists(os.path.join(CONTROL or "", f"abandon-{action}")):
+                respond("503 Service Unavailable", [("Content-Length", "0")])
+                return [b""]
+        if os.path.exists(os.path.join(CONTROL or "", f"drop-{action}")):
+            for _ in _dispatch(self, environ, lambda *a, **k: None):
+                pass
+            connection = environ.get("werkzeug.socket")
+            if connection is not None:
+                connection.shutdown(socket.SHUT_RDWR)
+                connection.close()
+            respond("200 OK", [("Content-Length", "0")])
+            return [b""]
+    return _dispatch(self, environ, respond)
+
+
+DomainDispatcherApplication.__call__ = _controlled
+DefaultCacheBehaviour.__init__ = _behaviour_init
+ViewerCertificate.__init__ = _certificate_init_as_sent
+LambdaFunction.__init__ = _function_init
+LambdaFunction.get_configuration = _function_configuration
+LambdaFunction.update_configuration = _function_update
+S3Response._bucket_response_put = _bucket_with_tags
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

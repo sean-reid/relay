@@ -1,0 +1,276 @@
+"""A moto server on loopback, the command run as a child process, and a terminal for it."""
+
+import fcntl
+import os
+import pty
+import re
+import select
+import shutil
+import socket
+import subprocess
+import sys
+import termios
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import boto3
+import pytest
+
+from aws_sandbox import REGION, Sandbox, assert_sandboxed
+
+HERE = Path(__file__).resolve().parent
+SERVER = HERE / "stand_in_server.py"
+MAIN = HERE / "stand_in_main.py"
+ACCOUNT = "123456789012"
+REQUIRED = ("tofu", "node", "npm", "uv", "zip", "git")
+COMMAND_SECONDS = int(os.environ.get("RELAY_TEST_COMMAND_SECONDS", "900"))
+
+
+def require_programs() -> None:
+    """Skips the end-to-end tests without their programs; RELAY_REQUIRE_TOFU=1 fails instead."""
+    missing = [name for name in REQUIRED if shutil.which(name) is None]
+    if missing:
+        message = f"{', '.join(missing)} not installed, so the end-to-end tests cannot run"
+        if os.environ.get("RELAY_REQUIRE_TOFU") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+class Moto:
+    def __init__(self, log: Path, control: Path | None = None) -> None:
+        self.control = control or log.parent
+        self.port = free_port()
+        self.endpoint = f"http://127.0.0.1:{self.port}"
+        self.process = subprocess.Popen(
+            [sys.executable, str(SERVER), "-H", "127.0.0.1", "-p", str(self.port)],
+            stdout=log.open("w"),
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "STAND_IN_CONTROL_DIR": str(self.control)},
+        )
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                urllib.request.urlopen(f"{self.endpoint}/moto-api/", timeout=2).read()
+                return
+            except OSError:
+                time.sleep(0.3)
+        self.process.kill()
+        raise RuntimeError("the stand-in server did not start")
+
+    def hold(self, action: str) -> None:
+        """Hold every call of service:Action until release."""
+        (self.control / f"hold-{action}").touch()
+
+    def wait_held(self, action: str, seconds: float = 300) -> None:
+        deadline = time.monotonic() + seconds
+        while not (self.control / f"held-{action}").exists():
+            if time.monotonic() > deadline:
+                raise AssertionError(f"no call of {action} was held")
+            time.sleep(0.05)
+
+    def release(self, action: str, *, abandon: bool = False) -> None:
+        """Let a held call go on. With abandon the call is dropped unprocessed instead, as when the
+        caller has already given up on it and the cut must leave its effect unapplied."""
+        if abandon:
+            (self.control / f"abandon-{action}").touch()
+        (self.control / f"hold-{action}").unlink(missing_ok=True)
+
+    def drop(self, action: str) -> None:
+        """Do every call of service:Action and close the connection without the answer."""
+        (self.control / f"drop-{action}").touch()
+
+    def undrop(self, action: str) -> None:
+        (self.control / f"drop-{action}").unlink(missing_ok=True)
+
+    def reset(self) -> None:
+        for path in self.control.glob("hold-*"):
+            path.unlink()
+        for path in self.control.glob("held-*"):
+            path.unlink()
+        for path in self.control.glob("drop-*"):
+            path.unlink()
+        for path in self.control.glob("abandon-*"):
+            path.unlink()
+        request = urllib.request.Request(f"{self.endpoint}/moto-api/reset", method="POST")
+        urllib.request.urlopen(request, timeout=30).read()
+
+    def stop(self) -> None:
+        self.process.terminate()
+        self.process.wait(timeout=30)
+
+    def client(
+        self, service: str, key: str = "testing", secret: str = "testing", **extra: Any
+    ) -> Any:
+        """A direct client for setting up and inspecting the stand-in, keys given, nothing read."""
+        session: Any = boto3.session.Session(
+            aws_access_key_id=key,
+            aws_secret_access_key=secret,
+            region_name=extra.pop("region_name", REGION),
+        )
+        return session.client(service, endpoint_url=self.endpoint, **extra)
+
+
+@dataclass
+class Result:
+    code: int
+    output: str
+
+
+def _take_terminal() -> None:
+    """Make the pseudo-terminal the child's controlling terminal, so Ctrl-C reaches it as it would
+    from a shell."""
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+class Terminal:
+    """The command on a pseudo-terminal, so it can ask and the test can answer."""
+
+    def __init__(self, sandbox: Sandbox, args: list[str], stop_after: str | None = None) -> None:
+        assert_sandboxed(sandbox)
+        master, slave = pty.openpty()
+        self.master = master
+        self.output = ""
+        self.process = subprocess.Popen(
+            [sys.executable, str(MAIN), sandbox.endpoint, stop_after or "-", "up", *args],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=sandbox.env,
+            close_fds=True,
+            preexec_fn=_take_terminal,
+        )
+        os.close(slave)
+
+    def _read(self, wait: float) -> bool:
+        ready, _, _ = select.select([self.master], [], [], wait)
+        if not ready:
+            return False
+        try:
+            data = os.read(self.master, 65536)
+        except OSError:
+            return False
+        self.output += data.decode(errors="replace")
+        return bool(data)
+
+    def wait_for(self, text: str, seconds: float = COMMAND_SECONDS) -> None:
+        deadline = time.monotonic() + seconds
+        while text not in self.output:
+            if time.monotonic() > deadline or (
+                self.process.poll() is not None and not self._read(0.2)
+            ):
+                raise AssertionError(f"never saw {text!r}; got:\n{self.output[-3000:]}")
+            self._read(0.5)
+
+    def send(self, line: str) -> None:
+        os.write(self.master, line.encode() + b"\n")
+
+    def hangup(self) -> None:
+        """Close the terminal on the command, as closing its window does."""
+        os.close(self.master)
+        self.master = -1
+
+    def wait(self) -> Result:
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while self.process.poll() is None and time.monotonic() < deadline:
+            if self.master >= 0:
+                self._read(0.2)
+            else:
+                time.sleep(0.2)
+        if self.process.poll() is None:
+            self.process.kill()
+        return Result(self.process.wait(), self.output)
+
+    def finish(self) -> Result:
+        deadline = time.monotonic() + COMMAND_SECONDS
+        while self.process.poll() is None and time.monotonic() < deadline:
+            self._read(0.5)
+        while self._read(0.2):
+            pass
+        os.close(self.master)
+        if self.process.poll() is None:
+            self.process.kill()
+        return Result(self.process.wait(), self.output)
+
+
+def run_without_terminal(
+    sandbox: Sandbox, args: list[str], stop_after: str | None = None
+) -> Result:
+    assert_sandboxed(sandbox)
+    done = subprocess.run(
+        [sys.executable, str(MAIN), sandbox.endpoint, stop_after or "-", "up", *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=sandbox.env,
+        timeout=COMMAND_SECONDS,
+        check=False,
+    )
+    return Result(done.returncode, done.stdout + done.stderr)
+
+
+def run_with_yes(
+    sandbox: Sandbox, args: list[str], stop_after: str | None = None, answer: str = "yes"
+) -> Result:
+    terminal = Terminal(sandbox, args, stop_after)
+    try:
+        terminal.wait_for("Type yes to go ahead")
+    except AssertionError:
+        return terminal.finish()
+    terminal.send(answer)
+    return terminal.finish()
+
+
+def objects(moto: Moto) -> dict[str, list[tuple[str, str]]]:
+    """Every object version in every bucket, to compare before and after."""
+    s3 = moto.client("s3")
+    found: dict[str, list[tuple[str, str]]] = {}
+    for bucket in s3.list_buckets()["Buckets"]:
+        name = bucket["Name"]
+        versions = s3.list_object_versions(Bucket=name).get("Versions", [])
+        found[name] = sorted((v["Key"], v["VersionId"]) for v in versions)
+    return found
+
+
+def emails(users: list[dict[str, Any]]) -> list[str]:
+    return [a["Value"] for u in users for a in u["Attributes"] if a["Name"] == "email"]
+
+
+SLOW_WAITS = ("aws_cloudfront_distribution.", "aws_s3_bucket_lifecycle_configuration.")
+
+
+def in_flight(output: str) -> set[str]:
+    """Addresses OpenTofu has started creating in this apply and not yet finished."""
+    applying = output.partition("Applying the plan.")[2]
+    started = set(re.findall(r"^\s*(\S+): Creating\.\.\.", applying, re.MULTILINE))
+    done = set(re.findall(r"^\s*(\S+): Creation complete", applying, re.MULTILINE))
+    return started - done
+
+
+def wait_until_only_held_creates_remain(
+    terminal: Terminal, held: tuple[str, ...], seconds: float = 300, quiet: float = 4.0
+) -> None:
+    """A quick create cut before its id is saved leaves a resource OpenTofu never recorded. So a
+    cut waits until the creates in flight are the held ones and the long waits, which have an id
+    and are only polling, and until nothing has started for a few seconds, since a create queued
+    behind OpenTofu's limit of ten at a time starts the moment one finishes."""
+    deadline = time.monotonic() + seconds
+    last, changed = "", time.monotonic()
+    while True:
+        applying = terminal.output.partition("Applying the plan.")[2]
+        if applying != last:
+            last, changed = applying, time.monotonic()
+        loose = [a for a in in_flight(terminal.output) if not a.startswith((*held, *SLOW_WAITS))]
+        if not loose and time.monotonic() - changed >= quiet:
+            return
+        assert time.monotonic() < deadline, terminal.output[-2000:]
+        terminal._read(0.2)

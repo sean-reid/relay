@@ -1,0 +1,64 @@
+"""Reading an OpenTofu state for what an interrupted create leaves in it.
+
+When OpenTofu is stopped or fails in the middle of creating a resource that already has an id,
+the resource is saved as tainted, and the next plan replaces it. This command never deletes, so
+it finishes such a resource in place instead: the plan is made on a copy of the state with the
+mark removed, and after the owner's yes `tofu untaint` removes it from the real state.
+"""
+
+import json
+from typing import Any
+
+from relay_cloud.errors import CloudError
+
+
+def _parse(text: str) -> list[dict[str, Any]]:
+    try:
+        resources = json.loads(text)["resources"]
+        if not isinstance(resources, list):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        raise CloudError(
+            "An OpenTofu state I hold is not something I can read. I changed nothing. "
+            "Look at it with tofu by hand."
+        ) from None
+    return [r for r in resources if isinstance(r, dict) and r.get("mode") == "managed"]
+
+
+def _address(resource: dict[str, Any], instance: dict[str, Any]) -> str:
+    base = f"{resource['type']}.{resource['name']}"
+    if resource.get("module"):
+        base = f"{resource['module']}.{base}"
+    key = instance.get("index_key")
+    if isinstance(key, str):
+        return f"{base}[{json.dumps(key)}]"
+    if isinstance(key, int):
+        return f"{base}[{key}]"
+    return base
+
+
+def tainted(text: str) -> list[str]:
+    """The addresses of every tainted resource. A deposed object, which a replace that was
+    stopped leaves behind, is something this command has no way to finish, so it stops."""
+    found = []
+    for resource in _parse(text):
+        for instance in resource.get("instances", []):
+            if instance.get("deposed"):
+                raise CloudError(
+                    f"The state holds an object that a stopped replace left aside "
+                    f"({_address(resource, instance)}). I never replace anything, so I can't "
+                    "finish that. I changed nothing. Look at it with tofu by hand."
+                )
+            if instance.get("status") == "tainted":
+                found.append(_address(resource, instance))
+    return sorted(found)
+
+
+def untainted(text: str) -> str:
+    """The same state with every tainted mark removed, for planning only."""
+    document = json.loads(text)
+    for resource in document["resources"]:
+        for instance in resource.get("instances", []):
+            if instance.get("status") == "tainted":
+                del instance["status"]
+    return json.dumps(document)
