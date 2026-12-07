@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass, field
 
 from relay_controller.prove_classify import Kind
+from relay_controller.prove_expected import Expectation
 from relay_domain.proof import (
     PROOF_SCHEMA_VERSION,
     ProofCheck,
@@ -42,6 +43,7 @@ class CheckLine:
     strength: Strength = Strength.UNPROVEN
     ok: bool = False
     advice: str | None = None
+    expectation: Expectation | None = None
 
 
 @dataclass(frozen=True)
@@ -152,12 +154,25 @@ def as_table(report: Report) -> str:
             *text,
             *notes,
             *weak,
+            *expectation_notes(report),
             "",
             *LEGEND,
             "",
             _verdict(report),
         ]
     )
+
+
+def expectation_notes(report: Report) -> list[str]:
+    """What each recognised runner is expected to run and any listed test its run did not show.
+    These are advice for the owner and are not in the JSON document, which an older reader
+    would refuse if it carried them."""
+    return [
+        f"expected: {note}"
+        for line in report.lines
+        if line.expectation is not None
+        for note in line.expectation.notes(line.check)
+    ]
 
 
 def _runner(report: Report) -> list[str]:
