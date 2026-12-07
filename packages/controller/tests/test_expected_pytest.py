@@ -192,7 +192,8 @@ def test_a_file_named_in_full_is_collected_under_any_name(tmp_path: Path) -> Non
         ("--collect-only",),
         ("--co",),
         ("--pyargs", "pkg"),
-        ("-p", "no:cacheprovider"),
+        ("-p", "randomly"),
+        ("-prandomly",),
         ("-c", "other.ini"),
         ("-o", "python_files=*.py"),
         ("--doctest-modules",),
@@ -229,6 +230,14 @@ def test_a_config_or_a_collection_hook_that_changes_what_is_collected_gives_no_l
 def test_testpaths_does_not_matter_when_a_path_is_given(tmp_path: Path) -> None:
     files = tree(**{"pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["other"]\n'})
     assert listed(tmp_path, files, (*PYTEST, "tests"), SHELL) == [
+        "tests/test_one.py::test_a",
+        "tests/test_one.py::test_b",
+    ]
+
+
+def test_turning_a_plugin_off_does_not_narrow_the_list(tmp_path: Path) -> None:
+    arguments = ("-p", "no:cacheprovider", "-pno:randomly", "-q")
+    assert listed(tmp_path, tree(), (*PYTEST, *arguments), SHELL) == [
         "tests/test_one.py::test_a",
         "tests/test_one.py::test_b",
     ]

@@ -2,6 +2,7 @@
 
 import json
 import sys
+from dataclasses import replace as changed
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,11 @@ import pytest
 from prove_support import prepared, replace
 
 from relay_controller.main import main
-from relay_domain.proof import ProofDocument
+from relay_controller.prove_classify import Kind
+from relay_controller.prove_expected import Expectation
+from relay_controller.prove_report import CheckLine, Report, TaskLine, as_json
+from relay_controller.runners import Runner
+from relay_domain.proof import ProofDocument, Strength
 from repo_fixture import Repo
 
 PYTEST = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-v"]
@@ -119,3 +124,17 @@ def test_the_protected_paths_decide_which_files_are_read(
     directory = prepared(repo, acceptance=edit, files={"tests/test_reach.py": TESTS})
     assert prove(directory) == 0
     assert "pytest is expected to run 0 listed tests" in capsys.readouterr().out
+
+
+def test_a_line_with_an_expectation_serialises_exactly_as_one_without() -> None:
+    plain = CheckLine(
+        "t", "c", "command", Kind.FAILS, 1, "r", 0.0, ok=True, strength=Strength.ADEQUATE
+    )
+    noted = changed(
+        plain, expectation=Expectation(Runner.GO, 3, "1 of 3 listed tests show no result")
+    )
+    task = {"t": TaskLine(Strength.ADEQUATE, "why")}
+    before = as_json(Report("a" * 40, "b" * 64, "c" * 64, {}, [plain], task))
+    after = as_json(Report("a" * 40, "b" * 64, "c" * 64, {}, [noted], task))
+    assert before == after
+    ProofDocument.model_validate_json(after)
