@@ -16,6 +16,7 @@ from loop_harness import machine as machine
 from loop_harness import submit as submit
 from scripted import ScriptedSandbox
 
+from relay_controller import dockerio
 from relay_controller.crashes import CRASHED, CUT_OFF
 from relay_controller.dockerio import available, docker
 from relay_controller.enduring import NOTICE_REASON, REPEATED_REASON
@@ -29,10 +30,12 @@ SCRIPT = f"""#!/bin/sh
 here=$(dirname "$0")
 case "$1" in
 info)
+  if [ -e "$here/hung" ]; then sleep 5; fi
   if [ -e "$here/down" ]; then echo '{STOPPED}' >&2; exit 1; fi
   if [ -e "$here/blip" ]; then rm "$here/blip"; echo '{STOPPED}' >&2; exit 1; fi
   echo 27.0.1 ;;
 run)
+  if [ -e "$here/slow" ]; then sleep 5; fi
   if [ -e "$here/refuse" ]; then echo 'docker: invalid reference format' >&2; exit 125; fi
   if [ -e "$here/down" ]; then echo '{STOPPED}' >&2; exit 125; fi
   left=$(cat "$here/blips" 2>/dev/null || echo 0)
@@ -59,13 +62,15 @@ def daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return bin_dir
 
 
-def _runs_docker(machine: Machine, before: Callable[[], None] = lambda: None) -> ScriptedSandbox:
+def _runs_docker(
+    machine: Machine, before: Callable[[], None] = lambda: None, timeout: float = 120
+) -> ScriptedSandbox:
     """A sandbox whose attempt starts a container through the real docker command line, and that
     otherwise does what the machine's own does."""
 
     def behave(tree: Path, out: Path) -> int | None:
         before()
-        docker("run", "--rm", "image")
+        docker("run", "--rm", "image", timeout=timeout)
         return machine._behave(tree, out)
 
     return ScriptedSandbox(behave)
@@ -122,6 +127,36 @@ def test_a_daemon_that_stays_down_holds_the_run_and_tells_the_owner(
     machine.sandbox = ScriptedSandbox(machine._behave)
     _cycle(machine)
     assert len(machine.sandbox.calls) == 1
+
+
+def test_a_docker_command_that_times_out_while_the_daemon_answers_is_a_counted_crash(
+    machine: Machine, submit: Callable[..., str], daemon: Path
+) -> None:
+    (daemon / "slow").touch()
+    run_id = submit("one")
+    machine.sandbox = _runs_docker(machine, timeout=1)
+    _cycle(machine)
+    (attempt,) = machine.store.attempts(run_id, "api")
+    assert attempt.detail.startswith(f"{CRASHED}docker run failed")
+    assert "timed out" in attempt.detail
+
+
+def test_a_daemon_too_slow_to_probe_leaves_the_crash_counted_and_holds_the_next_carry(
+    machine: Machine, submit: Callable[..., str], daemon: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dockerio, "PROBE_SECONDS", 1)
+    monkeypatch.setattr(dockerio, "AVAILABLE_SECONDS", 1)
+    (daemon / "refuse").touch()
+    run_id = submit("one")
+    machine.sandbox = _runs_docker(machine, lambda: (daemon / "hung").touch())
+    _cycle(machine)
+    (attempt,) = machine.store.attempts(run_id, "api")
+    assert attempt.detail.startswith(CRASHED)
+    for _ in range(3):
+        _cycle(machine)
+    assert len(machine.sandbox.calls) == 1
+    assert {n["reason"] for n in _notices(machine)} == {DOCKER_REASON}
+    assert _task(machine, run_id).state is TaskState.READY
 
 
 def test_a_docker_error_from_a_daemon_that_answers_fails_the_task_as_before(

@@ -16,10 +16,26 @@ from slice_support import GOOD, Submit, altered, init_repo, submit_local_slice
 from bundle_fixture import seam
 from relay_controller import dockerio
 from relay_controller.container import SetupError, SetupOutageError
-from relay_controller.crashes import CRASHED, CUT_OFF, crash_detail, crash_key, quoted, stable
+from relay_controller.crashes import (
+    CRASHED,
+    CUT_OFF,
+    REFUSED,
+    crash_detail,
+    crash_key,
+    passed_over,
+    quoted,
+    stable,
+)
 from relay_controller.enduring import CRASHING_REASON, REPEATED_REASON
 from relay_controller.local import _Session, carry
-from relay_controller.scripted import OutageError, Script, ScriptedWorker, Step, WorkerCrashError
+from relay_controller.scripted import (
+    OutageError,
+    ProviderRefusedError,
+    Script,
+    ScriptedWorker,
+    Step,
+    WorkerCrashError,
+)
 from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.quoted import without_quote
@@ -595,3 +611,52 @@ def test_a_setup_that_times_out_rides_through_ten_attempts_and_then_the_task_goe
     assert "setup timed out after 600 seconds" in run.attempts()[0].detail
     run.go()
     assert run.task().state is TaskState.ACCEPTED
+
+
+def key_refused(number: int) -> Exception:
+    return ProviderRefusedError("the model provider refused the attempt's key: 401")
+
+
+def test_refusals_count_and_the_outages_between_them_neither_count_nor_reset(
+    scene: Callable[..., Scene],
+) -> None:
+    errors = {1: key_refused, 2: lambda n: ConnectionError("down"), 3: key_refused}
+    errors |= {4: lambda n: ConnectionError("down"), 5: key_refused}
+    run = scene(lambda n: errors[n](n))
+    for _ in range(4):
+        run.go()
+        assert run.task().state is TaskState.READY
+    run.go()
+    task = run.task()
+    assert (task.state, task.attempts) == (TaskState.FAILED, 5)
+    assert task.blocker is not None
+    assert "ended the last 3 attempts" in task.blocker
+    assert "the model provider refused the attempt's key: 401" in task.blocker
+    assert REFUSED not in task.blocker
+    assert [n.reason for n in run.heard.notices][-1] == REPEATED_REASON
+
+
+def test_five_attempts_alternating_a_refusal_and_another_crash_leave_the_task_ready(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(lambda n: key_refused(n) if n % 2 else refused(n))
+    for _ in range(5):
+        run.go()
+        assert run.task().state is TaskState.READY
+    assert REPEATED_REASON not in [n.reason for n in run.heard.notices]
+
+
+def test_records_with_the_wording_the_earlier_release_stored_are_classified_as_before(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(lambda n: refused(n))
+    run.go()
+    (stored,) = run.attempts()
+    refusal = stored.model_copy(
+        update={"detail": f"{CUT_OFF}the model provider did not serve the attempt: 401"}
+    )
+    docker = stored.model_copy(update={"detail": f"{CRASHED}docker run failed: daemon gone"})
+    assert crash_key(refusal) is None
+    assert passed_over(refusal)
+    assert crash_key(docker) is not None
+    assert not passed_over(docker)

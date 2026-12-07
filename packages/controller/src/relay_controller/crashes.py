@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from relay_controller.container import SetupError, SetupOutageError
-from relay_controller.dockerio import SandboxError, available
+from relay_controller.dockerio import Daemon, SandboxError, probe_daemon
 from relay_controller.scripted import OutageError, ProviderRefusedError
 from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
@@ -49,13 +49,14 @@ def is_outage(error: Exception) -> bool:
     """Whether the worker's exception means something it depends on was away or too slow: the
     provider, the network, the Docker daemon, an unavailable store, a setup that ran out of time,
     memory or space, or the machine out of disk, memory or descriptors, which an operator or time
-    fixes. A SandboxError is one only when the daemon did not answer when it was raised or does
-    not answer now, and a setup that ran and exited is never one, since a candidate can cause one while the daemon is well. Any other OSError,
-    a missing file or a refused permission, is the request's own."""
+    fixes. A SandboxError is one only when the daemon is clearly down, whether a probe found it
+    so when the error was raised or finds it so now; a daemon that answers or is only slow leaves
+    it the request's own, since a candidate can cause one. So is a setup that ran and exited.
+    Any other OSError, a missing file or a refused permission, is the request's own."""
     if isinstance(error, OUTAGES) or is_network_outage(error):
         return True
     if isinstance(error, SandboxError) and not isinstance(error, SetupError):
-        return error.daemon_away or not available()
+        return (error.daemon or probe_daemon()) is Daemon.DOWN
     return isinstance(error, OSError) and error.errno in CLEARS_BY_ITSELF
 
 
@@ -133,7 +134,6 @@ def _scrubbed(text: str) -> str:
 def quoted(detail: str) -> str:
     """The failure as the report shows it: without the controller's prefix or an exception name,
     with this machine's home and temporary paths replaced, and cut short."""
-    text = _CLASS_NAME.sub(
-        "", _scrubbed(detail.removeprefix(CRASHED).removeprefix(REFUSED))
-    ).strip()
+    prefix = CRASHED if detail.startswith(CRASHED) else REFUSED
+    text = _CLASS_NAME.sub("", _scrubbed(detail.removeprefix(prefix))).strip()
     return text if len(text) <= QUOTE_CHARS else f"{text[:QUOTE_CHARS]}..."
