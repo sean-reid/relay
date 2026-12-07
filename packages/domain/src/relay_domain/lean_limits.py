@@ -35,7 +35,7 @@ BASES = {"hex": 16, "bin": 2, "oct": 8, "dec": 10}
 def note() -> str:
     """One sentence that tells a worker the limits `refusal` and the size check enforce."""
     asks = [
-        f"{name} to {'0 or ' if name in UNLIMITED_AT_ZERO else ''}above {ceiling}"
+        f"{name} to {'0 or ' if name in UNLIMITED_AT_ZERO else ''}more than {ceiling}"
         for name, ceiling in CEILINGS.items()
     ]
     return (
