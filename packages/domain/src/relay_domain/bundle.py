@@ -13,6 +13,8 @@ from relay_domain.loading import explain, load_json
 
 RUN_FILE = "run.yaml"
 BRIEF_FILE = "brief.md"
+ACCEPTANCE_FILE = "acceptance.json"
+CONTEXT_FILE = "context.json"
 DECISIONS_FILE = "decisions.jsonl"
 SOURCE_FILE = "source.json"
 SOURCE_BUNDLE_FILE = "source.bundle"

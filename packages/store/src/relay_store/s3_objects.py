@@ -167,7 +167,8 @@ class S3Objects:
 
     def parallel[T, R](self, work: Callable[[T], R], items: Sequence[T]) -> list[R]:
         """Run `work` on each item, a few at a time, each under the caller's deadline and in a
-        copy of the caller's context, so its store calls are counted and budgeted with the caller's.
+        copy of the caller's context, so its store calls are counted and budgeted with the caller's. Threads that boto3's managed
+        transfers start for large files are not covered.
 
         Every worker has stopped before this returns or raises, and a problem with the upload
         outranks the other failures it can cause."""

@@ -2,11 +2,12 @@
 needs, and keep the answer with the run. Nothing here changes how the run is routed.
 
 The client and its SDK are imported when an advisor is built, and `warm` does that at start, so
-a request never imports them. A failure to import or build is kept and stored as the reason,
-and never stops the API starting. Every failure becomes a stored reason; `advise` raises
+a request that finds them loaded never imports. A failure to import or build is stored as the
+reason, never stops the API starting, and is tried again on the next ask. `advise` raises
 nothing the caller must handle.
 """
 
+import contextlib
 import contextvars
 import importlib
 import logging
@@ -80,7 +81,7 @@ def _prime(client: _Client) -> None:
 def warm(environ: Mapping[str, str]) -> None:
     """Import the advice client and build the SSM client, for an environment that lists
     repositories and names the key parameter. Makes no request and reads no key. Raises nothing:
-    what fails here fails again, and is kept as the reason, when the advisor is built."""
+    what fails here is tried again when the advisor is built and when it is asked."""
     if not environ.get(REPOSITORIES, "").strip() or not environ.get(KEY_PARAMETER, "").strip():
         return
     for build in (lambda: _prime(_load_client()), ssm_client):
@@ -177,12 +178,11 @@ class Advisor:
         self._key = key
         self._base_url = base_url
         self._ask_seconds = ask_seconds
-        self._client: _Client | Exception = ImportError("nothing can be asked")
+        self._client: _Client | None = None
+        self._load_lock = threading.Lock()
         if repositories and key is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._client = _load_client()
-            except Exception as error:
-                self._client = error
 
     def __repr__(self) -> str:
         return "Advisor()"
@@ -202,13 +202,18 @@ class Advisor:
             LOG.warning("routing advice failed for %s: %s", run_id, type(error).__name__)
             return _none(run_id, NoAdvice.FAILED)
 
+    def _loaded(self) -> _Client:
+        """The client, imported again under a lock when the import at start failed."""
+        with self._load_lock:
+            if self._client is None:
+                self._client = _load_client()
+            return self._client
+
     def _ask(self, run_id: str, load: Load) -> AdviceRecord:
         key = None if self._key is None else self._key.get()
         if key is None:
             return _none(run_id, NoAdvice.NO_KEY)
-        if isinstance(self._client, Exception):
-            raise ImportError("the advice client could not be imported") from self._client
-        jev, questions = self._client
+        jev, questions = self._loaded()
         manifest, brief = load()
         prompt = questions.prompt_for(brief.decode("utf-8", errors="replace"), manifest)
         unasked = {"brief_cut": prompt.brief_cut, "unasked": prompt.unasked}

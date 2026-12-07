@@ -200,3 +200,51 @@ def test_a_client_that_failed_to_build_at_start_is_built_when_the_key_is_first_n
     monkeypatch.setattr(boto3.session, "Session", real)
     assert aws._CLIENTS == {}
     assert advice.ssm_client() is aws._CLIENTS["ssm"]
+
+
+def test_an_upload_takes_its_brief_from_the_verified_bytes_and_a_repeat_reads_the_file(
+    tmp_path: Path, idp: FakeIdp, jev: FakeJev, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    advisor = Advisor(frozenset({"owner/repo"}), KeySource(PARAMETER, ssm()), base_url=jev.url)
+    with local_api(tmp_path / "store", idp, advisor=advisor) as (api, _, store):
+        bundle = Bundle()
+        upload_id = bundle.upload(store)
+        sha = bundle.index().content_sha256
+
+        def no_file(*_: Any, **__: Any) -> None:
+            raise AssertionError("the brief was read from its file")
+
+        monkeypatch.setattr(store, "input_file", no_file)
+        response = call(
+            api,
+            idp,
+            "POST",
+            "/runs",
+            json={"upload_id": upload_id, "content_sha256": sha},
+            headers={"Idempotency-Key": "one"},
+        )
+        assert reason_of(store, response) is None
+    assert "Implement the reachability API." in jev.requests[0]["body"]["state"]
+
+
+def test_an_import_that_failed_is_tried_again_on_the_next_ask(
+    tmp_path: Path, idp: FakeIdp, jev: FakeJev, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = ssm()
+    monkeypatch.setitem(sys.modules, "relay_routing.jev", None)
+    advisor = Advisor(frozenset({"owner/repo"}), KeySource(PARAMETER, client), base_url=jev.url)
+    with local_api(tmp_path / "store", idp, advisor=advisor) as (api, _, store):
+        first = post_run(api, idp, Bundle().store_in(store))
+        assert reason_of(store, first) is NoAdvice.FAILED
+        monkeypatch.delitem(sys.modules, "relay_routing.jev")
+        other = Bundle()
+        other.files["brief.md"] = b"# Goal\n\nAnother.\n"
+        second = call(
+            api,
+            idp,
+            "POST",
+            "/runs",
+            json={"content_sha256": other.store_in(store)},
+            headers={"Idempotency-Key": "two"},
+        )
+        assert reason_of(store, second) is None

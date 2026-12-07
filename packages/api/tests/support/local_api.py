@@ -18,8 +18,9 @@ from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
 from relay_api.guard import REQUEST_SECONDS
 from relay_api.nudge import Nudge, nothing
+from relay_domain.bundle import BRIEF_FILE
 from relay_store.backend import Backend, file_backend
-from relay_store.local import LocalStore
+from relay_store.local import LocalStore, _read_index
 from relay_store.s3 import S3Inputs
 from relay_store.s3_uploads import Kept
 
@@ -31,7 +32,9 @@ def _kept(store: LocalStore, content_sha256: str) -> Kept:
 
 
 def _accept(store: LocalStore, upload_id: str, keep: bool = False, declared: object = None) -> Kept:
-    return _kept(store, store.finalize(upload_id).content_sha256)
+    brief = (store._staging(upload_id) / "files" / BRIEF_FILE).read_bytes()
+    sha = store.finalize(upload_id).content_sha256
+    return Kept(store.index(sha), store.manifest(sha), brief)
 
 
 def local_backend(root: Path) -> tuple[Backend, LocalStore]:
@@ -53,6 +56,7 @@ def local_app(
     for name in DELEGATED:
         getattr(inputs, name).side_effect = getattr(store, name)
     inputs.input_file.side_effect = lambda sha, path, index=None: store.input_file(sha, path)
+    inputs.declared.side_effect = lambda upload_id: _read_index(store._staging(upload_id))
     inputs.kept.side_effect = lambda sha: _kept(store, sha)
     inputs.accept.side_effect = lambda *args, **kwargs: _accept(store, *args, **kwargs)
     auth = BearerAuth(idp.issuer, (CLIENT_ID,), RESOURCE, clock=lambda: idp.clock.seconds)
