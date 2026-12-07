@@ -1,9 +1,8 @@
 """The report `cargo test` writes: every test binary it starts has its `test result:` line."""
 
-import os
+import posixpath
 import re
-from collections.abc import Sequence
-from pathlib import Path
+from collections.abc import Collection, Sequence
 
 BOOLEANS = frozenset(
     {
@@ -46,9 +45,7 @@ FORMATS = ("pretty", "terse")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 STARTED = re.compile(r"^(?: {5}Running (?!`)| {3}Doc-tests ).")
 RESULT = re.compile(r"test result: ")
-HARNESS_OFF = re.compile(r"harness\s*=\s*false")
-SKIPPED = frozenset({"vendor", "target", ".git", "node_modules"})
-MAX_MANIFESTS = 2000
+RUNNING = re.compile(r"^ {5}Running (?:unittests )?(.+?) \(([^()]+)\)$")
 
 
 def _libtest_known(args: Sequence[str]) -> bool:
@@ -85,30 +82,24 @@ def known(args: Sequence[str]) -> bool:
     return True
 
 
-def harnessless(tree: Path) -> bool:
-    """Whether a manifest of the tree turns a test harness off, or there are too many to read
-    or one cannot be read. Such a target starts and prints no `test result:` line."""
-    seen = 0
-    for root, directories, files in os.walk(tree):
-        directories[:] = [name for name in directories if name not in SKIPPED]
-        if "Cargo.toml" not in files:
-            continue
-        seen += 1
-        try:
-            text = (Path(root) / "Cargo.toml").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return True
-        if seen > MAX_MANIFESTS or HARNESS_OFF.search(text):
-            return True
-    return False
+def _exempt(line: str, exempt: Collection[str]) -> bool:
+    found = RUNNING.match(line)
+    return found is not None and posixpath.normpath(found.group(1)) in exempt
 
 
-def incomplete(text: str) -> str | None:
+def incomplete(text: str, exempt: Collection[str] = ()) -> str | None:
     """What the report lacks when more test binaries started than printed a result, else None.
     Cargo's headers go to stderr and the results to stdout, which the log interleaves in no
-    fixed order, so the lines are counted and never paired."""
+    fixed order, so the lines are counted and never paired. A binary named in `exempt` has its
+    harness off and is not counted when it starts. When something is exempt and a `Running` line
+    does not read as `Running <path> (<binary>)`, which binary it is cannot be told: no judgment."""
     clean = ANSI.sub("", text)
-    started = sum(1 for line in clean.splitlines() if STARTED.match(line))
+    lines = [line for line in clean.splitlines() if STARTED.match(line)]
+    if exempt and any(
+        line.startswith("     Running") and RUNNING.match(line) is None for line in lines
+    ):
+        return None
+    started = sum(1 for line in lines if not _exempt(line, exempt))
     finished = len(RESULT.findall(clean))
     if finished >= started:
         return None

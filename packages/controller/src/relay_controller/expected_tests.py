@@ -15,10 +15,14 @@ __all__ = ["ExpectedTest", "expected_tests"]
 
 
 def expected_tests(
-    definition: CheckDefinition, tree: Path, landed: Collection[str] = ()
+    definition: CheckDefinition,
+    tree: Path,
+    landed: Collection[str] = (),
+    reader: Reader | None = None,
 ) -> tuple[ExpectedTest, ...] | None:
     """The names the check should run, read by static parse from `tree`, the check's own copy,
-    before anything runs in it. `landed` is the paths its held-out overlay put there.
+    before anything runs in it. `landed` is the paths its held-out overlay put there, and `reader`
+    stands in for a reader of `tree` when the overlay is not laid over it.
 
     Only files the protected paths cover, or the overlay landed, are read for names. None means
     the runner is not recognised or its arguments select tests in a way the lister does not
@@ -29,7 +33,7 @@ def expected_tests(
     if call.runner is Runner.UNKNOWN:
         return None
     try:
-        reader = Reader(tree)
+        reader = reader or Reader(tree)
         trust = Trust(definition.protected_paths, landed)
         match call.runner:
             case Runner.GO:

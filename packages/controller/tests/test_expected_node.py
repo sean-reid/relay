@@ -67,6 +67,63 @@ def test_what_the_runner_may_not_run_or_cannot_be_named_is_left_out(call: str) -
     assert names_in(VITEST + call + "\n") == []
 
 
+def test_a_file_that_returns_at_its_top_level_lists_nothing() -> None:
+    source = NODE_TEST + 'if (process.argv.length > 0) return;\ntest("a", () => {});\n'
+    assert names_in(source) == []
+    inside = NODE_TEST + 'function f() { return 1; }\ntest("a", () => { return; });\n'
+    assert names_in(inside) == ["a"]
+
+
+FUNCTIONS = [
+    "function f(): number { return 1; }",
+    "function f<T>(x: T): Array<T> { return [x]; }",
+    "function f(x: number): { a: number } { return { a: x }; }",
+    "async function f(): Promise<void> { return; }",
+    "function* f(): Generator<number> { return 1; }",
+    "async function* f(): AsyncGenerator<number> { return; }",
+    "const f = (x: number): number => { return x; };",
+    "const f = async <T,>(x: T): Promise<T> => { return x; };",
+    "const f = (): (() => void) => { return () => {}; };",
+    "class A { m(): number { return 1; } get x(): number { return 2; } async n() { return; } }",
+    "class A { static async *g(): AsyncGenerator<number> { return; } }",
+    "const o = { m(): string { return ''; }, get y(): number { return 1; } };",
+    "const f = function (x: number): number { return x; };",
+]
+
+
+@pytest.mark.parametrize("function", FUNCTIONS)
+def test_a_return_inside_any_form_of_function_does_not_drop_the_file(function: str) -> None:
+    assert names_in(NODE_TEST + function + '\ntest("a", () => {});\n') == ["a"]
+
+
+def test_a_typed_vitest_file_keeps_its_tests_and_its_describe_blocks() -> None:
+    source = VITEST + (
+        "function total(xs: number[]): number { return xs.length; }\n"
+        "describe('lib', () => {\n"
+        "  const make = (): { a: number } => { return { a: 1 }; };\n"
+        "  it('adds', async (): Promise<void> => { return; });\n"
+        "});\n"
+        "it('after', () => {});\n"
+    )
+    assert names_in(source) == ["lib > adds", "after"]
+
+
+@pytest.mark.parametrize(
+    "exit",
+    [
+        "if (!process.env.X) { return; }",
+        "for await (const x of y) { process.exit(0); }",
+        "for (const x of y) { return; }",
+        "try { process.exit(0); } catch (e: unknown) { return; }",
+        "switch (x) { case 1: { return; } }",
+        "while (a) { if (b) { process.kill(process.pid); } }",
+        "const x = cond ? { a: 1 } : { b: 2 }; return;",
+    ],
+)
+def test_an_exit_outside_a_function_still_drops_the_file(exit: str) -> None:
+    assert names_in(NODE_TEST + exit + '\ntest("a", () => {});\n') == []
+
+
 def test_a_file_that_uses_only_leaves_every_test_out() -> None:
     source = VITEST + 'it("a", () => {});\nit.only("b", () => {});\n'
     assert names_in(source) == []

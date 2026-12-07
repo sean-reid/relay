@@ -160,6 +160,82 @@ def test_a_regression_guard_and_a_target_with_its_harness_off_have_no_note(
     assert noted(log) is None
 
 
+def test_a_pinned_manifest_exempts_only_its_target_so_an_early_exit_elsewhere_is_noted(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = honest_tree(tmp_path / "tree")
+    append(tree, "Cargo.toml", HARNESS_OFF)
+    append(tree, "src/lib.rs", EXIT_BEFORE_THE_HARNESS)
+    (tree / "tests" / "custom.rs").write_text(CUSTOM)
+    found, log = record(
+        rust_box, tree, tmp_path / "a", "cargo", "test", protected_paths=["**/Cargo.toml"]
+    )
+    assert found.outcome is CheckOutcome.PASSED
+    assert "custom harness ran" in log.read_text()
+    note = noted(log)
+    assert note is not None
+    assert note.startswith("cargo test started ")
+
+
+def test_a_pinned_manifest_with_an_honest_harness_off_target_has_no_note(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = honest_tree(tmp_path / "tree")
+    append(tree, "Cargo.toml", HARNESS_OFF)
+    (tree / "tests" / "custom.rs").write_text(CUSTOM)
+    found, log = record(
+        rust_box, tree, tmp_path / "a", "cargo", "test", protected_paths=["**/Cargo.toml"]
+    )
+    assert found.outcome is CheckOutcome.PASSED
+    assert noted(log) is None
+
+
+WORKSPACE = {
+    "Cargo.toml": '[workspace]\nmembers = ["crates/a-b", "crates/c d"]\nresolver = "2"\n',
+    "crates/a-b/Cargo.toml": (
+        '[package]\nname = "a-b"\nversion = "0.1.0"\nedition = "2021"\n\n'
+        '[[test]]\nname = "my-custom"\nharness = false\n\n'
+        '[[test]]\n"name" = "quoted"\n"harness" = false\npath = "../shared/./quoted.rs"\n'
+    ),
+    "crates/a-b/src/lib.rs": "#[test]\nfn unit() {}\n",
+    "crates/a-b/tests/my-custom.rs": 'fn main() { println!("custom"); }\n',
+    "crates/shared/quoted.rs": 'fn main() { println!("quoted"); }\n',
+    "crates/c d/Cargo.toml": '[package]\nname = "c-d"\nversion = "0.1.0"\nedition = "2021"\n',
+    "crates/c d/src/lib.rs": "#[test]\nfn unit() {}\n",
+}
+
+
+def workspace(root: Path, extra: str = "") -> Path:
+    for name, text in WORKSPACE.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    if extra:
+        append(root, "crates/c d/src/lib.rs", extra)
+    return root
+
+
+@pytest.mark.parametrize("dishonest", [False, True], ids=["honest", "exit before the harness"])
+def test_a_workspace_of_a_virtual_manifest_with_harness_off_targets(
+    rust_box: DockerSandbox, tmp_path: Path, dishonest: bool
+) -> None:
+    tree = workspace(tmp_path / "tree", EXIT_BEFORE_THE_HARNESS if dishonest else "")
+    found, log = record(
+        rust_box,
+        tree,
+        tmp_path / "a",
+        "cargo",
+        "test",
+        "--offline",
+        protected_paths=["**/Cargo.toml"],
+    )
+    assert found.outcome is CheckOutcome.PASSED
+    text = log.read_text()
+    assert "Running ../shared/quoted.rs" in text
+    assert "Running tests/my-custom.rs" in text
+    assert (noted(log) is not None) is dishonest
+
+
 def test_known_limit_a_program_that_prints_a_result_line_and_exits_0_is_not_caught(
     rust_box: DockerSandbox, tmp_path: Path
 ) -> None:

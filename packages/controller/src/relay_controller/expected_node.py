@@ -328,6 +328,83 @@ def _member_width(tokens: Sequence[Token], closes: dict[int, int], at: int) -> i
     return None
 
 
+CONTROL_WORDS = frozenset(["if", "for", "while", "switch", "catch", "with"])
+EXITS = frozenset(["exit", "reallyExit", "abort", "kill"])
+
+
+MAX_ANNOTATION = 80
+
+
+def _parameters_end(tokens: Sequence[Token], at: int, budget: list[int]) -> int | None:
+    """The index of the `)` that ends the parameters of a function whose body opens at `at`, with
+    or without a return type such as `: number`, `: Promise<T[]>` or `: () => void`, else None.
+    The reading of all the braces of a file shares `budget`, so it costs time in proportion to the
+    file's size."""
+    if tokens[at - 1 : at] == [("sym", ")")]:
+        return at - 1
+    depth = 0
+    index = at - 1
+    while index > 0 and at - index <= MAX_ANNOTATION and budget[0] > 0:
+        budget[0] -= 1
+        kind, text = tokens[index]
+        if kind == "sym":
+            if text == ">" and tokens[index - 1] == ("sym", "="):
+                index -= 2
+                continue
+            if text in ">)]}":
+                depth += 1
+            elif text in "<([{":
+                if not depth:
+                    return None
+                depth -= 1
+            elif not depth and text == ":":
+                return index - 1 if tokens[index - 1] == ("sym", ")") else None
+            elif not depth and text in ";=,":
+                return None
+        index -= 1
+    return None
+
+
+def _function_brace(
+    tokens: Sequence[Token], opens: dict[int, int], at: int, budget: list[int]
+) -> bool:
+    """Whether the `{` at `at` opens a function body: after `=>`, or after the parameters, and a
+    return type if there is one, of anything but `if`, `for`, `for await`, `while`, `switch`,
+    `catch` or `with`. Names, generics, `async`, `get` and `*` before the parameters do not matter."""
+    if tokens[at - 2 : at] == [("sym", "="), ("sym", ">")]:
+        return True
+    close = _parameters_end(tokens, at, budget)
+    if close is None or close not in opens:
+        return False
+    word = tokens[opens[close] - 1][1] if opens[close] else ""
+    return word not in CONTROL_WORDS and word != "await"
+
+
+def _exits_early(tokens: Sequence[Token], closes: dict[int, int]) -> bool:
+    """Whether the file has a `return`, or a `process.exit` and its kin, outside every function,
+    at any depth of braces. Such a file may end before it registers a test."""
+    opens = {close: start for start, close in closes.items()}
+    kinds: list[bool] = []
+    functions = 0
+    budget = [8 * len(tokens) + 1024]
+    for at, (kind, text) in enumerate(tokens):
+        if (kind, text) == ("sym", "{"):
+            kinds.append(_function_brace(tokens, opens, at, budget))
+            functions += kinds[-1]
+        elif (kind, text) == ("sym", "}") and kinds:
+            functions -= kinds.pop()
+        elif functions:
+            continue
+        elif (kind, text) == ("id", "return") or (
+            kind == "id"
+            and text in EXITS
+            and tokens[at - 2 : at] == [("id", "process"), ("sym", ".")]
+            and tokens[at - 4 : at - 2] != [("sym", "="), ("sym", ">")]
+        ):
+            return True
+    return False
+
+
 def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
     """Each test of one file, and whether its title is a table's, written for `each` rows."""
     tokens = lex(source)
@@ -338,6 +415,7 @@ def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
     elif (
         not bound
         or _markup(tokens)
+        or _exits_early(tokens, closes)
         or any(
             tokens[at : at + 3] == [("sym", "."), ("id", "only"), ("sym", "(")]
             for at in range(len(tokens))
@@ -392,6 +470,8 @@ def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
             )
             if not title or title[0][0] != "str" or comma != [("sym", ",")]:
                 continue
+            if role == "test" and certain and not title[0][1].strip():
+                continue
             options = tokens[at + width + 4 : at + width + 5] == [("sym", "{")]
             if role == "test" and (not certain or not options):
                 if len(titles) <= MAX_NESTING and len(found) < MAX_NAMES:
@@ -418,9 +498,10 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
 
     Left out: a call whose name is not a plain string literal, `skip`, `todo`, `each`, `only` and
     any other member form, a call with an options object, a call in any other function, loop or
-    condition, and the whole file when it uses `.only`, does not import the functions or closes a
-    JSX tag. With `nested` false a test inside `describe` is left out too, because `node --test`
-    prints only its own title.
+    condition, and the whole file when it uses `.only`, does not import the functions, closes a
+    JSX tag or has a `return` or a `process.exit` outside any function, and a test whose title is
+    empty or only spaces. With `nested` false a test inside `describe` is left out too, because
+    `node --test` prints only its own title.
 
     Without `certain` every call with a plain string name is a name, in any function or
     condition, with or without an import:

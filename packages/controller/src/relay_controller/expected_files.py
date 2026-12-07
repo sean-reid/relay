@@ -2,7 +2,7 @@
 
 import os
 import stat
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +14,25 @@ MAX_ENTRIES = 50_000
 MAX_DEPTH = 40
 MAX_TOTAL_BYTES = 64 << 20
 OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
+def read_regular(path: Path, limit: int) -> bytes | None:
+    """The bytes of a regular file, opened without following a link or waiting on it, or None when
+    it is anything else, cannot be read or is longer than `limit`."""
+    try:
+        descriptor = os.open(path, OPEN_FLAGS)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            data = handle.read(limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+    return None if len(data) > limit else data
 
 
 @dataclass(frozen=True, order=True)
@@ -76,20 +95,8 @@ class Reader:
     def read(self, relative: str) -> str | None:
         if self._files >= MAX_FILES or not self._plain(relative):
             return None
-        try:
-            descriptor = os.open(self.root / relative, OPEN_FLAGS)
-        except OSError:
-            return None
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                return None
-            with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                data = handle.read(MAX_FILE_BYTES + 1)
-        except OSError:
-            return None
-        finally:
-            os.close(descriptor)
-        if len(data) > MAX_FILE_BYTES or self._bytes + len(data) > MAX_TOTAL_BYTES:
+        data = read_regular(self.root / relative, MAX_FILE_BYTES)
+        if data is None or self._bytes + len(data) > MAX_TOTAL_BYTES:
             return None
         self._files += 1
         self._bytes += len(data)
@@ -143,3 +150,25 @@ class Reader:
                 else:
                     found.append(relative)
         return sorted(found)
+
+
+class Overlay(Reader):
+    """A reader of `root` in which the files of `landed` stand where their keys say, as a held-out
+    overlay would put them, each read from its own place. A landed file is read the way any other
+    is, within the same caps; a directory walk does not see them."""
+
+    def __init__(self, root: Path, landed: Mapping[str, Path]) -> None:
+        super().__init__(root)
+        self._landed = {fold(path): source for path, source in landed.items()}
+
+    def read(self, relative: str) -> str | None:
+        source = self._landed.get(fold(relative))
+        if source is None:
+            return super().read(relative)
+        return Reader(source.parent).read(source.name)
+
+    def exists(self, relative: str) -> bool:
+        source = self._landed.get(fold(relative))
+        if source is None:
+            return super().exists(relative)
+        return Reader(source.parent).exists(source.name)
