@@ -2,9 +2,11 @@
 
 Every function takes ids, counts, states, and times, and returns the messages that are due.
 None reads a question's text, a blocker, a publish problem, or an exception: those fields are
-not parameters. Each compares one time with the cutover and says nothing about what happened
-before it. A message whose id is not letters, digits, and hyphens is left out and counted in
-`Found.skipped`, and the others are still returned.
+not parameters. `publish_late` looks at the start of a problem only to see that it is one of the
+sentences of `relay_domain.publishing`; none of it reaches a message.
+Each compares one time with the cutover and says nothing about what happened before it. A
+message whose id is not letters, digits, and hyphens is left out and counted in `Found.skipped`,
+and the others are still returned.
 """
 
 from collections.abc import Callable, Iterable, Sequence
@@ -18,6 +20,7 @@ from relay_controller.messages import (
     Message,
     compose,
     damaged_key,
+    late_key,
     month_key,
     parked_key,
     publish_key,
@@ -27,7 +30,7 @@ from relay_controller.messages import (
     step_key,
     task_key,
 )
-from relay_domain.publishing import PublishRequest
+from relay_domain.publishing import PublishRequest, opened_late
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
@@ -180,6 +183,37 @@ def publish_stuck(
                 project=Ident(project),
                 run_id=Ident(run.run_id),
                 at=request.requested_at,
+            )
+        ]
+    )
+
+
+def publish_late(
+    run: RunRecord, project: str, request: PublishRequest | None, cutover: datetime
+) -> Found:
+    """The run ended without its pull request, and the request says one may exist: open, merged,
+    or not checked for.
+
+    The time compared is when that was recorded.
+    """
+    if (
+        not is_terminal(run.state)
+        or run.state in FINISHED
+        or request is None
+        or not opened_late(request)
+        or request.attempted_at is None
+        or request.attempted_at < cutover
+    ):
+        return Found()
+    at = request.attempted_at
+    return _found(
+        [
+            lambda: compose(
+                Kind.PUBLISH_LATE,
+                late_key(Ident(run.run_id), at),
+                project=Ident(project),
+                run_id=Ident(run.run_id),
+                at=at,
             )
         ]
     )

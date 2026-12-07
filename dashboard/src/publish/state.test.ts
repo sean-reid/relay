@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client.ts";
 import type { PublishRequest, RunDetail, RunState } from "../api/types.ts";
@@ -5,6 +7,7 @@ import {
   announcement,
   publishBranch,
   publishView,
+  LATE_PREFIXES,
   runMoved,
   swallowRepeat,
   type PublishView,
@@ -48,6 +51,8 @@ function detail(state: RunState, request: Partial<PublishRequest> | null): RunDe
   };
 }
 
+const FIXTURE = join(import.meta.dirname, "../../../fixtures/late-problems.json");
+
 describe("publishView", () => {
   it("offers the button only to a publishing run with no request", () => {
     expect(publishView(detail("publishing", null))).toEqual({ kind: "ready" });
@@ -60,6 +65,23 @@ describe("publishView", () => {
     ] as const) {
       expect(publishView(detail(state, null)), state).toEqual({ kind: "none" });
     }
+  });
+
+  it("shows each sentence relay writes for a pull request left on a run that ended", () => {
+    const shared = JSON.parse(readFileSync(FIXTURE, "utf8")) as {
+      prefixes: string[];
+      problems: string[];
+    };
+    expect(LATE_PREFIXES).toEqual(shared.prefixes);
+    for (const problem of shared.problems) {
+      const request = { problem, attempted_at: "2026-11-27T09:21:00Z" };
+      expect(publishView(detail("cancelled", request)), problem).toEqual({
+        kind: "opened",
+        problem,
+      });
+    }
+    const ordinary = { problem: "The branch is taken.", attempted_at: "2026-11-27T09:21:00Z" };
+    expect(publishView(detail("cancelled", ordinary))).toEqual({ kind: "none" });
   });
 
   it("shows a pending request with its time, and no button", () => {

@@ -15,13 +15,17 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
-from relay_domain.events import Actor
+from relay_domain.control import Wanted
+from relay_domain.events import Actor, StaleVersionError
 from relay_domain.identifiers import RUN_ID_PATTERN
+from relay_domain.publishing import late_problem
 from relay_domain.runs import RunRecord
 from relay_domain.stacking import run_prefix
-from relay_domain.states import RunState
+from relay_domain.states import RunState, is_terminal
 from relay_publish import pulltext
 from relay_store import report as reports
+from relay_store.control import ControlRecords
+from relay_store.errors import DamagedControlError
 from relay_store.evidence import EvidenceStore
 from relay_store.gitio import git
 from relay_store.inputs import Inputs
@@ -37,6 +41,10 @@ MILESTONES_REFUSED = (
 
 class PublishError(Exception):
     pass
+
+
+class OpenedLateError(PublishError):
+    """The pull request is open, but the run ended before it could be recorded."""
 
 
 class RefusedError(PublishError):
@@ -228,6 +236,7 @@ def publish(
     *,
     evidence: EvidenceStore,
     note: str = "",
+    control: ControlRecords | None = None,
 ) -> Published:
     """Push the run's candidate, open or reuse its pull request, and record it on the run.
 
@@ -235,7 +244,8 @@ def publish(
     in `push_environment` and the remote defaults to HTTPS; without one it runs as the caller.
 
     Each step looks for its own result first, so a call after an interruption finishes only
-    what is left. A `note` is added to the rationale of the move.
+    what is left. A `note` is added to the rationale of the move. With `control`, a run the owner
+    asked to cancel, or one that moved since it was read, gets no push and no pull request.
     """
     refuse_option_like(remote)
     run = records.run(run_id)
@@ -289,6 +299,7 @@ def publish(
         url = mine.url
         rationale = f"{mine.url} was merged before publishing finished"
     else:
+        _unmoved(records, control, run, mine.url if mine else None)
         with _git_environment(secret) as env:
             page = (
                 ("", "")
@@ -296,20 +307,68 @@ def publish(
                 else _page(records, inputs, evidence, run, _target_head(repo, where, run, env))
             )
             _push(repo, where, candidate.head, branch, env)
+        if mine is None:
+            _unmoved(records, control, run)
         url = mine.url if mine else pulls.open(run.repository, branch, run.target_branch, *page)
     if note:
         rationale = f"{rationale}; {note}"
-    records.advance(
-        run,
-        RunState.COMPLETED_WITH_PR,
-        actor=actor,
-        at=now,
-        rationale=rationale,
-        evidence=(url,),
-    )
+    try:
+        records.advance(
+            run,
+            RunState.COMPLETED_WITH_PR,
+            actor=actor,
+            at=now,
+            rationale=rationale,
+            evidence=(url,),
+        )
+    except StaleVersionError:
+        if (ended := _ended(records, run)) is not None:
+            merged = mine is not None and mine.state is PullState.MERGED
+            what = f"the run was {ended.value}"
+            raise OpenedLateError(late_problem(url, what, merged)) from None
+        raise
     if problem := refresh(records, evidence, run.run_id):
         print(f"run {run.run_id}: the summary was not saved ({problem})", file=sys.stderr)
     return Published(url, branch)
+
+
+def _ended(records: Records, run: RunRecord) -> RunState | None:
+    """The state the run ended in, or None while it can still be recorded."""
+    state = records.run(run.run_id).state
+    return state if is_terminal(state) and state is not RunState.COMPLETED_WITH_PR else None
+
+
+def _unmoved(
+    records: Records, control: ControlRecords | None, run: RunRecord, open_at: str | None = None
+) -> None:
+    """Refuse to push or open a pull request for a run that moved, ended or is being cancelled.
+
+    With `open_at`, the address of a pull request already open, a run that ended or is being
+    cancelled raises `OpenedLateError` for it, since closing it is the owner's.
+    """
+    ended = _ended(records, run)
+    cancelling = False
+    if control is not None:
+        try:
+            wanted = control.control(run.run_id)
+        except DamagedControlError:
+            raise PublishError(
+                f"The pull request at {open_at} is open, but the owner's request for this run "
+                "cannot be read, so it was not recorded"
+                if open_at
+                else "The owner's request for this run cannot be read, so no pull request was opened"
+            ) from None
+        cancelling = wanted is not None and wanted.wanted is Wanted.CANCELLED
+    if open_at is not None and (ended is not None or cancelling):
+        what = f"the run was {ended.value}" if ended else "the owner asked to cancel the run"
+        raise OpenedLateError(late_problem(open_at, what))
+    if ended is not None:
+        raise PublishError(f"run {run.run_id} is {ended.value}; no pull request was opened")
+    stored = records.run(run.run_id)
+    if stored.version != run.version:
+        raise StaleVersionError(run.version, stored.version)
+    if cancelling:
+        raise RefusedError("the owner asked to cancel this run, so no pull request was opened")
 
 
 def _target_head(repo: Path, remote: str, run: RunRecord, env: Mapping[str, str] | None) -> str:

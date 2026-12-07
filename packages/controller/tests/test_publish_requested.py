@@ -15,7 +15,10 @@ from typer.testing import CliRunner
 import relay_publish.publish as publish_module
 import relay_publish.requested as requested
 from relay_cli.main import app
+from relay_controller.control import Wishes
 from relay_controller.local import carry
+from relay_controller.notices import FileNotifier
+from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
@@ -394,3 +397,218 @@ def test_a_fake_that_has_stood_for_a_minute_still_publishes_after_a_taken_branch
     assert not failed, said
     assert said[0].split()[-1] == machine.github.pulls[0]["html_url"]
     assert machine.store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
+
+
+def cancel(machine: Machine) -> None:
+    """The owner's cancel, asked and applied by the controller, as the loop does."""
+    backend = file_backend(machine.store.root)
+    run_id = machine.carried
+    backend.control.request(run_id, Wanted.CANCELLED, OWNER, START + timedelta(hours=3))
+    Wishes(
+        backend.records,
+        backend.inputs,
+        backend.control,
+        backend.evidence,
+        FileNotifier(machine.store.root),
+        lambda: START + timedelta(hours=4),
+    ).settle(run_id)
+    assert machine.store.run(run_id).state is RunState.CANCELLED
+
+
+def cancel_before(monkeypatch: pytest.MonkeyPatch, name: str, machine: Machine) -> None:
+    real: Callable[..., Any] = getattr(publish_module, name)
+
+    def first(*args: Any, **kwargs: Any) -> Any:
+        cancel(machine)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(publish_module, name, first)
+
+
+def test_a_cancel_applied_while_the_branch_is_pushed_opens_no_pull_request(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    cancel_before(monkeypatch, "_push", machine)
+    failed, _, _ = go(machine)
+    assert failed
+    assert machine.github.pulls == []
+    assert machine.store.run(machine.carried).state is RunState.CANCELLED
+
+
+def test_a_cancel_asked_but_not_yet_applied_stops_a_publish(machine: Machine) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    file_backend(machine.store.root).control.request(
+        machine.carried, Wanted.CANCELLED, OWNER, START
+    )
+    failed, said, _ = go(machine)
+    assert failed
+    assert machine.github.pulls == []
+    assert "cancel" in said[0]
+
+
+def pushed_head(machine: Machine) -> None:
+    """Make the fake's pull request point at the commit the branch was pushed at."""
+    pushed = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(machine.remote),
+            "rev-parse",
+            f"refs/heads/{branch_name(machine.carried)}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    machine.github.pulls[0]["head"]["sha"] = pushed
+
+
+def opened_but_not_recorded(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A publish that opens the pull request and dies before it records it."""
+    ask(machine, machine.store.run(machine.carried))
+    real = LocalStore.advance
+
+    def dies(self: LocalStore, record: Any, target: Any, **kwargs: Any) -> Any:
+        if target is RunState.COMPLETED_WITH_PR:
+            raise OSError("the machine went down")
+        return real(self, record, target, **kwargs)
+
+    monkeypatch.setattr(LocalStore, "advance", dies)
+    go(machine)
+    monkeypatch.setattr(LocalStore, "advance", real)
+    assert len(machine.github.pulls) == 1
+    pushed_head(machine)
+    assert machine.store.run(machine.carried).state is RunState.PUBLISHING
+    ask(machine, machine.store.run(machine.carried))
+
+
+def test_a_retry_that_finds_its_pull_request_open_after_a_cancel_was_asked_says_where_it_is(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened_but_not_recorded(machine, monkeypatch)
+    file_backend(machine.store.root).control.request(
+        machine.carried, Wanted.CANCELLED, OWNER, START
+    )
+    failed, said, _ = go(machine)
+    assert failed
+    url = machine.github.pulls[0]["html_url"]
+    assert said[0].endswith(
+        f"failed: A pull request is open at {url}, but the owner asked to cancel the run "
+        "before that was recorded; close it."
+    )
+    assert len(machine.github.pulls) == 1
+    request = machine.store.publish_request(machine.carried)
+    assert request is not None
+    assert (request.problem or "").startswith("A pull request is open at ")
+
+
+def test_the_command_line_prints_the_open_pull_request_of_a_cancelled_run(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    real = AppSession.open
+
+    def cancelled_first(self: AppSession, *args: Any) -> str:
+        cancel(machine)
+        return real(self, *args)
+
+    monkeypatch.setattr(AppSession, "open", cancelled_first)
+    result = runner.invoke(
+        app,
+        [
+            "publish",
+            machine.carried,
+            "--store",
+            str(machine.store.root),
+            "--remote",
+            str(machine.remote),
+        ],
+    )
+    assert result.exit_code == 1
+    url = machine.github.pulls[0]["html_url"]
+    assert f"A pull request is open at {url}, but the run was cancelled" in result.output
+    assert "close it" in result.output
+
+
+def test_a_damaged_request_of_the_owner_stops_a_publish_before_any_push(
+    machine: Machine,
+) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    control = machine.store.root / "runs" / machine.carried / "control.json"
+    control.parent.mkdir(parents=True, exist_ok=True)
+    control.write_text("not json")
+    failed, said, _ = go(machine)
+    assert failed
+    assert "cannot be read" in said[0]
+    assert machine.github.pulls == []
+
+
+def test_a_pause_while_the_pull_request_opens_leaves_it_to_be_recorded_by_the_next_publish(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = machine.store
+    ask(machine, store.run(machine.carried))
+    real = AppSession.open
+
+    def paused_first(self: AppSession, *args: Any) -> str:
+        backend = file_backend(store.root)
+        backend.control.request(machine.carried, Wanted.PAUSED, OWNER, START)
+        Wishes(
+            backend.records,
+            backend.inputs,
+            backend.control,
+            backend.evidence,
+            FileNotifier(store.root),
+            lambda: START + timedelta(hours=4),
+        ).settle(machine.carried)
+        return real(self, *args)
+
+    monkeypatch.setattr(AppSession, "open", paused_first)
+    failed, said, _ = go(machine)
+    monkeypatch.setattr(AppSession, "open", real)
+    assert failed
+    assert "open at" not in said[0]
+    assert store.run(machine.carried).state is RunState.PAUSED
+    [pull] = machine.github.pulls
+    pushed_head(machine)
+
+    backend = file_backend(store.root)
+    backend.control.request(machine.carried, Wanted.RUNNING, OWNER, START + timedelta(hours=5))
+    Wishes(
+        backend.records,
+        backend.inputs,
+        backend.control,
+        backend.evidence,
+        FileNotifier(store.root),
+        lambda: START + timedelta(hours=6),
+    ).settle(machine.carried)
+    run = store.run(machine.carried)
+    for number, target in enumerate((RunState.RUNNING, RunState.VERIFYING, RunState.PUBLISHING)):
+        run = store.advance(
+            run,
+            target,
+            actor=CONTROLLER,
+            at=START + timedelta(hours=7, minutes=number),
+            rationale="x",
+        )
+    ask(machine, run)
+    failed, said, _ = go(machine)
+    assert not failed, said
+    assert store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
+    assert said[0].endswith(pull["html_url"])
+    assert len(machine.github.pulls) == 1
+
+
+def test_a_damaged_request_of_the_owner_with_the_pull_request_open_gives_its_address(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened_but_not_recorded(machine, monkeypatch)
+    control = machine.store.root / "runs" / machine.carried / "control.json"
+    control.write_text("not json")
+    failed, said, _ = go(machine)
+    assert failed
+    url = machine.github.pulls[0]["html_url"]
+    assert f"The pull request at {url} is open, but the owner's request for this run" in said[0]
+    assert "no pull request was opened" not in said[0]
+    assert len(machine.github.pulls) == 1

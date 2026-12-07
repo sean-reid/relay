@@ -16,11 +16,13 @@ from slice_support import OWNER, scripted
 
 import relay_publish.publish as publish_module
 from relay_controller.autopublish import AUTOMATIC
+from relay_controller.control import Wishes
 from relay_controller.local import carry
+from relay_domain.control import Wanted
 from relay_domain.events import ActorKind
 from relay_domain.publishing import PublishRequest
 from relay_domain.states import RunState
-from relay_publish.github_app import GitHubApp
+from relay_publish.github_app import AppSession, GitHubApp
 from relay_publish.publish import branch_name
 from relay_store.local import LocalStore
 
@@ -399,3 +401,32 @@ def test_a_missing_app_configuration_is_recorded_once_and_stops_nothing_else(
     assert "--as" not in problem
     assert shop.github.requests == []
     assert [(n.run_id, n.count) for n in shop.heard.notices] == [(run, 1)]
+
+
+def test_a_pull_request_opened_as_the_owner_cancels_is_told_to_the_owner(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = shop.submit("cancelled while opening")
+    carried_to_publishing(shop, run_id)
+    shop.records.request_publish(shop.records.run(run_id), OWNER, shop.wall())
+    real = AppSession.open
+
+    def cancelled_first(self: AppSession, *args: Any) -> str:
+        shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
+        Wishes(
+            shop.backend.records,
+            shop.backend.inputs,
+            shop.backend.control,
+            shop.backend.evidence,
+            shop.heard,
+            shop.wall,
+        ).settle(run_id)
+        return real(self, *args)
+
+    monkeypatch.setattr(AppSession, "open", cancelled_first)
+    shop.loop()
+    assert shop.state(run_id) is RunState.CANCELLED
+    [pull] = shop.pulls(run_id)
+    [told] = [notice for notice in shop.heard.notices if notice.run_id == run_id]
+    assert pull["html_url"] in told.reason
+    assert "close it" in told.reason

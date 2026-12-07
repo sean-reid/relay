@@ -57,6 +57,7 @@ class Telling:
         self._due: dict[str, Message] = {}
         self._reached: dict[tuple[str, int], datetime | None] = {}
         self._stops: dict[tuple[str, int], bool] = {}
+        self._requests: dict[tuple[str, int], PublishRequest | None] = {}
         self._limits: dict[str, tuple[bool, int]] = {}
         self._damaged: dict[str, Sequence[Message]] = {}
 
@@ -138,11 +139,21 @@ class Telling:
         return self._cutover is not None and self._sender.settled(list(self._due.values()))
 
     def _ended(self, run: RunRecord) -> None:
+        if run.state not in detecting.FINISHED and run.updated_at >= self._at():
+            self._add("late", run.run_id, partial(self._late, run))
         self._add(
             "run",
             run.run_id,
             partial(detecting.ended, run, run.project_id, self._at(), partial(self._stopped, run)),
         )
+
+    def _late(self, run: RunRecord) -> Iterable[Message]:
+        """A pull request left open on a run that ended. The request is read once for each
+        version of a run, so a run that ended is not read again on every cycle."""
+        key = (run.run_id, run.version)
+        if key not in self._requests:
+            self._requests[key] = self._backend.records.publish_request(run.run_id)
+        return detecting.publish_late(run, run.project_id, self._requests[key], self._at())
 
     def _stopped(self, run: RunRecord) -> bool:
         """Whether the owner's stops alone ended the run. Read once for each version of a run,

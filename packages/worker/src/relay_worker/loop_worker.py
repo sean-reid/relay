@@ -8,7 +8,7 @@ from pathlib import Path
 from relay_controller.crashes import is_network_outage
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
-from relay_controller.worker import Assignment
+from relay_controller.worker import Assignment, AttemptHeldError
 from relay_domain.results import TaskResult
 from relay_gateway.admission import attempt_scope
 from relay_gateway.runtime import AWAY, REFUSED
@@ -89,9 +89,9 @@ class LoopWorker:
         scope = attempt_scope(assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:
             result = worker.work(assignment)
-        except MonthClosedError:
+        except MonthClosedError as closed:
             self._month_closed(month)
-            raise
+            raise AttemptHeldError(str(closed)) from closed
         except Exception as error:
             if isinstance(error, SandboxError):
                 self._docker_failed()

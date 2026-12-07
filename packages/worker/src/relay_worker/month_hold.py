@@ -120,7 +120,7 @@ class MonthHold:
             current = self._control.store_control()
             if held_for_month(current) is None or self.closed(now):
                 return True
-            if self._control.set_store(False, MONTH_ACTOR, now).changed:
+            if self._control.set_store(False, MONTH_ACTOR, now, if_version=current.version).changed:
                 self._say("loop: the month has room again, so runs go on")
         except DamagedControlError:
             return False

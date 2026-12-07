@@ -535,6 +535,7 @@ def _publish_one(
             now,
             remote,
             evidence=backend.evidence,
+            control=backend.control,
         )
     line = f"{result.branch}  {result.url}"
     if record.state is not RunState.COMPLETED_WITH_PR:

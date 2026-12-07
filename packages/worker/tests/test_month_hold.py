@@ -179,14 +179,14 @@ def test_an_attempt_in_flight_at_the_limit_ends_without_a_question_and_without_u
     (first,) = machine.worked()
     others = set(three) - {first}
     (attempt,) = machine.store.attempts(first, "api")
-    assert attempt.state is AttemptState.CRASHED
+    assert attempt.state is AttemptState.CANCELLED
     assert attempt.failure_category is FailureCategory.INFRASTRUCTURE
     (item,) = machine.evidence(first)
     assert item["outcome"] == "month_closed"
     assert item["ledger_nanos"] == ANSWERED
     assert (item["refusal_reason"], item["refusal_scope"]) == ("funds", f"month:{NOVEMBER}")
     (task,) = machine.store.tasks(first)
-    assert (task.state, task.infrastructure_retries) == (TaskState.READY, 1)
+    assert (task.state, task.infrastructure_retries) == (TaskState.READY, 0)
     assert questions(machine, *three) == []
     assert [machine.store.attempts(run_id, "api") for run_id in others] == [(), ()]
     assert held_for_month(control(machine)) == NOVEMBER
@@ -238,7 +238,7 @@ def test_the_retry_after_the_hold_is_an_ordinary_attempt_and_spend_is_counted_on
     cycles(machine, 8, next_month, month_limit_usd=Decimal(FUNDS_ONE_REQUEST_AND_A_HALF))
     (first,) = asked
     attempts = machine.store.attempts(first, "api")
-    assert [a.state for a in attempts] == [AttemptState.CRASHED, AttemptState.ACCEPTED]
+    assert [a.state for a in attempts] == [AttemptState.CANCELLED, AttemptState.ACCEPTED]
     assert [item["month"] for item in machine.evidence(first)] == [NOVEMBER, DECEMBER]
     assert [item["ledger_nanos"] for item in machine.evidence(first)] == [ANSWERED, ANSWERED]
     assert questions(machine, *three) == []

@@ -48,11 +48,16 @@ class LocalControl:
     def store_control(self) -> StoreControl:
         return _read_store(self._store.root / FILE)
 
-    def set_store(self, paused: bool, actor: Actor, at: datetime) -> Decided[StoreControl]:
+    def set_store(
+        self, paused: bool, actor: Actor, at: datetime, if_version: int | None = None
+    ) -> Decided[StoreControl]:
         root = self._store.root
         root.mkdir(parents=True, exist_ok=True)
         with run_lock(root, STORE_LOCK):
-            decided = decide_store(_read_store(root / FILE), paused, actor, at)
+            held = _read_store(root / FILE)
+            if if_version is not None and held.version != if_version:
+                return Decided(held, False)
+            decided = decide_store(held, paused, actor, at)
             if decided.changed:
                 replace(root / FILE, dump(decided.control))
         return decided

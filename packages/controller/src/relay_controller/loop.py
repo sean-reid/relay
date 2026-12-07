@@ -30,15 +30,17 @@ from relay_controller.loop_steps import RunView, Step, choose
 from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
 from relay_controller.notifying import Telling
-from relay_controller.publisher import Done, Outcome, Publisher, Retry, RetryAfter, Stuck
+from relay_controller.publisher import Done, Late, Outcome, Publisher, Retry, RetryAfter, Stuck
 from relay_controller.session import ControllerError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
 from relay_domain.events import StaleVersionError
+from relay_domain.publishing import PublishRequest, late_problem, opened_late, unchecked_problem
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
 from relay_domain.work import NOT_HELD, Due, Why, next_work
+from relay_publish.publish import PullState, branch_name
 from relay_store.backend import Backend
 from relay_store.errors import NotPublishingError
 from relay_store.evidence import EvidenceStore
@@ -224,6 +226,7 @@ class _Loop:
         )
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()
+        self._looked: set[str] = set()
         self.cycles = 0
         self.last = "starting"
         self.beacon = Beacon(
@@ -340,7 +343,7 @@ class _Loop:
             return
         done.stale.add(run.run_id)
         try:
-            done.progress |= self.owner.settle(run)
+            done.progress |= self._settle(run, view)
         except RunBusyError:
             return
         except Exception as error:
@@ -410,12 +413,52 @@ class _Loop:
 
     def _step(self, step: Step, run: RunRecord, done: Cycle) -> bool:
         if step is Step.CONTROL:
-            return self.owner.settle(run)
+            return self._settle(run, done.views[run.run_id][1])
         if step is Step.CARRY:
             return self._carry(run, done)
         if step is Step.REQUEST:
             return self._request(run)
         return self._publish(run, done)
+
+    def _settle(self, run: RunRecord, view: RunView) -> bool:
+        """Apply the owner's request. A cancel of a publishing run that has a request first
+        records what GitHub holds for the run, once, so the owner hears of a pull request the
+        cancel leaves behind; nothing there holds the cancel back."""
+        cancelling = view.wanted is Wanted.CANCELLED
+        request = self.viewer.current_request(run)
+        if (
+            cancelling
+            and run.state is RunState.PUBLISHING
+            and request is not None
+            and not opened_late(request)
+            and run.run_id not in self._looked
+        ):
+            self._looked.add(run.run_id)
+            self._record_pull(run, request)
+        moved = self.owner.settle(run)
+        if cancelling and moved:
+            self.publisher.forget(run.run_id)
+        return moved
+
+    def _record_pull(self, run: RunRecord, request: PublishRequest) -> None:
+        what = "the owner asked to cancel the run"
+        try:
+            if self.backend.records.candidate(run.run_id) is None:
+                return
+            found = self.publisher.open_pull(run)
+        except Exception as error:
+            self.say(f"loop: no look for a pull request of {run.run_id} ({type(error).__name__})")
+            problem = unchecked_problem(branch_name(run.run_id))
+        else:
+            if found is None:
+                return
+            problem = late_problem(found.url, what, found.state is PullState.MERGED)
+        try:
+            self.backend.records.fail_publish(request, problem, self.clock())
+        except Exception as error:
+            self.say(
+                f"loop: a pull request of {run.run_id} was not recorded ({type(error).__name__})"
+            )
 
     def _idle_until(self, run_id: str, now: datetime) -> datetime | None:
         """When an idle run may next be carried; none once it, its tasks, or its questions moved."""
@@ -491,6 +534,9 @@ class _Loop:
             self.state.publish_ok(run.run_id)
             return True
         now = self.clock()
+        if isinstance(outcome, Late):
+            self._tell(run, outcome.problem, 1, now)
+            return True
         count, not_before, stuck = self._failed_publish(run, request.requested_at, now, outcome)
         done.wakes.append(not_before)
         if isinstance(outcome, Stuck):
