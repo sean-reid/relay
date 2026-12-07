@@ -322,3 +322,18 @@ def test_a_plain_spec_over_a_crate_without_vendoring_gets_no_such_warning(
 
     made = initialize(spec_in(tmp_path, plain), tmp_path / "handoff", repo.root)
     assert not [warning for warning in made.warnings if "crates-io" in warning]
+
+
+def test_a_crate_directory_that_cannot_be_a_pattern_leaves_its_tests_out_and_is_named() -> None:
+    left_out: list[str] = []
+    committed = frozenset(
+        {
+            "crates/[a]/Cargo.toml",
+            "crates/[a]/tests/it.rs",
+            "crates/b/Cargo.toml",
+            "crates/b/tests/t.rs",
+        }
+    )
+    patterns = rust_protected(committed, left_out)
+    assert left_out == ["crates/[a]/tests"]
+    assert patterns == (*RUST_MANIFEST_FILES, "crates/b/tests/**")

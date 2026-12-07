@@ -240,17 +240,23 @@ def _protection(
             found[check.id] = check.protected_paths
             continue
         language = check_environment(spec, check.id)
+        left_out: list[str] = []
         if language == GO:
             found[check.id] = go_protected(paths)
         elif language == RUST:
-            found[check.id] = rust_protected(paths)
+            found[check.id] = rust_protected(paths, left_out)
         elif language == NODE:
             found[check.id] = typescript_protected(paths)
         elif check.held_out is not None or looks_python(paths):
-            found[check.id] = default_protected(paths)
+            found[check.id] = default_protected(paths, left_out)
         if found.get(check.id):
             used = ", ".join(found[check.id])
             warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
+            warnings += [
+                f"check {check.id}: {path} is left out of the default protected paths because "
+                "its name cannot stand as a pattern; list it in protected_paths to protect it"
+                for path in left_out
+            ]
             warnings += _blocked(spec, check.id, found[check.id])
             problems += _unwritable(spec, check.id, found[check.id])
     return found
@@ -331,7 +337,7 @@ def _covered(pin: str, pattern: str) -> bool:
 def _change(check_id: str) -> str:
     return (
         f"give check {check_id} protected_paths in the spec, without the paths the task must "
-        "write, to let it write them"
+        "write, to let it write them; that list replaces every default"
     )
 
 

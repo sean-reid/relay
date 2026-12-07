@@ -419,7 +419,7 @@ def test_a_default_that_blocks_a_task_s_own_writable_path_is_named(
     assert any(
         "task api may write tests/unit/**, which the default protected path tests/** of check "
         "has-reach blocks; give check has-reach protected_paths in the spec, without the paths "
-        "the task must write, to let it write them" in w
+        "the task must write, to let it write them; that list replaces every default" in w
         for w in result.warnings
     ), result.warnings
     assert not any("src/**" in w for w in result.warnings)
@@ -521,7 +521,8 @@ def test_a_task_whose_only_writable_path_is_a_default_is_refused_with_the_way_ou
     assert result.problems == [
         f"task api may write only {name}, which the default protected paths of check has-reach "
         "cover, so every attempt would be refused; give check has-reach protected_paths in the "
-        "spec, without the paths the task must write, to let it write them"
+        "spec, without the paths the task must write, to let it write them; that list replaces "
+        "every default"
     ]
     assert not out.exists()
 
@@ -631,7 +632,8 @@ def test_defaults_never_widen_what_a_task_may_not_write(
     assert result.problems == [
         "task api may write only tests/**, which the default protected paths of check "
         f"{check_id} cover, so every attempt would be refused; give check {check_id} "
-        "protected_paths in the spec, without the paths the task must write, to let it write them"
+        "protected_paths in the spec, without the paths the task must write, to let it write them; "
+        "that list replaces every default"
     ]
     assert not out.exists()
 
@@ -646,3 +648,56 @@ def test_a_task_id_equal_to_a_held_out_check_id_is_refused(origin: Repo, tmp_pat
     out, result = run_init(tmp_path, origin, **fields)
     assert result.problems == ["heldout/hidden would hold two sets of files"]
     assert not out.exists()
+
+
+@pytest.mark.parametrize("name", ["app/[id]/setup.cfg", "we?rd/tox.ini", "a{b}/pyproject.toml"])
+def test_a_committed_config_path_that_cannot_be_a_pattern_is_left_out_and_named(
+    origin: Repo, tmp_path: Path, name: str
+) -> None:
+    python_repo(origin, "pyproject.toml", name)
+    out, result = run_init(tmp_path, origin)
+    assert result.problems == []
+    assert name not in acceptance_of(out)["has-reach"]["protected_paths"]
+    assert (
+        f"check has-reach: {name} is left out of the default protected paths because its name "
+        "cannot stand as a pattern; list it in protected_paths to protect it"
+    ) in result.warnings
+    assert prepare(out, origin.root).ready
+
+
+def test_nested_config_files_in_vendored_directories_are_covered_by_one_pattern_each(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(
+        origin,
+        "pyproject.toml",
+        "vendor/a/setup.cfg",
+        "vendor/b/tox.ini",
+        "web/node_modules/c/pyproject.toml",
+        "libs/old/tox.ini",
+    )
+    out, result = run_init(tmp_path, origin)
+    assert result.problems == []
+    protected = acceptance_of(out)["has-reach"]["protected_paths"]
+    assert protected == [
+        *PYTEST_DEFAULTS[:5],
+        "pyproject.toml",
+        "tox.ini",
+        "libs/old/tox.ini",
+        "setup.cfg",
+        "**/vendor/**",
+        "**/node_modules/**",
+    ]
+    assert [w for w in result.warnings if "left out" in w] == []
+
+
+def test_a_go_repo_with_one_script_and_a_task_without_a_language_gets_the_python_defaults(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "go.mod", "main.go", "scripts/gen.py")
+    out, result = run_init(tmp_path, origin)
+    assert result.problems == []
+    assert acceptance_of(out)["has-reach"]["protected_paths"] == PYTEST_DEFAULTS
+    assert result.warnings == [
+        f"check has-reach gave no protected_paths, so init used {', '.join(PYTEST_DEFAULTS)}"
+    ]
