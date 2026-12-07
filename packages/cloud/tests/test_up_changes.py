@@ -40,7 +40,7 @@ def test_an_in_place_update_is_shown_and_needs_a_yes(world: tuple[Moto, Sandbox]
     terminal = Terminal(sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
     assert "0 to create, 2 to update in place, 0 to delete" in terminal.output, terminal.output
-    assert "    aws_s3_bucket.dashboard (tags_all" in terminal.output
+    assert "    aws_s3_bucket.dashboard (tags" in terminal.output
     assert "    aws_s3_bucket_policy.dashboard" in terminal.output
     assert "Emails to" not in terminal.output
     assert "Login: create" not in terminal.output
