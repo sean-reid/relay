@@ -70,6 +70,8 @@ export function publishPanel(panel: PublishPanel): Child[] {
         ),
         h("p", { class: "m" }, "This page updates when the pull request is open."),
       ];
+    case "opened":
+      return [h("p", { class: "blocker", "data-key": "publish-problem" }, view.problem)];
     case "failed":
       return [
         h("p", { class: "blocker", "data-key": "publish-problem" }, view.problem),

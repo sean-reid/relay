@@ -32,6 +32,7 @@ class Kind(StrEnum):
     RUN_FINISHED = "run_finished"
     RUN_FAILED = "run_failed"
     PUBLISH_STUCK = "publish_stuck"
+    PUBLISH_LATE = "publish_late"
     TASK_INFRASTRUCTURE = "task_infrastructure"
     MONTH_LIMIT = "month_limit"
     LOOP_TROUBLE = "loop_trouble"
@@ -74,6 +75,10 @@ def run_key(run_id: Ident, state: RunState) -> Key:
 
 def publish_key(run_id: Ident, requested_at: datetime) -> Key:
     return Key(f"publish/{run_id}/{_seconds(requested_at)}")
+
+
+def late_key(run_id: Ident, attempted_at: datetime) -> Key:
+    return Key(f"late/{run_id}/{_seconds(attempted_at)}")
 
 
 def task_key(run_id: Ident, task_id: Ident, threshold: int) -> Key:
@@ -188,6 +193,13 @@ FORMS = (
         "Publishing a run is stuck",
         "Publishing run {run} in {project} did not go through. Open the run to try again.",
         True,
+    ),
+    Form(
+        Kind.PUBLISH_LATE,
+        "late",
+        "A pull request is open for a run that ended",
+        "Run {run} in {project} ended with a pull request open. Open the run to find it and close it.",
+        False,
     ),
     Form(
         Kind.TASK_INFRASTRUCTURE,
@@ -369,7 +381,7 @@ def _names(
             return (
                 run == run_id and question_id is not None and question_id.startswith(f"{attempt}-")
             )
-        case "publishing" | "publish", [run, _]:
+        case "publishing" | "publish" | "late", [run, _]:
             return run == run_id
         case "run", [run, word]:
             return run == run_id and state is not None and word == state.value.replace("_", "-")

@@ -5,13 +5,20 @@ export type PublishView =
   | { kind: "none" }
   | { kind: "ready" }
   | { kind: "pending"; requestedAt: string }
-  | { kind: "failed"; problem: string; attemptedAt: string | null };
+  | { kind: "failed"; problem: string; attemptedAt: string | null }
+  | { kind: "opened"; problem: string };
+
+/** How a request's problem begins when a pull request was left open on a run that ended. */
+export const OPENED_LATE = "A pull request is open at ";
 
 /** What the State card offers for a run: nothing, the button, the wait, or the failure.
  * A request made at another run version counts as no request. */
 export function publishView(detail: RunDetail): PublishView {
-  if (detail.run.state !== "publishing") return { kind: "none" };
   const request = detail.publish_request;
+  if (detail.run.state !== "publishing") {
+    const problem = request?.problem ?? "";
+    return problem.startsWith(OPENED_LATE) ? { kind: "opened", problem } : { kind: "none" };
+  }
   if (request === null || request.run_version !== detail.run.version) return { kind: "ready" };
   if (request.problem === null) return { kind: "pending", requestedAt: request.requested_at };
   return { kind: "failed", problem: request.problem, attemptedAt: request.attempted_at };
@@ -34,6 +41,8 @@ export function announcement(
       return "Publishing requested.";
     case "failed":
       return `Publishing failed. ${after.problem}`;
+    case "opened":
+      return after.problem;
     case "none":
       if (before.kind === "ready") return null;
       return opened ? "The pull request is open." : "The run is no longer publishing.";

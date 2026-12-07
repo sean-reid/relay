@@ -53,3 +53,8 @@ class Publisher(Protocol):
         It returns its outcome for every failure it can name; only a stop signal escapes.
         """
         ...
+
+    def open_pull(self, run: RunRecord) -> str | None:
+        """The address of the pull request open or merged for the run's candidate, if there is
+        one. Any failure raises."""
+        ...

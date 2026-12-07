@@ -62,6 +62,19 @@ describe("publishView", () => {
     }
   });
 
+  it("shows the pull request left open on a run that ended, with no button", () => {
+    const problem =
+      "A pull request is open at https://github.com/o/r/pull/1, but the run was cancelled before that was recorded; close it.";
+    expect(
+      publishView(detail("cancelled", { problem, attempted_at: "2026-11-27T09:21:00Z" })),
+    ).toEqual({ kind: "opened", problem });
+    expect(
+      publishView(
+        detail("cancelled", { problem: "The branch is taken.", attempted_at: "2026-11-27T09:21:00Z" }),
+      ),
+    ).toEqual({ kind: "none" });
+  });
+
   it("shows a pending request with its time, and no button", () => {
     expect(publishView(detail("publishing", {}))).toEqual({
       kind: "pending",

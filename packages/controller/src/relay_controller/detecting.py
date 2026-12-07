@@ -18,6 +18,7 @@ from relay_controller.messages import (
     Message,
     compose,
     damaged_key,
+    late_key,
     month_key,
     parked_key,
     publish_key,
@@ -27,7 +28,7 @@ from relay_controller.messages import (
     step_key,
     task_key,
 )
-from relay_domain.publishing import PublishRequest
+from relay_domain.publishing import PublishRequest, opened_late
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
@@ -180,6 +181,37 @@ def publish_stuck(
                 project=Ident(project),
                 run_id=Ident(run.run_id),
                 at=request.requested_at,
+            )
+        ]
+    )
+
+
+def publish_late(
+    run: RunRecord, project: str, request: PublishRequest | None, cutover: datetime
+) -> Found:
+    """The run ended without its pull request, and the request records one left open.
+
+    The time compared is when that was recorded. The request's problem is read only to see that
+    it is that record; none of its text reaches the message.
+    """
+    if (
+        not is_terminal(run.state)
+        or run.state in FINISHED
+        or request is None
+        or not opened_late(request)
+        or request.attempted_at is None
+        or request.attempted_at < cutover
+    ):
+        return Found()
+    at = request.attempted_at
+    return _found(
+        [
+            lambda: compose(
+                Kind.PUBLISH_LATE,
+                late_key(Ident(run.run_id), at),
+                project=Ident(project),
+                run_id=Ident(run.run_id),
+                at=at,
             )
         ]
     )

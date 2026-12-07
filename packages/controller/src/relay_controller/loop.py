@@ -36,6 +36,7 @@ from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
 from relay_domain.events import StaleVersionError
+from relay_domain.publishing import late_problem
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
 from relay_domain.work import NOT_HELD, Due, Why, next_work
@@ -410,12 +411,31 @@ class _Loop:
 
     def _step(self, step: Step, run: RunRecord, done: Cycle) -> bool:
         if step is Step.CONTROL:
-            return self.owner.settle(run)
+            return self._settle(run, done)
         if step is Step.CARRY:
             return self._carry(run, done)
         if step is Step.REQUEST:
             return self._request(run)
         return self._publish(run, done)
+
+    def _settle(self, run: RunRecord, done: Cycle) -> bool:
+        """Apply the owner's request. A cancel of a publishing run that has a request first looks
+        for a pull request the run may already have opened, and records it on the request so the
+        owner hears of it; a lookup that fails does not hold the cancel back."""
+        _, view = done.views[run.run_id]
+        request = self.viewer.current_request(run)
+        if run.state is RunState.PUBLISHING and view.wanted is Wanted.CANCELLED and request:
+            try:
+                url = self.publisher.open_pull(run)
+            except Exception as error:
+                self.say(
+                    f"loop: no look for a pull request of {run.run_id} ({type(error).__name__})"
+                )
+            else:
+                if url is not None:
+                    problem = late_problem(url, "the owner asked to cancel the run")
+                    self.backend.records.fail_publish(request, problem, self.clock())
+        return self.owner.settle(run)
 
     def _idle_until(self, run_id: str, now: datetime) -> datetime | None:
         """When an idle run may next be carried; none once it, its tasks, or its questions moved."""

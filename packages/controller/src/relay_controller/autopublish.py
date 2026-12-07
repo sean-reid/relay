@@ -10,8 +10,14 @@ from relay_domain.events import Actor, ActorKind
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_publish.github_app import AppSession, configuration
-from relay_publish.publish import OpenedLateError, PublishError, RefusedError
-from relay_publish.requested import NOTE, hidden_strings, publish_pending
+from relay_publish.publish import (
+    OpenedLateError,
+    PublishError,
+    PullState,
+    RefusedError,
+    branch_name,
+)
+from relay_publish.requested import NOTE, held_session, hidden_strings, publish_pending
 from relay_publish.stack_pulls import head_unseen
 from relay_publish.transport import ApiError
 from relay_store.backend import Backend
@@ -66,6 +72,25 @@ class AutoPublisher:
             return Done(attempt.published.url)
         assert attempt.problem is not None
         return _outcome(attempt.error, attempt.problem)
+
+    def open_pull(self, run: RunRecord) -> str | None:
+        """The address of the pull request open or merged for the run's candidate, if there is one.
+
+        One lookup through the App; any failure raises.
+        """
+        candidate = self._backend.records.candidate(run.run_id)
+        if candidate is None:
+            return None
+        session = held_session(self._sessions, run, configuration(), self._sleep)
+        found = session.find(run.repository, branch_name(run.run_id), run.target_branch)
+        return next(
+            (
+                pull.url
+                for pull in found
+                if pull.head == candidate.head and pull.state is not PullState.CLOSED
+            ),
+            None,
+        )
 
     def close(self) -> None:
         for session in self._sessions.values():

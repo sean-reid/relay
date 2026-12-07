@@ -19,6 +19,7 @@ from relay_controller.messages import (
     compose,
     damaged_key,
     join_link,
+    late_key,
     loop_key,
     month_key,
     publish_key,
@@ -521,3 +522,21 @@ def test_a_key_that_names_other_values_than_the_message_carries_is_refused(
 def test_a_base_with_a_control_or_space_character_is_refused(base: str) -> None:
     with pytest.raises(ValueError, match="https"):
         join_link(base, "/a")
+
+
+def test_the_late_pull_request_message_is_a_fixed_sentence_with_the_runs_link() -> None:
+    message = compose(
+        Kind.PUBLISH_LATE,
+        late_key(RUN, WHEN),
+        project=PROJECT,
+        run_id=RUN,
+        at=WHEN,
+    )
+    assert message.key == f"late/{RUN}/{int(WHEN.timestamp())}"
+    assert message.title == "A pull request is open for a run that ended"
+    assert message.body == (
+        "Run 0194f5a0 in finite-model ended with a pull request open. "
+        "Open the run to find it and close it."
+    )
+    assert message.link == f"/runs/{RUN}"
+    assert not message.urgent
