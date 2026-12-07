@@ -15,9 +15,10 @@ from relay_domain.control import StoreControl
 from relay_domain.events import UtcDatetime
 from relay_domain.held import stored_month
 from relay_domain.lifecycle import AlertKind, Beat, LifecycleRecord, Sleep, Stopped, Why
-from relay_domain.start_request import START_LATE, StartRequest
+from relay_domain.start_request import START_KEPT, START_LATE, StartRequest
 
 BEAT_FRESH = timedelta(minutes=3)
+POWER_OFF_BEATS = timedelta(minutes=10)
 
 
 class WorkerState(StrEnum):
@@ -93,21 +94,23 @@ def worker_status(
 ) -> WorkerStatus:
     """The state `record`, the store `control` and the last `start` request show at `now`.
 
-    A start accepted after the latest beat and the latest sleep is `starting` until a beat newer
-    than it arrives, and `late` once `START_LATE` has passed. Otherwise a beat newer than
-    `BEAT_FRESH` that did not stop is `working` when there is no sleep record or the loop that
-    wrote it started after the sleep: the loop clears the sleep when it starts, so a beat beside
-    a sleep from a loop that began earlier is the beat timer's last write while the machine powers
-    off. With no `working`, a sleep record is `asleep`. With no sleep record, a beat that stopped
-    for idle and is newer than `BEAT_FRESH` is `asleep` for idle, since the loop writes the sleep
-    record just after it; any other beat is `silent`. `control` is None when the store's control
-    cannot be read.
+    A start accepted less than `START_KEPT` ago, after the latest beat and the latest sleep, is
+    `starting` until a beat newer than it arrives, and `late` once `START_LATE` has passed; a
+    request dated the same instant as a beat or a sleep is not newer than it. Otherwise a beat
+    newer than `BEAT_FRESH` that did not stop is `working` when there is no sleep record, when the
+    loop that wrote it started after the sleep, or when it is more than `POWER_OFF_BEATS` after
+    the sleep: the beat timer's last writes while the machine powers off come within a minute or
+    two of the sleep, and a loop that kept running after a sleep it could not take back goes on
+    beating. With no `working`, a sleep record is `asleep`. With no sleep record, a beat that
+    stopped for idle and is newer than `BEAT_FRESH` is `asleep` for idle, since the loop writes
+    the sleep record just after it; any other beat is `silent`. `control` is None when the store's
+    control cannot be read.
     """
     shown = record is not None and record.alert is not None and not record.alert.silent
     alert = _alert(record) if record is not None and shown else None
     beat = None if record is None else record.beat
     sleep = None if record is None else record.sleep
-    if start is not None and _pending(start, beat, sleep):
+    if start is not None and now - start.requested_at < START_KEPT and _pending(start, beat, sleep):
         return WorkerStatus(
             state=WorkerState.STARTING,
             since=start.requested_at,
@@ -118,7 +121,7 @@ def worker_status(
         return WorkerStatus(state=WorkerState.NONE, alert=alert)
     fresh = beat is not None and now - beat.at < BEAT_FRESH
     live = beat is not None and fresh and beat.stopped is None
-    if beat is not None and live and (sleep is None or beat.started_at > sleep.slept_at):
+    if beat is not None and live and (sleep is None or _after(beat, sleep)):
         return WorkerStatus(
             state=WorkerState.WORKING, since=beat.started_at, step=beat.step, alert=alert
         )
@@ -136,6 +139,11 @@ def worker_status(
             state=WorkerState.ASLEEP, since=beat.at, reason=SleepReason.IDLE, alert=alert
         )
     return WorkerStatus(state=WorkerState.SILENT, last_seen=beat.at, alert=alert)
+
+
+def _after(beat: Beat, sleep: Sleep) -> bool:
+    """Whether `beat` is the loop's own after `sleep`, not a last beat of the one that slept."""
+    return beat.started_at > sleep.slept_at or beat.at - sleep.slept_at > POWER_OFF_BEATS
 
 
 def _pending(start: StartRequest, beat: Beat | None, sleep: Sleep | None) -> bool:

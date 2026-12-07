@@ -12,10 +12,11 @@ from relay_domain.base import Contract
 from relay_domain.events import UtcDatetime
 
 START_LATE: Final = timedelta(minutes=20)
+START_KEPT: Final = timedelta(hours=2)
 
 
 class StartRequest(Contract):
-    """EC2 accepted a start at `requested_at`."""
+    """EC2 accepted a start at `requested_at`. It is shown for `START_KEPT` and ignored after."""
 
     schema_version: Literal["1.0"]
     requested_at: UtcDatetime

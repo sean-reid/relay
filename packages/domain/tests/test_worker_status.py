@@ -15,8 +15,14 @@ from relay_domain.lifecycle import (
     Stopped,
     Why,
 )
-from relay_domain.start_request import START_LATE, StartRequest
-from relay_domain.worker_status import SleepReason, WorkerState, WorkerStatus, worker_status
+from relay_domain.start_request import START_KEPT, START_LATE, StartRequest
+from relay_domain.worker_status import (
+    POWER_OFF_BEATS,
+    SleepReason,
+    WorkerState,
+    WorkerStatus,
+    worker_status,
+)
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 
@@ -126,7 +132,7 @@ def test_a_beat_or_sleep_newer_than_the_start_ends_it() -> None:
     assert worker_status(first, None, NOW, requested(60)).state is WorkerState.WORKING
     again = record(beat(100, Stopped.IDLE), sleep(30))
     assert worker_status(again, None, NOW, requested(60)).state is WorkerState.ASLEEP
-    poweroff = record(beat(10, started=3000), sleep(2000))
+    poweroff = record(beat(10, started=3000), sleep(100))
     assert worker_status(poweroff, None, NOW, requested(60)).state is WorkerState.ASLEEP
 
 
@@ -168,3 +174,44 @@ def test_a_sleep_that_left_only_damaged_runs_parked_has_its_own_reason(
         update={"paused": False, "spans": ((ago(3600), ago(1800)),)}
     )
     assert worker_status(record(sleep=asleep), running, NOW).reason is reason
+
+
+def test_a_beat_is_the_loops_own_only_after_it_started_after_the_sleep() -> None:
+    at_sleep = record(beat(10, started=60), sleep(60))
+    assert worker_status(at_sleep, None, NOW).state is WorkerState.ASLEEP
+    after = record(beat(10, started=59), sleep(60))
+    assert worker_status(after, None, NOW).state is WorkerState.WORKING
+
+
+def test_a_beat_ten_minutes_after_the_sleep_is_the_loops_own_and_one_before_that_is_not() -> None:
+    limit = POWER_OFF_BEATS.total_seconds()
+    inside = record(beat(10), sleep(10 + limit))
+    assert worker_status(inside, None, NOW).state is WorkerState.ASLEEP
+    past = record(beat(10), sleep(10 + limit + 1))
+    assert worker_status(past, None, NOW).state is WorkerState.WORKING
+    stopped = record(beat(10, Stopped.IDLE), sleep(10 + limit + 1))
+    assert worker_status(stopped, None, NOW).state is WorkerState.ASLEEP
+
+
+def test_a_start_is_shown_for_two_hours_and_ignored_after() -> None:
+    kept = START_KEPT.total_seconds()
+    old = record(beat(kept + 600, Stopped.IDLE), sleep(kept + 500))
+    assert worker_status(old, None, NOW, requested(kept - 1)).state is WorkerState.STARTING
+    found = worker_status(old, None, NOW, requested(kept))
+    assert found.state is WorkerState.ASLEEP
+
+
+def test_an_old_start_with_no_record_reads_as_it_did_without_one() -> None:
+    kept = START_KEPT.total_seconds()
+    assert worker_status(None, None, NOW, requested(kept)).state is WorkerState.NONE
+    assert worker_status(record(), None, NOW, requested(kept)).state is WorkerState.NONE
+    assert worker_status(None, None, NOW, requested(kept - 1)).state is WorkerState.STARTING
+
+
+def test_a_start_dated_with_a_beat_or_a_sleep_is_not_newer_than_it() -> None:
+    same_beat = record(beat(30, Stopped.IDLE, started=40))
+    assert worker_status(same_beat, None, NOW, requested(30)).state is not WorkerState.STARTING
+    assert worker_status(same_beat, None, NOW, requested(29)).state is WorkerState.STARTING
+    same_sleep = record(sleep=sleep(30))
+    assert worker_status(same_sleep, None, NOW, requested(30)).state is WorkerState.ASLEEP
+    assert worker_status(same_sleep, None, NOW, requested(29)).state is WorkerState.STARTING

@@ -94,7 +94,9 @@ describe("the worker line", () => {
 
   it("does not promise a start for a run that was already there, or one the owner holds", () => {
     const old = [run("running", "2026-12-01T09:00:00Z")];
-    expect(workerLine(sleeping, old, NOW)?.text).not.toContain("starts within");
+    expect(workerLine(sleeping, old, NOW)?.text).toBe(
+      "Worker is asleep. A waiting run has no start time",
+    );
     const fresh = [run("queued", "2026-12-01T11:00:00Z")];
     expect(workerLine({ ...sleeping, reason: "month" }, fresh, NOW)?.text).toBe(
       "Worker is asleep until the month turns",
@@ -131,6 +133,16 @@ describe("the worker line", () => {
     expect(late?.tone).toBe("warn");
     const ahead = workerLine({ ...sleeping, wake_at: "2026-12-01T12:00:01Z" }, null, NOW);
     expect(ahead?.text).toMatch(/^Worker is asleep until /);
+  });
+
+  it("reads a wake time of exactly now as due and one of exactly five minutes ago as overdue", () => {
+    const now = workerLine({ ...sleeping, wake_at: "2026-12-01T12:00:00Z" }, null, NOW);
+    expect(now?.text).toMatch(/^Worker is asleep\. Its start is due at /);
+    const justDue = workerLine({ ...sleeping, wake_at: "2026-12-01T11:55:01Z" }, null, NOW);
+    expect(justDue?.text).toMatch(/^Worker is asleep\. Its start is due at /);
+    const five = workerLine({ ...sleeping, wake_at: "2026-12-01T11:55:00Z" }, null, NOW);
+    expect(five?.text).toMatch(/^Worker is asleep\. Its start at .* is overdue$/);
+    expect(five?.tone).toBe("warn");
   });
 
   it("says the worker is starting, and late once the API says so", () => {

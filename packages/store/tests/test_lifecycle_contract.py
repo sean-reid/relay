@@ -1,5 +1,5 @@
 import pytest
-from lifecycle_fixture import alert_of, at, beat_of, delete, sleep_of
+from lifecycle_fixture import alert_of, at, beat_of, damage_start, delete, sleep_of
 
 from relay_store.errors import LifecycleTimeError
 from relay_store.lifecycle import LifecycleRecords
@@ -194,3 +194,16 @@ def test_a_start_request_and_the_lifecycle_record_leave_each_other_alone(
     assert slept.version == 0
     delete(records)
     assert lifecycle.requested_start() == found
+
+
+@pytest.mark.parametrize("text", ["{not json", "{}", '{"schema_version": "1.0"}', ""])
+def test_a_start_request_that_does_not_load_reads_none_and_is_replaced_by_the_next(
+    records: Records, lifecycle: LifecycleRecords, text: str
+) -> None:
+    lifecycle.start_requested(at(10))
+    damage_start(records, text)
+    assert lifecycle.requested_start() is None
+    lifecycle.start_requested(at(20))
+    found = lifecycle.requested_start()
+    assert found is not None
+    assert found.requested_at == at(20)
