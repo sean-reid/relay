@@ -56,7 +56,7 @@ def work(tmp_path: Path) -> Path:
 
 
 def lookup() -> str:
-    found = re.search(r"^for d in .*; done$", SKILL, re.M)
+    found = re.search(r"^RELAY=\nfor d in .*?^done$", SKILL, re.S | re.M)
     assert found is not None
     return found.group(0)
 
@@ -66,8 +66,26 @@ def link(target: Path, name: Path) -> None:
     name.symlink_to(target)
 
 
-SHELLS = ["sh", "zsh"]
-PLACES = ["home", "project", "project through home", "both", "home from a subdirectory"]
+def fake_checkout(root: Path) -> Path:
+    (root / "skills" / "handoff").mkdir(parents=True)
+    (root / "skills" / "handoff" / "SKILL.md").write_text("x")
+    (root / "packages" / "controller").mkdir(parents=True)
+    return root
+
+
+SHELLS = ["sh", "zsh", "bash"]
+PLACES = [
+    "home",
+    "project",
+    "project through home",
+    "both",
+    "home from a subdirectory",
+    "nothing",
+    "a stale RELAY",
+    "a path with a space",
+    "a copied project folder",
+    "a project without relay's files",
+]
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -80,9 +98,10 @@ def test_a_linked_skill_finds_its_relay_checkout(tmp_path: Path, shell: str, pla
     skill = ROOT / "skills" / "handoff"
     home, project = tmp_path / "home", tmp_path / "project"
     (project / "sub").mkdir(parents=True)
-    other = tmp_path / "other" / "skills" / "handoff"
-    other.mkdir(parents=True)
+    (project / "pyproject.toml").write_text("[project]\n")
+    other = fake_checkout(tmp_path / "other") / "skills" / "handoff"
     ours, theirs = home / ".claude" / "skills" / "handoff", project / ".claude/skills/handoff"
+    wanted: Path | None = ROOT
     if place == "project through home":
         link(skill, ours)
         link(ours, theirs)
@@ -91,19 +110,35 @@ def test_a_linked_skill_finds_its_relay_checkout(tmp_path: Path, shell: str, pla
         link(skill, theirs)
     elif place == "project":
         link(skill, theirs)
+    elif place == "nothing":
+        wanted = None
+    elif place == "a stale RELAY":
+        link(skill, ours)
+    elif place == "a path with a space":
+        spaced = fake_checkout(tmp_path / "my relay")
+        link(spaced / "skills" / "handoff", ours)
+        wanted = spaced
+    elif place == "a copied project folder":
+        theirs.parent.mkdir(parents=True)
+        shutil.copytree(skill, theirs)
+        link(skill, ours)
+    elif place == "a project without relay's files":
+        link(tmp_path / "project", theirs)
+        wanted = None
     else:
         link(skill, ours)
     subprocess.run(["git", "-C", str(project), "init", "-q"], check=True)
     where = project / "sub" if "subdirectory" in place else project
     done = subprocess.run(
-        [shell, "-c", f'{lookup()}; echo "$RELAY"'],
+        [shell, "-c", f'{lookup()}\necho "$RELAY"'],
         cwd=where,
-        env={"HOME": str(home), "PATH": os.environ["PATH"]},
+        env={"HOME": str(home), "PATH": os.environ["PATH"], "RELAY": "/stale/relay"},
         capture_output=True,
         text=True,
         check=True,
     )
-    assert Path(done.stdout.strip()) == ROOT
+    found = done.stdout.strip()
+    assert (Path(found) if found else None) == wanted
 
 
 def steps() -> list[str]:

@@ -3,11 +3,17 @@ name: handoff
 description: Hand a design decided in this conversation to relay, which works it unattended in sandboxes. Writes the handoff, proves each check fails now, shows the owner the confirmation screen, and submits only after an explicit yes.
 ---
 
-Hand a decided design to relay. The commands do the mechanical parts. You do the judgment: the task split, the brief, the checks, the tier, and the owner's yes. The owner is the person you are talking to. `agentctl` and `relay-controller` come with relay. When they are not on the PATH, find the relay checkout through this skill's own folder, which links into it from the project's `.claude/skills` or from `~/.claude/skills`, and put `uv run --project $RELAY` before every command below, the printed submit command included:
+Hand a decided design to relay. The commands do the mechanical parts. You do the judgment: the task split, the brief, the checks, the tier, and the owner's yes. The owner is the person you are talking to. `agentctl` and `relay-controller` come with relay. When they are not on the PATH, find the relay checkout through this skill's own folder, which links into it from the project's `.claude/skills` or from `~/.claude/skills`, and put `uv run --project "$RELAY"` before every command below, the printed submit command included:
 
 ```
-for d in "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/skills/handoff" ~/.claude/skills/handoff; do [ -e "$d" ] && RELAY=$(cd "$(readlink -f "$d")/../.." && pwd) && break; done
+RELAY=
+for d in "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/skills/handoff" ~/.claude/skills/handoff; do
+  r=$(cd "$(readlink -f "$d")/../.." 2>/dev/null && pwd)
+  if [ -f "$r/skills/handoff/SKILL.md" ] && [ -d "$r/packages/controller" ]; then RELAY=$r; break; fi
+done
 ```
+
+If RELAY is empty, stop and ask the owner where relay is.
 
 Always pass `--repo`: it must be the top of a checkout whose origin is the repository the handoff names, and prepare refuses any other before it writes anything.
 
@@ -45,7 +51,7 @@ Steps:
    relay-controller prove $WORK/handoff --json > $WORK/proof.json
    ```
 
-   Each check runs in the image of its environment, as a worker runs it, so Docker must be running; the first run builds the images. Without Docker, prove exits 4 and says so. Only then pass `--runner local` to both commands, which runs the checks on this machine with its own tools, and the table says so.
+   Each command check runs in the image of its environment, as a worker runs it, so Docker must be running (a Lean-only handoff needs none); the first run builds the images. Without Docker, prove exits 4 and says so. Only then pass `--runner local` to both commands, which runs the checks on this machine with its own tools, and the table says so.
 
    Read the table. Exit 0 and a closing line of `every check fails as a check` is the goal; a handoff with Lean checks closes with how many were not executed (see Lean proof handoffs). Fix every `unproven` and `wrong_reason` line. Weak is allowed; tell the owner which task is weak and why.
 10. Scope. The tier is small unless the owner chose another. Leave `--chosen-by` off when you used small by default. When the owner named the tier of one task, pass `--chosen-by TASK=owner` for that task; a bare `--chosen-by owner` claims every task.
