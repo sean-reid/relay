@@ -67,15 +67,23 @@ def in_flight(output: str) -> set[str]:
 
 
 def wait_until_only_the_held_create_can_be_cut(
-    terminal: Terminal, address: str, seconds: float = 300
+    terminal: Terminal, address: str, seconds: float = 300, quiet: float = 4.0
 ) -> None:
-    """A quick create cut before its id is saved leaves a resource OpenTofu never recorded, so the
-    cut waits until the creates that remain are the held one and the two long waits, which have an
-    id and are only polling."""
+    """A quick create cut before its id is saved leaves a resource OpenTofu never recorded, which
+    the next run cannot tell from a new one. So the cut waits until the creates in flight are the
+    held one and the two long waits, which have an id and are only polling, and until nothing has
+    started for a few seconds, since a create that is queued behind OpenTofu's limit of ten at a
+    time starts the moment one finishes."""
     deadline = time.monotonic() + seconds
+    last, changed = "", time.monotonic()
     while True:
+        started = terminal.output.partition("Applying the plan.")[2]
+        if started != last:
+            last, changed = started, time.monotonic()
         others = {a for a in in_flight(terminal.output) if a != address}
-        if not [a for a in others if not a.startswith(SLOW_WAITS)]:
+        if not [a for a in others if not a.startswith(SLOW_WAITS)] and (
+            time.monotonic() - changed >= quiet
+        ):
             return
         assert time.monotonic() < deadline, terminal.output[-2000:]
         terminal._read(0.2)
