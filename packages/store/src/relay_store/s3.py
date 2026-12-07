@@ -10,7 +10,9 @@ import hashlib
 import logging
 import os
 import tempfile
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -119,6 +121,32 @@ class S3Inputs:
         self.deadline = deadline
         self._objects = S3Objects(bucket, client, deadline)
         self._swept: float | None = None
+        self._kept = 0
+        self._verified: OrderedDict[tuple[str, str], BundleIndex | RunManifest] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def keep_verified(self, limit: int) -> None:
+        """Remember up to `limit` verified indexes and manifests, by content hash. Both are
+        immutable values, so a later read of the same revision is not made again."""
+        self._kept = limit
+
+    def _remembered[T: BundleIndex | RunManifest](
+        self, kind: str, content_sha256: str, read: Callable[[], T]
+    ) -> T:
+        if not self._kept:
+            return read()
+        key = (kind, content_sha256)
+        with self._lock:
+            held = self._verified.get(key)
+            if held is not None:
+                self._verified.move_to_end(key)
+                return held  # type: ignore[return-value]
+        value = read()
+        with self._lock:
+            self._verified[key] = value
+            while len(self._verified) > self._kept:
+                self._verified.popitem(last=False)
+        return value
 
     @_bounded
     def open_upload(self, index: BundleIndex) -> str:
@@ -258,6 +286,9 @@ class S3Inputs:
 
     @_bounded
     def index(self, content_sha256: str) -> BundleIndex:
+        return self._remembered("index", content_sha256, lambda: self._read_index(content_sha256))
+
+    def _read_index(self, content_sha256: str) -> BundleIndex:
         require_hash(content_sha256)
         data = self._objects.read(inputs_prefix(content_sha256) + INDEX_FILE)
         if data is None:
@@ -269,6 +300,11 @@ class S3Inputs:
 
     @_bounded
     def manifest(self, content_sha256: str) -> RunManifest:
+        return self._remembered(
+            "manifest", content_sha256, lambda: self._read_manifest(content_sha256)
+        )
+
+    def _read_manifest(self, content_sha256: str) -> RunManifest:
         index = self.index(content_sha256)
         manifest = load_record(
             RunManifest,

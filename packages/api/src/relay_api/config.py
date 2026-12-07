@@ -17,11 +17,13 @@ from relay_api.nudge import make_nudge
 from relay_domain.money import Usd
 from relay_store.backend import WORK, open_backend
 from relay_store.clients import Limits
+from relay_store.s3 import S3Inputs
 
 # One store call ends within attempts x (connect + read) = 2 x (1 + 3) = 8 s, plus backoff, so a
 # request budget of 18 s and one call in flight past it end inside the function's 29.
 API_LIMITS = Limits(connect=1, read=3, attempts=2)
 MONTH_LIMIT = "RELAY_MONTH_LIMIT_USD"
+INPUTS_KEPT = 64
 LOG = logging.getLogger("relay_api")
 
 
@@ -42,7 +44,8 @@ def month_limit(environ: Mapping[str, str]) -> str | None:
 
 def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.environ) -> FastAPI:
     """The app over DynamoDB and the S3 buckets named by RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and
-    RELAY_EVIDENCE_BUCKET. The function reads evidence and never writes it or probes the bucket.
+    RELAY_EVIDENCE_BUCKET. The function reads evidence and never writes it or probes the bucket;
+    it keeps a digest of each object in the table.
 
     The input cache goes under
     RELAY_WORK, by default a directory in the temp directory, the one place a Lambda function
@@ -58,6 +61,8 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         limit = None
     work = environ.get(WORK) or str(Path(tempfile.gettempdir()) / "relay-api")
     backend = open_backend(None, {**environ, WORK: work}, API_LIMITS)
+    if isinstance(backend.inputs, S3Inputs):
+        backend.inputs.keep_verified(INPUTS_KEPT)
     return create_app(
         backend.records,
         backend.inputs,
@@ -69,4 +74,5 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         month_limit_usd=limit,
         nudge=make_nudge(environ),
         advisor=make_advisor(environ),
+        digested=backend.digested,
     )

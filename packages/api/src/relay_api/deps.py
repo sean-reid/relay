@@ -11,6 +11,7 @@ from relay_api.guard import PRINCIPAL
 from relay_api.nudge import Nudge, nothing
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
+from relay_store.evidence_digest import DigestedEvidence
 from relay_store.lifecycle import LifecycleRecords
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
@@ -28,6 +29,7 @@ class Services:
     month_limit_usd: str | None = None
     nudge: Nudge = nothing
     advisor: Advisor | None = None
+    digested: DigestedEvidence | None = None
 
 
 def services(request: Request) -> Services:

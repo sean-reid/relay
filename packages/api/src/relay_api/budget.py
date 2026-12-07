@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, NamedTuple
 
 from fastapi import APIRouter, Query
 from pydantic import ValidationError
@@ -13,7 +13,8 @@ from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.states import AttemptState
 from relay_store.errors import StoreError, StoreUnavailableError, UnknownRunError
-from relay_store.evidence import FAILED, UNAVAILABLE, reading
+from relay_store.evidence import FAILED, UNAVAILABLE, Found, reading
+from relay_store.evidence_digest import Seen
 
 router = APIRouter()
 Month = Annotated[str | None, Query(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")]
@@ -27,13 +28,24 @@ def usd(nanos: int) -> str:
     return format_usd(from_nanos(nanos))
 
 
+class Spend(NamedTuple):
+    """What one usable evidence record adds to a total."""
+
+    run_id: str
+    task_id: str
+    attempt_id: str
+    model: str
+    ledger_nanos: int
+    held_nanos: int
+
+
 class _Sum:
     def __init__(self) -> None:
         self.settled = 0
         self.held = 0
         self.attempts = 0
 
-    def add(self, item: Evidence) -> None:
+    def add(self, item: Spend) -> None:
         self.settled += item.ledger_nanos
         self.held += item.held_nanos
         self.attempts += 1
@@ -49,35 +61,69 @@ class _Sum:
         return (-self.settled, -self.held)
 
 
-def counted(stores: Services, month: str, now: str) -> tuple[list[Evidence], int]:
+def counted(stores: Services, month: str, now: str) -> tuple[list[Spend], int]:
     """The month's usable records and the number that could not be used.
 
     Evidence that could not be read right now raises, so a total never goes out with spend
     missing. A record with no month counts toward the current month only, as it does for the
     worker's limit.
     """
-    items: list[Evidence] = []
+    items: list[Spend] = []
     unusable = 0
-    with reading(stores.evidence.read_every()) as every:
+    source = stores.evidence.read_every() if stores.digested is None else stores.digested.read()
+    with reading(source) as every:
         for found in every:
-            if found.data is None:
-                if found.reason == UNAVAILABLE:
-                    raise StoreUnavailableError("some evidence could not be read")
-                if found.reason == FAILED:
-                    raise StoreError("some evidence could not be read")
-                unusable += 1
+            if isinstance(found, Seen):
+                if not found.meter.ok:
+                    unusable += 1
+                elif found.meter.counts_toward(month, unstamped=month == now):
+                    shown = found.meter.shown
+                    items.append(
+                        Spend(
+                            found.run_id,
+                            found.task_id,
+                            found.attempt_id,
+                            str(shown.model),
+                            found.meter.ledger or 0,
+                            found.meter.held or 0,
+                        )
+                    )
                 continue
-            try:
-                item = Evidence.model_validate(found.data)
-            except ValidationError:
+            spend = _spend(found, month, now)
+            if spend is None:
                 unusable += 1
-                continue
-            if item.counts_toward(month, unstamped=month == now):
-                items.append(item)
+            elif spend:
+                items.append(spend[0])
     return items, unusable
 
 
-def _accepted(stores: Services, items: list[Evidence]) -> int:
+def _spend(found: Found, month: str, now: str) -> tuple[Spend] | tuple[()] | None:
+    """The record `found` adds, none when it is in another month, None when it is unusable."""
+    if found.data is None:
+        if found.reason == UNAVAILABLE:
+            raise StoreUnavailableError("some evidence could not be read")
+        if found.reason == FAILED:
+            raise StoreError("some evidence could not be read")
+        return None
+    try:
+        item = Evidence.model_validate(found.data)
+    except ValidationError:
+        return None
+    if not item.counts_toward(month, unstamped=month == now):
+        return ()
+    return (
+        Spend(
+            item.run_id,
+            item.task_id,
+            item.attempt_id,
+            item.model,
+            item.ledger_nanos,
+            item.held_nanos,
+        ),
+    )
+
+
+def _accepted(stores: Services, items: list[Spend]) -> int:
     tasks: dict[str, set[str]] = defaultdict(set)
     for item in items:
         tasks[item.run_id].add(item.task_id)

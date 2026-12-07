@@ -28,6 +28,7 @@ pytestmark = pytest.mark.docker
 
 SIZE = 30
 EXTRA = DAMAGED_OBJECTS * len(DAMAGED_RUNS)
+DAMAGED_OBJECTS_UNFILED = 2
 REPEATS = 3
 DYNAMODB_SECONDS = 0.005
 S3_SECONDS = 0.020
@@ -41,6 +42,7 @@ def routes(ids: list[str]) -> dict[str, str]:
     return {
         "GET /runs": "/runs",
         "GET /runs/{id}": f"/runs/{mid}",
+        "GET /runs/{id}/report": f"/runs/{mid}/report",
         "GET /runs/{id}/events": f"/runs/{mid}/events",
         "GET /questions": "/questions",
         "GET /budget": "/budget",
@@ -114,19 +116,27 @@ def table(title: str, small: Found, large: Found) -> str:
     return f"{title} (* is past the {REQUEST_SECONDS:.0f} s request budget)\n" + "\n".join(rows)
 
 
-def check_calls(runs: int, found: Found) -> None:
+def check_calls(runs: int, found: Found, digests: bool = True) -> None:
     """Store calls by route for a store of `runs` runs: a read per run and one per attempt at most,
     never a read per task or per run for the same data twice."""
     calls = {label: (line["ddb_calls"], line["s3_calls"]) for label, (_, line) in found.items()}
     attempts = runs * ATTEMPTS_PER_RUN
     assert calls["GET /budget"][0] <= 2 * runs + 5, calls
     assert calls["GET /budget"][1] <= attempts + EXTRA + 5, calls
+    if digests:
+        unfiled = DAMAGED_OBJECTS_UNFILED * len(DAMAGED_RUNS)
+        assert calls["GET /budget"][1] == 1 + attempts // 1000 + unfiled, calls
     assert calls["GET /decisions"][0] <= 4 * runs + 5, calls
     assert calls["GET /decisions"][1] <= attempts + runs + EXTRA + 10, calls
     assert calls["GET /questions"][0] <= 4, calls
     assert calls["GET /runs"][0] <= 4, calls
     assert calls["GET /runs/{id}"][0] <= 30, calls
     assert calls["GET /runs/{id}"][1] <= ATTEMPTS_PER_RUN + 10, calls
+    if digests:
+        unfiled = DAMAGED_OBJECTS_UNFILED
+        assert calls["GET /runs/{id}"][1] == 1 + unfiled, calls
+        assert calls["GET /runs/{id}/report"][1] == 1 + unfiled, calls
+        assert calls["GET /runs/{id}/report"][0] <= calls["GET /runs/{id}"][0] + 4, calls
 
 
 def test_the_read_routes_make_few_calls_for_the_size_of_the_store(
@@ -134,7 +144,10 @@ def test_the_read_routes_make_few_calls_for_the_size_of_the_store(
 ) -> None:
     watch(cloud.records.client, "dynamodb")  # type: ignore[attr-defined]
     lines: list[str] = []
-    with serve(make_app(cloud, idp, request_seconds=UNBOUNDED, log_line=lines.append)) as api:
+    digests = os.environ.get("RELAY_PERF_DIGESTS") != "0"
+    cloud.inputs.keep_verified(64 if digests else 0)  # type: ignore[attr-defined]
+    app = make_app(cloud, idp, request_seconds=UNBOUNDED, log_line=lines.append, digests=digests)
+    with serve(app) as api:
         paths = routes(seed(cloud, SIZE))
         small = measure(api, idp, lines, paths)
         slow = os.environ.get("RELAY_PERF_LATENCY")
@@ -150,5 +163,5 @@ def test_the_read_routes_make_few_calls_for_the_size_of_the_store(
     print("\n" + table(f"{SIZE} runs, then {2 * SIZE}", small, large))
     if slow:
         print(table("with 5 ms per DynamoDB call and 20 ms per S3 call", small_slow, large_slow))
-    check_calls(SIZE, small)
-    check_calls(2 * SIZE, large)
+    check_calls(SIZE, small, digests)
+    check_calls(2 * SIZE, large, digests)

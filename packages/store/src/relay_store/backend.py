@@ -18,6 +18,7 @@ from relay_store.dynamo_outbox import DynamoOutbox
 from relay_store.dynamo_stack import DynamoStack
 from relay_store.errors import StoreError
 from relay_store.evidence import EvidenceStore, FileEvidence
+from relay_store.evidence_digest import DigestedEvidence, DynamoDigests
 from relay_store.evidence_s3 import S3Evidence
 from relay_store.inputs import Inputs
 from relay_store.lifecycle import LifecycleRecords
@@ -54,6 +55,7 @@ class Backend:
     outbox: OutboxRecords
     loop_lock: LoopLock
     lifecycle: LifecycleRecords
+    digested: DigestedEvidence | None = None
 
 
 def file_backend(root: Path) -> Backend:
@@ -99,6 +101,7 @@ def cloud_backend(
         DynamoOutbox(records),
         DynamoLoopLock(records),
         DynamoLifecycle(records),
+        DigestedEvidence(evidence, DynamoDigests(table, records.client)),
     )
 
 

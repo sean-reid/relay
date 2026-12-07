@@ -1,0 +1,468 @@
+{
+ "format": 1,
+ "results": {
+  "ordinary": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "provisional": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 0,
+   "held": 2000,
+   "provisional": true,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "other detail": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "no figures": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": null,
+   "held": 0,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": null
+   }
+  },
+  "no held": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 0,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "no ledger": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": null,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "no month": {
+   "ok": true,
+   "month": null,
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "refused: no model": {
+   "ok": false,
+   "month": null,
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": null,
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "refused: no outcome": {
+   "ok": false,
+   "month": null,
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "refused: extra key": {
+   "ok": false,
+   "month": null,
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "refused: negative ledger": {
+   "ok": false,
+   "month": null,
+   "ledger": null,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "refused: float held": {
+   "ok": false,
+   "month": null,
+   "ledger": 1500,
+   "held": null,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "bool ledger": {
+   "ok": false,
+   "month": null,
+   "ledger": null,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "bool turns": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": null,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "string turns": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": null,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "negative requests": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": null,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "null effort": {
+   "ok": false,
+   "month": null,
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": null,
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "numeric model": {
+   "ok": false,
+   "month": null,
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": null,
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "string subject": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": null,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "bad cost": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": null
+   }
+  },
+  "long cost": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": null
+   }
+  },
+  "cost at its limit": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "999999999999999.999999999999"
+   }
+  },
+  "text at its limit": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "text past its limit": null,
+  "month at its limit": {
+   "ok": true,
+   "month": "2026-11-30T23:59",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "month past its limit": null,
+  "count at its limit": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 9223372036854775807,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "count past its limit": null,
+  "nanos at its limit": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 9223372036854775807,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "nanos past its limit": null,
+  "zero everything": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 0,
+   "held": 0,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 0,
+    "requests": 0,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  }
+ }
+}
