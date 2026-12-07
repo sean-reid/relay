@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { defineConfig, type Plugin } from "vitest/config";
 
 function files(directory: string): string[] {
@@ -20,7 +20,7 @@ function versionedWorker(): Plugin {
       const worker = join(dist, "sw.js");
       const hash = createHash("sha256");
       for (const file of files(dist).sort()) {
-        if (file !== worker) hash.update(file).update(readFileSync(file));
+        if (file !== worker) hash.update(relative(dist, file)).update(readFileSync(file));
       }
       const source = readFileSync(worker, "utf8");
       writeFileSync(worker, source.replace("__BUILD_ID__", hash.digest("hex").slice(0, 12)));
