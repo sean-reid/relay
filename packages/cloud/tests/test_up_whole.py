@@ -37,11 +37,13 @@ ARGS = [
     "5",
 ]
 STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
-HELD = {
-    "dynamodb:UpdateContinuousBackups": "aws_dynamodb_table.",
-    "lambda:GetFunction": "aws_lambda_function.",
-    "cognito-idp:SetUserPoolMfaConfig": "aws_cognito_user_pool.",
-    "s3:ListTagsForResource": "aws_s3_bucket.",
+CUTS = {
+    "table, pool and buckets": {
+        "dynamodb:UpdateContinuousBackups": "aws_dynamodb_table.",
+        "cognito-idp:SetUserPoolMfaConfig": "aws_cognito_user_pool.",
+        "s3:ListTagsForResource": "aws_s3_bucket.",
+    },
+    "function": {"lambda:GetFunction": "aws_lambda_function."},
 }
 SUFFIX = re.compile(r"-[0-9a-f]{8}$")
 
@@ -133,37 +135,34 @@ def platform_state(moto: Moto) -> str:
     return str(body["Body"].read().decode())
 
 
+@pytest.mark.parametrize("which", list(CUTS))
 def test_what_a_cut_leaves_unapplied_is_applied_when_the_resource_is_finished(
-    world: tuple[Moto, Sandbox], clean: dict[str, Any]
+    world: tuple[Moto, Sandbox], clean: dict[str, Any], which: str
 ) -> None:
     moto, sandbox = world
+    held = CUTS[which]
     terminal = Terminal(sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
-    for action in HELD:
+    for action in held:
         if not action.startswith("s3:"):
             moto.hold(action)
     terminal.send("yes")
     terminal.wait_for("Applying the plan.")
-    moto.hold("s3:ListTagsForResource")
-    for action in HELD:
+    for action in held:
+        moto.hold(action)
+    for action in held:
         moto.wait_held(action)
-    wait_until_only_held_creates_remain(terminal, tuple(HELD.values()))
+    wait_until_only_held_creates_remain(terminal, tuple(held.values()))
     terminal.send("\x03")
     terminal.wait_for("letting it finish first")
     terminal.send("\x03")
     terminal.wait_for("Stopping OpenTofu now")
     cut = terminal.finish()
-    for action in HELD:
+    for action in held:
         moto.release(action)
     assert cut.code == 130, cut.output[-3000:]
-    left = states.tainted(platform_state(moto))
-    cut_kinds = {a.split(".")[0] for a in left}
-    assert cut_kinds >= {
-        "aws_dynamodb_table",
-        "aws_lambda_function",
-        "aws_cognito_user_pool",
-        "aws_s3_bucket",
-    }, left
+    cut_kinds = {a.split(".")[0] + "." for a in states.tainted(platform_state(moto))}
+    assert cut_kinds >= set(held.values()), cut_kinds
     time.sleep(1)
 
     resumed = Terminal(sandbox, ARGS)
