@@ -125,23 +125,6 @@ def hidden_strings(
     return held if config.function else ((str(config.key_file), "the key file"), *held)
 
 
-def held_session(
-    sessions: MutableMapping[str, AppSession],
-    run: RunRecord,
-    config: AppConfig,
-    sleep: Callable[[float], None] = time.sleep,
-    invoke: Invoke | None = None,
-) -> AppSession:
-    """The session kept for the run's repository, or for the run when a function issues tokens."""
-    key = run.run_id if config.function else run.repository
-    session = sessions.get(key)
-    if session is None:
-        session = sessions[key] = AppSession(
-            run.repository, config, sleep, run_id=run.run_id, invoke=invoke
-        )
-    return session
-
-
 def publish_pending(
     backend: Backend,
     run: RunRecord,
@@ -165,7 +148,11 @@ def publish_pending(
     run when a token function issues the tokens, `invoke` standing in for the call to it.
     """
     key = run.run_id if config.function else run.repository
-    session = held_session(sessions, run, config, sleep, invoke)
+    session = sessions.get(key)
+    if session is None:
+        session = sessions[key] = AppSession(
+            run.repository, config, sleep, run_id=run.run_id, invoke=invoke
+        )
     try:
         done = publish_as_app(backend, run, actor, clock(), remote, note, config, session=session)
     except Exception as error:

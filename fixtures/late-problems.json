@@ -1,0 +1,13 @@
+{
+  "prefixes": [
+    "A pull request is open at ",
+    "A pull request was merged at ",
+    "I couldn't check GitHub for a pull request of this run."
+  ],
+  "problems": [
+    "A pull request is open at https://github.com/OWNER/REPO/pull/7, but the run was cancelled before that was recorded; close it",
+    "A pull request is open at https://github.com/OWNER/REPO/pull/7, but the owner asked to cancel the run before that was recorded; close it",
+    "A pull request was merged at https://github.com/OWNER/REPO/pull/7, but the run was cancelled before that was recorded",
+    "I couldn't check GitHub for a pull request of this run. If one is open from branch relay/run-0194f5a0, close it."
+  ]
+}

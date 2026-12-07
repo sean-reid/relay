@@ -14,6 +14,7 @@ from records_fixture import (
     submit_run,
 )
 from relay_domain.events import IllegalTransitionError, StaleVersionError
+from relay_domain.publishing import late_problem, unchecked_problem
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
@@ -368,3 +369,27 @@ def test_a_page_of_more_than_a_hundred_runs_is_read_whole(records: Records, bund
     assert {run_id: found[run_id].attempts for run_id in found} == {
         run_id: number for number, run_id in enumerate(ids) if number % 3
     }
+
+
+def test_a_late_problem_replaces_a_failed_one_and_another_problem_does_not(
+    records: Records, run_id: str
+) -> None:
+    run = publishing(records, run_id)
+    first = records.fail_publish(
+        records.request_publish(run, OWNER, T0).request, "The branch is taken.", T0
+    )
+    again = records.fail_publish(first, "Something else.", T0 + timedelta(minutes=1))
+    assert again == first
+    for index, problem in enumerate(
+        (
+            late_problem("https://github.com/o/r/pull/1", "the run was cancelled"),
+            late_problem("https://github.com/o/r/pull/1", "the run was cancelled", merged=True),
+            unchecked_problem("relay/run-1"),
+        )
+    ):
+        held = records.publish_request(run_id)
+        assert held is not None
+        later = T0 + timedelta(minutes=2 + index)
+        written = records.fail_publish(held, problem, later)
+        assert (written.problem, written.attempted_at) == (problem, later)
+        assert records.publish_request(run_id) == written

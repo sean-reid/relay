@@ -598,3 +598,17 @@ def test_a_pause_while_the_pull_request_opens_leaves_it_to_be_recorded_by_the_ne
     assert store.run(machine.carried).state is RunState.COMPLETED_WITH_PR
     assert said[0].endswith(pull["html_url"])
     assert len(machine.github.pulls) == 1
+
+
+def test_a_damaged_request_of_the_owner_with_the_pull_request_open_gives_its_address(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened_but_not_recorded(machine, monkeypatch)
+    control = machine.store.root / "runs" / machine.carried / "control.json"
+    control.write_text("not json")
+    failed, said, _ = go(machine)
+    assert failed
+    url = machine.github.pulls[0]["html_url"]
+    assert f"The pull request at {url} is open, but the owner's request for this run" in said[0]
+    assert "no pull request was opened" not in said[0]
+    assert len(machine.github.pulls) == 1

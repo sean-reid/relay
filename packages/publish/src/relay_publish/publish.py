@@ -323,7 +323,9 @@ def publish(
         )
     except StaleVersionError:
         if (ended := _ended(records, run)) is not None:
-            raise OpenedLateError(late_problem(url, f"the run was {ended.value}")) from None
+            merged = mine is not None and mine.state is PullState.MERGED
+            what = f"the run was {ended.value}"
+            raise OpenedLateError(late_problem(url, what, merged)) from None
         raise
     if problem := refresh(records, evidence, run.run_id):
         print(f"run {run.run_id}: the summary was not saved ({problem})", file=sys.stderr)
@@ -351,7 +353,10 @@ def _unmoved(
             wanted = control.control(run.run_id)
         except DamagedControlError:
             raise PublishError(
-                "the owner's request for this run cannot be read, so no pull request was opened"
+                f"The pull request at {open_at} is open, but the owner's request for this run "
+                "cannot be read, so it was not recorded"
+                if open_at
+                else "The owner's request for this run cannot be read, so no pull request was opened"
             ) from None
         cancelling = wanted is not None and wanted.wanted is Wanted.CANCELLED
     if open_at is not None and (ended is not None or cancelling):
