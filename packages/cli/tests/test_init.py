@@ -674,6 +674,29 @@ def test_a_regression_guard_is_written_only_when_the_spec_sets_it(
     assert prepare(out, origin.root).ready
 
 
+def test_feedback_shows_output_is_written_only_when_the_spec_sets_it(
+    origin: Repo, tmp_path: Path
+) -> None:
+    hidden = tmp_path / "spec" / "hidden"
+    hidden.mkdir(parents=True)
+    (hidden / "check.sh").write_text("exit 1\n")
+    check = {
+        "id": "held",
+        "argv": ["sh", "check.sh"],
+        "timeout_seconds": 30,
+        "held_out": "hidden",
+        "feedback_pattern": "case-[0-9]+",
+    }
+    shown = check | {"id": "shown", "argv": ["sh", "check.sh"], "feedback_shows_output": True}
+    out, result = run_init(
+        tmp_path, origin, tasks=[task(checks=["held", "shown"])], checks=[dict(check), shown]
+    )
+    assert result.problems == []
+    written = {c["id"]: c for c in json.loads((out / "acceptance.json").read_text())["checks"]}
+    assert "feedback_shows_output" not in written["held"]
+    assert written["shown"]["feedback_shows_output"] is True
+
+
 def test_a_task_of_only_regression_guards_is_refused_by_init_and_by_prepare(
     origin: Repo, tmp_path: Path
 ) -> None:

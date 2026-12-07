@@ -81,6 +81,15 @@ class CheckSpec(Contract):
     protected_paths: tuple[RelativeGlob, ...] | None = None
     held_out: RelativePath | None = None
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
+    feedback_shows_output: bool = Field(
+        default=False,
+        description=(
+            "Show the text the feedback pattern matches to the worker when no declared test "
+            "name can be read from the held-out files; declared names win when they can be "
+            "read. The worker's code can print the held-out files in the pattern's shape, "
+            "so this leaks them."
+        ),
+    )
     regression_guard: bool = False
 
     @model_validator(mode="after")
@@ -93,6 +102,8 @@ class CheckSpec(Contract):
             raise ValueError(f"check {self.id}: unknown check kind {self.kind}")
         if self.feedback_pattern is not None and self.held_out is None:
             raise ValueError(f"check {self.id}: a feedback pattern needs held-out files")
+        if self.feedback_shows_output and self.feedback_pattern is None:
+            raise ValueError(f"check {self.id}: feedback_shows_output needs a feedback pattern")
         if self.feedback_pattern is not None:
             try:
                 re.compile(self.feedback_pattern)

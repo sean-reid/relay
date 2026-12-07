@@ -54,6 +54,12 @@
           "default": null,
           "title": "Feedback Pattern"
         },
+        "feedback_shows_output": {
+          "default": false,
+          "description": "Show the text a feedback pattern matches to the worker when no declared test name can be read from the held-out files; declared names are shown instead whenever they can be read. The worker's code can print the held-out files in the pattern's shape, so this leaks them.",
+          "title": "Feedback Shows Output",
+          "type": "boolean"
+        },
         "held_out": {
           "anyOf": [
             {
