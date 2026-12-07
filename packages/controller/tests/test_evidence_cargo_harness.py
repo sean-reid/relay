@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from check_support import definition
 
+from relay_controller.cargo_harness import MAX_MANIFEST_BYTES, harness_off
 from relay_controller.evidence import incomplete
-from relay_controller.evidence_cargo import MAX_MANIFEST_BYTES, harness_off
 from relay_controller.evidence_cargo import incomplete as report_incomplete
 from relay_domain.environments import RUST
 

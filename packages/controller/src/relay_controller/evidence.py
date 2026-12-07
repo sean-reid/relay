@@ -15,6 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from relay_controller import evidence_cargo, evidence_go, evidence_node, evidence_pytest
+from relay_controller.cargo_harness import harness_off
 from relay_controller.ran_tests import read_log
 from relay_controller.runners import Runner, invocation
 from relay_domain.acceptance import CheckDefinition
@@ -81,7 +82,7 @@ def incomplete(
             text = _text(again(definition.model_copy(update={"argv": argv})))
         return None if text is None else evidence_go.incomplete(text)
     if found.runner is Runner.CARGO:
-        exempt = evidence_cargo.harness_off(tree, definition.protected_paths)
+        exempt = harness_off(tree, definition.protected_paths)
         if not evidence_cargo.known(found.args) or exempt is None:
             return None
         text = _text(read_log(log))

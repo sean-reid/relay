@@ -1,0 +1,30 @@
+   Compiling m v0.1.0 (/work/vendor/m)
+   Compiling a v0.1.0 (/work/crates/a)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.65s
+     Running unittests src/lib.rs (/tmp/target/debug/build/a/7aecca6d97f392a0/out/a-7aecca6d97f392a0)
+
+running 1 test
+test unit ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/tmp/target/debug/build/m/5cf6246436a7fd25/out/m-5cf6246436a7fd25)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/h.rs (/tmp/target/debug/build/m/d029bea33c659aa4/out/h-d029bea33c659aa4)
+vendored harness
+   Doc-tests a
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests m
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
