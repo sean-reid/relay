@@ -190,3 +190,60 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
     submit = outputs[-1].rstrip().splitlines()[-1].strip()
     assert submit.startswith("agentctl submit ")
     assert re.fullmatch(r"run [0-9a-f-]{36}  queued", run(submit).strip())
+
+
+FOLDER = ROOT / "skills" / "handoff"
+SIDE_FILES = sorted(p.name for p in FOLDER.glob("*.md") if p.name != "SKILL.md")
+TABLE = re.findall(r"^\| `([^`]+)` \|", SKILL, re.M)
+STEPS = SKILL.split("\nSteps:\n")[1].split("\nSpec shape:\n")[0]
+
+
+def test_every_side_file_is_in_the_table_and_a_step_and_exists() -> None:
+    assert SIDE_FILES
+    assert sorted(TABLE) == SIDE_FILES
+    for name in SIDE_FILES:
+        assert name in STEPS, f"{name} is in no step"
+        assert (FOLDER / name).is_file()
+    for name in re.findall(r"\b[a-z]+\.md\b", SKILL):
+        assert name in {"SKILL.md", "brief.md", "preflight.md", *SIDE_FILES}, name
+
+
+def test_no_side_file_names_another() -> None:
+    names = ["SKILL.md", *SIDE_FILES]
+    for name in SIDE_FILES:
+        text = (FOLDER / name).read_text()
+        assert [other for other in names if other in text] == []
+
+
+RULES = [
+    "If RELAY is empty, stop and ask the owner where relay is.",
+    "Refuse, and say why in one sentence, when:",
+    "has no check that can fail today",
+    "uncommitted work the owner has not agreed to commit",
+    "for credentials: `grep -nEi",
+    "Never open `.dev.vars`, `~/.relay/env`",
+    "Never put the spec, brief, held-out files or handoff inside the repo.",
+    "Do not pass `--allow-unproven` on your own.",
+    "Get a yes that names the amount before you run it.",
+    "`--approve-ceiling AMOUNT` equal to the ceiling",
+    "the owner's yes must name that amount",
+    "Paste the whole output into your reply, unedited",
+    "Submit only after an explicit yes to that screen.",
+    "go back to step 11 and show the new screen",
+    "Run the submit command exactly as the last line of the screen printed it.",
+    "Then stop. Do not start a worker, run the controller, or poll.",
+    "Exit 0 means nothing is left to settle.",
+    "Any other exit means read problems.md",
+]
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_the_rules_stay_in_the_skill(rule: str) -> None:
+    assert rule in SKILL
+
+
+def test_the_skill_through_a_folder_link_reaches_its_files(tmp_path: Path) -> None:
+    link(FOLDER, tmp_path / ".claude" / "skills" / "handoff")
+    linked = tmp_path / ".claude" / "skills" / "handoff"
+    for name in TABLE:
+        assert (linked / name).read_text() == (FOLDER / name).read_text()
