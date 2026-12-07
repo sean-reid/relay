@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from relay_domain.hashing import canonical_json, manifest_hash
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest, TaskKind, publishes_automatically
 
@@ -234,3 +235,43 @@ def test_every_fixture_handoff_still_loads() -> None:
     assert len(found) >= 3
     for path in found:
         assert RunManifest.model_validate(load_yaml(path.read_text("utf-8")))
+
+
+def test_a_manifest_without_pull_request_text_serializes_and_hashes_as_before(
+    run_data: dict[str, Any],
+) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    dumped = manifest.model_dump(mode="json")
+    assert "pull_title" not in dumped
+    assert "pull_description" not in dumped
+    assert canonical_json(manifest) == canonical_json(RunManifest.model_validate(dumped))
+    assert manifest_hash(manifest) == manifest_hash(RunManifest.model_validate(run_data))
+
+
+def test_pull_request_text_is_kept_and_changes_the_hash(run_data: dict[str, Any]) -> None:
+    plain = manifest_hash(RunManifest.model_validate(run_data))
+    run_data["pull_title"] = "feat: prove Brooks' theorem"
+    run_data["pull_description"] = "Proves it in Lean.\nNo statement was changed."
+    manifest = RunManifest.model_validate(run_data)
+    dumped = manifest.model_dump(mode="json")
+    assert dumped["pull_title"] == "feat: prove Brooks' theorem"
+    assert dumped["pull_description"].startswith("Proves it")
+    assert manifest_hash(manifest) != plain
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("pull_title", "prove it", "pull_title is not a Conventional Commit subject"),
+        ("pull_title", "feat: one\ntwo", "pull_title is more than one line"),
+        ("pull_title", "feat: " + "a" * 80, "pull_title is 86 characters"),
+        ("pull_description", " ", "pull_description has no words"),
+        ("pull_description", "a" * 501, "pull_description is 501 characters"),
+    ],
+)
+def test_pull_request_text_that_cannot_be_used_names_its_field(
+    run_data: dict[str, Any], field: str, value: object, message: str
+) -> None:
+    run_data[field] = value
+    with pytest.raises(ValidationError, match=message):
+        RunManifest.model_validate(run_data)

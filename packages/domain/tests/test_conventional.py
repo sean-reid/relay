@@ -7,12 +7,14 @@ from relay_domain.conventional import (
     Source,
     choose,
     cleaned,
-    markdown,
+    description_problem,
     plain,
     prefix,
+    prose,
     refused,
     shared_type,
     subject,
+    title_problem,
     usable,
 )
 
@@ -179,15 +181,100 @@ def test_ordinary_words_that_contain_a_name_pass(text: str) -> None:
     assert not refused(text)
 
 
-def test_markdown_mode_escapes_every_punctuation_character() -> None:
-    assert markdown("a  b\n c") == "a b c"
-    assert markdown("[x](http://e.invalid) www.e.invalid") == (
-        "\\[x\\]\\(http\\:\\/\\/e\\.invalid\\) www\\.e\\.invalid"
+def test_prose_escapes_only_what_markdown_would_act_on() -> None:
+    assert prose("a  b\n c") == "a b c"
+    assert prose("[x](http://e.invalid) www.e.invalid") == (
+        "\\[x\\](http\\://e.invalid) www\\.e.invalid"
     )
-    assert markdown("\\#12 GH-7 owner/repo#1 @name :smile: <b> `c` # h") == (
-        "\\\\\\#12 GH\\-7 owner\\/repo\\#1 \\@name \\:smile\\: \\<b\\> \\`c\\` \\# h"
-    )
-    assert markdown("</details>") == "\\<\\/details\\>"
+    assert prose("<b> `c` *d* ~e~ $f$ \\") == "\\<b> \\`c\\` \\*d\\* \\~e\\~ \\$f\\$ \\\\"
+    assert prose("</details> <!-- x -->") == "\\</details> \\<!-- x -->"
+    assert prose("a &amp; b &#x41; c & d") == "a \\&amp; b \\&#x41; c & d"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SpareColour.lean",
+        "snake_case_name and 3.5 and (a, b) and a/b and a: b",
+        "Brooks' theorem, 23 lemmas; no statement changed!",
+        "caf\u00e9 \u6f22\u5b57",
+    ],
+)
+def test_prose_leaves_ordinary_text_alone(text: str) -> None:
+    assert prose(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("_x_ and x_", "\\_x\\_ and x\\_"),
+        ("# h", "\\# h"),
+        ("- a", "\\- a"),
+        ("> a", "\\> a"),
+        ("1. a", "1\\. a"),
+        ("1) a", "1\\) a"),
+        ("[x]: y", "\\[x\\]: y"),
+    ],
+)
+def test_prose_escapes_a_block_opener_and_a_stray_underscore(text: str, expected: str) -> None:
+    assert prose(text) == expected
+
+
+def test_prose_drops_references_mentions_and_shortcodes() -> None:
+    assert prose("see #12, GH-7 and @name :smile:") == "see 12, 7 and name smile"
+    assert prose("a#12b") == "a12b"
+
+
+def test_prose_leaves_no_control_character() -> None:
+    assert prose("a\x07b\u200bc") == "abc"
+    assert prose("a\tb\x07") == "a b"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["feat: prove Brooks' theorem", "fix(parser)!: handle empty input", "security: close a hole"],
+)
+def test_a_conventional_subject_is_a_usable_title(text: str) -> None:
+    assert title_problem(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("feat: one\ntwo", "more than one line"),
+        ("feat: one\r", "more than one line"),
+        (" feat: one", "leading or trailing"),
+        ("feat: one ", "leading or trailing"),
+        ("feat: one\x07", "control character"),
+        ("feat: " + "a" * 70, "over the limit of 72"),
+        ("prove Brooks' theorem", "not a Conventional Commit subject"),
+        ("Feat: one", "not a Conventional Commit subject"),
+        ("feat:one", "not a Conventional Commit subject"),
+        ("wip: one", "not a Conventional Commit subject"),
+        ("feat: ...", "no words after the colon"),
+    ],
+)
+def test_a_title_that_is_not_one_subject_line_is_refused(text: str, why: str) -> None:
+    assert why in (title_problem(text) or "")
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("", "no words"),
+        (" \n ", "no words"),
+        ("...", "no words"),
+        ("a\x07b", "control character"),
+        ("a" * 501, "over the limit of 500"),
+    ],
+)
+def test_a_description_without_words_or_over_the_limit_is_refused(text: str, why: str) -> None:
+    assert why in (description_problem(text) or "")
+
+
+def test_a_description_may_run_over_lines() -> None:
+    assert description_problem("One sentence.\nAnother.\n") is None
+    assert description_problem("a" * 500) is None
 
 
 def test_title_mode_drops_references_and_mentions_without_backslashes() -> None:
@@ -248,8 +335,6 @@ def test_a_name_split_by_a_zero_width_character_is_still_refused() -> None:
 def test_control_characters_never_reach_a_subject() -> None:
     found = _pick("add\x07 the\x1b flag", "x")[0]
     assert found == "fix(api): add the flag"
-    assert "\x07" not in markdown("a\x07b\u200bc")
-    assert markdown("a\tb\x07") == "a b"
 
 
 def test_a_refused_summary_with_a_clean_subject_is_not_replaced() -> None:

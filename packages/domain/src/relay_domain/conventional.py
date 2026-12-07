@@ -7,11 +7,19 @@ from enum import StrEnum
 from typing import NamedTuple
 
 MAX_SUBJECT = 72
+MAX_DESCRIPTION = 500
 MIN_ROOM = 20
 _TRAILING = " \t.,;:!?-_/"
 _PLAIN_LINKS = re.compile(r"#(?=\d)|@(?=\w)|GH-(?=\d)", re.IGNORECASE)
 _SHORTCODE = re.compile(r":([\w+-]+):")
+_TITLE = re.compile(
+    r"(?:feat|fix|security|deps|chore|docs|test|refactor|perf|ci|build|style|revert)"
+    r"(?:\([a-z0-9._/-]+\))?!?: (?=\S)"
+)
 _PUNCTUATION = frozenset(string.punctuation)
+_ENTITY = re.compile(r"#|\w+;")
+_SCHEME = re.compile(r"(?i)\b(?:https?|ftp)$")
+_WWW = re.compile(r"(?i)(?<![\w.])www$")
 _LEADING = re.compile(r"^(?:[\s:;,!?>]|[*-](?=\s))+")
 _INVISIBLE = (
     (0x034F, 0x034F),
@@ -43,6 +51,35 @@ _REFUSED = re.compile(
     "\U0001f000-\U0001faff]",
     re.IGNORECASE,
 )
+
+
+def title_problem(text: str) -> str | None:
+    """Why `text` cannot be the title of a pull request, or None: one line, a Conventional Commit
+    subject with a type the pull request check accepts, and at most `MAX_SUBJECT` characters."""
+    if "\n" in text or "\r" in text:
+        return "is more than one line"
+    if text != text.strip() or cleaned(text) != text:
+        return "has a leading or trailing space or a control character"
+    if len(text) > MAX_SUBJECT:
+        return f"is {len(text)} characters, over the limit of {MAX_SUBJECT}"
+    found = _TITLE.match(text)
+    if found is None:
+        return "is not a Conventional Commit subject such as 'feat: add the parser'"
+    if not any(char.isalnum() for char in text[found.end() :]):
+        return "has no words after the colon"
+    return None
+
+
+def description_problem(text: str) -> str | None:
+    """Why `text` cannot be the description of a pull request, or None: some words, no control
+    character but a line break or a tab, and at most `MAX_DESCRIPTION` characters."""
+    if not any(char.isalnum() for char in text):
+        return "has no words"
+    if any(_dropped(char) and char not in "\n\r\t" for char in text):
+        return "has a control character"
+    if len(text) > MAX_DESCRIPTION:
+        return f"is {len(text)} characters, over the limit of {MAX_DESCRIPTION}"
+    return None
 
 
 def refused(text: str) -> bool:
@@ -93,6 +130,35 @@ def markdown(text: str) -> str:
     so nothing in it becomes a link, a mention, an emoji, markup, or a block."""
     line = " ".join(cleaned(text).split())
     return "".join("\\" + char if char in _PUNCTUATION else char for char in line)
+
+
+def _escaped_at(line: str, index: int) -> bool:
+    """Whether the character at `index` of a line needs a backslash to stay plain text."""
+    char = line[index]
+    before, after = line[:index], line[index + 1 :]
+    if char in "\\`*<~$":
+        return True
+    if char == "_":
+        return not (before[-1:].isalnum() and after[:1].isalnum())
+    if char == "&":
+        return _ENTITY.match(after) is not None
+    if char == "]":
+        return after[:1] in ("(", "[", ":")
+    if char == ":":
+        return after.startswith("//") and _SCHEME.search(before) is not None
+    if char == ".":
+        return (before.isdigit() and after[:1] in ("", " ")) or _WWW.search(before) is not None
+    if char == ")":
+        return before.isdigit() and after[:1] in ("", " ")
+    return index == 0 and char in "#>+-=["
+
+
+def prose(text: str) -> str:
+    """One line of text for markdown, with a backslash only before what would otherwise act as
+    markup: emphasis, code, a link, an entity, raw html, math, a block opener at the start, or a
+    bare link. References, mentions and emoji shortcodes are dropped as `plain` drops them."""
+    line = plain(cleaned(text))
+    return "".join("\\" + char if _escaped_at(line, i) else char for i, char in enumerate(line))
 
 
 def plain(text: str) -> str:
