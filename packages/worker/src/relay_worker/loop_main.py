@@ -32,6 +32,7 @@ from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
 from relay_domain.money import to_nanos
+from relay_domain.routes import DEFAULT_ROUTES
 from relay_domain.runs import RunRecord
 from relay_gateway.serve import Serving, serving
 from relay_publish.publish import refuse_option_like
@@ -59,7 +60,6 @@ from relay_worker.run import (
 )
 from relay_worker.script_hold import ScriptHold
 from relay_worker.scripted_attempts import STARTED
-from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.spend import Seeding, tally
 from relay_worker.standby import Standby
 

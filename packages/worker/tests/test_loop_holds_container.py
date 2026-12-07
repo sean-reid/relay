@@ -33,12 +33,12 @@ from sandbox_fixtures import net_mode as net_mode
 from relay_controller.dockerio import docker
 from relay_controller.orphans import sweep
 from relay_controller.sandbox_labels import INSTANCE, SANDBOX, STORE, store_label
+from relay_domain.routes import STANDARD_MODEL
 from relay_domain.states import RunState
 from relay_store.backend import file_backend
 from relay_store.local import LocalStore
 from relay_worker.loop_sweep import SWEEP_EVERY, PeriodicSweep
 from relay_worker.month_hold import MONTH_ACTOR, held_for_month, month_reason
-from relay_worker.sdk_worker import STANDARD_MODEL
 
 pytestmark = pytest.mark.docker
 

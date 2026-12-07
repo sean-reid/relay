@@ -15,6 +15,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.manifest import RunManifest
+from relay_domain.routes import DEFAULT_ROUTES
 from relay_gateway.admission import month_scope, task_scope
 from relay_gateway.fake_provider import COUNTED_TOKENS, FakeUpstream
 from relay_gateway.serve import Serving, run_app, serving
@@ -22,7 +23,6 @@ from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.local import LocalStore
 from relay_worker.loop_worker import LoopWorker
 from relay_worker.request_journal import SUFFIX, AttemptJournals
-from relay_worker.sdk_worker import DEFAULT_ROUTES
 from relay_worker.spend import Seeding, tally
 
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)

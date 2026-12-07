@@ -22,13 +22,7 @@ from relay_domain.manifest import Budget, Execution, Task
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.pricing import PriceCatalog, UnknownModelError
 from relay_domain.results import ResultStatus, TaskResult
-from relay_domain.routes import (
-    GROUNDED_WRITING,
-    SMALL_CODE,
-    STANDARD_CODE,
-    TOP_CODE,
-    known_policies,
-)
+from relay_domain.routes import DEFAULT_ROUTES, Route, known_policies
 from relay_domain.scopes import budget_words
 from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.runtime import ANSWERED, AWAY, BILLING, REFUSED
@@ -41,7 +35,6 @@ from relay_worker.models import (
     AssignmentFile,
     Evidence,
     Report,
-    Route,
     ShownReport,
     encode_evidence,
 )
@@ -55,23 +48,6 @@ from relay_worker.no_result import (
 from relay_worker.request_journal import AttemptJournals, full_sync
 from relay_worker.sandbox import IN_DIR, Sandbox
 
-STANDARD_MODEL = "claude-sonnet-5-5"
-SMALL_MODEL = "claude-haiku-5-5"
-TOP_MODEL = "claude-opus-5-5"
-STANDARD_ROUTE = Route(
-    model=STANDARD_MODEL, effort="medium", max_output_tokens=32_000, max_turns=60
-)
-GROUNDED_WRITING_ROUTE = Route(
-    model=STANDARD_MODEL, effort="medium", max_output_tokens=16_000, max_turns=60
-)
-SMALL_ROUTE = Route(model=SMALL_MODEL, effort="medium", max_output_tokens=16_000, max_turns=60)
-TOP_ROUTE = Route(model=TOP_MODEL, effort="high", max_output_tokens=32_000, max_turns=120)
-DEFAULT_ROUTES: Mapping[str, Route] = {
-    STANDARD_CODE: STANDARD_ROUTE,
-    GROUNDED_WRITING: GROUNDED_WRITING_ROUTE,
-    SMALL_CODE: SMALL_ROUTE,
-    TOP_CODE: TOP_ROUTE,
-}
 AGENT_MAIN = Path(__file__).with_name("agent_main.py")
 MAX_SUBJECT = 200
 TIME_LIMIT_ADVICE = (
