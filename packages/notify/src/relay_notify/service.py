@@ -16,6 +16,11 @@ from relay_notify.pushover import TIMEOUT_SECONDS, deliver
 
 log = logging.getLogger("relay_notify")
 DROPPED = "a notice was dropped"
+NOT_FOUND = "ParameterNotFound"
+
+
+class NotSetUpError(Exception):
+    """Neither of the two Pushover parameters exists."""
 
 
 class Notifier:
@@ -25,7 +30,9 @@ class Notifier:
     record, and kept for the life of this object. A refusal Pushover will always give is logged and
     dropped, and the next record reads the parameters again. Anything that may pass raises after
     every record has been tried, so the topic retries the delivery. A link that does not start
-    with `link_prefix` is left off the notice; with no prefix every link is.
+    with `link_prefix` is left off the notice; with no prefix every link is. An install with no
+    Pushover parameters forwards nothing, and that is not an error: the owner's email subscription
+    still gets every message. One parameter without the other is a misconfiguration and raises.
 
     With a `cap`, a message over it is dropped, and the first drop in each window forwards one
     notice saying until when. A count that cannot be used lets the message through.
@@ -85,7 +92,11 @@ class Notifier:
         )
         if found.link is not None and not (self._prefix and found.link.startswith(self._prefix)):
             found = replace(found, link=None)
-        token, user = self._credentials()
+        try:
+            token, user = self._credentials()
+        except NotSetUpError:
+            log.info("Pushover is not set up, so this notice was not forwarded")
+            return
         slot = self._take(found)
         if isinstance(slot, Dropped):
             self._drop(slot, token, user)
@@ -136,11 +147,23 @@ class Notifier:
     def _credentials(self) -> tuple[str, str]:
         if self._secrets is None:
             token, user = (self._read(name) for name in self._names)
-            self._secrets = (token, user)
+            if token is None and user is None:
+                raise NotSetUpError
+            for name, value in zip(self._names, (token, user), strict=True):
+                if value is None:
+                    raise ClientError(
+                        {"Error": {"Code": NOT_FOUND, "Message": name}}, "GetParameter"
+                    )
+            self._secrets = (str(token), str(user))
         return self._secrets
 
-    def _read(self, name: str) -> str:
-        reply = self._ssm.get_parameter(Name=name, WithDecryption=True)
+    def _read(self, name: str) -> str | None:
+        try:
+            reply = self._ssm.get_parameter(Name=name, WithDecryption=True)
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") == NOT_FOUND:
+                return None
+            raise
         return str(reply["Parameter"]["Value"]).strip()
 
 
