@@ -309,3 +309,10 @@ def test_the_root_user_is_refused() -> None:
 def test_a_federated_user_is_refused_with_a_next_step() -> None:
     with pytest.raises(CloudError, match="IAM user or an assumed role"):
         identity.resolve(_fake("arn:aws:sts::123456789012:federated-user/x"))  # type: ignore[arg-type]
+
+
+def test_a_question_with_a_default_takes_it_when_there_is_no_terminal_to_ask() -> None:
+    answer = prompts.ask(
+        "Limit", "--month-limit-usd", prompts.MONEY, "a number", given=None, default="5"
+    )
+    assert answer == "5"

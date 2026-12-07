@@ -101,5 +101,5 @@ def refuse_if_not_ours(
     raise CloudError(
         f"Account {account} already has a relay deployment in {region} that this command didn't "
         f"make: {found.describe()}. I changed nothing. I won't touch it. "
-        "To set up another one, use a different --name-prefix and a different region or account."
+        "To set up another one, use another account or region."
     )

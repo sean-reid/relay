@@ -66,3 +66,19 @@ def test_a_different_env_file_is_left_alone(world: tuple[Moto, Sandbox]) -> None
     beside = env.with_name("env.relay")
     assert beside.read_text().startswith("RELAY_API_URL=https://")
     assert "left it alone" in done.output
+
+
+def test_a_terminal_is_asked_for_what_the_flags_left_out(world: tuple[Moto, Sandbox]) -> None:
+    moto, sandbox = world
+    terminal = Terminal(sandbox, ["--profile", "stand-in", "--region", REGION])
+    terminal.wait_for("Your email address")
+    terminal.send("not an address")
+    terminal.wait_for("That is not valid")
+    terminal.send("owner@example.com")
+    terminal.wait_for("Monthly limit on model spend, in USD [5]")
+    terminal.send("")
+    terminal.wait_for("Type yes to go ahead")
+    assert "Month limit on model spend: $5" in terminal.output
+    terminal.send("no")
+    assert terminal.finish().code == 1
+    assert moto.client("s3").list_buckets()["Buckets"] == []

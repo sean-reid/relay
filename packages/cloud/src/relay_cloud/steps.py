@@ -187,12 +187,17 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     tools.check_tofu(root, environ)
     if not (stand_in and stand_in.allow_dirty_checkout):
         checkout.require_clean(root)
-    if not options.name_prefix:
-        raise CloudError("--name-prefix is empty.")
+    prefix = prompts.ask(
+        "Name prefix",
+        "--name-prefix",
+        prompts.PREFIX,
+        "3 to 12 lowercase letters, digits or hyphens, starting with a letter",
+        given=options.name_prefix,
+    )
     connection = Connection(options.profile, _region(options), stand_in)
     who = identity.resolve(connection)
     s3 = connection.client("s3")
-    name = bucket.name_for(who.account, connection.region, options.name_prefix)
+    name = bucket.name_for(who.account, connection.region, prefix)
     state = bucket.inspect(s3, name, who.account)
     layout = Layout.for_target(base, who.account, connection.region)
     layout.create()
@@ -201,11 +206,11 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         bucket.require_safe(state)
     stored = settings.read(s3, name) if state.exists else None
     platform_state = settings.state_text(s3, name) if state.exists else None
-    found = existing.look(connection, options.name_prefix)
-    target = (who.account, connection.region, options.name_prefix)
+    found = existing.look(connection, prefix)
+    target = (who.account, connection.region, prefix)
     existing.refuse_if_not_ours(found, stored, platform_state, target)
     email, limit = _answers(options, stored)
-    run = Run(root, base, connection, who, layout, environ, options.name_prefix, email, limit, name)
+    run = Run(root, base, connection, who, layout, environ, prefix, email, limit, name)
     script_env = connection.dashboard_env(environ)
     say("Building the API package and the dashboard. This changes nothing in AWS.")
     package = build.package_api(root, script_env)
@@ -234,7 +239,7 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
                 region=connection.region,
                 profile=options.profile,
                 caller=who.caller_arn,
-                prefix=options.name_prefix,
+                prefix=prefix,
                 email=email,
                 month_limit=limit,
                 state_bucket=name,
