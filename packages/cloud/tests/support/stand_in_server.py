@@ -3,7 +3,8 @@
 
 moto 5.2 cannot list cache policies, hold response headers policies or publish a function, and
 the dashboard's distribution uses all three. They are added here the way moto's own origin access control
-is, with the config stored as sent and returned as stored. Run as
+is, with the config stored as sent and returned as stored. The same goes for the budget calls that
+the worker's budget reads back. Run as
 `python stand_in_server.py --host 127.0.0.1 --port N`.
 """
 
@@ -14,6 +15,7 @@ import re
 import secrets
 import socket
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -21,9 +23,11 @@ from urllib.parse import parse_qs
 
 import xmltodict
 from moto.awslambda.models import LambdaFunction
+from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
 from moto.core.responses import ActionResult, EmptyResult
+from moto.kms.models import KmsBackend
 from moto.s3.models import S3Backend
 from moto.s3.responses import S3Response
 from moto.server import DomainDispatcherApplication, main
@@ -109,6 +113,20 @@ def publish_function(self: CloudFrontResponse) -> ActionResult:
     return ActionResult({"FunctionSummary": function.function_summary})
 
 
+def describe_subscribers_for_notification(self: BudgetsResponse) -> str:
+    wanted = self._get_param("Notification")
+    budget = self.backend.budgets[self._get_param("AccountId")][self._get_param("BudgetName")]
+    found = [n.subscribers for n in budget.notifications if n.details == wanted]
+    return json.dumps({"Subscribers": found[0] if found else []})
+
+
+def list_tags_for_resource(self: BudgetsResponse) -> str:
+    return json.dumps({"ResourceTags": []})
+
+
+BudgetsResponse.describe_subscribers_for_notification = describe_subscribers_for_notification
+BudgetsResponse.list_tags_for_resource = list_tags_for_resource
+
 PATCHES = (
     publish_function,
     list_cache_policies,
@@ -142,6 +160,21 @@ def _certificate_init_as_sent(self: ViewerCertificate, config: dict[str, Any]) -
     _certificate_init(self, config)
     self.ssl_support_method = config.get("SSLSupportMethod") or ""
 
+
+_default_key = KmsBackend._generate_default_keys
+_default_key_lock = threading.Lock()
+
+
+def _default_key_once(self: KmsBackend, alias_name: str) -> str | None:
+    """Two calls at once each made a default key, and a lookup of the alias then found two."""
+    with _default_key_lock:
+        for key in self.keys.values():
+            if alias_name in key.aliases:
+                return str(key.id)
+        return _default_key(self, alias_name)
+
+
+KmsBackend._generate_default_keys = _default_key_once
 
 _lambda_init = LambdaFunction.__init__
 _lambda_configuration = LambdaFunction.get_configuration
