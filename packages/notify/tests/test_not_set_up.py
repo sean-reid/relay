@@ -37,7 +37,7 @@ def test_with_no_parameters_a_message_is_left_alone_and_nothing_is_raised(
     caplog.set_level(logging.INFO)
     notifier(ssm, pushover).process({"Records": [record("Run failed", "It failed.")]})
     assert pushover.seen == []
-    assert [r.levelno for r in caplog.records] == [logging.INFO]
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
 
 
 def test_with_only_one_parameter_the_message_raises_so_the_mistake_is_seen(

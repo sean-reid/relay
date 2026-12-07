@@ -95,7 +95,7 @@ class Notifier:
         try:
             token, user = self._credentials()
         except NotSetUpError:
-            log.info("Pushover is not set up, so this notice was not forwarded")
+            log.warning("Pushover is not set up, so this notice was not forwarded")
             return
         slot = self._take(found)
         if isinstance(slot, Dropped):
