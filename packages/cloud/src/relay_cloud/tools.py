@@ -46,9 +46,9 @@ def tofu_version(environ: Mapping[str, str]) -> str:
 
 
 def check_tofu(checkout: Path, environ: Mapping[str, str]) -> str:
-    """The installed version, which both infra directories must accept."""
+    """The installed version, which every infra directory must accept."""
     found = tofu_version(environ)
-    for name in ("bootstrap", "platform"):
+    for name in ("bootstrap", "relay", "platform"):
         wanted = constraint.required(checkout / "infra" / name)
         if not constraint.satisfies(found, wanted):
             raise CloudError(

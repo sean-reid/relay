@@ -233,7 +233,7 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         if: matrix.group == 'example'
         with:
-          terraform_version: 1.13.0
+          terraform_version: ${{ matrix.tofu == '1.12.4' && '1.13.0' || '1.17.2' }}
           terraform_wrapper: false
       - uses: actions/setup-node@v7
         with:
