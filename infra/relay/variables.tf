@@ -271,6 +271,38 @@ variable "worker_availability_zone" {
   default     = ""
 }
 
+variable "worker_subnet_id" {
+  description = "Existing subnet to launch the worker in, with worker_security_group_id. Null makes the worker its own VPC, subnet, internet gateway and security group. The worker needs outbound access to GitHub, the model provider, the package mirrors and the AWS APIs, and it starts without a public address when the subnet is private, so a private subnet needs a NAT gateway. The data volume takes the subnet's zone."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.worker_subnet_id == null || can(regex("^subnet-[0-9a-f]{8,17}$", var.worker_subnet_id))
+    error_message = "worker_subnet_id must look like subnet-0123456789abcdef0."
+  }
+
+  validation {
+    condition     = (var.worker_subnet_id == null) == (var.worker_security_group_id == null)
+    error_message = "Set worker_subnet_id and worker_security_group_id together, or neither."
+  }
+
+  validation {
+    condition     = var.worker_subnet_id == null || var.worker_enabled
+    error_message = "worker_subnet_id has no effect unless worker_enabled is true."
+  }
+}
+
+variable "worker_security_group_id" {
+  description = "Existing security group for the worker, in the VPC of worker_subnet_id. It needs no inbound rule and open outbound access. Null makes the worker its own."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.worker_security_group_id == null || can(regex("^sg-[0-9a-f]{8,17}$", var.worker_security_group_id))
+    error_message = "worker_security_group_id must look like sg-0123456789abcdef0."
+  }
+}
+
 variable "worker_month_limit_usd" {
   description = "First value of /relay/config/month_limit_usd, the spend the worker's loop stops at. The owner changes the parameter by hand afterwards and this variable is ignored."
   type        = string

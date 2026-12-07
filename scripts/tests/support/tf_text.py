@@ -8,7 +8,9 @@ PLATFORM = ROOT / "infra" / "relay"
 TEXT = "\n".join(path.read_text("utf-8") for path in sorted(PLATFORM.glob("worker*.tf")))
 ALL = "\n".join(path.read_text("utf-8") for path in sorted(PLATFORM.glob("*.tf")))
 POLICY = "aws_iam_policy_document"
-FLAG = re.compile(r"(count|for_each)\s*=\s*[^\n]*(var\.worker_enabled|local\.worker_count)")
+FLAG = re.compile(
+    r"(count|for_each)\s*=\s*[^\n]*(var\.worker_enabled|local\.worker_count|local\.worker_network_count)"
+)
 
 
 def block(kind: str, type_: str, name: str, source: str = TEXT) -> str:

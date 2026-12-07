@@ -1,0 +1,75 @@
+"""The optional inputs of infra/relay, planned set and not set on a stack that calls it."""
+
+from pathlib import Path
+
+import pytest
+from module_caller import Caller, created
+
+from aws_sandbox import Sandbox
+from relay_cloud.standin import StandIn
+from stand_in_world import Moto, require_programs
+
+pytestmark = pytest.mark.tofu
+
+NETWORK = {
+    "aws_vpc.worker[0]",
+    "aws_internet_gateway.worker[0]",
+    "aws_subnet.worker[0]",
+    "aws_route_table.worker[0]",
+    "aws_route_table_association.worker[0]",
+    "aws_security_group.worker[0]",
+    "aws_default_security_group.worker[0]",
+}
+
+
+def caller(world: tuple[Moto, Sandbox], tmp_path: Path) -> Caller:
+    require_programs()
+    moto, sandbox = world
+    found = Caller(tmp_path, sandbox, StandIn(moto.endpoint))
+    found.init()
+    return found
+
+
+def test_the_worker_gets_its_own_network_unless_a_subnet_and_group_are_given(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    moto, _ = world
+    ec2 = moto.client("ec2")
+    vpc = ec2.create_vpc(CidrBlock="10.1.0.0/16")["Vpc"]["VpcId"]
+    other = ec2.create_vpc(CidrBlock="10.2.0.0/16")["Vpc"]["VpcId"]
+    subnet = ec2.create_subnet(VpcId=vpc, CidrBlock="10.1.0.0/24", AvailabilityZone="us-west-2b")
+    subnet_id = subnet["Subnet"]["SubnetId"]
+    group = ec2.create_security_group(GroupName="mine", Description="mine", VpcId=vpc)["GroupId"]
+    elsewhere = ec2.create_security_group(GroupName="far", Description="far", VpcId=other)[
+        "GroupId"
+    ]
+    call = caller(world, tmp_path)
+
+    own = created(call.plan())
+    assert set(own) >= NETWORK
+
+    given = created(call.plan(worker_subnet_id=subnet_id, worker_security_group_id=group))
+    assert not NETWORK & set(given)
+    assert given["aws_instance.worker[0]"]["subnet_id"] == subnet_id
+    assert given["aws_instance.worker[0]"]["vpc_security_group_ids"] == [group]
+    assert given["aws_ebs_volume.worker_data[0]"]["availability_zone"] == "us-west-2b"
+
+    both = {"worker_subnet_id": subnet_id, "worker_security_group_id": group}
+    pinned = created(call.plan(**both, worker_availability_zone="us-west-2b"))
+    assert pinned["aws_ebs_volume.worker_data[0]"]["availability_zone"] == "us-west-2b"
+
+    lone = call.refused(worker_subnet_id=subnet_id)
+    assert "worker_subnet_id and worker_security_group_id together" in lone
+    assert "worker_subnet_id and worker_security_group_id together" in call.refused(
+        worker_security_group_id=group
+    )
+    assert "has no effect unless worker_enabled" in call.refused(**both, worker_enabled=False)
+    assert "must look like subnet-" in call.refused(
+        worker_subnet_id="vpc-1234abcd", worker_security_group_id=group
+    )
+    assert "is not the zone of worker_subnet_id" in call.refused(
+        **both, worker_availability_zone="us-west-2c"
+    )
+    assert "not in the same VPC as worker_subnet_id" in call.refused(
+        worker_subnet_id=subnet_id, worker_security_group_id=elsewhere
+    )

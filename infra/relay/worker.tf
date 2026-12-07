@@ -1,7 +1,16 @@
 locals {
   worker_count = var.worker_enabled ? 1 : 0
-  worker_zone  = var.worker_availability_zone != "" ? var.worker_availability_zone : try(data.aws_availability_zones.worker[0].names[0], "")
-  worker_cidr  = "10.77.0.0/28"
+  worker_zone = (
+    var.worker_subnet_id != null ? one(data.aws_subnet.worker_existing[*].availability_zone) :
+    var.worker_availability_zone != "" ? var.worker_availability_zone :
+    try(data.aws_availability_zones.worker[0].names[0], "")
+  )
+  worker_network_count = var.worker_enabled && var.worker_subnet_id == null ? 1 : 0
+  worker_subnet        = var.worker_subnet_id != null ? var.worker_subnet_id : one(aws_subnet.worker[*].id)
+  worker_security_group = (
+    var.worker_security_group_id != null ? var.worker_security_group_id : one(aws_security_group.worker[*].id)
+  )
+  worker_cidr = "10.77.0.0/28"
   worker_secret_names = [
     "/relay/secrets/provider-api-key",
     "/relay/secrets/github-app-id",
@@ -30,6 +39,18 @@ data "aws_availability_zones" "worker" {
   }
 }
 
+data "aws_subnet" "worker_existing" {
+  count = var.worker_enabled && var.worker_subnet_id != null ? 1 : 0
+
+  id = var.worker_subnet_id
+}
+
+data "aws_security_group" "worker_existing" {
+  count = var.worker_enabled && var.worker_security_group_id != null ? 1 : 0
+
+  id = var.worker_security_group_id
+}
+
 data "aws_ssm_parameter" "worker_ami" {
   count = local.worker_count
   name  = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
@@ -39,7 +60,7 @@ data "aws_ssm_parameter" "worker_ami" {
 # provider, the package mirrors and the AWS APIs, and a NAT gateway for that costs about a
 # dollar a day. Nothing can open a connection to it.
 resource "aws_vpc" "worker" {
-  count = local.worker_count
+  count = local.worker_network_count
 
   cidr_block           = local.worker_cidr
   enable_dns_support   = true
@@ -49,7 +70,7 @@ resource "aws_vpc" "worker" {
 }
 
 resource "aws_internet_gateway" "worker" {
-  count = local.worker_count
+  count = local.worker_network_count
 
   vpc_id = aws_vpc.worker[0].id
 
@@ -57,7 +78,7 @@ resource "aws_internet_gateway" "worker" {
 }
 
 resource "aws_subnet" "worker" {
-  count = local.worker_count
+  count = local.worker_network_count
 
   vpc_id                  = aws_vpc.worker[0].id
   cidr_block              = local.worker_cidr
@@ -68,7 +89,7 @@ resource "aws_subnet" "worker" {
 }
 
 resource "aws_route_table" "worker" {
-  count = local.worker_count
+  count = local.worker_network_count
 
   vpc_id = aws_vpc.worker[0].id
 
@@ -81,14 +102,14 @@ resource "aws_route_table" "worker" {
 }
 
 resource "aws_route_table_association" "worker" {
-  count = local.worker_count
+  count = local.worker_network_count
 
   subnet_id      = aws_subnet.worker[0].id
   route_table_id = aws_route_table.worker[0].id
 }
 
 resource "aws_security_group" "worker" {
-  count = local.worker_count
+  count = local.worker_network_count
 
   name        = "${var.name_prefix}-worker"
   description = "No inbound access; outbound open"
@@ -105,7 +126,7 @@ resource "aws_security_group" "worker" {
 }
 
 resource "aws_default_security_group" "worker" {
-  count = local.worker_count
+  count = local.worker_network_count
 
   vpc_id = aws_vpc.worker[0].id
 
@@ -124,6 +145,11 @@ resource "aws_ebs_volume" "worker_data" {
 
   lifecycle {
     prevent_destroy = true
+
+    precondition {
+      condition     = var.worker_subnet_id == null || var.worker_availability_zone == "" || var.worker_availability_zone == one(data.aws_subnet.worker_existing[*].availability_zone)
+      error_message = "worker_availability_zone is not the zone of worker_subnet_id. Leave worker_availability_zone empty to use the subnet's zone."
+    }
   }
 }
 
@@ -132,8 +158,8 @@ resource "aws_instance" "worker" {
 
   ami                                  = nonsensitive(data.aws_ssm_parameter.worker_ami[0].value)
   instance_type                        = var.worker_instance_type
-  subnet_id                            = aws_subnet.worker[0].id
-  vpc_security_group_ids               = [aws_security_group.worker[0].id]
+  subnet_id                            = local.worker_subnet
+  vpc_security_group_ids               = [local.worker_security_group]
   iam_instance_profile                 = aws_iam_instance_profile.worker[0].name
   associate_public_ip_address          = true
   instance_initiated_shutdown_behavior = "stop"
@@ -166,6 +192,11 @@ resource "aws_instance" "worker" {
   ]
 
   lifecycle {
+    precondition {
+      condition     = var.worker_subnet_id == null || one(data.aws_security_group.worker_existing[*].vpc_id) == one(data.aws_subnet.worker_existing[*].vpc_id)
+      error_message = "worker_security_group_id is not in the same VPC as worker_subnet_id."
+    }
+
     # A stopped instance has no public address, and a change to this attribute replaces the instance.
     ignore_changes = [ami, user_data, associate_public_ip_address]
   }
