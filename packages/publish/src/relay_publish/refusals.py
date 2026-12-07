@@ -5,7 +5,6 @@ from collections.abc import Callable
 
 from relay_domain.stacking import BRANCH_PREFIX
 
-WORKFLOWS = ".github/workflows/"
 MAX_NAME = 100
 OWNER_PUBLISH = "agentctl publish RUN --as owner"
 
@@ -23,8 +22,8 @@ _PLAIN: tuple[tuple[Callable[[str], bool], str], ...] = (
             or "GH009" in text
         ),
         "GitHub's push protection found a secret in the run's commits, so it refused the push. "
-        "The owner can allow the secret or turn push protection off for the repository on "
-        "GitHub, or run the work again without it.",
+        "If the secret is only a harmless sample, the owner can allow it on GitHub. Otherwise the "
+        "work has to run again without it.",
     ),
     (
         lambda text: (
@@ -36,7 +35,8 @@ _PLAIN: tuple[tuple[Callable[[str], bool], str], ...] = (
     ),
     (
         lambda text: "GH013" in text and "Repository rule violations found" in text,
-        "A repository rule refused the push. The owner has to change the rule or the commits.",
+        "A repository rule refused the push. The owner can change the rule so that the App may push "
+        f"branches that start with {BRANCH_PREFIX}.",
     ),
     (
         lambda text: (
@@ -60,12 +60,12 @@ def _name(path: str) -> str:
     return path if len(path) <= MAX_NAME else path[: MAX_NAME - 3] + "..."
 
 
-def workflow_refusal(path: str | None, command: str = OWNER_PUBLISH) -> str:
+def workflow_refusal(path: str | None) -> str:
     """The sentence for a push of a workflow file by an App without the `workflows` permission."""
     what = f"changes {_name(path)}" if path else "changes a workflow file"
     return (
         f"This run {what}, and the GitHub App can't push workflow files. "
-        f"Push it with your own account (`{command}`) or give the App the workflows permission."
+        f"Push it with your own account (`{OWNER_PUBLISH}`) or give the App the workflows permission."
     )
 
 
