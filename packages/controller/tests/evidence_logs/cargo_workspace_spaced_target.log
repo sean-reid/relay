@@ -1,0 +1,33 @@
+   Compiling a-b v0.1.0 (/work/crates/a-b)
+   Compiling c-d v0.1.0 (/work/crates/c d)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.38s
+     Running unittests src/lib.rs (/tmp/target dir/debug/build/a-b/f16ef2ee3c0ba387/out/a_b-f16ef2ee3c0ba387)
+
+running 1 test
+test unit ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/my-custom.rs (/tmp/target dir/debug/build/a-b/68e5321938f93ed7/out/my_custom-68e5321938f93ed7)
+custom
+     Running ../shared/quoted.rs (/tmp/target dir/debug/build/a-b/afed76c27fd4286c/out/quoted-afed76c27fd4286c)
+quoted
+     Running unittests src/lib.rs (/tmp/target dir/debug/build/c-d/7b260270a90f21ab/out/c_d-7b260270a90f21ab)
+
+running 1 test
+test unit ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests a_b
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests c_d
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
