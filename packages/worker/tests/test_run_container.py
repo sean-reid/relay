@@ -530,7 +530,7 @@ def test_a_limit_below_two_requests_ends_the_attempt_and_names_its_scope(
     fake, api_base = provider
     month = Decimal("0.022") if scope == "month" else Decimal("50")
     manifest = {"month": None, "run": small_run, "task": small_task}[scope]
-    run_id = submit_one(manifest=manifest)
+    run_id = submit_one(manifest=manifest, unfunded=scope != "month")
     record = work_run(
         *seam(store),
         run_id,
