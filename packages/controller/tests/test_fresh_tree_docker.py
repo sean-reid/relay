@@ -180,7 +180,7 @@ def test_rust_a_test_one_check_runs_cannot_give_the_held_out_check_a_runner(
     )
     assert found["unit"].outcome is CheckOutcome.PASSED
     assert found["held"].outcome is CheckOutcome.FAILED
-    assert "test shout_of_nothing_is_a_bang ... FAILED" in found["held"].detail
+    assert "failed: shout_of_nothing_is_a_bang" in found["held"].detail
 
 
 def go_spec(checks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -247,4 +247,4 @@ def test_go_a_file_one_check_makes_where_the_held_out_file_lands_does_not_stop_t
     )
     assert found["unit"].outcome is CheckOutcome.PASSED
     assert found["held"].outcome is CheckOutcome.FAILED
-    assert "--- FAIL: Test" in found["held"].detail
+    assert "failed: TestShoutEmpty" in found["held"].detail

@@ -48,6 +48,8 @@ HARNESS_VALUES = frozenset(["--test-threads", "--color", "--format"])
 OTHER_TARGETS = frozenset(
     ["--lib", "--bins", "--bin", "--doc", "--example", "--examples", "--bench", "--benches"]
 )
+DECLARING_ATTRIBUTES = frozenset(["test", "rstest", "test_case"])
+FUNCTION_PREFIXES = frozenset(["pub", "async", "unsafe", "const"])
 MAX_ATTRIBUTE_TOKENS = 200
 
 Token = tuple[str, str]
@@ -174,10 +176,26 @@ def _eligible(attributes: Sequence[list[str]]) -> bool:
     return all(head == "test" or head in TEST_ATTRIBUTES for head in heads)
 
 
-def _test_function(code: Sequence[Token], at: int) -> str | None:
-    """The name of the function whose `fn` is at `at` when it takes nothing and has a body."""
+def _declares_test(attributes: Sequence[list[str]]) -> bool:
+    """Whether an attribute is `test`, `rstest` or `test_case`, or a path that ends in one."""
+    for words in attributes:
+        path: list[str] = []
+        for word in words:
+            if word != ":" and not word.isidentifier():
+                break
+            path.append(word)
+        if "".join(path).split("::")[-1] in DECLARING_ATTRIBUTES:
+            return True
+    return False
+
+
+def _test_function(code: Sequence[Token], at: int, certain: bool = True) -> str | None:
+    """The name of the function whose `fn` is at `at` when it takes nothing and has a body.
+    Without `certain` it may take parameters."""
     if at + 3 >= len(code) or code[at + 1][0] != "id":
         return None
+    if not certain:
+        return code[at + 1][1] if code[at + 2] == ("sym", "(") else None
     if code[at + 2] != ("sym", "(") or code[at + 3] != ("sym", ")"):
         return None
     after = code[at + 4 : at + 5]
@@ -192,11 +210,13 @@ def _test_function(code: Sequence[Token], at: int) -> str | None:
     return None
 
 
-def names_in(source: str) -> list[str]:
+def names_in(source: str, certain: bool = True) -> list[str]:
     """The `#[test]` functions a Rust file declares at module level, as `module::name`.
 
     Left out: `#[ignore]`, anything behind `#[cfg]` or `#[cfg_attr]`, a test with an attribute
-    macro of any other kind, `async` or `unsafe` functions, and anything a macro generates."""
+    macro of any other kind, `async` or `unsafe` functions, and anything a macro generates. Without
+    `certain` a test attribute may be any path ending in `test`, `rstest` or `test_case`, the
+    function may be `async`, `unsafe` or take parameters, and only macro output stays out."""
     code = _lex(source)
     found: list[str] = []
     blocks: list[tuple[str, bool] | None] = []
@@ -211,22 +231,24 @@ def names_in(source: str) -> list[str]:
             continue
         if kind == "sym" and text == "#" and code[at + 1 : at + 3] == [("sym", "!"), ("sym", "[")]:
             words, at = _attribute(code, at + 2)
-            if words[:1] in (["cfg"], ["cfg_attr"]):
+            if certain and words[:1] in (["cfg"], ["cfg_attr"]):
                 return []
             continue
         if kind == "id" and text == "mod" and code[at + 2 : at + 3] == [("sym", "{")]:
             heads = [words[0] if words else "" for words in attributes]
-            skipped = any(head not in MODULE_ATTRIBUTES for head in heads)
+            skipped = certain and any(head not in MODULE_ATTRIBUTES for head in heads)
             blocks.append((code[at + 1][1], skipped))
             attributes = []
             at += 3
             continue
         if kind == "id" and text == "fn" and not nesting and all(blocks):
-            name = _test_function(code, at)
+            name = _test_function(code, at, certain)
             before = code[at - 1] if at else ("", "")
-            plain = before[0] not in ("id", "lit") or before == ("id", "pub")
+            prefixes = {"pub"} if certain else FUNCTION_PREFIXES
+            plain = before[0] not in ("id", "lit") or before[1] in prefixes
             modules = [item for item in blocks if item is not None]
-            if name and plain and _eligible(attributes) and not any(m[1] for m in modules):
+            listed = _eligible(attributes) if certain else _declares_test(attributes)
+            if name and plain and listed and not any(m[1] for m in modules):
                 found.append("::".join([*(m[0] for m in modules), name]))
         if kind == "sym":
             if text == "{":

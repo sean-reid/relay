@@ -10,8 +10,10 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import Any
 
 from relay_controller.check_result import Fault, held_out_sandbox_line, held_out_setup_line
+from relay_controller.held_out_names import Declared
 from relay_controller.sandbox_tree import open_up
 from relay_domain.acceptance import AcceptanceManifest, CheckOutcome
 from relay_domain.bundle import BundleIndex
@@ -23,7 +25,13 @@ HeldOutFiles = Mapping[str, Mapping[str, Path]]
 MAX_SCANNED_BYTES = 1 << 20
 MAX_LINE_CHARS = 4096
 MAX_MATCHES = 20
-MAX_MATCH_CHARS = 200
+MAX_FEEDBACK_LINES = 20
+MAX_UNNAMED = 20
+MAX_FEEDBACK_LINE_CHARS = 200
+MAX_MATCH_CHARS = MAX_FEEDBACK_LINE_CHARS
+FAILED_PREFIX = "failed: "
+PARTLY_READ = "the log was only partly read"
+NAME_BUDGET_SECONDS = 3.0
 MATCH_TIMEOUT_SECONDS = 5
 
 _MATCHER = """
@@ -36,6 +44,104 @@ for line in lines:
             found.setdefault(match.group(0)[:width], None)
 names = list(found)
 json.dump([names[:shown], max(len(names) - shown, 0)], sys.stdout)
+"""
+
+_NAMER = """
+import json, re, sys, time
+pattern, lines, tiers, cap, budget = json.loads(sys.stdin.read())
+deadline = time.monotonic() + budget
+class Spent(Exception):
+    pass
+GAP = 200
+def tick():
+    if time.monotonic() > deadline:
+        raise Spent
+def word(char):
+    return char.isalnum() or char == "_"
+def compatible(left, right):
+    left, right = left.removeprefix("./"), right.removeprefix("./")
+    return left == right or left.endswith("/" + right) or right.endswith("/" + left)
+prepared = []
+for separator, literals, templates, forbidden in tiers:
+    table = {}
+    for text, index, groups in literals:
+        if text:
+            table.setdefault(len(text), {}).setdefault(text, (index, groups))
+    firsts = {text[0] for text, _, _ in literals if text}
+    prepared.append((separator, forbidden, sorted(table, reverse=True), table, firsts, templates))
+def names_no_other_file(line, at, separator, groups):
+    before = line[:at]
+    if not separator or not groups or not before.endswith(separator):
+        return True
+    words = before[: -len(separator)].split()
+    token = words[-1] if words else ""
+    if separator in token or not ("/" in token or "." in token):
+        return False
+    return any(compatible(token, group) for group in groups)
+def template_at(line, template, start, end):
+    parts, _, lead, trail, _ = template
+    first = parts[0]
+    at = line.find(first)
+    while at != -1 and at < end:
+        tick()
+        if lead or not (at and word(first[0]) and word(line[at - 1])):
+            last = at + len(first)
+            for part in parts[1:]:
+                found = line.find(part, last, last + GAP + len(part))
+                if found < 0:
+                    last = -1
+                    break
+                last = found + len(part)
+            if last > start and (
+                trail or not (last < len(line) and word(parts[-1][-1]) and word(line[last]))
+            ):
+                return at
+        at = line.find(first, at + 1)
+    return None
+def find(line, start, end):
+    for separator, forbidden, sizes, table, firsts, templates in prepared:
+        if sizes:
+            for at in range(max(0, start - sizes[0] + 1), min(end, len(line))):
+                if at % 64 == 0:
+                    tick()
+                char = line[at]
+                if char not in firsts or (at and word(char) and word(line[at - 1])):
+                    continue
+                if forbidden and line[:at].endswith(forbidden):
+                    continue
+                for size in sizes:
+                    stop = at + size
+                    hit = table[size].get(line[at:stop]) if stop > start else None
+                    if hit is None or (stop < len(line) and word(line[stop - 1]) and word(line[stop])):
+                        continue
+                    if names_no_other_file(line, at, separator, hit[1]):
+                        return hit[0]
+        for template in templates:
+            at = template_at(line, template, start, end)
+            if at is not None and names_no_other_file(line, at, separator, template[4]):
+                return template[1]
+    return None
+found = set()
+unnamed = set()
+seen = {}
+partial = False
+try:
+    for line in lines:
+        for match in re.finditer(pattern, line):
+            if not match.group(0):
+                continue
+            tick()
+            key = (line, match.start(), match.end())
+            if key not in seen:
+                seen[key] = find(line, match.start(), match.end()) if len(seen) < 20000 else None
+            index = seen[key]
+            if index is not None:
+                found.add(index)
+            elif len(unnamed) <= cap:
+                unnamed.add(match.group(0))
+except Spent:
+    partial = True
+json.dump([sorted(found), min(len(unnamed), cap + 1), partial], sys.stdout)
 """
 
 
@@ -130,6 +236,31 @@ def read_scanned(log: Path) -> bytes:
         return handle.read(MAX_SCANNED_BYTES)
 
 
+def _ask(script: str, request: list[object]) -> Any:
+    """The JSON a child process running `script` answers `request` with, or None when it gave
+    none: it ran past the deadline or failed."""
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", script],
+            input=json.dumps(request).encode(),
+            capture_output=True,
+            timeout=MATCH_TIMEOUT_SECONDS,
+            check=False,
+        )
+        if done.returncode != 0:
+            return None
+        return json.loads(done.stdout)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+
+
+def _log_lines(output: bytes) -> list[str]:
+    return [
+        line[:MAX_LINE_CHARS]
+        for line in output[:MAX_SCANNED_BYTES].decode(errors="replace").splitlines()
+    ]
+
+
 def try_matches(pattern: str, output: bytes) -> tuple[list[str], int] | None:
     """Each distinct match of `pattern`, whole, within the first MiB of output, line by line.
 
@@ -138,25 +269,57 @@ def try_matches(pattern: str, output: bytes) -> tuple[list[str], int] | None:
     """
     if not output:
         return [], 0
-    lines = [
-        line[:MAX_LINE_CHARS]
-        for line in output[:MAX_SCANNED_BYTES].decode(errors="replace").splitlines()
-    ]
-    request = json.dumps([pattern, lines, MAX_MATCHES, MAX_MATCH_CHARS]).encode()
-    try:
-        done = subprocess.run(
-            [sys.executable, "-I", "-c", _MATCHER],
-            input=request,
-            capture_output=True,
-            timeout=MATCH_TIMEOUT_SECONDS,
-            check=False,
-        )
-        if done.returncode != 0:
-            return None
-        shown, left = json.loads(done.stdout)
-    except (subprocess.TimeoutExpired, OSError, ValueError):
+    answer = _ask(_MATCHER, [pattern, _log_lines(output), MAX_MATCHES, MAX_MATCH_CHARS])
+    if not isinstance(answer, list):
         return None
-    return [str(item) for item in shown], int(left)
+    try:
+        shown, left = answer
+        return [str(item) for item in shown], int(left)
+    except (TypeError, ValueError):
+        return None
+
+
+def named_lines(pattern: str, output: bytes, declared: Declared) -> list[str]:
+    """The lines that tell the worker which declared names a match of `pattern` in the first MiB
+    of output holds as whole names, in the order the held-out files declare them, how many
+    matches are tied to none, and whether the search ran out of time. Nothing the process
+    printed is returned, and the lines fit one prompt entry. No answer is no lines."""
+    if not output:
+        return []
+    answer = _ask(
+        _NAMER,
+        [
+            pattern,
+            _log_lines(output),
+            [list(tier) for tier in declared.tiers],
+            MAX_UNNAMED,
+            NAME_BUDGET_SECONDS,
+        ],
+    )
+    try:
+        indexes, unnamed, partial = answer
+        names = [clipped(f"{FAILED_PREFIX}{declared.shown[int(at)]}") for at in indexes]
+        unnamed = int(unnamed)
+    except (TypeError, ValueError, IndexError):
+        return []
+    tail = []
+    if unnamed > MAX_UNNAMED:
+        tail.append(f"and more than {MAX_UNNAMED} other matches not tied to a test name")
+    elif unnamed:
+        plural = "matches" if unnamed > 1 else "match"
+        tail.append(f"and {unnamed} other {plural} not tied to a test name")
+    if partial:
+        tail.append(PARTLY_READ)
+    room = MAX_FEEDBACK_LINES - 1 - len(tail)
+    more = len(names) - room if len(names) > room else 0
+    if more:
+        names = names[: room - 1]
+        more += 1
+    return names + ([f"and {more} more not shown"] if more else []) + tail
+
+
+def clipped(line: str) -> str:
+    return line[:MAX_FEEDBACK_LINE_CHARS]
 
 
 def matches(pattern: str, output: bytes) -> tuple[list[str], int]:
@@ -177,15 +340,21 @@ def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> st
     return f"held-out check {check_id} could not be run"
 
 
-def limited_feedback(check_id: str, pattern: str | None, output: bytes) -> str:
+def limited_feedback(
+    check_id: str, pattern: str | None, output: bytes, declared: Declared | None = None
+) -> str:
     """What the worker may be told about a failed held-out check: that it failed, and the
-    matches of its feedback pattern, never the output."""
+    matches of its feedback pattern, never the output. With `declared`, the matches are only the
+    declared names the pattern's matches contain."""
     lines = [f"held-out check {check_id} failed"]
     if pattern is not None:
-        shown, left = matches(pattern, output)
-        lines += shown
-        if left:
-            lines.append(f"and {left} more not shown")
+        if declared is None:
+            shown, left = matches(pattern, output)
+            lines += shown
+            if left:
+                lines.append(f"and {left} more not shown")
+        else:
+            lines += named_lines(pattern, output, declared)
     return "\n".join(lines)
 
 

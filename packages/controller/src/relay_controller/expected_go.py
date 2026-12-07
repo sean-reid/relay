@@ -181,14 +181,18 @@ def _is_runner(name: str, prefix: str) -> bool:
     return rest == "" or not rest[0].islower()
 
 
-def names_in(source: str) -> list[str]:
-    """The `Test*` and `Fuzz*` functions a Go test file declares at its top level."""
+def names_in(source: str, certain: bool = True) -> list[str]:
+    """The `Test*` and `Fuzz*` functions a Go test file declares at its top level. With `certain`
+    a file with a build constraint declares none, since it may not be built. Without it the file's
+    `Example*` functions are names too."""
     tokens = _lex(source)
-    if _constrained_source(tokens):
+    if certain and _constrained_source(tokens):
         return []
     alias = _testing_alias(tokens)
     if alias is None:
-        return []
+        if certain:
+            return []
+        alias = ""
     code = [token for token in tokens if token[0] != "comment"]
     found: list[str] = []
     depth = 0
@@ -200,19 +204,21 @@ def names_in(source: str) -> list[str]:
         elif kind == "sym" and text in ")}]":
             depth -= 1
         elif depth == 0 and kind == "id" and text == "func":
-            name = _declared(code, at + 1, alias)
+            name = _declared(code, at + 1, alias, certain)
             if name is not None:
                 found.append(name)
         at += 1
     return list(dict.fromkeys(found))
 
 
-def _declared(code: Sequence[Token], at: int, alias: str) -> str | None:
+def _declared(code: Sequence[Token], at: int, alias: str, certain: bool = True) -> str | None:
     """The name of the function declared at `at` when it has the signature of a test or a fuzz
-    target, else None."""
+    target, or without `certain` of an example, else None."""
     if at + 1 >= len(code) or code[at][0] != "id" or code[at + 1] != ("sym", "("):
         return None
     name = code[at][1]
+    if not certain and code[at + 2 : at + 4] == [("sym", ")"), ("sym", "{")]:
+        return name if _is_runner(name, "Example") else None
     close = at + 2
     while close < len(code) and code[close] != ("sym", ")"):
         if close - at > MAX_PARAMETER_TOKENS:
