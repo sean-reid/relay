@@ -35,9 +35,11 @@ DRIVER = (
 )
 
 
+os.environ.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
+
+
 @pytest.fixture(autouse=True)
 def daemon() -> None:
-    os.environ.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
     if not available():
         if os.environ.get("RELAY_REQUIRE_DOCKER") == "1":
             pytest.fail("Docker is not available")
