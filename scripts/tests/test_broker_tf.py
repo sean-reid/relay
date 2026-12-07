@@ -66,7 +66,7 @@ def test_the_broker_role_reads_exactly_its_two_secrets_and_the_list() -> None:
     kms = parts["DecryptParametersWithTheDefaultKey"]
     assert resources(kms) == "[data.aws_kms_alias.worker_ssm[0].target_key_arn]"
     assert 'variable = "kms:ViaService"' in kms
-    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    assert 'values   = ["ssm.${local.region}.amazonaws.com"]' in kms
 
 
 def test_the_broker_role_writes_only_under_the_broker_partition_and_reads_only_manifests() -> None:

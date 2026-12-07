@@ -68,7 +68,7 @@ def test_the_instance_has_no_key_requires_tokens_and_stops_on_shutdown() -> None
     assert re.search(r"root_block_device\s*{[^}]*volume_size\s*=\s*8\b", instance)
 
 
-PLATFORM_DIR = ROOT / "infra" / "platform"
+PLATFORM_DIR = ROOT / "infra" / "relay"
 FIRST_BOOT = (PLATFORM_DIR / "first-boot.sh").read_text("utf-8")
 UNIT = (PLATFORM_DIR / "first-boot.service").read_text("utf-8")
 TEMPLATE = (PLATFORM_DIR / "user-data.sh.tftpl").read_text("utf-8")
@@ -348,7 +348,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
     assert resources(kms) == "[data.aws_kms_alias.worker_ssm[0].target_key_arn]"
     assert 'test     = "StringEquals"' in kms
     assert 'variable = "kms:ViaService"' in kms
-    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    assert 'values   = ["ssm.${local.region}.amazonaws.com"]' in kms
     assert 'name  = "alias/aws/ssm"' in block("data", "aws_kms_alias", "worker_ssm")
     guardrails = block("resource", "aws_iam_role_policy", "worker_guardrails")
     assert "role   = aws_iam_role.worker[0].id" in guardrails
@@ -536,7 +536,7 @@ def test_the_notify_role_reads_two_parameters_and_counts_in_its_own_partition_on
     )
     kms = parts["DecryptParametersWithTheDefaultKey"]
     assert 'variable = "kms:ViaService"' in kms
-    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    assert 'values   = ["ssm.${local.region}.amazonaws.com"]' in kms
     for banned in ("s3:", "ec2:", "sns:", "lambda:", "*"):
         assert banned not in policy.replace("log-stream:*", "")
     attached = [

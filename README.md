@@ -67,7 +67,7 @@ A code check runs the agent's code inside the test process, so code written to c
 
 In the cloud, you submit from your laptop and can then turn it off. A worker machine starts when there's work and powers off when it's idle. You follow runs, answer questions and publish from a dashboard.
 
-The deployment is [OpenTofu](https://opentofu.org): `infra/bootstrap` makes the state bucket and `infra/platform` makes the rest. The worker machine is off until you set `worker_enabled`. Each setting is described in `infra/platform/variables.tf`.
+The deployment is [OpenTofu](https://opentofu.org): `infra/bootstrap` makes the state bucket and `infra/platform` makes the rest. The worker machine is off until you set `worker_enabled`. Each setting is described in `infra/relay/variables.tf`.
 
 ## License
 

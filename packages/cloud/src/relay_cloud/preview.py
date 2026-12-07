@@ -86,7 +86,7 @@ def prepare_platform(run: Run, *, real: bool, local_state: str | None = None) ->
     (or the given state, with its tainted marks removed) when not."""
     kind = "platform" if real else "preview"
     directory = run.layout.directory(kind)
-    tofu.prepare(run.root, "infra/platform", directory, run.account, run.stand_in)
+    tofu.prepare(run.root, "infra/platform", directory, run.account, run.stand_in, ("infra/relay",))
     runner = run.tofu(kind)
     if real:
         runner.init(backend_file(run, directory))

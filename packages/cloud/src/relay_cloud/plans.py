@@ -1,4 +1,7 @@
-"""What a saved OpenTofu plan would do, read from its JSON."""
+"""What a saved OpenTofu plan would do, read from its JSON.
+
+Addresses are shown without the `module.relay.` that infra/platform puts them under, unless the
+bare address is in the plan too. The move into that module is the one move a plan may hold."""
 
 from dataclasses import dataclass, field
 from typing import Any
@@ -10,6 +13,7 @@ PACKAGE_LOCATION = ("filename", "source_code_hash", "s3_bucket", "s3_key", "s3_o
 API_FUNCTION = "aws_lambda_function.api"
 REPUBLISHED = frozenset({"environment"})
 COMPUTED = ("qualified_arn", "qualified_invoke_arn", "version")
+MODULE = "module.relay."
 
 
 @dataclass(frozen=True)
@@ -45,13 +49,17 @@ def summarize(shown: dict[str, Any]) -> Plan:
     types: dict[str, str] = {}
     values: dict[str, dict[str, Any]] = {}
     changed: dict[str, list[str]] = {}
+    present = {item["address"] for item in shown.get("resource_changes", [])}
     for item in shown.get("resource_changes", []):
         address = item["address"]
-        if item["change"].get("importing") or item.get("previous_address"):
+        previous = item.get("previous_address")
+        if item["change"].get("importing") or (previous and address != MODULE + previous):
             raise CloudError(
                 f"The plan imports or moves {address}, which I never do. I changed nothing. "
                 "Look at the plan with tofu by hand before going on."
             )
+        if address.startswith(MODULE) and address.removeprefix(MODULE) not in present:
+            address = address.removeprefix(MODULE)
         actions = tuple(item["change"]["actions"])
         if item.get("mode", "managed") != "managed" or actions in (("no-op",), ("read",)):
             continue

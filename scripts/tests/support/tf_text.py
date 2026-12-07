@@ -1,10 +1,10 @@
-"""Reading the platform's OpenTofu text: blocks, statements, their actions and resources."""
+"""Reading the relay module's OpenTofu text: blocks, statements, their actions and resources."""
 
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-PLATFORM = ROOT / "infra" / "platform"
+PLATFORM = ROOT / "infra" / "relay"
 TEXT = "\n".join(path.read_text("utf-8") for path in sorted(PLATFORM.glob("worker*.tf")))
 ALL = "\n".join(path.read_text("utf-8") for path in sorted(PLATFORM.glob("*.tf")))
 POLICY = "aws_iam_policy_document"

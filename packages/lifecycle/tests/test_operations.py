@@ -13,7 +13,7 @@ from relay_domain.work import MONTH_ACTOR
 from rig_fixture import INSTANCE, Rig
 
 ROOT = Path(__file__).resolve().parents[3]
-POLICY = ROOT / "infra" / "platform" / "worker_lifecycle.tf"
+POLICY = ROOT / "infra" / "relay" / "worker_lifecycle.tf"
 INPUT_KEY = re.compile(r"^inputs/[0-9a-f]{64}/(manifest|bundle)\.json$")
 TRANSACTED = {
     "Put": "dynamodb:PutItem",

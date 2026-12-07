@@ -1,7 +1,7 @@
 import re
 from pathlib import Path
 
-PLATFORM = Path(__file__).resolve().parents[2] / "infra" / "platform"
+PLATFORM = Path(__file__).resolve().parents[2] / "infra" / "relay"
 TEXT = (PLATFORM / "deploy.tf").read_text("utf-8")
 ASSUME = TEXT[TEXT.index('data "aws_iam_policy_document" "ci_deploy_assume"') :].split(
     "\nresource"
