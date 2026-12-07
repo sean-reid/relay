@@ -141,6 +141,7 @@ def _line(
         verdict.reason,
         round(seconds, 2),
         caution=verdict.caution,
+        note=verdict.note,
     )
 
 

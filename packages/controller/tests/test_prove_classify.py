@@ -147,6 +147,18 @@ def test_the_pattern_must_match_at_least_once() -> None:
     )
 
 
+def test_an_unknown_runner_with_a_pattern_cautions_that_the_worker_never_sees_it() -> None:
+    held = {"held_out": "h", "feedback_pattern": "case-[0-9]+"}
+    output = b"case-4 broke\n"
+    plain = classify(definition("sh", **held), FAILED, "", output)
+    assert "feedback_shows_output" in str(plain.note)
+    assert plain.caution is None
+    opted = classify(definition("sh", feedback_shows_output=True, **held), FAILED, "", output)
+    assert opted.note is None
+    named = classify(definition("pytest", "-q", "t.py", **held), FAILED, "", b"FAILED t.py::a\n")
+    assert named.note is None
+
+
 def test_a_pattern_matcher_that_gives_no_answer_has_its_own_reason() -> None:
     held = {"held_out": "h", "feedback_pattern": "(a+)+$"}
     verdict = classify(definition("sh", **held), FAILED, "", b"a" * 40 + b"!")

@@ -248,6 +248,13 @@ def test_a_feedback_pattern_without_held_out_files_is_refused(origin: Repo, tmp_
     assert not out.exists()
 
 
+def test_showing_feedback_output_without_a_pattern_is_refused(origin: Repo, tmp_path: Path) -> None:
+    spec = {"checks": [CHECK | {"feedback_shows_output": True}]}
+    out, result = run_init(tmp_path, origin, **spec)
+    assert any("feedback_shows_output needs a feedback pattern" in p for p in result.problems)
+    assert not out.exists()
+
+
 def test_a_refused_held_out_spec_leaves_an_existing_handoff_alone(
     origin: Repo, tmp_path: Path
 ) -> None:

@@ -294,7 +294,11 @@ def run_check(
         if outcome is CheckOutcome.FAILED and fault is None:
             declared = declared_names(definition, (held_out or {}).get(definition.id, {}))
             shown = limited_feedback(
-                definition.id, definition.feedback_pattern, read_scanned(log), declared
+                definition.id,
+                definition.feedback_pattern,
+                read_scanned(log),
+                declared,
+                definition.feedback_shows_output,
             )
         else:
             shown = unavailable(definition.id, outcome, fault)

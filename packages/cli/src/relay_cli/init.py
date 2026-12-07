@@ -350,6 +350,8 @@ def _acceptance(
             item["held_out"] = f"heldout/{check.id}"
         if check.feedback_pattern is not None:
             item["feedback_pattern"] = check.feedback_pattern
+        if check.feedback_shows_output:
+            item["feedback_shows_output"] = True
         if check.regression_guard:
             item["regression_guard"] = True
         checks.append(item)

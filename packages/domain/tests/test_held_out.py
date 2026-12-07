@@ -25,11 +25,24 @@ def test_a_command_check_may_hold_out_a_directory_with_a_pattern() -> None:
     assert (check.held_out, check.feedback_pattern) == ("heldout/iso-tests", r"FAILED \S+")
 
 
+def test_showing_feedback_output_is_off_unless_a_manifest_says_so() -> None:
+    plain = CheckDefinition.model_validate(
+        BASE | {"held_out": "heldout/iso-tests", "feedback_pattern": "x"}
+    )
+    assert plain.feedback_shows_output is False
+    opted = CheckDefinition.model_validate(
+        BASE
+        | {"held_out": "heldout/iso-tests", "feedback_pattern": "x", "feedback_shows_output": True}
+    )
+    assert opted.feedback_shows_output is True
+
+
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
         ({"adapter": "lean_build", "held_out": "heldout"}, "is not a command or challenge"),
         ({"feedback_pattern": "x"}, "feedback pattern without held-out files"),
+        ({"held_out": "heldout", "feedback_shows_output": True}, "without a feedback pattern"),
         ({"held_out": "heldout", "feedback_pattern": "(x"}, "does not compile"),
         ({"held_out": "../heldout"}, "'..'"),
         ({"held_out": "/heldout"}, "not relative"),

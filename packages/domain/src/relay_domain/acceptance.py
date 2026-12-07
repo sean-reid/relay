@@ -74,6 +74,15 @@ class CheckDefinition(Contract):
     proof_file: RelativePath | None = None
     upstream: tuple[UpstreamFile, ...] = Field(default=(), max_length=MAX_UPSTREAM_FILES)
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
+    feedback_shows_output: bool = Field(
+        default=False,
+        description=(
+            "Show the text a feedback pattern matches to the worker when no declared test "
+            "name can be read from the held-out files; declared names are shown instead "
+            "whenever they can be read. The worker's code can print the held-out files in "
+            "the pattern's shape, so this leaks them."
+        ),
+    )
     regression_guard: bool = False
 
     @model_validator(mode="after")
@@ -97,6 +106,8 @@ class CheckDefinition(Contract):
                 raise ValueError(
                     f"check {self.id} has a feedback pattern that does not compile: {error}"
                 ) from error
+        if self.feedback_shows_output and self.feedback_pattern is None:
+            raise ValueError(f"check {self.id} shows feedback output without a feedback pattern")
         if self.allowed_axioms and self.adapter is not CheckAdapter.LEAN_AXIOMS:
             raise ValueError(f"check {self.id} lists allowed axioms but is not an axioms check")
         if forbidden := sorted(set(self.allowed_axioms) & set(FORBIDDEN_AXIOMS)):

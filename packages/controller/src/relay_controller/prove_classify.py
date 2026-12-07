@@ -6,7 +6,7 @@ from enum import StrEnum
 
 from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed
 from relay_controller.held_out import try_matches
-from relay_controller.runners import is_cargo, is_js_test_run, is_pytest
+from relay_controller.runners import Runner, invocation, is_cargo, is_js_test_run, is_pytest
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.environments import NODE
 
@@ -54,6 +54,7 @@ class Verdict:
     status: int | None
     reason: str
     caution: str | None = None
+    note: str | None = None
 
 
 def clipped(reason: str) -> str:
@@ -75,11 +76,12 @@ def _verdict(
     reason: str,
     found: int | None = None,
     caution: str | None = None,
+    note: str | None = None,
 ) -> Verdict:
     """`reason` for an ordinary check; for a held-out one only the status and the match count."""
     if definition.held_out is not None:
         reason = _held_out_reason(status, found)
-    return Verdict(kind, status, clipped(reason), caution)
+    return Verdict(kind, status, clipped(reason), caution, note)
 
 
 def _cargo_failure(definition: CheckDefinition, status: int | None) -> bool:
@@ -161,4 +163,11 @@ def classify(
     caution = None
     if status != 1 and not pytest and not _cargo_failure(definition, status):
         caution = f"exit status {status} is not 1, so read the output"
-    return _verdict(Kind.FAILS, definition, status, executed.detail, found, caution)
+    note = None
+    if (
+        definition.feedback_pattern is not None
+        and not definition.feedback_shows_output
+        and invocation(definition).runner is Runner.UNKNOWN
+    ):
+        note = "the worker is never shown what the pattern matches; feedback_shows_output allows it"
+    return _verdict(Kind.FAILS, definition, status, executed.detail, found, caution, note)

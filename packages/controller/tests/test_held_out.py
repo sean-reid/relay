@@ -22,9 +22,7 @@ from relay_store.local import LocalStore
 from repo_fixture import Repo
 
 COMMIT = "c" * 40
-LIMITED = (
-    "held-out check api-held-out failed\ncase-1: expected 1\ncase-2: expected 1\ncase-3: expected 1"
-)
+LIMITED = "held-out check api-held-out failed"
 
 
 def watching(workspace: Workspace) -> Watching:
@@ -183,7 +181,7 @@ def test_the_overlay_is_laid_over_a_copy_and_the_export_stays_clean(
         1,
         True,
     )
-    assert record.detail == "held-out check unit failed\nhidden answer"
+    assert record.detail == "held-out check unit failed"
     assert not (tree / "checks").exists()
     assert (run / "evidence" / "unit.log").read_text() == SECRET + "\nrelay: exited with status 1\n"
 
@@ -256,7 +254,7 @@ def test_a_passing_held_out_check_gives_no_feedback_text(tree: Path, tmp_path: P
 
 def test_feedback_shows_at_most_twenty_distinct_matches_and_counts_the_rest() -> None:
     output = "".join(f"bad-{n}\n" for n in range(25)).encode() + b"bad-3\n"
-    text = held_out.limited_feedback("unit", r"bad-\d+", output)
+    text = held_out.limited_feedback("unit", r"bad-\d+", output, shows_output=True)
     lines = text.split("\n")
     assert lines[0] == "held-out check unit failed"
     assert lines[1:21] == [f"bad-{n}" for n in range(20)]
@@ -265,7 +263,7 @@ def test_feedback_shows_at_most_twenty_distinct_matches_and_counts_the_rest() ->
 
 
 def test_a_match_is_cut_to_two_hundred_characters() -> None:
-    text = held_out.limited_feedback("unit", "x+", b"x" * 500 + b"\n")
+    text = held_out.limited_feedback("unit", "x+", b"x" * 500 + b"\n", shows_output=True)
     assert text == "held-out check unit failed\n" + "x" * 200
 
 
@@ -275,7 +273,7 @@ def test_feedback_without_a_pattern_is_one_line() -> None:
 
 def test_feedback_scans_only_the_first_mebibyte() -> None:
     padding = b"." * (held_out.MAX_SCANNED_BYTES - 1) + b"\n"
-    text = held_out.limited_feedback("unit", "late", padding + b"late\n")
+    text = held_out.limited_feedback("unit", "late", padding + b"late\n", shows_output=True)
     assert text == "held-out check unit failed"
 
 
@@ -284,6 +282,6 @@ def test_a_pattern_that_backtracks_without_end_cannot_hang_verification(
 ) -> None:
     monkeypatch.setattr(held_out, "MATCH_TIMEOUT_SECONDS", 1)
     started = time.monotonic()
-    text = held_out.limited_feedback("unit", r"(a+)+$", b"a" * 40 + b"!\nfine\n")
+    text = held_out.limited_feedback("unit", r"(a+)+$", b"a" * 40 + b"!\nfine\n", shows_output=True)
     assert text == "held-out check unit failed"
     assert time.monotonic() - started < 10
