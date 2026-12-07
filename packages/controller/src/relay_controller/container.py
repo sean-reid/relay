@@ -57,6 +57,8 @@ SETUP_TAIL_BYTES = 2000
 SETUP_TAIL_LINES = 6
 
 
+# Docker does not always flag a container whose process the kernel killed for memory.
+KILLED = 128 + 9
 NO_SPACE = re.compile(r"No space left on device|ENOSPC|nospc")
 
 
@@ -65,7 +67,7 @@ class SetupError(SandboxError):
 
 
 class SetupOutageError(SetupError):
-    """The setup ran out of time, memory or space: the machine's, never what the tree holds."""
+    """The setup was killed or ran out of time, memory or space: the machine's, never what the tree holds."""
 
 
 def _tail(log: Path) -> str:
@@ -272,7 +274,7 @@ class DockerSandbox:
     def set_up(self, tree: Path) -> None:
         """Run the environment's setup in `tree`, a disposable copy, with no network.
 
-        Raises SetupError when it fails, times out or is killed for memory. An environment
+        Raises SetupError when it fails, times out or is killed. An environment
         with no setup does nothing.
         """
         if not self._setup:
@@ -300,6 +302,8 @@ class DockerSandbox:
                 why = f"timed out after {self._setup_seconds:g} seconds"
             elif finished.oom_killed:
                 why = "killed by the memory limit"
+            elif finished.status == KILLED:
+                why = "killed by signal 9"
             elif NO_SPACE.search(tail):
                 why = "ran out of space"
             else:

@@ -309,12 +309,21 @@ def hungry(docker_image: str, kind: str, **limits: Any) -> DockerSandbox:
     ("kind", "limits", "why"),
     [
         ("time", {"setup_seconds": 2}, "setup timed out after 2 seconds"),
-        ("memory", {"memory": "128m"}, "setup killed by the memory limit"),
+        (
+            "memory",
+            {"memory": "128m"},
+            ("setup killed by the memory limit", "setup killed by signal 9"),
+        ),
         ("space", {"tmp_size": "16m"}, "setup ran out of space: "),
     ],
 )
 def test_a_setup_that_runs_out_of_time_memory_or_space_raises_the_outage_error(
-    docker_image: str, tree: Path, tmp_path: Path, kind: str, limits: dict[str, Any], why: str
+    docker_image: str,
+    tree: Path,
+    tmp_path: Path,
+    kind: str,
+    limits: dict[str, Any],
+    why: str | tuple[str, ...],
 ) -> None:
     with pytest.raises(SetupOutageError) as caught:
         attempt(hungry(docker_image, kind, **limits), tree, tmp_path, "true")
