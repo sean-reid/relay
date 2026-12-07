@@ -1,11 +1,13 @@
 """A moto server on loopback, the command run as a child process, and a terminal for it."""
 
+import fcntl
 import os
 import pty
 import select
 import socket
 import subprocess
 import sys
+import termios
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -76,6 +78,13 @@ class Result:
     output: str
 
 
+def _take_terminal() -> None:
+    """Make the pseudo-terminal the child's controlling terminal, so Ctrl-C reaches it as it would
+    from a shell."""
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
 class Terminal:
     """The command on a pseudo-terminal, so it can ask and the test can answer."""
 
@@ -91,6 +100,7 @@ class Terminal:
             stderr=slave,
             env=sandbox.env,
             close_fds=True,
+            preexec_fn=_take_terminal,
         )
         os.close(slave)
 

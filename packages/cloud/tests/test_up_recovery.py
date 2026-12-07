@@ -1,10 +1,12 @@
 """A run that stops anywhere can be run again, and the second run finishes the job."""
 
+import time
+
 import pytest
 
 from aws_sandbox import REGION, Sandbox
 from relay_cloud import bucket
-from stand_in_world import ACCOUNT, Moto, emails, objects, run_with_yes
+from stand_in_world import ACCOUNT, Moto, Terminal, emails, objects, run_with_yes
 
 pytestmark = pytest.mark.tofu
 
@@ -70,3 +72,30 @@ def test_a_step_that_really_fails_halfway_is_carried_on_after_the_cause_is_fixed
     assert resumed.code == 0, resumed.output[-4000:]
     finished(moto, sandbox)
     assert objects(moto)
+
+
+def test_a_ctrl_c_in_the_middle_of_an_apply_lets_tofu_finish_and_a_rerun_makes_no_duplicates(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    terminal = Terminal(sandbox, ARGS)
+    terminal.wait_for("Type yes to go ahead")
+    terminal.send("yes")
+    terminal.wait_for("Applying the plan.")
+    deadline = time.monotonic() + 300
+    while ": Creating..." not in terminal.output.split("Applying the plan.")[1]:
+        assert time.monotonic() < deadline, terminal.output[-2000:]
+        terminal._read(0.2)
+    terminal.send("\x03")
+    interrupted = terminal.finish()
+    assert interrupted.code == 130, interrupted.output[-3000:]
+    assert "OpenTofu is finishing the resource it is on" in interrupted.output
+    assert "Press Ctrl-C again to force it" in interrupted.output
+    assert "Traceback" not in interrupted.output
+    resumed = run_with_yes(sandbox, ARGS)
+    assert resumed.code == 0, resumed.output[-4000:]
+    finished(moto, sandbox)
+    assert len(moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]) == 1
+    assert len(moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"]) == 1
+    assert moto.client("dynamodb").list_tables()["TableNames"] == ["relay-main"]
+    assert len(moto.client("lambda").list_functions()["Functions"]) == 1

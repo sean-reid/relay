@@ -176,3 +176,42 @@ def test_a_state_bucket_name_taken_in_another_account_is_refused(
     assert done.code == 1, done.output[-3000:]
     assert "is taken" in done.output
     assert "Type yes" not in done.output
+
+
+def test_a_key_added_under_relay_and_a_missing_env_file_do_not_stop_a_rerun(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    assert run_with_yes(sandbox, ARGS).code == 0
+    moto.client("ssm").put_parameter(
+        Name="/relay/secrets/model_key", Value="not-a-real-key", Type="SecureString"
+    )
+    (sandbox.home / ".relay" / "env").unlink()
+    done = run_with_yes(sandbox, ARGS)
+    assert done.code == 0, done.output[-3000:]
+    assert "Nothing to change" in done.output
+    assert "was missing, so I wrote it" in done.output
+    assert (sandbox.home / ".relay" / "env").is_file()
+    assert "stopped after it created" not in done.output
+
+
+def test_when_only_the_login_is_left_nothing_is_uploaded_or_stored(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    assert run_with_yes(sandbox, ARGS).code == 0
+    cognito = moto.client("cognito-idp")
+    pool = cognito.list_user_pools(MaxResults=10)["UserPools"][0]["Id"]
+    for user in cognito.list_users(UserPoolId=pool)["Users"]:
+        cognito.admin_delete_user(UserPoolId=pool, Username=user["Username"])
+    terminal = Terminal(sandbox, ARGS)
+    terminal.wait_for("Type yes to go ahead")
+    assert "Login: create the user owner@example.com." in terminal.output
+    assert "API package: upload" not in terminal.output
+    assert "Settings: store" not in terminal.output
+    assert "a temporary password from Cognito." in terminal.output
+    terminal.send("yes")
+    done = terminal.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert "Uploading the API package" not in done.output
+    assert cognito.list_users(UserPoolId=pool)["Users"]

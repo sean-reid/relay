@@ -36,8 +36,14 @@ def test_without_a_terminal_it_shows_the_plan_and_stops_before_any_change(
     done = run_without_terminal(sandbox, ARGS)
     assert done.code == 1
     assert "no terminal to type yes in" in done.output
-    assert "Nothing has been changed in AWS so far." in done.output
+    assert "Nothing has been changed in AWS so far" in done.output
     assert "0 to delete" in done.output
+    assert "AWS creates its own managed key" in done.output
+    assert "apart from the free managed key" in done.output
+    assert "API package: upload it (" in done.output
+    assert "Settings: store your answers" in done.output
+    assert "Settings file: write" in done.output
+    assert "cost not known" not in done.output.lower()
     assert "Traceback" not in done.output
     untouched(moto)
 
