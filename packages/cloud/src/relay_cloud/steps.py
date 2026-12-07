@@ -217,7 +217,8 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         "Name prefix",
         "--name-prefix",
         prompts.PREFIX,
-        "3 to 12 lowercase letters, digits or hyphens, starting with a letter",
+        "3 to 12 lowercase letters, digits or hyphens, starting with a letter, "
+        "without aws, amazon or cognito in it",
         given=options.name_prefix,
     )
     connection = Connection(options.profile, _region(options, environ), stand_in)
