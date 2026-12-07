@@ -141,7 +141,7 @@ def test_errors_suspect_refusals_and_a_busy_hour_alarm_the_owner() -> None:
     assert "threshold           = 6" in issued
     assert 'comparison_operator = "GreaterThanThreshold"' in issued
     for alarm in (errors, refusals, issued):
-        assert "alarm_actions       = [aws_sns_topic.owner.arn]" in alarm
+        assert "alarm_actions       = [local.alarm_topic_arn]" in alarm
     suspect = block("resource", "aws_cloudwatch_log_metric_filter", "broker_refusals")
     reasons = set(re.findall(r'\$\.reason = \\"(\w+)\\"', suspect))
     assert reasons == {

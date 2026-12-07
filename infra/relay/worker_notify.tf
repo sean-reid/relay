@@ -190,7 +190,7 @@ resource "aws_sns_topic_subscription" "notify" {
 # The function's own alarms go to a second topic whose only subscriber is the owner's email, so a
 # broken function never has to carry the message that it is broken.
 resource "aws_sns_topic" "notify_alarms" {
-  count = local.worker_count
+  count = var.alarm_topic_arn == null ? local.worker_count : 0
 
   name = "${var.name_prefix}-owner-alarms"
 
@@ -198,7 +198,7 @@ resource "aws_sns_topic" "notify_alarms" {
 }
 
 resource "aws_sns_topic_subscription" "notify_alarms_email" {
-  count = local.worker_count
+  count = var.alarm_topic_arn == null ? local.worker_count : 0
 
   topic_arn = aws_sns_topic.notify_alarms[0].arn
   protocol  = "email"
@@ -218,7 +218,7 @@ resource "aws_cloudwatch_metric_alarm" "notify_errors" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.notify_alarms[0].arn]
+  alarm_actions       = [local.notify_alarm_topic_arn]
 
   tags = var.tags
 }
@@ -250,7 +250,7 @@ resource "aws_cloudwatch_metric_alarm" "notify_dropped" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.notify_alarms[0].arn]
+  alarm_actions       = [local.notify_alarm_topic_arn]
 
   tags = var.tags
 

@@ -478,7 +478,7 @@ def test_the_schedule_is_off_until_asked_for_and_errors_are_noticed() -> None:
         )
     alarm = block("resource", "aws_cloudwatch_metric_alarm", "lifecycle_errors")
     assert 'metric_name         = "Errors"' in alarm
-    assert "alarm_actions       = [aws_sns_topic.owner.arn]" in alarm
+    assert "alarm_actions       = [local.alarm_topic_arn]" in alarm
 
 
 def test_the_api_may_only_invoke_the_lifecycle_function() -> None:
@@ -575,8 +575,12 @@ def test_the_owner_topic_feeds_the_function_and_the_function_s_alarms_reach_emai
     assert "source_arn    = aws_sns_topic.owner.arn" in permission
     for name in ("notify_errors", "notify_dropped"):
         alarm = block("resource", "aws_cloudwatch_metric_alarm", name)
-        assert "alarm_actions       = [aws_sns_topic.notify_alarms[0].arn]" in alarm
+        assert "alarm_actions       = [local.notify_alarm_topic_arn]" in alarm
         assert "aws_sns_topic.owner" not in alarm
+    assert (
+        "notify_alarm_topic_arn = coalesce(var.alarm_topic_arn, one(aws_sns_topic.notify_alarms[*].arn))"
+        in ALL
+    )
     email = block("resource", "aws_sns_topic_subscription", "notify_alarms_email")
     assert 'protocol  = "email"' in email
     assert "topic_arn = aws_sns_topic.notify_alarms[0].arn" in email

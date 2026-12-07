@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from module_caller import Caller, created
 
-from aws_sandbox import Sandbox
+from aws_sandbox import REGION, Sandbox
 from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
 from stand_in_world import ACCOUNT, Moto, require_programs
@@ -115,3 +115,27 @@ def test_every_role_gets_the_permissions_boundary_when_one_is_given(
         assert free[address]["permissions_boundary"] is None, address
 
     assert "must be the ARN of an IAM policy" in call.refused(permissions_boundary_arn="boundary")
+
+
+def test_every_alarm_goes_to_the_topic_given_and_the_modules_alarm_topic_is_not_made(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    call = caller(world, tmp_path)
+    topic = f"arn:aws:sns:{REGION}:{ACCOUNT}:team-alarms"
+    own = {"aws_sns_topic.notify_alarms[0]", "aws_sns_topic_subscription.notify_alarms_email[0]"}
+
+    free = created(call.plan())
+    assert own <= set(free)
+
+    given = created(call.plan(alarm_topic_arn=topic))
+    assert not own & set(given)
+    alarms = [a for a in given if a.startswith("aws_cloudwatch_metric_alarm.")]
+    assert len(alarms) == 6
+    for address in alarms:
+        assert given[address]["alarm_actions"] == [topic], address
+    assert given["aws_sns_topic.owner"]["name"] == "relay-owner"
+
+    assert "must be the ARN of an SNS topic" in call.refused(alarm_topic_arn="team-alarms")
+    assert "has no effect unless worker_enabled" in call.refused(
+        alarm_topic_arn=topic, worker_enabled=False
+    )

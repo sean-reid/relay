@@ -386,3 +386,19 @@ variable "permissions_boundary_arn" {
     error_message = "permissions_boundary_arn must be the ARN of an IAM policy."
   }
 }
+
+variable "alarm_topic_arn" {
+  description = "ARN of an existing SNS topic that receives every CloudWatch alarm the module makes. Null sends the lifecycle and token function alarms to the owner topic, and the notify function alarms to a topic of their own that emails owner_email. The topic policy must let cloudwatch.amazonaws.com publish to it, and its subscribers are the caller to arrange."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.alarm_topic_arn == null || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", var.alarm_topic_arn))
+    error_message = "alarm_topic_arn must be the ARN of an SNS topic."
+  }
+
+  validation {
+    condition     = var.alarm_topic_arn == null || var.worker_enabled
+    error_message = "alarm_topic_arn has no effect unless worker_enabled is true, since every alarm belongs to the worker."
+  }
+}

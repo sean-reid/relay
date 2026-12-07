@@ -200,7 +200,7 @@ resource "aws_cloudwatch_metric_alarm" "broker_errors" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.owner.arn]
+  alarm_actions       = [local.alarm_topic_arn]
 
   tags = var.tags
 }
@@ -231,7 +231,7 @@ resource "aws_cloudwatch_metric_alarm" "broker_refusals" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.owner.arn]
+  alarm_actions       = [local.alarm_topic_arn]
 
   tags = var.tags
 }
@@ -262,7 +262,7 @@ resource "aws_cloudwatch_metric_alarm" "broker_issued" {
   threshold           = 6
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.owner.arn]
+  alarm_actions       = [local.alarm_topic_arn]
 
   tags = var.tags
 }

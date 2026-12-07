@@ -18,7 +18,9 @@ locals {
     "/relay/secrets/pushover-api-token",
     "/relay/secrets/pushover-user-key",
   ]
-  lifecycle_name = "${var.name_prefix}-lifecycle"
+  lifecycle_name         = "${var.name_prefix}-lifecycle"
+  alarm_topic_arn        = coalesce(var.alarm_topic_arn, aws_sns_topic.owner.arn)
+  notify_alarm_topic_arn = coalesce(var.alarm_topic_arn, one(aws_sns_topic.notify_alarms[*].arn))
 }
 
 data "aws_caller_identity" "worker" {
