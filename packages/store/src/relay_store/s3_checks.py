@@ -3,26 +3,50 @@
 import hashlib
 import io
 
-from relay_domain.bundle import DECISIONS_FILE, RUN_FILE, SOURCE_FILE, BundleFile, BundleIndex
+from relay_domain.bundle import (
+    ACCEPTANCE_FILE,
+    BRIEF_FILE,
+    CONTEXT_FILE,
+    DECISIONS_FILE,
+    RUN_FILE,
+    SOURCE_FILE,
+    BundleFile,
+    BundleIndex,
+)
 from relay_store.errors import UploadError
 from relay_store.s3_errors import ObjectMissingError
 from relay_store.s3_objects import S3Objects
 
 _CAPTURE = 1 << 20
-_CAPTURED = {RUN_FILE, DECISIONS_FILE, SOURCE_FILE}
+_CAPTURED = {RUN_FILE, DECISIONS_FILE, SOURCE_FILE, ACCEPTANCE_FILE, CONTEXT_FILE, BRIEF_FILE}
+
+
+class _Held(io.BytesIO):
+    """A sink that keeps at most the declared size, however much the object holds."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__()
+        self._limit = limit
+
+    def write(self, data: "bytes | memoryview") -> int:  # type: ignore[override]
+        room = self._limit - self.tell()
+        if room > 0:
+            super().write(bytes(data[:room]))
+        return len(data)
 
 
 def file_problems(
     objects: S3Objects, index: BundleIndex, files: str
 ) -> tuple[list[str], dict[str, str], dict[str, bytes]]:
-    """What is wrong with the stored files, the version of each one read, and small contents."""
+    """What is wrong with the stored files, the version of each one read, and the contents of the
+    files the bundle checks and the submit read, when they are at most 1 MiB."""
     problems: list[str] = []
     versions: dict[str, str] = {}
     captured: dict[str, bytes] = {}
 
     def check(entry: BundleFile) -> tuple[str | None, str | None, bytes | None]:
         wanted = entry.path in _CAPTURED and entry.size <= _CAPTURE
-        sink = io.BytesIO() if wanted else None
+        sink = _Held(entry.size) if wanted else None
         try:
             size, sha256, version = objects.measure(files + entry.path, sink)
         except ObjectMissingError:

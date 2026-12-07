@@ -5,8 +5,9 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
-import boto3
 from botocore.config import Config
+
+from relay_api import aws
 
 FUNCTION = "RELAY_LIFECYCLE_FUNCTION"
 QUALIFIER = "live"
@@ -21,14 +22,24 @@ def nothing() -> None:
 
 
 def lambda_client() -> Any:
-    return boto3.session.Session().client("lambda", config=_CONFIG)
+    return aws.client("lambda", _CONFIG)
+
+
+def warm(environ: Mapping[str, str]) -> None:
+    """Build the Lambda client at start when the environment names a function. Makes no request
+    and raises nothing: a client that cannot be built is tried again at the first nudge."""
+    if environ.get(FUNCTION, ""):
+        try:
+            lambda_client()
+        except Exception as error:
+            LOG.warning("could not prepare the starter client: %s", type(error).__name__)
 
 
 def make_nudge(environ: Mapping[str, str], client: Any = None) -> Nudge:
     """A function that invokes the starter without waiting for it, or `nothing` when the
-    environment names no function. The client is built on the first call, so a client that
-    cannot be built never stops the API starting. Every failure is logged once as a warning and
-    dropped."""
+    environment names no function. The client is the one `warm` built at start, or is built on the
+    first call, so a client that cannot be built never stops the API starting. Every failure is
+    logged once as a warning and dropped."""
     name = environ.get(FUNCTION, "")
     if not name:
         return nothing

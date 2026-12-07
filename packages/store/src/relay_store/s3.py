@@ -23,6 +23,7 @@ from uuid import uuid4
 from boto3.s3.transfer import TransferConfig
 
 from relay_domain.bundle import (
+    BRIEF_FILE,
     INDEX_FILE,
     BundleFile,
     BundleIndex,
@@ -55,6 +56,8 @@ from relay_store.s3_objects import S3Objects
 from relay_store.s3_uploads import (
     PART,
     SWEEP_INTERVAL,
+    Kept,
+    b64,
     cache_path,
     checksum_args,
     inputs_prefix,
@@ -226,20 +229,29 @@ class S3Inputs:
         A rejected upload is dropped. An accepted one is dropped too unless `keep` is set, in
         which case it stays until `abandon`, so a caller that fails after this can finalize again.
         """
-        index = self._upload_index(upload_id)
+        return self.accept(upload_id, keep).index
+
+    @_bounded
+    def accept(
+        self, upload_id: str, keep: bool = False, declared: BundleIndex | None = None
+    ) -> Kept:
+        """`finalize`, returning what was verified. `declared` is the index `declared` returned
+        for this upload, which saves reading it again."""
+        index = self._upload_index(upload_id) if declared is None else declared
         files = upload_prefix(upload_id) + f"{FILES_DIR}/"
         try:
-            self._accept(index, files)
+            manifest, brief = self._accept(index, files)
         except UploadError:
             self._discard(upload_id)
             raise
         if not keep:
             self._discard(upload_id)
-        return index
+        return Kept(index, manifest, brief)
 
-    def _accept(self, index: BundleIndex, files: str) -> None:
+    def _accept(self, index: BundleIndex, files: str) -> tuple[RunManifest, bytes | None]:
         """Check the uploaded files and copy them under the content hash. An upload that cannot
-        be accepted raises UploadError, once every worker has stopped."""
+        be accepted raises UploadError, once every worker has stopped. Returns the manifest and
+        the brief's bytes as they were hashed, when they were held."""
         problems, versions, captured = file_problems(self._objects, index, files)
         manifest = None
         if not problems:
@@ -269,6 +281,7 @@ class S3Inputs:
         else:
             require_same(existing, index)
             self._repair(kept, index, files, versions, canonical_json(manifest) + b"\n")
+        return manifest, captured.get(BRIEF_FILE)
 
     def _repair(
         self, kept: str, index: BundleIndex, files: str, versions: dict[str, str], manifest: bytes
@@ -299,13 +312,23 @@ class S3Inputs:
         return index
 
     @_bounded
-    def manifest(self, content_sha256: str) -> RunManifest:
-        return self._remembered(
-            "manifest", content_sha256, lambda: self._read_manifest(content_sha256)
-        )
-
-    def _read_manifest(self, content_sha256: str) -> RunManifest:
+    def kept(self, content_sha256: str) -> Kept:
+        """The index and manifest kept under a content hash, each read once."""
         index = self.index(content_sha256)
+        return Kept(index, self._manifest_of(content_sha256, index))
+
+    @_bounded
+    def manifest(self, content_sha256: str) -> RunManifest:
+        return self._manifest_of(content_sha256, None)
+
+    def _manifest_of(self, content_sha256: str, index: BundleIndex | None) -> RunManifest:
+        def read() -> RunManifest:
+            known = self.index(content_sha256) if index is None else index
+            return self._stored_manifest(content_sha256, known)
+
+        return self._remembered("manifest", content_sha256, read)
+
+    def _stored_manifest(self, content_sha256: str, index: BundleIndex) -> RunManifest:
         manifest = load_record(
             RunManifest,
             self._objects.get(inputs_prefix(content_sha256) + MANIFEST_FILE),
@@ -317,9 +340,11 @@ class S3Inputs:
         return manifest
 
     @_bounded
-    def input_file(self, content_sha256: str, path: str) -> Path:
-        """One stored file, verified against its index and kept under the cache."""
-        entry = next((item for item in self.index(content_sha256).files if item.path == path), None)
+    def input_file(self, content_sha256: str, path: str, index: BundleIndex | None = None) -> Path:
+        """One stored file, verified against its index and kept under the cache. `index` is the
+        one `index` or `kept` returned for this hash, which saves reading it again."""
+        known = self.index(content_sha256) if index is None else index
+        entry = next((item for item in known.files if item.path == path), None)
         if entry is None:
             raise StoreError(f"{path} is not among the inputs {content_sha256}")
         target = cache_path(self.cache, content_sha256, path)
@@ -353,21 +378,41 @@ class S3Inputs:
     def _keep(self, source: str, target: str, entry: BundleFile, version: str) -> None:
         """Copy one verified file into the inputs and check what arrived."""
         try:
-            self._objects.call(
-                partial(
-                    self.client.copy,
-                    {"Bucket": self.bucket, "Key": source},
-                    self.bucket,
-                    target,
-                    Config=_TRANSFER,
-                    ExtraArgs={"CopySourceIfMatch": version, "ChecksumAlgorithm": "SHA256"},
+            if entry.size < PART:
+                self._copy_whole(source, target, entry, version)
+            else:
+                self._objects.call(
+                    partial(
+                        self.client.copy,
+                        {"Bucket": self.bucket, "Key": source},
+                        self.bucket,
+                        target,
+                        Config=_TRANSFER,
+                        ExtraArgs={"CopySourceIfMatch": version, "ChecksumAlgorithm": "SHA256"},
+                    )
                 )
-            )
-            self._verify_kept(target, entry)
+                self._verify_kept(target, entry)
         except PreconditionError as error:
             raise UploadError([f"{entry.path} changed while it was kept"]) from error
         except ObjectMissingError as error:
             raise UploadError([f"{entry.path} was not uploaded"]) from error
+
+    def _copy_whole(self, source: str, target: str, entry: BundleFile, version: str) -> None:
+        """One CopyObject of the version that was verified. The checksum S3 reports for the copy
+        is the proof it arrived; without one the object is read back."""
+        reply = self._objects.call(
+            partial(
+                self.client.copy_object,
+                Bucket=self.bucket,
+                Key=target,
+                CopySource={"Bucket": self.bucket, "Key": source},
+                CopySourceIfMatch=version,
+                ChecksumAlgorithm="SHA256",
+            )
+        )
+        stored = reply.get("CopyObjectResult", {}).get("ChecksumSHA256")
+        if stored != b64(bytes.fromhex(entry.sha256)):
+            self._verify_kept(target, entry)
 
     def _verify_kept(self, key: str, entry: BundleFile) -> None:
         if not self._objects.intact(key, entry):

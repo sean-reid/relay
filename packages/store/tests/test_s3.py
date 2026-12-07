@@ -455,17 +455,46 @@ def _no_revision(s3: S3Inputs, content: str) -> None:
         s3.index(content)
 
 
-def test_a_copy_replaced_after_it_was_made_is_refused(
-    s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
+def _swap_after_copy(
+    s3: S3Inputs, key_part: str, data: bytes
+) -> list[tuple[str, Callable[..., None]]]:
+    """Replaces the copy of a file as S3 answers the copy, and drops the checksum from the answer."""
+    other = s3_server.client_for(str(s3.client.meta.endpoint_url))
+
+    def note(params: dict[str, Any], context: dict[str, Any], **_: object) -> None:
+        context["target"] = params["url"].split(f"/{s3.bucket}/", 1)[1]
+
+    def swap(parsed: dict[str, Any], context: dict[str, Any], **_: object) -> None:
+        if key_part in context["target"]:
+            other.put_object(Bucket=s3.bucket, Key=context["target"], Body=data)
+            parsed["CopyObjectResult"].pop("ChecksumSHA256", None)
+
+    return [("before-call.s3.CopyObject", note), ("after-call.s3.CopyObject", swap)]
+
+
+def test_a_copy_replaced_after_it_was_made_is_refused_when_the_answer_has_no_checksum(
+    s3: S3Inputs, bundle: Bundle
 ) -> None:
     upload_id = bundle.upload(s3)
     content = bundle.index().content_sha256
-    swap = _swap_once(s3, f"/inputs/{content}/files/brief.md", b"# Goal\n\nSomething else.\n")
-    hooks.append(_hook(s3, "HeadObject", swap))
+    for event, handler in _swap_after_copy(
+        s3, f"inputs/{content}/files/brief.md", b"# Goal\n\nSomething else.\n"
+    ):
+        s3.client.meta.events.register(event, handler)
     with pytest.raises(UploadError, match=r"brief\.md changed while it was kept"):
         s3.finalize(upload_id)
     _no_revision(s3, content)
     assert _keys(s3, "uploads/") == []
+
+
+def test_a_copy_is_proved_by_the_checksum_in_its_answer_with_no_read_back(
+    s3: S3Inputs, bundle: Bundle
+) -> None:
+    upload_id = bundle.upload(s3)
+    heads = _record(s3, "HeadObject")
+    gets = _record(s3, "GetObject", f"/inputs/{bundle.index().content_sha256}/files/")
+    s3.finalize(upload_id)
+    assert (heads, gets) == ([], [])
 
 
 def test_a_source_replaced_between_the_check_and_the_copy_is_refused(
@@ -840,6 +869,7 @@ def test_one_worker_failing_during_the_keep_gives_the_same_422_every_time(
 def test_an_object_that_vanishes_between_the_check_and_the_read_is_an_upload_problem(
     s3: S3Inputs, bundle: Bundle, hooks: list[Callable[[], None]]
 ) -> None:
+    bundle.files["acceptance.json"] += b"\n" * (1 << 20)
     upload_id = bundle.upload(s3)
     calls: list[str] = []
 

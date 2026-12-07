@@ -15,6 +15,7 @@ from idp_fixture import CLIENT_ID, SUB, FakeIdp, sign
 
 import s3_server
 from bundle_fixture import Bundle
+from relay_api.advice import Advisor
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
 from relay_api.guard import REQUEST_SECONDS
@@ -42,6 +43,7 @@ def make_app(
     nudge: Nudge = nothing,
     log_line: Callable[[str], None] = silent,
     digests: bool = True,
+    advisor: Advisor | None = None,
 ) -> FastAPI:
     """The app over `cloud`. With `digests` it reads evidence through the digests, unless the
     caller swapped the evidence store for another."""
@@ -59,6 +61,7 @@ def make_app(
         request_seconds=request_seconds,
         month_limit_usd=month_limit_usd,
         nudge=nudge,
+        advisor=advisor,
         log_line=log_line,
         digested=digested,
     )
