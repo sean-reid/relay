@@ -140,7 +140,7 @@ output "lifecycle_function_name" {
 }
 
 output "worker_ssm_parameters" {
-  description = "Names of the SecureString parameters the owner creates by hand before the first boot. Tofu never creates them."
+  description = "Names of the SecureString parameters the worker reads, which tofu never creates: the owner creates them before the first boot, or `relay-cloud up` stores the provider key. The GitHub App and Pushover ones can be left out."
   value       = var.worker_enabled ? local.worker_secret_names : []
 }
 
