@@ -18,6 +18,7 @@ from relay_broker.decide import (
     decide,
 )
 from relay_broker.sources import (
+    Key,
     KeySource,
     KeyUnreadableError,
     RepositoriesUnreadableError,
@@ -154,6 +155,23 @@ class Broker:
             key = self._keys.get()
         except KeyUnreadableError:
             return self._refuse(run_id, repository, Refusal.KEY_UNREADABLE)
+        try:
+            token, expires_at = self._mint(key, repository)
+        except Exception as error:
+            if not self._keys.refresh():
+                return self._refuse(run_id, repository, Refusal.MINT_FAILED, error)
+            try:
+                token, expires_at = self._mint(self._keys.get(), repository)
+            except Exception as again:
+                return self._refuse(run_id, repository, Refusal.MINT_FAILED, again)
+        LOG.info(
+            "token decision",
+            extra={"run_id": run_id, "repository": repository, "decision": "allowed"},
+        )
+        stamp = datetime.fromtimestamp(expires_at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"token": token, "expires_at": stamp, "repository": repository}
+
+    def _mint(self, key: Key, repository: str) -> tuple[str, float]:
         tokens = InstallationTokens(
             AppConfig(key.app_id, NO_KEY, self._api),
             repository,
@@ -161,16 +179,7 @@ class Broker:
             wall=self._clock,
             key=lambda: key.pem,
         )
-        try:
-            token, expires_at = tokens.issued()
-        except Exception as error:
-            return self._refuse(run_id, repository, Refusal.MINT_FAILED, error)
-        LOG.info(
-            "token decision",
-            extra={"run_id": run_id, "repository": repository, "decision": "allowed"},
-        )
-        stamp = datetime.fromtimestamp(expires_at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return {"token": token, "expires_at": stamp, "repository": repository}
+        return tokens.issued()
 
     def _refuse(
         self,

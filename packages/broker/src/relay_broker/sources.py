@@ -117,6 +117,22 @@ class KeySource:
             self._held = Key(app_id, pem)
         return self._held
 
+    def refresh(self) -> bool:
+        """Reads the pair again, for after GitHub refused the one held. True when it changed,
+        so a replaced key is picked up without waiting for a new environment."""
+        held = self._held
+        try:
+            app_id = self._read(self._id_parameter).strip()
+            pem = self._read(self._key_parameter).encode()
+        except Exception:
+            return False
+        if not app_id or not pem.strip():
+            return False
+        if held is not None and (app_id, pem) == (held.app_id, held.pem):
+            return False
+        self._held = Key(app_id, pem)
+        return True
+
     def _read(self, name: str) -> str:
         reply = self._ssm.get_parameter(Name=name, WithDecryption=True)
         return str(reply["Parameter"]["Value"])
