@@ -4,6 +4,7 @@ from typing import Any
 
 import escalation
 import question_controls
+import sample
 from seed import Seeder
 
 
@@ -33,6 +34,8 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
     if name == "unusable":
         seeder.damaged()
     ids |= question_controls.seed(seeder, name)
+    if name == "sample":
+        ids = sample.seed(seeder)
     if name == "wide":
         ids = {"wide": seeder.wide()}
     if name == "long":

@@ -1,6 +1,7 @@
 """Runs whose tasks escalated, made by real carries with a worker that leaves what each attempt cost."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -23,7 +24,7 @@ GAVE_UP = Step(status=ResultStatus.FAILED, summary="could not do it")
 API_OK = GOOD.tasks["api"][0]
 
 
-def _block(task_budget: str, pool: str) -> Callable[[dict[str, Any]], None]:
+def block(task_budget: str, pool: str) -> Callable[[dict[str, Any]], None]:
     def edit(manifest: dict[str, Any]) -> None:
         manifest["execution"]["max_semantic_attempts_per_task"] = 1
         manifest["execution"]["escalation"] = {
@@ -36,19 +37,38 @@ def _block(task_budget: str, pool: str) -> Callable[[dict[str, Any]], None]:
     return edit
 
 
+@dataclass(frozen=True)
+class Usage:
+    turns: int
+    requests: int
+    input_tokens: int
+    output_tokens: int
+    cost: Decimal
+
+
+def flat(cost: dict[int, str]) -> Callable[[Assignment], Usage]:
+    """The same turns and tokens for every attempt, costing `cost[rung]`."""
+    return lambda assignment: Usage(5, 3, 40792, 3058, Decimal(cost[assignment.rung]))
+
+
 class Spending(ScriptedWorker):
-    """Plays the script and leaves an evidence object for each attempt, dearer on rung 1."""
+    """Plays the script and leaves an evidence object for each attempt, as `usage` says."""
 
     def __init__(
-        self, seeder: Seeder, script: Script, workspace: Workspace, cost: dict[int, str]
+        self,
+        seeder: Seeder,
+        script: Script,
+        workspace: Workspace,
+        usage: Callable[[Assignment], Usage],
     ) -> None:
         super().__init__(script, workspace.commit_all)
-        self.seeder, self.cost = seeder, cost
+        self.seeder, self.usage = seeder, usage
 
     def work(self, assignment: Assignment) -> TaskResult:
         result = super().work(assignment)
         rung = assignment.rung
-        nanos = to_nanos(Decimal(self.cost[rung]))
+        used = self.usage(assignment)
+        nanos = to_nanos(used.cost)
         body = Evidence(
             run_id=assignment.run_id,
             task_id=assignment.task.id,
@@ -61,10 +81,10 @@ class Spending(ScriptedWorker):
             max_turns=20,
             outcome="candidate",
             month=datetime.now(UTC).strftime("%Y-%m"),
-            turns=5,
-            requests=3,
-            input_tokens=40792,
-            output_tokens=3058,
+            turns=used.turns,
+            requests=used.requests,
+            input_tokens=used.input_tokens,
+            output_tokens=used.output_tokens,
             ledger_nanos=nanos,
             ledger_usd=format_usd(Decimal(nanos).scaleb(-9)),
         )
@@ -77,8 +97,10 @@ class Spending(ScriptedWorker):
         return result
 
 
-def _workers(seeder: Seeder, script: Script, cost: dict[int, str]) -> Callable[[Workspace], Worker]:
-    return lambda workspace: Spending(seeder, script, workspace, cost)
+def workers(
+    seeder: Seeder, script: Script, usage: Callable[[Assignment], Usage]
+) -> Callable[[Workspace], Worker]:
+    return lambda workspace: Spending(seeder, script, workspace, usage)
 
 
 def seed(seeder: Seeder) -> dict[str, str]:
@@ -91,16 +113,16 @@ def seed(seeder: Seeder) -> dict[str, str]:
         "escalated-api",
         now - 20 * MINUTE,
         partly_script,
-        edit=_block("4.00", "8.00"),
-        worker=_workers(seeder, partly_script, {0: "0.4100", 1: "1.7500"}),
+        edit=block("4.00", "8.00"),
+        worker=workers(seeder, partly_script, flat({0: "0.4100", 1: "1.7500"})),
     )
     spent_script = altered(api=(wrong, API_OK), cli=(GAVE_UP,))
     spent = seeder.carried(
         "pool-spent",
         now - 10 * MINUTE,
         spent_script,
-        edit=_block("4.00", "6.00"),
-        worker=_workers(seeder, spent_script, {0: "0.4100", 1: "3.5000"}),
+        edit=block("4.00", "6.00"),
+        worker=workers(seeder, spent_script, flat({0: "0.4100", 1: "3.5000"})),
     )
     records = seeder.backend.records
     for run in (partly, spent):

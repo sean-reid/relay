@@ -17,6 +17,7 @@ PREFIXES = {
         "schemas/",
         "fixtures/",
         "images/",
+        "site/",
         "dashboard/tests/real/",
         "infra/platform/worker",
         "pyproject.toml",
@@ -39,6 +40,7 @@ NO_JOBS = frozenset(
         ".release-please-manifest.json",
         "release-please-config.json",
         ".github/dependabot.yml",
+        ".github/workflows/pages.yml",
         ".github/workflows/pr-title.yml",
         ".github/workflows/release-please.yml",
     }

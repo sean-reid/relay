@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay</title>
+<meta name="description" content="Relay runs scoped coding tasks and Lean proofs without you watching, checks every result, and opens a pull request.">
+<meta property="og:title" content="Relay">
+<meta property="og:description" content="Hand off the work. Come back to a pull request.">
+<link rel="preload" href="fonts/stix-two-text.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="canonical" href="https://seanre.id/relay/">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg class="defs" aria-hidden="true"><defs>
+<marker id="hk" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 .8L7.5 4 0 7.2z" fill="#191919"/></marker>
+<marker id="hb" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 .8L7.5 4 0 7.2z" fill="#1d40b0"/></marker>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V6" stroke="#1d40b0" stroke-width="1.3"/></pattern>
+<pattern id="wall" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V7" stroke="#b9b9b9" stroke-width="1"/></pattern>
+</defs></svg>
+<header class="top">
+<a class="name" href="#top">relay</a>
+<nav><a href="#run">How it works</a><a href="#cloud">Architecture</a><a href="https://github.com/sean-reid/relay">GitHub</a></nav>
+</header>
+<main id="top">
+<section class="title">
+<h1>Hand off the work.<br>Come back to a pull request.</h1>
+<p class="abstract">Relay runs coding tasks and Lean proofs that you&rsquo;ve already scoped, without you watching. Each task is worked by an agent in a sealed container, under a budget, and nothing counts as done until separate checks pass.</p>
+</section>
+<figure id="fig-1">
+<div class="wide"><svg viewBox="0 0 960 262" role="img" aria-label="A handoff is submitted. For each task an agent works in a sandbox and its commit goes to checks in fresh containers. A failure returns to the agent with what went wrong. When every task has passed, all checks run on the combined result, and the run can open a pull request for you to review and merge.">
+<rect class="f " x="200" y="20" width="410" height="225" rx="3"/><text class="fl" x="214" y="43">For each task, in order</text>
+<rect class="b " x="1" y="82" width="138" height="78" rx="2"/><text class="t" x="70" y="109" text-anchor="middle">Your handoff</text><text class="s" x="70" y="127" text-anchor="middle">tasks, checks,</text><text class="s" x="70" y="144" text-anchor="middle">a budget</text>
+<path class="l w" d="M139 121H214" marker-end="url(#hb)"/>
+<text class="s n" x="170" y="111" text-anchor="middle">submit</text>
+<rect class="b " x="222" y="82" width="144" height="78" rx="2"/><text class="t" x="294" y="117.5" text-anchor="middle">Agent</text><text class="s" x="294" y="135.5" text-anchor="middle">works in a sandbox</text>
+<path class="l w" d="M366 121H436" marker-end="url(#hb)"/>
+<text class="s n" x="400" y="111" text-anchor="middle">a commit</text>
+<rect class="b " x="444" y="82" width="148" height="78" rx="2"/><text class="t" x="518" y="117.5" text-anchor="middle">Checks</text><text class="s" x="518" y="135.5" text-anchor="middle">in fresh containers</text>
+<path class="l " d="M518 160V206H294V168" marker-end="url(#hk)"/>
+<text class="s n" x="406" y="198" text-anchor="middle">failed: here is what went wrong</text>
+<text class="s n" x="406" y="226" text-anchor="middle">three attempts by default</text>
+<path class="l w" d="M592 121H652" marker-end="url(#hb)"/>
+<text class="s n" x="632" y="111" text-anchor="middle">passed</text>
+<rect class="b " x="660" y="82" width="132" height="78" rx="2"/><text class="t" x="726" y="109" text-anchor="middle">All checks</text><text class="s" x="726" y="127" text-anchor="middle">on the tasks</text><text class="s" x="726" y="144" text-anchor="middle">combined</text>
+<path class="l w" d="M792 121H832" marker-end="url(#hb)"/>
+<rect class="b end" x="840" y="82" width="119" height="78" rx="2"/><text class="t" x="899.5" y="109" text-anchor="middle">Pull request</text><text class="s" x="899.5" y="127" text-anchor="middle">you review it,</text><text class="s" x="899.5" y="144" text-anchor="middle">you merge it</text>
+</svg></div>
+<div class="tall"><svg viewBox="0 0 340 570" role="img" aria-label="A handoff is submitted. For each task an agent works in a sandbox and its commit goes to checks in fresh containers. A failure returns to the agent with what went wrong. When every task has passed, all checks run on the combined result, and the run can open a pull request for you to review and merge.">
+<rect class="b " x="70" y="1" width="200" height="62" rx="2"/><text class="t" x="170" y="28.5" text-anchor="middle">Your handoff</text><text class="s" x="170" y="46.5" text-anchor="middle">tasks, checks, a budget</text>
+<path class="l w" d="M170 63V118" marker-end="url(#hb)"/>
+<text class="s n" x="180" y="84" text-anchor="start">submit</text>
+<rect class="f " x="1" y="88" width="338" height="262" rx="3"/><text class="fl" x="15" y="111">For each task</text>
+<rect class="b " x="70" y="126" width="200" height="60" rx="2"/><text class="t" x="170" y="152.5" text-anchor="middle">Agent</text><text class="s" x="170" y="170.5" text-anchor="middle">works in a sandbox</text>
+<path class="l w" d="M170 186V248" marker-end="url(#hb)"/>
+<text class="s n" x="180" y="222" text-anchor="start">a commit</text>
+<rect class="b " x="70" y="256" width="200" height="60" rx="2"/><text class="t" x="170" y="282.5" text-anchor="middle">Checks</text><text class="s" x="170" y="300.5" text-anchor="middle">in fresh containers</text>
+<path class="l " d="M270 286H304V156H278" marker-end="url(#hk)"/>
+<text class="s n" x="296" y="222" text-anchor="end">failed</text>
+<text class="s n" x="170" y="338" text-anchor="middle">three attempts by default</text>
+<path class="l w" d="M170 350V394" marker-end="url(#hb)"/>
+<text class="s n" x="180" y="376" text-anchor="start">passed</text>
+<rect class="b " x="70" y="402" width="200" height="60" rx="2"/><text class="t" x="170" y="428.5" text-anchor="middle">All checks</text><text class="s" x="170" y="446.5" text-anchor="middle">on the tasks combined</text>
+<path class="l w" d="M170 462V498" marker-end="url(#hb)"/>
+<rect class="b end" x="70" y="506" width="200" height="62" rx="2"/><text class="t" x="170" y="533.5" text-anchor="middle">Pull request</text><text class="s" x="170" y="551.5" text-anchor="middle">you review it, you merge it</text>
+</svg></div>
+<figcaption><b>Fig. 1.</b> One run. The blue line is the work moving forward.</figcaption>
+</figure>
+
+<section id="why"><h2>Why</h2>
+<div class="cols"><div>
+<p>I usually design a piece of work up front, then want to hand the tasks to an agent and leave. I also want to close my laptop. Relay runs the tasks in the cloud, so nothing depends on my machine staying awake.</p>
+<p>If I&rsquo;m not watching, the important things have to be settled before the work starts: what counts as done, which files can change, and the most it can cost. Code outside the agent&rsquo;s reach enforces them.</p>
+<p>Other agents also work in a sandbox and open pull requests. Many are built around a conversation, where you read the result and ask for changes. Relay is for work that&rsquo;s already designed, and it runs in your own AWS account.</p>
+</div></div></section>
+
+<section id="run"><h2><span>1</span>A run</h2>
+<div class="cols"><div>
+<p>You start with a handoff: a brief, a list of tasks, the checks each one has to pass, and what you&rsquo;re willing to spend. <code>agentctl</code> writes it from a short spec, packages it with your code pinned to a commit, and shows you everything on one screen before you submit.</p>
+<p>Relay works the tasks in order. A task starts from your commit plus the accepted work it depends on. If a check fails, the next attempt is told what failed. When every task has passed, all the checks run again on the combined result.</p>
+</div><aside><p>The run opens its pull request when you ask, or by itself if the handoff says so. Relay never merges.</p><p>Tasks run one at a time.</p></aside></div></section>
+
+<section id="sandbox"><h2><span>2</span>The sandbox and the gateway</h2>
+<div class="cols"><div>
+<p>The agent can run any command it likes, so the container is what limits it. It gets a copy of your files and one network port, which leads to the gateway. There&rsquo;s no other way out.</p>
+<p>The real API key stays with the gateway. The agent holds a token that works for one attempt and one model, and it&rsquo;s revoked when the attempt ends.</p>
+</div><aside><p>Nothing can be downloaded during a task, so a project&rsquo;s dependencies have to be in the repository.</p></aside></div>
+<figure id="fig-2">
+<div class="wide"><svg viewBox="0 0 960 402" role="img" aria-label="The agent runs in a sealed container on the worker machine. Its only connection is one port to the gateway, which holds the real API key and forwards allowed requests to the model provider. The internet, GitHub and cloud credentials cannot be reached. Files come back through a filter, and relay makes the commit outside the sandbox.">
+<rect class="f " x="1" y="12" width="738" height="378" rx="3"/><text class="fl" x="15" y="35">Worker machine</text>
+<rect class="seal" x="28" y="62" width="262" height="196" rx="3"/>
+<rect class="b " x="54" y="92" width="210" height="136" rx="2"/><text class="t" x="159" y="131" text-anchor="middle">Agent</text><text class="s" x="159" y="149" text-anchor="middle">a copy of your files, no .git</text><text class="s" x="159" y="166" text-anchor="middle">read-only system</text><text class="s" x="159" y="183" text-anchor="middle">no privileges</text><text class="s" x="159" y="200" text-anchor="middle">a token for this attempt only</text>
+<text class="fl2" x="159" y="80" text-anchor="middle">Sandbox container</text>
+<rect class="b " x="470" y="92" width="226" height="136" rx="2"/><text class="t" x="583" y="131" text-anchor="middle">Gateway</text><text class="s" x="583" y="149" text-anchor="middle">holds the real API key</text><text class="s" x="583" y="166" text-anchor="middle">one model, capped output</text><text class="s" x="583" y="183" text-anchor="middle">reserves the cost first</text><text class="s" x="583" y="200" text-anchor="middle">refuses what the budget can&#x27;t pay</text>
+<path class="l w" d="M264 160H462" marker-end="url(#hb)"/>
+<text class="s n" x="380" y="150" text-anchor="middle">one port</text>
+<path class="l w" d="M696 160H812" marker-end="url(#hb)"/>
+<text class="s n" x="776" y="150" text-anchor="middle">adds the key</text>
+<rect class="b " x="820" y="120" width="139" height="80" rx="2"/><text class="t" x="889.5" y="148" text-anchor="middle">Model provider</text><text class="s" x="889.5" y="166" text-anchor="middle">the only place</text><text class="s" x="889.5" y="183" text-anchor="middle">it can lead</text>
+<path class="l w" d="M120 258V312" marker-end="url(#hb)"/>
+<text class="s n" x="130" y="288" text-anchor="start">files come back</text>
+<rect class="b " x="54" y="320" width="210" height="52" rx="2"/><text class="t" x="159" y="342.5" text-anchor="middle">Filter</text><text class="s" x="159" y="360.5" text-anchor="middle">plain files, no links, size caps</text>
+<path class="l w" d="M264 346H462" marker-end="url(#hb)"/>
+<text class="s n" x="363" y="336" text-anchor="middle">clean tree</text>
+<rect class="b " x="470" y="320" width="226" height="52" rx="2"/><text class="t" x="583" y="342.5" text-anchor="middle">Commit</text><text class="s" x="583" y="360.5" text-anchor="middle">made by relay, outside the sandbox</text>
+<rect class="b off" x="820" y="246" width="139" height="40" rx="2"/><text class="t" x="889.5" y="271" text-anchor="middle">The internet</text>
+<path class="l no" d="M780 266H820"/>
+<rect class="b off" x="820" y="298" width="139" height="40" rx="2"/><text class="t" x="889.5" y="323" text-anchor="middle">GitHub</text>
+<path class="l no" d="M780 318H820"/>
+<rect class="b off" x="820" y="350" width="139" height="40" rx="2"/><text class="t" x="889.5" y="375" text-anchor="middle">Cloud keys</text>
+<path class="l no" d="M780 370H820"/>
+<path class="l no" d="M290 246H304V266H310M324 266H780V370"/>
+<path class="x" d="M311 260L323 272M323 260L311 272"/>
+<text class="s n" x="340" y="288" text-anchor="start">no route to anything else</text>
+</svg></div>
+<div class="tall"><svg viewBox="0 0 340 588" role="img" aria-label="The agent runs in a sealed container on the worker machine. Its only connection is one port to the gateway, which holds the real API key and forwards allowed requests to the model provider. The internet, GitHub and cloud credentials cannot be reached. Files come back through a filter, and relay makes the commit outside the sandbox.">
+<rect class="f " x="1" y="1" width="338" height="520" rx="3"/><text class="fl" x="15" y="24">Worker machine</text>
+<rect class="seal" x="36" y="40" width="268" height="168" rx="3"/>
+<text class="fl2" x="170" y="59" text-anchor="middle">Sandbox container</text>
+<rect class="b " x="60" y="70" width="220" height="116" rx="2"/><text class="t" x="170" y="107.5" text-anchor="middle">Agent</text><text class="s" x="170" y="125.5" text-anchor="middle">a copy of your files, no .git</text><text class="s" x="170" y="142.5" text-anchor="middle">read-only system, no privileges</text><text class="s" x="170" y="159.5" text-anchor="middle">a token for this attempt only</text>
+<path class="l w" d="M110 208V262" marker-end="url(#hb)"/>
+<text class="s n" x="100" y="240" text-anchor="end">one port</text>
+<path class="l no" d="M230 208V222"/>
+<path class="x" d="M224 224L236 236M236 224L224 236"/>
+<text class="s n" x="242" y="235" text-anchor="start">no other</text><text class="s n" x="242" y="252" text-anchor="start">way out</text>
+<rect class="b " x="60" y="270" width="220" height="100" rx="2"/><text class="t" x="170" y="299.5" text-anchor="middle">Gateway</text><text class="s" x="170" y="317.5" text-anchor="middle">holds the real API key</text><text class="s" x="170" y="334.5" text-anchor="middle">one model, capped output</text><text class="s" x="170" y="351.5" text-anchor="middle">reserves the cost first</text>
+<path class="l w" d="M60 320H18V560H62" marker-end="url(#hb)"/>
+<rect class="b " x="70" y="535" width="200" height="50" rx="2"/><text class="t" x="170" y="565" text-anchor="middle">Model provider</text>
+<path class="l w" d="M304 150H322V422H288" marker-end="url(#hb)"/>
+<text class="s n" x="314" y="396" text-anchor="end">files come back</text>
+<rect class="b " x="60" y="404" width="220" height="44" rx="2"/><text class="t" x="170" y="422.5" text-anchor="middle">Filter</text><text class="s" x="170" y="440.5" text-anchor="middle">plain files, no links, size caps</text>
+<path class="l w" d="M170 448V464" marker-end="url(#hb)"/>
+<rect class="b " x="60" y="472" width="220" height="40" rx="2"/><text class="t" x="170" y="497" text-anchor="middle">Commit, made by relay</text>
+</svg></div>
+<figcaption><b>Fig. 2.</b> What an agent can reach. The shaded wall is the container.</figcaption>
+</figure></section>
+
+<section id="checks"><h2><span>3</span>Checking the work</h2>
+<div class="cols"><div>
+<p>The agent doesn&rsquo;t get to say it&rsquo;s finished. Relay takes its commit, refuses it if it touches a file the task wasn&rsquo;t given, and runs each check in a new container. Some of the tests can be hidden: they&rsquo;re added only when the check runs, so the agent can&rsquo;t write code to fit them.</p>
+<p>A Lean proof gets a stricter route. The statement is fixed before the work starts. One container compiles the proof and writes it out as text. A second one, which never loads the compiled proof, confirms that the statement is unchanged and that only permitted axioms are used (the three standard ones by default), then replays the proof in an independent kernel.</p>
+</div><aside><p>A code check runs the agent&rsquo;s code inside the test process, so code written to cheat could still fool it. Review the pull request before you merge it.</p></aside></div>
+<figure id="fig-3">
+<div class="wide"><svg viewBox="0 0 960 440" role="img" aria-label="Code: the agent&#x27;s commit passes path rules, then each check runs in a new container with no network, with hidden tests added that the agent never sees. Lean proofs: one container compiles the proof and writes it out as text, and a second container compares it with the trusted statement, checks the axioms and replays it in a second kernel.">
+<text class="fl" x="0" y="20" text-anchor="start">Code</text>
+<rect class="b " x="1" y="40" width="150" height="72" rx="2"/><text class="t" x="76" y="72.5" text-anchor="middle">Commit</text><text class="s" x="76" y="90.5" text-anchor="middle">from the agent</text>
+<path class="l w" d="M151 76H232" marker-end="url(#hb)"/>
+<rect class="b " x="240" y="40" width="180" height="72" rx="2"/><text class="t" x="330" y="64" text-anchor="middle">Path rules</text><text class="s" x="330" y="82" text-anchor="middle">only files this task</text><text class="s" x="330" y="99" text-anchor="middle">may write</text>
+<path class="l w" d="M420 76H512" marker-end="url(#hb)"/>
+<rect class="b " x="520" y="40" width="220" height="72" rx="2"/><text class="t" x="630" y="64" text-anchor="middle">Check container</text><text class="s" x="630" y="82" text-anchor="middle">new for each check,</text><text class="s" x="630" y="99" text-anchor="middle">no network</text>
+<path class="l w" d="M740 76H832" marker-end="url(#hb)"/>
+<rect class="b end" x="840" y="40" width="119" height="72" rx="2"/><text class="t" x="899.5" y="72.5" text-anchor="middle">Verdict</text><text class="s" x="899.5" y="90.5" text-anchor="middle">pass or fail</text>
+<rect class="b key" x="520" y="150" width="220" height="46" rx="2"/><text class="t" x="630" y="178" text-anchor="middle">Hidden tests</text>
+<path class="l k" d="M630 150V120" marker-end="url(#hk)"/>
+<text class="s n" x="508" y="178" text-anchor="end">the agent never sees these</text>
+<path class="rule" d="M0 226H960"/>
+<text class="fl" x="0" y="256" text-anchor="start">Lean proofs</text>
+<rect class="b " x="1" y="276" width="150" height="72" rx="2"/><text class="t" x="76" y="308.5" text-anchor="middle">Proof</text><text class="s" x="76" y="326.5" text-anchor="middle">from the agent</text>
+<path class="l w" d="M151 312H232" marker-end="url(#hb)"/>
+<rect class="b " x="240" y="276" width="180" height="72" rx="2"/><text class="t" x="330" y="300" text-anchor="middle">Build container</text><text class="s" x="330" y="318" text-anchor="middle">compiles the proof,</text><text class="s" x="330" y="335" text-anchor="middle">writes it out as text</text>
+<path class="l w" d="M420 312H512" marker-end="url(#hb)"/>
+<text class="s n" x="464" y="302" text-anchor="middle">text only</text>
+<rect class="b " x="520" y="276" width="220" height="72" rx="2"/><text class="t" x="630" y="300" text-anchor="middle">Verify container</text><text class="s" x="630" y="318" text-anchor="middle">same statement? known axioms?</text><text class="s" x="630" y="335" text-anchor="middle">a second kernel replays it</text>
+<path class="l w" d="M740 312H832" marker-end="url(#hb)"/>
+<rect class="b end" x="840" y="276" width="119" height="72" rx="2"/><text class="t" x="899.5" y="308.5" text-anchor="middle">Verdict</text><text class="s" x="899.5" y="326.5" text-anchor="middle">pass or fail</text>
+<rect class="b key" x="240" y="388" width="500" height="46" rx="2"/><text class="t" x="490" y="416" text-anchor="middle">Trusted statement, fixed before the work starts</text>
+<path class="l k" d="M330 388V356" marker-end="url(#hk)"/>
+<path class="l k" d="M630 388V356" marker-end="url(#hk)"/>
+</svg></div>
+<div class="tall"><svg viewBox="0 0 340 860" role="img" aria-label="Code: the agent&#x27;s commit passes path rules, then each check runs in a new container with no network, with hidden tests added that the agent never sees. Lean proofs: one container compiles the proof and writes it out as text, and a second container compares it with the trusted statement, checks the axioms and replays it in a second kernel.">
+<text class="fl" x="0" y="16" text-anchor="start">Code</text>
+<rect class="b " x="60" y="30" width="220" height="40" rx="2"/><text class="t" x="170" y="55" text-anchor="middle">The agent&#x27;s commit</text>
+<path class="l w" d="M170 70V92" marker-end="url(#hb)"/>
+<rect class="b " x="60" y="100" width="220" height="58" rx="2"/><text class="t" x="170" y="125.5" text-anchor="middle">Path rules</text><text class="s" x="170" y="143.5" text-anchor="middle">only files this task may write</text>
+<path class="l w" d="M170 158V180" marker-end="url(#hb)"/>
+<rect class="b " x="60" y="188" width="220" height="58" rx="2"/><text class="t" x="170" y="213.5" text-anchor="middle">Check container</text><text class="s" x="170" y="231.5" text-anchor="middle">new for each check, no network</text>
+<path class="l w" d="M170 246V268" marker-end="url(#hb)"/>
+<rect class="b end" x="60" y="276" width="220" height="40" rx="2"/><text class="t" x="170" y="301" text-anchor="middle">Pass or fail</text>
+<path class="l k" d="M30 338V217H52" marker-end="url(#hk)"/>
+<rect class="b key" x="2" y="338" width="336" height="58" rx="2"/><text class="t" x="170" y="363.5" text-anchor="middle">Hidden tests</text><text class="s" x="170" y="381.5" text-anchor="middle">the agent never sees these</text>
+<path class="rule" d="M0 424H340"/><text class="fl" x="0" y="452" text-anchor="start">Lean proofs</text>
+<rect class="b " x="60" y="466" width="220" height="40" rx="2"/><text class="t" x="170" y="491" text-anchor="middle">The agent&#x27;s proof</text>
+<path class="l w" d="M170 506V528" marker-end="url(#hb)"/>
+<rect class="b " x="60" y="536" width="220" height="58" rx="2"/><text class="t" x="170" y="561.5" text-anchor="middle">Build container</text><text class="s" x="170" y="579.5" text-anchor="middle">compiles it, writes it as text</text>
+<path class="l w" d="M170 594V622" marker-end="url(#hb)"/>
+<text class="s n" x="180" y="613" text-anchor="start">text only</text>
+<rect class="b " x="60" y="630" width="220" height="76" rx="2"/><text class="t" x="170" y="656" text-anchor="middle">Verify container</text><text class="s" x="170" y="674" text-anchor="middle">same statement? known axioms?</text><text class="s" x="170" y="691" text-anchor="middle">a second kernel replays it</text>
+<path class="l w" d="M170 706V728" marker-end="url(#hb)"/>
+<rect class="b end" x="60" y="736" width="220" height="40" rx="2"/><text class="t" x="170" y="761" text-anchor="middle">Pass or fail</text>
+<path class="l k" d="M30 798V565H52" marker-end="url(#hk)"/>
+<path class="l k" d="M30 668H52" marker-end="url(#hk)"/>
+<rect class="b key" x="2" y="798" width="336" height="58" rx="2"/><text class="t" x="170" y="823.5" text-anchor="middle">Trusted statement</text><text class="s" x="170" y="841.5" text-anchor="middle">fixed before the work starts</text>
+</svg></div>
+<figcaption><b>Fig. 3.</b> How code and proofs are checked. The heavy outlines are things the agent can&rsquo;t change.</figcaption>
+</figure></section>
+
+<section id="money"><h2><span>4</span>Budgets and model tiers</h2>
+<div class="cols"><div>
+<p>Before a request goes out, the gateway holds the most it could cost. If the task, the run or the month can&rsquo;t cover that, the request isn&rsquo;t sent. When the reply arrives, the hold is replaced by the real cost.</p>
+<p>Each task names a tier: small, standard or top. You can let a code task that fails on a smaller tier move up to a larger one, once, paid from a pool you set aside for it.</p>
+</div><aside><p>If a reply&rsquo;s cost can&rsquo;t be read, the hold stays and counts as spent.</p><p>When the month runs out, work waits for the next month or a higher limit.</p></aside></div>
+<figure id="fig-4">
+<div class="wide"><svg viewBox="0 0 960 246" role="img" aria-label="Before a request the gateway holds the most it could cost against the task&#x27;s budget. After the reply only the real cost is kept and the rest is free again. When a task uses up its attempts or budget on a cheaper model, it can move once to a dearer model paid from a separate pool.">
+<text class="fl" x="0" y="20" text-anchor="start">One request against a task&#x27;s budget</text>
+<text class="t2" x="138" y="68" text-anchor="end">Before</text>
+<rect class="b" x="150" y="48" width="400" height="30"/><rect class="spent" x="150" y="48" width="120" height="30"/>
+<text class="t2" x="138" y="132" text-anchor="end">While it runs</text>
+<rect class="b" x="150" y="112" width="400" height="30"/><rect class="spent" x="150" y="112" width="120" height="30"/><rect class="held" x="270" y="112" width="170" height="30"/>
+<text class="t2" x="138" y="196" text-anchor="end">After the reply</text>
+<rect class="b" x="150" y="176" width="400" height="30"/><rect class="spent" x="150" y="176" width="158" height="30"/>
+<text class="s n" x="210" y="96" text-anchor="middle">spent</text>
+<text class="s n" x="355" y="160" text-anchor="middle">held: the most it could cost</text>
+<text class="s n" x="158" y="224" text-anchor="start">spent: what it did cost</text>
+<text class="s n" x="450" y="224" text-anchor="middle">free again</text>
+<path class="rule" d="M600 4V240"/>
+<text class="fl" x="640" y="20" text-anchor="start">When the small model isn&#x27;t enough</text>
+<rect class="b " x="641" y="160" width="140" height="64" rx="2"/><text class="t" x="711" y="188.5" text-anchor="middle">Small model</text><text class="s" x="711" y="206.5" text-anchor="middle">the task&#x27;s budget</text>
+<rect class="b " x="819" y="48" width="140" height="64" rx="2"/><text class="t" x="889" y="76.5" text-anchor="middle">Larger model</text><text class="s" x="889" y="94.5" text-anchor="middle">a separate pool</text>
+<path class="l w" d="M711 160V80H811" marker-end="url(#hb)"/>
+<text class="s n" x="702" y="112" text-anchor="end">attempts</text><text class="s n" x="702" y="129" text-anchor="end">or budget</text><text class="s n" x="702" y="146" text-anchor="end">used up</text>
+</svg></div>
+<div class="tall"><svg viewBox="0 0 340 484" role="img" aria-label="Before a request the gateway holds the most it could cost against the task&#x27;s budget. After the reply only the real cost is kept and the rest is free again. When a task uses up its attempts or budget on a cheaper model, it can move once to a dearer model paid from a separate pool.">
+<text class="fl" x="0" y="16" text-anchor="start">One request against a task&#x27;s budget</text>
+<text class="t2" x="0" y="48" text-anchor="start">Before</text>
+<rect class="b" x="1" y="58" width="338" height="28"/><rect class="spent" x="1" y="58" width="100" height="28"/><text class="s n" x="0" y="104" text-anchor="start">blue is spent</text>
+<text class="t2" x="0" y="134" text-anchor="start">While it runs</text>
+<rect class="b" x="1" y="144" width="338" height="28"/><rect class="spent" x="1" y="144" width="100" height="28"/><rect class="held" x="101" y="144" width="144" height="28"/><text class="s n" x="0" y="190" text-anchor="start">hatched is held: the most it could cost</text>
+<text class="t2" x="0" y="220" text-anchor="start">After the reply</text>
+<rect class="b" x="1" y="230" width="338" height="28"/><rect class="spent" x="1" y="230" width="132" height="28"/><text class="s n" x="0" y="276" text-anchor="start">only the real cost is kept</text>
+<path class="rule" d="M0 300H340"/><text class="fl" x="0" y="328" text-anchor="start">When the small model isn&#x27;t enough</text>
+<rect class="b " x="1" y="420" width="140" height="60" rx="2"/><text class="t" x="71" y="446.5" text-anchor="middle">Small model</text><text class="s" x="71" y="464.5" text-anchor="middle">the task&#x27;s budget</text>
+<rect class="b " x="199" y="346" width="140" height="60" rx="2"/><text class="t" x="269" y="372.5" text-anchor="middle">Larger model</text><text class="s" x="269" y="390.5" text-anchor="middle">a separate pool</text>
+<path class="l w" d="M71 420V376H191" marker-end="url(#hb)"/>
+<text class="s n" x="155" y="440" text-anchor="start">when its attempts or</text><text class="s n" x="155" y="457" text-anchor="start">its budget are used up</text>
+</svg></div>
+<figcaption><b>Fig. 4.</b> How one request is paid for, and how a task moves up a tier. The bars aren&rsquo;t to scale.</figcaption>
+</figure></section>
+
+<section id="cloud"><h2><span>5</span>Running in the cloud</h2>
+<div class="cols"><div>
+<p>Relay runs on a laptop with Docker, or in your own AWS account. There, one worker machine does the work. It&rsquo;s started when a run is queued and powers itself off after ten idle minutes. If it hangs, it&rsquo;s stopped and you get a message, and it starts again if there&rsquo;s work left. After two of those stops in a day, the next hang is left for you to deal with.</p>
+<p>The machine doesn&rsquo;t keep a GitHub key. When a run is ready to publish, it asks for a token that covers one repository and lasts an hour.</p>
+</div><aside><p>The infrastructure is defined in OpenTofu, in <a href="https://github.com/sean-reid/relay/tree/main/infra"><code>infra/</code></a>.</p></aside></div>
+<figure id="fig-5">
+<div class="wide"><svg viewBox="0 0 960 500" role="img" aria-label="You submit from the command line and follow along in the dashboard, both through the control API, which records runs in DynamoDB and S3. A starter function looks for work every five minutes and starts the worker machine, or stops it if it hangs. The machine takes tasks from the store, writes results back, asks a token function for a one-hour token for one repository, pushes to GitHub, sends news to your phone, and powers off after ten idle minutes.">
+<rect class="f " x="196" y="12" width="576" height="476" rx="3"/><text class="fl" x="210" y="35">Your AWS account</text>
+<rect class="b " x="1" y="62" width="138" height="70" rx="2"/><text class="t" x="70" y="85" text-anchor="middle">You</text><text class="s" x="70" y="103" text-anchor="middle">command line</text><text class="s" x="70" y="120" text-anchor="middle">or dashboard</text>
+<path class="l w" d="M139 97H216" marker-end="url(#hb)"/>
+<text class="s n" x="168" y="87" text-anchor="middle">submit</text>
+<rect class="b " x="224" y="62" width="190" height="70" rx="2"/><text class="t" x="319" y="85" text-anchor="middle">Control API</text><text class="s" x="319" y="103" text-anchor="middle">checks who you are,</text><text class="s" x="319" y="120" text-anchor="middle">takes runs and answers</text>
+<path class="l w" d="M319 132V206" marker-end="url(#hb)"/>
+<text class="s n" x="329" y="174" text-anchor="start">records</text>
+<rect class="b " x="224" y="214" width="190" height="78" rx="2"/><text class="t" x="319" y="241" text-anchor="middle">Store</text><text class="s" x="319" y="259" text-anchor="middle">DynamoDB for records,</text><text class="s" x="319" y="276" text-anchor="middle">S3 for files and evidence</text>
+<rect class="b " x="548" y="62" width="198" height="70" rx="2"/><text class="t" x="647" y="85" text-anchor="middle">Starter</text><text class="s" x="647" y="103" text-anchor="middle">looks for work every</text><text class="s" x="647" y="120" text-anchor="middle">five minutes</text>
+<path class="l " d="M414 97H540" marker-end="url(#hk)"/>
+<text class="s n" x="477" y="87" text-anchor="middle">new work</text>
+<path class="l w" d="M647 132V206" marker-end="url(#hb)"/>
+<text class="s n" x="657" y="166" text-anchor="start">starts it, or stops</text><text class="s n" x="657" y="183" text-anchor="start">it if it hangs</text>
+<rect class="b strong" x="548" y="214" width="198" height="142" rx="2"/>
+<text class="t" x="647" y="240" text-anchor="middle">Worker machine</text>
+<text class="s n" x="647" y="260" text-anchor="middle">agents, gateway, checks</text>
+<rect class="b thin" x="572" y="278" width="150" height="58" rx="2"/><text class="s n" x="647" y="302" text-anchor="middle">ten idle minutes,</text><text class="s n" x="647" y="319" text-anchor="middle">then it powers off</text>
+<path class="l w" d="M414 240H540" marker-end="url(#hb)"/>
+<text class="s n" x="477" y="230" text-anchor="middle">next task</text>
+<path class="l w" d="M548 272H422" marker-end="url(#hb)"/>
+<text class="s n" x="477" y="290" text-anchor="middle">results</text>
+<rect class="b " x="548" y="412" width="198" height="54" rx="2"/><text class="t" x="647" y="435.5" text-anchor="middle">Token function</text><text class="s" x="647" y="453.5" text-anchor="middle">holds the GitHub App key</text>
+<path class="l " d="M625 356V404" marker-end="url(#hk)"/>
+<text class="s n" x="615" y="388" text-anchor="end">asks</text>
+<path class="l " d="M671 412V364" marker-end="url(#hk)"/>
+<text class="s n" x="681" y="388" text-anchor="start">one repo, one hour</text>
+<path class="l w" d="M746 285H832" marker-end="url(#hb)"/>
+<text class="s n" x="790" y="275" text-anchor="middle">pushes</text>
+<rect class="b end" x="840" y="250" width="119" height="70" rx="2"/><text class="t" x="899.5" y="281.5" text-anchor="middle">GitHub</text><text class="s" x="899.5" y="299.5" text-anchor="middle">the pull request</text>
+<rect class="b " x="224" y="412" width="190" height="54" rx="2"/><text class="t" x="319" y="444" text-anchor="middle">Notifier</text>
+<path class="l " d="M548 340H482V439H422" marker-end="url(#hk)"/>
+<text class="s n" x="472" y="388" text-anchor="end">news</text>
+<path class="l " d="M224 439H147" marker-end="url(#hk)"/>
+<rect class="b " x="1" y="412" width="138" height="54" rx="2"/><text class="t" x="70" y="444" text-anchor="middle">Your phone</text>
+</svg></div>
+<div class="tall"><svg viewBox="0 0 340 748" role="img" aria-label="You submit from the command line and follow along in the dashboard, both through the control API, which records runs in DynamoDB and S3. A starter function looks for work every five minutes and starts the worker machine, or stops it if it hangs. The machine takes tasks from the store, writes results back, asks a token function for a one-hour token for one repository, pushes to GitHub, sends news to your phone, and powers off after ten idle minutes.">
+<rect class="b " x="70" y="1" width="200" height="58" rx="2"/><text class="t" x="170" y="26.5" text-anchor="middle">You</text><text class="s" x="170" y="44.5" text-anchor="middle">command line or dashboard</text>
+<path class="l w" d="M170 59V120" marker-end="url(#hb)"/>
+<text class="s n" x="180" y="80" text-anchor="start">submit</text>
+<rect class="f " x="1" y="90" width="338" height="566" rx="3"/><text class="fl" x="15" y="113">Your AWS account</text>
+<rect class="b " x="60" y="128" width="220" height="58" rx="2"/><text class="t" x="170" y="153.5" text-anchor="middle">Control API</text><text class="s" x="170" y="171.5" text-anchor="middle">checks who you are, takes runs</text>
+<path class="l w" d="M110 186V220" marker-end="url(#hb)"/>
+<text class="s n" x="120" y="208" text-anchor="start">records</text>
+<rect class="b " x="16" y="228" width="188" height="76" rx="2"/><text class="t" x="110" y="254" text-anchor="middle">Store</text><text class="s" x="110" y="272" text-anchor="middle">DynamoDB for records,</text><text class="s" x="110" y="289" text-anchor="middle">S3 for files and evidence</text>
+<path class="l " d="M250 186V220" marker-end="url(#hk)"/>
+<rect class="b " x="220" y="228" width="104" height="76" rx="2"/><text class="t" x="272" y="254" text-anchor="middle">Starter</text><text class="s" x="272" y="272" text-anchor="middle">looks every</text><text class="s" x="272" y="289" text-anchor="middle">five minutes</text>
+<path class="l w" d="M80 304V350" marker-end="url(#hb)"/>
+<path class="l w" d="M120 350V312" marker-end="url(#hb)"/>
+<text class="s n" x="130" y="334" text-anchor="start">tasks, results</text>
+<path class="l w" d="M272 304V350" marker-end="url(#hb)"/>
+<text class="s n" x="318" y="334" text-anchor="end">starts</text>
+<rect class="b strong" x="16" y="358" width="308" height="84" rx="2"/><text class="t" x="170" y="386" text-anchor="middle">Worker machine</text>
+<text class="s n" x="170" y="406" text-anchor="middle">agents, gateway, checks</text><text class="s n" x="170" y="423" text-anchor="middle">powers off after ten idle minutes</text>
+<path class="l " d="M90 442V486" marker-end="url(#hk)"/>
+<text class="s n" x="100" y="468" text-anchor="start">news</text>
+<rect class="b " x="16" y="494" width="130" height="54" rx="2"/><text class="t" x="81" y="526" text-anchor="middle">Notifier</text>
+<path class="l " d="M236 442V486" marker-end="url(#hk)"/>
+<path class="l " d="M256 494V450" marker-end="url(#hk)"/>
+<rect class="b " x="166" y="494" width="158" height="54" rx="2"/><text class="t" x="245" y="517.5" text-anchor="middle">Token function</text><text class="s" x="245" y="535.5" text-anchor="middle">one repo, one hour</text>
+<path class="l " d="M81 548V686" marker-end="url(#hk)"/>
+<rect class="b " x="1" y="694" width="150" height="50" rx="2"/><text class="t" x="76" y="724" text-anchor="middle">Your phone</text>
+<path class="l w" d="M156 442V620H264V686" marker-end="url(#hb)"/>
+<text class="s n" x="210" y="612" text-anchor="middle">pushes</text>
+<rect class="b end" x="189" y="694" width="150" height="50" rx="2"/><text class="t" x="264" y="715.5" text-anchor="middle">GitHub</text><text class="s" x="264" y="733.5" text-anchor="middle">the pull request</text>
+</svg></div>
+<figcaption><b>Fig. 5.</b> The cloud deployment. Blue is the path of a run.</figcaption>
+</figure></section>
+
+<section id="follow"><h2><span>6</span>Following along</h2>
+<div class="cols"><div>
+<p>The dashboard shows each run, its tasks and attempts, and what they&rsquo;ve cost. You can pause a run, cancel it or publish it from there. If an agent needs a decision from you, the run waits, your phone gets a message, and you answer from the dashboard or the command line.</p>
+</div><aside><p>The screenshots show sample data.</p></aside></div>
+<div class="shots">
+<figure class="shot"><a href="images/runs.png"><picture><source media="(max-width: 760px)" srcset="images/runs-phone.png" width="780" height="2508"><img src="images/runs.png" width="1600" height="2434" alt="The runs list: one run has a question, one is ready to publish, one is running and three have pull requests." loading="lazy"></picture></a><figcaption>Every run, with the ones that need you first.</figcaption></figure>
+<figure class="shot"><a href="images/run.png"><picture><img src="images/run.png" width="1600" height="2284" alt="One run with three accepted tasks, their attempts, costs and checks." loading="lazy"></picture></a><figcaption>One run. Its first task moved up a tier after a failed attempt.</figcaption></figure>
+<figure class="shot"><a href="images/budget.png"><picture><img src="images/budget.png" width="1600" height="2266" alt="The month&rsquo;s spend against its limit, by model and by run." loading="lazy"></picture></a><figcaption>The month&rsquo;s spend, by model and by run.</figcaption></figure>
+</div></section>
+
+<section id="start"><h2><span>7</span>Languages and getting started</h2>
+<div class="cols"><div>
+<table><thead><tr><th>Environment</th><th>What it checks</th></tr></thead><tbody>
+<tr><td>Python 3.12</td><td>pytest and the standard library</td></tr>
+<tr><td>Go 1.27</td><td><code>go build</code> and <code>go test</code></td></tr>
+<tr><td>Rust 1.100</td><td><code>cargo build</code> and <code>cargo test</code></td></tr>
+<tr><td>TypeScript on Node 26</td><td>the project&rsquo;s own test scripts</td></tr>
+<tr><td>Lean 4.36 with Mathlib</td><td>proofs against a fixed statement</td></tr>
+<tr><td>Documents</td><td>sections, length, links and quoted sources</td></tr>
+</tbody></table>
+<p>You need <a href="https://docs.astral.sh/uv/">uv</a>, Docker and a model provider API key.</p>
+<pre tabindex="0"><code>git clone https://github.com/sean-reid/relay
+cd relay
+uv sync
+uv run relay-worker images build</code></pre>
+<p class="go"><a href="https://github.com/sean-reid/relay#readme">Read the README on GitHub</a></p>
+</div><aside><p>The Lean image is the slow one to build, because it includes all of Mathlib.</p></aside></div></section>
+</main>
+<footer><p>Relay is open source under the MIT license. Made by <a href="https://seanre.id">Sean Reid</a>.</p></footer>
+</body>
+</html>

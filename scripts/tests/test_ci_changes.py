@@ -21,6 +21,7 @@ NONE = {"python": False, "dashboard": False, "infra": False}
         (["pyproject.toml", "schemas/run-summary.schema.json"], NONE | {"python": True}),
         (["scripts/package-api.sh"], NONE | {"python": True}),
         (["images/python/Dockerfile", ".python-version"], NONE | {"python": True}),
+        (["site/index.html"], NONE | {"python": True}),
         (["dashboard/src/views/runs.ts"], NONE | {"dashboard": True}),
         (["dashboard/tests/real/seed.py"], NONE | {"python": True, "dashboard": True}),
         (["infra/platform/api.tf"], NONE | {"infra": True}),

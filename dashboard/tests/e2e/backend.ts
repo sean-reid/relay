@@ -250,3 +250,15 @@ export async function shellServed(): Promise<number> {
 export async function shellDelay(ms: number): Promise<void> {
   await fetch(`${urls.dashboard}/__delay?ms=${ms}`, { method: "POST" });
 }
+
+export interface Sample {
+  running: string;
+  asking: string;
+  escalated: string;
+  ready: string;
+  csv: string;
+  paging: string;
+}
+
+/** Six runs of a made-up project, for the public screenshots. */
+export const seedSample = (): Promise<Sample> => seeded<Sample>("sample");
