@@ -31,7 +31,7 @@ def _address(resource: dict[str, Any], instance: dict[str, Any]) -> str:
         base = f"{resource['module']}.{base}"
     key = instance.get("index_key")
     if isinstance(key, str):
-        return f'{base}["{key}"]'
+        return f"{base}[{json.dumps(key)}]"
     if isinstance(key, int):
         return f"{base}[{key}]"
     return base

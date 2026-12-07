@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from relay_cloud import plans, screen, states, tofu
-from relay_cloud.errors import CloudError
+from relay_cloud import plans, prompts, screen, signals, states, tofu
+from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.tofu import Tofu
 
 
@@ -60,26 +60,47 @@ def test_an_object_a_stopped_replace_left_aside_is_not_something_it_finishes() -
         states.tainted("not json")
 
 
-def test_the_screen_names_what_an_earlier_run_left_half_made() -> None:
-    plan = plans.summarize({"resource_changes": []})
+def _facts(plan: plans.Plan, finish: list[str]) -> screen.Facts:
+    return screen.Facts(
+        account="123456789012",
+        region="us-west-2",
+        profile="p",
+        caller="arn",
+        prefix="relay",
+        email="o@example.com",
+        month_limit="5",
+        state_bucket="b",
+        bucket_plan=None,
+        plan=plan,
+        dashboard_files=0,
+        user_missing=False,
+        finish=finish,
+    )
+
+
+def test_the_screen_says_which_half_made_resources_finish_and_which_are_kept() -> None:
+    create = {
+        "address": "aws_lambda_alias.api_live",
+        "type": "aws_lambda_alias",
+        "mode": "managed",
+        "change": {"actions": ["create"]},
+    }
     text = screen.render(
-        screen.Facts(
-            account="123456789012",
-            region="us-west-2",
-            profile="p",
-            caller="arn",
-            prefix="relay",
-            email="o@example.com",
-            month_limit="5",
-            state_bucket="b",
-            bucket_plan=None,
-            plan=plan,
-            dashboard_files=0,
-            user_missing=False,
-            finish=["aws_sns_topic.owner"],
+        _facts(
+            plans.summarize({"resource_changes": [create]}),
+            ["aws_lambda_alias.api_live", "aws_sns_topic.owner"],
         )
     )
-    assert "  Finish: aws_sns_topic.owner, which an earlier run left half made." in text
+    assert "  Finish: aws_lambda_alias.api_live, which an earlier run left half made." in text
+    assert (
+        "  Kept as it is: aws_sns_topic.owner, which an earlier run left half made. Nothing is "
+        "done to it in AWS; only the mark that it was left half made is cleared." in text
+    )
+
+
+def test_an_index_key_with_a_quote_is_escaped_in_its_address() -> None:
+    text = _state(_resource("aws_s3_bucket", "data", {"index_key": 'a"b\\c', "status": "tainted"}))
+    assert states.tainted(text) == ['aws_s3_bucket.data["a\\"b\\\\c"]']
 
 
 FAKE_TOFU = """#!/bin/bash
@@ -145,9 +166,100 @@ def test_a_plan_or_init_stops_on_the_first_ctrl_c(tmp_path: Path) -> None:
     assert said == [tofu.STOP_STEP]
 
 
-def test_every_sentence_of_the_apply_message_is_one_the_command_keeps() -> None:
-    text = tofu.WAIT_FOR_APPLY
-    assert "not safe" in text
-    assert "15 minutes" in text
-    assert "Press Ctrl-C again to stop it now" in text
-    assert "half made" in text
+def _wait_for(path: Path, seconds: float = 20) -> None:
+    deadline = time.monotonic() + seconds
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def _signalled_run(
+    tmp_path: Path, number: int, *, safe: bool
+) -> tuple[list[str], list[str], int | None]:
+    tool = tmp_path / "bin"
+    tool.mkdir()
+    (tool / "tofu").write_text(FAKE_TOFU)
+    (tool / "tofu").chmod(0o755)
+    log = tmp_path / "log"
+    log.write_text("")
+    said: list[str] = []
+    runner = Tofu(
+        tmp_path,
+        tmp_path,
+        {"PATH": f"{tool}:/usr/bin:/bin", "RELAY_FAKE_LOG": str(log)},
+        said.append,
+    )
+    threading.Timer(0.5, os.kill, [os.getpid(), number]).start()
+    before = signal.getsignal(number)
+    caught: int | None = None
+    try:
+        runner._run(["apply"], what="applying", seconds=60, safe_to_stop=safe)
+    except Terminated as stop:
+        caught = stop.signum
+    assert signal.getsignal(number) == before
+    return said, log.read_text().split(), caught
+
+
+@pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGTERM])
+def test_a_closed_terminal_or_sigterm_during_an_apply_is_held_until_it_finishes(
+    tmp_path: Path, number: signal.Signals
+) -> None:
+    said, signals, caught = _signalled_run(tmp_path, number, safe=False)
+    assert caught == number
+    assert signals == []
+    assert len(said) == 1
+    assert "letting it finish and save its state first" in said[0]
+
+
+@pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGTERM])
+def test_a_closed_terminal_or_sigterm_during_a_plan_stops_the_step_once(
+    tmp_path: Path, number: signal.Signals
+) -> None:
+    said, signals, caught = _signalled_run(tmp_path, number, safe=True)
+    assert caught == number
+    assert signals == ["int"]
+    assert "This step changes nothing in AWS" in said[0]
+
+
+def test_a_hangup_is_not_a_ctrl_c_so_a_later_ctrl_c_is_still_the_first(tmp_path: Path) -> None:
+    tool = tmp_path / "bin"
+    tool.mkdir()
+    (tool / "tofu").write_text(FAKE_TOFU)
+    (tool / "tofu").chmod(0o755)
+    log = tmp_path / "log"
+    log.write_text("")
+    said: list[str] = []
+    runner = Tofu(
+        tmp_path,
+        tmp_path,
+        {"PATH": f"{tool}:/usr/bin:/bin", "RELAY_FAKE_LOG": str(log)},
+        said.append,
+    )
+    threading.Timer(0.4, os.kill, [os.getpid(), signal.SIGHUP]).start()
+    threading.Timer(0.9, os.kill, [os.getpid(), signal.SIGINT]).start()
+    with pytest.raises(Terminated):
+        runner._run(["apply"], what="applying", seconds=60, safe_to_stop=False)
+    assert log.read_text().split() == []
+    assert said[-1] == tofu.WAIT_FOR_APPLY
+
+
+def test_writing_to_a_terminal_that_is_gone_does_not_end_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gone(*_: object, **__: object) -> None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("builtins.print", gone)
+    prompts.say("anything")
+    prompts.warn("anything")
+
+
+def test_the_handlers_are_put_back_after_the_run_that_installed_them() -> None:
+    before = {n: signal.getsignal(n) for n in (signal.SIGHUP, signal.SIGTERM)}
+
+    def terminate() -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(1)
+
+    with signals.ending_on_hangup(), pytest.raises(Terminated):
+        terminate()
+    assert {n: signal.getsignal(n) for n in before} == before

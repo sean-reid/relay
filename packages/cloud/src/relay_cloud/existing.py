@@ -2,7 +2,13 @@
 
 Read-only. A deployment is this command's own when the state bucket derived from the account,
 region and prefix holds the settings file this command writes, and, once the platform state
-exists, that state names everything found. Anything else is someone else's and is left alone.
+exists, that state names everything found. Anything else is left alone.
+
+A function, table and role have unique names, so one that was made and not recorded fails on the
+name when it is made again. A user pool, an HTTP API and a distribution have no unique name, so
+one that was made and not recorded would be made twice; they are looked up by name too, and a
+match that the state does not hold stops the run. The name is all that is known of them, so they
+are never called relay's, only named.
 """
 
 import json
@@ -17,6 +23,15 @@ from relay_cloud.settings import MARKER, Settings
 
 PARAMETER_PATH = "/relay/"
 MISSING = {"ResourceNotFoundException", "ResourceNotFound", "NoSuchEntity", "404"}
+KEYS = {
+    "aws_lambda_function": ("function_name", "the function"),
+    "aws_dynamodb_table": ("name", "the table"),
+    "aws_iam_role": ("name", "the IAM role"),
+    "aws_cognito_user_pool": ("id", "the user pool"),
+    "aws_apigatewayv2_api": ("id", "the HTTP API"),
+    "aws_cloudfront_distribution": ("id", "the distribution"),
+}
+SEVERAL = ("aws_cognito_user_pool", "aws_apigatewayv2_api", "aws_cloudfront_distribution")
 
 
 @dataclass(frozen=True)
@@ -25,25 +40,32 @@ class Found:
     function: str | None = None
     table: str | None = None
     role: str | None = None
+    pools: dict[str, str] = field(default_factory=dict)
+    apis: dict[str, str] = field(default_factory=dict)
+    distributions: dict[str, str] = field(default_factory=dict)
 
-    @property
-    def names(self) -> list[str]:
-        return [*self.parameters, *(n for n in (self.function, self.table, self.role) if n)]
+    def owned(self) -> list[tuple[str, str, str]]:
+        """(type, the key the state records it by, how to say it) for everything but parameters."""
+        found = [
+            ("aws_lambda_function", self.function, f"the function {self.function}"),
+            ("aws_dynamodb_table", self.table, f"the table {self.table}"),
+            ("aws_iam_role", self.role, f"the IAM role {self.role}"),
+        ]
+        out = [(kind, key, label) for kind, key, label in found if key]
+        for kind, things in zip(SEVERAL, (self.pools, self.apis, self.distributions), strict=True):
+            noun = KEYS[kind][1]
+            out += [(kind, ident, f"{noun} {name} ({ident})") for ident, name in things.items()]
+        return out
 
     def __bool__(self) -> bool:
-        return bool(self.names)
+        return bool(self.parameters or self.owned())
 
     def describe(self) -> str:
         parts = []
         if self.parameters:
             shown = ", ".join(self.parameters[:3]) + (", ..." if len(self.parameters) > 3 else "")
             parts.append(f"parameters under {PARAMETER_PATH} ({shown})")
-        if self.function:
-            parts.append(f"the function {self.function}")
-        if self.table:
-            parts.append(f"the table {self.table}")
-        if self.role:
-            parts.append(f"the IAM role {self.role}")
+        parts += [label for _, _, label in self.owned()]
         return ", ".join(parts)
 
 
@@ -85,13 +107,50 @@ def _parameters(ssm: Any) -> list[str]:
             return names
 
 
+def _named(
+    client: Any, operation: str, items: list[str], service: str, ident: str, name: str, wanted: str
+) -> dict[str, str]:
+    """Every item the paginated listing returns whose name is exactly the wanted one, by id."""
+    found: dict[str, str] = {}
+    try:
+        options: dict[str, Any] = {"MaxResults": 60} if operation == "list_user_pools" else {}
+        for page in client.get_paginator(operation).paginate(**options):
+            node: Any = page
+            for step in items:
+                node = node.get(step, {}) if isinstance(node, dict) else {}
+            for item in node if isinstance(node, list) else []:
+                if item.get(name) == wanted:
+                    found[str(item[ident])] = wanted
+    except (ClientError, BotoCoreError) as error:
+        raise _denied(service, error) from None
+    return found
+
+
 def look(connection: Connection, prefix: str) -> Found:
     ssm, lam, ddb, iam = (connection.client(s) for s in ("ssm", "lambda", "dynamodb", "iam"))
+    cognito, gateway, cloudfront = (
+        connection.client(s) for s in ("cognito-idp", "apigatewayv2", "cloudfront")
+    )
     return Found(
         parameters=_parameters(ssm),
         function=_exists(lambda n: lam.get_function(FunctionName=n), f"{prefix}-api", "Lambda"),
         table=_exists(lambda n: ddb.describe_table(TableName=n), f"{prefix}-main", "DynamoDB"),
         role=_exists(lambda n: iam.get_role(RoleName=n), f"{prefix}-api", "IAM"),
+        pools=_named(
+            cognito, "list_user_pools", ["UserPools"], "Cognito", "Id", "Name", f"{prefix}-owner"
+        ),
+        apis=_named(
+            gateway, "get_apis", ["Items"], "API Gateway", "ApiId", "Name", f"{prefix}-api"
+        ),
+        distributions=_named(
+            cloudfront,
+            "list_distributions",
+            ["DistributionList", "Items"],
+            "CloudFront",
+            "Id",
+            "Comment",
+            f"{prefix} dashboard",
+        ),
     )
 
 
@@ -103,22 +162,9 @@ def made_here(settings: Settings | None, account: str, region: str, prefix: str)
     )
 
 
-NAME_ATTRIBUTE = {
-    "aws_lambda_function": "function_name",
-    "aws_dynamodb_table": "name",
-    "aws_iam_role": "name",
-}
-
-
-LABEL = {
-    "aws_lambda_function": "the function",
-    "aws_dynamodb_table": "the table",
-    "aws_iam_role": "the IAM role",
-}
-
-
 def recorded(state: str) -> set[tuple[str, str]]:
-    """The (type, name) of every function, table and role the state holds."""
+    """The (type, key) of every function, table, role, user pool, API and distribution the state
+    holds: the name for the first three, the id for the others."""
     try:
         resources = json.loads(state)["resources"]
     except (ValueError, KeyError, TypeError):
@@ -126,23 +172,14 @@ def recorded(state: str) -> set[tuple[str, str]]:
             "The platform state in the bucket is not something I can read. I changed nothing. "
             "Look at it with tofu by hand."
         ) from None
-    names: set[tuple[str, str]] = set()
+    held: set[tuple[str, str]] = set()
     for resource in resources:
-        attribute = NAME_ATTRIBUTE.get(resource.get("type", ""))
-        for instance in resource.get("instances", []) if attribute else []:
-            name = instance.get("attributes", {}).get(attribute)
-            if name:
-                names.add((resource["type"], str(name)))
-    return names
-
-
-def _owned(found: Found) -> list[tuple[str, str]]:
-    pairs = [
-        ("aws_lambda_function", found.function),
-        ("aws_dynamodb_table", found.table),
-        ("aws_iam_role", found.role),
-    ]
-    return [(kind, name) for kind, name in pairs if name]
+        entry = KEYS.get(resource.get("type", ""))
+        for instance in resource.get("instances", []) if entry else []:
+            key = instance.get("attributes", {}).get(entry[0] if entry else "")
+            if key:
+                held.add((resource["type"], str(key)))
+    return held
 
 
 def refuse_if_not_ours(
@@ -156,21 +193,27 @@ def refuse_if_not_ours(
     account = target[0]
     if not made_here(settings, *target):
         raise CloudError(
-            f"Account {account} already has a relay deployment that this command didn't "
-            f"make: {found.describe()}. I changed nothing. I won't touch it. "
-            "To set up another one, use another account, or use a different --name-prefix "
-            "if only the function, table or role names collide."
+            f"Account {account} already has a relay deployment that this command didn't make, "
+            f"or uses the names one would use: {found.describe()}. I changed nothing and I "
+            "won't touch it. To set up another one, use another account, or a different "
+            "--name-prefix if only the function, table, role, user pool, API or distribution "
+            "names collide."
         )
-    if state is None:
-        return
-    known = recorded(state)
+    held = recorded(state) if state is not None else set()
     unrecorded = [
-        f"{LABEL[kind]} {name}" for kind, name in _owned(found) if (kind, name) not in known
+        label
+        for kind, key, label in found.owned()
+        if (kind, key) not in held and (state is not None or kind in SEVERAL)
     ]
     if unrecorded:
+        many = len(unrecorded) > 1
+        it = "them" if many else "it"
         raise CloudError(
-            f"An earlier run of this command was stopped after it created {', '.join(unrecorded)} "
-            "but before OpenTofu recorded it, so I can't treat it as mine yet. "
-            "I changed nothing and I won't adopt or delete it. Delete it yourself, in the AWS "
-            "console or CLI, if it holds nothing you need, and run me again."
+            f"{', '.join(unrecorded)} {'are' if many else 'is'} in the account, and OpenTofu's "
+            f"state does not record {it}. A run of this command that was stopped before OpenTofu "
+            "recorded what it made leaves exactly that, but I know it only by its name and can't "
+            f"tell {it} from another thing that uses the name. I changed nothing and I won't "
+            f"adopt or delete {it}. If {it} {'are' if many else 'is'} left from a stopped run and "
+            f"holds nothing you need, delete {it} yourself, in the AWS console or CLI, and run "
+            "me again."
         )

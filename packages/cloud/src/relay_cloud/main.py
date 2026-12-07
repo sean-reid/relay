@@ -4,7 +4,8 @@ from typing import Annotated
 
 import typer
 
-from relay_cloud.errors import CloudError
+from relay_cloud.errors import CloudError, Terminated
+from relay_cloud.prompts import warn
 from relay_cloud.standin import StandIn
 from relay_cloud.steps import Options, up
 
@@ -22,20 +23,19 @@ def run_command(options: Options, stand_in: StandIn | None = None) -> int:
     try:
         return up(options, stand_in=stand_in)
     except CloudError as error:
-        typer.echo(str(error), err=True)
+        warn(str(error))
         return 1
     except Exception as error:
-        typer.echo(
+        warn(
             f"Something I didn't expect stopped me ({type(error).__name__}). "
-            "Whatever finished stays finished. Run me again and I'll carry on.",
-            err=True,
+            "Whatever finished stays finished. Run me again and I'll carry on."
         )
         return 1
+    except Terminated as stop:
+        warn("Stopped. Whatever finished stays finished. Run me again and I'll carry on.")
+        return 128 + stop.signum
     except KeyboardInterrupt:
-        typer.echo(
-            "Interrupted. Whatever finished stays finished. Run me again and I'll carry on.",
-            err=True,
-        )
+        warn("Interrupted. Whatever finished stays finished. Run me again and I'll carry on.")
         return 130
 
 

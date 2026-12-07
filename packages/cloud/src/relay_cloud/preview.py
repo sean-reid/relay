@@ -24,6 +24,12 @@ def _write_state(directory: Path, text: str) -> None:
     path.chmod(0o600)
 
 
+def _remove_state(directory: Path) -> None:
+    """The copy made for planning is not kept once its plan is made."""
+    for name in ("terraform.tfstate", "terraform.tfstate.backup"):
+        (directory / name).unlink(missing_ok=True)
+
+
 def plan_bootstrap(run: Run) -> tuple[Plan, Path | None, list[str]]:
     """The bucket's plan, the saved file to apply, and the resources an earlier run left half
     made. With any of those the plan is made on a copy of the state with the mark removed, and
@@ -38,9 +44,12 @@ def plan_bootstrap(run: Run) -> tuple[Plan, Path | None, list[str]]:
         directory = run.layout.directory("bootstrap-preview")
         tofu.prepare(run.root, "infra/bootstrap", directory, run.account, run.stand_in)
         _write_state(directory, state_file.read_text())
-        runner = run.tofu("bootstrap-preview")
-        runner.init()
-        shown = runner.plan(variables, out, lock=True, what="planning the state bucket")
+        try:
+            runner = run.tofu("bootstrap-preview")
+            runner.init()
+            shown = runner.plan(variables, out, lock=True, what="planning the state bucket")
+        finally:
+            _remove_state(directory)
         return plans.summarize(shown), None, left
     runner = run.tofu("bootstrap")
     runner.init()
@@ -100,12 +109,16 @@ def plan_platform(run: Run, package: Path, *, state: str | None) -> tuple[Plan, 
     variables = run.write_json(
         "preview.tfvars.json", run.platform_variables({"filename": str(package)})
     )
-    shown = runner.plan(
-        variables,
-        run.layout.root / "preview.tfplan",
-        lock=state is None or bool(left),
-        what="planning what is there against what you asked for",
-    )
+    try:
+        shown = runner.plan(
+            variables,
+            run.layout.root / "preview.tfplan",
+            lock=state is None or bool(left),
+            what="planning what is there against what you asked for",
+        )
+    finally:
+        if left:
+            _remove_state(run.layout.directory("preview"))
     return plans.summarize(shown), left
 
 

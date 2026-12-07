@@ -1,5 +1,6 @@
 """Talking to the owner. Every question has a flag, and only a terminal can answer one."""
 
+import contextlib
 import re
 import sys
 from collections.abc import Callable
@@ -14,7 +15,14 @@ DEFAULT_MONTH_LIMIT = "5"
 
 
 def say(text: str = "") -> None:
-    print(text, flush=True)
+    """Prints, and carries on when the terminal is gone."""
+    with contextlib.suppress(OSError, ValueError):
+        print(text, flush=True)
+
+
+def warn(text: str) -> None:
+    with contextlib.suppress(OSError, ValueError):
+        print(text, file=sys.stderr, flush=True)
 
 
 def interactive() -> bool:

@@ -123,8 +123,16 @@ def render(facts: Facts) -> str:
         "",
         "I will make these changes:",
     ]
-    if facts.finish:
-        lines.append(f"  Finish: {', '.join(facts.finish)}, which an earlier run left half made.")
+    changing = set(facts.plan.changes) | set(facts.bucket_plan.changes if facts.bucket_plan else ())
+    finishing = [a for a in facts.finish if a in changing]
+    kept = [a for a in facts.finish if a not in changing]
+    if finishing:
+        lines.append(f"  Finish: {', '.join(finishing)}, which an earlier run left half made.")
+    if kept:
+        lines.append(
+            f"  Kept as it is: {', '.join(kept)}, which an earlier run left half made. Nothing "
+            "is done to it in AWS; only the mark that it was left half made is cleared."
+        )
     if facts.bucket_plan is not None and not facts.bucket_plan.empty:
         lines.append(
             f"  State bucket: {facts.state_bucket}, versioned, encrypted and private "

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_cloud import checkout
-from relay_cloud.errors import CloudError
+from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.standin import StandIn
 
 INIT_SECONDS = 600
@@ -25,15 +25,32 @@ PLAN_SECONDS = 900
 APPLY_SECONDS = 2700
 QUICK_SECONDS = 120
 TIMEOUT_GRACE_SECONDS = 1800
+HALF_MADE = (
+    "The next run finishes what OpenTofu recorded as half made. A function, table, role, user "
+    "pool, API or dashboard distribution that it made and did not record, the next run stops "
+    "and names. Anything else that was made and not recorded is missed, and may be made again."
+)
 WAIT_FOR_APPLY = (
     "Stopping an apply halfway is not safe, so I'm letting it finish first. That takes a few "
     "minutes, and a CloudFront distribution up to 15 minutes. I'll stop as soon as it is done. "
-    "Press Ctrl-C again to stop it now; that can leave a resource half made, which the next run "
-    "finishes if OpenTofu recorded it and tells you about if it did not."
+    "Press Ctrl-C again to stop it now; that can leave a resource half made. " + HALF_MADE
 )
 STOP_APPLY = "Stopping OpenTofu now. Press Ctrl-C once more to force it."
 STOP_STEP = "Stopping OpenTofu. This step changes nothing in AWS. Press Ctrl-C again to force it."
 FORCING = "Forcing OpenTofu to stop. It can leave a resource out of the state."
+HOLD_APPLY = (
+    "{reason}. Stopping an apply halfway is not safe, so I'm letting it finish and save its "
+    "state first, and then I'll stop."
+)
+STOP_ON_SIGNAL = "{reason}. Stopping OpenTofu. This step changes nothing in AWS."
+REASONS = {
+    signal.SIGHUP: "The terminal closed",
+    signal.SIGTERM: "I was asked to stop",
+}
+COLLISION = re.compile(
+    r"already exists|AlreadyExists|ResourceInUse|BucketAlreadyOwnedByYou|ConflictException",
+    re.IGNORECASE,
+)
 PROVIDER_OVERRIDE = "relay_cloud_provider_override.tf"
 BACKEND_OVERRIDE = "relay_cloud_backend_override.tf"
 PROGRESS = re.compile(
@@ -191,6 +208,15 @@ class Tofu:
             )
         tail = text.strip().splitlines()
         reasons = "; ".join(_errors(text)) or (tail[-1] if tail else "it printed nothing")
+        if COLLISION.search(reasons):
+            return CloudError(
+                f"OpenTofu stopped because something it was creating already exists: {reasons}. "
+                "A run of this command that was stopped before OpenTofu recorded what it made "
+                "leaves exactly this behind, but it can also be something else that uses the "
+                "name. I don't adopt or delete anything. If it is left from a stopped run and "
+                "holds nothing you need, delete it yourself, in the AWS console or CLI, and run "
+                "me again."
+            )
         hint = ""
         if "must be verified" in text or "verify your account" in text.lower():
             hint = (
@@ -199,8 +225,7 @@ class Tofu:
             )
         return CloudError(
             f"OpenTofu failed while {what}: {reasons}.{hint} Whatever it already created "
-            "stays. The next run finishes what OpenTofu recorded as half made, and says so if "
-            "something was made that it could not record. Fix the cause and run me again."
+            f"stays. {HALF_MADE} Fix the cause and run me again."
         )
 
     def _run(
@@ -212,17 +237,41 @@ class Tofu:
         progress: bool = False,
         safe_to_stop: bool = True,
     ) -> str:
-        process = subprocess.Popen(
-            ["tofu", *args],
-            cwd=self.workdir,
-            env=self._environment(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
-        )
+        process: subprocess.Popen[str] | None = None
+        previous: dict[signal.Signals, Any] = {}
+        try:
+            process = subprocess.Popen(
+                ["tofu", *args],
+                cwd=self.workdir,
+                env=self._environment(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                start_new_session=True,
+            )
+            return self._watch(process, previous, args, what, seconds, progress, safe_to_stop)
+        except BaseException:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait()
+            raise
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+
+    def _watch(
+        self,
+        process: "subprocess.Popen[str]",
+        previous: dict[signal.Signals, Any],
+        args: list[str],
+        what: str,
+        seconds: int,
+        progress: bool,
+        safe_to_stop: bool,
+    ) -> str:
         timed_out = threading.Event()
+        asked: list[int] = []
 
         def stop() -> None:
             timed_out.set()
@@ -231,6 +280,21 @@ class Tofu:
             killer.daemon = True
             killer.start()
 
+        def on_signal(number: int, _frame: Any) -> None:
+            """A closed terminal or a SIGTERM. It is not a Ctrl-C, so it never forces OpenTofu."""
+            reason = REASONS.get(signal.Signals(number), "I was asked to stop")
+            asked.append(number)
+            if safe_to_stop and len(asked) == 1:
+                self.say(STOP_ON_SIGNAL.format(reason=reason))
+                process.send_signal(signal.SIGINT)
+            elif not safe_to_stop and len(asked) == 1:
+                self.say(HOLD_APPLY.format(reason=reason))
+
+        try:
+            for number in REASONS:
+                previous[number] = signal.signal(number, on_signal)
+        except ValueError:
+            previous.clear()
         timer = threading.Timer(seconds, stop)
         timer.daemon = True
         timer.start()
@@ -260,6 +324,8 @@ class Tofu:
                     process.send_signal(signal.SIGINT)
         finally:
             timer.cancel()
+        if asked:
+            raise Terminated(asked[0])
         if interrupts:
             raise KeyboardInterrupt
         text = "".join(lines)

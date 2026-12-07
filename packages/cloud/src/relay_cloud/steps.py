@@ -23,6 +23,7 @@ from relay_cloud import (
     prompts,
     screen,
     settings,
+    signals,
     tools,
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
@@ -207,7 +208,8 @@ def up(
     environ = os.environ if environ is None else environ
     previous = os.umask(0o077)
     try:
-        return _up(options, stand_in, environ, base or home_directory())
+        with signals.ending_on_hangup():
+            return _up(options, stand_in, environ, base or home_directory())
     finally:
         os.umask(previous)
 

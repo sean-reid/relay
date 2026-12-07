@@ -117,7 +117,8 @@ def test_nothing_found_needs_no_proof() -> None:
 def test_something_found_with_no_settings_of_ours_is_refused() -> None:
     found = existing.Found(function="relay-api", table="relay-main")
     with pytest.raises(
-        CloudError, match="didn't make: the function relay-api, the table relay-main"
+        CloudError,
+        match="didn't make, or uses the names one would use: the function relay-api, the table relay-main",
     ):
         existing.refuse_if_not_ours(found, None, None, TARGET)
 
@@ -150,7 +151,10 @@ def test_what_the_state_records_is_matched_by_type_and_name_not_by_text() -> Non
     found = existing.Found(function="relay-api", table="relay-main", role="relay-api")
     existing.refuse_if_not_ours(found, made_here(), state, TARGET)
     lookalike = '{"resources": [], "note": "relay-api relay-main"}'
-    with pytest.raises(CloudError, match="the function relay-api, the table relay-main"):
+    with pytest.raises(
+        CloudError,
+        match="the function relay-api, the table relay-main, the IAM role relay-api are in the account",
+    ):
         existing.refuse_if_not_ours(found, made_here(), lookalike, TARGET)
 
 
@@ -432,12 +436,13 @@ def test_an_empty_page_with_a_next_token_does_not_end_the_look() -> None:
 def test_what_a_stopped_run_left_behind_is_named_and_not_called_someone_elses() -> None:
     ours = made_here()
     with pytest.raises(
-        CloudError, match=r"was stopped after it created the IAM role relay-api"
+        CloudError,
+        match=r"the IAM role relay-api is in the account, and OpenTofu's state does not record it",
     ) as raised:
         existing.refuse_if_not_ours(
             existing.Found(role="relay-api"), ours, state_with(FUNCTION), TARGET
         )
-    assert "didn't make" not in str(raised.value)
+    assert "can't tell it from another thing that uses the name" in str(raised.value)
     assert "won't adopt or delete" in str(raised.value)
 
 
@@ -505,7 +510,7 @@ def test_a_new_account_that_cloudfront_has_not_verified_gets_a_plain_hint(tmp_pa
     assert "Ask AWS Support" in message
     assert "stays" in message
     assert "run me again" in message
-    assert "could not record" in message
+    assert "made and not recorded" in message
 
 
 def test_the_provider_override_pins_the_account_on_every_aws_provider() -> None:
@@ -720,3 +725,92 @@ def test_a_bad_profile_in_the_environment_is_named(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("AWS_PROFILE", "nope")
     with pytest.raises(CloudError, match="The profile nope is not in your AWS config"):
         steps._region(steps.Options(), environ)
+
+
+class _Listing:
+    def __init__(self, pages: list[dict[str, object]]) -> None:
+        self.pages = pages
+
+    def get_paginator(self, _: str) -> "_Listing":
+        return self
+
+    def paginate(self, **_: object) -> list[dict[str, object]]:
+        return self.pages
+
+
+def test_things_are_found_by_their_exact_name_and_listed_by_id() -> None:
+    pools = _Listing(
+        [
+            {
+                "UserPools": [
+                    {"Id": "p1", "Name": "relay-owner"},
+                    {"Id": "p2", "Name": "relay-owner-2"},
+                ]
+            }
+        ]
+    )
+    found = existing._named(
+        pools, "list_user_pools", ["UserPools"], "Cognito", "Id", "Name", "relay-owner"
+    )
+    assert found == {"p1": "relay-owner"}
+    distributions = _Listing(
+        [
+            {"DistributionList": {"Items": [{"Id": "d1", "Comment": "relay dashboard"}]}},
+            {"DistributionList": {}},
+        ]
+    )
+    found = existing._named(
+        distributions,
+        "list_distributions",
+        ["DistributionList", "Items"],
+        "CloudFront",
+        "Id",
+        "Comment",
+        "relay dashboard",
+    )
+    assert found == {"d1": "relay dashboard"}
+
+
+def _state_of(kind: str, key: str, value: str) -> str:
+    resources = [{"type": kind, "instances": [{"attributes": {key: value}}]}]
+    return json.dumps({"resources": resources})
+
+
+def test_a_second_user_pool_the_state_does_not_hold_is_named_and_not_called_relays() -> None:
+    state = _state_of("aws_cognito_user_pool", "id", "p1")
+    found = existing.Found(pools={"p1": "relay-owner", "p2": "relay-owner"})
+    with pytest.raises(
+        CloudError, match=r"the user pool relay-owner \(p2\) is in the account"
+    ) as raised:
+        existing.refuse_if_not_ours(found, made_here(), state, TARGET)
+    assert "p1" not in str(raised.value)
+    assert "can't tell it from another thing that uses the name" in str(raised.value)
+    existing.refuse_if_not_ours(
+        existing.Found(pools={"p1": "relay-owner"}), made_here(), state, TARGET
+    )
+
+
+def test_with_no_state_yet_a_pool_stops_the_run_but_a_function_is_left_to_its_name_clash() -> None:
+    with pytest.raises(CloudError, match="the HTTP API relay-api"):
+        existing.refuse_if_not_ours(
+            existing.Found(apis={"a1": "relay-api"}), made_here(), None, TARGET
+        )
+    existing.refuse_if_not_ours(existing.Found(function="relay-api"), made_here(), None, TARGET)
+
+
+def test_a_pool_that_is_not_ours_is_refused_as_a_name_in_use() -> None:
+    with pytest.raises(
+        CloudError, match="uses the names one would use: the distribution relay dashboard"
+    ):
+        existing.refuse_if_not_ours(
+            existing.Found(distributions={"d1": "relay dashboard"}), None, None, TARGET
+        )
+
+
+def test_a_name_that_already_exists_is_not_shown_as_a_raw_error(tmp_path: Path) -> None:
+    runner = Tofu(tmp_path, tmp_path, {}, print)
+    text = "Error: creating CloudWatch Logs Log Group (/aws/lambda/relay-api): ResourceAlreadyExistsException: exists"
+    message = str(runner._failure("applying the plan", text))
+    assert "already exists" in message
+    assert "I don't adopt or delete anything" in message
+    assert "can also be something else that uses the name" in message
