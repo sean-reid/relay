@@ -8,8 +8,13 @@ export type PublishView =
   | { kind: "failed"; problem: string; attemptedAt: string | null }
   | { kind: "opened"; problem: string };
 
-/** How a request's problem begins when a pull request was left open on a run that ended. */
-export const OPENED_LATE = "A pull request is open at ";
+/** How a request's problem begins when a pull request may be left on a run that ended. The
+ * Python side writes these in relay_domain.publishing; fixtures/late-problems.json holds both. */
+export const LATE_PREFIXES = [
+  "A pull request is open at ",
+  "A pull request was merged at ",
+  "I couldn't check GitHub for a pull request of this run.",
+];
 
 /** What the State card offers for a run: nothing, the button, the wait, or the failure.
  * A request made at another run version counts as no request. */
@@ -17,7 +22,9 @@ export function publishView(detail: RunDetail): PublishView {
   const request = detail.publish_request;
   if (detail.run.state !== "publishing") {
     const problem = request?.problem ?? "";
-    return problem.startsWith(OPENED_LATE) ? { kind: "opened", problem } : { kind: "none" };
+    return LATE_PREFIXES.some((prefix) => problem.startsWith(prefix))
+      ? { kind: "opened", problem }
+      : { kind: "none" };
   }
   if (request === null || request.run_version !== detail.run.version) return { kind: "ready" };
   if (request.problem === null) return { kind: "pending", requestedAt: request.requested_at };

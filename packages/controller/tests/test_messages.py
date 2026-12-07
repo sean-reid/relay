@@ -533,10 +533,10 @@ def test_the_late_pull_request_message_is_a_fixed_sentence_with_the_runs_link() 
         at=WHEN,
     )
     assert message.key == f"late/{RUN}/{int(WHEN.timestamp())}"
-    assert message.title == "A pull request is open for a run that ended"
+    assert message.title == "A run ended with a pull request to check"
     assert message.body == (
-        "Run 0194f5a0 in finite-model ended with a pull request open. "
-        "Open the run to find it and close it."
+        "Run 0194f5a0 in finite-model ended, and GitHub may hold a pull request for it. "
+        "Open the run to see what to close."
     )
     assert message.link == f"/runs/{RUN}"
     assert not message.urgent

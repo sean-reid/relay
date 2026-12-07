@@ -2,8 +2,9 @@
 
 Every function takes ids, counts, states, and times, and returns the messages that are due.
 None reads a question's text, a blocker, a publish problem, or an exception: those fields are
-not parameters. Each compares one time with the cutover and says nothing about what happened
-before it. A message whose id is not letters, digits, and hyphens is left out and counted in
+not parameters. `publish_late` looks at the start of a problem only to see that it is one of the
+sentences of `relay_domain.publishing`; none of it reaches a message.
+Each compares one time with the cutover and says nothing about what happened before it. A message whose id is not letters, digits, and hyphens is left out and counted in
 `Found.skipped`, and the others are still returned.
 """
 
@@ -191,8 +192,7 @@ def publish_late(
 ) -> Found:
     """The run ended without its pull request, and the request records one left open.
 
-    The time compared is when that was recorded. The request's problem is read only to see that
-    it is that record; none of its text reaches the message.
+    The time compared is when that was recorded.
     """
     if (
         not is_terminal(run.state)

@@ -5,6 +5,7 @@ from typing import Protocol
 
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
+from relay_publish.publish import Found
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,11 @@ class Publisher(Protocol):
         """
         ...
 
-    def open_pull(self, run: RunRecord) -> str | None:
-        """The address of the pull request open or merged for the run's candidate, if there is
-        one. Any failure raises."""
+    def open_pull(self, run: RunRecord) -> Found | None:
+        """The pull request open or merged at the run's candidate, if there is one. The lookup
+        is bounded in time and any failure raises."""
+        ...
+
+    def forget(self, run_id: str) -> None:
+        """Drop what is kept for a run that ended."""
         ...

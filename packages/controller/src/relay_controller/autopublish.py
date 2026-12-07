@@ -2,6 +2,7 @@
 
 import contextlib
 import sys
+import threading
 from collections.abc import Callable
 from datetime import datetime
 
@@ -11,13 +12,14 @@ from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_publish.github_app import AppSession, configuration
 from relay_publish.publish import (
+    Found,
     OpenedLateError,
     PublishError,
     PullState,
     RefusedError,
     branch_name,
 )
-from relay_publish.requested import NOTE, held_session, hidden_strings, publish_pending
+from relay_publish.requested import NOTE, hidden_strings, publish_pending
 from relay_publish.stack_pulls import head_unseen
 from relay_publish.transport import ApiError
 from relay_store.backend import Backend
@@ -25,6 +27,11 @@ from relay_store.backend import Backend
 AUTOMATIC = Actor(kind=ActorKind.CONTROLLER, id="automatic")
 AUTOMATIC_NOTE = "the controller published it after the checks passed"
 LONGEST_WAIT_SECONDS = 24 * 3600
+LOOKUP_SECONDS = 10.0
+
+
+def _refuse_to_wait(seconds: float) -> None:
+    raise TimeoutError("GitHub asked to wait")
 
 
 def _warn(line: str) -> None:
@@ -73,24 +80,50 @@ class AutoPublisher:
         assert attempt.problem is not None
         return _outcome(attempt.error, attempt.problem)
 
-    def open_pull(self, run: RunRecord) -> str | None:
-        """The address of the pull request open or merged for the run's candidate, if there is one.
+    def open_pull(self, run: RunRecord) -> Found | None:
+        """The pull request open or merged at the run's candidate, if there is one.
 
-        One lookup through the App; any failure raises.
+        The whole lookup, token included, ends after `LOOKUP_SECONDS`, and a rate limit is not
+        waited out; either raises. It uses a session of its own, so nothing is kept.
         """
         candidate = self._backend.records.candidate(run.run_id)
         if candidate is None:
             return None
-        session = held_session(self._sessions, run, configuration(), self._sleep)
-        found = session.find(run.repository, branch_name(run.run_id), run.target_branch)
+        config = configuration()
+        answer: list[tuple[Found, ...]] = []
+        failure: list[Exception] = []
+
+        def ask() -> None:
+            session = AppSession(run.repository, config, _refuse_to_wait, run_id=run.run_id)
+            try:
+                answer.append(
+                    session.find(run.repository, branch_name(run.run_id), run.target_branch)
+                )
+            except Exception as error:
+                failure.append(error)
+            finally:
+                session.close()
+
+        looking = threading.Thread(target=ask, daemon=True)
+        looking.start()
+        looking.join(LOOKUP_SECONDS)
+        if looking.is_alive():
+            raise TimeoutError(f"GitHub did not answer within {LOOKUP_SECONDS:g} seconds")
+        if failure:
+            raise failure[0]
         return next(
             (
-                pull.url
-                for pull in found
+                pull
+                for pull in answer[0]
                 if pull.head == candidate.head and pull.state is not PullState.CLOSED
             ),
             None,
         )
+
+    def forget(self, run_id: str) -> None:
+        """Close and drop the session kept for a run that ended."""
+        if session := self._sessions.pop(run_id, None):
+            session.close()
 
     def close(self) -> None:
         for session in self._sessions.values():
