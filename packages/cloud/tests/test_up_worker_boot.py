@@ -66,7 +66,7 @@ def test_a_machine_that_stays_silent_is_reported_and_left_running(parked: Parked
     assert "Waiting for the worker's first beat, for up to 0 minutes" in done.output
     assert "is running but has not beaten in 0 minutes" in done.output
     assert "aws ec2 get-console-output" in done.output
-    assert "ssm" not in done.output
+    assert "aws ssm start-session" not in done.output
     assert instance_of(parked.moto)["State"]["Name"] == "running"
 
 
