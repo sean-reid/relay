@@ -115,3 +115,50 @@ def test_a_container_that_exited_cleanly_reports_its_status(
 ) -> None:
     monkeypatch.setattr(container_start, "docker", lambda *args, **kwargs: "exited 137 true ")
     assert container_start._finished("name") == Finished(137, True)
+
+
+@pytest.mark.parametrize(
+    ("finished", "outcome", "detail"),
+    [
+        (
+            Finished(137, False),
+            CheckOutcome.ENVIRONMENT_ERROR,
+            "the sandbox failed: setup killed by signal 9: Killed",
+        ),
+        (
+            Finished(137, True),
+            CheckOutcome.ENVIRONMENT_ERROR,
+            "the sandbox failed: setup killed by the memory limit: Killed",
+        ),
+        (
+            Finished(1, False),
+            CheckOutcome.FAILED,
+            "setup exited with status 1: Killed",
+        ),
+    ],
+)
+def test_a_killed_setup_is_never_the_candidates_even_without_the_memory_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    finished: Finished,
+    outcome: CheckOutcome,
+    detail: str,
+) -> None:
+    def launch(self: DockerSandbox, *given: Any) -> Finished:
+        given[-1].write_text("Killed\n")
+        return finished
+
+    monkeypatch.setattr(DockerSandbox, "_launch", launch)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    record = run_check(
+        sh("true"),
+        tree,
+        COMMIT,
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(DockerSandbox("image", setup=("true",))),
+        candidate_setup=True,
+    )
+    assert record.outcome is outcome
+    assert detail in record.detail
