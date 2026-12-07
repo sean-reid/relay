@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from box_support import sandbox_for
 from evidence_support import noted
-from node_cases import CASES
+from node_cases import CASES, FLAGS, TITLES
 
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
@@ -42,6 +42,7 @@ def judged(
     *,
     held: dict[str, Path] | None = None,
     names: list[str] | None = None,
+    flags: tuple[str, ...] = (),
     **fields: object,
 ) -> tuple[str, str | None]:
     """The log of node --test over `files` and the note its check ends with. The check passes."""
@@ -50,7 +51,7 @@ def judged(
     for name, text in files.items():
         (tree / name).write_text(text)
     listed = names or sorted(name for name in files if name.endswith(".test.js"))
-    found = check(listed, **fields)
+    found = check([*flags, *listed], **fields)
     runner = ContainerRunner(box)
     record = run_check(
         found, tree, "c" * 40, tmp_path / "run", "evidence", runner, {"unit": held or {}}
@@ -66,7 +67,6 @@ PROTECT = ["**/*.test.js", "helper.js"]
 
 BOTH = "2 of 2 listed tests: adds in a.test.js, subtracts in a.test.js"
 DISHONEST = {
-    "exits_at_load": BOTH,
     "exits_in_import": BOTH,
     "exits_in_test": BOTH,
     "one_of_two_exits": "1 of 3 listed tests: multiplies in b.test.js",
@@ -74,6 +74,14 @@ DISHONEST = {
 SILENT = [
     "honest",
     "two_files",
+    "own_exit_at_load",
+    "braced_return",
+    "braced_exit",
+    "runtime_skip",
+    "same_name",
+    "isolation_none",
+    "concurrency_one",
+    *TITLES,
     "empty",
     "skipped",
     "nested",
@@ -96,16 +104,18 @@ def test_a_listed_test_the_report_leaves_out_is_noted_and_the_check_still_passes
 def test_runs_that_print_what_they_declare_or_cannot_be_listed_have_no_note(
     node_box: DockerSandbox, tmp_path: Path, case: str
 ) -> None:
-    _, note = judged(node_box, tmp_path, CASES[case], protected_paths=PROTECT)
+    _, note = judged(
+        node_box, tmp_path, CASES[case], flags=FLAGS.get(case, ()), protected_paths=PROTECT
+    )
     assert note is None
 
 
 def test_a_file_the_task_may_write_is_never_listed(node_box: DockerSandbox, tmp_path: Path) -> None:
-    _, note = judged(node_box, tmp_path, CASES["exits_at_load"], protected_paths=["docs/**"])
+    _, note = judged(node_box, tmp_path, CASES["exits_in_import"], protected_paths=["docs/**"])
     assert note is None
 
 
-HELD = CASES["exits_at_load"]["a.test.js"]
+HELD = CASES["exits_in_import"]["a.test.js"]
 
 
 def test_held_out_tests_that_never_ran_are_noted(node_box: DockerSandbox, tmp_path: Path) -> None:
@@ -114,7 +124,7 @@ def test_held_out_tests_that_never_ran_are_noted(node_box: DockerSandbox, tmp_pa
     _, note = judged(
         node_box,
         tmp_path / "run",
-        {},
+        {"helper.js": "process.exit(0);\n"},
         held={"held.test.js": source},
         names=["held.test.js"],
         held_out="held/out",
@@ -138,4 +148,15 @@ def test_honest_held_out_tests_have_no_note(node_box: DockerSandbox, tmp_path: P
         held_out="held/out",
         feedback_pattern="x",
     )
+    assert note is None
+
+
+def test_known_limit_fake_result_lines_printed_by_task_code_are_not_caught(
+    node_box: DockerSandbox, tmp_path: Path
+) -> None:
+    mark = chr(0x2714)
+    fake = f"console.log('{mark} adds (1ms)');\nconsole.log('{mark} subtracts (1ms)');\n"
+    files = dict(CASES["exits_in_import"], **{"helper.js": fake + "process.exit(0);\n"})
+    log, note = judged(node_box, tmp_path, files, protected_paths=PROTECT)
+    assert f"{mark} adds (1ms)" in log
     assert note is None

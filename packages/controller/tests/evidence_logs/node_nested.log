@@ -1,12 +1,12 @@
 \u25b6 outer
   \u25b6 inner
-    \u2714 x (0.496834ms)
-  \u2714 inner (1.228209ms)
-  \u2714 y (0.161084ms)
-\u2714 outer (1.693042ms)
+    \u2714 x (0.399125ms)
+  \u2714 inner (0.9835ms)
+  \u2714 y (0.083ms)
+\u2714 outer (1.394583ms)
 \u25b6 top
-  \u2714 sub (0.057084ms)
-\u2714 top (0.242417ms)
+  \u2714 sub (0.098917ms)
+\u2714 top (0.298375ms)
 \u2139 tests 4
 \u2139 suites 2
 \u2139 pass 4
@@ -14,4 +14,4 @@
 \u2139 cancelled 0
 \u2139 skipped 0
 \u2139 todo 0
-\u2139 duration_ms 55.624958
+\u2139 duration_ms 80.30425

@@ -2,7 +2,7 @@ TAP version 13
 # Subtest: a.test.js
 ok 1 - a.test.js
   ---
-  duration_ms: 27.612959
+  duration_ms: 36.670042
   type: 'test'
   ...
 1..1
@@ -13,4 +13,4 @@ ok 1 - a.test.js
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 34.2925
+# duration_ms 53.27725

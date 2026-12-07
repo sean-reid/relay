@@ -98,7 +98,11 @@ def incomplete(
         return None if repeated is None else evidence_pytest.incomplete(repeated)
     if found.runner is Runner.NODE_TEST and evidence_node.known(found.args):
         text = _text(read_log(log))
-        expected = evidence_node.listed(definition, tree, files) if text else None
+        expected = (
+            evidence_node.listed(definition, tree, files)
+            if text and evidence_node.accounted(text)
+            else None
+        )
         return evidence_node.incomplete(text, expected) if text and expected else None
     return None
 

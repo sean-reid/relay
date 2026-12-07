@@ -1,6 +1,6 @@
-\u2714 adds (0.497417ms)
-\u2714 subtracts (0.087417ms)
-\u2714 b.test.js (28.683417ms)
+\u2714 adds (0.736666ms)
+\u2714 subtracts (0.107417ms)
+\u2714 b.test.js (32.721042ms)
 \u2139 tests 3
 \u2139 suites 0
 \u2139 pass 3
@@ -8,4 +8,4 @@
 \u2139 cancelled 0
 \u2139 skipped 0
 \u2139 todo 0
-\u2139 duration_ms 54.712834
+\u2139 duration_ms 80.692

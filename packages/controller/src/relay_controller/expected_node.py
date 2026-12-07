@@ -328,6 +328,44 @@ def _member_width(tokens: Sequence[Token], closes: dict[int, int], at: int) -> i
     return None
 
 
+CONTROL_WORDS = frozenset(["if", "for", "while", "switch", "catch", "with"])
+EXITS = frozenset(["exit", "reallyExit", "abort", "kill"])
+
+
+def _function_brace(tokens: Sequence[Token], opens: dict[int, int], at: int) -> bool:
+    """Whether the `{` at `at` opens a function body: after `=>`, or after the parameters of
+    anything but `if`, `for`, `while`, `switch`, `catch` or `with`."""
+    if tokens[at - 2 : at] == [("sym", "="), ("sym", ">")]:
+        return True
+    if tokens[at - 1 : at] != [("sym", ")")] or at - 1 not in opens:
+        return False
+    return tokens[opens[at - 1] - 1][1] not in CONTROL_WORDS
+
+
+def _exits_early(tokens: Sequence[Token], closes: dict[int, int]) -> bool:
+    """Whether the file has a `return`, or a `process.exit` and its kin, outside every function,
+    at any depth of braces. Such a file may end before it registers a test."""
+    opens = {close: start for start, close in closes.items()}
+    kinds: list[bool] = []
+    functions = 0
+    for at, (kind, text) in enumerate(tokens):
+        if (kind, text) == ("sym", "{"):
+            kinds.append(_function_brace(tokens, opens, at))
+            functions += kinds[-1]
+        elif (kind, text) == ("sym", "}") and kinds:
+            functions -= kinds.pop()
+        elif functions:
+            continue
+        elif (kind, text) == ("id", "return") or (
+            kind == "id"
+            and text in EXITS
+            and tokens[at - 2 : at] == [("id", "process"), ("sym", ".")]
+            and tokens[at - 4 : at - 2] != [("sym", "="), ("sym", ">")]
+        ):
+            return True
+    return False
+
+
 def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
     """Each test of one file, and whether its title is a table's, written for `each` rows."""
     tokens = lex(source)
@@ -338,6 +376,7 @@ def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
     elif (
         not bound
         or _markup(tokens)
+        or _exits_early(tokens, closes)
         or any(
             tokens[at : at + 3] == [("sym", "."), ("id", "only"), ("sym", "(")]
             for at in range(len(tokens))
@@ -364,8 +403,6 @@ def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
                     titles.pop()
                 elif frame == "other":
                     blocked -= 1
-        elif certain and (kind, text) == ("id", "return") and not frames:
-            return []
         elif (
             not certain
             and not nested
@@ -394,6 +431,8 @@ def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
             )
             if not title or title[0][0] != "str" or comma != [("sym", ",")]:
                 continue
+            if role == "test" and certain and not title[0][1].strip():
+                continue
             options = tokens[at + width + 4 : at + width + 5] == [("sym", "{")]
             if role == "test" and (not certain or not options):
                 if len(titles) <= MAX_NESTING and len(found) < MAX_NAMES:
@@ -421,8 +460,9 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
     Left out: a call whose name is not a plain string literal, `skip`, `todo`, `each`, `only` and
     any other member form, a call with an options object, a call in any other function, loop or
     condition, and the whole file when it uses `.only`, does not import the functions, closes a
-    JSX tag or has a `return` outside any function. With `nested` false a test inside `describe` is left out too, because `node --test`
-    prints only its own title.
+    JSX tag or has a `return` or a `process.exit` outside any function, and a test whose title is
+    empty or only spaces. With `nested` false a test inside `describe` is left out too, because
+    `node --test` prints only its own title.
 
     Without `certain` every call with a plain string name is a name, in any function or
     condition, with or without an import:

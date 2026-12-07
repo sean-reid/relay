@@ -2,7 +2,7 @@
 
 import os
 import stat
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -143,3 +143,25 @@ class Reader:
                 else:
                     found.append(relative)
         return sorted(found)
+
+
+class Overlay(Reader):
+    """A reader of `root` in which the files of `landed` stand where their keys say, as a held-out
+    overlay would put them, each read from its own place. A landed file is read the way any other
+    is, within the same caps; a directory walk does not see them."""
+
+    def __init__(self, root: Path, landed: Mapping[str, Path]) -> None:
+        super().__init__(root)
+        self._landed = {fold(path): source for path, source in landed.items()}
+
+    def read(self, relative: str) -> str | None:
+        source = self._landed.get(fold(relative))
+        if source is None:
+            return super().read(relative)
+        return Reader(source.parent).read(source.name)
+
+    def exists(self, relative: str) -> bool:
+        source = self._landed.get(fold(relative))
+        if source is None:
+            return super().exists(relative)
+        return Reader(source.parent).exists(source.name)

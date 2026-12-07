@@ -1,5 +1,5 @@
-\u2714 case 1 (0.484042ms)
-\u2714 case 2 (0.062875ms)
+\u2714 case 1 (0.625792ms)
+\u2714 case 2 (0.202792ms)
 \u2139 tests 2
 \u2139 suites 0
 \u2139 pass 2
@@ -7,4 +7,4 @@
 \u2139 cancelled 0
 \u2139 skipped 0
 \u2139 todo 0
-\u2139 duration_ms 53.696917
+\u2139 duration_ms 81.242167

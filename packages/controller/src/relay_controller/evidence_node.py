@@ -12,17 +12,14 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from relay_controller.expected_files import ExpectedTest
+from relay_controller.expected_files import ExpectedTest, Overlay
 from relay_controller.expected_tests import expected_tests
-from relay_controller.held_out import laid_over
 from relay_domain.acceptance import CheckDefinition
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 MARKS = "\u2714\u2716\ufe63"
 INFO = "\u2139"
-RESULT = re.compile(
-    rf"^([ \t]*)[{MARKS}] (.+) \(\d+(?:\.\d+)?ms\)(?: # (?:SKIP|TODO).*)?$", re.MULTILINE
-)
+RESULT = re.compile(rf"^([ \t]*)[{MARKS}] (.+) \(\d+(?:\.\d+)?ms\)(?: # .*)?$", re.MULTILINE)
 COUNT = re.compile(rf"^{INFO} (tests|suites) (\d+)$", re.MULTILINE)
 DENIED = ("--test-reporter", "--experimental-config-file", "--experimental-default-config-file")
 SHOWN = 3
@@ -36,14 +33,13 @@ def known(args: Sequence[str]) -> bool:
 def listed(
     definition: CheckDefinition, tree: Path, files: Mapping[str, Path] | None
 ) -> tuple[ExpectedTest, ...] | None:
-    """The tests the check's trusted files declare. The held-out files are laid over a copy of the
-    tree first, since only their text is trusted and the tree does not have them."""
+    """The tests the check's trusted files declare. The held-out files are read where the overlay
+    would put them: only their text is trusted, and the tree does not have them."""
     if definition.held_out is None:
         return expected_tests(definition, tree)
     if not files:
         return None
-    with laid_over(tree, files) as copy:
-        return expected_tests(definition, copy, files)
+    return expected_tests(definition, tree, files, Overlay(tree, files))
 
 
 def _top_level(text: str) -> Counter[str] | None:
@@ -55,6 +51,11 @@ def _top_level(text: str) -> Counter[str] | None:
     if set(counts) != {"tests", "suites"} or len(found) != counts["tests"] + counts["suites"]:
         return None
     return Counter(name.strip() for indent, name in found if not indent)
+
+
+def accounted(text: str) -> bool:
+    """Whether the report is one whose every result line the summary accounts for."""
+    return _top_level(text) is not None
 
 
 def incomplete(text: str, expected: Sequence[ExpectedTest]) -> str | None:
