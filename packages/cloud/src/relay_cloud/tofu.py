@@ -8,45 +8,21 @@ import json
 import re
 import shlex
 import shutil
-import signal
 import subprocess
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from relay_cloud import checkout
+from relay_cloud import checkout, supervise
 from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.standin import StandIn
+from relay_cloud.supervise import HALF_MADE
 
 INIT_SECONDS = 600
 PLAN_SECONDS = 900
 APPLY_SECONDS = 2700
 QUICK_SECONDS = 120
-TIMEOUT_GRACE_SECONDS = 1800
-HALF_MADE = (
-    "The next run finishes what OpenTofu recorded as half made. A function, table, role, user "
-    "pool, API or dashboard distribution that it made and did not record, the next run stops "
-    "and names. Anything else that was made and not recorded is missed, and may be made again."
-)
-WAIT_FOR_APPLY = (
-    "Stopping an apply halfway is not safe, so I'm letting it finish first. That takes a few "
-    "minutes, and a CloudFront distribution up to 15 minutes. I'll stop as soon as it is done. "
-    "Press Ctrl-C again to stop it now; that can leave a resource half made. " + HALF_MADE
-)
-STOP_APPLY = "Stopping OpenTofu now. Press Ctrl-C once more to force it."
-STOP_STEP = "Stopping OpenTofu. This step changes nothing in AWS. Press Ctrl-C again to force it."
-FORCING = "Forcing OpenTofu to stop. It can leave a resource out of the state."
-HOLD_APPLY = (
-    "{reason}. Stopping an apply halfway is not safe, so I'm letting it finish and save its "
-    "state first, and then I'll stop."
-)
-STOP_ON_SIGNAL = "{reason}. Stopping OpenTofu. This step changes nothing in AWS."
-REASONS = {
-    signal.SIGHUP: "The terminal closed",
-    signal.SIGTERM: "I was asked to stop",
-}
 COLLISION = re.compile(
     r"already exists|AlreadyExists|ResourceInUse|BucketAlreadyOwnedByYou|ConflictException",
     re.IGNORECASE,
@@ -179,6 +155,8 @@ class Tofu:
     data_dir: Path
     env: Mapping[str, str]
     say: Callable[[str], None]
+    hook: Callable[[str], None] | None = None
+    popen: Callable[..., Any] = subprocess.Popen
 
     def _environment(self) -> dict[str, str]:
         return {
@@ -237,106 +215,31 @@ class Tofu:
         progress: bool = False,
         safe_to_stop: bool = True,
     ) -> str:
-        process: subprocess.Popen[str] | None = None
-        previous: dict[signal.Signals, Any] = {}
-        try:
-            process = subprocess.Popen(
-                ["tofu", *args],
-                cwd=self.workdir,
-                env=self._environment(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                start_new_session=True,
-            )
-            return self._watch(process, previous, args, what, seconds, progress, safe_to_stop)
-        except BaseException:
-            if process is not None and process.poll() is None:
-                process.kill()
-                process.wait()
-            raise
-        finally:
-            for number, handler in previous.items():
-                signal.signal(number, handler)
-
-    def _watch(
-        self,
-        process: "subprocess.Popen[str]",
-        previous: dict[signal.Signals, Any],
-        args: list[str],
-        what: str,
-        seconds: int,
-        progress: bool,
-        safe_to_stop: bool,
-    ) -> str:
-        timed_out = threading.Event()
-        asked: list[int] = []
-
-        def stop() -> None:
-            timed_out.set()
-            process.send_signal(signal.SIGINT)
-            killer = threading.Timer(TIMEOUT_GRACE_SECONDS, process.kill)
-            killer.daemon = True
-            killer.start()
-
-        def on_signal(number: int, _frame: Any) -> None:
-            """A closed terminal or a SIGTERM. It is not a Ctrl-C, so it never forces OpenTofu."""
-            reason = REASONS.get(signal.Signals(number), "I was asked to stop")
-            asked.append(number)
-            if safe_to_stop and len(asked) == 1:
-                self.say(STOP_ON_SIGNAL.format(reason=reason))
-                process.send_signal(signal.SIGINT)
-            elif not safe_to_stop and len(asked) == 1:
-                self.say(HOLD_APPLY.format(reason=reason))
-
-        try:
-            for number in REASONS:
-                previous[number] = signal.signal(number, on_signal)
-        except ValueError:
-            previous.clear()
-        timer = threading.Timer(seconds, stop)
-        timer.daemon = True
-        timer.start()
-        lines: list[str] = []
-        interrupts = 0
-        assert process.stdout is not None
-        try:
-            while True:
-                try:
-                    for line in process.stdout:
-                        lines.append(line)
-                        if progress and PROGRESS.search(line):
-                            self.say(line.strip())
-                    process.wait()
-                    break
-                except KeyboardInterrupt:
-                    interrupts += 1
-                    signals = interrupts if safe_to_stop else interrupts - 1
-                    if signals == 0:
-                        self.say(WAIT_FOR_APPLY)
-                        continue
-                    timer.cancel()
-                    if signals == 1:
-                        self.say(STOP_STEP if safe_to_stop else STOP_APPLY)
-                    else:
-                        self.say(FORCING)
-                    process.send_signal(signal.SIGINT)
-        finally:
-            timer.cancel()
-        if asked:
-            raise Terminated(asked[0])
-        if interrupts:
+        """Runs tofu to its own end. Only a step that changes nothing may be stopped, and none is
+        ever killed except when it has run far past its time."""
+        done = supervise.run(
+            ["tofu", *args],
+            cwd=self.workdir,
+            env=self._environment(),
+            seconds=seconds,
+            safe_to_stop=safe_to_stop,
+            say=self.say,
+            progress=(lambda line: bool(PROGRESS.search(line))) if progress else None,
+            hook=self.hook,
+            popen=self.popen,
+        )
+        if done.asked:
+            raise Terminated(done.asked[0])
+        if done.interrupts:
             raise KeyboardInterrupt
-        text = "".join(lines)
-        if timed_out.is_set():
+        if done.timed_out:
             raise CloudError(
                 f"I stopped waiting for OpenTofu after {seconds // 60} minutes while {what}. "
                 "Run me again and I'll carry on from where it got to."
             )
-        if process.returncode:
-            raise self._failure(what, text)
-        return text
+        if done.returncode:
+            raise self._failure(what, done.text)
+        return done.text
 
     def _json(self, args: list[str], *, what: str) -> Any:
         try:
@@ -383,7 +286,10 @@ class Tofu:
 
     def untaint(self, address: str) -> None:
         self._run(
-            ["untaint", "-no-color", address], what=f"finishing {address}", seconds=QUICK_SECONDS
+            ["untaint", "-no-color", address],
+            what=f"finishing {address}",
+            seconds=QUICK_SECONDS,
+            safe_to_stop=False,
         )
 
     def outputs(self) -> dict[str, Any]:
