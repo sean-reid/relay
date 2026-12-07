@@ -342,7 +342,11 @@ def _note_evidence(
         if mode() is Mode.OFF:
             return
         note = incomplete(
-            definition, tree, log, lambda repeat: _passing_log(repeat, tree, runner, held_out)
+            definition,
+            tree,
+            log,
+            lambda repeat: _passing_log(repeat, tree, runner, held_out),
+            (held_out or {}).get(definition.id),
         )
         if note is None:
             return

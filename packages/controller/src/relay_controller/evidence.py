@@ -3,8 +3,8 @@
 A test binary whose task code exits 0 before the harness starts passes `go test` and `cargo
 test` with no report, and a pytest process that exits 0 on import passes with none. The judgment
 is made only where the report can be read with certainty: an unknown runner, an option that
-changes the output, or a log that was cut give none. `node --test` is not judged: a test file that
-exits 0 at load is reported exactly as one that registers no test.
+changes the output, or a log that was cut give none. `node --test` reports a file that exits 0 at
+load exactly as an empty one, so it is judged only against the tests its trusted files declare.
 """
 
 import contextlib
@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from enum import StrEnum
 from pathlib import Path
 
-from relay_controller import evidence_cargo, evidence_go, evidence_pytest
+from relay_controller import evidence_cargo, evidence_go, evidence_node, evidence_pytest
 from relay_controller.ran_tests import read_log
 from relay_controller.runners import Runner, invocation
 from relay_domain.acceptance import CheckDefinition
@@ -23,8 +23,8 @@ MODE_ENV = "RELAY_EVIDENCE"
 NOTE_PREFIX = "relay: evidence: "
 NOTE_CHARS = 500
 HELP = (
-    "RELAY_EVIDENCE=off|warn (default warn) notes in a passed go test, cargo test or pytest "
-    "check's stored log that its test report is incomplete"
+    "RELAY_EVIDENCE=off|warn (default warn) notes in a passed go test, cargo test, pytest or "
+    "node --test check's stored log that its test report is incomplete"
 )
 CUT = re.compile(r"\[relay: log cut after \d+ bytes\]\s*\Z")
 
@@ -61,12 +61,14 @@ def incomplete(
     tree: Path,
     log: Path,
     again: Callable[[CheckDefinition], bytes | None],
+    files: Mapping[str, Path] | None = None,
 ) -> str | None:
     """Why the report of a check that passed is incomplete, or None when it is complete or
     cannot be judged. `again` runs a definition once more and returns the log of the run if it
     passed; `go test` prints PASS for a package only under -v, so a run without it is repeated
     with it, and a pytest log with no closing line is settled by a second run that writes a junit
-    file. The stored log is left as the first run wrote it."""
+    file. A `node --test` log is read against the tests of the check's protected and held-out
+    files, `files` being the held-out ones. The stored log is left as the first run wrote it."""
     found = invocation(definition)
     if found.runner is Runner.GO:
         reads = evidence_go.verbose(found.args)
@@ -94,6 +96,10 @@ def incomplete(
         argv = evidence_pytest.with_junit(definition.argv)
         repeated = _text(again(definition.model_copy(update={"argv": argv})))
         return None if repeated is None else evidence_pytest.incomplete(repeated)
+    if found.runner is Runner.NODE_TEST and evidence_node.known(found.args):
+        text = _text(read_log(log))
+        expected = evidence_node.listed(definition, tree, files) if text else None
+        return evidence_node.incomplete(text, expected) if text and expected else None
     return None
 
 

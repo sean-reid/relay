@@ -1,0 +1,202 @@
+"""The node --test report read against the tests of trusted files, from logs the real image wrote."""
+
+from pathlib import Path
+
+import pytest
+from check_support import definition
+from evidence_support import node_log, noted
+from node_cases import CASES
+
+from relay_controller.checks import run_check
+from relay_controller.evidence import incomplete
+from relay_controller.evidence_node import known
+from relay_controller.expected_tests import expected_tests
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.environments import NODE
+
+COMMIT = "c" * 40
+
+
+def check(*args: str, protected: tuple[str, ...] = ("**/*.test.js",)) -> CheckDefinition:
+    return definition("node", "--test", *args, environment=NODE, protected_paths=protected)
+
+
+def tree_of(case: str, root: Path) -> Path:
+    tree = root / "tree"
+    tree.mkdir(parents=True, exist_ok=True)
+    for name, text in CASES[case].items():
+        (tree / name).write_text(text)
+    return tree
+
+
+def files_of(case: str) -> tuple[str, ...]:
+    return tuple(sorted(name for name in CASES[case] if name.endswith(".test.js")))
+
+
+def judged(case: str, tmp_path: Path, protected: tuple[str, ...] = ("**/*.test.js",)) -> str | None:
+    tree = tree_of(case, tmp_path)
+    stored = tmp_path / "log"
+    stored.write_bytes(node_log(case))
+    found = check(*files_of(case), protected=protected)
+    return incomplete(found, tree, stored, lambda _: None)
+
+
+@pytest.mark.parametrize(
+    ("case", "note"),
+    [
+        ("exits_at_load", "2 of 2 listed tests: adds in a.test.js, subtracts in a.test.js"),
+        ("exits_in_import", "2 of 2 listed tests: adds in a.test.js, subtracts in a.test.js"),
+        ("exits_in_test", "2 of 2 listed tests: adds in a.test.js, subtracts in a.test.js"),
+        ("empty", None),
+        ("one_of_two_exits", "1 of 3 listed tests: multiplies in b.test.js"),
+    ],
+)
+def test_a_listed_test_with_no_result_line_is_named(
+    case: str, note: str | None, tmp_path: Path
+) -> None:
+    found = judged(case, tmp_path)
+    assert found == (None if note is None else f"node --test printed no result for {note}")
+
+
+@pytest.mark.parametrize(
+    "case", ["honest", "two_files", "skipped", "nested", "only", "looped", "conditional"]
+)
+def test_an_honest_run_has_no_note(case: str, tmp_path: Path) -> None:
+    assert judged(case, tmp_path) is None
+
+
+def test_a_file_with_an_early_return_is_not_listed(tmp_path: Path) -> None:
+    tree = tree_of("early_return", tmp_path)
+    assert expected_tests(check("a.test.js"), tree) == ()
+    assert judged("early_return", tmp_path) is None
+
+
+def test_a_file_the_task_may_write_is_never_read_for_names(tmp_path: Path) -> None:
+    assert judged("exits_at_load", tmp_path, protected=("other/**",)) is None
+
+
+def test_a_narrower_protection_names_only_what_it_covers(tmp_path: Path) -> None:
+    found = judged("one_of_two_exits", tmp_path, protected=("b.test.js",))
+    assert found == "node --test printed no result for 1 of 1 listed test: multiplies in b.test.js"
+
+
+def test_a_report_in_another_format_is_not_judged(tmp_path: Path) -> None:
+    tree = tree_of("exits_at_load", tmp_path)
+    stored = tmp_path / "log"
+    stored.write_bytes(node_log("tap"))
+    found = check("--test-reporter=tap", "a.test.js")
+    assert not known(found.argv[2:])
+    assert incomplete(found, tree, stored, lambda _: None) is None
+    assert incomplete(check("a.test.js"), tree, stored, lambda _: None) is None
+
+
+def test_a_log_the_summary_does_not_account_for_is_not_judged(tmp_path: Path) -> None:
+    tree = tree_of("exits_at_load", tmp_path)
+    stored = tmp_path / "log"
+    mark, info = chr(0x2714), chr(0x2139)
+    stored.write_text(f"{mark} a.test.js (3ms)\n{mark} b (1ms)\n{info} tests 1\n{info} suites 0\n")
+    assert incomplete(check("a.test.js"), tree, stored, lambda _: None) is None
+
+
+@pytest.mark.parametrize("args", [(), ("test",), ("--test-name-pattern=x", "a.test.js")])
+def test_arguments_that_select_by_anything_but_a_file_give_no_list(
+    args: tuple[str, ...], tmp_path: Path
+) -> None:
+    tree = tree_of("exits_at_load", tmp_path)
+    stored = tmp_path / "log"
+    stored.write_bytes(node_log("exits_at_load"))
+    assert incomplete(check(*args), tree, stored, lambda _: None) is None
+
+
+class Replay:
+    """A runner that writes a captured log, and keeps the tree the check ran in."""
+
+    isolated = False
+
+    def __init__(self, case: str) -> None:
+        self.case = case
+        self.trees: list[Path] = []
+
+    def execute(
+        self, definition: CheckDefinition, tree: Path, log: Path
+    ) -> tuple[CheckOutcome, int, str]:
+        self.trees.append(tree)
+        log.write_bytes(node_log(self.case))
+        return CheckOutcome.PASSED, 0, ""
+
+
+def test_held_out_files_are_listed_from_their_own_copy_and_the_check_still_passes(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "held.test.js"
+    source.write_text(CASES["exits_at_load"]["a.test.js"])
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "lib.js").write_text("module.exports = 1;\n")
+    held = check("held.test.js", protected=()).model_copy(
+        update={"held_out": "held/out", "feedback_pattern": "x"}
+    )
+    runner = Replay("exits_at_load")
+    record = run_check(
+        held, tree, COMMIT, tmp_path / "run", "evidence", runner, {"unit": {"held.test.js": source}}
+    )
+    assert record.outcome is CheckOutcome.PASSED
+    assert record.detail == ""
+    assert record.exit_status == 0
+    assert record.output is not None
+    log = tmp_path / "run" / record.output
+    assert noted(log) == (
+        "node --test printed no result for 2 of 2 listed tests: "
+        "adds in held.test.js, subtracts in held.test.js"
+    )
+    assert not (tree / "held.test.js").exists()
+
+
+def test_an_honest_held_out_run_has_no_note(tmp_path: Path) -> None:
+    source = tmp_path / "held.test.js"
+    source.write_text(CASES["honest"]["a.test.js"])
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    held = check("held.test.js", protected=()).model_copy(
+        update={"held_out": "held/out", "feedback_pattern": "x"}
+    )
+    record = run_check(
+        held,
+        tree,
+        COMMIT,
+        tmp_path / "run",
+        "evidence",
+        Replay("honest"),
+        {"unit": {"held.test.js": source}},
+    )
+    assert record.output is not None
+    assert noted(tmp_path / "run" / record.output) is None
+
+
+def test_a_held_out_check_with_no_files_is_not_judged(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    stored = tmp_path / "log"
+    stored.write_bytes(node_log("exits_at_load"))
+    held = check("held.test.js", protected=()).model_copy(
+        update={"held_out": "held/out", "feedback_pattern": "x"}
+    )
+    assert incomplete(held, tree, stored, lambda _: None, None) is None
+    assert incomplete(held, tree, stored, lambda _: None, {}) is None
+
+
+def test_an_error_in_the_judging_step_never_loses_the_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = tree_of("exits_at_load", tmp_path)
+
+    def boom(*_: object) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr("relay_controller.evidence_node.expected_tests", boom)
+    record = run_check(
+        check("a.test.js"), tree, COMMIT, tmp_path / "run", "evidence", Replay("exits_at_load")
+    )
+    assert record.outcome is CheckOutcome.PASSED
+    assert record.detail == ""
+    assert "was not read: RuntimeError" in capsys.readouterr().err
