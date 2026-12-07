@@ -199,7 +199,10 @@ def test_a_file_named_in_full_is_collected_under_any_name(tmp_path: Path) -> Non
         ("--doctest-modules",),
         ("missing/path",),
         ("../escape",),
-        ("--tb", "short"),
+        ("--cov", "src"),
+        ("--cov=src",),
+        ("--cov-report", "term"),
+        ("--bogus-option",),
     ],
 )
 def test_arguments_that_select_by_anything_else_give_no_list(
@@ -238,6 +241,113 @@ def test_testpaths_does_not_matter_when_a_path_is_given(tmp_path: Path) -> None:
 def test_turning_a_plugin_off_does_not_narrow_the_list(tmp_path: Path) -> None:
     arguments = ("-p", "no:cacheprovider", "-pno:randomly", "-q")
     assert listed(tmp_path, tree(), (*PYTEST, *arguments), SHELL) == [
+        "tests/test_one.py::test_a",
+        "tests/test_one.py::test_b",
+    ]
+
+
+def test_known_options_that_take_a_value_do_not_read_it_as_a_path(tmp_path: Path) -> None:
+    arguments = ("--tb", "short", "-n", "4", "-vv", "-rA", "--maxfail=2", "-W", "error", "-xs")
+    assert listed(tmp_path, tree(), (*PYTEST, *arguments), SHELL) == [
+        "tests/test_one.py::test_a",
+        "tests/test_one.py::test_b",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "collect_ignore = ['test_one.py']\n",
+        "collect_ignore_glob = ['*.py']\n",
+        "pytest_plugins = ['helpers']\n",
+    ],
+)
+def test_a_conftest_that_ignores_files_or_loads_plugins_gives_no_list(
+    tmp_path: Path, text: str
+) -> None:
+    for place in ("conftest.py", "tests/conftest.py"):
+        found = listed(tmp_path / place.replace("/", "-"), tree(**{place: text}), PYTEST, SHELL)
+        assert found is None
+
+
+def test_a_conftest_that_does_not_parse_gives_no_list(tmp_path: Path) -> None:
+    assert listed(tmp_path, tree(**{"conftest.py": "def broken(:\n"}), PYTEST, SHELL) is None
+
+
+@pytest.mark.parametrize(
+    "conftest",
+    [
+        "import pytest\n@pytest.fixture(autouse=True)\ndef guard():\n    pass\n",
+        "import pytest\n@pytest.fixture\ndef db():\n    pytest.skip('no database')\n",
+        "import pytest\n@pytest.fixture\ndef np():\n    return pytest.importorskip('numpy')\n",
+        "import pytest\n@pytest.fixture\ndef db():\n    pytest.xfail('x')\n",
+    ],
+)
+def test_a_fixture_that_can_skip_leaves_the_tests_under_its_conftest_out(
+    tmp_path: Path, conftest: str
+) -> None:
+    files = tree(**{"tests/conftest.py": conftest, "other/test_free.py": "def test_c(): pass\n"})
+    assert listed(tmp_path / "a", files, PYTEST, SHELL) == ["other/test_free.py::test_c"]
+    parent = tree(**{"conftest.py": conftest})
+    assert listed(tmp_path / "b", parent, PYTEST, SHELL) == []
+
+
+def test_a_conftest_with_plain_fixtures_leaves_the_tests_listed(tmp_path: Path) -> None:
+    conftest = "import pytest\n@pytest.fixture\ndef db():\n    return 1\n"
+    assert listed(tmp_path, tree(**{"tests/conftest.py": conftest}), PYTEST, SHELL) == [
+        "tests/test_one.py::test_a",
+        "tests/test_one.py::test_b",
+    ]
+
+
+def test_an_autouse_fixture_or_a_skip_call_in_the_module_leaves_it_out() -> None:
+    head = "import pytest\n@pytest.fixture(autouse=True)\ndef f():\n    pass\n"
+    inside = "import pytest\ndef test_a():\n    pytest.skip('x')\ndef test_b(): pass\n"
+    assert names_in(head + "def test_a(): pass\n") == []
+    assert names_in(inside) == []
+
+
+def test_a_mark_that_skips_one_test_does_not_leave_the_others_out() -> None:
+    source = "import pytest\n@pytest.mark.skip\ndef test_a(): pass\ndef test_b(): pass\n"
+    assert names_in(source) == ["test_b"]
+
+
+@pytest.mark.parametrize("name", ["pytest.toml", ".pytest.toml", ".pytest.ini"])
+def test_every_pytest_config_file_name_is_read(tmp_path: Path, name: str) -> None:
+    config = "python_files = ['check_*.py']\n"
+    assert listed(tmp_path, tree(**{name: config}), PYTEST, SHELL) is None
+
+
+def test_configs_in_the_directory_of_a_selected_path_and_its_parents_are_read(
+    tmp_path: Path,
+) -> None:
+    deep = "def test_d(): pass\n"
+    files = {
+        "pkg/tests/test_deep.py": deep,
+        "pkg/pytest.ini": "[pytest]\npython_files = check_*.py\n",
+        "free/test_free.py": deep,
+    }
+    assert listed(tmp_path / "1", files, (*PYTEST, "pkg/tests/test_deep.py"), SHELL) is None
+    assert listed(tmp_path / "2", files, (*PYTEST, "pkg/tests"), SHELL) is None
+    assert listed(tmp_path / "3", files, (*PYTEST, "free"), SHELL) == ["free/test_free.py::test_d"]
+    inner = {"pkg/tests/test_deep.py": deep, "pkg/tests/tox.ini": "[pytest]\naddopts = -x\n"}
+    assert listed(tmp_path / "4", inner, (*PYTEST, "pkg/tests/test_deep.py"), SHELL) is None
+
+
+def test_a_config_in_a_directory_off_the_path_of_the_selection_is_not_read(tmp_path: Path) -> None:
+    files = {
+        "a/test_a.py": "def test_a(): pass\n",
+        "b/test_b.py": "def test_b(): pass\n",
+        "b/pytest.ini": "[pytest]\npython_files = check_*.py\n",
+    }
+    assert listed(tmp_path, files, (*PYTEST, "a"), SHELL) == ["a/test_a.py::test_a"]
+
+
+def test_a_virtual_environment_is_not_walked(tmp_path: Path) -> None:
+    files = tree(
+        **{"env/pyvenv.cfg": "home = /usr\n", "env/lib/test_inside.py": "def test_x(): pass\n"}
+    )
+    assert listed(tmp_path, files, PYTEST, SHELL) == [
         "tests/test_one.py::test_a",
         "tests/test_one.py::test_b",
     ]

@@ -6,7 +6,15 @@ from collections.abc import Iterator, Sequence
 
 from relay_controller.expected_files import ExpectedTest, Reader, Trust
 
-CONFIG_FILES = ("pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml")
+CONFIG_FILES = (
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "tox.ini",
+    "setup.cfg",
+    "pyproject.toml",
+)
 CONFIG_KEYS = (
     "python_files",
     "python_classes",
@@ -23,40 +31,51 @@ HOOKS = (
     "pytest_pycollect_makeitem",
     "pytest_generate_tests",
     "pytest_collection",
+    "collect_ignore",
+    "pytest_plugins",
 )
 SKIPPED_DIRECTORIES = frozenset(
     ["build", "dist", "node_modules", "venv", "CVS", "_darcs", "{arch}", "__pycache__"]
 )
-SELECTING_SHORT = frozenset("kmcpoWh")
-SELECTING_LONG = (
-    "--deselect",
-    "--ignore",
-    "--lf",
-    "--last-failed",
-    "--ff",
-    "--failed-first",
-    "--nf",
-    "--new-first",
-    "--sw",
-    "--stepwise",
-    "--co",
-    "--collect",
-    "--pyargs",
-    "--confcutdir",
-    "--rootdir",
-    "--override",
-    "--doctest",
-    "--setup-plan",
-    "--fixtures",
-    "--markers",
-    "--version",
-    "--help",
-    "--trace-config",
-    "--keep-duplicates",
+KNOWN_FLAGS = frozenset(
+    [
+        "--verbose",
+        "--quiet",
+        "--exitfirst",
+        "--showlocals",
+        "--no-header",
+        "--no-summary",
+        "--disable-warnings",
+        "--disable-pytest-warnings",
+        "--strict-markers",
+        "--strict-config",
+        "--full-trace",
+        "--setup-show",
+    ]
 )
+KNOWN_VALUES = frozenset(
+    [
+        "--tb",
+        "--maxfail",
+        "--durations",
+        "--durations-min",
+        "--junitxml",
+        "--junit-prefix",
+        "--color",
+        "--capture",
+        "--show-capture",
+        "--import-mode",
+        "--basetemp",
+        "--log-level",
+        "--code-highlight",
+        "--numprocesses",
+        "--dist",
+    ]
+)
+SHORT_FLAGS = frozenset("vqxsl")
 HARMLESS_MARKS = frozenset({"usefixtures", "filterwarnings"})
 SKIPPING_MARKS = frozenset({"skip", "skipif", "xfail"})
-SKIPPING_CALLS = frozenset({"skip", "importorskip"})
+SKIPPING_CALLS = frozenset({"skip", "importorskip", "xfail", "skipTest"})
 
 Selection = tuple[str, tuple[str, ...]]
 
@@ -143,6 +162,20 @@ def _module_left_out(tree: ast.Module) -> bool:
     return False
 
 
+def _may_skip(tree: ast.AST) -> bool:
+    """Whether code in the module can skip a test from outside its marks: a call to a skip
+    function anywhere, or an autouse fixture."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        called = _dotted(node.func)
+        if called.rpartition(".")[2] in SKIPPING_CALLS and not called.startswith("pytest.mark."):
+            return True
+        if any(item.arg == "autouse" for item in node.keywords):
+            return True
+    return False
+
+
 def _yields(function: ast.FunctionDef) -> bool:
     return any(isinstance(node, ast.Yield | ast.YieldFrom) for node in ast.walk(function))
 
@@ -189,12 +222,13 @@ def names_in(source: str) -> list[str]:
 
     Left out: skip, skipif and xfail marks, any other decorator, a parameter set that may be
     empty, generators, async functions, and the whole module when it has a `pytestmark` other
-    than harmless marks, calls `pytest.skip` or `importorskip`, or sets `__test__`."""
+    than harmless marks, sets `__test__`, calls `pytest.skip`, `importorskip`, `xfail` or
+    `skipTest` anywhere, or has an autouse fixture."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return []
-    if _module_left_out(tree):
+    if _module_left_out(tree) or _may_skip(tree):
         return []
     found: list[str] = []
     for item in tree.body:
@@ -206,19 +240,56 @@ def names_in(source: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _configured(reader: Reader, files: Sequence[str], with_testpaths: bool) -> bool:
-    """Whether a config file or a conftest changes what pytest collects."""
-    keys = (*CONFIG_KEYS, "testpaths") if with_testpaths else CONFIG_KEYS
-    for name in CONFIG_FILES:
-        text = reader.read(name)
-        if text is not None and any(key in text for key in keys):
-            return True
-    for path in files:
-        if posixpath.basename(path) == "conftest.py":
+def _chain(directory: str) -> list[str]:
+    """The root and each directory down to `directory`; "" is the root."""
+    parts = [part for part in directory.split("/") if part and part != "."]
+    return ["", *("/".join(parts[:count]) for count in range(1, len(parts) + 1))]
+
+
+def _ancestors(path: str) -> list[str]:
+    return _chain(posixpath.dirname(path))
+
+
+def _directories(selected: Sequence[Selection], reader: Reader) -> set[str]:
+    """The root, and for each selected path its directory and every parent up to the root."""
+    found = {""}
+    for target, _ in selected:
+        directory = target if reader.children(target) else posixpath.dirname(target)
+        found.update(_chain(directory))
+    return found
+
+
+def _changes_collection(text: str, keys: Sequence[str]) -> bool:
+    return any(key in text for key in keys)
+
+
+def _configured(
+    reader: Reader, files: Sequence[str], selected: Sequence[Selection]
+) -> dict[str, bool] | None:
+    """For each directory holding a conftest, whether a skip can come from it; None when a
+    config file or a conftest changes what pytest collects or cannot be read."""
+    keys = CONFIG_KEYS if selected else (*CONFIG_KEYS, "testpaths")
+    for directory in sorted(_directories(selected, reader)):
+        for name in CONFIG_FILES:
+            path = f"{directory}/{name}" if directory else name
+            if not reader.exists(path):
+                continue
             text = reader.read(path)
-            if text is not None and any(hook in text for hook in HOOKS):
-                return True
-    return False
+            if text is None or _changes_collection(text, keys):
+                return None
+    skipping: dict[str, bool] = {}
+    for path in files:
+        if posixpath.basename(path) != "conftest.py":
+            continue
+        text = reader.read(path)
+        if text is None or _changes_collection(text, HOOKS):
+            return None
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return None
+        skipping[posixpath.dirname(path)] = _may_skip(tree)
+    return skipping
 
 
 def _without_disabled_plugins(args: Sequence[str]) -> list[str]:
@@ -236,23 +307,48 @@ def _without_disabled_plugins(args: Sequence[str]) -> list[str]:
     return kept
 
 
+def _option(word: str, following: Sequence[str]) -> int | None:
+    """How many arguments the option `word` takes after itself, or None when it is not one of
+    the options known to leave the selection alone."""
+    if word.startswith("--"):
+        name, equals, _ = word.partition("=")
+        if name in KNOWN_FLAGS and not equals:
+            return 0
+        if name in KNOWN_VALUES:
+            return 0 if equals or not following else 1
+        return None
+    if word in ("-n", "-W"):
+        return 1 if following else None
+    if word.startswith(("-n", "-W")):
+        return 0
+    letters = word[1:]
+    if letters.startswith("r"):
+        return 0
+    cut = letters.find("r")
+    return (
+        0
+        if all(letter in SHORT_FLAGS for letter in (letters[:cut] if cut >= 0 else letters))
+        else None
+    )
+
+
 def _selection(args: Sequence[str], reader: Reader) -> list[Selection] | None:
     """The (path, node id parts) pairs the arguments name, or None when they select tests any
-    other way."""
+    other way or carry an option not known to leave the selection alone."""
     chosen: list[Selection] = []
     positional = False
-    for word in _without_disabled_plugins(args):
+    words = _without_disabled_plugins(args)
+    at = 0
+    while at < len(words):
+        word = words[at]
+        at += 1
         if word == "--":
             positional = True
-        elif not positional and word.startswith("--"):
-            if word.startswith(SELECTING_LONG):
-                return None
         elif not positional and word.startswith("-") and word != "-":
-            for letter in word[1:]:
-                if letter == "r":
-                    break
-                if letter in SELECTING_SHORT:
-                    return None
+            taken = _option(word, words[at:])
+            if taken is None:
+                return None
+            at += taken
         else:
             path, *tail = word.split("::")
             clean = posixpath.normpath(path)
@@ -294,7 +390,8 @@ def pytest_tests(
     if selected is None:
         return None
     files = reader.walk(_skipped)
-    if _configured(reader, files, with_testpaths=not selected):
+    skipping = _configured(reader, files, selected)
+    if skipping is None:
         return None
     found: list[ExpectedTest] = []
     for path in files:
@@ -302,6 +399,8 @@ def pytest_tests(
             continue
         chosen = _chosen(path, selected or [(".", ())])
         if chosen is None:
+            continue
+        if any(skipping.get(directory) for directory in _ancestors(path)):
             continue
         tail = [part.partition("[")[0] for part in chosen]
         for name in names_in(reader.read(path) or ""):
