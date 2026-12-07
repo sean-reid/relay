@@ -4,8 +4,9 @@ Every function takes ids, counts, states, and times, and returns the messages th
 None reads a question's text, a blocker, a publish problem, or an exception: those fields are
 not parameters. `publish_late` looks at the start of a problem only to see that it is one of the
 sentences of `relay_domain.publishing`; none of it reaches a message.
-Each compares one time with the cutover and says nothing about what happened before it. A message whose id is not letters, digits, and hyphens is left out and counted in
-`Found.skipped`, and the others are still returned.
+Each compares one time with the cutover and says nothing about what happened before it. A
+message whose id is not letters, digits, and hyphens is left out and counted in `Found.skipped`,
+and the others are still returned.
 """
 
 from collections.abc import Callable, Iterable, Sequence
@@ -190,7 +191,8 @@ def publish_stuck(
 def publish_late(
     run: RunRecord, project: str, request: PublishRequest | None, cutover: datetime
 ) -> Found:
-    """The run ended without its pull request, and the request records one left open.
+    """The run ended without its pull request, and the request says one may exist: open, merged,
+    or not checked for.
 
     The time compared is when that was recorded.
     """

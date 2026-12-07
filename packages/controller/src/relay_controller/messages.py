@@ -198,7 +198,7 @@ FORMS = (
         Kind.PUBLISH_LATE,
         "late",
         "A run ended with a pull request to check",
-        "Run {run} in {project} ended, and GitHub may hold a pull request for it. Open the run to see what to close.",
+        "Run {run} in {project} ended, and GitHub may hold a pull request for it. Open the run to see it.",
         False,
     ),
     Form(

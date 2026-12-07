@@ -343,7 +343,7 @@ class _Loop:
             return
         done.stale.add(run.run_id)
         try:
-            done.progress |= self.owner.settle(run)
+            done.progress |= self._settle(run, view)
         except RunBusyError:
             return
         except Exception as error:
@@ -413,18 +413,17 @@ class _Loop:
 
     def _step(self, step: Step, run: RunRecord, done: Cycle) -> bool:
         if step is Step.CONTROL:
-            return self._settle(run, done)
+            return self._settle(run, done.views[run.run_id][1])
         if step is Step.CARRY:
             return self._carry(run, done)
         if step is Step.REQUEST:
             return self._request(run)
         return self._publish(run, done)
 
-    def _settle(self, run: RunRecord, done: Cycle) -> bool:
+    def _settle(self, run: RunRecord, view: RunView) -> bool:
         """Apply the owner's request. A cancel of a publishing run that has a request first
         records what GitHub holds for the run, once, so the owner hears of a pull request the
         cancel leaves behind; nothing there holds the cancel back."""
-        _, view = done.views[run.run_id]
         cancelling = view.wanted is Wanted.CANCELLED
         request = self.viewer.current_request(run)
         if (
@@ -444,16 +443,16 @@ class _Loop:
     def _record_pull(self, run: RunRecord, request: PublishRequest) -> None:
         what = "the owner asked to cancel the run"
         try:
-            found = self.publisher.open_pull(run)
-            if found is not None:
-                problem = late_problem(found.url, what, found.state is PullState.MERGED)
-            else:
+            if self.backend.records.candidate(run.run_id) is None:
                 return
+            found = self.publisher.open_pull(run)
         except Exception as error:
             self.say(f"loop: no look for a pull request of {run.run_id} ({type(error).__name__})")
-            if request.attempted_at is None:
-                return
             problem = unchecked_problem(branch_name(run.run_id))
+        else:
+            if found is None:
+                return
+            problem = late_problem(found.url, what, found.state is PullState.MERGED)
         try:
             self.backend.records.fail_publish(request, problem, self.clock())
         except Exception as error:

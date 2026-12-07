@@ -26,7 +26,9 @@ from relay_publish.publish import branch_name
 from relay_store.local import LocalStore
 
 
-def opened_and_forgotten(shop: Shop, monkeypatch: pytest.MonkeyPatch, channel: Any) -> str:
+def opened_and_forgotten(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, channel: Any, killed: bool = False
+) -> str:
     """A run whose pull request is open on GitHub while its record still says publishing."""
     start(shop, channel)
     run_id = shop.submit("open then cancelled", at=shop.wall())
@@ -40,8 +42,15 @@ def opened_and_forgotten(shop: Shop, monkeypatch: pytest.MonkeyPatch, channel: A
         return real(self, record, target, **kwargs)
 
     monkeypatch.setattr(LocalStore, "advance", dies)
+    recorded = LocalStore.fail_publish
+    if killed:
+        monkeypatch.setattr(LocalStore, "fail_publish", lambda self, request, *args: request)
     shop.loop(channel=channel)
     monkeypatch.setattr(LocalStore, "advance", real)
+    if killed:
+        monkeypatch.setattr(LocalStore, "fail_publish", recorded)
+        assert shop.records.publish_request(run_id) is not None
+        assert shop.records.publish_request(run_id).problem is None  # type: ignore[union-attr]
     assert shop.state(run_id) is RunState.PUBLISHING
     [pull] = shop.pulls(run_id)
     pushed = subprocess.run(
@@ -128,14 +137,44 @@ def test_a_run_that_never_began_publishing_gets_nothing_recorded(
     assert kinds(channel) == []
 
 
-def test_a_request_never_attempted_is_not_called_unchecked(
+def test_a_request_pending_with_the_pull_request_open_is_called_unchecked_when_the_look_fails(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channel = RecordingChannel()
+    run_id = opened_and_forgotten(shop, monkeypatch, channel, killed=True)
+    monkeypatch.setattr(type(shop.publisher), "open_pull", fails)
+    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
+    shop.cycles(4, channel=channel)
+    assert shop.state(run_id) is RunState.CANCELLED
+    request = shop.records.publish_request(run_id)
+    assert request is not None
+    assert request.problem == unchecked_problem(branch_name(run_id))
+    assert kinds(channel) == [Kind.PUBLISH_LATE]
+
+
+def test_a_request_pending_with_the_pull_request_open_gives_its_address_when_the_look_works(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channel = RecordingChannel()
+    run_id = opened_and_forgotten(shop, monkeypatch, channel, killed=True)
+    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
+    shop.cycles(4, channel=channel)
+    request = shop.records.publish_request(run_id)
+    assert request is not None
+    url = shop.pulls(run_id)[0]["html_url"]
+    assert (request.problem or "").startswith(f"{OPENED_LATE}{url}")
+    assert kinds(channel) == [Kind.PUBLISH_LATE]
+
+
+def test_a_run_with_a_request_and_no_candidate_gets_nothing_recorded(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     channel = RecordingChannel()
     start(shop, channel)
-    run_id = shop.submit("asked not tried", at=shop.wall())
+    run_id = shop.submit("asked nothing to publish", at=shop.wall())
     carry(shop.records, shop.records, shop.backend.scratch, run_id, scripted(), shop.wall)
     shop.records.request_publish(shop.records.run(run_id), OWNER, shop.wall())
+    monkeypatch.setattr(LocalStore, "candidate", lambda self, run_id: None)
     monkeypatch.setattr(type(shop.publisher), "open_pull", fails)
     shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
     shop.cycles(4, channel=channel)

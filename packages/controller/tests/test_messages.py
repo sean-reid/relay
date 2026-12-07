@@ -536,7 +536,7 @@ def test_the_late_pull_request_message_is_a_fixed_sentence_with_the_runs_link() 
     assert message.title == "A run ended with a pull request to check"
     assert message.body == (
         "Run 0194f5a0 in finite-model ended, and GitHub may hold a pull request for it. "
-        "Open the run to see what to close."
+        "Open the run to see it."
     )
     assert message.link == f"/runs/{RUN}"
     assert not message.urgent
