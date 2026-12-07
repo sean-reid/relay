@@ -19,6 +19,7 @@ from loop_cycles import (
     questions,
 )
 from loop_harness import ANSWERED, Machine, ask, states
+from scripted import REPORT
 
 from relay_controller.held import deadline_with, hold_spans, read_store
 from relay_domain.control import StoreControl
@@ -28,6 +29,7 @@ from relay_worker.month_hold import MONTH_ACTOR, held_for_month, month_reason
 
 NOVEMBER = "2026-11"
 DECEMBER = "2026-12"
+GAVE_UP = {**REPORT, "status": "failed", "summary": "could not do it"}
 
 
 @pytest.fixture
@@ -172,6 +174,7 @@ def test_an_attempt_in_flight_at_the_limit_ends_without_a_question_and_without_u
         ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"])
 
     machine.after_post = asks_again
+    machine.report = GAVE_UP
     cycles(machine, 4, month_limit_usd=Decimal(FUNDS_ONE_REQUEST_AND_A_HALF))
     (first,) = machine.worked()
     others = set(three) - {first}
@@ -190,15 +193,42 @@ def test_an_attempt_in_flight_at_the_limit_ends_without_a_question_and_without_u
     assert [n["reason"] for n in month_notices(machine)] == [month_reason(NOVEMBER)]
 
 
+def test_a_candidate_handed_in_before_the_limit_refused_a_request_is_accepted_and_the_month_is_held(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    def asks_again(call: dict[str, Any]) -> None:
+        base = f"http://127.0.0.1:{call['gateway_port']}"
+        ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"])
+
+    machine.after_post = asks_again
+    cycles(machine, 4, month_limit_usd=Decimal(FUNDS_ONE_REQUEST_AND_A_HALF))
+    (first,) = machine.worked()
+    others = set(three) - {first}
+    (attempt,) = machine.store.attempts(first, "api")
+    assert attempt.state is AttemptState.ACCEPTED
+    (item,) = machine.evidence(first)
+    assert item["outcome"] == "candidate"
+    assert item["ledger_nanos"] == ANSWERED
+    assert (item["refusal_reason"], item["refusal_scope"]) == ("funds", f"month:{NOVEMBER}")
+    (task,) = machine.store.tasks(first)
+    assert (task.state, task.infrastructure_retries) == (TaskState.ACCEPTED, 0)
+    assert [machine.store.attempts(run_id, "api") for run_id in others] == [(), ()]
+    assert questions(machine, *three) == []
+    assert held_for_month(control(machine)) == NOVEMBER
+    assert [n["reason"] for n in month_notices(machine)] == [month_reason(NOVEMBER)]
+
+
 def test_the_retry_after_the_hold_is_an_ordinary_attempt_and_spend_is_counted_once(
     machine: Machine, three: tuple[str, str, str]
 ) -> None:
     asked: list[str] = []
 
     def asks_once(call: dict[str, Any]) -> None:
+        machine.report = dict(REPORT)
         if not asked:
             asked.append(call["log"].parts[call["log"].parts.index("runs") + 1])
             ask(f"http://127.0.0.1:{call['gateway_port']}", call["env"]["RELAY_ATTEMPT_TOKEN"])
+            machine.report = GAVE_UP
 
     def next_month(number: int) -> None:
         if number == 4:

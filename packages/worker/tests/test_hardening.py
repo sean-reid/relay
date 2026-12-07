@@ -307,24 +307,6 @@ def _refused_for_funds(sandbox: ScriptedSandbox) -> None:
     assert response.status_code == 402, response.text
 
 
-def test_a_candidate_reported_after_a_funds_refusal_is_never_committed(
-    make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
-) -> None:
-    assignment = _broke(assignment)
-    before = head(assignment.tree)
-
-    def behave(tree: Path, out: Path) -> int | None:
-        _refused_for_funds(sandbox)
-        return writes()(tree, out)
-
-    sandbox = ScriptedSandbox(behave)
-    result = make_worker(sandbox).work(assignment)
-    assert (result.status, result.candidate_commit) == (ResultStatus.FAILED, None)
-    assert head(assignment.tree) == before
-    evidence = evidence_of(tmp_path, assignment)
-    assert (evidence["outcome"], evidence["commit"]) == ("out_of_funds", None)
-
-
 def test_a_funds_refusal_keeps_the_error_of_a_crashed_attempt_in_the_evidence(
     make_worker: Callable[..., SdkWorker], assignment: Assignment, tmp_path: Path
 ) -> None:

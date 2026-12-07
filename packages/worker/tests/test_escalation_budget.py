@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from loop_cycles import MIDMONTH, SMALL, backend_of, cycles, mid_machine
 from loop_harness import Machine, ask
+from scripted import REPORT
 from slice_support import init_repo, submit_local_slice
 
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -121,8 +122,10 @@ def test_a_task_budget_the_attempts_settled_spend_used_up_escalates(
 ) -> None:
     def asks_again(call: dict[str, Any]) -> None:
         assigned = json.loads(call["files"]["assignment.json"])
+        machine.report = dict(REPORT)
         if assigned["model"] == SMALL.model:
             ask(f"http://127.0.0.1:{call['gateway_port']}", call["env"]["RELAY_ATTEMPT_TOKEN"])
+            machine.report = {**REPORT, "status": "failed", "summary": "could not do it"}
 
     machine.after_post = asks_again
     run_id = submit(tmp_path, store, "0.03")
@@ -133,3 +136,19 @@ def test_a_task_budget_the_attempts_settled_spend_used_up_escalates(
     assert second["rung"] == 1
     (task,) = backend_of(machine).records.tasks(run_id)
     assert (task.state, task.rung) == (TaskState.ACCEPTED, 1)
+
+
+def test_a_candidate_handed_in_before_the_task_budget_refused_a_request_is_accepted_there(
+    machine: Machine, tmp_path: Path, store: LocalStore
+) -> None:
+    def asks_again(call: dict[str, Any]) -> None:
+        ask(f"http://127.0.0.1:{call['gateway_port']}", call["env"]["RELAY_ATTEMPT_TOKEN"])
+
+    machine.after_post = asks_again
+    run_id = submit(tmp_path, store, "0.03")
+    cycles(machine, 4, routes=ROUTES)
+    (item,) = machine.evidence(run_id)
+    assert (item["outcome"], item["refusal_scope"]) == ("candidate", f"task:{run_id}/api")
+    (task,) = backend_of(machine).records.tasks(run_id)
+    assert (task.state, task.rung, task.attempts) == (TaskState.ACCEPTED, 0, 1)
+    assert backend_of(machine).records.run(run_id).state is not RunState.FAILED
