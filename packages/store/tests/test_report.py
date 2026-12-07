@@ -3,7 +3,6 @@ import os
 from datetime import UTC, datetime
 
 from bundle_fixture import Bundle, built, submit_stored
-from relay_domain.conventional import markdown
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import AttemptState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
@@ -270,17 +269,6 @@ def test_evidence_text_cannot_break_a_table_row(store: LocalStore, bundle: Bundl
     assert "| a \\| b c | medium |" in render(built(store, run_id))
 
 
-def test_model_and_effort_cells_are_made_safe_on_request(store: LocalStore, bundle: Bundle) -> None:
-    run_id = _two_attempts(store, bundle)
-    _evidence(
-        store, run_id, "first.json", _file(1, model="</details>", effort="[x](http://e.invalid)")
-    )
-    text = render(built(store, run_id), safe=markdown)
-    assert "</details>" not in text
-    assert "\\<\\/details\\> | \\[x\\]\\(http\\:\\/\\/e\\.invalid\\) |" in text
-    assert "</details>" in render(built(store, run_id))
-
-
 def test_an_attempt_is_reported_under_the_policy_it_ran_on(
     store: LocalStore, bundle: Bundle
 ) -> None:
@@ -338,7 +326,7 @@ def test_a_candidate_with_nothing_integrated_says_so(store: LocalStore, bundle: 
     store.save_candidate(_candidate(run.run_id, integrated=False))
     report = built(store, run.run_id)
 
-    text = render(report, safe=lambda value: value)
+    text = render(report)
     assert f"- Nothing has been integrated yet; the source commit is `{'1' * 40}`\n" in text
     assert "on top of" not in text
     assert "Head `" not in text

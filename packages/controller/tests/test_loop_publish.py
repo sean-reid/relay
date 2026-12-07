@@ -323,6 +323,70 @@ def test_a_publish_that_cannot_heal_is_tried_hourly_and_told_of_once(shop: Shop)
     shop.until(done(shop, stuck, other), limit=6)
 
 
+TOO_LONG = Reply(
+    422,
+    "Validation Failed",
+    errors=[
+        {
+            "resource": "Issue",
+            "code": "custom",
+            "field": "body",
+            "message": "body is too long (maximum is 65536 characters)",
+        }
+    ],
+)
+
+
+def head_unseen(code: str) -> Reply:
+    entry = {"resource": "PullRequest", "code": code, "field": "head"}
+    return Reply(422, "Validation Failed", errors=[entry])
+
+
+def test_a_422_that_waiting_cannot_heal_is_stuck_and_the_owner_can_publish_again(
+    shop: Shop,
+) -> None:
+    run = shop.submit("too long")
+    shop.github.deny.append(TOO_LONG)
+    shop.until(failed(shop, run, 1))
+    problem = request_of(shop, run).problem
+    assert problem is not None
+    assert problem.startswith(
+        "GitHub refused to open the pull request (422): body is too long (maximum is 65536"
+    )
+    assert "local path" not in problem
+    held = state_file(shop)["runs"][run]["publish"]
+    assert held["stuck"] is True
+    assert datetime.fromisoformat(held["not_before"]) - shop.wall() == timedelta(hours=1)
+    assert [(n.run_id, n.count) for n in shop.heard.notices] == [(run, 1)]
+
+    candidate = shop.records.candidate(run)
+    assert candidate is not None
+    assert shop.pushed(run) == candidate.head
+    assert shop.pulls(run) == []
+
+    shop.wall.jump(timedelta(minutes=1))
+    shop.records.request_publish(shop.records.run(run), OWNER, shop.wall())
+    shop.until(done(shop, run), limit=3)
+    assert [pull["branch"] for pull in shop.pulls(run)] == [branch_name(run)]
+    assert shop.pushed(run) == candidate.head
+    assert state_file(shop)["runs"] == {}
+
+
+@pytest.mark.parametrize("code", ["invalid", "missing_field"])
+def test_a_422_for_a_head_github_has_not_seen_yet_is_retried_with_backoff(
+    shop: Shop, code: str
+) -> None:
+    run = shop.submit("too early")
+    shop.github.deny.append(head_unseen(code))
+    shop.until(failed(shop, run, 1))
+    held = state_file(shop)["runs"][run]["publish"]
+    assert held["stuck"] is False
+    assert datetime.fromisoformat(held["not_before"]) - shop.wall() == timedelta(seconds=30)
+    shop.wall.jump(timedelta(seconds=31))
+    shop.until(done(shop, run), limit=3)
+    assert len(shop.pulls(run)) == 1
+
+
 def test_a_missing_app_configuration_is_recorded_once_and_stops_nothing_else(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:

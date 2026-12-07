@@ -1,6 +1,6 @@
 """A run as its owner reads it, built only from what the store holds."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -313,18 +313,11 @@ def status(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render(
-    report: dict[str, Any],
-    state: RunState | None = None,
-    safe: Callable[[str], str] | None = None,
-) -> str:
-    """The report as markdown. `state` names the state the run will have once the caller's
-    step lands, shown in place of the stored state and version. `safe` turns a free-text cell
-    (an attempt or check detail, an event rationale) into one that is safe to publish."""
-    cell, line = (_cell, _line) if safe is None else (safe, safe)
+def render(report: dict[str, Any]) -> str:
+    """The report as markdown."""
     run = report["run"]
     inputs = report["inputs"]
-    shown = f"{run['state']} (version {run['version']})" if state is None else state.value
+    shown = f"{run['state']} (version {run['version']})"
     lines = [
         f"# Run {run['run_id']}",
         "",
@@ -342,13 +335,9 @@ def render(
         "",
         *_task_lines(report["tasks"], report.get("escalation")),
         "",
-        *_attempt_lines(report["tasks"], cell),
-        *_candidate_lines(report["candidate"], line),
-        *(
-            report_advice.lines(report["advice"], _local)
-            if safe is None and "advice" in report
-            else []
-        ),
+        *_attempt_lines(report["tasks"]),
+        *_candidate_lines(report["candidate"]),
+        *(report_advice.lines(report["advice"], _local) if "advice" in report else []),
         "## Inputs",
         "",
         "| File | Bytes | sha256 |",
@@ -363,8 +352,8 @@ def render(
         "| When | Actor | From | To | Why |",
         "| --- | --- | --- | --- | --- |",
         *(
-            f"| {_local(event['at'])} | {cell(event['actor']['kind'])} {cell(event['actor']['id'])} "
-            f"| {event['prior_state']} | {event['new_state']} | {cell(event['rationale'])} |"
+            f"| {_local(event['at'])} | {_cell(event['actor']['kind'])} {_cell(event['actor']['id'])} "
+            f"| {event['prior_state']} | {event['new_state']} | {_cell(event['rationale'])} |"
             for event in report["events"]
         ),
         "",
@@ -439,7 +428,7 @@ def _task_lines(tasks: list[dict[str, Any]], pool: dict[str, Any] | None) -> lis
     ]
 
 
-def _attempt_lines(tasks: list[dict[str, Any]], cell: Callable[[str], str]) -> list[str]:
+def _attempt_lines(tasks: list[dict[str, Any]]) -> list[str]:
     attempts = [attempt for task in tasks for attempt in task["attempts"]]
     if not attempts:
         return []
@@ -467,20 +456,20 @@ def _attempt_lines(tasks: list[dict[str, Any]], cell: Callable[[str], str]) -> l
         *(
             f"| {attempt['attempt_id']} | {attempt['state']} | `{attempt['base_commit']}` "
             f"| {_commit(attempt['result'] and attempt['result']['candidate_commit'])} "
-            f"| {cell(_checks(attempt['checks']))} | {cell(attempt['detail'])} |"
+            f"| {_cell(_checks(attempt['checks']))} | {_cell(attempt['detail'])} |"
             + (f" {attempt['route_policy']} |" if escalated else "")
-            + (_metered(attempt["evidence"], cell) if metered else "")
+            + (_metered(attempt["evidence"]) if metered else "")
             for attempt in attempts
         ),
         "",
     ]
 
 
-def _metered(evidence: dict[str, Any] | None, cell: Callable[[str], str]) -> str:
+def _metered(evidence: dict[str, Any] | None) -> str:
     found = evidence or {}
     cost = found.get("ledger_usd")
     shown = [found.get(name) for name in (*EVIDENCE_TEXT, *EVIDENCE_COUNTS)]
-    cells = [cell(str(value)) if value is not None else "" for value in shown]
+    cells = [_cell(str(value)) if value is not None else "" for value in shown]
     cells.append(f"${cost}" if cost else "")
     cells.append("yes" if found.get("subject_replaced") else "")
     return "".join(f" {text} |" for text in cells)
@@ -496,7 +485,7 @@ def _candidate_head(candidate: dict[str, Any]) -> str:
     return "no change from the source" if candidate["integrated"] else "nothing integrated yet"
 
 
-def _candidate_lines(candidate: dict[str, Any] | None, line: Callable[[str], str]) -> list[str]:
+def _candidate_lines(candidate: dict[str, Any] | None) -> list[str]:
     if candidate is None:
         return []
     head, base = candidate["head"], candidate["base_commit"]
@@ -519,7 +508,7 @@ def _candidate_lines(candidate: dict[str, Any] | None, line: Callable[[str], str
         ),
         *(
             f"- Combined check {check['check_id']}{_held(check)}: {check['outcome']}"
-            + (f" ({line(check['detail'])})" if check["detail"] else "")
+            + (f" ({_line(check['detail'])})" if check["detail"] else "")
             for check in candidate["checks"]
         ),
         "",

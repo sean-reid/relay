@@ -60,6 +60,11 @@ def test_commit_ids_are_shortened() -> None:
     assert problem == "The remote has relay/run-1 at a1b2c3d4, not the run's 00000000."
 
 
+def test_githubs_reason_for_refusing_a_pull_request_reaches_the_sentence_whole() -> None:
+    reason = "GitHub refused to open the pull request (422): body is too long (maximum is 65536 characters)"
+    assert said(reason) == reason + "."
+
+
 def test_a_finished_sentence_is_left_alone() -> None:
     assert said("The branch is taken.") == "The branch is taken."
 

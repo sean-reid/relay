@@ -28,7 +28,7 @@ from relay_publish.github_app import (
     read_key,
 )
 from relay_publish.publish import Found, PublishError, PullState
-from relay_publish.transport import Api
+from relay_publish.transport import Api, ApiError
 
 REPOSITORY = "sean-reid/relay"
 BRANCH = "relay/run-abcd1234"
@@ -204,6 +204,35 @@ def test_open_returns_the_html_url_and_sends_the_pull_request(github: FakeGitHub
     (request,) = github.requests
     assert request.body == {"title": "A title", "head": BRANCH, "base": "main", "body": "A body\n"}
     assert github.pulls[0]["head"]["sha"] == HEAD_SHA
+
+
+def test_a_body_past_githubs_limit_is_refused_with_its_own_reason_and_no_route(
+    github: FakeGitHub,
+) -> None:
+    with pytest.raises(ApiError) as refused:
+        GitHubApp(TOKEN, github.url).open(REPOSITORY, BRANCH, "main", "A title", "x" * 65_537)
+    assert refused.value.status == 422
+    assert str(refused.value) == (
+        "GitHub refused to open the pull request (422): "
+        "body is too long (maximum is 65536 characters)"
+    )
+    assert github.pulls == []
+    GitHubApp(TOKEN, github.url).open(REPOSITORY, BRANCH, "main", "A title", "x" * 65_536)
+
+
+def test_a_422_without_reasons_keeps_githubs_message(github: FakeGitHub) -> None:
+    github.script(Reply(422, "Validation Failed"))
+    with pytest.raises(ApiError) as refused:
+        GitHubApp(TOKEN, github.url).open(REPOSITORY, BRANCH, "main", "A title", "A body\n")
+    assert "422: Validation Failed" in str(refused.value)
+
+
+def test_a_refusal_names_the_request_but_not_the_route(github: FakeGitHub) -> None:
+    github.script(Reply(404, "Not Found"))
+    with pytest.raises(ApiError) as refused:
+        GitHubApp(TOKEN, github.url).pull(REPOSITORY, 1)
+    assert str(refused.value).startswith("GitHub refused the GET request with 404: Not Found")
+    assert "/repos" not in str(refused.value)
 
 
 def test_a_rate_limit_is_retried_once_after_retry_after(github: FakeGitHub) -> None:
