@@ -9,7 +9,7 @@ from relay_cloud.errors import CloudError
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MONEY = re.compile(r"^[0-9]{1,9}([.][0-9]{1,9})?$")
 REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]$")
-PREFIX = re.compile(r"^[a-z][a-z0-9-]{1,10}[a-z0-9]$")
+PREFIX = re.compile(r"^(?!.*(?:aws|amazon|cognito))[a-z][a-z0-9-]{1,10}[a-z0-9]$")
 DEFAULT_MONTH_LIMIT = "5"
 
 

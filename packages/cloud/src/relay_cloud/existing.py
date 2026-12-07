@@ -5,6 +5,7 @@ region and prefix holds the settings file this command writes, and, once the pla
 exists, that state names everything found. Anything else is someone else's and is left alone.
 """
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -102,6 +103,48 @@ def made_here(settings: Settings | None, account: str, region: str, prefix: str)
     )
 
 
+NAME_ATTRIBUTE = {
+    "aws_lambda_function": "function_name",
+    "aws_dynamodb_table": "name",
+    "aws_iam_role": "name",
+}
+
+
+LABEL = {
+    "aws_lambda_function": "the function",
+    "aws_dynamodb_table": "the table",
+    "aws_iam_role": "the IAM role",
+}
+
+
+def recorded(state: str) -> set[tuple[str, str]]:
+    """The (type, name) of every function, table and role the state holds."""
+    try:
+        resources = json.loads(state)["resources"]
+    except (ValueError, KeyError, TypeError):
+        raise CloudError(
+            "The platform state in the bucket is not something I can read. I changed nothing. "
+            "Look at it with tofu by hand."
+        ) from None
+    names: set[tuple[str, str]] = set()
+    for resource in resources:
+        attribute = NAME_ATTRIBUTE.get(resource.get("type", ""))
+        for instance in resource.get("instances", []) if attribute else []:
+            name = instance.get("attributes", {}).get(attribute)
+            if name:
+                names.add((resource["type"], str(name)))
+    return names
+
+
+def _owned(found: Found) -> list[tuple[str, str]]:
+    pairs = [
+        ("aws_lambda_function", found.function),
+        ("aws_dynamodb_table", found.table),
+        ("aws_iam_role", found.role),
+    ]
+    return [(kind, name) for kind, name in pairs if name]
+
+
 def refuse_if_not_ours(
     found: Found,
     settings: Settings | None,
@@ -118,7 +161,12 @@ def refuse_if_not_ours(
             "To set up another one, use another account, or use a different --name-prefix "
             "if only the function, table or role names collide."
         )
-    unrecorded = [name for name in found.names if state is not None and name not in state]
+    if state is None:
+        return
+    known = recorded(state)
+    unrecorded = [
+        f"{LABEL[kind]} {name}" for kind, name in _owned(found) if (kind, name) not in known
+    ]
     if unrecorded:
         raise CloudError(
             f"An earlier run of this command was stopped after it created {', '.join(unrecorded)} "

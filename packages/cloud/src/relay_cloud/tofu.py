@@ -24,7 +24,13 @@ INIT_SECONDS = 600
 PLAN_SECONDS = 900
 APPLY_SECONDS = 2700
 QUICK_SECONDS = 120
-GRACE_SECONDS = 120
+TIMEOUT_GRACE_SECONDS = 1800
+FINISHING = (
+    "Interrupted. OpenTofu is finishing the resource it is on, so nothing is left half-made in AWS; "
+    "a CloudFront distribution can take 15 minutes. Press Ctrl-C again to force it, which can leave "
+    "a resource out of the state."
+)
+FORCING = "Forcing OpenTofu to stop."
 PROVIDER_OVERRIDE = "relay_cloud_provider_override.tf"
 BACKEND_OVERRIDE = "relay_cloud_backend_override.tf"
 PROGRESS = re.compile(
@@ -46,13 +52,44 @@ def provider_override(account: str, stand_in: StandIn | None, aliases: tuple[str
     return "\n".join(blocks)
 
 
+def _blocks(text: str) -> list[str]:
+    """The bodies of every provider "aws" block, found by matching braces."""
+    bodies = []
+    for opening in re.finditer(r'^\s*provider\s+"aws"\s*\{', text, re.MULTILINE):
+        depth, index = 1, opening.end()
+        while depth and index < len(text):
+            depth += {"{": 1, "}": -1}.get(text[index], 0)
+            index += 1
+        bodies.append(text[opening.end() : index - 1])
+    return bodies
+
+
 def _aliases(directory: Path) -> tuple[str, ...]:
-    found: list[str] = []
+    """The aliases of the aws providers a directory declares. Every block must be either the
+    one default or carry a literal alias, so that each one gets pinned to the account."""
+    aliases: list[str] = []
+    defaults = 0
+    declared = 0
     for path in sorted(directory.glob("*.tf")):
-        found += re.findall(
-            r'provider\s+"aws"\s*\{[^}]*?alias\s*=\s*"([^"]+)"', path.read_text(), re.DOTALL
+        text = path.read_text()
+        declared += len(re.findall(r'provider\s+"aws"', text))
+        for body in _blocks(text):
+            match = re.search(r'^\s*alias\s*=\s*"([^"]+)"\s*$', body, re.MULTILINE)
+            if match:
+                aliases.append(match.group(1))
+            elif re.search(r"\balias\b", body):
+                raise CloudError(
+                    f"{path.name} has an AWS provider with an alias I can't read, so I can't pin "
+                    "it to the account. I changed nothing."
+                )
+            else:
+                defaults += 1
+    if defaults > 1 or declared != defaults + len(aliases):
+        raise CloudError(
+            "infra declares an AWS provider I can't pin to the account. I changed nothing. "
+            "This checkout is not one I know how to install."
         )
-    return tuple(found)
+    return tuple(aliases)
 
 
 def backend_config(bucket: str, region: str, account: str, stand_in: StandIn | None) -> str:
@@ -171,13 +208,14 @@ class Tofu:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            start_new_session=True,
         )
         timed_out = threading.Event()
 
         def stop() -> None:
             timed_out.set()
             process.send_signal(signal.SIGINT)
-            killer = threading.Timer(GRACE_SECONDS, process.kill)
+            killer = threading.Timer(TIMEOUT_GRACE_SECONDS, process.kill)
             killer.daemon = True
             killer.start()
 
@@ -185,7 +223,7 @@ class Tofu:
         timer.daemon = True
         timer.start()
         lines: list[str] = []
-        interrupted = False
+        interrupts = 0
         assert process.stdout is not None
         try:
             while True:
@@ -197,15 +235,13 @@ class Tofu:
                     process.wait()
                     break
                 except KeyboardInterrupt:
-                    if not interrupted:
-                        interrupted = True
-                        timer.cancel()
-                        killer = threading.Timer(GRACE_SECONDS, process.kill)
-                        killer.daemon = True
-                        killer.start()
+                    interrupts += 1
+                    timer.cancel()
+                    self.say(FINISHING if interrupts == 1 else FORCING)
+                    process.send_signal(signal.SIGINT)
         finally:
             timer.cancel()
-        if interrupted:
+        if interrupts:
             raise KeyboardInterrupt
         text = "".join(lines)
         if timed_out.is_set():

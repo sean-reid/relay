@@ -29,6 +29,10 @@ class Run:
     bucket: str
 
     @property
+    def env_tag(self) -> str:
+        return f"{self.account}-{self.region}-{self.prefix}"
+
+    @property
     def stand_in(self) -> StandIn | None:
         return self.connection.stand_in
 

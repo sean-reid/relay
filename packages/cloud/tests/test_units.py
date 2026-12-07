@@ -1,10 +1,28 @@
+import json
 import os
+import re
 import stat
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from boto3.exceptions import S3UploadFailedError
+from botocore.exceptions import ClientError
 
-from relay_cloud import costs, envfile, existing, identity, plans, prompts, screen, tools
+from relay_cloud import (
+    artifacts,
+    costs,
+    dashboard,
+    envfile,
+    existing,
+    identity,
+    plans,
+    prompts,
+    screen,
+    steps,
+    tofu,
+    tools,
+)
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.layout import Layout
@@ -114,16 +132,42 @@ def test_our_settings_cover_a_half_made_install_with_no_state_yet() -> None:
     existing.refuse_if_not_ours(existing.Found(function="relay-api"), made_here(), None, TARGET)
 
 
-def test_our_settings_do_not_cover_what_our_state_does_not_name() -> None:
-    state = '{"resources": [{"name": "relay-api"}]}'
-    existing.refuse_if_not_ours(existing.Found(function="relay-api"), made_here(), state, TARGET)
-    with pytest.raises(CloudError, match="/relay/config/x"):
-        existing.refuse_if_not_ours(
-            existing.Found(function="relay-api", parameters=["/relay/config/x"]),
-            made_here(),
-            state,
-            TARGET,
-        )
+def state_with(*pairs: tuple[str, str, str]) -> str:
+    resources = [
+        {"type": kind, "instances": [{"attributes": {attribute: name}}]}
+        for kind, attribute, name in pairs
+    ]
+    return json.dumps({"resources": resources})
+
+
+FUNCTION = ("aws_lambda_function", "function_name", "relay-api")
+TABLE = ("aws_dynamodb_table", "name", "relay-main")
+ROLE = ("aws_iam_role", "name", "relay-api")
+
+
+def test_what_the_state_records_is_matched_by_type_and_name_not_by_text() -> None:
+    state = state_with(FUNCTION, TABLE, ROLE)
+    found = existing.Found(function="relay-api", table="relay-main", role="relay-api")
+    existing.refuse_if_not_ours(found, made_here(), state, TARGET)
+    lookalike = '{"resources": [], "note": "relay-api relay-main"}'
+    with pytest.raises(CloudError, match="the function relay-api, the table relay-main"):
+        existing.refuse_if_not_ours(found, made_here(), lookalike, TARGET)
+
+
+def test_a_key_the_owner_added_under_relay_is_never_a_leftover() -> None:
+    state = state_with(FUNCTION, TABLE, ROLE)
+    found = existing.Found(
+        parameters=["/relay/secrets/model_key", "/relay/config/month_limit_usd"],
+        function="relay-api",
+        table="relay-main",
+        role="relay-api",
+    )
+    existing.refuse_if_not_ours(found, made_here(), state, TARGET)
+    existing.refuse_if_not_ours(
+        existing.Found(parameters=["/relay/secrets/k"]), made_here(), state, TARGET
+    )
+    with pytest.raises(CloudError, match="didn't make"):
+        existing.refuse_if_not_ours(found, None, state, TARGET)
 
 
 @pytest.mark.parametrize(
@@ -259,7 +303,7 @@ def test_the_screen_lists_groups_without_inventing_prices() -> None:
     assert "no confirmed prices" not in text
     assert "$" not in text.split("Month limit")[0]
     assert "Month limit on model spend: $5" in text
-    assert "Nothing has been changed in AWS so far." in text
+    assert "Nothing has been changed in AWS so far" in text
     assert "upload 12 files" in text
     assert "a temporary password from Cognito" in text
     assert "SNS subscription" not in text
@@ -387,14 +431,12 @@ def test_an_empty_page_with_a_next_token_does_not_end_the_look() -> None:
 
 def test_what_a_stopped_run_left_behind_is_named_and_not_called_someone_elses() -> None:
     ours = made_here()
-    found = existing.Found(function="relay-api", role="relay-api")
-    state = '{"resources": [{"name": "relay-api"}]}'
-    existing.refuse_if_not_ours(found, ours, state, TARGET)
-    only_a_role = existing.Found(role="relay-api")
     with pytest.raises(
-        CloudError, match=r"earlier run of this command was stopped.*relay-api"
+        CloudError, match=r"was stopped after it created the IAM role relay-api"
     ) as raised:
-        existing.refuse_if_not_ours(only_a_role, ours, '{"resources": []}', TARGET)
+        existing.refuse_if_not_ours(
+            existing.Found(role="relay-api"), ours, state_with(FUNCTION), TARGET
+        )
     assert "didn't make" not in str(raised.value)
     assert "won't adopt or delete" in str(raised.value)
 
@@ -489,3 +531,191 @@ def test_only_tracked_files_are_copied_into_the_private_infra_directory(tmp_path
         assert names == ["main.tf", "relay_cloud_provider_override.tf"]
         override = (target / "relay_cloud_provider_override.tf").read_text()
         assert 'alias = "east"' in override
+
+
+def _prefix_ok(prefix: str) -> bool:
+    return prompts.PREFIX.match(prefix) is not None
+
+
+@pytest.mark.parametrize("prefix", ["my-aws-box", "amazonia", "cognito-dev", "awsdev"])
+def test_a_prefix_cognito_would_refuse_as_a_domain_is_refused_now(prefix: str) -> None:
+    assert not _prefix_ok(prefix)
+    with pytest.raises(CloudError, match="not valid"):
+        prompts.ask("p", "--name-prefix", prompts.PREFIX, "no aws", given=prefix)
+
+
+def test_an_ordinary_prefix_is_still_accepted() -> None:
+    assert _prefix_ok("relay")
+    assert _prefix_ok("team-x1")
+
+
+def _resource_types() -> set[str]:
+    root = Path(__file__).resolve().parents[3] / "infra"
+    found: set[str] = set()
+    for path in [*root.glob("platform/*.tf"), *root.glob("bootstrap/*.tf")]:
+        found |= set(re.findall(r'^resource "([a-z0-9_]+)"', path.read_text(), re.MULTILINE))
+    return found
+
+
+def test_every_resource_type_infra_can_make_has_a_known_cost_class() -> None:
+    types = _resource_types()
+    assert "aws_lambda_function" in types
+    assert sorted(types - costs.KNOWN) == []
+
+
+def test_a_type_with_no_cost_class_says_its_cost_is_not_known() -> None:
+    plan = plans.summarize(
+        {"resource_changes": [_entry("aws_new_thing.x", "aws_new_thing", ["create"])]}
+    )
+    assert costs.cost_lines([plan])[-1] == "Cost not known for: aws_new_thing."
+
+
+def test_an_env_file_is_never_replaced_even_when_it_appears_late(tmp_path: Path) -> None:
+    base = tmp_path / ".relay"
+    base.mkdir()
+    text = "RELAY_API_URL=https://api.example.com\n"
+    tag = "123456789012-us-west-2-relay"
+    assert envfile._create(base / "env", "RELAY_API_URL=https://first.example.com\n")
+    assert not envfile._create(base / "env", text)
+    assert (base / "env").read_text() == "RELAY_API_URL=https://first.example.com\n"
+    first, how = envfile.save(text, base, tag)
+    assert (first.name, how) == (f"env.{tag}", envfile.BESIDE)
+    other = "RELAY_API_URL=https://third.example.com\n"
+    second, _ = envfile.save(other, base, tag)
+    assert second.name == f"env.{tag}.1"
+    assert first.read_text() == text
+    assert envfile.save(text, base, tag)[0] == first
+
+
+def test_an_upload_that_comes_back_without_a_real_version_is_made_again(tmp_path: Path) -> None:
+    package = tmp_path / "relay-api.zip"
+    package.write_bytes(b"zip")
+
+    class S3:
+        def __init__(self) -> None:
+            self.uploads = 0
+            self.versions = ["null", "null", "3Lg"]
+
+        def head_object(self, **_: object) -> dict[str, str]:
+            if not self.uploads:
+                raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+            return {"VersionId": self.versions[self.uploads - 1]}
+
+        def upload_file(self, *_: object, **__: object) -> None:
+            self.uploads += 1
+
+    s3 = S3()
+    key, version = artifacts.upload(s3, "bucket", package, "123456789012", attempts=4, pause=0)
+    assert version == "3Lg"
+    assert s3.uploads == 3
+    assert key.startswith("artifacts/relay-api-")
+    never = S3()
+    never.versions = ["null"] * 4
+    with pytest.raises(CloudError, match="no version id after 3 tries"):
+        artifacts.upload(never, "bucket", package, "123456789012", attempts=3, pause=0)
+
+
+def test_an_upload_error_from_boto3_itself_is_an_owner_message(tmp_path: Path) -> None:
+    package = tmp_path / "relay-api.zip"
+    package.write_bytes(b"zip")
+
+    class S3:
+        def head_object(self, **_: object) -> dict[str, str]:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+
+        def upload_file(self, *_: object, **__: object) -> None:
+            raise S3UploadFailedError("Failed to upload")
+
+    with pytest.raises(CloudError, match=r"couldn't upload the API package.*S3UploadFailedError"):
+        artifacts.upload(S3(), "bucket", package, "123456789012", pause=0)
+
+
+def test_a_cache_behind_the_bucket_is_pending_and_one_after_it_is_not() -> None:
+    now = datetime(2026, 1, 2, tzinfo=UTC)
+
+    class Pages:
+        def __init__(self, pages: list[dict[str, object]]) -> None:
+            self.pages = pages
+
+        def paginate(self, **_: object) -> list[dict[str, object]]:
+            return self.pages
+
+    class Client:
+        def __init__(self, pages: list[dict[str, object]]) -> None:
+            self.pages = pages
+
+        def get_paginator(self, _: str) -> Pages:
+            return Pages(self.pages)
+
+    uploads = Client([{"Contents": [{"LastModified": now}]}])
+
+    def invalidations(*when: datetime) -> Client:
+        return Client([{"InvalidationList": {"Items": [{"CreateTime": t} for t in when]}}])
+
+    check = dashboard.invalidation_pending
+    earlier, later = now - timedelta(hours=1), now + timedelta(hours=1)
+    assert check(invalidations(), uploads, "b", "D", "1") is True
+    assert check(invalidations(earlier), uploads, "b", "D", "1") is True
+    assert check(invalidations(earlier, later), uploads, "b", "D", "1") is False
+
+
+def test_a_provider_the_scan_did_not_pin_stops_the_run_whatever_its_attribute_order(
+    tmp_path: Path,
+) -> None:
+    def write(text: str) -> Path:
+        directory = tmp_path / text[:8].strip().replace('"', "_").replace(" ", "_")
+        directory.mkdir(exist_ok=True)
+        (directory / "p.tf").write_text(text)
+        return directory
+
+    reordered = write(
+        'provider "aws" {\n  alias  = "east"\n  region = "us-east-1"\n}\nprovider "aws" {\n  region = "us-west-2"\n}\n'
+    )
+    assert tofu._aliases(reordered) == ("east",)
+    second_default = write(
+        'provider "aws" {\n  region = "a"\n}\nprovider "aws" {\n  region = "b"\n}\n'
+    )
+    with pytest.raises(CloudError, match="provider I can't pin"):
+        tofu._aliases(second_default)
+    computed = write('provider "aws" {\n  region = "a"\n  alias = local.name\n}\n')
+    with pytest.raises(CloudError, match="alias I can't read"):
+        tofu._aliases(computed)
+    odd = write('provider  "aws"  {\n  region = "a"\n}\n  # provider "aws" {\n')
+    with pytest.raises(CloudError, match="provider I can't pin"):
+        tofu._aliases(odd)
+
+
+def test_creates_are_compared_by_value_and_an_update_names_what_changes() -> None:
+    def plan(memory: int, package: str) -> plans.Plan:
+        entry = _entry(
+            "aws_lambda_function.api",
+            "aws_lambda_function",
+            ["create"],
+            after={"memory_size": memory, "filename": package},
+        )
+        return plans.summarize({"resource_changes": [entry]})
+
+    plans.require_same(plan(512, "/a.zip"), plan(512, "/b.zip"))
+    with pytest.raises(CloudError, match="values it would set differ"):
+        plans.require_same(plan(512, "/a.zip"), plan(1024, "/a.zip"))
+    update = plans.summarize(
+        {
+            "resource_changes": [
+                _entry(
+                    "aws_s3_bucket.dashboard",
+                    "aws_s3_bucket",
+                    ["update"],
+                    before={"tags_all": {}, "bucket": "b"},
+                    after={"tags_all": {"a": "b"}, "bucket": "b"},
+                )
+            ]
+        }
+    )
+    assert update.changed == {"aws_s3_bucket.dashboard": ["tags_all"]}
+
+
+def test_a_bad_profile_in_the_environment_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = {"AWS_PROFILE": "nope"}
+    monkeypatch.setenv("AWS_PROFILE", "nope")
+    with pytest.raises(CloudError, match="The profile nope is not in your AWS config"):
+        steps._region(steps.Options(), environ)

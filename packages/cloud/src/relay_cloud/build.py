@@ -1,6 +1,5 @@
 """The scripts the repository already has, run as child processes with the pinned environment."""
 
-import os
 import re
 import subprocess
 import sys
@@ -25,7 +24,7 @@ def _run(args: list[str], cwd: Path, env: Mapping[str, str], what: str, seconds:
             text=True,
             timeout=seconds,
             check=False,
-            preexec_fn=lambda: os.umask(0o022),
+            umask=0o022,
         )
     except subprocess.TimeoutExpired:
         raise CloudError(

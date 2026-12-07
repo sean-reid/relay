@@ -55,6 +55,10 @@ class Facts:
     plan: Plan
     dashboard_files: int
     user_missing: bool
+    package_bytes: int | None = None
+    store_settings: bool = False
+    invalidate: bool = False
+    env_line: str | None = None
 
 
 def _count(number: int, noun: str) -> str:
@@ -89,8 +93,13 @@ def _updated(plan: Plan) -> list[str]:
     updates = plan.of("update")
     if not updates:
         return []
-    shown = ", ".join(updates[:6]) + (", ..." if len(updates) > 6 else "")
-    return [f"  Updated in place: {shown}"]
+    lines = ["  Updated in place:"]
+    for address in updates[:6]:
+        attributes = ", ".join(plan.changed.get(address, [])[:6])
+        lines.append(f"    {address}" + (f" ({attributes})" if attributes else ""))
+    if len(updates) > 6:
+        lines.append(f"    and {len(updates) - 6} more")
+    return lines
 
 
 def _emails(facts: Facts) -> list[str]:
@@ -125,10 +134,19 @@ def render(facts: Facts) -> str:
         lines += _groups(facts.plan)
         lines.append(f"  Platform: {_changes(facts.plan)}.")
         lines += _updated(facts.plan)
+    if facts.package_bytes:
+        size = f"{facts.package_bytes / 1048576:.1f} MB"
+        lines.append(f"  API package: upload it ({size}) to the state bucket, in parts.")
+    if facts.store_settings:
+        lines.append("  Settings: store your answers, with no secret, in the state bucket.")
     if facts.dashboard_files:
         lines.append(f"  Dashboard: upload {_count(facts.dashboard_files, 'file')}.")
+    if facts.invalidate:
+        lines.append("  Dashboard cache: clear it, since the last upload was not followed by one.")
     if facts.user_missing:
         lines.append(f"  Login: create the user {facts.email}.")
+    if facts.env_line:
+        lines.append(f"  {facts.env_line}")
     lines += ["", "Cost:"]
     lines += [f"  {line}" for line in cost_lines([p for p in (facts.bucket_plan, facts.plan) if p])]
     lines += [
@@ -137,6 +155,7 @@ def render(facts: Facts) -> str:
         "yet, and the API only reports this figure; nothing enforces it.",
         *_emails(facts),
         "",
-        "Nothing has been changed in AWS so far.",
+        "Nothing has been changed in AWS so far, apart from the free managed key described above "
+        "if your account had none.",
     ]
     return "\n".join(lines)

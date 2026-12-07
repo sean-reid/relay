@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from relay_cloud import build, login, plans, tofu
+from relay_cloud import build, dashboard, login, plans, tofu
 from relay_cloud.bucket import BucketState
 from relay_cloud.plans import Plan
 from relay_cloud.run import Run
@@ -77,6 +77,7 @@ class Existing:
     outputs: dict[str, Any]
     user_missing: bool
     dashboard_puts: int
+    invalidate: bool
 
 
 def inspect_existing(run: Run, dist: Path) -> Existing | None:
@@ -96,4 +97,13 @@ def inspect_existing(run: Run, dist: Path) -> Existing | None:
         dist,
         dry_run=True,
     )
-    return Existing(outputs, missing, puts)
+    pending = False
+    if run.stand_in is None:
+        pending = dashboard.invalidation_pending(
+            run.connection.client("cloudfront"),
+            run.connection.client("s3"),
+            outputs["dashboard_bucket"]["value"],
+            outputs["dashboard_distribution_id"]["value"],
+            run.account,
+        )
+    return Existing(outputs, missing, puts, pending)

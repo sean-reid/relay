@@ -15,6 +15,7 @@ class Plan:
     changes: dict[str, tuple[str, ...]]
     types: dict[str, str]
     values: dict[str, dict[str, Any]] = field(default_factory=dict)
+    changed: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def empty(self) -> bool:
@@ -32,6 +33,7 @@ def summarize(shown: dict[str, Any]) -> Plan:
     changes: dict[str, tuple[str, ...]] = {}
     types: dict[str, str] = {}
     values: dict[str, dict[str, Any]] = {}
+    changed: dict[str, list[str]] = {}
     for item in shown.get("resource_changes", []):
         address = item["address"]
         if item["change"].get("importing") or item.get("previous_address"):
@@ -44,10 +46,18 @@ def summarize(shown: dict[str, Any]) -> Plan:
             continue
         changes[address] = actions
         types[address] = item["type"]
-        if actions == ("update",):
+        if actions in (("update",), ("create",)):
             after = item["change"].get("after") or {}
             values[address] = {k: v for k, v in after.items() if k not in PACKAGE_LOCATION}
-    return Plan(changes, types, values)
+        if actions == ("update",):
+            before = item["change"].get("before") or {}
+            after = item["change"].get("after") or {}
+            changed[address] = sorted(
+                k
+                for k in set(before) | set(after)
+                if k not in PACKAGE_LOCATION and before.get(k) != after.get(k)
+            )
+    return Plan(changes, types, values, changed)
 
 
 def refuse_removals(plan: Plan) -> None:

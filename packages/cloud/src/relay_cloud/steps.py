@@ -43,7 +43,7 @@ class Options:
     month_limit_usd: str | None = None
 
 
-def _region(options: Options) -> str:
+def _region(options: Options, environ: Mapping[str, str]) -> str:
     if options.region:
         return prompts.ask(
             "Region", "--region", prompts.REGION, "like us-west-2", given=options.region
@@ -52,7 +52,8 @@ def _region(options: Options) -> str:
         configured = boto3.session.Session(profile_name=options.profile).region_name
     except BotoCoreError:
         raise CloudError(
-            f"The profile {options.profile} is not in your AWS config. "
+            f"The profile {options.profile or environ.get('AWS_PROFILE')} is not in your AWS "
+            "config. "
             "Check the name, or run `aws configure list-profiles`."
         ) from None
     return prompts.ask(
@@ -135,15 +136,15 @@ def _deploy_dashboard(run: Run, outputs: Mapping[str, Any], dist: Path) -> None:
         say("The API health check is only for real AWS; skipped.")
 
 
-def _save_env(run: Run, outputs: Mapping[str, Any]) -> Path:
-    path, outcome = envfile.save(outputs["cli_env"]["value"], run.base, run.prefix)
+def _save_env(run: Run, outputs: Mapping[str, Any], *, missing_note: bool = False) -> Path:
+    path, outcome = envfile.save(outputs["cli_env"]["value"], run.base, run.env_tag)
     if outcome == envfile.BESIDE:
         say(
             f"You already have a different {run.base / 'env'}, so I left it alone and wrote {path}."
         )
         say(f"To use this deployment: cp {path} {run.base / 'env'}")
     elif outcome == envfile.WRITTEN:
-        say(f"Wrote {path}.")
+        say(f"{path} was missing, so I wrote it." if missing_note else f"Wrote {path}.")
     _stop(run, "env")
     return path
 
@@ -159,6 +160,15 @@ def _finish(run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic:
         say(f"Confirm the subscription email AWS sent to {run.email} to receive notices.")
     say("Not set up yet: the worker machine, the GitHub App and a model provider key.")
     say("Until they are, relay accepts nothing it can run.")
+
+
+def _env_line(run: Run, extra: Any) -> str | None:
+    if extra is None:
+        return f"Settings file: write {run.base / 'env'}, or a file beside it if you already have a different one."
+    path, how = envfile.outcome(extra.outputs["cli_env"]["value"], run.base, run.env_tag)
+    if how == envfile.CURRENT:
+        return None
+    return f"Settings file: write {path}."
 
 
 def _answers(options: Options, stored: settings.Settings | None) -> tuple[str, str]:
@@ -210,7 +220,7 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         "3 to 12 lowercase letters, digits or hyphens, starting with a letter",
         given=options.name_prefix,
     )
-    connection = Connection(options.profile, _region(options), stand_in)
+    connection = Connection(options.profile, _region(options, environ), stand_in)
     who = identity.resolve(connection)
     s3 = connection.client("s3")
     name = bucket.name_for(who.account, connection.region, prefix)
@@ -230,7 +240,11 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     say("Building the API package and the dashboard. This changes nothing in AWS.")
     package = build.package_api(root, plain)
     dist = build.build_dashboard(root, plain)
-    say("Planning. This only reads.")
+    say(
+        "Planning. This only reads, with one exception: in an account that has never used "
+        "Parameter Store, AWS creates its own managed key, free and permanent, when the plan "
+        "looks it up."
+    )
     bucket_plan, saved = (None, None)
     if preview.bootstrap_needed(run, state):
         bucket_plan, saved = preview.plan_bootstrap(run)
@@ -244,8 +258,13 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     puts = extra.dashboard_puts if extra else sum(f.is_file() for f in dist.rglob("*")) + 1
     missing = extra.user_missing if extra else True
     bucket_idle = bucket_plan is None or bucket_plan.empty
-    if platform_plan.empty and bucket_idle and extra and not puts and not missing:
-        _save_env(run, extra.outputs)
+    stale = extra.invalidate if extra else False
+    only_dashboard = bool(extra) and platform_plan.empty and bucket_idle
+    if platform_plan.empty and bucket_idle and extra and not puts and not missing and not stale:
+        if run.stand_in is None:
+            login.check_health(extra.outputs["api_url"]["value"])
+        env_path = run.base / "env"
+        _save_env(run, extra.outputs, missing_note=not env_path.exists())
         say(
             f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
         )
@@ -265,6 +284,10 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
                 plan=platform_plan,
                 dashboard_files=puts,
                 user_missing=missing,
+                package_bytes=None if only_dashboard else package.stat().st_size,
+                store_settings=not only_dashboard,
+                invalidate=stale,
+                env_line=_env_line(run, extra),
             )
         )
     )
@@ -276,7 +299,11 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         _create_bucket(run, saved)
     _stop(run, "bucket")
     _recheck(run)
-    outputs = _apply_platform(run, s3, package, platform_plan)
+    outputs = (
+        extra.outputs
+        if only_dashboard and extra
+        else _apply_platform(run, s3, package, platform_plan)
+    )
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
