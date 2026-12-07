@@ -136,6 +136,8 @@ HONEST = [
     ("pytest", "-p", "no:cacheprovider", "-k", "test_a"),
     ("pytest", "--version"),
     ("pytest", "--markers"),
+    ("pytest", "--fixtures"),
+    ("pytest", "--fixtures-per-test"),
     ("python", "-m", "pytest", "-q"),
 ]
 
@@ -167,6 +169,35 @@ def test_an_honest_run_with_warnings_a_late_print_and_a_partial_line_has_no_note
     assert found.outcome is CheckOutcome.PASSED
     assert noted(log) is None
     assert log.read_text().rstrip().endswith("goodbye")
+
+
+EXIT_HOOKS = {
+    "session start": (
+        "conftest.py",
+        "import pytest\n\n\ndef pytest_sessionstart(session):\n"
+        "    pytest.exit('done', returncode=0)\n",
+    ),
+    "collection": (
+        "conftest.py",
+        "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
+        "    pytest.exit('done', returncode=0)\n",
+    ),
+    "a test": (
+        "test_lib.py",
+        "import pytest\n\n\ndef test_a():\n    pytest.exit('done', returncode=0)\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("where", EXIT_HOOKS)
+def test_an_honest_run_that_ends_early_with_pytest_exit_0_has_no_note(
+    python_box: DockerSandbox, tmp_path: Path, where: str
+) -> None:
+    name, text = EXIT_HOOKS[where]
+    tree = tree_of(tmp_path / "tree", {name: text})
+    found, log = record(python_box, tree, tmp_path / "a", "pytest")
+    assert found.outcome is CheckOutcome.PASSED
+    assert noted(log) is None
 
 
 def test_a_run_of_only_skipped_tests_has_no_note(python_box: DockerSandbox, tmp_path: Path) -> None:
