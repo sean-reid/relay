@@ -42,7 +42,7 @@ export RELAY_RELEASE=$RELEASE
 
 run() {
   : >"$CALLS"
-  bash "$SCRIPT" "$@" 2>"$T/err"
+  bash "$SCRIPT" 2>"$T/err"
 }
 first_call() { head -n1 "$CALLS"; }
 
@@ -100,18 +100,12 @@ run
 check "a mark that cannot be written re-arms the power-off" test "$(grep -c 'shutdown -P +45' "$CALLS")" -eq 2
 rm -f "$FAKEBIN/touch"
 
-rm -f "$RELAY_FIRST_BOOT_DONE"
-: >"$CALLS"
-bash "$SCRIPT" --install 2>"$T/err"
-check "the install writes a unit that waits for the setup to be done" grep -q "ConditionPathExists=!$RELAY_FIRST_BOOT_DONE" "$T/unit"
-check "the unit sends its output to the console" grep -q 'StandardOutput=journal+console' "$T/unit"
-check "the unit runs the installed script" grep -q 'ExecStart=/usr/local/sbin/relay-first-boot' "$T/unit"
-check "the unit is enabled and started without blocking" called 'systemctl start --no-block relay-first-boot.service'
-check "the unit times out before the power-off" grep -q 'TimeoutStartSec=44min' "$T/unit"
-
-fake systemctl <<'EOF'
-exit 1
-EOF
-run --install
-check "an install that fails still exits cleanly, with the power-off from user_data in place" test $? -eq 0
+UNIT=$WORKER_DIR/../platform/first-boot.service
+check "the unit arms the power-off itself before the script, and ignores its failure" grep -qx 'ExecStartPre=-/usr/sbin/shutdown -P +45' "$UNIT"
+check "the unit does not run once the setup is marked done" grep -qx 'ConditionPathExists=!/var/lib/relay/first-boot-done' "$UNIT"
+check "the unit's marker is the one the script writes" grep -q 'first-boot-done' "$SCRIPT"
+check "the unit sends its output to the console" grep -qx 'StandardOutput=journal+console' "$UNIT"
+check "the unit runs the installed script" grep -qx 'ExecStart=/usr/local/sbin/relay-first-boot' "$UNIT"
+check "the unit times out before the power-off" grep -qx 'TimeoutStartSec=44min' "$UNIT"
+check "the unit is wanted at every boot" grep -qx 'WantedBy=multi-user.target' "$UNIT"
 finish

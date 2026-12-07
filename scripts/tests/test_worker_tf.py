@@ -1,4 +1,8 @@
 import re
+import subprocess
+from pathlib import Path
+
+import pytest
 
 from tf_text import (
     ALL,
@@ -64,28 +68,126 @@ def test_the_instance_has_no_key_requires_tokens_and_stops_on_shutdown() -> None
     assert re.search(r"root_block_device\s*{[^}]*volume_size\s*=\s*8\b", instance)
 
 
-def user_data_lines() -> list[str]:
-    body = block("resource", "aws_instance", "worker")
-    inside = body[body.index("user_data = join") :].split("])")[0]
-    return [line for line in re.findall(r'^\s*"(.*)",$', inside, re.M) if line]
-
-
-FIRST_BOOT = (ROOT / "infra" / "platform" / "first-boot.sh").read_text("utf-8")
+PLATFORM_DIR = ROOT / "infra" / "platform"
+FIRST_BOOT = (PLATFORM_DIR / "first-boot.sh").read_text("utf-8")
+UNIT = (PLATFORM_DIR / "first-boot.service").read_text("utf-8")
+TEMPLATE = (PLATFORM_DIR / "user-data.sh.tftpl").read_text("utf-8")
 USER_DATA_LIMIT = 16384
+RELEASE = "0123456789abcdef0123456789abcdef01234567"
+VOLUME = "vol-0abc123"
 
 
-def test_user_data_arms_a_power_off_first_and_runs_nothing_that_can_stop_it_arming() -> None:
-    lines = user_data_lines()
-    assert lines[:2] == ["#!/bin/bash", "shutdown -P +45"]
-    assert not any("set -e" in line for line in lines)
-    assert "shutdown -c" not in "\n".join(lines)
-    assert lines[-1] == "/usr/local/sbin/relay-first-boot --install"
-    assert 'file("${path.module}/first-boot.sh")' in block("resource", "aws_instance", "worker")
+def rendered() -> str:
+    return (
+        TEMPLATE.replace("${unit}", UNIT.rstrip("\n"))
+        .replace("${script}", FIRST_BOOT.rstrip("\n"))
+        .replace("${release}", RELEASE)
+        .replace("${volume}", VOLUME)
+    )
+
+
+def moved(text: str, root: Path) -> str:
+    for path in (
+        "/etc/systemd/system",
+        "/usr/local/sbin",
+        "/var/lib/relay",
+        "/etc/relay-first-boot.env",
+    ):
+        text = text.replace(path, f"{root}{path}")
+    return text
+
+
+def run_user_data(
+    tmp_path: Path, failing: str = ""
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """The real user_data, with the machine's paths moved under tmp_path and its commands recorded."""
+    bin_dir, log = tmp_path / "bin", tmp_path / "calls.log"
+    bin_dir.mkdir()
+    log.touch()
+    for name in ("shutdown", "systemctl"):
+        fake = bin_dir / name
+        fake.write_text(
+            "#!/bin/bash\n"
+            f'echo "{name} $* [unit:$(test -e {tmp_path}/etc/systemd/system/relay-first-boot.service && echo yes || echo no)'
+            f' script:$(test -e {tmp_path}/usr/local/sbin/relay-first-boot && echo yes || echo no)]" >>{log}\n'
+            f'[[ " $* " != *" {failing} "* ]] || exit 1\n'
+        )
+        fake.chmod(0o755)
+    text = rendered()
+    for path in (
+        "/etc/systemd/system",
+        "/usr/local/sbin",
+        "/var/lib/relay",
+        "/etc/relay-first-boot.env",
+    ):
+        text = text.replace(path, f"{tmp_path}{path}")
+    (tmp_path / "etc" / "systemd" / "system").mkdir(parents=True)
+    done = subprocess.run(
+        ["bash", "-c", text],
+        capture_output=True,
+        text=True,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        check=False,
+    )
+    return done, log.read_text().splitlines()
+
+
+def test_user_data_arms_a_power_off_first_and_installs_the_retry_unit_before_anything_slow(
+    tmp_path: Path,
+) -> None:
+    done, calls = run_user_data(tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert rendered().startswith("#!/bin/bash\nshutdown -P +45\n")
+    assert calls[0].startswith("shutdown -P +45")
+    enable = next(c for c in calls if c.startswith("systemctl enable"))
+    assert "[unit:yes script:no]" in enable
+    assert calls[-1].startswith("systemctl start --no-block relay-first-boot.service")
+    assert "[unit:yes script:yes]" in calls[-1]
+    assert (
+        tmp_path / "etc" / "systemd" / "system" / "relay-first-boot.service"
+    ).read_text() == moved(UNIT, tmp_path).rstrip("\n") + "\n"
+    env = (tmp_path / "etc" / "relay-first-boot.env").read_text()
+    assert env == f"RELAY_RELEASE={RELEASE}\nRELAY_DATA_VOLUME_ID={VOLUME}\n"
+    assert (tmp_path / "usr" / "local" / "sbin" / "relay-first-boot").read_text().rstrip() == (
+        moved(FIRST_BOOT, tmp_path).rstrip()
+    )
+    assert "shutdown -c" not in TEMPLATE
+    assert "set -e" not in TEMPLATE
+
+
+@pytest.mark.parametrize("failing", ["enable", "daemon-reload", "start"])
+def test_a_user_data_step_that_fails_is_not_reported_as_success(
+    tmp_path: Path, failing: str
+) -> None:
+    done, calls = run_user_data(tmp_path, failing)
+    assert done.returncode == 1
+    assert "powers itself off in 45 minutes" in done.stderr
+    assert calls[0].startswith("shutdown -P +45")
+    assert not any(c.startswith("shutdown -c") for c in calls)
+
+
+def test_the_unit_arms_its_own_power_off_and_never_runs_once_the_setup_is_done() -> None:
+    lines = UNIT.splitlines()
+    assert "ExecStartPre=-/usr/sbin/shutdown -P +45" in lines
+    assert lines.index("ExecStartPre=-/usr/sbin/shutdown -P +45") < lines.index(
+        "ExecStart=/usr/local/sbin/relay-first-boot"
+    )
+    assert "ConditionPathExists=!/var/lib/relay/first-boot-done" in lines
+    assert "WantedBy=multi-user.target" in lines
+    assert "first-boot-done" in FIRST_BOOT
+    assert "StandardOutput=journal+console" in lines
+
+
+def test_the_instance_builds_user_data_from_the_template_and_the_two_files() -> None:
+    instance = block("resource", "aws_instance", "worker")
+    assert 'templatefile("${path.module}/user-data.sh.tftpl"' in instance
+    assert 'file("${path.module}/first-boot.service")' in instance
+    assert 'file("${path.module}/first-boot.sh")' in instance
+    assert "var.worker_release" in instance
 
 
 def test_user_data_fits_the_limit_with_the_script_in_it() -> None:
-    body = "\n".join(user_data_lines()) + FIRST_BOOT
-    assert len(body.encode()) < USER_DATA_LIMIT // 2
+    assert len(rendered().encode()) < USER_DATA_LIMIT // 2
 
 
 def test_the_script_arms_first_cancels_last_and_marks_itself_done() -> None:
@@ -104,7 +206,7 @@ def test_the_first_boot_installs_only_the_verified_commit() -> None:
     assert FIRST_BOOT.index("rev-parse HEAD") < FIRST_BOOT.index("bootstrap.sh")
     assert "--branch" not in FIRST_BOOT
     assert "RELAY_RELEASE:-} =~ ^[0-9a-f]{40}$" in FIRST_BOOT
-    assert "${var.worker_release}" in block("resource", "aws_instance", "worker")
+    assert "var.worker_release" in block("resource", "aws_instance", "worker")
     assert re.search(r'regex\("\^\[0-9a-f\]\{40\}\$", var\.worker_release\)', ALL)
 
 

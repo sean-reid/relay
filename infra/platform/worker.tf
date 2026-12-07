@@ -137,18 +137,12 @@ resource "aws_instance" "worker" {
   iam_instance_profile                 = aws_iam_instance_profile.worker[0].name
   associate_public_ip_address          = true
   instance_initiated_shutdown_behavior = "stop"
-  user_data = join("\n", [
-    "#!/bin/bash",
-    "shutdown -P +45",
-    "install -d -m 0755 /var/lib/relay /usr/local/sbin",
-    "printf 'RELAY_RELEASE=%s\\nRELAY_DATA_VOLUME_ID=%s\\n' ${var.worker_release} ${aws_ebs_volume.worker_data[0].id} >/etc/relay-first-boot.env",
-    "cat >/usr/local/sbin/relay-first-boot <<'RELAY_FIRST_BOOT_SCRIPT'",
-    file("${path.module}/first-boot.sh"),
-    "RELAY_FIRST_BOOT_SCRIPT",
-    "chmod 0755 /usr/local/sbin/relay-first-boot",
-    "/usr/local/sbin/relay-first-boot --install",
-    "",
-  ])
+  user_data = templatefile("${path.module}/user-data.sh.tftpl", {
+    release = var.worker_release
+    volume  = aws_ebs_volume.worker_data[0].id
+    unit    = file("${path.module}/first-boot.service")
+    script  = file("${path.module}/first-boot.sh")
+  })
 
   metadata_options {
     http_endpoint               = "enabled"

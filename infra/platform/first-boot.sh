@@ -1,44 +1,20 @@
 #!/bin/bash
 # Installs relay on a new worker machine. user_data puts this file and its settings on the machine
-# and runs it with --install; systemd then runs it at every boot until it has finished once.
+# and starts relay-first-boot.service, which runs it at every boot until it has finished once.
 # Every run arms a power-off first and cancels it only after the setup has succeeded.
 set -uo pipefail
 
 ENV_FILE=${RELAY_FIRST_BOOT_ENV:-/etc/relay-first-boot.env}
 DONE=${RELAY_FIRST_BOOT_DONE:-/var/lib/relay/first-boot-done}
 SRC=${RELAY_FIRST_BOOT_SRC:-/var/lib/relay/src}
-UNIT=${RELAY_FIRST_BOOT_UNIT:-/etc/systemd/system/relay-first-boot.service}
 URL=${RELAY_REPO_URL:-https://github.com/sean-reid/relay.git}
 MINUTES=${RELAY_FIRST_BOOT_MINUTES:-45}
-SELF=${RELAY_FIRST_BOOT_SELF:-/usr/local/sbin/relay-first-boot}
 
 log() { printf 'relay-first-boot: %s\n' "$*" >&2; }
 
 fail() {
   log "$* The machine powers itself off $MINUTES minutes after this attempt began."
   exit 1
-}
-
-install_unit() {
-  cat >"$UNIT" <<EOF
-[Unit]
-Description=relay first boot setup
-After=network-online.target
-Wants=network-online.target
-ConditionPathExists=!$DONE
-
-[Service]
-Type=oneshot
-ExecStart=$SELF
-TimeoutStartSec=$((MINUTES - 1))min
-StandardOutput=journal+console
-StandardError=journal+console
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  systemctl daemon-reload && systemctl enable relay-first-boot.service &&
-    systemctl start --no-block relay-first-boot.service
 }
 
 setup() {
@@ -60,10 +36,6 @@ setup() {
 }
 
 main() {
-  if [[ ${1:-} == --install ]]; then
-    install_unit || log "could not install the unit; the power-off stays armed"
-    return 0
-  fi
   if [[ -e $DONE ]]; then
     log "already done"
     return 0

@@ -1,0 +1,16 @@
+[Unit]
+Description=relay first boot setup
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/relay/first-boot-done
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/sbin/shutdown -P +45
+ExecStart=/usr/local/sbin/relay-first-boot
+TimeoutStartSec=44min
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
