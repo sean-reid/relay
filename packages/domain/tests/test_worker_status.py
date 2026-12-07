@@ -15,6 +15,7 @@ from relay_domain.lifecycle import (
     Stopped,
     Why,
 )
+from relay_domain.start_request import START_LATE, StartRequest
 from relay_domain.worker_status import SleepReason, WorkerState, WorkerStatus, worker_status
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
@@ -32,10 +33,14 @@ def record(
     )
 
 
-def beat(seconds: float, stopped: Stopped | None = None) -> Beat:
+def beat(seconds: float, stopped: Stopped | None = None, started: float = 3600) -> Beat:
     return Beat(
-        at=ago(seconds), host="m", started_at=ago(3600), cycle=1, step=None, stopped=stopped
+        at=ago(seconds), host="m", started_at=ago(started), cycle=1, step=None, stopped=stopped
     )
+
+
+def requested(seconds: float) -> StartRequest:
+    return StartRequest(schema_version="1.0", requested_at=ago(seconds))
 
 
 def sleep(seconds: float, wake: datetime | None = None) -> Sleep:
@@ -91,11 +96,46 @@ def test_a_beat_stopped_on_request_is_silent_at_once() -> None:
     assert worker_status(record(beat(5, Stopped.REQUEST)), None, NOW).state is WorkerState.SILENT
 
 
-def test_a_live_beat_newer_than_the_sleep_wins_and_an_older_one_does_not() -> None:
-    assert worker_status(record(beat(10), sleep(60)), None, NOW).state is WorkerState.WORKING
+def test_a_beat_beside_a_sleep_is_running_only_for_a_loop_that_started_after_the_sleep() -> None:
+    late = record(beat(10), sleep(60))
+    assert worker_status(late, None, NOW).state is WorkerState.ASLEEP
+    woke = record(beat(10, started=30), sleep(60))
+    assert worker_status(woke, None, NOW).state is WorkerState.WORKING
     assert worker_status(record(beat(60), sleep(10)), None, NOW).state is WorkerState.ASLEEP
-    stopped = record(beat(10, Stopped.IDLE), sleep(60))
+    stopped = record(beat(10, Stopped.IDLE, started=30), sleep(60))
     assert worker_status(stopped, None, NOW).state is WorkerState.ASLEEP
+
+
+def test_a_start_with_nothing_newer_is_starting_since_the_request() -> None:
+    slept = record(beat(1800, Stopped.IDLE), sleep(1700))
+    found = worker_status(slept, None, NOW, requested(60))
+    assert (found.state, found.since, found.late) == (WorkerState.STARTING, ago(60), False)
+    assert worker_status(None, None, NOW, requested(60)).state is WorkerState.STARTING
+    cleared = worker_status(record(), None, NOW, requested(60))
+    assert cleared.state is WorkerState.STARTING
+
+
+def test_a_start_is_late_once_the_function_would_count_it_failed() -> None:
+    limit = START_LATE.total_seconds()
+    assert worker_status(None, None, NOW, requested(limit)).late is False
+    assert worker_status(None, None, NOW, requested(limit + 1)).late is True
+
+
+def test_a_beat_or_sleep_newer_than_the_start_ends_it() -> None:
+    first = record(beat(30, started=40), sleep(300))
+    assert worker_status(first, None, NOW, requested(60)).state is WorkerState.WORKING
+    again = record(beat(100, Stopped.IDLE), sleep(30))
+    assert worker_status(again, None, NOW, requested(60)).state is WorkerState.ASLEEP
+    poweroff = record(beat(10, started=3000), sleep(2000))
+    assert worker_status(poweroff, None, NOW, requested(60)).state is WorkerState.ASLEEP
+
+
+def test_only_a_starting_worker_has_a_late_flag() -> None:
+    with pytest.raises(ValidationError):
+        WorkerStatus(state=WorkerState.STARTING, since=ago(5))
+    with pytest.raises(ValidationError):
+        WorkerStatus(state=WorkerState.NONE, late=False)
+    assert "late" not in WorkerStatus(state=WorkerState.NONE).model_dump(mode="json")
 
 
 def test_a_month_hold_is_a_hold_through_its_month_and_not_after() -> None:

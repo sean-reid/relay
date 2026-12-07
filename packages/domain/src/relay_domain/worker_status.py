@@ -1,25 +1,27 @@
 """What the owner is told about the worker: one state and the facts that go with it.
 
-It is read from the store's lifecycle record and store control alone. Nothing here names the
-machine, its boot, or any free text.
+It is read from the store's lifecycle record, store control and last start request. Nothing here
+names the machine, its boot, or any free text.
 """
 
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.control import StoreControl
 from relay_domain.events import UtcDatetime
 from relay_domain.held import stored_month
-from relay_domain.lifecycle import AlertKind, LifecycleRecord, Stopped, Why
+from relay_domain.lifecycle import AlertKind, Beat, LifecycleRecord, Sleep, Stopped, Why
+from relay_domain.start_request import START_LATE, StartRequest
 
 BEAT_FRESH = timedelta(minutes=3)
 
 
 class WorkerState(StrEnum):
+    STARTING = "starting"
     WORKING = "working"
     ASLEEP = "asleep"
     SILENT = "silent"
@@ -41,9 +43,11 @@ class WorkerAlert(Contract):
 class WorkerStatus(Contract):
     """The worker's state, and only the facts that state has.
 
-    `working` has `since` and may have `step`. `asleep` has `since` and `reason`, and `wake_at`
-    when the loop named one. `silent` has `last_seen`. `none` has nothing. Any state may carry
-    the `alert` the record holds.
+    `starting` has `since`, the time EC2 accepted the start, and `late`, whether the function
+    would count the start as failed by now. `working` has `since` and may have `step`. `asleep`
+    has `since` and `reason`, and `wake_at` when the loop named one. `silent` has `last_seen`.
+    `none` has nothing. Any state may carry the `alert` the record holds. `late` is left out of
+    the answer for every state but `starting`.
     """
 
     state: WorkerState
@@ -52,17 +56,20 @@ class WorkerStatus(Contract):
     wake_at: UtcDatetime | None = None
     reason: SleepReason | None = None
     last_seen: UtcDatetime | None = None
+    late: bool | None = Field(default=None, exclude_if=lambda late: late is None)
     alert: WorkerAlert | None = None
 
     @model_validator(mode="after")
     def _facts(self) -> Self:
         allowed = {
+            WorkerState.STARTING: {"since", "late"},
             WorkerState.WORKING: {"since", "step"},
             WorkerState.ASLEEP: {"since", "wake_at", "reason"},
             WorkerState.SILENT: {"last_seen"},
             WorkerState.NONE: set(),
         }[self.state]
         required = {
+            WorkerState.STARTING: {"since", "late"},
             WorkerState.WORKING: {"since"},
             WorkerState.ASLEEP: {"since", "reason"},
             WorkerState.SILENT: {"last_seen"},
@@ -70,7 +77,7 @@ class WorkerStatus(Contract):
         }[self.state]
         given = {
             name
-            for name in ("since", "step", "wake_at", "reason", "last_seen")
+            for name in ("since", "step", "wake_at", "reason", "last_seen", "late")
             if getattr(self, name) is not None
         }
         if not required <= given <= allowed:
@@ -79,24 +86,39 @@ class WorkerStatus(Contract):
 
 
 def worker_status(
-    record: LifecycleRecord | None, control: StoreControl | None, now: datetime
+    record: LifecycleRecord | None,
+    control: StoreControl | None,
+    now: datetime,
+    start: StartRequest | None = None,
 ) -> WorkerStatus:
-    """The state `record` and the store `control` show at `now`.
+    """The state `record`, the store `control` and the last `start` request show at `now`.
 
-    A beat newer than `BEAT_FRESH` that did not stop, written after the sleep record if there is
-    one, is `working`: the loop is alive now and the sleep is left over. Otherwise a sleep record
-    is `asleep`. With no sleep record, a beat that stopped for idle and is newer than `BEAT_FRESH`
-    is `asleep` for idle, since the loop writes the sleep record just after it; any other beat is
-    `silent`. `control` is None when the store's control cannot be read.
+    A start accepted after the latest beat and the latest sleep is `starting` until a beat newer
+    than it arrives, and `late` once `START_LATE` has passed. Otherwise a beat newer than
+    `BEAT_FRESH` that did not stop is `working` when there is no sleep record or the loop that
+    wrote it started after the sleep: the loop clears the sleep when it starts, so a beat beside
+    a sleep from a loop that began earlier is the beat timer's last write while the machine powers
+    off. With no `working`, a sleep record is `asleep`. With no sleep record, a beat that stopped
+    for idle and is newer than `BEAT_FRESH` is `asleep` for idle, since the loop writes the sleep
+    record just after it; any other beat is `silent`. `control` is None when the store's control
+    cannot be read.
     """
     shown = record is not None and record.alert is not None and not record.alert.silent
     alert = _alert(record) if record is not None and shown else None
-    if record is None or (record.sleep is None and record.beat is None):
+    beat = None if record is None else record.beat
+    sleep = None if record is None else record.sleep
+    if start is not None and _pending(start, beat, sleep):
+        return WorkerStatus(
+            state=WorkerState.STARTING,
+            since=start.requested_at,
+            late=now - start.requested_at > START_LATE,
+            alert=alert,
+        )
+    if record is None or (sleep is None and beat is None):
         return WorkerStatus(state=WorkerState.NONE, alert=alert)
-    beat, sleep = record.beat, record.sleep
     fresh = beat is not None and now - beat.at < BEAT_FRESH
     live = beat is not None and fresh and beat.stopped is None
-    if beat is not None and live and (sleep is None or beat.at > sleep.slept_at):
+    if beat is not None and live and (sleep is None or beat.started_at > sleep.slept_at):
         return WorkerStatus(
             state=WorkerState.WORKING, since=beat.started_at, step=beat.step, alert=alert
         )
@@ -114,6 +136,13 @@ def worker_status(
             state=WorkerState.ASLEEP, since=beat.at, reason=SleepReason.IDLE, alert=alert
         )
     return WorkerStatus(state=WorkerState.SILENT, last_seen=beat.at, alert=alert)
+
+
+def _pending(start: StartRequest, beat: Beat | None, sleep: Sleep | None) -> bool:
+    """Whether nothing the loop wrote is newer than the start."""
+    return (beat is None or beat.at < start.requested_at) and (
+        sleep is None or sleep.slept_at < start.requested_at
+    )
 
 
 def _alert(record: LifecycleRecord) -> WorkerAlert:

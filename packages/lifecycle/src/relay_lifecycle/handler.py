@@ -1,7 +1,8 @@
 """The Lambda entry point: start the worker machine when the store has work.
 
 Run by a five-minute schedule with {"source": "schedule"} and by the API with {"source": "api"}.
-It reads the store and never writes it, except the owner alert in the lifecycle record.
+It reads the store and never writes it, except the owner alert in the lifecycle record and the time
+of an accepted start.
 """
 
 import json
@@ -51,6 +52,7 @@ LIMIT_PARAMETER = "RELAY_MONTH_LIMIT_PARAMETER"
 TOPIC = "RELAY_TOPIC_ARN"
 SOURCES = ("schedule", "api")
 STORE_SECONDS = 12.0
+NOTE_SECONDS = 3.0
 HOLD_BACK_SECONDS = 8.0
 MIN_STORE_SECONDS = 2.0
 FAILURES = (StoreError, ValueError, OSError, BotoCoreError)
@@ -145,6 +147,8 @@ def _tick(
             problems.append(error)
             result = Started("tick_deadline", True)
         refusal, started = result.error, result.error is None
+        if started:
+            _note_start(store, now)
         if started and trust == "ok":
             notice = decision.started
         elif not started and not result.settles and trust == "ok":
@@ -170,6 +174,21 @@ def _tick(
     if problems:
         raise problems[0]
     return facts
+
+
+def _note_start(store: Store, now: datetime) -> None:
+    """Record the accepted start for the dashboard. It runs inside the time the alert does not
+    need, and a failure is one line in the log: the start and its alert never wait on it."""
+    left = remaining()
+    spare = None if left is None else left - HOLD_BACK_SECONDS
+    if spare is not None and spare < 1.0:
+        LOG.warning("start: too little time was left to record it")
+        return
+    try:
+        with tick_budget(NOTE_SECONDS if spare is None else min(NOTE_SECONDS, spare)):
+            store.lifecycle.start_requested(now)
+    except (*FAILURES, TickDeadlineError) as error:
+        _log_problem("start record", error)
 
 
 def _before_tell(

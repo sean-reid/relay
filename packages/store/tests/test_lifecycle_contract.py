@@ -161,3 +161,36 @@ def test_five_hundred_parked_runs_with_the_longest_ids_fit_the_item(
     assert slept.sleep is not None
     assert {len(parked.run_id) for parked in slept.sleep.parked} == {64}
     assert lifecycle.read() == slept
+
+
+def test_a_store_with_no_start_requested_reads_none(lifecycle: LifecycleRecords) -> None:
+    assert lifecycle.requested_start() is None
+
+
+def test_a_start_request_is_read_back_and_replaced_by_the_next(
+    lifecycle: LifecycleRecords,
+) -> None:
+    lifecycle.start_requested(at(100))
+    found = lifecycle.requested_start()
+    assert found is not None
+    assert found.requested_at == at(100)
+    lifecycle.start_requested(at(400))
+    found = lifecycle.requested_start()
+    assert found is not None
+    assert found.requested_at == at(400)
+
+
+def test_a_start_request_and_the_lifecycle_record_leave_each_other_alone(
+    records: Records, lifecycle: LifecycleRecords
+) -> None:
+    assert lifecycle.read() is None
+    lifecycle.start_requested(at(50))
+    assert lifecycle.read() is None
+    slept = lifecycle.sleep(sleep_of(100), at(100))
+    lifecycle.woke(at(130))
+    found = lifecycle.requested_start()
+    assert found is not None
+    assert found.requested_at == at(50)
+    assert slept.version == 0
+    delete(records)
+    assert lifecycle.requested_start() == found

@@ -23,12 +23,13 @@ from relay_domain.lifecycle import (
     Why,
     still_parked,
 )
+from relay_domain.start_request import START_LATE
 from relay_domain.work import Due
 from relay_store.work_view import StoreViews
 
 START_AHEAD: Final = timedelta(minutes=4)
 PARK_CAP: Final = timedelta(hours=1)
-RUNNING_FOR: Final = timedelta(minutes=20)
+RUNNING_FOR: Final = START_LATE
 BEAT_WITHIN: Final = timedelta(minutes=10)
 REFUSED: Final = "manifest_refused:"
 REFUSED_NAMED: Final = 5

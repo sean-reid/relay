@@ -41,6 +41,7 @@
     },
     "WorkerState": {
       "enum": [
+        "starting",
         "working",
         "asleep",
         "silent",
@@ -51,7 +52,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "The worker's state, and only the facts that state has.\n\n`working` has `since` and may have `step`. `asleep` has `since` and `reason`, and `wake_at`\nwhen the loop named one. `silent` has `last_seen`. `none` has nothing. Any state may carry\nthe `alert` the record holds.",
+  "description": "The worker's state, and only the facts that state has.\n\n`starting` has `since`, the time EC2 accepted the start, and `late`, whether the function\nwould count the start as failed by now. `working` has `since` and may have `step`. `asleep`\nhas `since` and `reason`, and `wake_at` when the loop named one. `silent` has `last_seen`.\n`none` has nothing. Any state may carry the `alert` the record holds. `late` is left out of\nthe answer for every state but `starting`.",
   "properties": {
     "alert": {
       "anyOf": [
@@ -76,6 +77,18 @@
       ],
       "default": null,
       "title": "Last Seen"
+    },
+    "late": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Late"
     },
     "reason": {
       "anyOf": [
