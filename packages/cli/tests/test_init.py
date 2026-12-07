@@ -695,6 +695,11 @@ def test_feedback_shows_output_is_written_only_when_the_spec_sets_it(
     written = {c["id"]: c for c in json.loads((out / "acceptance.json").read_text())["checks"]}
     assert "feedback_shows_output" not in written["held"]
     assert written["shown"]["feedback_shows_output"] is True
+    assert prepare(out, origin.root).ready
+    page = CliRunner().invoke(app, ["review", str(out), "--repo", str(origin.root)]).output
+    assert page.count("feedback shows the worker matched output") == 1
+    _, _, after = page.partition("check shown ")
+    assert "feedback shows the worker matched output" in after
 
 
 def test_a_task_of_only_regression_guards_is_refused_by_init_and_by_prepare(
