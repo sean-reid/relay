@@ -237,7 +237,7 @@ def test_init_refuses_a_task_budget_that_cannot_pay_for_one_request(
     assert result.problems == []
 
 
-def test_init_refuses_an_escalation_pool_that_cannot_pay_for_one_request(
+def test_init_refuses_an_escalated_task_budget_that_cannot_pay_for_one_request(
     origin: Repo, tmp_path: Path
 ) -> None:
     _out, result = run_init(
@@ -249,10 +249,9 @@ def test_init_refuses_an_escalation_pool_that_cannot_pay_for_one_request(
         escalation_pool_usd="0.69",
     )
     assert not result.written
-    assert any(
-        "budget.escalation_model_usd is 0.69" in problem and "it must be at least 0.70" in problem
-        for problem in result.problems
-    ), result.problems
+    (problem,) = result.problems
+    assert problem.startswith("execution.escalation.task_budget_usd is 0.69")
+    assert "it must be at least 0.70" in problem
 
 
 def test_small_tier_tasks_at_one_dollar_with_a_standard_pool_are_funded(

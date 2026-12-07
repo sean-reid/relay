@@ -49,58 +49,25 @@ def funding_problems(
     catalog: PriceCatalog | None = None,
     routes: Mapping[str, Route] = DEFAULT_ROUTES,
 ) -> list[str]:
-    """Each budget that cannot pay for one request on the route it funds, with the least it
-    must be. A route this release does not know is not checked."""
+    """Each task budget that cannot pay for one request on the route it funds, with the least it
+    must be. The manifest already holds the run's budget and the escalation pool to at least one
+    task's. A route this release does not know is not checked."""
     catalog = catalog or load_catalog()
     problems: list[str] = []
-    firsts: list[tuple[int, str]] = []
     for task in manifest.tasks:
         policy = str(task.route_policy)
         least = first_request_nanos(policy, catalog, routes)
-        if least is None:
-            continue
-        firsts.append((least, policy))
-        if to_nanos(task.model_budget_usd) < least:
+        if least is not None and to_nanos(task.model_budget_usd) < least:
             name = f"task {task.id} model_budget_usd"
             problems.append(_short(name, task.model_budget_usd, policy, least))
-    problems += _escalation_problems(manifest, catalog, routes)
-    if firsts:
-        problems += _run_problems(manifest, *min(firsts))
-    return problems
-
-
-def _escalation_problems(
-    manifest: RunManifest, catalog: PriceCatalog, routes: Mapping[str, Route]
-) -> list[str]:
     escalation = manifest.execution.escalation
     if escalation is None:
-        return []
+        return problems
     target = str(escalation.to)
     if not any(can_escalate(str(task.route_policy), target) for task in manifest.tasks):
-        return []
+        return problems
     least = first_request_nanos(target, catalog, routes)
-    if least is None:
-        return []
-    problems = []
-    if to_nanos(escalation.task_budget_usd) < least:
+    if least is not None and to_nanos(escalation.task_budget_usd) < least:
         name = "execution.escalation.task_budget_usd"
         problems.append(_short(name, escalation.task_budget_usd, target, least))
-    pool = manifest.budget.escalation_model_usd
-    if pool is not None and to_nanos(pool) < least:
-        problems.append(_short("budget.escalation_model_usd", pool, target, least))
     return problems
-
-
-def _run_problems(manifest: RunManifest, least: int, policy: str) -> list[str]:
-    budget = manifest.budget
-    left = budget.model_usd - budget.verification_model_reserve_usd
-    if to_nanos(left) >= least:
-        return []
-    shown = format_usd(from_nanos(least))
-    needed = format_usd(budget.verification_model_reserve_usd + from_nanos(least))
-    return [
-        f"budget.model_usd is {budget.model_usd}, which leaves {left} after its "
-        f"{budget.verification_model_reserve_usd} verification reserve, under the {shown} "
-        f"the cheapest task's first request reserves on {policy}; "
-        f"budget.model_usd must be at least {needed}"
-    ]

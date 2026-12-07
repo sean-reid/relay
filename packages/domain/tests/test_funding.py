@@ -94,44 +94,19 @@ def test_an_escalated_task_budget_is_held_to_the_route_it_escalates_to(
     assert TOP_CODE in problem
 
 
-def test_the_escalation_pool_is_held_to_the_route_it_escalates_to(
+def test_the_manifest_holds_the_pool_and_the_run_budget_to_the_task_budgets(
     run_data: dict[str, Any],
 ) -> None:
-    least = least_usd(TOP_CODE)
-    at = _escalating(run_data)
-    at["execution"]["escalation"]["task_budget_usd"] = _money(least)
-    at["budget"]["escalation_model_usd"] = _money(least)
-    assert _problems(at) == []
-    under = deepcopy(at)
-    under["execution"]["escalation"]["task_budget_usd"] = _money(least - NANO)
-    under["budget"]["escalation_model_usd"] = _money(least - NANO)
-    problems = _problems(under)
-    assert [problem.split(" is ")[0] for problem in problems] == [
-        "execution.escalation.task_budget_usd",
-        "budget.escalation_model_usd",
-    ]
-    assert all(f"it must be at least {format_usd(least)}" in problem for problem in problems)
-
-
-def test_the_run_budget_less_its_reserve_is_held_to_the_cheapest_first_request(
-    run_data: dict[str, Any],
-) -> None:
-    least = least_usd(GROUNDED_WRITING)
-    reserve = Decimal("2.00")
-    at = deepcopy(run_data)
-    _task(at, "rust-implementation")["model_budget_usd"] = "0.35"
-    _task(at, "lean-proof")["model_budget_usd"] = "0.35"
-    _task(at, "documentation")["model_budget_usd"] = _money(least)
-    at["budget"]["model_usd"] = _money(reserve + Decimal("0.35") * 2 + least)
-    assert _problems(at) == []
-    under = deepcopy(at)
-    for task in under["tasks"]:
-        task["model_budget_usd"] = "0.01"
-    under["budget"]["model_usd"] = _money(reserve + least - NANO)
-    problem = _problems(under)[-1]
-    assert problem.startswith(f"budget.model_usd is {under['budget']['model_usd']}")
-    assert f"budget.model_usd must be at least {format_usd(reserve + least)}" in problem
-    assert GROUNDED_WRITING in problem
+    pool = _escalating(run_data)
+    pool["budget"]["escalation_model_usd"] = _money(Decimal("12.00") - NANO)
+    with pytest.raises(ValueError, match="smaller than the budget of one escalated task"):
+        RunManifest.model_validate(pool)
+    run = deepcopy(run_data)
+    tasks = sum(Decimal(task["model_budget_usd"]) for task in run["tasks"])
+    reserve = Decimal(run["budget"]["verification_model_reserve_usd"])
+    run["budget"]["model_usd"] = _money(tasks + reserve - NANO)
+    with pytest.raises(ValueError, match="exceed the run model budget"):
+        RunManifest.model_validate(run)
 
 
 def test_a_route_this_release_does_not_know_is_not_checked(run_data: dict[str, Any]) -> None:

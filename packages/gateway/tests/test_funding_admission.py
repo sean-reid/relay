@@ -75,6 +75,6 @@ def test_the_escalation_budgets_are_admitted_at_the_least_and_refused_under_it()
     assert funding_problems(at) == []
     _admit(at, rung=1)
     under = _manifest(Decimal("1.00"), least - NANO)
-    assert len(funding_problems(under)) == 2
+    assert len(funding_problems(under)) == 1
     with pytest.raises(InsufficientFundsError):
         _admit(under, rung=1)
