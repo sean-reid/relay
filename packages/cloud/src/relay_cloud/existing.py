@@ -200,11 +200,7 @@ def refuse_if_not_ours(
             "names collide."
         )
     held = recorded(state) if state is not None else set()
-    unrecorded = [
-        label
-        for kind, key, label in found.owned()
-        if (kind, key) not in held and (state is not None or kind in SEVERAL)
-    ]
+    unrecorded = [label for kind, key, label in found.owned() if (kind, key) not in held]
     if unrecorded:
         many = len(unrecorded) > 1
         it = "them" if many else "it"

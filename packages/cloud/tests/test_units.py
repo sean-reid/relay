@@ -129,8 +129,9 @@ def test_settings_for_another_prefix_or_account_are_not_proof() -> None:
         existing.refuse_if_not_ours(found, made_here("other"), None, TARGET)
 
 
-def test_our_settings_cover_a_half_made_install_with_no_state_yet() -> None:
-    existing.refuse_if_not_ours(existing.Found(function="relay-api"), made_here(), None, TARGET)
+def test_our_settings_do_not_cover_a_function_with_no_state_to_record_it() -> None:
+    with pytest.raises(CloudError, match="the function relay-api is in the account"):
+        existing.refuse_if_not_ours(existing.Found(function="relay-api"), made_here(), None, TARGET)
 
 
 def state_with(*pairs: tuple[str, str, str]) -> str:
@@ -790,12 +791,15 @@ def test_a_second_user_pool_the_state_does_not_hold_is_named_and_not_called_rela
     )
 
 
-def test_with_no_state_yet_a_pool_stops_the_run_but_a_function_is_left_to_its_name_clash() -> None:
-    with pytest.raises(CloudError, match="the HTTP API relay-api"):
-        existing.refuse_if_not_ours(
-            existing.Found(apis={"a1": "relay-api"}), made_here(), None, TARGET
-        )
-    existing.refuse_if_not_ours(existing.Found(function="relay-api"), made_here(), None, TARGET)
+def test_with_no_state_yet_every_kind_found_stops_the_run() -> None:
+    for found in (
+        existing.Found(apis={"a1": "relay-api"}),
+        existing.Found(table="relay-main"),
+        existing.Found(role="relay-api"),
+    ):
+        with pytest.raises(CloudError, match="does not record it"):
+            existing.refuse_if_not_ours(found, made_here(), None, TARGET)
+    existing.refuse_if_not_ours(existing.Found(), made_here(), None, TARGET)
 
 
 def test_a_pool_that_is_not_ours_is_refused_as_a_name_in_use() -> None:

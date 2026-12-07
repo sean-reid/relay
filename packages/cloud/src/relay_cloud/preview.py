@@ -70,7 +70,7 @@ def finish_bootstrap(run: Run, previewed: Plan, left: list[str]) -> None:
     variables = run.write_json("bootstrap.tfvars.json", run.bootstrap_variables())
     out = run.layout.root / "bootstrap.tfplan"
     shown = runner.plan(variables, out, lock=True, what="planning the state bucket again")
-    plans.require_same(previewed, plans.summarize(shown))
+    plans.require_same(previewed, plans.summarize(shown), cleared=left)
     runner.apply(out, what="finishing the state bucket")
 
 

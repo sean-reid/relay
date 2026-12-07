@@ -92,7 +92,25 @@ def differences(preview: Plan, real: Plan) -> list[str]:
     return lines
 
 
-def require_same(preview: Plan, real: Plan) -> None:
+def _after_a_clear(error: CloudError, cleared: list[str]) -> CloudError:
+    """A refusal that comes after the half-made marks were cleared must not say nothing changed."""
+    said = str(error).replace(" I changed nothing.", "")
+    return CloudError(
+        f"{said} I had already cleared the half-made mark on {', '.join(cleared)} in the state, "
+        "which changes nothing in AWS, so the next run shows it again."
+    )
+
+
+def require_same(preview: Plan, real: Plan, *, cleared: list[str] | None = None) -> None:
+    try:
+        _require_same(preview, real)
+    except CloudError as error:
+        if not cleared:
+            raise
+        raise _after_a_clear(error, cleared) from None
+
+
+def _require_same(preview: Plan, real: Plan) -> None:
     refuse_removals(real)
     lines = differences(preview, real)
     if lines:

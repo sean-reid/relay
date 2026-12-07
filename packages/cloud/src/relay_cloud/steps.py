@@ -76,11 +76,15 @@ def _stop(run: Run, step: str) -> None:
         run.stand_in.reached(step)
 
 
-def _create_bucket(run: Run, saved: Path | None, previewed: Plan, left: list[str]) -> None:
-    say("Creating the state bucket." if saved else "Finishing the state bucket.")
+def _settle_bucket(run: Run, saved: Path | None, previewed: Plan, left: list[str]) -> None:
+    """Makes or finishes the state bucket when there is anything to do, and always makes the
+    private files private and checks that the bucket is there and safe, so a run that resumes
+    with nothing left to plan still does."""
     if saved is None:
+        say("Finishing the state bucket.")
         preview.finish_bootstrap(run, previewed, left)
-    else:
+    elif not previewed.empty:
+        say("Creating the state bucket.")
         preview.apply_bootstrap(run, saved)
     run.layout.harden()
     state = bucket.inspect(run.connection.client("s3"), run.bucket, run.account)
@@ -112,7 +116,7 @@ def _apply_platform(
     variables = run.write_json("platform.tfvars.json", run.platform_variables(artifact))
     out = run.layout.root / "platform.tfplan"
     shown = runner.plan(variables, out, lock=True, what="planning the install")
-    plans.require_same(previewed, plans.summarize(shown))
+    plans.require_same(previewed, plans.summarize(shown), cleared=left)
     if not previewed.empty:
         say("Applying the plan.")
         runner.apply(out, what="applying the plan")
@@ -317,8 +321,8 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         say("You didn't type yes, so I changed nothing.")
         return 1
     _recheck(run)
-    if bucket_plan is not None and (not bucket_plan.empty or bucket_left):
-        _create_bucket(run, saved, bucket_plan, bucket_left)
+    if bucket_plan is not None:
+        _settle_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")
     _recheck(run)
     outputs = (
