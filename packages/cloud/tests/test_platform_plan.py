@@ -22,7 +22,7 @@ from stand_in_world import ACCOUNT, Moto, require_programs
 
 pytestmark = pytest.mark.tofu
 
-BASE = os.environ.get("RELAY_PLAN_BASE", "origin/main")
+BASE = os.environ.get("RELAY_PLAN_BASE", "abba392d46eb863c4588657a5e827b3b53d823ca")
 RELEASE = "0123456789abcdef0123456789abcdef01234567"
 
 
