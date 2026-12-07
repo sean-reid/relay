@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from relay_cloud import prices
+from relay_cloud.beat import WAIT_SECONDS
 from relay_cloud.plans import Plan
 from relay_cloud.provider_key import PARAMETER
 from relay_cloud.release import REPOSITORY
@@ -75,8 +76,8 @@ def lines(facts: WorkerFacts) -> list[str]:
         )
     if not facts.kept:
         out.append(
-            "  I do not wait for its first boot, which installs relay on the machine. "
-            "At the end I say how to read its boot log."
+            f"  After the apply I wait for its first beat, for up to {WAIT_SECONDS // 60} "
+            "minutes. Ctrl-C then is safe; run me again to look again."
         )
     return out
 

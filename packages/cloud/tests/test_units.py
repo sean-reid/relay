@@ -405,16 +405,34 @@ def test_an_update_is_compared_by_the_values_it_would_set_but_not_the_package_lo
         plans.require_same(plan(**base), plan(**{**same, "memory_size": 1024}))
 
 
-def test_a_change_to_the_api_functions_settings_is_not_made_without_a_republish() -> None:
-    api = plans.summarize(
-        {"resource_changes": [_entry("aws_lambda_function.api", "aws_lambda_function", ["update"])]}
+def _api_update(before: dict[str, object], after: dict[str, object]) -> plans.Plan:
+    entry = _entry(
+        "aws_lambda_function.api",
+        "aws_lambda_function",
+        ["update"],
+        before=before,
+        after=after,
     )
-    with pytest.raises(CloudError, match=r"deploy_api\.py --republish"):
+    return plans.summarize({"resource_changes": [entry]})
+
+
+def test_a_changed_environment_of_the_api_function_goes_live_by_a_republish() -> None:
+    api = _api_update({"environment": [{"a": "1"}]}, {"environment": [{"a": "2"}]})
+    plans.refuse_unpublished(api)
+    assert plans.goes_live_by_republish(api)
+
+
+def test_any_other_change_to_the_api_function_is_not_made_by_this_command() -> None:
+    api = _api_update(
+        {"memory_size": 128, "environment": []}, {"memory_size": 256, "environment": []}
+    )
+    with pytest.raises(CloudError, match=r"memory_size.*deploy_api\.py --republish"):
         plans.refuse_unpublished(api)
     other = plans.summarize(
         {"resource_changes": [_entry("aws_s3_bucket.dashboard", "b", ["update"])]}
     )
     plans.refuse_unpublished(other)
+    assert not plans.goes_live_by_republish(other)
 
 
 class _Pages:

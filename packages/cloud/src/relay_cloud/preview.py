@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from relay_cloud import build, dashboard, login, plans, states, tofu
+from relay_cloud import build, dashboard, login, plans, republish, states, tofu
 from relay_cloud.bucket import BucketState
 from relay_cloud.plans import Plan
 from relay_cloud.run import Run
@@ -133,6 +133,7 @@ class Existing:
     user_missing: bool
     dashboard_puts: int
     invalidate: bool
+    api_stale: bool = False
 
 
 def inspect_existing(run: Run, dist: Path) -> Existing | None:
@@ -161,4 +162,5 @@ def inspect_existing(run: Run, dist: Path) -> Existing | None:
             outputs["dashboard_distribution_id"]["value"],
             run.account,
         )
-    return Existing(outputs, missing, puts, pending)
+    function = outputs["api_function_name"]["value"]
+    return Existing(outputs, missing, puts, pending, republish.pending(run.connection, function))

@@ -1,11 +1,12 @@
-"""The worker's part of `up`: which machine to ask for, and the key."""
+"""The worker's part of `up`: which machine to ask for, the key, and the wait for its first beat."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
-from relay_cloud import limits, provider_key, release
+from relay_cloud import beat, limits, provider_key, release, republish
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.prices import DATA_VOLUME_GB, INSTANCE_TYPE, Worker
@@ -75,19 +76,6 @@ def say_kept(chosen: Chosen) -> None:
         )
 
 
-def first_boot_note(run: Run, instance: str) -> list[str]:
-    """What to say about a first boot that is not watched."""
-    profile = f" --profile {run.connection.profile}" if run.connection.profile else ""
-    return [
-        f"Worker: the machine {instance} is installing relay on its first boot, which I do not "
-        "watch. If that setup fails, the machine powers itself off 45 minutes after it starts. "
-        "Once you have fixed the cause, start the machine and the setup runs again by itself. "
-        "To read the setup's output:",
-        f"  aws ec2 get-console-output --instance-id {instance} --latest --output text{profile} "
-        f"--region {run.region}",
-    ]
-
-
 def store_key(run: Run, secret: provider_key.Secret | None, *, replace: bool) -> None:
     if secret is not None:
         say("Storing the provider key.")
@@ -97,3 +85,53 @@ def store_key(run: Run, secret: provider_key.Secret | None, *, replace: bool) ->
                 "and did not store yours. To replace it, run me again with "
                 "--replace-provider-key."
             )
+
+
+def put_settings_live(run: Run, outputs: Mapping[str, Any]) -> None:
+    """Publishes the API function again when the live alias serves an older environment."""
+    function = outputs["api_function_name"]["value"]
+    if not republish.pending(run.connection, function):
+        return
+    say("Putting the API's new settings live.")
+    url = None if run.stand_in else f"{outputs['api_url']['value'].rstrip('/')}/health"
+    say(f"  {republish.run(run.connection, run.root, function, url)}")
+
+
+def wait_for_beat(run: Run, outputs: Mapping[str, Any]) -> bool:
+    """False when the owner pressed Ctrl-C while waiting."""
+    instance = outputs.get("worker_instance_id", {}).get("value")
+    if not instance:
+        return True
+    table = outputs["table_name"]["value"]
+    seen = beat.look(run.connection, table, instance)
+    if seen.beat is not None and (seen.beaten or seen.state in beat.GONE):
+        say(f"Worker: it last beat at {seen.beat:%Y-%m-%d %H:%M} UTC, and is {seen.state}.")
+        return True
+    stand_in = run.stand_in
+    seconds = stand_in.beat_wait_seconds if stand_in and stand_in.beat_wait_seconds else None
+    poll = stand_in.beat_poll_seconds if stand_in and stand_in.beat_poll_seconds else None
+    if seen.state not in beat.GONE:
+        say(
+            f"Waiting for the worker's first beat, for up to {int((seconds or beat.WAIT_SECONDS) // 60)} "
+            "minutes. The machine is installing relay on its first boot; the loop beats once a "
+            "minute when it is running. Ctrl-C is safe: nothing is undone, and when you run me "
+            "again I look at the machine again."
+        )
+    try:
+        at = beat.wait(
+            run.connection,
+            table,
+            instance,
+            lambda line: say(line),
+            volume_id=outputs.get("worker_data_volume_id", {}).get("value"),
+            seconds=seconds or beat.WAIT_SECONDS,
+            poll=poll or beat.POLL_SECONDS,
+        )
+    except KeyboardInterrupt:
+        say(
+            "Stopped waiting. The machine keeps starting up. Run me again to look at it again; "
+            "it takes a moment when nothing has changed."
+        )
+        return False
+    say(f"Worker: the first beat came at {at:%Y-%m-%d %H:%M} UTC. It is running.")
+    return True

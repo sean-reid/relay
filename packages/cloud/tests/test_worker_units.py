@@ -2,7 +2,9 @@
 answers as GitHub does, never against a fake of our own code."""
 
 import subprocess
+import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -10,7 +12,7 @@ from botocore.exceptions import ClientError
 from github_stand_in import GitHub
 
 from aws_sandbox import REGION, Sandbox
-from relay_cloud import limits, provider_key, release, steps, worker_screen
+from relay_cloud import beat, limits, provider_key, release, steps, worker_screen
 from relay_cloud.aws import Connection
 from relay_cloud.checkout import find
 from relay_cloud.errors import CloudError
@@ -18,6 +20,9 @@ from relay_cloud.plans import summarize
 from relay_cloud.prices import Worker
 from relay_cloud.screen import Facts, render
 from relay_cloud.standin import StandIn
+from relay_domain.lifecycle import Beat
+from relay_store.dynamo import DynamoRecords
+from relay_store.dynamo_lifecycle import DynamoLifecycle
 from stand_in_world import Moto
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -224,6 +229,89 @@ def test_the_variable_that_holds_the_key_is_not_passed_to_any_child_process() ->
     environ = {"MY_KEY": KEY, "PATH": "/usr/bin"}
     assert steps.without_variable(environ, "MY_KEY") == {"PATH": "/usr/bin"}
     assert steps.without_variable(environ, None) == environ
+
+
+def beating_table(moto: Moto) -> tuple[str, Any]:
+    dynamodb = moto.client("dynamodb")
+    dynamodb.create_table(
+        TableName="relay-main",
+        BillingMode="PAY_PER_REQUEST",
+        AttributeDefinitions=[
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+        ],
+        KeySchema=[
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+    )
+    return "relay-main", dynamodb
+
+
+def write_beat(dynamodb: Any, table: str, at: datetime) -> None:
+    store = DynamoLifecycle(DynamoRecords(table, dynamodb))
+    store.beat(Beat(at=at, host="i-0123456789abcdef0", started_at=at, cycle=0))
+
+
+def machine(moto: Moto) -> str:
+    ec2 = moto.client("ec2")
+    image = ec2.describe_images()["Images"][0]["ImageId"]
+    made = ec2.run_instances(ImageId=image, InstanceType="t4g.large", MinCount=1, MaxCount=1)
+    return str(made["Instances"][0]["InstanceId"])
+
+
+def test_the_wait_ends_at_the_first_beat_written_after_the_machine_started(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    table, dynamodb = beating_table(moto)
+    instance = machine(moto)
+    lines: list[str] = []
+    started = datetime.now(UTC)
+    write_beat(dynamodb, table, started - timedelta(days=1))
+    sleeps = 0
+
+    def sleep(_seconds: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps == 2:
+            write_beat(dynamodb, table, datetime.now(UTC))
+
+    at = beat.wait(connection(moto), table, instance, lines.append, seconds=60, poll=0, sleep=sleep)
+    assert at > started
+    assert sleeps == 2
+    assert any("running; no beat yet" in line for line in lines)
+
+
+def test_a_machine_that_stopped_without_ever_beating_is_a_failed_first_boot(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    table, _ = beating_table(moto)
+    instance = machine(moto)
+    moto.client("ec2").stop_instances(InstanceIds=[instance])
+    with pytest.raises(CloudError) as raised:
+        beat.wait(connection(moto), table, instance, print, seconds=60, poll=0)
+    text = str(raised.value)
+    assert f"{instance} is stopped and has never beaten" in text
+    assert "powers the machine off 45 minutes after it starts" in text
+    assert f"aws ec2 get-console-output --instance-id {instance} --latest" in text
+    assert "--profile stand-in --region us-west-2" in text
+    assert "Do not submit work" in text
+
+
+def test_a_running_machine_that_stays_silent_is_reported_when_the_wait_ends(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    table, _ = beating_table(moto)
+    instance = machine(moto)
+    started = time.monotonic()
+    with pytest.raises(CloudError, match="running but has not beaten in 0 minutes") as raised:
+        beat.wait(connection(moto), table, instance, print, seconds=1, poll=0.2)
+    assert time.monotonic() - started < 10
+    assert "aws ssm start-session" in str(raised.value)
+    assert "journalctl -u relay-fetch-secrets -u relay-worker -u relay-beat" in str(raised.value)
 
 
 def facts(region: str, kept: bool = False, key: str = worker_screen.KEY_STORE) -> Facts:
