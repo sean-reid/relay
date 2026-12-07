@@ -664,6 +664,9 @@ def test_a_cache_behind_the_bucket_is_pending_and_one_after_it_is_not() -> None:
     assert check(invalidations(), uploads, "b", "D", "1") is True
     assert check(invalidations(earlier), uploads, "b", "D", "1") is True
     assert check(invalidations(earlier, later), uploads, "b", "D", "1") is False
+    just_before = now - timedelta(milliseconds=467)
+    assert check(invalidations(just_before), uploads, "b", "D", "1") is False
+    assert check(invalidations(now - timedelta(seconds=11)), uploads, "b", "D", "1") is True
 
 
 def test_a_provider_the_scan_did_not_pin_stops_the_run_whatever_its_attribute_order(

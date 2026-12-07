@@ -1,11 +1,14 @@
 """Whether the dashboard's CloudFront cache is behind its bucket."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud.errors import CloudError
+
+# S3 and CloudFront keep their own clocks, and S3 gives whole seconds.
+CLOCK_SLACK = timedelta(seconds=10)
 
 
 def _newest_upload(s3: Any, bucket: str, account: str) -> datetime | None:
@@ -48,4 +51,4 @@ def invalidation_pending(
         ) from None
     if uploaded is None:
         return False
-    return invalidated is None or uploaded > invalidated
+    return invalidated is None or uploaded - invalidated > CLOCK_SLACK
