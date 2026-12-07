@@ -36,7 +36,7 @@ def test_without_a_terminal_it_shows_the_plan_and_stops_before_any_change(
     done = run_without_terminal(sandbox, ARGS)
     assert done.code == 1
     assert "no terminal to type yes in" in done.output
-    assert "Nothing has been changed so far." in done.output
+    assert "Nothing has been changed in AWS so far." in done.output
     assert "0 to delete" in done.output
     assert "Traceback" not in done.output
     untouched(moto)
