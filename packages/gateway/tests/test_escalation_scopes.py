@@ -2,6 +2,8 @@
 
 import pytest
 
+from relay_domain.cost import reservation_nanos
+from relay_domain.pricing import PriceCatalog
 from relay_gateway.admission import (
     Admitter,
     AttemptBinding,
@@ -11,9 +13,7 @@ from relay_gateway.admission import (
     run_scope,
     task_scope,
 )
-from relay_gateway.cost import reservation_nanos
 from relay_gateway.ledger import InsufficientFundsError, MemoryLedger
-from relay_gateway.pricing import PriceCatalog
 
 TASKS = ("api", "cli", "guide")
 POOL = 25_000_000_000

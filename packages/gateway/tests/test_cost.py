@@ -3,9 +3,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from relay_gateway.cost import RequestTooLargeError, reservation_nanos, settled_nanos
-from relay_gateway.pricing import ModelPrice, PriceCatalog, UnknownModelError
-from relay_gateway.usage import UnpricedUsageError, Usage, final_stream_usage, normalize
+from relay_domain.cost import RequestTooLargeError, reservation_nanos, settled_nanos
+from relay_domain.pricing import ModelPrice, PriceCatalog, UnknownModelError
+from relay_domain.usage import UnpricedUsageError, Usage, final_stream_usage, normalize
 
 
 def _usage(**counts: int) -> Usage:

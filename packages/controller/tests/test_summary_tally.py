@@ -263,7 +263,8 @@ def shaped(tasks: int) -> tuple[Callable[..., None], Callable[..., None], Script
         ]
         run["tasks"] = [*run["tasks"][:2], *made]
         for task in run["tasks"]:
-            task["model_budget_usd"] = "0.10"
+            task["model_budget_usd"] = "0.35"
+        run["budget"] |= {"total_usd": "7.00", "model_usd": "5.50"}
 
     def acceptance(checks: dict[str, Any]) -> None:
         checks["checks"][0]["argv"] = [

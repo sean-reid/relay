@@ -2,9 +2,9 @@ from decimal import Decimal
 
 import pytest
 
-from relay_gateway.catalog import CURRENT, load_catalog
-from relay_gateway.cost import reservation_nanos, settled_nanos
-from relay_gateway.usage import UnpricedUsageError, Usage
+from relay_domain.catalog import CURRENT, load_catalog
+from relay_domain.cost import reservation_nanos, settled_nanos
+from relay_domain.usage import UnpricedUsageError, Usage
 
 
 def _usage(**counts: int) -> Usage:

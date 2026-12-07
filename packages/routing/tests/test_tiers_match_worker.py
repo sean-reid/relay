@@ -1,7 +1,6 @@
 import pytest
 
-from relay_domain.routes import CODE_TIERS, CodeTier
-from relay_worker.sdk_worker import DEFAULT_ROUTES
+from relay_domain.routes import CODE_TIERS, DEFAULT_ROUTES, CodeTier
 
 FAMILY_OF = {
     "the smallest and cheapest model": "haiku",

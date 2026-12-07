@@ -20,15 +20,15 @@ from loop_harness import Machine
 from relay_controller.check_result import Executed, Fault, sandbox_failed_line
 from relay_controller.checks import LOCAL
 from relay_domain.acceptance import CheckOutcome
+from relay_domain.catalog import load_catalog
 from relay_domain.control import StoreControl
+from relay_domain.cost import reservation_nanos
 from relay_domain.money import to_nanos
+from relay_domain.routes import DEFAULT_ROUTES
 from relay_domain.states import RunState
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import reservation_nanos
 from relay_gateway.fake_provider import FakeUpstream
 from relay_store.local import LocalStore
 from relay_worker.month_hold import MONTH_ACTOR, held_for_month, least_request
-from relay_worker.sdk_worker import DEFAULT_ROUTES
 
 ONE_ATTEMPT = Decimal("0.0215")
 SANDBOX = Executed(

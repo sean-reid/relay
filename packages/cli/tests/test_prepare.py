@@ -464,3 +464,31 @@ def test_a_task_dearer_than_the_target_is_warned_with_the_true_reason(
     escalate(handoff, "12.00", to="small-code@1")
     mine = [w for w in prepare(handoff, repo.root).warnings if "will not escalate" in w]
     assert any("runs on standard-code@1, dearer than small-code@1" in w for w in mine)
+
+
+def test_prepare_refuses_a_task_budget_under_one_request_and_names_the_least(
+    repo: Repo, handoff: Path
+) -> None:
+    run = load_yaml((handoff / "run.yaml").read_text())
+    run["tasks"][0]["model_budget_usd"] = "0.349999999"
+    (handoff / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+    result = prepare(handoff, repo.root)
+    assert not result.ready
+    [problem] = result.problems
+    assert problem.startswith("task rust-implementation model_budget_usd is 0.349999999")
+    assert "standard-code@1" in problem
+    assert "it must be at least 0.35" in problem
+    run["tasks"][0]["model_budget_usd"] = "0.35"
+    (handoff / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+    assert prepare(handoff, repo.root).problems == []
+
+
+def test_prepare_refuses_an_escalation_task_budget_under_one_request(
+    repo: Repo, handoff: Path
+) -> None:
+    escalate(handoff, "6.00", task_budget_usd="0.699999999")
+    result = prepare(handoff, repo.root)
+    assert not result.ready
+    [problem] = result.problems
+    assert problem.startswith("execution.escalation.task_budget_usd is 0.699999999")
+    assert "it must be at least 0.70" in problem

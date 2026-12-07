@@ -22,15 +22,15 @@ from bundle_fixture import file_evidence, seam
 from relay_cli.main import app
 from relay_controller.container import DockerSandbox
 from relay_controller.container_start import start
+from relay_domain.catalog import load_catalog
 from relay_domain.control import Wanted
+from relay_domain.cost import settled_nanos
 from relay_domain.events import Actor, ActorKind
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import settled_nanos
+from relay_domain.usage import normalize
 from relay_gateway.fake_provider import USAGE, FakeUpstream
 from relay_gateway.serve import run_app
-from relay_gateway.usage import normalize
 from relay_store.local import LocalStore
 from relay_store.local_control import LocalControl
 from relay_worker.main import main
@@ -530,7 +530,7 @@ def test_a_limit_below_two_requests_ends_the_attempt_and_names_its_scope(
     fake, api_base = provider
     month = Decimal("0.022") if scope == "month" else Decimal("50")
     manifest = {"month": None, "run": small_run, "task": small_task}[scope]
-    run_id = submit_one(manifest=manifest)
+    run_id = submit_one(manifest=manifest, unfunded=scope != "month")
     record = work_run(
         *seam(store),
         run_id,

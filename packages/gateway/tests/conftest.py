@@ -1,6 +1,6 @@
 import pytest
 
-from relay_gateway.pricing import ModelPrice, PriceCatalog
+from relay_domain.pricing import ModelPrice, PriceCatalog
 
 MTOK = 1_000_000
 

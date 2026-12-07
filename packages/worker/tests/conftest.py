@@ -76,6 +76,7 @@ def submit_one(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
     def submit(
         acceptance: Callable[[dict[str, Any]], None] | None = None,
         manifest: Callable[[dict[str, Any]], None] | None = None,
+        unfunded: bool = False,
     ) -> str:
         def first_task(run: dict[str, Any]) -> None:
             run["tasks"] = run["tasks"][:1]
@@ -88,7 +89,9 @@ def submit_one(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
             if acceptance is not None:
                 acceptance(checks)
 
-        return submit_local_slice(repo, store, first_task, only_its_check, datetime.now(UTC))
+        return submit_local_slice(
+            repo, store, first_task, only_its_check, datetime.now(UTC), unfunded=unfunded
+        )
 
     return submit
 

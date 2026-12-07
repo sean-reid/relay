@@ -7,9 +7,9 @@ import pytest
 from loop_cycles import MIDMONTH, cycles, mid_machine
 from slice_support import init_repo, submit_local_slice
 
+from relay_domain.routes import DEFAULT_ROUTES
 from relay_gateway.fake_provider import FakeUpstream
 from relay_store.local import LocalStore
-from relay_worker.sdk_worker import DEFAULT_ROUTES
 
 
 def test_one_loop_keeps_two_tiers_apart_as_the_provider_saw_them(

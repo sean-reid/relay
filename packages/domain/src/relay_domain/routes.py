@@ -1,6 +1,11 @@
 """The route policies a handoff may name, the same ones the worker can route."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+
+from pydantic import Field
+
+from relay_domain.base import Contract
 
 STANDARD_CODE = "standard-code@1"
 GROUNDED_WRITING = "grounded-writing@1"
@@ -59,3 +64,33 @@ def escalation_refusal(policy: str, to: str) -> str | None:
 
 def can_escalate(policy: str, to: str) -> bool:
     return escalation_refusal(policy, to) is None
+
+
+STANDARD_MODEL = "claude-sonnet-5-5"
+SMALL_MODEL = "claude-haiku-5-5"
+TOP_MODEL = "claude-opus-5-5"
+
+
+class Route(Contract):
+    """Model, depth, and ceilings for one route policy."""
+
+    model: str = Field(min_length=1)
+    effort: str
+    max_output_tokens: int = Field(ge=1)
+    max_turns: int = Field(ge=1)
+
+
+STANDARD_ROUTE = Route(
+    model=STANDARD_MODEL, effort="medium", max_output_tokens=32_000, max_turns=60
+)
+GROUNDED_WRITING_ROUTE = Route(
+    model=STANDARD_MODEL, effort="medium", max_output_tokens=16_000, max_turns=60
+)
+SMALL_ROUTE = Route(model=SMALL_MODEL, effort="medium", max_output_tokens=16_000, max_turns=60)
+TOP_ROUTE = Route(model=TOP_MODEL, effort="high", max_output_tokens=32_000, max_turns=120)
+DEFAULT_ROUTES: Mapping[str, Route] = {
+    STANDARD_CODE: STANDARD_ROUTE,
+    GROUNDED_WRITING: GROUNDED_WRITING_ROUTE,
+    SMALL_CODE: SMALL_ROUTE,
+    TOP_CODE: TOP_ROUTE,
+}

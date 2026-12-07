@@ -9,9 +9,9 @@ import anthropic
 
 from relay_controller.holds import Hold
 from relay_controller.notices import Notice, Notifier
+from relay_domain.catalog import load_catalog
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
-from relay_gateway.catalog import load_catalog
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.runtime import AWAY, REFUSED
 from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT

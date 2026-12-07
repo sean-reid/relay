@@ -10,6 +10,7 @@ from relay_domain.base import Contract
 from relay_domain.evidence import Evidence as Evidence
 from relay_domain.questions import MAX_QUESTIONS, AskedQuestion, QuestionKind
 from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
+from relay_domain.routes import Route as Route
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -53,15 +54,6 @@ class ShownReport(Report):
     question of a kind not offered is dropped by the controller, never a reason to crash."""
 
     questions: tuple[ReportedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
-
-
-class Route(Contract):
-    """Model, depth, and ceilings for one route policy."""
-
-    model: str = Field(min_length=1)
-    effort: str
-    max_output_tokens: int = Field(ge=1)
-    max_turns: int = Field(ge=1)
 
 
 class AssignmentFile(Contract):

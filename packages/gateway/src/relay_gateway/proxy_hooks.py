@@ -10,8 +10,9 @@ from fastapi import HTTPException
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.proxy._types import UserAPIKeyAuth
 
+from relay_domain.cost import RequestTooLargeError
+from relay_domain.usage import UnpricedUsageError, merged_stream_usage, normalize
 from relay_gateway.admission import AttemptBinding, RefusedError
-from relay_gateway.cost import RequestTooLargeError
 from relay_gateway.ledger import InsufficientFundsError, LedgerError, RequestState
 from relay_gateway.proxy_auth import BINDING_KEY
 from relay_gateway.request_policy import (
@@ -23,7 +24,6 @@ from relay_gateway.request_policy import (
 )
 from relay_gateway.runtime import AWAY, REFUSED, current
 from relay_gateway.stream import StreamObserver
-from relay_gateway.usage import UnpricedUsageError, merged_stream_usage, normalize
 
 MESSAGES = "anthropic_messages"
 _MAX_OPEN_STREAMS = 1_000

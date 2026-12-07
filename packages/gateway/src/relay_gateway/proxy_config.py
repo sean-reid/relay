@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from relay_gateway.pricing import PriceCatalog
+from relay_domain.pricing import PriceCatalog
 
 PROVIDER_KEY_ENV = "RELAY_PROVIDER_API_KEY"
 

@@ -3,13 +3,16 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import yaml
 
+import relay_cli.prepare
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
 from relay_controller.local import _Session
@@ -65,8 +68,13 @@ def submit_slice_to(
     manifest: Callable[[dict[str, Any]], None] | None = None,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
     at: datetime = T0,
+    *,
+    unfunded: bool = False,
 ) -> str:
-    """Prepare and submit the local-slice handoff from a real checkout, optionally altered."""
+    """Prepare and submit the local-slice handoff from a real checkout, optionally altered.
+
+    `unfunded` skips prepare's check that a budget pays for one request on its route, for the
+    tests of what the gateway does with a budget that does not."""
     directory = repo.root / ".relay" / "handoffs" / "slice"
     directory.mkdir(parents=True)
     run = yaml.safe_load((SLICE / "run.yaml").read_text())
@@ -82,7 +90,9 @@ def submit_slice_to(
     (directory / "context.json").write_text('{"schema_version": "1.0", "tasks": {}}')
     decision = {"id": "wording", "summary": "Call it reach.", "status": "decided"}
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
-    prepared = prepare(directory, repo.root)
+    skipped = patch.object(relay_cli.prepare, "funding_problems", return_value=[])
+    with skipped if unfunded else nullcontext():
+        prepared = prepare(directory, repo.root)
     assert prepared.ready, prepared.problems
     assert prepared.manifest is not None
     ceiling = str(prepared.manifest.budget.gross_ceiling_usd)
@@ -97,8 +107,10 @@ def submit_local_slice(
     manifest: Callable[[dict[str, Any]], None] | None = None,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
     at: datetime = T0,
+    *,
+    unfunded: bool = False,
 ) -> str:
-    return submit_slice_to(repo, store, store, manifest, acceptance, at)
+    return submit_slice_to(repo, store, store, manifest, acceptance, at, unfunded=unfunded)
 
 
 def scripted(script: Script = GOOD) -> Callable[[Workspace], Worker]:

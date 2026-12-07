@@ -20,16 +20,16 @@ import pytest
 import yaml
 from starlette.testclient import TestClient
 
+from relay_domain.catalog import load_catalog
+from relay_domain.cost import reservation_nanos, settled_nanos
+from relay_domain.usage import normalize
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import reservation_nanos, settled_nanos
 from relay_gateway.fake_provider import COUNTED_TOKENS, TRICKLE_SECONDS, USAGE, FakeUpstream
 from relay_gateway.ledger import MemoryLedger, RequestState
 from relay_gateway.proxy_config import render_config
 from relay_gateway.proxy_hooks import hooks
 from relay_gateway.runtime import Gateway, configure, current
 from relay_gateway.serve import run_app
-from relay_gateway.usage import normalize
 
 MODEL = "claude-sonnet-5-5"
 HEADERS = {"anthropic-version": "2023-06-01", "anthropic-beta": "context-management-2025-06-27"}

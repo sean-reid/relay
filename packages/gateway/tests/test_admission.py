@@ -2,11 +2,11 @@ import threading
 
 import pytest
 
+from relay_domain.cost import RequestTooLargeError
+from relay_domain.pricing import PriceCatalog
+from relay_domain.usage import UnpricedUsageError
 from relay_gateway.admission import Admitter, AttemptBinding, RefusedError
-from relay_gateway.cost import RequestTooLargeError
 from relay_gateway.ledger import InsufficientFundsError, MemoryLedger, RequestState
-from relay_gateway.pricing import PriceCatalog
-from relay_gateway.usage import UnpricedUsageError
 
 BINDING = AttemptBinding(
     run_id="r1",

@@ -1,8 +1,8 @@
 import json
 from collections.abc import Mapping
 
+from relay_domain.usage import final_stream_usage
 from relay_gateway.stream import StreamObserver
-from relay_gateway.usage import final_stream_usage
 
 
 def _frame(event: Mapping[str, object]) -> bytes:

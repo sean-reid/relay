@@ -13,14 +13,14 @@ from journal_support import journaled as journaled
 from scripted import ScriptedSandbox, writes
 
 from relay_controller.worker import Assignment
+from relay_domain.catalog import load_catalog
+from relay_domain.cost import settled_nanos
 from relay_domain.manifest import RunManifest
+from relay_domain.usage import normalize
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.catalog import load_catalog
-from relay_gateway.cost import settled_nanos
 from relay_gateway.fake_provider import USAGE, FakeUpstream
 from relay_gateway.journal import fold
 from relay_gateway.serve import Limits, Serving, serving
-from relay_gateway.usage import normalize
 from relay_store.evidence import FileEvidence
 from relay_worker import SdkWorker, request_journal
 from relay_worker.request_journal import SUFFIX, AttemptJournals
