@@ -139,7 +139,10 @@ def test_a_fresh_install_makes_the_worker_and_says_how_to_read_its_boot_log(
             "UserData"
         ]["Value"]
     ).decode()
-    assert f"fetch --quiet --depth 1 https://github.com/sean-reid/relay.git {head()}" in data
+    assert data.startswith("#!/bin/bash\nshutdown -P +45\n")
+    assert f"RELAY_RELEASE=%s\\nRELAY_DATA_VOLUME_ID=%s\\n' {head()} vol-" in data
+    assert "/usr/local/sbin/relay-first-boot --install" in data
+    assert "fetch --quiet --depth 1" in data
     (volume,) = ec2.describe_volumes()["Volumes"][-1:]
     ssm = moto.client("ssm")
     assert ssm.get_parameter(Name="/relay/host/release")["Parameter"]["Value"] == head()
