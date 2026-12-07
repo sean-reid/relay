@@ -10,12 +10,14 @@ from pydantic import ValidationError
 
 from relay_domain.evidence import Evidence
 from relay_store.dynamo_items import ITEM_LIMIT
-from relay_store.evidence import PROVISIONAL_DETAIL
+from relay_store.evidence import PROVISIONAL_DETAIL, UNAVAILABLE, Found
 from relay_store.evidence_digest import (
     CHUNK_BYTES,
     VERSION,
     Document,
+    Loaded,
     Stamped,
+    _Filing,
     encode,
 )
 from relay_store.metering import MAX_TEXT, Meter, fields_of, meter_of
@@ -180,3 +182,37 @@ def test_a_meter_survives_a_round_trip_and_refuses_extra_or_mistyped_fields() ->
     for broken in ({**loose, "extra": 1}, {**loose, "ok": 1}, {**loose, "ledger": True}):
         with pytest.raises(ValidationError):
             Meter.model_validate(broken)
+
+
+class Saves:
+    def __init__(self) -> None:
+        self.runs: dict[str, list[str]] = {}
+
+    def load(self, run_id: str | None) -> Loaded:
+        raise AssertionError("not used")
+
+    def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
+        self.runs[run_id] = documents
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "dropped"), [("run-a", {"run-gone"}), ("run-b", {"run-gone"}), ("", set())]
+)
+def test_only_a_run_with_no_objects_left_is_dropped(unreadable: str, dropped: set[str]) -> None:
+    entry = widest()
+    runs = ("run-a", "run-b", "run-gone")
+    saves = Saves()
+    filing = _Filing(
+        saves,
+        Loaded({run: {(entry.t, entry.a): entry} for run in runs}, {run: {0} for run in runs}),
+    )
+    for run in ("run-a", "run-b"):
+        if run != unreadable:
+            filing.add(run, entry.t, entry.a, entry)
+        else:
+            filing.note(Found(run, "", None, UNAVAILABLE))
+    if not unreadable:
+        filing.note(Found("", "", None, UNAVAILABLE))
+    filing.finish()
+    filing.settle()
+    assert saves.runs == {run: [] for run in dropped}

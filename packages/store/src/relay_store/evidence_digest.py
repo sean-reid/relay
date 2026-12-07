@@ -260,7 +260,8 @@ class _Filing:
         self.run: str | None = None
         self.entries: dict[tuple[str, str], Stamped] = {}
         self.unread = loaded.failed
-        self.done: set[str] = set()
+        self.seen: set[str] = set()
+        self.unplaced = False
         self.jobs: list[Future[None]] = []
         self.until: float | None = None
 
@@ -268,32 +269,34 @@ class _Filing:
         if run != self.run:
             self._file()
             self.run, self.entries, self.unread = run, {}, self.loaded.failed
+            self.seen.add(run)
 
     def add(self, run: str, task: str, attempt: str, entry: Stamped) -> None:
         self._enter(run)
         self.entries[task, attempt] = entry
 
     def note(self, found: Found) -> None:
-        """An object that was not filed. One that could not be read keeps its run from being filed."""
+        """An object that was not filed. One that could not be read keeps its run as it is held, and
+        one of no known run, such as a failed listing, keeps every run from being dropped."""
         if found.run_id:
             self._enter(found.run_id)
         if found.reason in (UNAVAILABLE, FAILED):
             self.unread = True
+            self.unplaced = self.unplaced or not found.run_id
 
     def finish(self) -> None:
         """The read is complete: file the last run, and drop the runs whose objects are gone."""
         self._file()
-        if self.loaded.failed:
+        if self.loaded.failed or self.unplaced:
             return
-        for run in sorted({*self.loaded.entries, *self.loaded.chunks} - self.done):
-            self.run, self.entries = run, {}
+        for run in sorted({*self.loaded.entries, *self.loaded.chunks} - self.seen):
+            self.run, self.entries, self.unread = run, {}, False
             self._file()
 
     def _file(self) -> None:
         run = self.run
-        if run is None or run in self.done or self.unread:
+        if run is None or self.unread:
             return
-        self.done.add(run)
         held = {key: entry.e for key, entry in self.loaded.entries.get(run, {}).items()}
         old = self.loaded.chunks.get(run, set())
         documents = encode([self.entries[key] for key in sorted(self.entries)])
