@@ -39,8 +39,10 @@ def test_an_in_place_update_is_shown_and_needs_a_yes(world: tuple[Moto, Sandbox]
     before = objects(moto)
     terminal = Terminal(sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
-    assert "0 to create, 1 to update in place, 0 to delete" in terminal.output
-    assert "Updated in place: aws_s3_bucket.dashboard" in terminal.output
+    assert "0 to create, 2 to update in place, 0 to delete" in terminal.output, terminal.output
+    assert "Updated in place: aws_s3_bucket.dashboard, aws_s3_bucket_policy.dashboard" in (
+        terminal.output
+    )
     assert "Emails to" not in terminal.output
     assert "Login: create" not in terminal.output
     assert objects(moto) == before
@@ -160,7 +162,7 @@ def test_a_state_bucket_name_taken_in_another_account_is_refused(
 ) -> None:
     moto, sandbox = world
     elsewhere = moto.client("sts").assume_role(
-        RoleArn="arn:aws:iam::210987654321:role/elsewhere", RoleSessionName="x"
+        RoleArn="arn:aws:iam::210987654321:role/elsewhere", RoleSessionName="xx"
     )["Credentials"]
     foreign = moto.client(
         "s3",

@@ -180,6 +180,23 @@ def _bucket_with_tags(self: S3Response, request: Any, bucket_name: str, querystr
     return result
 
 
+_head_bucket = S3Response.head_bucket
+
+
+def _head_bucket_for_owner(self: S3Response) -> Any:
+    """moto ignores ExpectedBucketOwner. S3 answers 403 when the bucket is another account's."""
+    expected = self.headers.get("x-amz-expected-bucket-owner")
+    if expected:
+        try:
+            owner = self.backend.get_bucket(self.bucket_name).account_id
+        except Exception:
+            return _head_bucket(self)
+        if owner != expected:
+            return 403, {}, ""
+    return _head_bucket(self)
+
+
+S3Response.head_bucket = _head_bucket_for_owner
 _put_policy = S3Backend.put_bucket_policy
 _get_policy = S3Backend.get_bucket_policy
 INSECURE = {"Bool": {"aws:SecureTransport": "false"}}
