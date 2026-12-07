@@ -48,6 +48,7 @@ CLOSED = [
     "warnings_xfail",
     "atexit_print",
     "s_without_newline",
+    "exit_in_session_start",
 ]
 
 

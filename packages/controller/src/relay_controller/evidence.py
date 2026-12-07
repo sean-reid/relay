@@ -84,7 +84,8 @@ def incomplete(
         text = _text(read_log(log))
         return None if text is None else evidence_cargo.incomplete(text)
     if found.runner is Runner.PYTEST:
-        if not evidence_pytest.known(found.args):
+        args = evidence_pytest.arguments(definition.argv)
+        if args is None or not evidence_pytest.known(args):
             return None
         text = _text(read_log(log))
         if text is None or evidence_pytest.closed(text):
@@ -103,8 +104,10 @@ def runs(definition: CheckDefinition) -> int:
     found = invocation(definition)
     if found.runner is Runner.GO and evidence_go.verbose(found.args) is False:
         return 2
-    if found.runner is Runner.PYTEST and evidence_pytest.known(found.args):
-        return 2
+    if found.runner is Runner.PYTEST:
+        args = evidence_pytest.arguments(definition.argv)
+        if args is not None and evidence_pytest.known(args):
+            return 2
     return 1
 
 
