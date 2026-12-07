@@ -102,7 +102,18 @@ def put_settings_live(run: Run, outputs: Mapping[str, Any]) -> None:
 
 
 def wait_for_beat(run: Run, outputs: Mapping[str, Any]) -> bool:
-    """False when the owner pressed Ctrl-C while waiting."""
+    """False when the owner pressed Ctrl-C while looking or waiting."""
+    try:
+        return _watch(run, outputs)
+    except KeyboardInterrupt:
+        say(
+            "Stopped waiting. The machine keeps starting up. Run me again to look at it again; "
+            "it takes a moment when nothing has changed."
+        )
+        return False
+
+
+def _watch(run: Run, outputs: Mapping[str, Any]) -> bool:
     instance = outputs.get("worker_instance_id", {}).get("value")
     if not instance:
         return True
@@ -130,21 +141,14 @@ def wait_for_beat(run: Run, outputs: Mapping[str, Any]) -> bool:
             "minute when it is running. Ctrl-C is safe: nothing is undone, and when you run me "
             "again I look at the machine again."
         )
-    try:
-        at = beat.wait(
-            run.connection,
-            table,
-            instance,
-            lambda line: say(line),
-            volume_id=outputs.get("worker_data_volume_id", {}).get("value"),
-            seconds=seconds or beat.WAIT_SECONDS,
-            poll=poll or beat.POLL_SECONDS,
-        )
-    except KeyboardInterrupt:
-        say(
-            "Stopped waiting. The machine keeps starting up. Run me again to look at it again; "
-            "it takes a moment when nothing has changed."
-        )
-        return False
+    at = beat.wait(
+        run.connection,
+        table,
+        instance,
+        lambda line: say(line),
+        volume_id=outputs.get("worker_data_volume_id", {}).get("value"),
+        seconds=seconds or beat.WAIT_SECONDS,
+        poll=poll or beat.POLL_SECONDS,
+    )
     say(f"Worker: the first beat came at {at:%Y-%m-%d %H:%M} UTC. It is running.")
     return True

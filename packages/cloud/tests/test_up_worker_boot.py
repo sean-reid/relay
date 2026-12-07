@@ -115,9 +115,9 @@ def test_a_run_killed_during_the_wait_is_finished_by_the_next_run(parked: Parked
     moto = parked.moto
     machine = instance_of(moto)["InstanceId"]
     ec2 = moto.client("ec2")
+    moto.beats = False
     ec2.stop_instances(InstanceIds=[machine])
     ec2.start_instances(InstanceIds=[machine])
-    moto.beats = False
     terminal = Terminal(parked.sandbox, ARGS)
     terminal.wait_for("Waiting for the worker's first beat")
     terminal.process.kill()
