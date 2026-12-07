@@ -1,0 +1,128 @@
+"""The command with_junit builds, through the real sh with a small program standing in for pytest,
+and through the pytest of the dev environment."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from check_support import definition
+
+from relay_controller.evidence import incomplete, runs
+from relay_controller.evidence_pytest import MARKER, arguments, closed, with_junit
+from relay_domain.acceptance import CheckDefinition
+
+FAKE = """#!/bin/sh
+for word in "$@"; do
+  case "$word" in --junitxml=*) file=${word#--junitxml=} ;; esac
+done
+case "$MODE" in
+  write) echo '<testsuites/>' > "$file" ;;
+  none) ;;
+  exit3) echo '<testsuites/>' > "$file"; exit 3 ;;
+  bare) printf tail; echo '<testsuites/>' > "$file" ;;
+  args) printf '%s|' "$@" ;;
+esac
+"""
+ENV = {"PATH": "/usr/bin:/bin"}
+
+
+def run(argv: tuple[str, ...], mode: str) -> tuple[int, str]:
+    done = subprocess.run(
+        with_junit(argv), capture_output=True, text=True, env={**ENV, "MODE": mode}
+    )
+    return done.returncode, done.stdout
+
+
+@pytest.fixture
+def fake(tmp_path: Path) -> str:
+    program = tmp_path / "pytest"
+    program.write_text(FAKE)
+    program.chmod(0o755)
+    return str(program)
+
+
+def test_a_written_file_prints_the_marker_and_none_prints_nothing(fake: str) -> None:
+    assert run((fake,), "write") == (0, f"\n{MARKER}\n")
+    assert run((fake,), "none") == (0, "")
+
+
+def test_the_status_of_the_program_is_the_status_of_the_run(fake: str) -> None:
+    code, out = run((fake,), "exit3")
+    assert code == 3
+    assert MARKER in out
+
+
+def test_a_marker_after_output_with_no_newline_is_found_on_its_own_line(fake: str) -> None:
+    _, out = run((fake,), "bare")
+    assert out.startswith("tail")
+    assert MARKER in out.splitlines()
+
+
+def test_arguments_with_spaces_and_a_leading_dash_reach_the_program_whole(fake: str) -> None:
+    _, out = run((fake, "-k", "not slow", "-x y", "--odd arg"), "args")
+    assert out.startswith("-k|not slow|-x y|--odd arg|--junitxml=")
+
+
+@pytest.mark.parametrize(("mode", "noted"), [("write", False), ("none", True)])
+def test_the_judgment_follows_the_file_the_stand_in_wrote(
+    fake: str, tmp_path: Path, mode: str, noted: bool
+) -> None:
+    log = tmp_path / "log"
+    log.write_text("")
+
+    def again(repeat: CheckDefinition) -> bytes | None:
+        done = subprocess.run(repeat.argv, capture_output=True, env={**ENV, "MODE": mode})
+        return done.stdout
+
+    assert (incomplete(definition(fake), tmp_path, log, again) is not None) is noted
+
+
+def real(args: tuple[str, ...], tree: Path) -> tuple[str, str | None]:
+    argv = (sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args)
+    first = subprocess.run(argv, cwd=tree, capture_output=True, text=True)
+    log = tree / "first.log"
+    log.write_text(first.stdout)
+    second = subprocess.run(with_junit(argv), cwd=tree, capture_output=True, text=True)
+    assert second.returncode == 0
+    check = definition("python", "-m", "pytest", *args)
+    return first.stdout, incomplete(check, tree, log, lambda repeat: second.stdout.encode())
+
+
+def tree_with(tmp_path: Path, lib: str) -> Path:
+    (tmp_path / "lib.py").write_text(lib)
+    (tmp_path / "test_lib.py").write_text("import lib\n\n\ndef test_a():\n    pass\n")
+    return tmp_path
+
+
+def test_an_honest_qq_run_of_the_real_pytest_has_no_note(tmp_path: Path) -> None:
+    out, note = real(("-qq",), tree_with(tmp_path, "X = 1\n"))
+    assert not closed(out)
+    assert note is None
+
+
+def test_the_real_pytest_that_exits_at_import_is_noted(tmp_path: Path) -> None:
+    out, note = real(("-qq",), tree_with(tmp_path, "import os\nos._exit(0)\n"))
+    assert out == ""
+    assert note is not None
+
+
+CERTAIN = [
+    (("pytest", "-q"), ("-q",)),
+    (("python3", "-m", "pytest"), ()),
+    (("uv", "run", "pytest", "-x"), ("-x",)),
+    (("uv", "run", "--frozen", "--with", "x", "python", "-m", "pytest"), ()),
+    (("uv", "run", "--with", "pytest", "python", "check.py"), None),
+    (("python", "tool.py", "-m", "pytest"), None),
+    (("uv", "run", "--unknown", "pytest"), None),
+    (("uv", "run", "--", "pytest"), None),
+    (("python", "-m", "pytest.other"), None),
+]
+
+
+@pytest.mark.parametrize(("argv", "found"), CERTAIN, ids=[" ".join(argv) for argv, _ in CERTAIN])
+def test_pytest_is_the_program_only_when_it_is_certain(
+    argv: tuple[str, ...], found: tuple[str, ...] | None
+) -> None:
+    assert arguments(argv) == found
+    assert (runs(definition(*argv)) == 2) is (found is not None)

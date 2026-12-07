@@ -1,0 +1,7 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /tmp/w
+plugins: anyio-4.16.0
+collected 0 items
+
+============================ no tests ran in 0.01s =============================
