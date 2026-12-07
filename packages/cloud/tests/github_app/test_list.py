@@ -184,3 +184,33 @@ def test_the_platform_ignores_the_value_so_a_write_plans_no_change() -> None:
     assert block is not None
     assert "ignore_changes = [value]" in block.group(0)
     assert f'"{PARAMETER}"' in text
+
+
+def test_a_second_run_does_not_ask_again_about_repositories_it_was_told_to_leave(
+    github: FakeGitHub,
+    host: GitHubHost,
+    ssm: Any,
+    browser: Browser,
+    terminal: Terminal,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(ssm, github, host, browser, terminal, allow="owner/one")
+    capsys.readouterr()
+    terminal.asked.clear()
+    again = set_up(
+        ssm,
+        req(choice="new", personal=True, allow=None),
+        tools_for(host, browser, terminal),
+    )
+    assert terminal.asked == []
+    assert again.repositories == ("owner/one",)
+    said = capsys.readouterr().out
+    assert "Installed but not in relay's list, so not used: owner/two. To allow one, run" in said
+    assert listed(ssm) == "owner/one"
+    added = set_up(
+        ssm,
+        req(choice="new", personal=True, allow="owner/two"),
+        tools_for(host, browser, terminal),
+    )
+    assert added.repositories == ("owner/one", "owner/two")
+    assert listed(ssm) == "owner/one,owner/two"

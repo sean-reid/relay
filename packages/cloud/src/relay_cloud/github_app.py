@@ -188,6 +188,7 @@ def _choice(request: Request, tools: Tools) -> str:
     if request.choice is not None:
         return KINDS[request.choice]
     if not prompts.interactive():
+        say("There is no terminal to ask in, so I am skipping the GitHub App.")
         return "skip"
     say("")
     say("relay opens pull requests as a GitHub App that you own.")

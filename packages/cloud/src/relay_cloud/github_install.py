@@ -94,7 +94,7 @@ def _listed(
         )
         return Outcome("not_listed", name, accounts, (), tuple(installed), changed=changed)
     candidates = [repo for repo in installed if repo not in listed.entries]
-    if candidates:
+    if candidates and (changed or request.allow is not None):
         picked = github_list.choose(candidates, request, tools, everything=everything)
         if picked:
             listed = github_list.add(ssm, listed, picked)
@@ -110,7 +110,10 @@ def _listed(
             f"installed on are in relay's list. Run {AGAIN} again to add them."
         )
     if unlisted and usable:
-        say(f"Installed but not in relay's list, so not used: {', '.join(unlisted)}.")
+        say(
+            f"Installed but not in relay's list, so not used: {', '.join(unlisted)}. "
+            f"To allow one, run {AGAIN} --github-allow with its name."
+        )
     if missing:
         say(f"Not usable yet: {', '.join(missing)}.")
     return Outcome(

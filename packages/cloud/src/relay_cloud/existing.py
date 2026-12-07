@@ -18,6 +18,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
+from relay_cloud.github_params import ID_PARAMETER, KEY_PARAMETER
 from relay_cloud.settings import MARKER, Settings
 
 PARAMETER_PATH = "/relay/"
@@ -125,12 +126,15 @@ def _named(
     return found
 
 
+APP_PARAMETERS = {ID_PARAMETER, KEY_PARAMETER}
+
+
 def look(connection: Connection, prefix: str) -> Found:
     ssm, lam, ddb, iam = (connection.client(s) for s in ("ssm", "lambda", "dynamodb", "iam"))
     cognito, gateway, cloudfront = (
         connection.client(s) for s in ("cognito-idp", "apigatewayv2", "cloudfront")
     )
-    return Found(
+    found = Found(
         parameters=_parameters(ssm),
         function=_exists(lambda n: lam.get_function(FunctionName=n), f"{prefix}-api", "Lambda"),
         table=_exists(lambda n: ddb.describe_table(TableName=n), f"{prefix}-main", "DynamoDB"),
@@ -151,6 +155,9 @@ def look(connection: Connection, prefix: str) -> Found:
             f"{prefix} dashboard",
         ),
     )
+    if set(found.parameters) == APP_PARAMETERS and not found.owned():
+        return Found()
+    return found
 
 
 def made_here(settings: Settings | None, account: str, region: str, prefix: str) -> bool:

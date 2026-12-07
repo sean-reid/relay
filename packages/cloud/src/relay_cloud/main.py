@@ -1,10 +1,12 @@
 """relay-cloud: set relay up in an AWS account."""
 
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from relay_cloud.errors import CloudError, Terminated
+from relay_cloud.github_step import AppOptions
 from relay_cloud.prompts import warn
 from relay_cloud.standin import StandIn
 from relay_cloud.steps import Options, up
@@ -60,11 +62,51 @@ def up_command(
     replace_provider_key: Annotated[
         bool, typer.Option(help="Replace the provider key that is already stored.")
     ] = False,
+    github_app: Annotated[
+        str | None,
+        typer.Option(
+            help="The GitHub App relay opens pull requests as: new, existing or skip. Without it "
+            "I ask at a terminal, and skip it when there is none."
+        ),
+    ] = None,
+    github_organization: Annotated[
+        str | None,
+        typer.Option(help="Make the new App under this GitHub organization, not your account."),
+    ] = None,
+    github_personal: Annotated[
+        bool, typer.Option(help="Make the new App under your own GitHub account.")
+    ] = False,
+    github_app_name: Annotated[
+        str | None,
+        typer.Option(
+            help="Name for the new App. Names are unique across GitHub, up to 34 characters."
+        ),
+    ] = None,
+    github_app_id: Annotated[
+        str | None, typer.Option(help="With --github-app existing: the App's ID.")
+    ] = None,
+    github_app_key_file: Annotated[
+        Path | None,
+        typer.Option(
+            help="With --github-app existing: the App's private key file (.pem), readable by "
+            "you alone. It is read once and checked with GitHub before it is stored."
+        ),
+    ] = None,
+    github_allow: Annotated[
+        str | None,
+        typer.Option(
+            help="Which installed repositories relay may publish to: all, none, or names "
+            "(owner/name) separated by commas. Entries already in the list are kept."
+        ),
+    ] = None,
+    replace_github_app: Annotated[
+        bool, typer.Option(help="Replace the GitHub App that is already stored.")
+    ] = False,
 ) -> None:
     """Set relay up in an AWS account, or check that it already is.
 
-    It sets up the control API, the dashboard, the worker machine and its provider key. It looks
-    first, shows what it would create and what it costs, and changes nothing until you type yes
+    It sets up the control API, the dashboard, the worker machine, its provider key and the GitHub
+    App relay opens pull requests with. It looks first, shows what it would create and what it costs, and changes nothing until you type yes
     at a terminal. The worker installs this checkout's commit, which must be on the public
     repository's main. Run it again after any failure and it carries on.
     """
@@ -77,6 +119,16 @@ def up_command(
             month_limit_usd,
             provider_key_env,
             replace_provider_key,
+            AppOptions(
+                github_app,
+                github_organization,
+                github_personal,
+                github_app_name,
+                github_app_id,
+                github_app_key_file,
+                github_allow,
+                replace_github_app,
+            ),
         )
     )
     raise typer.Exit(code)
