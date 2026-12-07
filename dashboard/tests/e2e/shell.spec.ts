@@ -29,7 +29,7 @@ test("the tab bar marks the current screen and keeps Runs current on a run", asy
   await expect(tabs.getByRole("link", { name: "Runs" })).toHaveAttribute("aria-current", "page");
 });
 
-test("the three tabs fill the bar and are each at least 44px tall @layout", async ({
+test("the three tabs stay on one row and are each at least 44px tall @layout", async ({
   page,
 }, info) => {
   await signIn(page);
