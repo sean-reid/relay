@@ -32,6 +32,8 @@ resource "aws_iam_role" "worker" {
 
   name               = "${var.name_prefix}-worker"
   assume_role_policy = data.aws_iam_policy_document.ec2_assume.json
+
+  tags = var.tags
 }
 
 resource "aws_iam_instance_profile" "worker" {
@@ -39,6 +41,8 @@ resource "aws_iam_instance_profile" "worker" {
 
   name = "${var.name_prefix}-worker"
   role = aws_iam_role.worker[0].name
+
+  tags = var.tags
 }
 
 # The table and bucket statements are limited to what relay-worker does: each table statement

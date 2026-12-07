@@ -16,6 +16,8 @@ resource "aws_cloudwatch_log_group" "broker" {
 
   name              = "/aws/lambda/${local.broker_name}"
   retention_in_days = var.log_retention_days
+
+  tags = var.tags
 }
 
 resource "aws_iam_role" "broker" {
@@ -23,6 +25,8 @@ resource "aws_iam_role" "broker" {
 
   name               = "${var.name_prefix}-github-token"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+
+  tags = var.tags
 }
 
 resource "aws_lambda_function" "broker" {
@@ -57,6 +61,8 @@ resource "aws_lambda_function" "broker" {
     log_format = "JSON"
     log_group  = aws_cloudwatch_log_group.broker[0].name
   }
+
+  tags = var.tags
 
   depends_on = [aws_iam_role_policy.broker]
 
@@ -175,6 +181,8 @@ resource "aws_ssm_parameter" "worker_github_token_function" {
   name  = "/relay/config/github_token_function"
   type  = "String"
   value = aws_lambda_function.broker[0].function_name
+
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_metric_alarm" "broker_errors" {
@@ -191,6 +199,8 @@ resource "aws_cloudwatch_metric_alarm" "broker_errors" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.owner.arn]
+
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_log_metric_filter" "broker_refusals" {
@@ -220,6 +230,8 @@ resource "aws_cloudwatch_metric_alarm" "broker_refusals" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.owner.arn]
+
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_log_metric_filter" "broker_issued" {
@@ -249,4 +261,6 @@ resource "aws_cloudwatch_metric_alarm" "broker_issued" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.owner.arn]
+
+  tags = var.tags
 }

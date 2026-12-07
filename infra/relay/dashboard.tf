@@ -1,5 +1,7 @@
 resource "aws_s3_bucket" "dashboard" {
   bucket = "${var.name_prefix}-dashboard-${local.suffix}"
+
+  tags = var.tags
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "dashboard" {
@@ -147,6 +149,8 @@ resource "aws_cloudfront_distribution" "dashboard" {
       minimum_protocol_version = "TLSv1.2_2021"
     }
   }
+
+  tags = var.tags
 }
 
 data "aws_iam_policy_document" "dashboard_bucket" {

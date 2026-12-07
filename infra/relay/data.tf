@@ -42,6 +42,8 @@ resource "aws_dynamodb_table" "main" {
 
   deletion_protection_enabled = true
 
+  tags = var.tags
+
   lifecycle {
     prevent_destroy = true
   }
@@ -55,6 +57,8 @@ resource "aws_s3_bucket" "data" {
   for_each = local.data_buckets
 
   bucket = "${var.name_prefix}-${each.key}-${local.suffix}"
+
+  tags = var.tags
 
   lifecycle {
     prevent_destroy = true

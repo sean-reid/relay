@@ -66,7 +66,7 @@ resource "aws_vpc" "worker" {
   enable_dns_support   = true
   enable_dns_hostnames = true
 
-  tags = { Name = "${var.name_prefix}-worker" }
+  tags = merge(var.tags, { Name = "${var.name_prefix}-worker" })
 }
 
 resource "aws_internet_gateway" "worker" {
@@ -74,7 +74,7 @@ resource "aws_internet_gateway" "worker" {
 
   vpc_id = aws_vpc.worker[0].id
 
-  tags = { Name = "${var.name_prefix}-worker" }
+  tags = merge(var.tags, { Name = "${var.name_prefix}-worker" })
 }
 
 resource "aws_subnet" "worker" {
@@ -85,7 +85,7 @@ resource "aws_subnet" "worker" {
   availability_zone       = local.worker_zone
   map_public_ip_on_launch = true
 
-  tags = { Name = "${var.name_prefix}-worker" }
+  tags = merge(var.tags, { Name = "${var.name_prefix}-worker" })
 }
 
 resource "aws_route_table" "worker" {
@@ -98,7 +98,7 @@ resource "aws_route_table" "worker" {
     gateway_id = aws_internet_gateway.worker[0].id
   }
 
-  tags = { Name = "${var.name_prefix}-worker" }
+  tags = merge(var.tags, { Name = "${var.name_prefix}-worker" })
 }
 
 resource "aws_route_table_association" "worker" {
@@ -122,7 +122,7 @@ resource "aws_security_group" "worker" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
-  tags = { Name = "${var.name_prefix}-worker" }
+  tags = merge(var.tags, { Name = "${var.name_prefix}-worker" })
 }
 
 resource "aws_default_security_group" "worker" {
@@ -130,7 +130,7 @@ resource "aws_default_security_group" "worker" {
 
   vpc_id = aws_vpc.worker[0].id
 
-  tags = { Name = "${var.name_prefix}-worker-default" }
+  tags = merge(var.tags, { Name = "${var.name_prefix}-worker-default" })
 }
 
 resource "aws_ebs_volume" "worker_data" {
@@ -141,7 +141,7 @@ resource "aws_ebs_volume" "worker_data" {
   type              = "gp3"
   encrypted         = true
 
-  tags = { Name = "${var.name_prefix}-worker-data" }
+  tags = merge(var.tags, { Name = "${var.name_prefix}-worker-data" })
 
   lifecycle {
     prevent_destroy = true
@@ -182,7 +182,7 @@ resource "aws_instance" "worker" {
     encrypted   = true
   }
 
-  tags = { Name = "${var.name_prefix}-worker" }
+  tags = merge(var.tags, { Name = "${var.name_prefix}-worker" })
 
   depends_on = [
     aws_internet_gateway.worker,
@@ -234,6 +234,8 @@ resource "aws_ssm_parameter" "worker_config" {
   name  = "/relay/config/${each.key}"
   type  = "String"
   value = each.value
+
+  tags = var.tags
 }
 
 resource "aws_ssm_parameter" "worker_hand_edited" {
@@ -242,6 +244,8 @@ resource "aws_ssm_parameter" "worker_hand_edited" {
   name  = each.key
   type  = "String"
   value = each.value
+
+  tags = var.tags
 
   lifecycle {
     ignore_changes = [value]
@@ -254,6 +258,8 @@ resource "aws_ssm_parameter" "worker_instance_id" {
   name  = "/relay/config/instance_id"
   type  = "String"
   value = aws_instance.worker[0].id
+
+  tags = var.tags
 }
 
 resource "aws_budgets_budget" "worker" {
@@ -280,4 +286,6 @@ resource "aws_budgets_budget" "worker" {
     notification_type          = "FORECASTED"
     subscriber_email_addresses = [var.owner_email]
   }
+
+  tags = var.tags
 }

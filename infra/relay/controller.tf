@@ -13,6 +13,8 @@ resource "aws_iam_role" "controller" {
   name                 = "${var.name_prefix}-controller"
   assume_role_policy   = data.aws_iam_policy_document.controller_assume.json
   max_session_duration = 3600
+
+  tags = var.tags
 }
 
 data "aws_iam_policy_document" "controller" {

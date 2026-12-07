@@ -1,16 +1,22 @@
 resource "aws_cloudwatch_log_group" "api" {
   name              = "/aws/lambda/${var.name_prefix}-api"
   retention_in_days = var.log_retention_days
+
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "lifecycle" {
   name              = "/aws/lambda/${var.name_prefix}-lifecycle"
   retention_in_days = var.log_retention_days
+
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "http_api" {
   name              = "/aws/apigateway/${var.name_prefix}-api"
   retention_in_days = var.log_retention_days
+
+  tags = var.tags
 }
 
 resource "aws_lambda_function" "api" {
@@ -51,6 +57,8 @@ resource "aws_lambda_function" "api" {
     log_group  = aws_cloudwatch_log_group.api.name
   }
 
+  tags = var.tags
+
   depends_on = [aws_iam_role_policy.api]
 
   lifecycle {
@@ -79,6 +87,8 @@ resource "aws_apigatewayv2_api" "main" {
     expose_headers = ["retry-after"]
     max_age        = 3600
   }
+
+  tags = var.tags
 }
 
 resource "aws_apigatewayv2_authorizer" "jwt" {
@@ -160,6 +170,8 @@ resource "aws_apigatewayv2_stage" "default" {
       authError      = "$context.authorizer.error"
     })
   }
+
+  tags = var.tags
 }
 
 resource "aws_lambda_permission" "api_gateway" {

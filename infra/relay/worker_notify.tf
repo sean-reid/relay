@@ -15,6 +15,8 @@ resource "aws_ssm_parameter" "worker_notice_topic" {
   name  = "/relay/config/notice_topic_arn"
   type  = "String"
   value = aws_sns_topic.owner.arn
+
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "notify" {
@@ -22,6 +24,8 @@ resource "aws_cloudwatch_log_group" "notify" {
 
   name              = "/aws/lambda/${local.notify_name}"
   retention_in_days = var.log_retention_days
+
+  tags = var.tags
 }
 
 resource "aws_iam_role" "notify" {
@@ -29,6 +33,8 @@ resource "aws_iam_role" "notify" {
 
   name               = local.notify_name
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+
+  tags = var.tags
 }
 
 data "aws_iam_policy_document" "notify" {
@@ -128,6 +134,8 @@ resource "aws_lambda_function" "notify" {
     log_group  = aws_cloudwatch_log_group.notify[0].name
   }
 
+  tags = var.tags
+
   depends_on = [aws_iam_role_policy.notify]
 
   lifecycle {
@@ -183,6 +191,8 @@ resource "aws_sns_topic" "notify_alarms" {
   count = local.worker_count
 
   name = "${var.name_prefix}-owner-alarms"
+
+  tags = var.tags
 }
 
 resource "aws_sns_topic_subscription" "notify_alarms_email" {
@@ -207,6 +217,8 @@ resource "aws_cloudwatch_metric_alarm" "notify_errors" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.notify_alarms[0].arn]
+
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_log_metric_filter" "notify_dropped" {
@@ -237,6 +249,8 @@ resource "aws_cloudwatch_metric_alarm" "notify_dropped" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.notify_alarms[0].arn]
+
+  tags = var.tags
 
   depends_on = [aws_cloudwatch_log_metric_filter.notify_dropped]
 }

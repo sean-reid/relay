@@ -31,6 +31,8 @@ resource "aws_lambda_function" "lifecycle" {
     log_group  = aws_cloudwatch_log_group.lifecycle.name
   }
 
+  tags = var.tags
+
   depends_on = [aws_iam_role_policy.lifecycle_worker, aws_ssm_parameter.worker_instance_id]
 
   lifecycle {
@@ -147,6 +149,8 @@ resource "aws_cloudwatch_event_rule" "lifecycle" {
   description         = "Wakes the worker when the store has work"
   schedule_expression = "rate(5 minutes)"
   state               = var.lifecycle_schedule_enabled ? "ENABLED" : "DISABLED"
+
+  tags = var.tags
 }
 
 resource "aws_lambda_function_event_invoke_config" "lifecycle_latest" {
@@ -178,6 +182,8 @@ resource "aws_cloudwatch_metric_alarm" "lifecycle_errors" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.owner.arn]
+
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_event_target" "lifecycle" {

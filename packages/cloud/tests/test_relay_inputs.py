@@ -73,3 +73,21 @@ def test_the_worker_gets_its_own_network_unless_a_subnet_and_group_are_given(
     assert "not in the same VPC as worker_subnet_id" in call.refused(
         worker_subnet_id=subnet_id, worker_security_group_id=elsewhere
     )
+
+
+def test_every_resource_that_takes_tags_gets_the_callers_tags(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    call = caller(world, tmp_path)
+
+    plain = created(call.plan())
+    tagged = created(call.plan(tags={"team": "research", "Name": "mine"}))
+    assert plain.keys() == tagged.keys()
+    taking = [address for address, values in tagged.items() if "tags_all" in values]
+    assert len(taking) > 40
+    for address in taking:
+        assert tagged[address]["tags_all"].get("team") == "research", address
+        assert "team" not in (plain[address].get("tags_all") or {}), address
+    assert tagged["aws_vpc.worker[0]"]["tags_all"]["Name"] == "relay-worker"
+
+    assert "cannot start with aws:" in call.refused(tags={"aws:cloudformation:stack-name": "x"})

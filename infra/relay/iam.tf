@@ -29,6 +29,8 @@ data "aws_iam_policy_document" "guardrails" {
 resource "aws_iam_role" "api" {
   name               = "${var.name_prefix}-api"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+
+  tags = var.tags
 }
 
 data "aws_iam_policy_document" "api" {
@@ -118,6 +120,8 @@ resource "aws_iam_role_policy" "api_guardrails" {
 resource "aws_iam_role" "lifecycle" {
   name               = "${var.name_prefix}-lifecycle"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+
+  tags = var.tags
 }
 
 data "aws_iam_policy_document" "lifecycle" {

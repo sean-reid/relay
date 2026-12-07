@@ -37,6 +37,8 @@ resource "aws_cognito_user_pool" "main" {
       priority = 1
     }
   }
+
+  tags = var.tags
 }
 
 resource "aws_cognito_user_pool_domain" "main" {

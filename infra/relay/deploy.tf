@@ -15,6 +15,8 @@ resource "aws_iam_openid_connect_provider" "github" {
 
   url            = "https://${local.ci_oidc_url}"
   client_id_list = ["sts.amazonaws.com"]
+
+  tags = var.tags
 }
 
 data "aws_iam_openid_connect_provider" "github" {
@@ -66,6 +68,8 @@ resource "aws_iam_role" "ci_deploy" {
   name                 = "${var.name_prefix}-ci-deploy"
   assume_role_policy   = data.aws_iam_policy_document.ci_deploy_assume[0].json
   max_session_duration = 3600
+
+  tags = var.tags
 }
 
 data "aws_iam_policy_document" "ci_deploy" {

@@ -364,3 +364,14 @@ variable "broker_repositories" {
     error_message = "Each broker repository must be owner/name."
   }
 }
+
+variable "tags" {
+  description = "Tags put on every resource the module makes that takes tags, on top of the default tags of the provider. A key the module sets itself, Name on the worker network and machine, keeps the module value."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for key in keys(var.tags) : !startswith(lower(key), "aws:")])
+    error_message = "A tag key cannot start with aws:, which AWS reserves."
+  }
+}

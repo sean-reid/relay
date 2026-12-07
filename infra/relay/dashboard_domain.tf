@@ -10,6 +10,8 @@ resource "aws_acm_certificate" "dashboard" {
   domain_name       = var.dashboard_domain
   validation_method = "DNS"
 
+  tags = var.tags
+
   lifecycle {
     create_before_destroy = true
   }
