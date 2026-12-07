@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from relay_cloud import github_params, prompts
+from relay_cloud import github_params, prompts, signals
 from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.github_callback import Callback
 from relay_cloud.github_calls import (
@@ -19,6 +19,7 @@ from relay_cloud.github_calls import (
     AppKey,
     Created,
     KeyRejectedError,
+    KeyUnusableError,
     MaybeMadeError,
     UnavailableError,
     clock_offset,
@@ -38,6 +39,8 @@ __all__ = ["Outcome", "Request", "Tools", "set_up"]
 NAME = re.compile(rf"^[A-Za-z0-9][A-Za-z0-9 -]{{0,{MAX_NAME - 1}}}$")
 ORGANIZATION = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 APP_ID = re.compile(r"^[0-9]{1,12}$")
+NEW_APP_ATTEMPTS = 6
+NEW_APP_PAUSE = 1.5
 CHOICE = re.compile(r"^(1|2|3|new|existing|skip)$")
 KINDS = {
     "1": "new",
@@ -54,17 +57,24 @@ def set_up(ssm: Any, request: Request | None = None, tools: Tools | None = None)
     request = _validated(request or Request())
     tools = tools or Tools()
     stored = github_params.read(ssm)
+    keep_old = False
     if stored.key is not None:
-        looked = _look(stored.key, tools)
+        kind, looked = _look(stored.key, tools)
         if isinstance(looked, Outcome):
             return looked
-        if looked is not None and not request.replace:
-            say(f"The GitHub App '{looked}' is already set up, so I left it alone.")
-            return finish(ssm, stored.key, request, tools, changed=False)
-        if looked is None and not _replace(
-            request, tools, "GitHub does not accept the stored key."
-        ):
-            return Outcome("key_rejected")
+        if kind == "works":
+            if not request.replace:
+                say(f"The GitHub App '{looked}' is already set up, so I left it alone.")
+                return _finish(ssm, stored.key, request, tools, changed=False)
+            keep_old = True
+        else:
+            reason = (
+                "The stored key is not an unencrypted RSA private key."
+                if kind == "unusable"
+                else "GitHub does not accept the stored key."
+            )
+            if not _replace(request, tools, reason):
+                return Outcome("key_rejected")
     elif stored.anything:
         have = "the id" if stored.app_id is not None else "the key"
         say(f"Only half of the GitHub App's details are stored ({have}), so relay can't use them.")
@@ -79,17 +89,32 @@ def set_up(ssm: Any, request: Request | None = None, tools: Tools | None = None)
         return Outcome("skipped")
     if choice == "existing":
         key, chosen = _existing(request, tools)
-        refused = _save(ssm, key, stored, tools, None, None)
+        refused = _save(ssm, key, stored, tools, None, None, keep_old)
         if refused is not None:
             return refused
         name, slug = chosen.name, chosen.slug
     else:
-        done = _make(ssm, request, tools, stored)
+        done = _make(ssm, request, tools, stored, keep_old)
         if isinstance(done, Outcome):
             return done
         key, name, slug = done
     say(f"The GitHub App is '{name}'.")
-    return finish(ssm, key, request, tools, changed=True, slug=slug)
+    return _finish(ssm, key, request, tools, changed=True, slug=slug)
+
+
+def _finish(
+    ssm: Any, key: AppKey, request: Request, tools: Tools, *, changed: bool, slug: str | None = None
+) -> Outcome:
+    """The rest of the step, which runs with the App's id and key already in Parameter Store."""
+    try:
+        return finish(ssm, key, request, tools, changed=changed, slug=slug)
+    except CloudError as error:
+        raise CloudError(
+            f"The App's id and key are saved. {error} Run {AGAIN} again to finish."
+        ) from None
+    except (KeyboardInterrupt, Terminated):
+        warn(f"Stopped. The App's id and key are saved. Run {AGAIN} again to finish.")
+        raise
 
 
 def _validated(request: Request) -> Request:
@@ -126,18 +151,22 @@ def _skew_outcome(tools: Tools, saved: bool = False) -> Outcome | None:
     return Outcome("clock_skewed")
 
 
-def _look(key: AppKey, tools: Tools) -> str | Outcome | None:
-    """The stored App's name when GitHub accepts its key, None when it does not, and an Outcome
-    when nothing can be said about the key: GitHub is down or this clock is wrong."""
+def _look(key: AppKey, tools: Tools) -> tuple[str, str | Outcome | None]:
+    """Whether GitHub accepts the stored key: ("works", name), ("rejected", None) or
+    ("unusable", None) for a key that is no RSA key, or ("stop", outcome) when nothing can be
+    said because GitHub is down or this clock is wrong."""
     try:
-        return client_for(key, tools).info().name
+        return "works", client_for(key, tools).info().name
+    except KeyUnusableError:
+        return "unusable", None
     except KeyRejectedError:
-        return _skew_outcome(tools)
+        skew = _skew_outcome(tools)
+        return ("stop", skew) if skew is not None else ("rejected", None)
     except UnavailableError as error:
         say(
             f"I couldn't check the stored GitHub App: {error} I changed nothing. Run me again later."
         )
-        return Outcome("unchecked")
+        return "stop", Outcome("unchecked")
 
 
 def _replace(request: Request, tools: Tools, reason: str) -> bool:
@@ -230,7 +259,7 @@ def _may_exist(tools: Tools, organization: str | None, how: str) -> str:
 
 
 def _make(
-    ssm: Any, request: Request, tools: Tools, before: Stored
+    ssm: Any, request: Request, tools: Tools, before: Stored, keep_old: bool
 ) -> tuple[AppKey, str, str] | Outcome:
     organization = _organization(request, tools)
     page = Callback(
@@ -256,20 +285,21 @@ def _make(
         if code is None:
             raise CloudError(_may_exist(tools, organization, f"I stopped waiting after {limit}."))
         try:
-            created = exchange(tools.host, code)
+            created = exchange(tools.host, code, tools.sleep or time.sleep)
         except MaybeMadeError as error:
             raise CloudError(
                 _may_exist(tools, organization, f"{error}, so I don't know if GitHub made it.")
             ) from None
         del code
-        refused = _save(ssm, created.key, before, tools, created, organization)
+        refused = _save(ssm, created.key, before, tools, created, organization, keep_old)
         if refused is not None:
             return refused
-    except (KeyboardInterrupt, Terminated):
-        if created is not None:
-            _lost(tools, created, organization, "I was stopped before I could save it.")
-        else:
-            warn(_may_exist(tools, organization, "Stopped."))
+    except (KeyboardInterrupt, Terminated) as stop:
+        if not getattr(stop, "reported", False):
+            if created is not None:
+                _lost(tools, created, organization, "I was stopped before I could save it.")
+            else:
+                warn(_may_exist(tools, organization, "Stopped."))
         raise
     finally:
         page.close()
@@ -292,6 +322,25 @@ def _lost(tools: Tools, created: Created, organization: str | None, why: str) ->
     )
 
 
+def _confirmed(key: AppKey, tools: Tools, patient: bool) -> CloudError | None:
+    """None when GitHub accepts the pair. A new App can take a moment to be visible, so with
+    `patient` a 401 or 404 is asked again for a few seconds."""
+    sleep = tools.sleep or time.sleep
+    for attempt in range(NEW_APP_ATTEMPTS if patient else 1):
+        try:
+            client_for(key, tools).info()
+            return None
+        except (KeyRejectedError, KeyUnusableError) as error:
+            last: CloudError = error
+        except UnavailableError as error:
+            last = error
+            if error.status != 404:
+                return last
+        if attempt + 1 < NEW_APP_ATTEMPTS and patient:
+            sleep(NEW_APP_PAUSE)
+    return last
+
+
 def _save(
     ssm: Any,
     key: AppKey,
@@ -299,44 +348,81 @@ def _save(
     tools: Tools,
     created: Created | None,
     organization: str | None,
+    keep_old: bool,
 ) -> Outcome | None:
-    """Writes the pair, reads it back, and asks GitHub about what was read. None means it is
-    stored and GitHub accepts it."""
+    """Checks the pair with GitHub, then writes it as a pair that no signal cuts in two, and
+    reads it back. None means it is stored. A new App's key is saved even when GitHub has not
+    accepted it yet, since GitHub shows it only once, unless a working pair is stored."""
+    wrote = False
     try:
-        github_params.store(ssm, key, before)
-    except StoreFailedError as error:
-        state = (
-            "Nothing in Parameter Store changed."
-            if not error.left
-            else f"I could not put back {', '.join(error.left)}, which now hold the new App's "
-            "values, so the stored pair is mixed and relay can't use it."
-        )
-        if created is None:
-            raise CloudError(f"{error} {state} Run {AGAIN} again.") from None
-        _lost(tools, created, organization, f"{error} {state}")
-        return Outcome("key_lost", created.name)
-    say("Saved the App's id and private key in your AWS account.")
-    stored = github_params.read(ssm).key
-    if stored != key:
-        warn(
-            "I saved the App's details but Parameter Store does not return what I wrote. "
-            f"Run {AGAIN} again and choose 'Use an App I already have'."
-        )
-        return Outcome("key_lost", "" if created is None else created.name)
-    try:
-        client_for(stored, tools).info()
-    except KeyRejectedError:
-        skew = _skew_outcome(tools, saved=True)
-        if skew is not None:
-            return skew
-        warn("GitHub does not accept the key I just saved.")
-        return Outcome("key_rejected")
-    except UnavailableError as error:
-        raise CloudError(
-            f"The App's details are saved, but I couldn't ask GitHub to check them: {error} "
-            f"Run {AGAIN} again."
-        ) from None
-    return None
+        problem = None if created is None else _confirmed(key, tools, True)
+        if problem is not None and keep_old:
+            assert created is not None
+            warn(
+                f"GitHub does not accept the new App's key ({problem}) so I kept the App you "
+                f"had, unchanged. The new App '{created.name}' exists on GitHub and relay did "
+                f"not keep its key. Open {_settings(tools, organization, created.slug)} to "
+                f"delete it. Then run {AGAIN} again."
+            )
+            return Outcome("unchecked" if isinstance(problem, UnavailableError) else "key_rejected")
+        hold = signals.Held()
+        failure: StoreFailedError | None = None
+        with hold:
+            try:
+                github_params.store(ssm, key, before)
+                wrote = True
+            except StoreFailedError as error:
+                failure = error
+        if failure is not None:
+            state = (
+                "Nothing in Parameter Store changed."
+                if not failure.left
+                else f"I could not put back {', '.join(failure.left)}, which now hold the new "
+                "App's values, so the stored pair is mixed and relay can't use it."
+            )
+            said = f"{failure} {state}"
+            if created is None:
+                warn(f"{said} Run {AGAIN} again.")
+                hold.reraise()
+                raise CloudError(f"{said} Run {AGAIN} again.")
+            _lost(tools, created, organization, said + (" I was stopped." if hold.signum else ""))
+            hold.reraise()
+            return Outcome("key_lost", created.name)
+        say("Saved the App's id and private key in your AWS account.")
+        if hold.signum is not None:
+            warn(f"Stopped. The App's id and key are saved. Run {AGAIN} again to finish.")
+            hold.reraise()
+        try:
+            held = github_params.read(ssm).key
+        except CloudError:
+            warn(
+                "The App's id and key are saved, but I couldn't read them back to check. "
+                f"Run {AGAIN} again."
+            )
+            return Outcome("unchecked")
+        if held != key:
+            warn(
+                "I saved the App's details but Parameter Store does not return what I wrote. "
+                f"Run {AGAIN} again and choose 'Use an App I already have'."
+            )
+            return Outcome("key_lost", "" if created is None else created.name)
+        if problem is not None:
+            warn(
+                f"The App's id and key are saved, but GitHub has not accepted them yet ({problem}). "
+                f"Run {AGAIN} again to check."
+            )
+            return Outcome("unchecked")
+        return None
+    except (KeyboardInterrupt, Terminated) as stop:
+        if not getattr(stop, "reported", False):
+            if wrote:
+                warn(f"Stopped. The App's id and key are saved. Run {AGAIN} again to finish.")
+            elif created is not None:
+                _lost(tools, created, organization, "I was stopped before I saved anything.")
+            else:
+                warn("Stopped before anything was saved.")
+            stop.__dict__["reported"] = True
+        raise
 
 
 def _existing(request: Request, tools: Tools) -> tuple[AppKey, AppInfo]:

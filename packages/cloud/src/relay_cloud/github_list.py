@@ -56,7 +56,9 @@ def _joined(entries: tuple[str, ...]) -> str:
 
 
 def add(ssm: Any, seen: Listed, names: list[str]) -> Listed:
-    """Appends `names` to the list `seen`, if the list is still what was read."""
+    """Appends `names` to the list `seen`. The list is read again just before the write and the
+    write is refused if it changed. Parameter Store has no conditional write, so a change in the
+    moment between that read and the write is not caught."""
     fresh = [name for name in names if name not in seen.entries]
     bad = [name for name in fresh if not valid(name)]
     if bad:

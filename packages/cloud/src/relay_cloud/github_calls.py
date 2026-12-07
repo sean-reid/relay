@@ -29,13 +29,18 @@ class KeyRejectedError(CloudError):
 class UnavailableError(CloudError):
     """GitHub could not give an answer, so nothing is known about the key."""
 
+    def __init__(self, message: str, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
 
-class CodeRefusedError(CloudError):
-    """GitHub would not turn the code into an App."""
+
+class KeyUnusableError(CloudError):
+    """The key is not an unencrypted RSA private key, so GitHub was never asked."""
 
 
 class MaybeMadeError(CloudError):
-    """The exchange was sent and no usable answer came back, so the App may exist."""
+    """The exchange failed in the end, and the owner has already clicked Create on GitHub, so
+    the App may exist."""
 
 
 @dataclass(frozen=True)
@@ -69,35 +74,40 @@ class Installation:
     address: str
 
 
-def exchange(host: GitHubHost, code: str) -> Created:
+def exchange(
+    host: GitHubHost,
+    code: str,
+    sleep: Callable[[float], None] = time.sleep,
+    attempts: int = 4,
+    pause: float = 1.5,
+) -> Created:
     """Turns the code into the App. Only its id, key, name, slug and owner are read out of the
-    reply; the client secret and the webhook secret are never kept."""
-    try:
-        with (
-            unlogged(),
-            httpx2.Client(
-                timeout=EXCHANGE_SECONDS,
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "relay"},
-            ) as client,
-        ):
-            response = client.post(f"{host.api}/app-manifests/{quote(code, safe='')}/conversions")
-    except (httpx2.ConnectError, httpx2.ConnectTimeout):
-        raise CloudError(
-            "I couldn't reach GitHub to finish making the App. The code was not sent, so "
-            "nothing was made. Run me again."
-        ) from None
-    except httpx2.HTTPError as error:
-        raise MaybeMadeError(f"GitHub did not answer ({type(error).__name__})") from None
-    if response.status_code in (404, 422):
-        raise CodeRefusedError(
-            "GitHub would not take the code: it was used already or has expired. If an App "
-            "was made from it earlier, delete that App in your GitHub settings. "
-            "Then run me again."
-        )
-    if response.status_code >= 500:
-        raise MaybeMadeError(f"GitHub answered {response.status_code}")
+    reply; the client secret and the webhook secret are never kept. A connection that could not be
+    made is tried again with the same code, which it did not use. Anything else that goes wrong
+    after the request was sent is not repeated."""
+    response = None
+    for attempt in range(attempts):
+        try:
+            with (
+                unlogged(),
+                httpx2.Client(
+                    timeout=EXCHANGE_SECONDS,
+                    headers={"Accept": "application/vnd.github+json", "User-Agent": "relay"},
+                ) as client,
+            ):
+                response = client.post(
+                    f"{host.api}/app-manifests/{quote(code, safe='')}/conversions"
+                )
+            break
+        except (httpx2.ConnectError, httpx2.ConnectTimeout):
+            if attempt + 1 == attempts:
+                raise MaybeMadeError("I couldn't reach GitHub") from None
+            sleep(pause)
+        except httpx2.HTTPError as error:
+            raise MaybeMadeError(f"GitHub did not answer ({type(error).__name__})") from None
+    assert response is not None
     if response.status_code != 201:
-        raise CloudError(f"GitHub answered {response.status_code} when I asked it for the App.")
+        raise MaybeMadeError(f"GitHub answered {response.status_code}")
     try:
         reply = response.json()
         owner = reply["owner"]
@@ -148,7 +158,7 @@ class AsApp:
         try:
             return app_jwt(self._key.app_id, self._key.pem, self._wall())
         except PublishError:
-            raise KeyRejectedError("The key is not a private key I can use.") from None
+            raise KeyUnusableError("The key is not a private key I can use.") from None
 
     def _get(self, path: str, bearer: str | None = None, **params: str) -> Any:
         api = Api(self._host.api, bearer or self._jwt(), self._sleep, wall=self._wall)
@@ -166,7 +176,7 @@ class AsApp:
             return KeyRejectedError("GitHub does not accept the App's key.")
         if error.unreachable:
             return UnavailableError("I couldn't reach GitHub.")
-        return UnavailableError(f"GitHub answered {error.status}.")
+        return UnavailableError(f"GitHub answered {error.status}.", error.status)
 
     def info(self) -> AppInfo:
         try:
@@ -211,8 +221,9 @@ class AsApp:
             str(item.get("html_url") or fallback),
         )
 
-    def repositories(self, installation_id: int) -> list[str]:
-        """The repositories the installation can reach, read with a token for that installation."""
+    def repositories(self, installation_id: int) -> tuple[list[str], bool]:
+        """The repositories the installation can reach, read with a token for that installation,
+        and whether the list was cut at the limit. The token is revoked afterwards."""
         api = Api(self._host.api, self._jwt(), self._sleep, wall=self._wall)
         try:
             token = str(
@@ -227,6 +238,7 @@ class AsApp:
         finally:
             api.close()
         names: list[str] = []
+        total = 0
         try:
             for page in range(1, PAGES + 1):
                 reply = self._get(
@@ -234,6 +246,7 @@ class AsApp:
                 )
                 batch = [str(item["full_name"]) for item in reply["repositories"]]
                 names.extend(batch)
+                total = int(reply.get("total_count", len(names)))
                 if len(batch) < PAGE_SIZE:
                     break
         except KeyRejectedError:
@@ -242,4 +255,15 @@ class AsApp:
             ) from None
         except (KeyError, TypeError):
             raise UnavailableError("GitHub's list of repositories was not as expected.") from None
-        return names
+        finally:
+            self._revoke(token)
+        return names, total > len(names)
+
+    def _revoke(self, token: str) -> None:
+        api = Api(self._host.api, token, self._sleep, wall=self._wall)
+        try:
+            api.send("DELETE", "/installation/token")
+        except Exception:
+            pass
+        finally:
+            api.close()

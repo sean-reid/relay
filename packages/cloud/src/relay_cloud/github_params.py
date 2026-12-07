@@ -106,9 +106,3 @@ def store(ssm: Any, key: AppKey, before: Stored) -> None:
         touched = [*written, attempt] if isinstance(error, BotoCoreError) else written
         stuck = tuple(n for n in reversed(touched) if not _put_back(ssm, n, old[n]))
         raise StoreFailedError(why, stuck) from None
-
-
-def matches(ssm: Any, key: AppKey) -> bool:
-    """Whether Parameter Store now returns exactly this pair."""
-    stored = read(ssm).key
-    return stored is not None and stored == key

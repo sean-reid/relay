@@ -29,6 +29,10 @@ class _Minted:
     expires_at: float
 
 
+class CredentialsRejectedError(PublishError):
+    """GitHub answered 401: it does not accept the App's id and key."""
+
+
 class RepositoryUnavailableError(RefusedError):
     """The App is not installed on the repository, or the repository has moved."""
 
@@ -111,7 +115,7 @@ class InstallationTokens:
     ) -> PublishError:
         if error.status == 401:
             self._jwt = None
-            return PublishError(
+            return CredentialsRejectedError(
                 "GitHub rejected the App's credentials (401); check "
                 f"{APP_ID_VARIABLE}, {KEY_FILE_VARIABLE} and this machine's clock"
             )

@@ -53,6 +53,11 @@ class FakeGitHub:
         self.pending: dict[str, dict[str, Any]] = {}
         self.refuse_codes = False
         self.garble = False
+        self.conversion_status: int | None = None
+        self.hide_new_app = 0
+        self.hide_after: int | None = None
+        self.refuse_revoke = False
+        self.revoked: list[str] = []
         self.confirm = False
         self.fail_status: int | None = None
         self.manifests: list[dict[str, Any]] = []
@@ -215,6 +220,9 @@ class _Handler(BaseHTTPRequestHandler):
             fake.conversions += 1
             fake.hold_conversion.wait(30)
             made = fake.codes.pop(match.group(1), None)
+            if fake.conversion_status is not None:
+                self._json(fake.conversion_status, {"message": "no"})
+                return
             if made is None or fake.refuse_codes:
                 self._json(404, {"message": "Not Found"})
                 return
@@ -249,13 +257,33 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"message": "Not Found"})
 
+    def do_DELETE(self) -> None:
+        fake = self.fake
+        fake.requests.append(f"DELETE {urlsplit(self.path).path}")
+        token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if fake.refuse_revoke:
+            self._json(500, {"message": "no"})
+        elif urlsplit(self.path).path == "/installation/token" and token in fake.tokens:
+            fake.revoked.append(token)
+            del fake.tokens[token]
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._json(404, {"message": "Not Found"})
+
     def do_GET(self) -> None:
         fake = self.fake
         parts = urlsplit(self.path)
         fake.requests.append(f"GET {parts.path}")
         if parts.path == "/app":
             app = self._app()
-            if app:
+            if app and fake.hide_after is not None and app.app_id > fake.hide_after:
+                self._json(404, {"message": "Not Found"})
+            elif app and fake.hide_new_app > 0:
+                fake.hide_new_app -= 1
+                self._json(404, {"message": "Not Found"})
+            elif app:
                 self._json(200, {"id": app.app_id, "name": app.name, "slug": app.slug})
         elif parts.path == "/app/installations":
             app = self._app()

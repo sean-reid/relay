@@ -55,14 +55,15 @@ class Connection:
     region: str
     stand_in: StandIn | None = None
 
-    def client(self, service: str) -> Any:
+    def client(self, service: str, *, quick: bool = False) -> Any:
+        """`quick` bounds each call to a few seconds, for writes a signal waits on."""
         options: dict[str, Any] = {"ignore_configured_endpoint_urls": True}
         if self.stand_in is not None:
             options["s3"] = {"addressing_style": "path"}
         config = Config(
-            connect_timeout=5,
-            read_timeout=30,
-            retries={"max_attempts": 3, "mode": "standard"},
+            connect_timeout=3 if quick else 5,
+            read_timeout=8 if quick else 30,
+            retries={"max_attempts": 2 if quick else 3, "mode": "standard"},
             **options,
         )
         session: Any = boto3.session.Session(profile_name=self.profile, region_name=self.region)

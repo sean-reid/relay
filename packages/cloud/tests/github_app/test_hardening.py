@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 from app_github import FakeGitHub
 from botocore.exceptions import ClientError
@@ -117,13 +118,13 @@ def test_a_failed_id_write_on_a_fresh_install_leaves_nothing(
     assert "Nothing in Parameter Store changed." in capsys.readouterr().err
 
 
-def test_a_stored_pair_is_read_back_and_checked_against_github(
+def test_a_stored_pair_is_read_back_and_checked_against_github_before_it_is_written(
     github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
 ) -> None:
     first_app(github, ssm, host, browser, terminal)
     app = next(iter(github.apps.values()))
-    assert github_params.matches(ssm, AppKey(str(app.app_id), app.pem.encode()))
-    assert github.requests.count("GET /app") >= 2
+    assert stored(ssm) == (str(app.app_id), app.pem)
+    assert github.requests.index("GET /app") < len(github.requests)
 
 
 @pytest.mark.parametrize("how", ["timeout", "unreadable"])
@@ -152,11 +153,50 @@ def test_an_exchange_that_may_have_made_an_app_says_so_with_the_address(
     assert stored(ssm) is None
 
 
-def test_a_refused_connection_is_known_to_have_made_nothing(
-    ssm: Any, browser: Browser, terminal: Terminal
+def test_a_connection_that_never_opens_is_tried_again_and_then_may_have_made_an_app() -> None:
+    waits: list[float] = []
+    dead = GitHubHost("http://127.0.0.1:9", "http://127.0.0.1:9")
+    with pytest.raises(github_calls.MaybeMadeError, match="couldn't reach GitHub"):
+        github_calls.exchange(dead, "abc", waits.append)
+    assert len(waits) == 3
+
+
+def test_a_connection_that_fails_once_is_retried_with_the_same_code(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with pytest.raises(CloudError, match="nothing was made"):
-        github_calls.exchange(GitHubHost("http://127.0.0.1:9", "http://127.0.0.1:9"), "abc")
+    app = github.make_app("later")
+    github.codes["same-code"] = app
+    real = httpx2.Client.post
+    seen: list[str] = []
+
+    def flaky(self: Any, url: str, *args: Any, **kwargs: Any) -> Any:
+        seen.append(url)
+        if len(seen) == 1:
+            raise httpx2.ConnectError("refused")
+        return real(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx2.Client, "post", flaky)
+    made = github_calls.exchange(GitHubHost(github.url, github.url), "same-code", lambda _: None)
+    assert made.name == "later"
+    assert seen[0] == seen[1]
+
+
+@pytest.mark.parametrize("status", [403, 404, 422, 429, 500])
+def test_every_exchange_that_fails_says_the_app_may_exist(
+    github: FakeGitHub,
+    host: GitHubHost,
+    ssm: Any,
+    browser: Browser,
+    terminal: Terminal,
+    status: int,
+) -> None:
+    github.conversion_status = status
+    with pytest.raises(CloudError) as raised:
+        set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
+    assert f"GitHub answered {status}, so I don't know if GitHub made it." in str(raised.value)
+    assert f"{github.url}/settings/apps" in str(raised.value)
+    assert github.conversions == 1
+    assert stored(ssm) is None
 
 
 def test_half_stored_details_do_not_blame_github(
@@ -293,7 +333,9 @@ def test_more_than_one_page_of_installations_and_repositories_is_read(
     client = AsApp(GitHubHost(github.url, github.url), AppKey(str(app.app_id), app.pem.encode()))
     found = client.installations()
     assert len(found) == 102
-    assert len(client.repositories(found[-1].installation_id)) == 250
+    names, cut = client.repositories(found[-1].installation_id)
+    assert len(names) == 250
+    assert not cut
 
 
 @pytest.mark.parametrize(

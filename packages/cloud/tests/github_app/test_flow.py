@@ -239,7 +239,7 @@ def test_a_code_github_refuses_stores_nothing(
     github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
 ) -> None:
     github.refuse_codes = True
-    with pytest.raises(CloudError, match="used already or has expired"):
+    with pytest.raises(CloudError, match="GitHub answered 404"):
         set_up(ssm, req(choice="new", personal=True), tools_for(host, browser, terminal))
     assert stored(ssm) is None
 

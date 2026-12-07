@@ -4,7 +4,7 @@ import time
 from typing import Any
 
 from relay_cloud import github_list
-from relay_cloud.github_calls import AppKey, AsApp, Installation
+from relay_cloud.github_calls import PAGE_SIZE, PAGES, AppKey, AsApp, Installation
 from relay_cloud.github_types import AGAIN, Outcome, Request, Tools
 from relay_cloud.prompts import say
 
@@ -55,9 +55,13 @@ def finish(
         return Outcome("permissions_missing", info.name, changed=changed)
     installed: list[str] = []
     for item in good:
-        installed.extend(
-            name for name in client.repositories(item.installation_id) if name not in installed
-        )
+        names, cut = client.repositories(item.installation_id)
+        if cut:
+            say(
+                f"The App is installed on more than {PAGES * PAGE_SIZE} repositories on "
+                f"{item.account}. I listed only the first {PAGES * PAGE_SIZE}."
+            )
+        installed.extend(name for name in names if name not in installed)
     accounts = tuple(item.account for item in good)
     return _listed(
         ssm,

@@ -29,7 +29,7 @@ from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_publish.appconfig import NO_KEY, AppConfig
-from relay_publish.tokens import InstallationTokens
+from relay_publish.tokens import CredentialsRejectedError, InstallationTokens
 from relay_publish.transport import ApiError
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_broker import HOURLY, BrokerCounters, Counters, Slot
@@ -157,13 +157,15 @@ class Broker:
             return self._refuse(run_id, repository, Refusal.KEY_UNREADABLE)
         try:
             token, expires_at = self._mint(key, repository)
-        except Exception as error:
+        except CredentialsRejectedError as error:
             if not self._keys.refresh():
                 return self._refuse(run_id, repository, Refusal.MINT_FAILED, error)
             try:
                 token, expires_at = self._mint(self._keys.get(), repository)
             except Exception as again:
                 return self._refuse(run_id, repository, Refusal.MINT_FAILED, again)
+        except Exception as error:
+            return self._refuse(run_id, repository, Refusal.MINT_FAILED, error)
         LOG.info(
             "token decision",
             extra={"run_id": run_id, "repository": repository, "decision": "allowed"},
