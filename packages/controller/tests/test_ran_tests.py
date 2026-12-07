@@ -42,6 +42,7 @@ tests/test_one.py::test_b[1-2] FAILED                                    [ 50%]
 tests/test_one.py::TestK::test_m SKIPPED (reason)                        [ 75%]
 tests/test_one.py::TestK::test_n XFAIL                                   [100%]
 FAILED tests/test_one.py::test_b[1-2] - assert False
+=== 1 failed, 1 passed, 1 skipped, 1 xfailed in 0.05s ===
 """
 
 PASS, CROSS, DOWN, CARET = (chr(code) for code in (0x2713, 0xD7, 0x2193, 0x276F))
@@ -133,3 +134,73 @@ def test_the_caution_names_three_and_counts_the_rest() -> None:
     assert "same test binary" in text
     assert "a in tests/render.rs, b in tests/render.rs, c in tests/render.rs and 2 more" in text
     assert caution(Runner.CARGO, [], 9) is None
+
+
+def test_a_vitest_title_that_ends_like_a_duration_is_kept_whole_and_cut() -> None:
+    expected = listed("test/a.test.ts", "waits 5s", "plain")
+    with_time = f" {PASS} test/a.test.ts > waits 5s 2ms\n {PASS} test/a.test.ts > plain 1ms\n"
+    without = f" {PASS} test/a.test.ts > waits 5s\n {PASS} test/a.test.ts > plain\n"
+    assert unseen(Runner.VITEST, expected, with_time.encode()) == []
+    assert unseen(Runner.VITEST, expected, without.encode()) == []
+    gone = f" {PASS} test/a.test.ts > plain 1ms\n".encode()
+    assert unseen(Runner.VITEST, expected, gone) == listed("test/a.test.ts", "waits 5s")
+
+
+def test_pytest_output_that_hides_result_lines_gives_no_names() -> None:
+    log = (
+        b"tests/test_one.py::test_a printed text\n"
+        b"PASSED\n"
+        b"tests/test_one.py::test_b PASSED\n"
+        b"=== 2 passed in 0.01s ===\n"
+    )
+    assert (
+        unseen(Runner.PYTEST, listed("tests/test_one.py", "test_a", "test_b", "test_c"), log) == []
+    )
+
+
+def test_pytest_without_a_closing_line_gives_no_names() -> None:
+    log = b"tests/test_one.py::test_a PASSED\n"
+    assert unseen(Runner.PYTEST, listed("tests/test_one.py", "test_a", "test_c"), log) == []
+
+
+def test_pytest_that_stopped_after_the_first_failure_names_the_rest() -> None:
+    log = b"tests/test_one.py::test_a FAILED   [ 50%]\n=== 1 failed in 0.01s ===\n"
+    assert unseen(Runner.PYTEST, listed("tests/test_one.py", "test_a", "test_b"), log) == listed(
+        "tests/test_one.py", "test_b"
+    )
+
+
+CARGO_QUIET = b"""     Running tests/render.rs (target/debug/deps/render-2)
+
+running 3 tests
+test a ... test b ... printed text
+ok
+ok
+test c ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+"""
+
+
+def test_cargo_output_from_threads_that_runs_into_the_result_lines_gives_no_names() -> None:
+    assert unseen(Runner.CARGO, listed("tests/render.rs", "a", "b", "c", "d"), CARGO_QUIET) == []
+
+
+def test_cargo_names_must_add_up_to_the_result_line() -> None:
+    log = (
+        b"     Running tests/render.rs (x)\n\nrunning 3 tests\ntest a ... ok\ntest b ... ok\n\n"
+        b"test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    )
+    assert unseen(Runner.CARGO, listed("tests/render.rs", "a", "b", "z"), log) == []
+
+
+def test_cargo_names_in_a_binary_that_died_before_its_result_line_are_read() -> None:
+    log = b"     Running tests/render.rs (x)\n\nrunning 3 tests\ntest a ... ok\n"
+    assert unseen(Runner.CARGO, listed("tests/render.rs", "a", "b"), log) == listed(
+        "tests/render.rs", "b"
+    )
+
+
+def test_go_output_that_runs_into_a_run_line_gives_no_names() -> None:
+    log = b"printed without a newline=== RUN   TestA\n=== RUN   TestB\nPASS\nok  \tx/y\t0.1s\n"
+    assert unseen(Runner.GO, listed("x/y", "TestA", "TestB", "TestC"), log) == []
