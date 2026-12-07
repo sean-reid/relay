@@ -9,8 +9,8 @@ import ci_changes
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-ALL = {"python": True, "dashboard": True, "infra": True}
-NONE = {"python": False, "dashboard": False, "infra": False}
+ALL = {"python": True, "dashboard": True, "infra": True, "pages": True}
+NONE = {"python": False, "dashboard": False, "infra": False, "pages": False}
 
 
 @pytest.mark.parametrize(
@@ -21,7 +21,8 @@ NONE = {"python": False, "dashboard": False, "infra": False}
         (["pyproject.toml", "schemas/run-summary.schema.json"], NONE | {"python": True}),
         (["scripts/package-api.sh"], NONE | {"python": True}),
         (["images/python/Dockerfile", ".python-version"], NONE | {"python": True}),
-        (["site/index.html"], NONE | {"python": True}),
+        (["site/index.html", "README.md"], NONE | {"pages": True}),
+        (["skills/handoff/SKILL.md"], NONE | {"pages": True}),
         (["dashboard/src/views/runs.ts"], NONE | {"dashboard": True}),
         (["dashboard/tests/real/seed.py"], NONE | {"python": True, "dashboard": True}),
         (["infra/platform/api.tf"], NONE | {"infra": True}),
@@ -29,7 +30,7 @@ NONE = {"python": False, "dashboard": False, "infra": False}
         (["infra/platform/worker.tf"], NONE | {"python": True, "infra": True}),
         (
             ["infra/platform/api.tf", "packages/api/src/relay_api/config.py"],
-            ALL | {"dashboard": False},
+            NONE | {"python": True, "infra": True},
         ),
         (["README.md", "CHANGELOG.md", ".release-please-manifest.json"], NONE),
         (["CHANGELOG.md", "version.txt"], NONE | {"python": True}),
@@ -58,7 +59,12 @@ def test_the_script_prints_every_group() -> None:
         text=True,
         check=True,
     )
-    assert done.stdout.splitlines() == ["python=false", "dashboard=false", "infra=true"]
+    assert done.stdout.splitlines() == [
+        "python=false",
+        "dashboard=false",
+        "infra=true",
+        "pages=false",
+    ]
 
 
 def test_each_job_runs_for_the_groups_it_depends_on() -> None:
@@ -79,6 +85,7 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
         "container": f"{python} || {dashboard}",
         "dashboard": f"{python} || {dashboard}",
         "infra": infra,
+        "pages": "needs.changes.outputs.pages == 'true'",
     }
     gated = {name: job for name, job in jobs.items() if name != "changes"}
     assert {name: job.get("if") for name, job in gated.items()} == expected

@@ -23,6 +23,7 @@ jobs:
       python: ${{ steps.paths.outputs.python }}
       dashboard: ${{ steps.paths.outputs.dashboard }}
       infra: ${{ steps.paths.outputs.infra }}
+      pages: ${{ steps.paths.outputs.pages }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,6 +53,16 @@ jobs:
       - run: uv run pytest -q -m "not docker"
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
+
+  pages:
+    needs: changes
+    if: needs.changes.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q scripts/tests/test_site.py scripts/tests/test_handoff_skill.py
 
   container:
     name: container (${{ matrix.shard }})

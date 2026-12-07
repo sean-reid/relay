@@ -11,6 +11,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="canonical" href="https://seanre.id/relay/">
 <link rel="stylesheet" href="style.css">
+<script src="copy.js" defer></script>
 </head>
 <body>
 <svg class="defs" aria-hidden="true"><defs>
@@ -77,7 +78,7 @@
 
 <section id="run"><h2><span>1</span>A run</h2>
 <div class="cols"><div>
-<p>You start with a handoff: a brief, a list of tasks, the checks each one has to pass, and what you&rsquo;re willing to spend. <code>agentctl</code> writes it from a short spec, packages it with your code pinned to a commit, and shows you everything on one screen before you submit.</p>
+<p>You start with a handoff: a brief, a list of tasks, the checks each one has to pass, and what you&rsquo;re willing to spend. Your coding agent writes it from the plan you made together, using relay&rsquo;s <code>/handoff</code> skill. You see everything on one screen before you submit, with your code pinned to a commit.</p>
 <p>Relay works the tasks in order. A task starts from your commit plus the accepted work it depends on. If a check fails, the next attempt is told what failed. When every task has passed, all the checks run again on the combined result.</p>
 </div><aside><p>The run opens its pull request when you ask, or by itself if the handoff says so. Relay never merges.</p><p>Tasks run one at a time.</p></aside></div></section>
 
@@ -322,7 +323,7 @@
 <figure class="shot"><a href="images/budget.png"><picture><img src="images/budget.png" width="1600" height="2266" alt="The month&rsquo;s spend against its limit, by model and by run." loading="lazy"></picture></a><figcaption>The month&rsquo;s spend, by model and by run.</figcaption></figure>
 </div></section>
 
-<section id="start"><h2><span>7</span>Languages and getting started</h2>
+<section id="languages"><h2><span>7</span>Languages</h2>
 <div class="cols"><div>
 <table><thead><tr><th>Environment</th><th>What it checks</th></tr></thead><tbody>
 <tr><td>Python 3.12</td><td>pytest and the standard library</td></tr>
@@ -332,13 +333,21 @@
 <tr><td>Lean 4.36 with Mathlib</td><td>proofs against a fixed statement</td></tr>
 <tr><td>Documents</td><td>sections, length, links and quoted sources</td></tr>
 </tbody></table>
-<p>You need <a href="https://docs.astral.sh/uv/">uv</a>, Docker and a model provider API key.</p>
-<pre tabindex="0"><code>git clone https://github.com/sean-reid/relay
+</div></div></section>
+
+<section id="start"><h2><span>8</span>Getting started</h2>
+<div class="cols"><div>
+<p>Design a change with your coding agent, as you normally would. When you&rsquo;re happy with the plan, type:</p>
+<div class="cmd say"><pre tabindex="0"><code>/handoff</code></pre></div>
+<p>It splits the plan into tasks, writes the brief and the checks, and shows you what will run and the most it can cost. Nothing is submitted until you say yes.</p>
+<p>To set it up, you need <a href="https://docs.astral.sh/uv/">uv</a>, Docker, a model provider API key and an agent that can use skills, such as Claude Code.</p>
+<div class="cmd"><pre tabindex="0"><code>git clone https://github.com/sean-reid/relay
 cd relay
 uv sync
-uv run relay-worker images build</code></pre>
-<p class="go"><a href="https://github.com/sean-reid/relay#readme">Read the README on GitHub</a></p>
-</div><aside><p>The Lean image is the slow one to build, because it includes all of Mathlib.</p></aside></div></section>
+uv run relay-worker images build
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/handoff" ~/.claude/skills/</code></pre></div>
+</div><aside><p>In AWS the run starts by itself. On your own machine, you start it with <code>relay-worker run</code>.</p><p>The Lean image is the slow one to build, because it includes all of Mathlib.</p></aside></div></section>
 </main>
 <footer><p>Relay is open source under the MIT license. Made by <a href="https://seanre.id">Sean Reid</a>.</p></footer>
 </body>
