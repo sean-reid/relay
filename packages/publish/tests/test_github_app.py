@@ -220,6 +220,13 @@ def test_a_body_past_githubs_limit_is_refused_with_its_own_reason_and_no_route(
     GitHubApp(TOKEN, github.url).open(REPOSITORY, BRANCH, "main", "A title", "x" * 65_536)
 
 
+def test_a_422_without_reasons_keeps_githubs_message(github: FakeGitHub) -> None:
+    github.script(Reply(422, "Validation Failed"))
+    with pytest.raises(ApiError) as refused:
+        GitHubApp(TOKEN, github.url).open(REPOSITORY, BRANCH, "main", "A title", "A body\n")
+    assert "422: Validation Failed" in str(refused.value)
+
+
 def test_a_refusal_names_the_request_but_not_the_route(github: FakeGitHub) -> None:
     github.script(Reply(404, "Not Found"))
     with pytest.raises(ApiError) as refused:

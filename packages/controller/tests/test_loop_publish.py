@@ -335,11 +335,11 @@ TOO_LONG = Reply(
         }
     ],
 )
-HEAD_UNSEEN = Reply(
-    422,
-    "Validation Failed",
-    errors=[{"resource": "PullRequest", "code": "invalid", "field": "head"}],
-)
+
+
+def head_unseen(code: str) -> Reply:
+    entry = {"resource": "PullRequest", "code": code, "field": "head"}
+    return Reply(422, "Validation Failed", errors=[entry])
 
 
 def test_a_422_that_waiting_cannot_heal_is_stuck_and_the_owner_can_publish_again(
@@ -372,9 +372,12 @@ def test_a_422_that_waiting_cannot_heal_is_stuck_and_the_owner_can_publish_again
     assert state_file(shop)["runs"] == {}
 
 
-def test_a_422_for_a_head_github_has_not_seen_yet_is_retried_with_backoff(shop: Shop) -> None:
+@pytest.mark.parametrize("code", ["invalid", "missing_field"])
+def test_a_422_for_a_head_github_has_not_seen_yet_is_retried_with_backoff(
+    shop: Shop, code: str
+) -> None:
     run = shop.submit("too early")
-    shop.github.deny.append(HEAD_UNSEEN)
+    shop.github.deny.append(head_unseen(code))
     shop.until(failed(shop, run, 1))
     held = state_file(shop)["runs"][run]["publish"]
     assert held["stuck"] is False
