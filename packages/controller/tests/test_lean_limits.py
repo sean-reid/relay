@@ -95,12 +95,10 @@ def test_the_numbers_the_worker_is_told_are_the_numbers_the_check_enforces(
     tmp_path: Path,
 ) -> None:
     told = note_of("lean@4.36.0")
-    sentence = told[told.index("A proof is refused") :]
+    sentence = told[told.index("A file over") :]
     assert str(MAX_PROOF_BYTES) in sentence
     for name, ceiling in CEILINGS.items():
-        (stated,) = re.findall(
-            rf"(?<![.\w]){re.escape(name)} to (?:0 or )?more than (\d+)", sentence
-        )
+        (stated,) = re.findall(rf"(?<![.\w]){re.escape(name)} \((?:0 or )?over (\d+)\)", sentence)
         assert int(stated) == ceiling
         at = f"set_option {name} {stated} in\n{THEOREM}"
         over = f"set_option {name} {int(stated) + 1} in\n{THEOREM}"

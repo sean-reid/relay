@@ -34,14 +34,11 @@ BASES = {"hex": 16, "bin": 2, "oct": 8, "dec": 10}
 
 def note() -> str:
     """One sentence that tells a worker the limits `refusal` and the size check enforce."""
-    asks = [
-        f"{name} to {'0 or ' if name in UNLIMITED_AT_ZERO else ''}more than {ceiling}"
+    asks = ", ".join(
+        f"{name} ({'0 or ' if name in UNLIMITED_AT_ZERO else ''}over {ceiling})"
         for name, ceiling in CEILINGS.items()
-    ]
-    return (
-        f"A proof is refused before it compiles when the file is over {MAX_PROOF_BYTES} bytes "
-        f"or `set_option` sets {', '.join(asks)}."
     )
+    return f"A file over {MAX_PROOF_BYTES} bytes, or a set_option of {asks}, is refused before it compiles."
 
 
 def _name(written: str) -> str:

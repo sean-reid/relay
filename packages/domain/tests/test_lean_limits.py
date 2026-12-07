@@ -135,7 +135,7 @@ def test_the_note_gives_the_numbers_the_check_uses() -> None:
     text = note()
     assert str(MAX_PROOF_BYTES) in text
     for name, ceiling in CEILINGS.items():
-        assert f"{name} to " in text
+        assert f"{name} (" in text
         assert str(ceiling) in text
 
 
