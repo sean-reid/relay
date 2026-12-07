@@ -117,6 +117,14 @@ def test_the_message_names_the_option_the_value_and_the_limit() -> None:
     )
 
 
+@pytest.mark.parametrize("value", ["9" * 1_000_000, "0x" + "f_" * 500_000, "0" * 1_000_000])
+def test_a_huge_numeral_is_cut_in_the_message_and_the_reason_kept(value: str) -> None:
+    message = refused(f"set_option synthInstance.maxHeartbeats {value} in\n")
+    assert message is not None
+    assert len(message) < 200
+    assert message.endswith("4000000")
+
+
 def test_every_ceiling_is_accepted_exactly_and_refused_one_above() -> None:
     for name, ceiling in CEILINGS.items():
         assert refused(f"set_option {name} {ceiling} in\n") is None

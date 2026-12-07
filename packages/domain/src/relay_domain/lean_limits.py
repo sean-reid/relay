@@ -21,6 +21,7 @@ CEILINGS = {
 UNLIMITED_AT_ZERO = frozenset({"maxHeartbeats", "synthInstance.maxHeartbeats", "maxRecDepth"})
 HUGE = 10**40
 MAX_DIGITS = 40
+MAX_SHOWN = 24
 
 PART = r"(?:«[^»\n]{1,128}»|[^\s«».]{1,128})"
 NUMERAL = (
@@ -71,7 +72,10 @@ def refusal(source: str, path: str) -> str | None:
         if value is None:
             continue
         line = text.count("\n", 0, found.start()) + 1
-        shown = f"{path} line {line}: set_option {name} {found.group('value')}"
+        written = found.group("value")
+        if len(written) > MAX_SHOWN:
+            written = f"{written[:MAX_SHOWN]}..."
+        shown = f"{path} line {line}: set_option {name} {written}"
         if value == 0 and name in UNLIMITED_AT_ZERO:
             return f"{shown} removes the limit; the most a proof may set is {ceiling}"
         if value > ceiling:
