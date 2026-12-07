@@ -136,6 +136,10 @@ def carry(
         return carried if control is None else wishes.settle(run_id)
 
 
+def _spent(attempt: AttemptRecord) -> bool:
+    return attempt.result is not None and attempt.result.budget_spent
+
+
 class _Session(Stopping, Enduring, Combining, Questioning):
     def carry(self) -> RunRecord:
         self.require_secrecy()
@@ -206,6 +210,13 @@ class _Session(Stopping, Enduring, Combining, Questioning):
                 detail = f"the worker needs the owner: {last.result.summary}"
                 self._reject(last, FailureCategory.SEMANTIC, detail)
                 self._put_to_owner(record, last, detail)
+            elif (
+                last.state is AttemptState.SUBMITTED
+                and last.result
+                and last.result.candidate_commit is not None
+                and _spent(last)
+            ):
+                self._verify(record, self.manifest.task(record.task_id), last, last.result)
             elif (
                 last.state is AttemptState.SUBMITTED
                 and last.result
@@ -425,7 +436,15 @@ class _Session(Stopping, Enduring, Combining, Questioning):
                 self._retry_semantic(record, detail)
             return
 
-        record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
+        self._verify(record, task, attempt, result)
+
+    def _verify(
+        self, record: TaskRecord, task: Task, attempt: AttemptRecord, result: TaskResult
+    ) -> None:
+        if result.candidate_commit is None:
+            raise ControllerError(f"{attempt.attempt_id} has no candidate to verify")
+        if record.state is TaskState.RUNNING:
+            record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
         definitions = [self.acceptance.check(check_id) for check_id in task.acceptance_checks]
         try:
             verdict = verify(
@@ -450,19 +469,29 @@ class _Session(Stopping, Enduring, Combining, Questioning):
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
         detail = f"git could not process the candidate: {error}"
         self._reject(attempt, FailureCategory.SEMANTIC, detail)
-        self._retry_semantic(record, detail)
+        self._retry_or_stop(record, attempt, detail)
+
+    def _retry_or_stop(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
+        """Turn down an attempt whose candidate was not accepted: a spent budget ends the task as
+        it does for a result with no candidate, anything else counts as a failed attempt."""
+        if _spent(attempt):
+            self._out_of_budget(record, attempt, detail)
+        else:
+            self._retry_semantic(record, detail)
 
     def _judge(
         self, record: TaskRecord, attempt: AttemptRecord, candidate: str, verdict: Verdict
     ) -> None:
         if verdict.refuted:
             self._reject(attempt, FailureCategory.SEMANTIC, verdict.summary, verdict)
-            self._retry_semantic(record, verdict.summary)
+            self._retry_or_stop(record, attempt, verdict.summary)
             return
         if not verdict.passed:
             detail = f"the checks could not be run to a verdict: {verdict.summary}"
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
-            if verdict.transient:
+            if _spent(attempt):
+                self._out_of_budget(record, attempt, detail)
+            elif verdict.transient:
                 self._retry_infrastructure(record, detail)
             else:
                 self._unfit(record, detail)
@@ -475,7 +504,10 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         if merged is None:
             detail = f"the candidate conflicts with the run branch at {self._candidate().head}"
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
-            self._block(record, detail)
+            if _spent(attempt):
+                self._out_of_budget(record, attempt, detail)
+            else:
+                self._block(record, detail)
             return
         attempt = self._move(
             attempt,
