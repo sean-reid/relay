@@ -52,6 +52,10 @@ class DockerHold:
         self._failures = 0
         self._answered: datetime | None = None
 
+    def failed(self) -> None:
+        """An attempt ended in a Docker error: the daemon is asked at the next carry."""
+        self._answered = None
+
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
         if self._until is not None and now < self._until:
             return Hold(DOCKER_REASON, self._until)

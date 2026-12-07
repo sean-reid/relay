@@ -343,6 +343,7 @@ def work_loop(
                     provider_failed=(
                         (lambda: None) if provider_hold is None else provider_hold.failed
                     ),
+                    docker_failed=docker_hold.failed,
                 )
 
             def stop() -> bool:

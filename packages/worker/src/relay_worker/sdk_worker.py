@@ -14,7 +14,7 @@ from typing import Any
 
 from relay_controller.container import DockerSandbox
 from relay_controller.environments import Sandboxes, sandbox_of
-from relay_controller.scripted import OutageError, WorkerCrashError
+from relay_controller.scripted import OutageError, ProviderRefusedError, WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
@@ -267,7 +267,11 @@ class SdkWorker:
                     raise OutageError(
                         f"the provider's balance is too low to serve the attempt: {failure}"
                     )
-                if outcome in (AWAY, REFUSED):
+                if outcome == REFUSED:
+                    raise ProviderRefusedError(
+                        f"the model provider refused the attempt's key: {failure}"
+                    )
+                if outcome == AWAY:
                     raise OutageError(f"the model provider did not serve the attempt: {failure}")
             raise failure or RuntimeError("the attempt produced no result")
         return result
