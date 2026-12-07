@@ -15,12 +15,13 @@ done
 
 If RELAY is empty, stop and ask the owner where relay is.
 
-Three files sit beside this one. Open each only when its condition holds. A handoff that mixes kinds opens every file whose condition holds.
+Four files sit beside this one. Open each only when its condition holds. A handoff that mixes kinds opens every file whose condition holds.
 
 | File | Open it when |
 | --- | --- |
 | `checks.md` | a task is code or documentation: before you write a check, and when prove reports one of its checks as weak, unproven or the wrong reason |
 | `lean.md` | a task is a Lean proof (`kind: lean_proof`) |
+| `large.md` | the work is several parts that build on each other, before you split it into tasks |
 | `problems.md` | a command refuses or exits other than 0, the review screen says a submit could not sign in, or `git status` shows uncommitted work |
 
 Always pass `--repo`: it must be the top of a checkout whose origin is the repository the handoff names, and prepare refuses any other before it writes anything.
@@ -34,7 +35,7 @@ Steps:
 
 1. Read the repo. `git -C $REPO status --short` must print nothing, and `git -C $REPO remote get-url origin` must print an OWNER/NAME style URL. If either prints something else, read problems.md. Without an origin, init stops with `the checkout has no origin remote to take the repository from`. Commit anything workers need first: stubs, tests, config. The handoff pins HEAD, and uncommitted files are not in it.
 2. Make a work directory outside the repo: `WORK=$(mktemp -d)`. Never put the spec, brief, held-out files or handoff inside the repo.
-3. Split the design into tasks. One task per piece that can be checked on its own. Read lean.md before you write a task of kind `lean_proof`, which has a different shape. Each other task has an `id`, `goal`, `writable_paths` as narrow as the files it must touch, `checks`, `depends_on` for order, and `context` files. Tasks that do not depend on each other must not share writable paths; init refuses with `tasks parser and cli do not depend on each other but may both write src/kvlib/parser.py and src/kvlib/**`.
+3. Split the design into tasks. One task per piece that can be checked on its own. When the pieces build on each other, read large.md first. Read lean.md before you write a task of kind `lean_proof`, which has a different shape. Each other task has an `id`, `goal`, `writable_paths` as narrow as the files it must touch, `checks`, `depends_on` for order, and `context` files. Tasks that do not depend on each other must not share writable paths; init refuses with `tasks parser and cli do not depend on each other but may both write src/kvlib/parser.py and src/kvlib/**`.
 4. Write `$WORK/brief.md`. A worker sees only the brief, the context files and the tree, never this conversation. State: the files and exact names and signatures to build, every rule and error case in plain words, which task goes first, the commands that must pass when done, that further hidden checks exist and it should build to the rules, and what is out of scope. Do not paste the held-out tests. Do not write "as we discussed". Context paths must exist at HEAD, and a secret-looking name is refused.
 5. Write the checks. Read checks.md before you write a check. A `lean_proof` task needs none. Commit a stub that fails by assertion or `NotImplementedError`, not by a missing import, or the check fails for the wrong reason.
 6. Scan `brief.md`, the context files and the held-out files for credentials: `grep -nEi 'token|secret|password|api[_-]?key|BEGIN [A-Z ]*PRIVATE' $WORK/brief.md`, and the same over each context file. Never open `.dev.vars`, `~/.relay/env`, key files or token stores. The tool refuses secret file names but cannot read what is inside a file.
