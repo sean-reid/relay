@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Protocol
 
 from relay_domain.lifecycle import Alert, Beat, LifecycleRecord, Sleep
+from relay_domain.start_request import StartRequest
 
 BEAT_TRIES = 3
 WRITE_TRIES = 10
@@ -32,6 +33,10 @@ class LifecycleRecords(Protocol):
     A stored record that does not load raises `DamagedLifecycleError` from every call and is
     never overwritten. Deleting `lifecycle.json` or the `LIFECYCLE` / `LIFECYCLE` item is always
     safe: the loop writes the record again.
+
+    `start_requested` stores the time EC2 accepted a start, in an item of its own that no other
+    call reads or writes; `requested_start` returns it, None when there is none or it does not
+    load. The lifecycle function writes it and the API reads it.
     """
 
     def read(self) -> LifecycleRecord | None: ...
@@ -45,3 +50,7 @@ class LifecycleRecords(Protocol):
     def alerted(self, alert: Alert) -> LifecycleRecord: ...
 
     def quiet(self, at: datetime) -> LifecycleRecord: ...
+
+    def start_requested(self, at: datetime) -> None: ...
+
+    def requested_start(self) -> StartRequest | None: ...

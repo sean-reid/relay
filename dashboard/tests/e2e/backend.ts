@@ -96,11 +96,13 @@ export async function holdMonth(): Promise<void> {
 }
 
 export interface WorkerSetting {
-  state: "none" | "working" | "asleep" | "silent";
+  state: "none" | "starting" | "working" | "asleep" | "silent";
   step?: string;
   reason?: "idle" | "month" | "owner";
   wakeInMinutes?: number;
   sleptMinutesAgo?: number;
+  lateBeat?: boolean;
+  requestedMinutesAgo?: number;
   silentMinutes?: number;
   stopped?: boolean;
   alert?: "no_heartbeat" | "start_failed" | "update_failed";

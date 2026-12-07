@@ -45,6 +45,31 @@ const STATES: [string, WorkerSetting, RegExp][] = [
     /^Worker is asleep until the month turns$/,
   ],
   ["asleep-owner", { state: "asleep", reason: "owner" }, /^Worker is asleep until you act$/],
+  [
+    "starting",
+    { state: "starting", requestedMinutesAgo: 3 },
+    new RegExp(`^Worker is starting\\. It was asked at .*${CLOCK}\\.$`),
+  ],
+  [
+    "starting-late",
+    { state: "starting", requestedMinutesAgo: 25 },
+    new RegExp(`^Worker is late to start\\. It was asked at .*${CLOCK}\\.$`),
+  ],
+  [
+    "asleep-due",
+    { state: "asleep", wakeInMinutes: -2 },
+    new RegExp(`^Worker is asleep\\. Its start is due at .*${CLOCK}$`),
+  ],
+  [
+    "asleep-overdue",
+    { state: "asleep", wakeInMinutes: -30 },
+    new RegExp(`^Worker is asleep\\. Its start at .*${CLOCK} is overdue$`),
+  ],
+  [
+    "powering-off",
+    { state: "asleep", sleptMinutesAgo: 2, lateBeat: true },
+    /^Worker is asleep: nothing to do$/,
+  ],
   ["silent", { state: "silent" }, new RegExp(`^Worker has not answered since .*${CLOCK}$`)],
   [
     "alert",
@@ -214,12 +239,15 @@ test.describe("with runs waiting", () => {
     await shot(page, info, "worker-asleep-run-waiting-dark");
   });
 
-  test("a run the worker already knew about does not promise a start", async ({ page }) => {
+  test("a run the worker already knew about does not promise a start or read as nothing to do @layout", async ({
+    page,
+  }, info) => {
     await seedPublish();
     await workerIs({ state: "asleep", sleptMinutesAgo: 0.1 });
     await signIn(page);
     await expect(page.locator(".run-card").first()).toBeVisible();
-    await expect(note(page)).toHaveText("Worker is asleep: nothing to do");
+    await expect(note(page)).toHaveText("Worker is asleep. A waiting run has no start time");
+    await shot(page, info, "worker-asleep-run-before-sleep-light");
   });
 
   test("the line for a month hold stays, whatever waits", async ({ page }) => {

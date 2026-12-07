@@ -8,6 +8,7 @@ import pytest
 from control_fixture import damage_store_control
 from idp_fixture import FakeIdp
 from lifecycle_fixture import damage as damage_lifecycle
+from lifecycle_fixture import damage_start
 from local_api import local_api, local_app, local_backend
 
 from api_server import READ_ONLY, WRITE_ONLY, access_token, call, serve
@@ -46,7 +47,8 @@ def stamp(when: datetime) -> str:
 
 def beat(at: datetime, **options: Any) -> Beat:
     options.setdefault("step", "carry")
-    return Beat(at=at, host="machine-1", started_at=ago(hours=1), cycle=3, boot="b-1", **options)
+    options.setdefault("started_at", ago(hours=1))
+    return Beat(at=at, host="machine-1", cycle=3, boot="b-1", **options)
 
 
 def sleep(slept_at: datetime, wake_at: datetime | None = None, parked: int = 0) -> Sleep:
@@ -155,18 +157,152 @@ def test_a_beat_that_stopped_idle_is_asleep_until_it_is_three_minutes_old_then_s
     }
 
 
-def test_a_live_beat_after_a_sleep_wins_and_one_before_it_does_not(
+def test_a_live_beat_from_a_loop_that_started_after_the_sleep_is_working(
     served: tuple[str, Backend], idp: FakeIdp
 ) -> None:
     api, backend = served
     slept = ago(minutes=2)
     backend.lifecycle.sleep(sleep(slept), slept)
-    backend.lifecycle.beat(beat(ago(seconds=20)))
+    backend.lifecycle.beat(beat(ago(seconds=20), started_at=ago(seconds=50)))
     assert worker(api, idp)["state"] == "working"
-    backend.lifecycle.woke(ago(minutes=1))
+
+
+def test_a_fresh_beat_from_the_loop_that_wrote_the_sleep_is_still_asleep(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.sleep(sleep(slept, datetime.now(UTC) + timedelta(hours=2)), slept)
+    backend.lifecycle.beat(beat(ago(seconds=20)))
+    body = worker(api, idp)
+    assert (body["state"], body["reason"], body["since"]) == ("asleep", "idle", stamp(slept))
+
+
+def test_a_beat_older_than_the_sleep_does_not_make_the_worker_run(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
     backend.lifecycle.sleep(sleep(ago(seconds=5)), ago(seconds=5))
     backend.lifecycle.beat(beat(ago(seconds=30)))
     assert worker(api, idp)["state"] == "asleep"
+
+
+def test_an_accepted_start_is_starting_since_the_request_until_a_beat_after_it(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(hours=2)
+    backend.lifecycle.sleep(sleep(slept, ago(minutes=10)), slept)
+    backend.lifecycle.beat(beat(ago(hours=2, seconds=-5), step=None, stopped=Stopped.IDLE))
+    requested = ago(minutes=3)
+    backend.lifecycle.start_requested(requested)
+    assert worker(api, idp) == {
+        "state": "starting",
+        **EMPTY,
+        "since": stamp(requested),
+        "late": False,
+    }
+    backend.lifecycle.beat(beat(ago(seconds=10), started_at=ago(minutes=1)))
+    assert worker(api, idp)["state"] == "working"
+
+
+def test_a_start_with_no_beat_is_late_after_twenty_minutes(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(hours=2)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.start_requested(ago(minutes=19, seconds=50))
+    assert worker(api, idp)["late"] is False
+    backend.lifecycle.start_requested(ago(minutes=20, seconds=10))
+    body = worker(api, idp)
+    assert (body["state"], body["late"]) == ("starting", True)
+
+
+def test_a_worker_that_woke_and_has_not_beaten_yet_is_starting(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(hours=2)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.start_requested(ago(minutes=4))
+    backend.lifecycle.woke(ago(minutes=1))
+    assert worker(api, idp)["state"] == "starting"
+
+
+def test_a_beat_ten_minutes_after_the_sleep_is_the_loops_own_and_an_earlier_one_is_not(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=11)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.beat(beat(ago(seconds=20)))
+    assert worker(api, idp)["state"] == "working"
+    backend.lifecycle.woke(ago(minutes=10))
+    slept = ago(minutes=10, seconds=19)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.beat(beat(ago(seconds=20)))
+    assert worker(api, idp)["state"] == "asleep"
+
+
+def test_a_start_older_than_two_hours_is_ignored(served: tuple[str, Backend], idp: FakeIdp) -> None:
+    api, backend = served
+    slept = ago(hours=5)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.start_requested(ago(hours=2, seconds=-30))
+    assert worker(api, idp)["state"] == "starting"
+    backend.lifecycle.start_requested(ago(hours=2))
+    assert worker(api, idp)["state"] == "asleep"
+
+
+def test_an_old_start_beside_a_missing_or_damaged_record_reads_none(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    backend.lifecycle.start_requested(ago(hours=3))
+    assert worker(api, idp) == {"state": "none", **EMPTY}
+    backend.lifecycle.beat(beat(ago(seconds=5)))
+    damage_lifecycle(backend.records)
+    assert worker(api, idp) == {"state": "none", **EMPTY}
+
+
+def test_a_start_that_does_not_load_is_no_start(served: tuple[str, Backend], idp: FakeIdp) -> None:
+    api, backend = served
+    slept = ago(hours=1)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.start_requested(ago(minutes=3))
+    damage_start(backend.records)
+    assert worker(api, idp)["state"] == "asleep"
+
+
+def test_a_start_dated_with_the_last_beat_or_sleep_is_not_newer_than_it(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    at = ago(minutes=3)
+    backend.lifecycle.sleep(sleep(at), at)
+    backend.lifecycle.start_requested(at)
+    assert worker(api, idp)["state"] == "asleep"
+    backend.lifecycle.start_requested(at + timedelta(seconds=1))
+    assert worker(api, idp)["state"] == "starting"
+
+
+def test_a_sleep_after_the_start_ends_it(served: tuple[str, Backend], idp: FakeIdp) -> None:
+    api, backend = served
+    backend.lifecycle.start_requested(ago(hours=2))
+    slept = ago(hours=1)
+    backend.lifecycle.sleep(sleep(slept), slept)
+    assert worker(api, idp)["state"] == "asleep"
+
+
+def test_a_wake_time_in_the_past_is_still_reported_as_the_wake_time(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept, wake = ago(hours=3), ago(minutes=15)
+    backend.lifecycle.sleep(sleep(slept, wake), slept)
+    body = worker(api, idp)
+    assert (body["state"], body["wake_at"]) == ("asleep", stamp(wake))
 
 
 def test_a_lifecycle_record_that_cannot_be_read_is_none(

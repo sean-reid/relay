@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from relay_domain.lifecycle import Alert, Beat, LifecycleRecord, Sleep
+from relay_domain.start_request import StartRequest
 from relay_store.dynamo_io import NOT_THERE, UNKNOWN, pause
 from relay_store.dynamo_items import Item, n, s
 from relay_store.errors import (
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
 
 PARTITION = "LIFECYCLE"
 SORT_KEY = "LIFECYCLE"
+START_KEY = "START"
 UNCHANGED = "#token = :token AND #record = :record"
 
 
@@ -75,6 +77,24 @@ class DynamoLifecycle:
 
     def quiet(self, at: datetime) -> LifecycleRecord:
         return self._write(WRITE_TRIES, at, alert=None)
+
+    def start_requested(self, at: datetime) -> None:
+        """Store the time of an accepted start, replacing the last. One try, no condition."""
+        db = self._db
+        made = StartRequest(schema_version="1.0", requested_at=at)
+        item = {"pk": s(PARTITION), "sk": s(START_KEY), "record": s(made.model_dump_json())}
+        failed = db._transact([db._put(item)], db._deadline())
+        if failed:
+            raise StoreUnavailableError("the start request was not confirmed")
+
+    def requested_start(self) -> StartRequest | None:
+        item = self._db._get(PARTITION, START_KEY, self._db._deadline())
+        if item is None:
+            return None
+        try:
+            return StartRequest.model_validate_json(item["record"]["S"])
+        except (KeyError, ValueError, TypeError):
+            return None
 
     def _write(self, tries: int, at: datetime, **parts: Any) -> LifecycleRecord:
         db = self._db

@@ -94,7 +94,9 @@ describe("the worker line", () => {
 
   it("does not promise a start for a run that was already there, or one the owner holds", () => {
     const old = [run("running", "2026-12-01T09:00:00Z")];
-    expect(workerLine(sleeping, old, NOW)?.text).toBe("Worker is asleep: nothing to do");
+    expect(workerLine(sleeping, old, NOW)?.text).toBe(
+      "Worker is asleep. A waiting run has no start time",
+    );
     const fresh = [run("queued", "2026-12-01T11:00:00Z")];
     expect(workerLine({ ...sleeping, reason: "month" }, fresh, NOW)?.text).toBe(
       "Worker is asleep until the month turns",
@@ -104,6 +106,68 @@ describe("the worker line", () => {
     );
     const done = [run("merged", "2026-12-01T11:00:00Z")];
     expect(workerLine(sleeping, done, NOW)?.text).toBe("Worker is asleep: nothing to do");
+  });
+
+  it("does not call a queued run nothing to do when it has no start time", () => {
+    const queued = [run("queued", "2026-12-01T09:00:00Z")];
+    const line = workerLine(sleeping, queued, NOW);
+    expect(line?.text).toBe("Worker is asleep. A waiting run has no start time");
+    const running = [run("running", "2026-12-01T09:00:00Z")];
+    expect(workerLine(sleeping, running, NOW)?.text).toBe(line?.text);
+    const waking = { ...sleeping, wake_at: "2026-12-01T14:30:00Z" };
+    expect(workerLine(waking, queued, NOW)?.text).toMatch(/^Worker is asleep until /);
+    const merged = [run("merged", "2026-12-01T09:00:00Z")];
+    expect(workerLine(sleeping, merged, NOW)?.text).toBe("Worker is asleep: nothing to do");
+  });
+
+  it("says a wake time that has passed is due, then overdue, and never as a future one", () => {
+    const due = workerLine({ ...sleeping, wake_at: "2026-12-01T11:57:00Z" }, null, NOW);
+    expect(due?.text).toMatch(
+      new RegExp(`^Worker is asleep\\. Its start is due at ${CLOCK.source}$`),
+    );
+    expect(due?.tone).toBe("quiet");
+    const late = workerLine({ ...sleeping, wake_at: "2026-12-01T11:40:00Z" }, null, NOW);
+    expect(late?.text).toMatch(
+      new RegExp(`^Worker is asleep\\. Its start at ${CLOCK.source} is overdue$`),
+    );
+    expect(late?.tone).toBe("warn");
+    const ahead = workerLine({ ...sleeping, wake_at: "2026-12-01T12:00:01Z" }, null, NOW);
+    expect(ahead?.text).toMatch(/^Worker is asleep until /);
+  });
+
+  it("reads a wake time of exactly now as due and one of exactly five minutes ago as overdue", () => {
+    const now = workerLine({ ...sleeping, wake_at: "2026-12-01T12:00:00Z" }, null, NOW);
+    expect(now?.text).toMatch(/^Worker is asleep\. Its start is due at /);
+    const justDue = workerLine({ ...sleeping, wake_at: "2026-12-01T11:55:01Z" }, null, NOW);
+    expect(justDue?.text).toMatch(/^Worker is asleep\. Its start is due at /);
+    const five = workerLine({ ...sleeping, wake_at: "2026-12-01T11:55:00Z" }, null, NOW);
+    expect(five?.text).toMatch(/^Worker is asleep\. Its start at .* is overdue$/);
+    expect(five?.tone).toBe("warn");
+  });
+
+  it("says the worker is starting, and late once the API says so", () => {
+    const starting: WorkerStatus = {
+      ...base,
+      state: "starting",
+      since: "2026-12-01T11:58:00Z",
+      late: false,
+    };
+    const line = workerLine(starting, null, NOW);
+    expect(line?.text).toMatch(
+      new RegExp(`^Worker is starting\\. It was asked at ${CLOCK.source}\\.$`),
+    );
+    expect(line?.tone).toBe("quiet");
+    const late = workerLine({ ...starting, late: true }, null, NOW);
+    expect(late?.text).toMatch(
+      new RegExp(`^Worker is late to start\\. It was asked at ${CLOCK.source}\\.$`),
+    );
+    expect(late?.tone).toBe("warn");
+    const older: WorkerStatus = { ...base, state: "starting", since: "2026-12-01T11:58:00Z" };
+    expect(workerLine(older, null, NOW)?.text).toContain("is starting");
+    const alert = { kind: "start_failed", at: "2026-12-01T11:50:00Z" };
+    expect(workerLine({ ...starting, alert }, null, NOW)?.text).toMatch(
+      /^Worker is starting\. It was asked at \d{2}:\d{2}\. The last attempt to start the worker failed at/,
+    );
   });
 
   it("warns that a silent worker has not answered since a time", () => {

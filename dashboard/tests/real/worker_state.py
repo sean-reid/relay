@@ -34,12 +34,14 @@ def write(seeder: Seeder, body: dict[str, Any]) -> None:
 
     The record is deleted first, which the store documents as always safe, so a state left by an
     earlier test never shows through. "asleep" takes a `reason` of idle, month or owner, and an
-    optional `wakeInMinutes` and `sleptMinutesAgo`; "working" takes a `step`; any state takes an
-    `alert` kind.
+    optional `wakeInMinutes` and `sleptMinutesAgo`, and with `lateBeat` the beat the beat timer
+    writes just after the sleep; "starting" takes `requestedMinutesAgo`; "working" takes a `step`;
+    any state takes an `alert` kind.
     """
-    seeder.dynamodb.delete_item(
-        TableName=seeder.table, Key={"pk": {"S": "LIFECYCLE"}, "sk": {"S": "LIFECYCLE"}}
-    )
+    for sort_key in ("LIFECYCLE", "START"):
+        seeder.dynamodb.delete_item(
+            TableName=seeder.table, Key={"pk": {"S": "LIFECYCLE"}, "sk": {"S": sort_key}}
+        )
     lifecycle = seeder.backend.lifecycle
     now = datetime.now(UTC)
     state = str(body["state"])
@@ -58,6 +60,13 @@ def write(seeder: Seeder, body: dict[str, Any]) -> None:
         lifecycle.sleep(
             sleep(slept, None if wake is None else now + timedelta(minutes=wake), reason), slept
         )
+        if body.get("lateBeat"):
+            lifecycle.beat(
+                beat(now - timedelta(seconds=10), None, None, slept - timedelta(hours=1))
+            )
+    elif state == "starting":
+        lifecycle.sleep(sleep(now - timedelta(hours=2), None, "idle"), now - timedelta(hours=2))
+        lifecycle.start_requested(now - timedelta(minutes=float(body["requestedMinutesAgo"])))
     elif state != "none":
         raise KeyError(state)
     if body.get("alert"):
@@ -66,11 +75,13 @@ def write(seeder: Seeder, body: dict[str, Any]) -> None:
         )
 
 
-def beat(at: datetime, step: str | None, stopped: Stopped | None) -> Beat:
+def beat(
+    at: datetime, step: str | None, stopped: Stopped | None, started_at: datetime | None = None
+) -> Beat:
     return Beat(
         at=at,
         host="e2e-machine",
-        started_at=at - timedelta(hours=1),
+        started_at=started_at or at - timedelta(hours=1),
         cycle=4,
         boot="e2e-boot",
         step=step,

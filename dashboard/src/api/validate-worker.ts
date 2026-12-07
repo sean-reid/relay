@@ -1,8 +1,8 @@
 import { MalformedError, obj, strings } from "./shape.ts";
 import type { WorkerStatus } from "./types.ts";
 
-const STATES = ["working", "asleep", "silent", "none"];
-const REASONS = ["idle", "month", "owner"];
+const STATES = ["starting", "working", "asleep", "silent", "none"];
+const REASONS = ["idle", "month", "owner", "damaged"];
 const WHAT = "the worker's status";
 
 export function workerStatus(value: unknown): WorkerStatus {
@@ -12,6 +12,9 @@ export function workerStatus(value: unknown): WorkerStatus {
   }
   for (const key of ["since", "step", "wake_at", "last_seen"]) {
     if (record[key] !== null && typeof record[key] !== "string") throw new MalformedError(WHAT);
+  }
+  if (record["late"] !== undefined && typeof record["late"] !== "boolean") {
+    throw new MalformedError(WHAT);
   }
   const reason = record["reason"];
   if (reason !== null && (typeof reason !== "string" || !REASONS.includes(reason))) {
