@@ -81,11 +81,11 @@ def test_a_phone_sees_one_small_screenshot_and_the_others_are_hidden() -> None:
     page = Page()
     phone = [attrs for tag, attrs in page.tags if tag == "source"]
     assert [attrs["srcset"] for attrs in phone] == ["images/runs-phone.png"]
-    assert phone[0]["media"] == "(max-width: 760px)"
+    assert phone[0]["media"] == "(max-width: 860px)"
     assert (SITE / phone[0]["srcset"]).stat().st_size < 200_000
     assert all(attrs["loading"] == "lazy" for tag, attrs in page.tags if tag == "img")
     css = (SITE / "style.css").read_text()
-    narrow = css[css.index("@media (max-width: 760px)") :]
+    narrow = css[css.index("@media (max-width: 860px)") : css.index("@media (max-width: 760px)")]
     assert ".shots figure + figure { display: none; }" in narrow
     assert ".shots a { pointer-events: none;" in narrow
     assert "width: 300px; max-width: 100%" in narrow
