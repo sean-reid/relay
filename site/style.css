@@ -46,7 +46,7 @@ svg text { font-family: inherit; fill: var(--ink); }
 .rule { stroke: var(--rule); }
 .spent { fill: var(--blue); }
 .held { fill: url(#hatch); stroke: var(--blue); }
-.shot img { display: block; width: 100%; height: auto; border: 1px solid var(--rule); }
+.shot img { display: block; width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 20px; }
 .shots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; align-items: start; }
 .shots figure { margin-top: 20px; }
 .shots figcaption { border: 0; padding: 0; }
@@ -79,4 +79,7 @@ footer p { margin: 0; padding-top: 16px; border-top: 1px solid var(--rule); }
   .title { padding-block: 32px 20px; }
   section[id] { padding-top: 52px; }
   .shots { grid-template-columns: minmax(0, 1fr); }
+  .shots figure + figure { display: none; }
+  .shots figure { width: 300px; max-width: 100%; margin-inline: auto; }
+  .shots a { pointer-events: none; cursor: default; }
 }

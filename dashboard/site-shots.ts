@@ -7,6 +7,7 @@ import { monthLimit, seedSample, urls } from "./tests/e2e/backend.ts";
 const OUT = new URL("../site/images/", import.meta.url).pathname;
 const SAMPLE_LIMIT = "30.00";
 const MARGIN = 24;
+const PHONE = { width: 360, height: 740, scale: 2.5 };
 
 async function ready(stack: ChildProcess): Promise<void> {
   let failed: Error | undefined;
@@ -85,15 +86,15 @@ async function main(): Promise<void> {
     await shoot(page, "budget");
 
     const phone = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      deviceScaleFactor: 2,
+      viewport: { width: PHONE.width, height: PHONE.height },
+      deviceScaleFactor: PHONE.scale,
       colorScheme: "light",
       hasTouch: true,
     });
     const small = await phone.newPage();
     await signIn(small);
     await small.getByText("supplier-import-duplicates").waitFor();
-    await shoot(small, "runs-phone");
+    await small.screenshot({ path: `${OUT}runs-phone.png` });
   } finally {
     await browser.close();
     if (stack.pid !== undefined && stack.exitCode === null && stack.signalCode === null) {
