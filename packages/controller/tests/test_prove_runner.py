@@ -1,0 +1,170 @@
+"""The runner `prove` picks, how a container runner's outcomes are sorted, and what the report says."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lean_support import PROOF_FILE, TRUSTED
+from prove_support import prepared
+
+from relay_controller import prove_runner
+from relay_controller.check_result import MEMORY_KILLED
+from relay_controller.container import SandboxError, SetupError, SetupOutageError
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.container_start import Finished
+from relay_controller.environments import Sandboxes, container_sandboxes
+from relay_controller.main import main
+from relay_controller.prove import prove
+from relay_controller.prove_handoff import load_handoff
+from relay_controller.prove_report import LOCAL_NOTE
+from repo_fixture import Repo
+
+
+class Box:
+    """A sandbox that ends each check the way the test says. Nothing here is a verdict."""
+
+    def __init__(
+        self,
+        finished: Finished | None = None,
+        *,
+        set_up: Exception | None = None,
+        run: Exception | None = None,
+        found: bool = True,
+    ) -> None:
+        self._finished = finished
+        self._set_up = set_up
+        self._run = run
+        self._found = found
+        self.runs = 0
+
+    def set_up(self, tree: Path) -> None:
+        if self._set_up is not None:
+            raise self._set_up
+
+    def runnable(self, program: str, tree: Path) -> bool:
+        return self._found
+
+    def run_in_place(
+        self, argv: Any, tree: Path, *, env: Any, timeout_seconds: float, log: Path
+    ) -> Finished:
+        self.runs += 1
+        if self._run is not None:
+            raise self._run
+        log.write_text("the output\n", encoding="utf-8")
+        assert self._finished is not None
+        return self._finished
+
+
+def lines_of(repo: Repo, box: Box, tmp_path: Path) -> list[dict[str, Any]]:
+    handoff = load_handoff(prepared(repo))
+    report = prove(handoff, tmp_path / "scratch", ContainerRunner(Sandboxes(box)))
+    return [
+        {
+            "check": line.check,
+            "kind": line.classification.value,
+            "reason": line.reason,
+            "ok": line.ok,
+        }
+        for line in report.lines
+    ]
+
+
+FAILS = Finished(1)
+OUTCOMES = [
+    pytest.param(Box(FAILS), "fails", id="a check that fails"),
+    pytest.param(Box(Finished(0)), "passes", id="a check that passes"),
+    pytest.param(Box(Finished(2)), "fails", id="a check that exits 2"),
+    pytest.param(Box(Finished(1, oom_killed=True)), "wrong_reason", id="a memory kill"),
+    pytest.param(Box(Finished(137)), "wrong_reason", id="a kill by signal"),
+    pytest.param(Box(Finished(127)), "wrong_reason", id="a program the shell cannot find"),
+    pytest.param(Box(Finished(None)), "wrong_reason", id="a timeout"),
+    pytest.param(Box(found=False), "wrong_reason", id="a program missing from the image"),
+    pytest.param(Box(run=SandboxError("docker start failed")), "wrong_reason", id="a dead daemon"),
+    pytest.param(Box(set_up=SandboxError("docker create failed")), "wrong_reason", id="no image"),
+    pytest.param(Box(set_up=SetupError("setup failed")), "wrong_reason", id="a failed setup"),
+    pytest.param(Box(set_up=SetupOutageError("out of room")), "wrong_reason", id="a setup outage"),
+    pytest.param(Box(run=OSError("log")), "wrong_reason", id="a log that cannot be written"),
+]
+
+
+@pytest.mark.parametrize(("box", "kind"), OUTCOMES)
+def test_only_a_check_that_fails_as_a_check_counts_as_failing(
+    repo: Repo, tmp_path: Path, box: Box, kind: str
+) -> None:
+    found = lines_of(repo, box, tmp_path)
+    assert {line["kind"] for line in found} == {kind}
+    assert {line["ok"] for line in found} == {kind == "fails"}
+
+
+def test_a_memory_kill_says_so(repo: Repo, tmp_path: Path) -> None:
+    found = lines_of(repo, Box(Finished(1, oom_killed=True)), tmp_path)
+    assert {line["reason"] for line in found} == {MEMORY_KILLED}
+
+
+def test_a_build_that_fails_stops_prove_before_any_check(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*args: object) -> str:
+        raise SandboxError("docker build failed: no space left on device")
+
+    monkeypatch.setattr(prove_runner, "available", lambda: True)
+    monkeypatch.setattr(
+        prove_runner, "container_sandboxes", lambda labels: container_sandboxes(labels, broken)
+    )
+    code = main(["prove", str(prepared(repo)), "--json"])
+    out = capsys.readouterr()
+    assert code == 3
+    assert out.out == ""
+    assert "docker build failed: no space left on device" in out.err
+
+
+def test_without_a_daemon_container_stops_and_says_what_to_do(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/no-such-docker.sock")
+    directory = prepared(repo)
+    for flags in ([], ["--runner", "container"]):
+        code = main(["prove", str(directory), *flags])
+        out = capsys.readouterr()
+        assert code == 4
+        assert out.out == ""
+        assert "start Docker, or pass --runner local" in out.err
+
+
+def test_local_runs_without_a_daemon_and_says_where_the_checks_ran(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/no-such-docker.sock")
+    directory = prepared(repo)
+    assert main(["prove", str(directory), "--runner", "local"]) == 0
+    out = capsys.readouterr()
+    assert LOCAL_NOTE in out.out
+    assert LOCAL_NOTE in out.err
+    assert main(["prove", str(directory), "--runner", "local", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["runner"] == "local"
+
+
+def test_a_runner_that_is_not_offered_is_refused(repo: Repo) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["prove", str(prepared(repo)), "--runner", "remote"])
+    assert stopped.value.code == 2
+
+
+def test_the_container_runner_is_recorded(repo: Repo, tmp_path: Path) -> None:
+    handoff = load_handoff(prepared(repo))
+    assert prove(handoff, tmp_path / "one", ContainerRunner(Sandboxes(Box(FAILS)))).runner == (
+        "container"
+    )
+    assert prove(handoff, tmp_path / "two").runner == "local"
+
+
+def test_no_image_is_wanted_for_a_handoff_with_only_lean_checks(repo: Repo) -> None:
+    proof = {PROOF_FILE: TRUSTED.read_text(encoding="utf-8")}
+    handoff = load_handoff(prepared(repo, "lean-proof", files=proof))
+    assert prove_runner.command_environments(handoff) == []
+
+
+def test_the_environments_are_those_of_the_command_checks(repo: Repo) -> None:
+    handoff = load_handoff(prepared(repo))
+    assert prove_runner.command_environments(handoff) == ["shell@project"]

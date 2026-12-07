@@ -264,6 +264,16 @@ class Sandboxes:
             self.get(name)
 
 
+def container_sandboxes(
+    labels: Mapping[str, str] | None = None,
+    build: Callable[[Path, str, float], str] = build_image,
+) -> Sandboxes:
+    """The sandboxes the worker and `prove` both run checks in: each environment's own spec
+    and limits, its image built through `build` the first time it is asked for, `labels` on
+    every container."""
+    return Sandboxes(labels=labels, build=build)
+
+
 def names_in(manifest: RunManifest, acceptance: AcceptanceManifest) -> set[str]:
     """Every environment the tasks and the checks of a run name."""
     return {task.environment for task in manifest.tasks} | {

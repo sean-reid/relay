@@ -354,6 +354,6 @@ def test_prepare_does_not_look_for_relay_doc_on_the_host_and_says_what_proving_n
     assert [w for w in warnings if "no-such-program-here" in w and "not on this PATH" in w]
     notes = [w for w in warnings if "generic@1" in w]
     assert notes == [
-        "relay-controller prove runs checks on this machine, so proving the generic@1 "
-        "checks needs relay-doc and pandoc on this PATH"
+        "relay-controller prove --runner local runs checks on this machine, so proving the "
+        "generic@1 checks that way needs relay-doc and pandoc on this PATH"
     ]

@@ -61,7 +61,7 @@ def agentctl(*arguments: str) -> tuple[int, str]:
 
 
 def prove(directory: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
-    code = controller(["prove", str(directory), "--json"])
+    code = controller(["prove", str(directory), "--runner", "local", "--json"])
     return code, capsys.readouterr().out
 
 
@@ -116,7 +116,7 @@ def test_the_whole_order_init_prepare_prove_scope_prepare_prove(
     assert f"agentctl prepare {out}" in output
     assert (out / SCOPING_FILE).is_file()
 
-    assert controller(["prove", str(out)]) == 2
+    assert controller(["prove", str(out), "--runner", "local"]) == 2
     assert "attachments/scoping.json is not in bundle.json" in capsys.readouterr().err
 
     done, output = agentctl("prepare", str(out), "--repo", str(repo.root))
@@ -132,6 +132,27 @@ def test_the_whole_order_init_prepare_prove_scope_prepare_prove(
     assert record.acceptance_sha256 == after["acceptance_sha256"] == acceptance
     assert record.manifest_sha256 == after["manifest_sha256"] == document["manifest_sha256"]
     assert record.commit == after["commit"] == repo.git("rev-parse", "HEAD")
+
+
+def test_the_runner_of_the_proof_stays_out_of_the_uploaded_record(
+    made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    printed = prove(out, capsys)[1]
+    assert json.loads(printed)["runner"] == "local"
+    proof.write_text(printed)
+    assert scope(out, proof)[0] == 0
+    assert "runner" not in (out / SCOPING_FILE).read_text()
+
+
+def test_a_proof_stored_without_a_runner_still_scopes(
+    made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    stored = json.loads(prove(out, capsys)[1])
+    del stored["runner"]
+    proof.write_text(json.dumps(stored))
+    assert scope(out, proof)[0] == 0
 
 
 def test_the_record_holds_the_scoping_and_nothing_of_the_checks(

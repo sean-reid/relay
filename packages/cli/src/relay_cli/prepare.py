@@ -301,7 +301,7 @@ def _decisions(path: Path, result: Prepared) -> tuple[Decision, ...]:
 def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
     warnings = [
         f"check {check.id} runs {check.argv[0]}, which is not on this PATH; "
-        "the local runner will not be able to start it"
+        "relay-controller prove --runner local will not be able to start it"
         for check in acceptance.checks
         if check.adapter is CheckAdapter.COMMAND
         and check.environment != GENERIC
@@ -311,8 +311,8 @@ def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
     ]
     if any(check.environment == GENERIC for check in acceptance.checks):
         warnings.append(
-            "relay-controller prove runs checks on this machine, so proving the generic@1 "
-            "checks needs relay-doc and pandoc on this PATH"
+            "relay-controller prove --runner local runs checks on this machine, so proving the "
+            "generic@1 checks that way needs relay-doc and pandoc on this PATH"
         )
     return warnings
 

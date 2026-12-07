@@ -42,6 +42,25 @@ def test_a_consistent_document_loads() -> None:
     assert ProofDocument.model_validate(document()).proven
 
 
+def test_a_stored_document_without_a_runner_loads() -> None:
+    assert "runner" not in document()
+    assert ProofDocument.model_validate(document()).runner is None
+
+
+@pytest.mark.parametrize("runner", ["container", "local", None])
+def test_a_document_records_the_runner(runner: str | None) -> None:
+    assert ProofDocument.model_validate(document(runner=runner)).runner == runner
+
+
+def test_a_runner_that_is_neither_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        ProofDocument.model_validate(document(runner="remote"))
+
+
+def test_the_scoping_record_has_no_runner_field() -> None:
+    assert "runner" not in ScopingRecord.model_fields
+
+
 @pytest.mark.parametrize(
     "fields",
     [

@@ -40,6 +40,7 @@ class Strength(StrEnum):
 
 PROVING = {Strength.WEAK: 0, Strength.ADEQUATE: 1, Strength.STRONG: 2}
 Classification = Literal["fails", "passes", "wrong_reason", "not_executed"]
+Runner = Literal["container", "local"]
 Tier = Literal["small", "standard", "top"]
 ChosenBy = Literal["owner", "default", "advice"]
 Text = Annotated[str, StringConstraints(max_length=TEXT_CHARS, pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -126,6 +127,7 @@ class ProofDocument(Contract):
     manifest_sha256: Sha256
     held_out_sha256: dict[Slug, Sha256]
     proven: bool
+    runner: Runner | None = None
     tasks: tuple[ProofTask, ...] = Field(min_length=1, max_length=MAX_TASKS)
 
     @model_validator(mode="after")

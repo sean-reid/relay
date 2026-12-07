@@ -9,9 +9,13 @@ from relay_domain.proof import (
     ProofCheck,
     ProofDocument,
     ProofTask,
+    Runner,
     Strength,
 )
 
+LOCAL_NOTE = (
+    "runner: local; the checks ran on this machine with its tools, not in the worker's image"
+)
 HEADERS = ("task", "check", "kind", "result", "strength", "status", "seconds", "reason")
 LEGEND = (
     "strong: fails now with its held-out files, and nothing it runs is the worker's to change",
@@ -54,6 +58,7 @@ class Report:
     held_out_sha256: dict[str, str]
     lines: list[CheckLine] = field(default_factory=list)
     tasks: dict[str, TaskLine] = field(default_factory=dict)
+    runner: Runner | None = None
 
     @property
     def proven(self) -> bool:
@@ -68,6 +73,7 @@ def document(report: Report) -> ProofDocument:
         manifest_sha256=report.manifest_sha256,
         held_out_sha256=report.held_out_sha256,
         proven=report.proven,
+        runner=report.runner,
         tasks=tuple(
             ProofTask(
                 id=task,
@@ -99,6 +105,8 @@ def document(report: Report) -> ProofDocument:
 
 def as_json(report: Report) -> str:
     data = document(report).model_dump(mode="json")
+    if data["runner"] is None:
+        del data["runner"]
     for task in data["tasks"]:
         for check in task["checks"]:
             if check["structure"] is None:
@@ -138,8 +146,24 @@ def as_table(report: Report) -> str:
         if found.strength is Strength.WEAK
     ]
     return "\n".join(
-        [f"commit {report.commit}", *text, *notes, *weak, "", *LEGEND, "", _verdict(report)]
+        [
+            f"commit {report.commit}",
+            *_runner(report),
+            *text,
+            *notes,
+            *weak,
+            "",
+            *LEGEND,
+            "",
+            _verdict(report),
+        ]
     )
+
+
+def _runner(report: Report) -> list[str]:
+    if report.runner == "container":
+        return ["runner: container, the worker's image for each environment"]
+    return [LOCAL_NOTE] if report.runner == "local" else []
 
 
 def _verdict(report: Report) -> str:

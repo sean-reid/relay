@@ -25,7 +25,7 @@ def test_a_lean_only_handoff_does_not_claim_every_check_fails(
     repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     directory = prepared(repo, "lean-proof", files=sorry_proof())
-    assert main(["prove", str(directory)]) == 0
+    assert main(["prove", str(directory), "--runner", "local"]) == 0
     assert closing(capsys) == LEAN_NOT_RUN + REAL_TEST
 
 
@@ -42,12 +42,12 @@ def test_a_mixed_handoff_names_the_lean_checks_it_did_not_run(
     directory = prepared(
         repo, "lean-proof", acceptance=add_check, files=sorry_proof(), touch=attach
     )
-    assert main(["prove", str(directory)]) == 0
+    assert main(["prove", str(directory), "--runner", "local"]) == 0
     assert closing(capsys) == "every other check fails as a check; " + LEAN_NOT_RUN + REAL_TEST
 
 
 def test_a_handoff_of_failing_checks_still_says_so(
     repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["prove", str(prepared(repo))]) == 0
+    assert main(["prove", str(prepared(repo)), "--runner", "local"]) == 0
     assert closing(capsys) == "every check fails as a check"

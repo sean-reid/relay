@@ -46,7 +46,7 @@ def launcher(directory: Path) -> Path:
 
 
 def prove(out: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, dict[str, Any]]]:
-    code = main(["prove", str(out), "--json"])
+    code = main(["prove", str(out), "--runner", "local", "--json"])
     document = json.loads(capsys.readouterr().out)
     return code, {c["id"]: c for task in document["tasks"] for c in task["checks"]}
 

@@ -9,20 +9,38 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import FrameType
 
+from relay_controller.dockerio import SandboxError
+from relay_controller.environments import UnknownEnvironmentError
 from relay_controller.prove import prove
 from relay_controller.prove_handoff import NotReadyError, load_handoff
-from relay_controller.prove_report import as_json, as_table
+from relay_controller.prove_report import LOCAL_NOTE, as_json, as_table
+from relay_controller.prove_runner import (
+    CONTAINER,
+    LOCAL_RUNNER,
+    RUNNERS,
+    DockerUnavailableError,
+    runner_for,
+)
 from relay_controller.workspace import WorkspaceError
 from relay_store.gitio import GitError
 
 NOT_READY = 2
 BROKE = 3
+NO_DOCKER = 4
 STOPPERS = (signal.SIGTERM, signal.SIGHUP)
 
 
 def add_prove_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("directory", type=Path, help="a handoff directory that prepare made ready")
     parser.add_argument("--json", action="store_true", help="print one JSON document")
+    parser.add_argument(
+        "--runner",
+        choices=RUNNERS,
+        default=CONTAINER,
+        help="container runs each check in the image of its environment, as a worker does, and "
+        "needs Docker; local runs it on this machine with this machine's tools (default: "
+        "container)",
+    )
 
 
 @contextlib.contextmanager
@@ -49,9 +67,15 @@ def prove_command(args: argparse.Namespace) -> int:
             return NOT_READY
         try:
             with tempfile.TemporaryDirectory(prefix="relay-prove-") as scratch:
-                report = prove(handoff, Path(scratch))
-        except (WorkspaceError, GitError, OSError) as error:
+                runner = runner_for(args.runner, handoff, Path(scratch))
+                report = prove(handoff, Path(scratch), runner)
+        except DockerUnavailableError as error:
+            print(error, file=sys.stderr)
+            return NO_DOCKER
+        except (WorkspaceError, GitError, SandboxError, UnknownEnvironmentError, OSError) as error:
             print(f"prove failed on a ready handoff: {error}", file=sys.stderr)
             return BROKE
+    if report.runner == LOCAL_RUNNER:
+        print(LOCAL_NOTE, file=sys.stderr)
     print(as_json(report) if args.json else as_table(report))
     return 0 if report.proven else 1
