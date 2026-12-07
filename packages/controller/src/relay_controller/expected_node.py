@@ -364,6 +364,8 @@ def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
                     titles.pop()
                 elif frame == "other":
                     blocked -= 1
+        elif certain and (kind, text) == ("id", "return") and not frames:
+            return []
         elif (
             not certain
             and not nested
@@ -418,8 +420,8 @@ def names_in(source: str, nested: bool = True, certain: bool = True) -> list[str
 
     Left out: a call whose name is not a plain string literal, `skip`, `todo`, `each`, `only` and
     any other member form, a call with an options object, a call in any other function, loop or
-    condition, and the whole file when it uses `.only`, does not import the functions or closes a
-    JSX tag. With `nested` false a test inside `describe` is left out too, because `node --test`
+    condition, and the whole file when it uses `.only`, does not import the functions, closes a
+    JSX tag or has a `return` outside any function. With `nested` false a test inside `describe` is left out too, because `node --test`
     prints only its own title.
 
     Without `certain` every call with a plain string name is a name, in any function or

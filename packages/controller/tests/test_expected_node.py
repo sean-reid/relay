@@ -67,6 +67,13 @@ def test_what_the_runner_may_not_run_or_cannot_be_named_is_left_out(call: str) -
     assert names_in(VITEST + call + "\n") == []
 
 
+def test_a_file_that_returns_at_its_top_level_lists_nothing() -> None:
+    source = NODE_TEST + 'if (process.argv.length > 0) return;\ntest("a", () => {});\n'
+    assert names_in(source) == []
+    inside = NODE_TEST + 'function f() { return 1; }\ntest("a", () => { return; });\n'
+    assert names_in(inside) == ["a"]
+
+
 def test_a_file_that_uses_only_leaves_every_test_out() -> None:
     source = VITEST + 'it("a", () => {});\nit.only("b", () => {});\n'
     assert names_in(source) == []
