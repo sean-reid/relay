@@ -125,16 +125,6 @@ resource "aws_s3_bucket_policy" "data" {
   depends_on = [aws_s3_bucket_public_access_block.data]
 }
 
-moved {
-  from = aws_s3_bucket_lifecycle_configuration.inputs_reports["reports"]
-  to   = aws_s3_bucket_lifecycle_configuration.reports
-}
-
-moved {
-  from = aws_s3_bucket_lifecycle_configuration.inputs_reports["inputs"]
-  to   = aws_s3_bucket_lifecycle_configuration.inputs
-}
-
 resource "aws_s3_bucket_lifecycle_configuration" "reports" {
   bucket = aws_s3_bucket.data["reports"].id
 

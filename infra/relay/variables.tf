@@ -1,14 +1,3 @@
-variable "region" {
-  description = "Region for every resource in the control plane."
-  type        = string
-  default     = "us-west-2"
-
-  validation {
-    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.region))
-    error_message = "region must look like us-west-2."
-  }
-}
-
 variable "name_prefix" {
   description = "Short prefix for resource names. It ends up in bucket names, so it stays under 13 characters."
   type        = string

@@ -5,7 +5,7 @@ locals {
   pushover_parameter_names = [local.pushover_token_parameter, local.pushover_user_parameter]
   pushover_parameter_arns = [
     for name in local.pushover_parameter_names :
-    "${local.worker_arn_base}:ssm:${var.region}:${local.worker_account}:parameter${name}"
+    "${local.worker_arn_base}:ssm:${local.region}:${local.worker_account}:parameter${name}"
   ]
 }
 
@@ -75,7 +75,7 @@ data "aws_iam_policy_document" "notify" {
     condition {
       test     = "StringEquals"
       variable = "kms:ViaService"
-      values   = ["ssm.${var.region}.amazonaws.com"]
+      values   = ["ssm.${local.region}.amazonaws.com"]
     }
   }
 }

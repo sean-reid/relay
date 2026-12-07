@@ -40,7 +40,7 @@ locals {
     "style-src 'self'",
     "img-src 'self'",
     "font-src 'self'",
-    "connect-src 'self' https://*.execute-api.${var.region}.amazonaws.com ${local.auth_url}",
+    "connect-src 'self' https://*.execute-api.${local.region}.amazonaws.com ${local.auth_url}",
     "manifest-src 'self'",
     "worker-src 'self'",
     "base-uri 'none'",

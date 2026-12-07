@@ -15,7 +15,7 @@ data "aws_iam_policy_document" "api_routing" {
   statement {
     sid       = "ReadTheRoutingKey"
     actions   = ["ssm:GetParameter"]
-    resources = ["arn:${data.aws_partition.routing.partition}:ssm:${var.region}:${data.aws_caller_identity.routing.account_id}:parameter${local.routing_key_parameter}"]
+    resources = ["arn:${data.aws_partition.routing.partition}:ssm:${local.region}:${data.aws_caller_identity.routing.account_id}:parameter${local.routing_key_parameter}"]
   }
 
   statement {
@@ -26,7 +26,7 @@ data "aws_iam_policy_document" "api_routing" {
     condition {
       test     = "StringEquals"
       variable = "kms:ViaService"
-      values   = ["ssm.${var.region}.amazonaws.com"]
+      values   = ["ssm.${local.region}.amazonaws.com"]
     }
   }
 }

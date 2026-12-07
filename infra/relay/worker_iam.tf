@@ -1,7 +1,7 @@
 locals {
   worker_arn_base   = var.worker_enabled ? "arn:${data.aws_partition.worker[0].partition}" : ""
   worker_account    = var.worker_enabled ? data.aws_caller_identity.worker[0].account_id : ""
-  worker_parameters = "${local.worker_arn_base}:ssm:${var.region}:${local.worker_account}:parameter/relay"
+  worker_parameters = "${local.worker_arn_base}:ssm:${local.region}:${local.worker_account}:parameter/relay"
   worker_parameter_arns = concat(
     [for prefix in ["config", "host", "lifecycle"] : "${local.worker_parameters}/${prefix}/*"],
     [
@@ -230,7 +230,7 @@ data "aws_iam_policy_document" "worker" {
     condition {
       test     = "StringEquals"
       variable = "kms:ViaService"
-      values   = ["ssm.${var.region}.amazonaws.com"]
+      values   = ["ssm.${local.region}.amazonaws.com"]
     }
   }
 }

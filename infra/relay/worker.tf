@@ -185,7 +185,7 @@ locals {
     table_name      = aws_dynamodb_table.main.name
     inputs_bucket   = aws_s3_bucket.data["inputs"].id
     evidence_bucket = aws_s3_bucket.data["evidence"].id
-    region          = var.region
+    region          = local.region
     dashboard_url   = "${local.dashboard_origin}/"
   }
   worker_hand_edited = {

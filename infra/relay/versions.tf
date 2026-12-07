@@ -3,37 +3,25 @@ terraform {
 
   required_providers {
     aws = {
-      source  = "hashicorp/aws"
-      version = "= 6.74.0"
+      source                = "hashicorp/aws"
+      version               = ">= 6.74, < 7"
+      configuration_aliases = [aws.us_east_1]
     }
 
     random = {
       source  = "hashicorp/random"
-      version = "= 3.9.1"
-    }
-  }
-
-  backend "s3" {
-    use_lockfile = true
-    encrypt      = true
-  }
-}
-
-provider "aws" {
-  region = var.region
-
-  default_tags {
-    tags = {
-      project      = "relay"
-      "managed-by" = "opentofu"
+      version = ">= 3.9, < 4"
     }
   }
 }
+
+data "aws_region" "current" {}
 
 resource "random_id" "suffix" {
   byte_length = 4
 }
 
 locals {
+  region = data.aws_region.current.region
   suffix = random_id.suffix.hex
 }

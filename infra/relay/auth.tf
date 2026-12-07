@@ -62,7 +62,7 @@ resource "aws_cognito_resource_server" "api" {
 
 locals {
   issuer_url = "https://${aws_cognito_user_pool.main.endpoint}"
-  auth_url   = "https://${aws_cognito_user_pool_domain.main.domain}.auth.${var.region}.amazoncognito.com"
+  auth_url   = "https://${aws_cognito_user_pool_domain.main.domain}.auth.${local.region}.amazoncognito.com"
 
   oauth_scopes = concat(
     ["openid", "email"],
