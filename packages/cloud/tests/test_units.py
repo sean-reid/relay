@@ -401,6 +401,13 @@ def test_the_move_into_the_relay_module_is_not_a_change_and_its_addresses_are_sh
     plan = plans.summarize({"resource_changes": [moved, updated]})
     assert plan.changes == {"aws_s3_bucket.dashboard": ("update",)}
     assert plan.moved == 2
+    old = _entry("module.relay.aws_s3_bucket_lifecycle_configuration.inputs", "t", ["no-op"])
+    old["previous_address"] = 'aws_s3_bucket_lifecycle_configuration.inputs_reports["inputs"]'
+    assert plans.summarize({"resource_changes": [old]}).moved == 1
+    wrong = _entry("module.relay.aws_s3_bucket_lifecycle_configuration.reports", "t", ["no-op"])
+    wrong["previous_address"] = 'aws_s3_bucket_lifecycle_configuration.inputs_reports["inputs"]'
+    with pytest.raises(CloudError, match="imports or moves"):
+        plans.summarize({"resource_changes": [wrong]})
     elsewhere = _entry("module.relay.aws_sns_topic.owner", "aws_sns_topic", ["no-op"])
     elsewhere["previous_address"] = "aws_sns_topic.other"
     with pytest.raises(CloudError, match="imports or moves"):

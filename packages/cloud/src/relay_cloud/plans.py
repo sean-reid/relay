@@ -1,7 +1,8 @@
 """What a saved OpenTofu plan would do, read from its JSON.
 
 Addresses are shown without the `module.relay.` that infra/platform puts them under, unless the
-bare address is in the plan too. The move into that module is the one move a plan may hold."""
+bare address is in the plan too. The move of a resource into that module is the one move a plan
+may hold, with the two bucket lifecycle rules that were one resource before they were two."""
 
 from dataclasses import dataclass, field
 from typing import Any
@@ -14,6 +15,11 @@ API_FUNCTION = "aws_lambda_function.api"
 REPUBLISHED = frozenset({"environment"})
 COMPUTED = ("qualified_arn", "qualified_invoke_arn", "version")
 MODULE = "module.relay."
+LIFECYCLE = "aws_s3_bucket_lifecycle_configuration"
+OLD_LIFECYCLE = {
+    f'{LIFECYCLE}.inputs_reports["{key}"]': f"{MODULE}{LIFECYCLE}.{key}"
+    for key in ("inputs", "reports")
+}
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,10 @@ class Plan:
         return sorted(a for a, actions in self.changes.items() if not set(actions) <= SAFE)
 
 
+def _known_move(previous: str, address: str) -> bool:
+    return address == MODULE + previous or OLD_LIFECYCLE.get(previous) == address
+
+
 def summarize(shown: dict[str, Any]) -> Plan:
     changes: dict[str, tuple[str, ...]] = {}
     types: dict[str, str] = {}
@@ -55,7 +65,7 @@ def summarize(shown: dict[str, Any]) -> Plan:
     for item in shown.get("resource_changes", []):
         address = item["address"]
         previous = item.get("previous_address")
-        if item["change"].get("importing") or (previous and address != MODULE + previous):
+        if item["change"].get("importing") or (previous and not _known_move(previous, address)):
             raise CloudError(
                 f"The plan imports or moves {address}, which I never do. I changed nothing. "
                 "Look at the plan with tofu by hand before going on."
