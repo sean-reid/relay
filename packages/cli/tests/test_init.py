@@ -720,7 +720,8 @@ def test_a_task_of_only_regression_guards_is_refused_by_init_and_by_prepare(
 
 
 def test_init_help_says_what_the_pull_request_text_is_and_its_limits() -> None:
-    text = " ".join(CliRunner().invoke(app, ["init", "--help"], terminal_width=200).output.split())
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["init", "--help"]).output)
+    text = " ".join(plain.split())
     assert "pull_title and pull_description are optional" in text
     assert "at most 72 characters" in text
     assert "at most 500 characters once its whitespace is collapsed" in text
