@@ -1,7 +1,7 @@
 import pytest
 
 from relay_publish.publish import PublishError
-from relay_publish.scrub import MAX_SENTENCE, sentence
+from relay_publish.scrub import MAX_SENTENCE, sentence, without_credentials
 
 
 def said(message: str, hidden: tuple[tuple[str, str], ...] = ()) -> str:
@@ -111,3 +111,9 @@ def test_the_key_file_path_is_replaced_by_a_noun_wherever_it_sits() -> None:
     key = "relative-key-dir/app.pem"
     problem = said(f"cannot open {key}: denied", ((key, "the key file"),))
     assert problem == "Cannot open the key file: denied."
+
+
+def test_a_cloud_key_and_an_api_key_are_redacted_and_the_text_keeps_its_case() -> None:
+    key = "AKIAIOSFODNN7EXAMPLE"
+    api = "sk-" + "a1" * 12
+    assert without_credentials(f"add {key} and {api}, Ok") == "add [redacted] and [redacted], Ok"

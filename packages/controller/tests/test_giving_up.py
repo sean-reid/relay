@@ -128,9 +128,12 @@ def test_a_candidate_with_a_flagged_decision_is_verified_and_the_flag_reaches_th
         slice_run.run_id,
     )
     manifest = slice_run.backend.inputs.manifest(run.input_revision)
-    text = body(data, [manifest.task("api")], "")
-    assert "The worker flagged these decisions; the checks passed anyway:" in text
-    assert "- Also rewrite the notes format (The reach lines read better as a table)" in text
+    only_api = manifest.model_copy(update={"tasks": (manifest.task("api"),)})
+    text = body(data, only_api, "")
+    assert (
+        "On task api, the worker flagged a decision: Also rewrite the notes format. "
+        "Its reason: The reach lines read better as a table.\n"
+    ) in text
 
 
 def test_a_candidate_with_a_flagged_decision_that_fails_its_checks_is_a_rejected_attempt(

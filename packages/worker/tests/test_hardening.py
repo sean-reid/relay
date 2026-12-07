@@ -23,7 +23,7 @@ from scripted import (
 
 from relay_controller.scripted import WorkerCrashError
 from relay_controller.worker import Assignment
-from relay_domain.manifest import Task
+from relay_domain.manifest import RunManifest, Task
 from relay_domain.results import ResultStatus
 from relay_gateway.serve import Serving
 from relay_publish.pulltext import title
@@ -355,7 +355,7 @@ def test_a_credential_that_cannot_be_revoked_fails_the_attempt(
     ],
 )
 def test_the_title_and_the_commit_subject_say_the_same_for_the_same_result(
-    task: Task, summary: str, subject: str | None, replaced: bool
+    task: Task, manifest: RunManifest, summary: str, subject: str | None, replaced: bool
 ) -> None:
     report = Report.model_validate(
         REPORT | {"summary": summary} | ({"subject": subject} if subject else {})
@@ -369,7 +369,7 @@ def test_the_title_and_the_commit_subject_say_the_same_for_the_same_result(
         },
         "tasks": [{"id": task.id, "attempts": [{"attempt_id": "a-1", "result": result}]}],
     }
-    page = title(data, [task])
+    page = title(data, manifest.model_copy(update={"tasks": (task,)}))
     assert commit.removeprefix(f"{task.change_type.value}({task.id}): ") == page.removeprefix(
         f"{task.change_type.value}: "
     )

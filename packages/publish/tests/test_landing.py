@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -91,6 +92,26 @@ def test_three_milestones_land_one_step_at_a_time(world: LandingWorld) -> None:
     for line in ("`m1`: Add m1, merged", "`m3`: Add m3, merged"):
         assert line in index["body"]
     assert "merge commit" in index["body"]
+
+
+def test_the_index_pull_request_has_the_owners_words_and_a_retry_keeps_its_title(
+    world: LandingWorld,
+) -> None:
+    world.text = replace(
+        world.text, title="feat: parse and print", description="Parses the input and prints it."
+    )
+    world.records(world.milestone("m1"), world.milestone("m2"))
+    landed(world, "m1")
+    index = world.github.pulls[1]
+    assert index["title"] == "feat: parse and print"
+    assert index["body"].startswith("Parses the input and prints it.\n\nThis run lands in 2 steps")
+    assert world.github.pulls[0]["title"] == "feat: add m1"
+    assert world.github.pulls[0]["body"].startswith("Milestone `m1` of run `abcd1234`: Add m1.")
+    *_, last = world.drive()
+    assert last == Published(index["html_url"])
+    assert index["title"] == "feat: parse and print"
+    assert index["body"].count("Parses the input and prints it.") == 1
+    assert "`m2`: Add m2, merged" in index["body"]
 
 
 def settle(world: LandingWorld) -> Any:

@@ -1,15 +1,16 @@
 """The titles and bodies of the pull requests of a run that lands in steps.
 
-Every word comes from ids, manifest titles, states and urls, except the note on flagged decisions,
-which is clipped and screened.
+Every word comes from ids, manifest titles, the owner's own title and description, states and
+urls, except the sentences on flagged decisions, which are clipped and screened.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from relay_domain.conventional import ChangeType, markdown, shared_type, subject
+from relay_domain.conventional import ChangeType, prose, shared_type, subject
 from relay_domain.stacking import MilestoneRecord, MilestoneState, integration_branch
-from relay_publish.flagging import Flag, note
+from relay_publish.flagging import Flag, sentences
+from relay_publish.pulltext import rendered_description, rendered_title
 
 EMPTY = "empty"
 STATE_WORDS = {
@@ -35,10 +36,16 @@ class MilestoneText:
 
 @dataclass(frozen=True)
 class LandingText:
-    """What the run did, in one line, and its milestones in landing order."""
+    """What the run did, in one line, and its milestones in landing order.
+
+    The owner's `title` and `description`, when the handoff has them, name the index pull request
+    in place of the summary.
+    """
 
     summary: str
     milestones: tuple[MilestoneText, ...]
+    title: str | None = None
+    description: str | None = None
 
 
 def milestone_title(milestone: MilestoneText) -> str:
@@ -48,18 +55,18 @@ def milestone_title(milestone: MilestoneText) -> str:
 
 
 def _note(milestone: MilestoneText) -> list[str]:
-    found = note(milestone.flagged)
+    found = sentences(milestone.flagged)
     return [*found, ""] if found else []
 
 
 def milestone_body(run_id: str, milestone: MilestoneText) -> str:
     return "\n".join(
         [
-            f"Milestone `{milestone.id}` of run `{run_id[:8]}`: {markdown(milestone.title)}.",
+            f"Milestone `{milestone.id}` of run `{run_id[:8]}`: "
+            f"{prose(milestone.title.rstrip('. '))}.",
             "",
-            f"It merges into `{integration_branch(run_id)}`, not into the run's base. "
-            "relay lands it by pushing the merged commit to that branch, so GitHub shows it as "
-            "merged without anyone pressing the button.",
+            f"It goes into `{integration_branch(run_id)}`, not the run's base. relay lands it by "
+            "pushing the merged commit, so nobody merges it here.",
             "",
             *_note(milestone),
         ]
@@ -67,6 +74,8 @@ def milestone_body(run_id: str, milestone: MilestoneText) -> str:
 
 
 def index_title(run_id: str, text: LandingText) -> str:
+    if owner := rendered_title(text.title):
+        return owner
     change = shared_type([milestone.change_type for milestone in text.milestones])
     named = subject(change, text.summary)
     if named:
@@ -88,7 +97,7 @@ def index_body(
     count = len(text.milestones)
     noun = "step" if count == 1 else "steps"
     lines = [
-        f"{markdown(text.summary.rstrip('. '))}.",
+        rendered_description(text.description) or f"{prose(text.summary.rstrip('. '))}.",
         "",
         f"This run lands in {count} {noun}, one pull request per milestone into "
         f"`{integration_branch(run_id)}`. Merge this pull request with a merge commit, "
@@ -101,7 +110,7 @@ def index_body(
             "This one holds what landed after it.",
             "",
         ]
-    lines += ["## Milestones", ""]
+    lines += ["The steps, in the order they land:", ""]
     for milestone in text.milestones:
         lines.append(_line(milestone, by_id.get(milestone.id), milestone.id in empty))
     lines.append("")
@@ -124,7 +133,7 @@ def same_body(live: str, wanted: str, ignore: Sequence[str] = ()) -> bool:
 
 def _line(milestone: MilestoneText, record: MilestoneRecord | None, empty: bool) -> str:
     state = EMPTY if empty else (record.state.value if record else MilestoneState.PENDING.value)
-    line = f"- `{milestone.id}`: {markdown(milestone.title)}, {STATE_WORDS[state]}"
+    line = f"- `{milestone.id}`: {prose(milestone.title)}, {STATE_WORDS[state]}"
     if record is not None and record.pull_request is not None and not empty:
         line += f", {record.pull_request.url}"
     return line

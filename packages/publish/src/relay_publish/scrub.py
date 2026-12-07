@@ -12,7 +12,7 @@ _NOUNS = (PATH_NOUN, "the remote", "the key file", "the work directory", "the ho
 _COMMIT = re.compile(r"\b([0-9a-f]{8})[0-9a-f]{32}\b")
 _USERINFO = re.compile(r"(?<=://)[^/\s@]+@")
 _TOKEN = re.compile(
-    r"\b(?:gh[pousr]_|github_pat_)\w+|\beyJ[\w-]+\.[\w-]+\.[\w-]+|(?i:bearer\s+)[\w.~+/=-]+"
+    r"\b(?:gh[pousr]_|github_pat_)\w+|\beyJ[\w-]+\.[\w-]+\.[\w-]+|(?i:bearer\s+)[\w.~+/=-]+|\bAKIA[0-9A-Z]{16}\b|\bsk-[\w-]{20,}"
 )
 _QUERY = re.compile(r"(?i)([?&](?:access_token|token|key|secret|password|sig|signature)=)[^&\s]*")
 _FILE_URL = re.compile(r"file://\S*")
@@ -21,6 +21,11 @@ _PATH = re.compile(
     r"(?<![\w/])\.{1,2}(?:/[\w.@+~%-]+)+/?|(?<![\w/.])(?!//)(?:~[\w.-]*)?(?:/[\w.@+~%-]+)+/?|(?<![\w/.])~[\w.-]*/"
 )
 _TWICE = re.compile(r"\b(" + "|".join(_NOUNS) + r")(?:\s*(?:and\s+|,\s*)?\1)+")
+
+
+def without_credentials(text: str) -> str:
+    """`text` with each URL credential, token and secret query value removed or marked."""
+    return _QUERY.sub(r"\1[redacted]", _TOKEN.sub("[redacted]", _USERINFO.sub("", text)))
 
 
 def sentence(error: Exception, hidden: tuple[tuple[str, str], ...] = ()) -> str:
@@ -33,7 +38,7 @@ def sentence(error: Exception, hidden: tuple[tuple[str, str], ...] = ()) -> str:
         if secret:
             text = text.replace(secret, noun)
     text = _FILE_URL.sub(PATH_NOUN, text)
-    text = _QUERY.sub(r"\1[redacted]", _TOKEN.sub("[redacted]", _USERINFO.sub("", text)))
+    text = without_credentials(text)
     text = _PATH.sub(PATH_NOUN, _QUOTED.sub(PATH_NOUN, text))
     text = _TWICE.sub(r"\1", _COMMIT.sub(r"\1", text))
     if len(text) > MAX_SENTENCE:

@@ -1,7 +1,6 @@
 """Conventional Commit subjects for the commits and pull requests a run produces."""
 
 import re
-import string
 import unicodedata
 from enum import StrEnum
 from typing import NamedTuple
@@ -16,7 +15,6 @@ _TITLE = re.compile(
     r"(?:feat|fix|security|deps|chore|docs|test|refactor|perf|ci|build|style|revert)"
     r"(?:\([a-z0-9._/-]+\))?!?: (?=\S)"
 )
-_PUNCTUATION = frozenset(string.punctuation)
 _ENTITY = re.compile(r"#|\w+;")
 _SCHEME = re.compile(r"(?i)\b(?:https?|ftp)$")
 _WWW = re.compile(r"(?i)(?<![\w.])www$")
@@ -123,13 +121,6 @@ def usable(text: str) -> bool:
     return (
         any(char.isalnum() for char in clean) and not refused(clean) and not refused(plain(clean))
     )
-
-
-def markdown(text: str) -> str:
-    """One line of text for markdown: every ASCII punctuation character is backslash-escaped,
-    so nothing in it becomes a link, a mention, an emoji, markup, or a block."""
-    line = " ".join(cleaned(text).split())
-    return "".join("\\" + char if char in _PUNCTUATION else char for char in line)
 
 
 def _escaped_at(line: str, index: int) -> bool:

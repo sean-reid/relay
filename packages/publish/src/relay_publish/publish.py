@@ -334,14 +334,14 @@ def _page(
 ) -> tuple[str, str]:
     """The pull request's title and body."""
     data = reports.build(records, inputs, evidence, run.run_id)
-    tasks = inputs.manifest(run.input_revision).tasks
+    manifest = inputs.manifest(run.input_revision)
     moved = ""
     if target_head != run.source_commit:
         moved = (
             f"`{run.target_branch}` has moved from `{run.source_commit[:12]}` to "
             f"`{target_head[:12]}` since this run started. The combined checks ran on the old base."
         )
-    return pulltext.title(data, tasks), pulltext.body(data, tasks, moved)
+    return pulltext.title(data, manifest), pulltext.body(data, manifest, moved)
 
 
 def _has_commit(repo: Path, commit: str) -> bool:
