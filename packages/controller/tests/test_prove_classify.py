@@ -2,7 +2,8 @@ import pytest
 from check_support import definition
 
 from relay_controller.check_result import MEMORY_KILLED, Executed, Fault
-from relay_controller.prove_classify import Kind, classify, clipped, is_pytest
+from relay_controller.prove_classify import Kind, classify, clipped
+from relay_controller.runners import is_pytest
 from relay_domain.acceptance import CheckOutcome
 
 FAILED = Executed(CheckOutcome.FAILED, 1, "exited with status 1")

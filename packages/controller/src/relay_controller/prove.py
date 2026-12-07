@@ -18,6 +18,7 @@ from relay_controller.prove_classify import (
     classify,
     clipped,
 )
+from relay_controller.prove_expected import Listing, expectations
 from relay_controller.prove_exposure import exposure
 from relay_controller.prove_handoff import Handoff
 from relay_controller.prove_report import CheckLine, Report, TaskLine
@@ -152,6 +153,7 @@ def _prove_task(
     definitions = [handoff.acceptance.check(check_id) for check_id in task.acceptance_checks]
     commands = [item for item in definitions if item.adapter is CheckAdapter.COMMAND]
     recording = Recording(runner)
+    listing = Listing(recording, handoff.held_out)
     records = (
         checked(
             workspace,
@@ -160,7 +162,7 @@ def _prove_task(
             f"prove-{task.id}",
             logs,
             task.id,
-            recording,
+            listing,
             handoff.held_out,
         )
         if commands
@@ -176,6 +178,7 @@ def _prove_task(
             structure = _structure(lean, tree, handoff)
         finally:
             workspace.remove(tree)
+    expected = expectations(commands, listing, records, logs)
     lines = []
     for item in definitions:
         if item.adapter in LEAN_ADAPTERS:
@@ -189,7 +192,8 @@ def _prove_task(
                 outputs[item.id],
                 by_id[item.id].outcome,
             )
-            lines.append(_line(task, item, verdict, 0.0 if seen is None else seen[1]))
+            line = _line(task, item, verdict, 0.0 if seen is None else seen[1])
+            lines.append(replace(line, expectation=expected.get(item.id)))
     return lines
 
 
