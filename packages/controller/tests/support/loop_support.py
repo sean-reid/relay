@@ -67,7 +67,10 @@ class Heads(FakeGitHub):
     def _create(self, handler: Any, repository: str, body: Any) -> None:
         if self.deny:
             refusal = self.deny.pop(0)
-            self._send(handler, refusal.status, {"message": refusal.message}, refusal.headers)
+            payload: dict[str, Any] = {"message": refusal.message}
+            if refusal.errors:
+                payload["errors"] = refusal.errors
+            self._send(handler, refusal.status, payload, refusal.headers)
             return
         head = subprocess.run(
             ["git", "-C", str(self.remote), "rev-parse", f"refs/heads/{body['head']}"],
