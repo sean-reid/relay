@@ -39,6 +39,9 @@ find "$stage" -name uv_cache.json -delete
 find "$stage" -name RECORD -exec sed -i.bak '/uv_cache.json/d' {} +
 find "$stage" -name RECORD.bak -delete
 find "$stage" -name __pycache__ -type d -prune -exec rm -rf {} +
+find "$stage" -type d -exec chmod 755 {} +
+find "$stage" -type f ! -perm -u+x -exec chmod 644 {} +
+find "$stage" -type f -perm -u+x -exec chmod 755 {} +
 find "$stage" -exec touch -t 202001010000 {} +
 
 (cd "$stage" && find . -type f | LC_ALL=C sort | zip -q -X -@ "$zip_path")
