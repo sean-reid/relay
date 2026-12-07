@@ -9,7 +9,7 @@ LIB=${RELAY_LIB:-/usr/local/lib/relay}
 DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
 LIMIT_PERCENT=80
 NOTICE_GAP=${RELAY_NOTICE_GAP:-86400}
-KEEP_HOURS=168
+CACHE_LIMIT=25GB
 WORKER_BIN=${RELAY_WORKER_BIN:-$RELAY_DATA/current/.venv/bin/relay-worker}
 BUSY_UNITS=(relay-worker.service relay-update-code.service)
 STAMP=$RELAY_STATE_DIR/disk-notice.stamp
@@ -50,13 +50,14 @@ check() {
 }
 
 # The cache is only trimmed while neither the worker nor an image build is running: both are
-# the only users of the build cache, so nothing can be using what is removed.
+# the only users of the build cache, so nothing can be using what is removed. --keep-storage
+# counts only records no image holds, and removes the least recently used first.
 prune() {
   if any_active "${BUSY_UNITS[@]}"; then
     log "the worker or an update is running, not pruning"
     return 0
   fi
-  docker builder prune --force --filter "until=${KEEP_HOURS}h"
+  docker builder prune --force --keep-storage "$CACHE_LIMIT" || log "the cache prune exited $?"
   prune_images
 }
 

@@ -9,6 +9,7 @@ LIBDIR=${RELAY_LIBDIR:-/usr/local/lib/relay}
 UNIT_DIR=${RELAY_UNIT_DIR:-/etc/systemd/system}
 DROPIN_DIR=${RELAY_DROPIN_DIR:-/etc/systemd/system/docker.service.d}
 SCRIPTS=(relay-after-stop relay-record-update relay-fetch-secrets relay-update-os relay-update-code relay-sync-host relay-notify relay-disk relay-failsafe relay-imds-block)
+RETIRED_UNITS=(relay-disk-prune.timer)
 
 log() { printf 'relay-sync-host: %s\n' "$*" >&2; }
 
@@ -59,6 +60,14 @@ install_files() {
   place 0644 "$SRC/relay-host-lib.sh" "$LIBDIR/relay-host-lib.sh" || true
   for file in "$SRC"/relay-*.service "$SRC"/relay-*.timer; do
     if place 0644 "$file" "$UNIT_DIR/${file##*/}"; then reload=yes; fi
+  done
+  for file in "${RETIRED_UNITS[@]}"; do
+    if [[ -e $UNIT_DIR/$file ]]; then
+      systemctl disable --now "$file" || true
+      rm -f "$UNIT_DIR/$file"
+      log "removed $UNIT_DIR/$file"
+      reload=yes
+    fi
   done
   if place 0644 "$SRC/docker-relay.conf" "$DROPIN_DIR/relay.conf"; then reload=yes; fi
   if [[ $reload == yes ]]; then

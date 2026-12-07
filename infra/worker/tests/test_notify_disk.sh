@@ -88,7 +88,7 @@ echo activating >"$T/unit-state"
 check "no prune while the worker is starting" not called "docker"
 echo inactive >"$T/unit-state"
 "$WORKER_DIR/relay-disk" prune
-check "prune runs while nothing is active" called "docker builder prune --force --filter until=168h"
+check "prune runs while nothing is active" called "docker builder prune --force --keep-storage 25GB"
 
 "$WORKER_DIR/relay-disk" bogus 2>/dev/null
 check "an unknown subcommand fails" test $? -ne 0
