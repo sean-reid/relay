@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -430,3 +431,58 @@ def test_a_pull_request_opened_as_the_owner_cancels_is_told_to_the_owner(
     [told] = [notice for notice in shop.heard.notices if notice.run_id == run_id]
     assert pull["html_url"] in told.reason
     assert "close it" in told.reason
+
+
+def _refuse_pushes(shop: Shop, printing: str) -> None:
+    hook = shop.remote / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\ncat >&2 <<'TEXT'\n{printing}\nTEXT\nexit 1\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+
+
+def test_a_push_github_refuses_for_good_is_told_once_and_tried_hourly(shop: Shop) -> None:
+    run = shop.submit("refused")
+    _refuse_pushes(
+        shop,
+        "error: GH013: Repository rule violations found for refs/heads/x.\n"
+        "- GITHUB PUSH PROTECTION\n- Push cannot contain secrets",
+    )
+    shop.until(failed(shop, run, 1))
+    problem = request_of(shop, run).problem
+    assert problem is not None
+    assert problem.startswith("GitHub's push protection found a secret")
+    assert "GH013" not in problem
+    held = state_file(shop)["runs"][run]["publish"]
+    assert held["stuck"] is True
+    assert [(n.run_id, n.count) for n in shop.heard.notices] == [(run, 1)]
+    assert shop.pushed(run) is None
+
+    seen = lookups(shop)
+    shop.wall.jump(timedelta(minutes=50))
+    shop.cycles(3)
+    assert (failures(shop, run), lookups(shop)) == (1, seen)
+
+    shop.wall.jump(timedelta(minutes=20))
+    shop.until(failed(shop, run, 2), limit=3)
+    assert [n.run_id for n in shop.heard.notices] == [run]
+
+
+def test_a_push_that_fails_in_a_way_nobody_recognises_is_retried_in_thirty_seconds(
+    shop: Shop,
+) -> None:
+    run = shop.submit("unknown")
+    _refuse_pushes(shop, "error: the hook could not reach its database")
+    shop.until(failed(shop, run, 1))
+    held = state_file(shop)["runs"][run]["publish"]
+    assert held["stuck"] is False
+    assert datetime.fromisoformat(held["not_before"]) - shop.wall() == timedelta(seconds=30)
+
+
+def test_the_owner_can_fix_the_cause_and_the_run_publishes(shop: Shop) -> None:
+    run = shop.submit("fixed")
+    _refuse_pushes(shop, "Write access to repository not granted.")
+    shop.until(failed(shop, run, 1))
+    assert state_file(shop)["runs"][run]["publish"]["stuck"] is True
+    (shop.remote / "hooks" / "pre-receive").unlink()
+    shop.wall.jump(timedelta(hours=1, minutes=1))
+    shop.until(done(shop, run), limit=4)
+    assert shop.pulls(run)
