@@ -4,6 +4,7 @@ import fcntl
 import os
 import pty
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import boto3
+import pytest
 
 from aws_sandbox import REGION, Sandbox, assert_sandboxed
 
@@ -22,7 +24,18 @@ HERE = Path(__file__).resolve().parent
 SERVER = HERE / "stand_in_server.py"
 MAIN = HERE / "stand_in_main.py"
 ACCOUNT = "123456789012"
+REQUIRED = ("tofu", "node", "npm", "uv", "zip", "git")
 COMMAND_SECONDS = int(os.environ.get("RELAY_TEST_COMMAND_SECONDS", "900"))
+
+
+def require_programs() -> None:
+    """Skips the end-to-end tests without their programs; RELAY_REQUIRE_TOFU=1 fails instead."""
+    missing = [name for name in REQUIRED if shutil.which(name) is None]
+    if missing:
+        message = f"{', '.join(missing)} not installed, so the end-to-end tests cannot run"
+        if os.environ.get("RELAY_REQUIRE_TOFU") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
 
 
 def free_port() -> int:
@@ -32,13 +45,15 @@ def free_port() -> int:
 
 
 class Moto:
-    def __init__(self, log: Path) -> None:
+    def __init__(self, log: Path, control: Path | None = None) -> None:
+        self.control = control or log.parent
         self.port = free_port()
         self.endpoint = f"http://127.0.0.1:{self.port}"
         self.process = subprocess.Popen(
             [sys.executable, str(SERVER), "-H", "127.0.0.1", "-p", str(self.port)],
             stdout=log.open("w"),
             stderr=subprocess.STDOUT,
+            env={**os.environ, "STAND_IN_CONTROL_DIR": str(self.control)},
         )
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -50,7 +65,34 @@ class Moto:
         self.process.kill()
         raise RuntimeError("the stand-in server did not start")
 
+    def hold(self, action: str) -> None:
+        """Hold every call of service:Action until release."""
+        (self.control / f"hold-{action}").touch()
+
+    def wait_held(self, action: str, seconds: float = 300) -> None:
+        deadline = time.monotonic() + seconds
+        while not (self.control / f"held-{action}").exists():
+            if time.monotonic() > deadline:
+                raise AssertionError(f"no call of {action} was held")
+            time.sleep(0.05)
+
+    def release(self, action: str) -> None:
+        (self.control / f"hold-{action}").unlink(missing_ok=True)
+
+    def drop(self, action: str) -> None:
+        """Do every call of service:Action and close the connection without the answer."""
+        (self.control / f"drop-{action}").touch()
+
+    def undrop(self, action: str) -> None:
+        (self.control / f"drop-{action}").unlink(missing_ok=True)
+
     def reset(self) -> None:
+        for path in self.control.glob("hold-*"):
+            path.unlink()
+        for path in self.control.glob("held-*"):
+            path.unlink()
+        for path in self.control.glob("drop-*"):
+            path.unlink()
         request = urllib.request.Request(f"{self.endpoint}/moto-api/reset", method="POST")
         urllib.request.urlopen(request, timeout=30).read()
 

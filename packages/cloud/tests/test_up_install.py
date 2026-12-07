@@ -1,5 +1,10 @@
-"""The real command and real tofu, against a moto server on loopback."""
+"""One install, then everything that is true of an installed deployment.
 
+The first test installs for real. The rest start from that install and leave it as they found
+it, so the module pays for one install and the repeat runs only read and change what they name.
+"""
+
+import dataclasses
 import json
 import stat
 import zipfile
@@ -7,9 +12,18 @@ from pathlib import Path
 
 import pytest
 
-from aws_sandbox import Sandbox
-from relay_cloud import bucket
-from stand_in_world import ACCOUNT, Moto, emails, objects, run_with_yes
+from aws_sandbox import REGION, Sandbox, make_sandbox
+from relay_cloud import bucket, states
+from stand_in_world import (
+    ACCOUNT,
+    Moto,
+    Result,
+    Terminal,
+    emails,
+    objects,
+    require_programs,
+    run_with_yes,
+)
 
 pytestmark = pytest.mark.tofu
 
@@ -17,22 +31,74 @@ ARGS = [
     "--profile",
     "stand-in",
     "--region",
-    "us-west-2",
+    REGION,
     "--email",
     "owner@example.com",
     "--month-limit-usd",
     "5",
 ]
-STATE_BUCKET = bucket.name_for(ACCOUNT, "us-west-2", "relay")
+STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
+SUBSCRIPTION = "aws_sns_topic_subscription.owner_email"
+
+
+@dataclasses.dataclass
+class Installed:
+    moto: Moto
+    sandbox: Sandbox
+    first: Result
+
+
+@pytest.fixture(scope="module")
+def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Installed:
+    require_programs()
+    stand_in_server.reset()
+    iam = stand_in_server.client("iam")
+    iam.create_user(UserName="owner")
+    key = iam.create_access_key(UserName="owner")["AccessKey"]
+    sandbox = make_sandbox(tmp_path_factory.mktemp("installed") / "home", stand_in_server.endpoint)
+    sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
+    first = run_with_yes(sandbox, ARGS)
+    sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
+    return Installed(stand_in_server, sandbox, first)
 
 
 def cloud_dir(sandbox: Sandbox) -> Path:
-    return sandbox.home / ".relay" / "cloud" / f"{ACCOUNT}-us-west-2-relay"
+    return sandbox.home / ".relay" / "cloud" / f"{ACCOUNT}-{REGION}-relay"
 
 
-def test_a_fresh_install_then_a_repeat_that_changes_nothing(world: tuple[Moto, Sandbox]) -> None:
-    moto, sandbox = world
-    first = run_with_yes(sandbox, ARGS)
+def platform_state(moto: Moto) -> str:
+    body = moto.client("s3").get_object(Bucket=STATE_BUCKET, Key="platform/terraform.tfstate")
+    return str(body["Body"].read().decode())
+
+
+def set_taint(moto: Moto, address: str, on: bool) -> None:
+    document = json.loads(platform_state(moto))
+    kind, name = address.split(".", 1)
+    for resource in document["resources"]:
+        if resource["type"] == kind and resource["name"] == name:
+            for instance in resource["instances"]:
+                if on:
+                    instance["status"] = "tainted"
+                else:
+                    instance.pop("status", None)
+    moto.client("s3").put_object(
+        Bucket=STATE_BUCKET, Key="platform/terraform.tfstate", Body=json.dumps(document).encode()
+    )
+
+
+def subscription_arns(moto: Moto) -> list[str]:
+    sns = moto.client("sns")
+    topic = sns.list_topics()["Topics"][0]["TopicArn"]
+    found = sns.list_subscriptions_by_topic(TopicArn=topic)["Subscriptions"]
+    return [s["SubscriptionArn"] for s in found]
+
+
+def finish_line(output: str) -> str:
+    return next(line for line in output.splitlines() if line.strip().startswith("Finish:"))
+
+
+def test_a_fresh_install_builds_everything_and_records_it(installed: Installed) -> None:
+    moto, sandbox, first = installed.moto, installed.sandbox, installed.first
     assert first.code == 0, first.output[-4000:]
     s3 = moto.client("s3")
     assert s3.get_bucket_versioning(Bucket=STATE_BUCKET)["Status"] == "Enabled"
@@ -45,32 +111,22 @@ def test_a_fresh_install_then_a_repeat_that_changes_nothing(world: tuple[Moto, S
     )
     assert settings["owner_email"] == "owner@example.com"
     assert settings["worker_enabled"] is False
-    assert "index.html" in [
-        o["Key"] for o in s3.list_objects_v2(Bucket="relay-dashboard-" + _suffix(moto))["Contents"]
-    ]
+    names = [b["Name"] for b in s3.list_buckets()["Buckets"]]
+    dashboard = next(n for n in names if n.startswith("relay-dashboard-"))
+    assert "index.html" in [o["Key"] for o in s3.list_objects_v2(Bucket=dashboard)["Contents"]]
     pools = moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"]
     users = moto.client("cognito-idp").list_users(UserPoolId=pools[0]["Id"])["Users"]
     assert emails(users) == ["owner@example.com"]
     assert (sandbox.home / ".relay" / "env").read_text().startswith("RELAY_API_URL=")
     assert moto.client("lambda").get_function(FunctionName="relay-api")
-
     package = Path(__file__).resolve().parents[3] / "dist" / "relay-api.zip"
     with zipfile.ZipFile(package) as archive:
         unreadable = [i.filename for i in archive.infolist() if not (i.external_attr >> 16) & 0o004]
     assert unreadable == []
 
-    before = objects(moto)
-    second = run_with_yes(sandbox, ARGS)
-    assert second.code == 0, second.output[-4000:]
-    assert "Nothing to change" in second.output, second.output
-    assert "Type yes" not in second.output
-    assert objects(moto) == before
 
-
-def test_files_under_the_cloud_directory_are_private(world: tuple[Moto, Sandbox]) -> None:
-    _, sandbox = world
-    assert run_with_yes(sandbox, ARGS).code == 0
-    root = cloud_dir(sandbox)
+def test_files_under_the_cloud_directory_are_private(installed: Installed) -> None:
+    root = cloud_dir(installed.sandbox)
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
     seen = 0
     for path in root.rglob("*"):
@@ -83,10 +139,129 @@ def test_files_under_the_cloud_directory_are_private(world: tuple[Moto, Sandbox]
             assert mode == 0o600, path
             seen += 1
     assert seen > 5
-    assert stat.S_IMODE((sandbox.home / ".relay" / "env").stat().st_mode) == 0o600
+    env = installed.sandbox.home / ".relay" / "env"
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
 
 
-def _suffix(moto: Moto) -> str:
-    names: list[str] = [b["Name"] for b in moto.client("s3").list_buckets()["Buckets"]]
+def test_a_repeat_changes_nothing_and_says_so(installed: Installed) -> None:
+    before = objects(installed.moto)
+    second = run_with_yes(installed.sandbox, ARGS)
+    assert second.code == 0, second.output[-4000:]
+    assert "Nothing to change" in second.output, second.output
+    assert "Type yes" not in second.output
+    assert objects(installed.moto) == before
+
+
+def test_an_in_place_update_is_shown_with_its_attributes_and_needs_a_yes(
+    installed: Installed,
+) -> None:
+    moto, sandbox = installed.moto, installed.sandbox
+    names = [b["Name"] for b in moto.client("s3").list_buckets()["Buckets"]]
     dashboard = next(n for n in names if n.startswith("relay-dashboard-"))
-    return dashboard.removeprefix("relay-dashboard-")
+    tags = [{"Key": "project", "Value": "elsewhere"}]
+    moto.client("s3").put_bucket_tagging(Bucket=dashboard, Tagging={"TagSet": tags})
+    before = objects(moto)
+    terminal = Terminal(sandbox, ARGS)
+    terminal.wait_for("Type yes to go ahead")
+    assert "0 to create, 2 to update in place, 0 to delete" in terminal.output, terminal.output
+    assert "    aws_s3_bucket.dashboard (tags" in terminal.output
+    assert "    aws_s3_bucket_policy.dashboard" in terminal.output
+    assert "Emails to" not in terminal.output
+    assert "Login: create" not in terminal.output
+    assert objects(moto) == before
+    terminal.send("yes")
+    done = terminal.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert "Sign in as owner@example.com." in done.output
+    assert "temporary password" not in done.output.split("Type yes")[1]
+
+
+def test_a_new_month_limit_that_the_running_api_would_not_see_is_refused(
+    installed: Installed,
+) -> None:
+    before = objects(installed.moto)
+    done = run_with_yes(installed.sandbox, [*ARGS[:-1], "9"])
+    assert done.code == 1, done.output[-3000:]
+    assert "deploy_api.py --republish" in done.output
+    assert "Type yes" not in done.output
+    assert objects(installed.moto) == before
+
+
+def test_a_plan_that_replaces_something_is_refused_and_nothing_moves(
+    installed: Installed,
+) -> None:
+    moto = installed.moto
+    before = subscription_arns(moto)
+    other = ["--profile", "stand-in", "--region", REGION, "--email", "other@example.com"]
+    done = run_with_yes(installed.sandbox, [*other, "--month-limit-usd", "5"])
+    assert done.code == 1, done.output[-3000:]
+    assert "would delete or replace" in done.output
+    assert f"aws_sns_topic_subscription.{SUBSCRIPTION.split('.')[1]}" in done.output
+    assert "Type yes" not in done.output
+    assert subscription_arns(moto) == before
+
+
+def test_a_key_added_under_relay_and_a_missing_env_file_do_not_stop_a_rerun(
+    installed: Installed,
+) -> None:
+    moto, sandbox = installed.moto, installed.sandbox
+    moto.client("ssm").put_parameter(
+        Name="/relay/secrets/model_key", Value="not-a-real-key", Type="SecureString"
+    )
+    (sandbox.home / ".relay" / "env").unlink()
+    done = run_with_yes(sandbox, ARGS)
+    assert done.code == 0, done.output[-3000:]
+    assert "Nothing to change" in done.output
+    assert "was missing, so I wrote it" in done.output
+    assert (sandbox.home / ".relay" / "env").is_file()
+    assert "stopped after it created" not in done.output
+
+
+def test_when_only_the_login_is_left_nothing_is_uploaded_or_stored(installed: Installed) -> None:
+    moto, sandbox = installed.moto, installed.sandbox
+    cognito = moto.client("cognito-idp")
+    pool = cognito.list_user_pools(MaxResults=10)["UserPools"][0]["Id"]
+    for user in cognito.list_users(UserPoolId=pool)["Users"]:
+        cognito.admin_delete_user(UserPoolId=pool, Username=user["Username"])
+    terminal = Terminal(sandbox, ARGS)
+    terminal.wait_for("Type yes to go ahead")
+    assert "Login: create the user owner@example.com." in terminal.output
+    assert "API package: upload" not in terminal.output
+    assert "Settings: store" not in terminal.output
+    assert "a temporary password from Cognito." in terminal.output
+    terminal.send("yes")
+    done = terminal.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert "Uploading the API package" not in done.output
+    assert cognito.list_users(UserPoolId=pool)["Users"]
+
+
+def test_a_taint_alone_is_a_finish_and_not_a_replacement(installed: Installed) -> None:
+    moto, sandbox = installed.moto, installed.sandbox
+    before = subscription_arns(moto)
+    set_taint(moto, SUBSCRIPTION, on=True)
+    terminal = Terminal(sandbox, ARGS)
+    terminal.wait_for("Type yes to go ahead")
+    assert SUBSCRIPTION in finish_line(terminal.output)
+    assert "Nothing to change" not in terminal.output
+    terminal.send("yes")
+    assert terminal.finish().code == 0
+    assert states.tainted(platform_state(moto)) == []
+    assert subscription_arns(moto) == before
+
+
+def test_a_taint_with_a_real_reason_to_replace_is_still_refused(installed: Installed) -> None:
+    moto, sandbox = installed.moto, installed.sandbox
+    before = subscription_arns(moto)
+    set_taint(moto, SUBSCRIPTION, on=True)
+    try:
+        other = ["--profile", "stand-in", "--region", REGION, "--email", "other@example.com"]
+        done = run_with_yes(sandbox, [*other, "--month-limit-usd", "5"])
+        assert done.code == 1, done.output[-3000:]
+        assert "would delete or replace" in done.output
+        assert SUBSCRIPTION in done.output
+        assert "Type yes" not in done.output
+        assert subscription_arns(moto) == before
+        assert states.tainted(platform_state(moto)) == [SUBSCRIPTION]
+    finally:
+        set_taint(moto, SUBSCRIPTION, on=False)

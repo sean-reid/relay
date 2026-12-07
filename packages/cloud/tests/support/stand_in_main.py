@@ -6,6 +6,7 @@ It runs the same `run_command` as the installed script, with a StandIn that only
 loopback address, and it works on the checkout it sits in, uncommitted changes allowed.
 """
 
+import os
 import sys
 
 import typer
@@ -27,7 +28,12 @@ def main(argv: list[str]) -> int:
         name_prefix: str = "relay",
         month_limit_usd: str | None = None,
     ) -> None:
-        stand_in = StandIn(endpoint, None if stop == "-" else stop, allow_dirty_checkout=True)
+        stand_in = StandIn(
+            endpoint,
+            None if stop == "-" else stop,
+            allow_dirty_checkout=True,
+            reuse_build=os.environ.get("RELAY_TEST_REUSE_BUILD") == "1",
+        )
         try:
             code = run_command(
                 Options(profile, region, email, name_prefix, month_limit_usd), stand_in

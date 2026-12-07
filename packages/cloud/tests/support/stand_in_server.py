@@ -7,11 +7,17 @@ is, with the config stored as sent and returned as stored. Run as
 `python stand_in_server.py --host 127.0.0.1 --port N`.
 """
 
+import io
 import json
+import os
+import re
 import secrets
+import socket
 import sys
+import time
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import parse_qs
 
 import xmltodict
 from moto.awslambda.models import LambdaFunction
@@ -20,7 +26,7 @@ from moto.cloudfront.responses import CloudFrontResponse
 from moto.core.responses import ActionResult, EmptyResult
 from moto.s3.models import S3Backend
 from moto.s3.responses import S3Response
-from moto.server import main
+from moto.server import DomainDispatcherApplication, main
 
 CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6"
 _MANAGED_CONFIG = {
@@ -169,6 +175,8 @@ _create_bucket = S3Response._bucket_response_put
 
 def _bucket_with_tags(self: S3Response, request: Any, bucket_name: str, querystring: Any) -> Any:
     result = _create_bucket(self, request, bucket_name, querystring)
+    if "lifecycle" in querystring:
+        return 200, {"x-amz-transition-default-minimum-object-size": "all_storage_classes_128K"}, ""
     if not querystring and self.body:
         tags = (
             (xmltodict.parse(self.body).get("CreateBucketConfiguration") or {}).get("Tags") or {}
@@ -221,6 +229,53 @@ def _read_policy_as_sent(self: S3Backend, bucket_name: str) -> bytes | None:
 
 S3Backend.put_bucket_policy = _put_policy_over_http
 S3Backend.get_bucket_policy = _read_policy_as_sent
+CONTROL = os.environ.get("STAND_IN_CONTROL_DIR")
+HOLD_SECONDS = 300
+_SCOPE = re.compile(r"Credential=[^/]+/[^/]+/[^/]+/([^/]+)/")
+_dispatch = DomainDispatcherApplication.__call__
+
+
+def _action(environ: dict[str, Any]) -> str:
+    """service:Action of a request, as the control files name it."""
+    scope = _SCOPE.search(environ.get("HTTP_AUTHORIZATION", ""))
+    service = scope.group(1) if scope else ""
+    target = environ.get("HTTP_X_AMZ_TARGET")
+    if target:
+        return f"{service}:{target.rsplit('.', 1)[-1]}"
+    length = int(environ.get("CONTENT_LENGTH") or 0)
+    if environ.get("REQUEST_METHOD") == "POST" and length:
+        body = environ["wsgi.input"].read(length)
+        environ["wsgi.input"] = io.BytesIO(body)
+        names = parse_qs(body.decode(errors="replace")).get("Action")
+        if names:
+            return f"{service}:{names[0]}"
+    return ""
+
+
+def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
+    """A test can hold a call until it removes its hold file, or have a call done and its answer
+    dropped by closing the connection, to cut a create short at a known place."""
+    action = _action(environ) if CONTROL else ""
+    if action:
+        hold = os.path.join(CONTROL or "", f"hold-{action}")
+        if os.path.exists(hold):
+            open(os.path.join(CONTROL or "", f"held-{action}"), "w").close()
+            deadline = time.monotonic() + HOLD_SECONDS
+            while os.path.exists(hold) and time.monotonic() < deadline:
+                time.sleep(0.05)
+        if os.path.exists(os.path.join(CONTROL or "", f"drop-{action}")):
+            for _ in _dispatch(self, environ, lambda *a, **k: None):
+                pass
+            connection = environ.get("werkzeug.socket")
+            if connection is not None:
+                connection.shutdown(socket.SHUT_RDWR)
+                connection.close()
+            respond("200 OK", [("Content-Length", "0")])
+            return [b""]
+    return _dispatch(self, environ, respond)
+
+
+DomainDispatcherApplication.__call__ = _controlled
 DefaultCacheBehaviour.__init__ = _behaviour_init
 ViewerCertificate.__init__ = _certificate_init_as_sent
 LambdaFunction.__init__ = _function_init

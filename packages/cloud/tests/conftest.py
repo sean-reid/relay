@@ -1,13 +1,12 @@
 import dataclasses
 import os
-import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from aws_sandbox import Sandbox, make_sandbox
-from stand_in_world import ACCOUNT, Moto
+from stand_in_world import ACCOUNT, Moto, require_programs
 
 REQUIRED = ("tofu", "node", "npm", "uv", "zip", "git")
 DEAD_ENDPOINT = "http://127.0.0.1:9"
@@ -29,7 +28,8 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
 
 @pytest.fixture(scope="module")
 def stand_in_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Moto]:
-    moto = Moto(tmp_path_factory.mktemp("moto") / "server.log")
+    folder = tmp_path_factory.mktemp("moto")
+    moto = Moto(folder / "server.log", folder)
     yield moto
     moto.stop()
 
@@ -38,12 +38,7 @@ def stand_in_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Moto]:
 def _programs(request: pytest.FixtureRequest) -> None:
     if request.node.get_closest_marker("tofu") is None:
         return
-    missing = [name for name in REQUIRED if shutil.which(name) is None]
-    if missing:
-        message = f"{', '.join(missing)} not installed, so the end-to-end tests cannot run"
-        if os.environ.get("RELAY_REQUIRE_TOFU") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
+    require_programs()
 
 
 @pytest.fixture
@@ -55,6 +50,7 @@ def world(stand_in_server: Moto, sandbox: Sandbox) -> tuple[Moto, Sandbox]:
     key = iam.create_access_key(UserName="owner")["AccessKey"]
     box = dataclasses.replace(sandbox, endpoint=stand_in_server.endpoint)
     box.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
+    box.env["RELAY_TEST_REUSE_BUILD"] = "1"
     return stand_in_server, box
 
 

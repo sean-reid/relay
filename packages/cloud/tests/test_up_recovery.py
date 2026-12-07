@@ -1,12 +1,14 @@
-"""A run that stops anywhere can be run again, and the second run finishes the job."""
+"""A run that stops anywhere is carried on by the next one.
 
-import time
+The stops are chained on one install: each run stops after the next step, so every stop is
+followed by a run that carries on past it, and the last run finishes the job.
+"""
 
 import pytest
 
 from aws_sandbox import REGION, Sandbox
 from relay_cloud import bucket
-from stand_in_world import ACCOUNT, Moto, Terminal, emails, objects, run_with_yes
+from stand_in_world import ACCOUNT, Moto, emails, run_with_yes
 
 pytestmark = pytest.mark.tofu
 
@@ -38,17 +40,17 @@ def finished(moto: Moto, sandbox: Sandbox) -> None:
     assert b"owner@example.com" in settings["Body"].read()
 
 
-@pytest.mark.parametrize("step", STEPS)
-def test_a_run_that_stops_after_a_step_is_finished_by_the_next_one(
-    world: tuple[Moto, Sandbox], step: str
+def test_a_run_that_stops_after_each_step_is_carried_on_by_the_next_one(
+    world: tuple[Moto, Sandbox],
 ) -> None:
     moto, sandbox = world
-    stopped = run_with_yes(sandbox, ARGS, stop_after=step)
-    assert stopped.code == 3, stopped.output[-3000:]
-    assert f"stopped after {step}" in stopped.output
+    for step in STEPS:
+        stopped = run_with_yes(sandbox, ARGS, stop_after=step)
+        assert stopped.code == 3, f"after {step}: {stopped.output[-3000:]}"
+        assert f"stopped after {step}" in stopped.output
+        assert "refus" not in stopped.output.lower()
     resumed = run_with_yes(sandbox, ARGS)
     assert resumed.code == 0, resumed.output[-4000:]
-    assert "refus" not in resumed.output.lower()
     finished(moto, sandbox)
     again = run_with_yes(sandbox, ARGS)
     assert again.code == 0
@@ -71,31 +73,3 @@ def test_a_step_that_really_fails_halfway_is_carried_on_after_the_cause_is_fixed
     resumed = run_with_yes(sandbox, ARGS)
     assert resumed.code == 0, resumed.output[-4000:]
     finished(moto, sandbox)
-    assert objects(moto)
-
-
-def test_a_ctrl_c_in_the_middle_of_an_apply_lets_tofu_finish_and_a_rerun_makes_no_duplicates(
-    world: tuple[Moto, Sandbox],
-) -> None:
-    moto, sandbox = world
-    terminal = Terminal(sandbox, ARGS)
-    terminal.wait_for("Type yes to go ahead")
-    terminal.send("yes")
-    terminal.wait_for("Applying the plan.")
-    deadline = time.monotonic() + 300
-    while ": Creating..." not in terminal.output.split("Applying the plan.")[1]:
-        assert time.monotonic() < deadline, terminal.output[-2000:]
-        terminal._read(0.2)
-    terminal.send("\x03")
-    interrupted = terminal.finish()
-    assert interrupted.code == 130, interrupted.output[-3000:]
-    assert "OpenTofu is finishing the resource it is on" in interrupted.output
-    assert "Press Ctrl-C again to force it" in interrupted.output
-    assert "Traceback" not in interrupted.output
-    resumed = run_with_yes(sandbox, ARGS)
-    assert resumed.code == 0, resumed.output[-4000:]
-    finished(moto, sandbox)
-    assert len(moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]) == 1
-    assert len(moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"]) == 1
-    assert moto.client("dynamodb").list_tables()["TableNames"] == ["relay-main"]
-    assert len(moto.client("lambda").list_functions()["Functions"]) == 1
