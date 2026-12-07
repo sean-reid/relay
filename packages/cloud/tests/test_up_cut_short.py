@@ -6,6 +6,7 @@ would delete and create it; the command plans as if it were whole and then untai
 """
 
 import json
+import re
 import time
 
 import pytest
@@ -54,6 +55,32 @@ def finish_line(output: str) -> str:
     return next(line for line in output.splitlines() if line.strip().startswith("Finish:"))
 
 
+SLOW_WAITS = ("aws_cloudfront_distribution.", "aws_s3_bucket_lifecycle_configuration.")
+
+
+def in_flight(output: str) -> set[str]:
+    """Addresses OpenTofu has started creating in this apply and not yet finished."""
+    applying = output.partition("Applying the plan.")[2]
+    started = set(re.findall(r"^\s*(\S+): Creating\.\.\.", applying, re.MULTILINE))
+    done = set(re.findall(r"^\s*(\S+): Creation complete", applying, re.MULTILINE))
+    return started - done
+
+
+def wait_until_only_the_held_create_can_be_cut(
+    terminal: Terminal, address: str, seconds: float = 300
+) -> None:
+    """A quick create cut before its id is saved leaves a resource OpenTofu never recorded, so the
+    cut waits until the creates that remain are the held one and the two long waits, which have an
+    id and are only polling."""
+    deadline = time.monotonic() + seconds
+    while True:
+        others = {a for a in in_flight(terminal.output) if a != address}
+        if not [a for a in others if not a.startswith(SLOW_WAITS)]:
+            return
+        assert time.monotonic() < deadline, terminal.output[-2000:]
+        terminal._read(0.2)
+
+
 def wait_after(terminal: Terminal, marker: str, text: str, seconds: float = 300) -> None:
     deadline = time.monotonic() + seconds
     while text not in terminal.output.partition(marker)[2]:
@@ -72,6 +99,7 @@ def test_a_create_cut_short_by_ctrl_c_is_finished_in_place_by_the_next_run(
     moto.hold(action)
     terminal.send("yes")
     moto.wait_held(action)
+    wait_until_only_the_held_create_can_be_cut(terminal, address)
     terminal.send("\x03")
     terminal.wait_for("letting it finish first")
     terminal.send("\x03")
