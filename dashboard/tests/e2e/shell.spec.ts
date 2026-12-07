@@ -29,6 +29,31 @@ test("the tab bar marks the current screen and keeps Runs current on a run", asy
   await expect(tabs.getByRole("link", { name: "Runs" })).toHaveAttribute("aria-current", "page");
 });
 
+test("the three tabs fill the bar and are each at least 44px tall @layout", async ({
+  page,
+}, info) => {
+  await signIn(page);
+  const bar = page.getByRole("navigation", { name: "Primary" });
+  const boxes = await bar.getByRole("link").evaluateAll((all) =>
+    all.map((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return { x, y, width, height };
+    }),
+  );
+  expect(boxes).toHaveLength(3);
+  const viewport = page.viewportSize();
+  for (const box of boxes) {
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport?.width ?? 0);
+  }
+  expect(new Set(boxes.map((box) => Math.round(box.y))).size).toBe(1);
+  const xs = boxes.map((box) => box.x);
+  expect(xs).toEqual([...xs].sort((a, b) => a - b));
+  await shot(page, info, "tab-bar");
+});
+
 test("the page is a landmark layout with one h1", async ({ page }) => {
   await signIn(page);
   await expect(page.getByRole("main")).toHaveCount(1);
