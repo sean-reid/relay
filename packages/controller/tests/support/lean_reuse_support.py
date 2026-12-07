@@ -147,6 +147,7 @@ def carried(
     lean: Lean,
     shell: Shell | None = None,
     code: bool = False,
+    enduring: bool = False,
 ) -> RunRecord:
     boxes = Sandboxes(shell) if shell is not None else Sandboxes()
     boxes._built["lean@4.36.0"] = lean
@@ -155,7 +156,15 @@ def carried(
     def make(workspace: Workspace) -> ScriptedWorker:
         return ScriptedWorker(script, workspace.commit_all)
 
-    return carry(*seam(store), run_id, make, clock, runner=ContainerRunner(boxes), scripted=True)
+    return carry(
+        *seam(store),
+        run_id,
+        make,
+        clock,
+        runner=ContainerRunner(boxes),
+        scripted=True,
+        enduring=enduring,
+    )
 
 
 def attempt_file(store: LocalStore, run_id: str, task_id: str) -> Path:

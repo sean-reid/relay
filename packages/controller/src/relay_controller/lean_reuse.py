@@ -81,7 +81,7 @@ class Reuse:
                     return None
                 note = f"reused from attempt {earlier.attempt_id}: every input is unchanged"
                 found[item.id] = Executed(
-                    CheckOutcome.PASSED, record.exit_status, note, digest=digest
+                    CheckOutcome.PASSED, record.exit_status, note, digest=digest, reused=True
                 )
             return found
 

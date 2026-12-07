@@ -100,8 +100,8 @@ def _record(
         commit=commit,
         exit_status=status,
         detail=detail,
-        output=relative if log.exists() else None,
-        output_sha256=_sha256(log) if log.exists() else None,
+        output=relative if log.exists() and not executed.reused else None,
+        output_sha256=_sha256(log) if log.exists() and not executed.reused else None,
         input_digest=executed.digest,
     )
 
@@ -135,11 +135,15 @@ def run_lean_checks(
         else:
             plan = dataclasses.replace(steps, trusted_upstream=upstream)
             files = {i.id: logs[i.id] for i in group}
-            found |= (
+            ran = (
                 runner.lean(plan, group, tree, trusted, files)
                 if reuse is None
                 else runner.lean(plan, group, tree, trusted, files, reuse.for_group(group))
             )
+            for check_id, done in ran.items():
+                if done.reused:
+                    logs[check_id].unlink(missing_ok=True)
+            found |= ran
     return [
         _record(
             item,

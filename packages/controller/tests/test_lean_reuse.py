@@ -22,8 +22,12 @@ from lean_support import lean
 
 from bundle_fixture import built
 from relay_controller import combine
+from relay_controller.check_result import Executed
 from relay_controller.combine import Combining
+from relay_controller.container import SandboxError
+from relay_controller.lean_checks import _record
 from relay_controller.lean_reuse import Earlier, Reuse, earlier_passes
+from relay_controller.session import ControllerError
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.states import RunState
@@ -387,3 +391,68 @@ def test_a_record_of_another_adapter_or_version_is_not_taken() -> None:
     assert (
         Reuse({"x": Earlier("x-1", {"x-build": newer})}, names).for_group(group)("a" * 64) is None
     )
+
+
+def test_a_group_reused_after_an_unjudged_try_has_no_output_and_no_leftover_log(
+    tmp_path: Path,
+    store: LocalStore,
+    repo: Repo,
+    clock: Callable[[], datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = submitted(tmp_path, repo, store)
+    tries = {"count": 0}
+
+    class Failing(Lean):
+        def run_finished(self, argv: Any, tree: Any, **kwargs: Any) -> Any:
+            proof = kwargs["files"].get("Proof.lean")
+            if tries["count"] == 1 and proof is not None and b"theorem two" in proof.read_bytes():
+                raise SandboxError("docker went away")
+            return super().run_finished(argv, tree, **kwargs)
+
+    lean = Failing()
+    original = Combining._combined
+
+    def counted(self: Combining) -> Any:
+        tries["count"] += 1
+        return original(self)
+
+    monkeypatch.setattr(Combining, "_combined", counted)
+    exported = Workspace.export
+
+    def export(self: Workspace, commit: str, name: str) -> Path:
+        tree = exported(self, commit, name)
+        if name == "combined" and tries["count"] == 1:
+            with (tree / "Lib/One.lean").open("a") as handle:
+                handle.write("-- changed on the first try\n")
+        return tree
+
+    monkeypatch.setattr(Workspace, "export", export)
+    with pytest.raises(ControllerError):
+        carried(store, run_id, clock, lean, enduring=True)
+    logs = store.scratch.run_directory(run_id) / "combined"
+    assert sorted(path.name for path in logs.glob("one-*.log")) != []
+    started = len(lean.calls)
+    final = carried(store, run_id, clock, lean, enduring=True)
+    assert final.state is RunState.PUBLISHING
+    assert len(lean.calls) == started
+    candidate = store.candidate(run_id)
+    assert candidate is not None
+    for item in candidate.checks:
+        assert item.detail.startswith("reused from attempt")
+        assert (item.output, item.output_sha256) == (None, None)
+    assert sorted(logs.glob("*.log")) == []
+
+
+def test_a_reused_result_has_no_output_even_when_a_log_is_there(tmp_path: Path) -> None:
+    item = lean("lean_build", 600, id="x-build")
+    (tmp_path / "evidence").mkdir()
+    (tmp_path / "evidence/x-build.log").write_text("an older try\n")
+    stale = Executed(CheckOutcome.PASSED, 0, "kept", reused=True)
+    kept = _record(item, "1" * 40, stale, tmp_path, "evidence/x-build.log")
+    assert (kept.output, kept.output_sha256) == (None, None)
+    ran = _record(
+        item, "1" * 40, Executed(CheckOutcome.PASSED, 0, ""), tmp_path, "evidence/x-build.log"
+    )
+    assert ran.output == "evidence/x-build.log"
+    assert ran.output_sha256 is not None
