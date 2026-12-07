@@ -7,6 +7,7 @@ from fake_github import TOKEN, FakeGitHub
 from relay_domain.conventional import ChangeType
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest, Task, TaskKind
+from relay_domain.tasks import REUSED_FROM
 from relay_publish import flagging
 from relay_publish.github_app import GitHubApp
 from relay_publish.pulltext import (
@@ -317,6 +318,25 @@ def test_a_check_that_did_not_pass_is_named_with_what_happened(outcome: str, wor
     assert text == (
         f"Check unit {words} on the combined result. It said: boom (twice).\n\nDone.\n\n{LAST}"
     )
+
+
+def test_combined_checks_that_took_a_tasks_pass_are_counted_and_said_so() -> None:
+    manifest = _manifest(_task("parser", checks=("unit", "lint")))
+    data = _data(_task("parser", checks=("unit", "lint")))
+    note = f"{REUSED_FROM} parser-1: every input is unchanged"
+    data["candidate"]["checks"][0]["detail"] = note
+    text = body(data, manifest, "")
+    assert (
+        "All checks passed on the task and on the combined result.\n"
+        "1 of the 2 combined checks was not run again, "
+        "because its inputs had not changed since its task passed it.\n\n"
+    ) in text
+    data["candidate"]["checks"][1]["detail"] = note
+    assert "2 of the 2 combined checks were not run again, because their inputs" in body(
+        data, manifest, ""
+    )
+    data["candidate"]["checks"][1]["outcome"] = "failed"
+    assert "not run again" not in body(data, manifest, "")
 
 
 def test_a_check_recorded_on_another_commit_is_not_called_passed() -> None:

@@ -22,6 +22,7 @@ from relay_domain.conventional import (
     title_problem,
 )
 from relay_domain.manifest import RunManifest, Task
+from relay_domain.tasks import REUSED_FROM
 from relay_publish import flagging
 from relay_publish.scrub import without_credentials
 
@@ -236,6 +237,28 @@ def _problems(data: dict[str, Any], standing: Sequence[_Standing]) -> list[str]:
     return lines
 
 
+def _not_run_again(data: dict[str, Any]) -> list[str]:
+    """The sentence for the combined checks that took a task's pass instead of running again."""
+    checks = (data["candidate"] or {}).get("checks", [])
+    taken = [
+        check
+        for check in checks
+        if check["outcome"] == CheckOutcome.PASSED
+        and (check.get("detail") or "").startswith(REUSED_FROM)
+    ]
+    if not taken:
+        return []
+    if len(taken) == 1:
+        return [
+            f"1 of the {len(checks)} combined checks was not run again, "
+            "because its inputs had not changed since its task passed it."
+        ]
+    return [
+        f"{len(taken)} of the {len(checks)} combined checks were not run again, "
+        "because their inputs had not changed since each task passed them."
+    ]
+
+
 def _named(present: Sequence[_Standing], total: int) -> list[str]:
     """One line for each task in the pull request, up to `MAX_NAMED`, headed by how many there are."""
     if not present:
@@ -284,7 +307,7 @@ def body(data: dict[str, Any], manifest: RunManifest, moved: str) -> str:
     blocks.append([description] if description else _named(present, len(standing)))
     if not missing and not problems:
         each = "the task" if len(standing) == 1 else "each task"
-        blocks.append([ALL_PASSED.format(each=each)])
+        blocks.append([ALL_PASSED.format(each=each), *_not_run_again(data)])
     run_id = data["run"]["run_id"]
     blocks.append([f"The full record is in `agentctl report {run_id}`."])
     return "\n\n".join("\n".join(block) for block in blocks if block) + "\n"

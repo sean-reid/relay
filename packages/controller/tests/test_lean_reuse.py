@@ -32,7 +32,8 @@ from relay_controller.session import ControllerError
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.states import RunState
-from relay_domain.tasks import CandidateRecord, CheckRecord
+from relay_domain.tasks import REUSED_FROM, CandidateRecord, CheckRecord
+from relay_publish.pulltext import body as pull_body
 from relay_store.local import LocalStore
 from relay_store.report import render
 from repo_fixture import Repo
@@ -136,6 +137,33 @@ def test_a_combined_check_whose_inputs_are_unchanged_starts_no_container(
         "- Combined check one-kernel: passed (reused from attempt one-1: every input is unchanged)"
         in text
     )
+
+
+def test_the_pull_request_says_which_combined_checks_were_not_run_again(
+    scene: Callable[..., Run],
+) -> None:
+    whole = scene()
+    data = built(whole.store, whole.run_id)
+    manifest = whole.store.manifest(whole.store.run(whole.run_id).input_revision)
+    assert pull_body(data, manifest, "").endswith(
+        "All checks passed on each task and on the combined result.\n"
+        "12 of the 12 combined checks were not run again, "
+        "because their inputs had not changed since each task passed them.\n\n"
+        f"The full record is in `agentctl report {whole.run_id}`.\n"
+    )
+
+
+def test_the_pull_request_counts_only_the_combined_checks_that_were_not_run_again(
+    scene: Callable[..., Run],
+) -> None:
+    part = scene(changed="Lib/One.lean")
+    data = built(part.store, part.run_id)
+    manifest = part.store.manifest(part.store.run(part.run_id).input_revision)
+    taken = sum(item.detail.startswith(REUSED_FROM) for item in part.combined().values())
+    assert 0 < taken < 12
+    text = pull_body(data, manifest, "")
+    assert f"{taken} of the 12 combined checks were not run again" in text
+    assert "All checks passed on each task and on the combined result." in text
 
 
 def test_an_upstream_byte_that_changed_runs_its_group_and_the_groups_that_import_it(
