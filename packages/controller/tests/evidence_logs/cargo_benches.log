@@ -1,0 +1,21 @@
+   Compiling paste v1.0.15
+   Compiling itoa v1.0.19
+   Compiling toy v0.1.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.78s
+     Running unittests src/lib.rs (/tmp/target/debug/build/toy/a2307b83c4d63d26/out/toy-a2307b83c4d63d26)
+
+running 2 tests
+test tests::total_adds ... ok
+test tests::shout_uppercases ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (/tmp/target/debug/build/toy/e9d4ae0ab4bad3ef/out/toy-e9d4ae0ab4bad3ef)
+
+running 1 test
+test tests::lines_shouts_each_word ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running benches/custom.rs (/tmp/target/debug/build/toy/7791f6a55dab3b94/out/custom-7791f6a55dab3b94)
+custom harness ran

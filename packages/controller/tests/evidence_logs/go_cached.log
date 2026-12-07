@@ -1,0 +1,8 @@
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+PASS
+ok  	example.test/toy/b	0.014s
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+PASS
+ok  	example.test/toy/b	(cached)

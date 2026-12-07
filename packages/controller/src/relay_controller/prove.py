@@ -37,13 +37,17 @@ class Recording:
     def __init__(self, runner: CheckRunner) -> None:
         self._runner = runner
         self.seen: dict[str, tuple[Executed, float]] = {}
+        self.notes: dict[str, str] = {}
+
+    def found_incomplete(self, check_id: str, note: str) -> None:
+        self.notes.setdefault(check_id, note)
 
     def execute(
         self, definition: CheckDefinition, tree: Path, log: Path
     ) -> Executed | tuple[CheckOutcome, int | None, str]:
         started = time.monotonic()
         result = self._runner.execute(definition, tree, log)
-        self.seen[definition.id] = (Executed(*result), time.monotonic() - started)
+        self.seen.setdefault(definition.id, (Executed(*result), time.monotonic() - started))
         return result
 
 
@@ -193,7 +197,11 @@ def _prove_task(
                 by_id[item.id].outcome,
             )
             line = _line(task, item, verdict, 0.0 if seen is None else seen[1])
-            lines.append(replace(line, expectation=expected.get(item.id)))
+            lines.append(
+                replace(
+                    line, expectation=expected.get(item.id), evidence=recording.notes.get(item.id)
+                )
+            )
     return lines
 
 

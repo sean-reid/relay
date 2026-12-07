@@ -61,6 +61,11 @@ class Listing:
         landed: Collection[str] = self._landed.get(definition.id, {})
         self.expected[definition.id] = expected_tests(definition, tree, landed)
 
+    def found_incomplete(self, check_id: str, note: str) -> None:
+        found = getattr(self._runner, "found_incomplete", None)
+        if callable(found):
+            found(check_id, note)
+
     def execute(
         self, definition: CheckDefinition, tree: Path, log: Path
     ) -> Executed | tuple[CheckOutcome, int | None, str]:

@@ -1,0 +1,9 @@
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+goos: linux
+goarch: arm64
+pkg: example.test/toy/b
+BenchmarkB
+BenchmarkB-15    	1000000000	         0.4427 ns/op
+PASS
+ok  	example.test/toy/b	0.492s

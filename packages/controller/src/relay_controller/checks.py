@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from relay_controller.check_result import Executed, Fault, blamed, limit_line
+from relay_controller.evidence import Mode, append_note, incomplete, mode
 from relay_controller.held_out import (
     HeldOutFiles,
     OverlayError,
@@ -26,6 +27,7 @@ from relay_controller.held_out import (
     read_scanned,
     unavailable,
 )
+from relay_controller.ran_tests import read_log
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
@@ -277,6 +279,8 @@ def run_check(
         )
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
+    if outcome is CheckOutcome.PASSED:
+        _note_evidence(definition, tree, log, runner, held_out)
     blame = blamed(
         definition.id,
         definition.timeout_seconds,
@@ -315,6 +319,49 @@ def _execute_in(
         raise OverlayError("no held-out files were given")
     with laid_over(tree, files) as copy:
         return runner.execute(definition, copy, log)
+
+
+def _note_evidence(
+    definition: CheckDefinition,
+    tree: Path,
+    log: Path,
+    runner: CheckRunner,
+    held_out: HeldOutFiles | None,
+) -> None:
+    """Note an incomplete test report in the stored log. A pass is never lost to this step:
+    any error drops the note and says so on stderr."""
+    try:
+        if mode() is Mode.OFF:
+            return
+        note = incomplete(
+            definition, tree, log, lambda repeat: _passing_log(repeat, tree, runner, held_out)
+        )
+        if note is None:
+            return
+        append_note(log, note)
+        found = getattr(runner, "found_incomplete", None)
+        if callable(found):
+            found(definition.id, note)
+    except Exception as error:
+        print(
+            f"relay: evidence: check {definition.id} was not read: {type(error).__name__}",
+            file=sys.stderr,
+        )
+
+
+def _passing_log(
+    definition: CheckDefinition, tree: Path, runner: CheckRunner, held_out: HeldOutFiles | None
+) -> bytes | None:
+    """The log of one more run of `definition`, if it passed, kept nowhere."""
+    with tempfile.TemporaryDirectory() as scratch:
+        log = Path(scratch) / "log"
+        try:
+            executed = Executed(*_execute_in(definition, tree, log, runner, held_out))
+        except OverlayError:
+            return None
+        if executed.outcome is not CheckOutcome.PASSED:
+            return None
+        return read_log(log)
 
 
 def run_checks(

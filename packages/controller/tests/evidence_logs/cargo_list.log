@@ -1,0 +1,25 @@
+   Compiling paste v1.0.15
+   Compiling itoa v1.0.19
+   Compiling toy v0.1.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.21s
+     Running unittests src/lib.rs (/tmp/target/debug/build/toy/a2307b83c4d63d26/out/toy-a2307b83c4d63d26)
+tests::shout_uppercases: test
+tests::total_adds: test
+
+2 tests, 0 benchmarks
+     Running unittests src/main.rs (/tmp/target/debug/build/toy/e9d4ae0ab4bad3ef/out/toy-e9d4ae0ab4bad3ef)
+tests::lines_shouts_each_word: test
+
+1 test, 0 benchmarks
+     Running tests/printing.rs (/tmp/target/debug/build/toy/0fbc4590c5fc19fd/out/printing-0fbc4590c5fc19fd)
+prints: test
+
+1 test, 0 benchmarks
+     Running tests/render.rs (/tmp/target/debug/build/toy/af37405787fbabb1/out/render-af37405787fbabb1)
+renders_signed_and_unsigned: test
+
+1 test, 0 benchmarks
+   Doc-tests toy
+src/lib.rs - inc (line 40): test
+
+1 test, 0 benchmarks

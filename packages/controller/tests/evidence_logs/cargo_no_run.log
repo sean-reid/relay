@@ -1,0 +1,8 @@
+   Compiling paste v1.0.15
+   Compiling itoa v1.0.19
+   Compiling toy v0.1.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.09s
+  Executable unittests src/lib.rs (/tmp/target/debug/build/toy/a2307b83c4d63d26/out/toy-a2307b83c4d63d26)
+  Executable unittests src/main.rs (/tmp/target/debug/build/toy/e9d4ae0ab4bad3ef/out/toy-e9d4ae0ab4bad3ef)
+  Executable tests/printing.rs (/tmp/target/debug/build/toy/0fbc4590c5fc19fd/out/printing-0fbc4590c5fc19fd)
+  Executable tests/render.rs (/tmp/target/debug/build/toy/af37405787fbabb1/out/render-af37405787fbabb1)

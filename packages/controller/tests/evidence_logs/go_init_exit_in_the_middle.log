@@ -1,0 +1,10 @@
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+PASS
+ok  	example.test/toy/b	0.003s
+ok  	example.test/toy/a	0.002s
+=== RUN   TestC
+partial--- PASS: TestC (0.00s)
+PASS
+tail
+ok  	example.test/toy/c	0.002s

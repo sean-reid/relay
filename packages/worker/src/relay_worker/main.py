@@ -10,6 +10,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from relay_controller.candidate_scan import parse_command
+from relay_controller.evidence import HELP
+from relay_controller.evidence import mode as evidence_mode
 from relay_controller.identity import add_commit_as
 from relay_controller.loop_main import add_loop_options, channel_from_environment, seconds
 from relay_controller.main import ASKED_FOR
@@ -105,7 +107,9 @@ def _options(parser: argparse.ArgumentParser) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="relay-worker", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="relay-worker", description=__doc__, epilog=f"environment: {HELP}"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
         "run",
@@ -234,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     on_main = threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGTERM, _terminate) if on_main else signal.SIG_DFL
     try:
+        evidence_mode()
         script = _script_of(args)
         channel = channel_from_environment() if args.command == "loop" else None
         backend = open_backend(args.store)

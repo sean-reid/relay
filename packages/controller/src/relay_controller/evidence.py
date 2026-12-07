@@ -1,0 +1,111 @@
+"""Whether a check that passed on its exit status also has the test runner's own report.
+
+A test binary whose task code exits 0 before the harness starts passes `go test` and `cargo
+test` with no report. The judgment is made only where the report can be read with certainty: an
+unknown runner, an option that changes the output, or a log that was cut give none.
+"""
+
+import contextlib
+import os
+import re
+from collections.abc import Callable, Mapping
+from enum import StrEnum
+from pathlib import Path
+
+from relay_controller import evidence_cargo, evidence_go
+from relay_controller.ran_tests import read_log
+from relay_controller.runners import Runner, invocation
+from relay_domain.acceptance import CheckDefinition
+
+MODE_ENV = "RELAY_EVIDENCE"
+NOTE_PREFIX = "relay: evidence: "
+NOTE_CHARS = 500
+HELP = (
+    "RELAY_EVIDENCE=off|warn (default warn) notes in a passed go test or cargo test check's "
+    "stored log that its test report is incomplete"
+)
+CUT = re.compile(r"\[relay: log cut after \d+ bytes\]\s*\Z")
+
+
+class Mode(StrEnum):
+    OFF = "off"
+    WARN = "warn"
+
+
+DEFAULT = Mode.WARN
+
+
+def mode(environ: Mapping[str, str] | None = None) -> Mode:
+    """The mode `RELAY_EVIDENCE` names, `warn` when it is unset or empty."""
+    wanted = (os.environ if environ is None else environ).get(MODE_ENV, "")
+    if not wanted:
+        return DEFAULT
+    try:
+        return Mode(wanted)
+    except ValueError:
+        choices = ", ".join(item.value for item in Mode)
+        raise ValueError(f"{MODE_ENV}={wanted!r} is not one of {choices}") from None
+
+
+def _text(data: bytes | None) -> str | None:
+    """The log as text, or None when it is missing, too long to read, or was cut."""
+    if data is None or CUT.search(data[-200:].decode(errors="replace")):
+        return None
+    return data.decode(errors="replace")
+
+
+def incomplete(
+    definition: CheckDefinition,
+    tree: Path,
+    log: Path,
+    again: Callable[[CheckDefinition], bytes | None],
+) -> str | None:
+    """Why the report of a check that passed is incomplete, or None when it is complete or
+    cannot be judged. `again` runs a definition once more and returns the log of the run if it
+    passed; `go test` prints PASS for a package only under -v, so a run without it is repeated
+    with it and the stored log is left as the first run wrote it."""
+    found = invocation(definition)
+    if found.runner is Runner.GO:
+        reads = evidence_go.verbose(found.args)
+        if reads is None:
+            return None
+        if reads:
+            text = _text(read_log(log))
+        else:
+            argv = evidence_go.with_verbose(definition.argv)
+            text = _text(again(definition.model_copy(update={"argv": argv})))
+        return None if text is None else evidence_go.incomplete(text)
+    if found.runner is Runner.CARGO:
+        if not evidence_cargo.known(found.args) or evidence_cargo.harnessless(tree):
+            return None
+        text = _text(read_log(log))
+        return None if text is None else evidence_cargo.incomplete(text)
+    return None
+
+
+def runs(definition: CheckDefinition) -> int:
+    """How many times a check may run: twice when a passing `go test` without -v is run again
+    to read its report, else once. Every bound on a check's time counts this."""
+    if mode() is Mode.OFF:
+        return 1
+    found = invocation(definition)
+    if found.runner is Runner.GO and evidence_go.verbose(found.args) is False:
+        return 2
+    return 1
+
+
+def append_note(log: Path, note: str) -> None:
+    """Add the note as the last line of the stored log; a failed write leaves the log as it was."""
+    with log.open("ab+") as sink:
+        size = sink.seek(0, os.SEEK_END)
+        lead = b""
+        if size:
+            sink.seek(-1, os.SEEK_END)
+            lead = b"" if sink.read(1) == b"\n" else b"\n"
+        try:
+            sink.write(lead + f"{NOTE_PREFIX}{note[:NOTE_CHARS]}\n".encode())
+            sink.flush()
+        except BaseException:
+            with contextlib.suppress(OSError):
+                sink.truncate(size)
+            raise

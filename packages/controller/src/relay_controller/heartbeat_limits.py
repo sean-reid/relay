@@ -2,6 +2,7 @@
 
 from relay_controller.dockerio import BUILD_TIMEOUT_SECONDS
 from relay_controller.environments import ENVIRONMENTS, names_in
+from relay_controller.evidence import runs
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest
@@ -35,10 +36,11 @@ def verification_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) 
     """The longest the checks after an attempt can take.
 
     A task's checks run after its attempt and, once every task is accepted, the combined check
-    runs all of them again, so the bound is twice the sum of the checks' own time limits. An
-    environment the carry has not built yet adds its image build time.
+    runs all of them again, so the bound is twice the sum of the checks' own time limits, each
+    counted for every run it may get. An environment the carry has not built yet adds its image
+    build time.
     """
-    checks = 2.0 * sum(check.timeout_seconds for check in acceptance.checks)
+    checks = 2.0 * sum(check.timeout_seconds * runs(check) for check in acceptance.checks)
     builds = max(
         (
             float(ENVIRONMENTS[name].build_seconds)
