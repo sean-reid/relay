@@ -239,6 +239,8 @@ REST_ACTIONS = (
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
+    ("s3", "PUT", re.compile(r"^/[^/]+$"), "tagging", "PutBucketTagging"),
+    ("s3", "POST", re.compile(r"^/v20180820/tags/"), "", "TagResource"),
     ("s3", "GET", re.compile(r"^/v20180820/tags/"), "", "ListTagsForResource"),
 )
 

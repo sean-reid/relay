@@ -279,11 +279,14 @@ def test_an_apply_that_fails_after_the_untaint_is_carried_on_by_the_next_run(
     )
     before = subscription_arns(moto)
     set_taint(moto, SUBSCRIPTION, on=True)
-    moto.drop("s3:PutBucketPolicy")
+    writes = ("s3:PutBucketTagging", "s3:TagResource", "s3:PutBucketPolicy")
+    for action in writes:
+        moto.drop(action)
     try:
         failed = run_with_yes(sandbox, ARGS)
     finally:
-        moto.undrop("s3:PutBucketPolicy")
+        for action in writes:
+            moto.undrop(action)
     assert failed.code == 1, failed.output[-3000:]
     assert "Finish:" in failed.output or "Kept as it is:" in failed.output
     assert "OpenTofu failed while applying the plan" in failed.output

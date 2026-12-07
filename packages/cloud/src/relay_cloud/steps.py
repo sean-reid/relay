@@ -317,7 +317,7 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         say("You didn't type yes, so I changed nothing.")
         return 1
     _recheck(run)
-    if bucket_plan is not None:
+    if bucket_plan is not None and (not bucket_plan.empty or bucket_left):
         _create_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")
     _recheck(run)
