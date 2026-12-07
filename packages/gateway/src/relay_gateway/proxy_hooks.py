@@ -113,10 +113,34 @@ class RelayHooks(CustomLogger):
             while len(self._streams) >= _MAX_OPEN_STREAMS:
                 self._streams.pop(next(iter(self._streams)))
             observer = self._streams.setdefault(request_id, StreamObserver())
+        settled = False
         async for chunk in response:
             if observer is not None and isinstance(chunk, bytes | str):
                 observer.feed(chunk)
+                if not settled and observer.stopped:
+                    settled = True
+                    self._settle_stream(request_id, observer, request_data)
             yield chunk
+
+    def _settle_stream(
+        self, request_id: str, observer: StreamObserver, request_data: Mapping[str, Any]
+    ) -> None:
+        """Settle a stream whose final usage has been seen, before the chunk that ends it goes
+        out. A stream left unsettled here is resolved by the success or failure callback."""
+        try:
+            usage = merged_stream_usage(observer.events)
+            provider_id = _response_headers(request_data).get("request-id")
+            binding = self._open(request_id)
+            if usage is None or not provider_id or binding is None:
+                return
+            self._streams.pop(request_id, None)
+            current().answered(binding.attempt_scope)
+            try:
+                self._settle(binding, request_id, observer.message, usage, str(provider_id))
+            except Exception as error:
+                self._unknown(binding, request_id, f"{type(error).__name__}: {error}")
+        except Exception:
+            return
 
     async def async_log_success_event(
         self, kwargs: dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
@@ -187,6 +211,16 @@ class RelayHooks(CustomLogger):
                 self._unknown(binding, request_id, "the provider's usage object was not available")
                 return
         provider_id = headers.get("request-id") or message.get("id") or ""
+        self._settle(binding, request_id, message, usage, provider_id)
+
+    def _settle(
+        self,
+        binding: AttemptBinding,
+        request_id: str,
+        message: Mapping[str, Any],
+        usage: Mapping[str, Any],
+        provider_id: str,
+    ) -> None:
         settlement = current().admitter.settle(
             binding,
             request_id,
@@ -266,6 +300,13 @@ class RelayHooks(CustomLogger):
 
     def _audit(self, event: str, binding: AttemptBinding, request_id: str, **fields: Any) -> None:
         current().record(event, binding.attempt_scope, request_id, **fields)
+
+
+def _response_headers(request_data: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The provider's response headers, as the logging object keeps them for the success callback."""
+    details = getattr(request_data.get("litellm_logging_obj"), "model_call_details", None)
+    headers = details.get("response_headers") if isinstance(details, Mapping) else None
+    return headers if isinstance(headers, Mapping) else {}
 
 
 def _betas(headers: Mapping[str, str]) -> tuple[str, ...]:
