@@ -72,6 +72,9 @@ HOSTILE: dict[str, tuple[Callable[[str], list[str]], list[str]]] = {
             VITEST + repeat("} from 'vitest' "),
             VITEST + repeat("/["),
             VITEST + repeat('"\\'),
+            VITEST + repeat(">{"),
+            VITEST + repeat("}>{"),
+            VITEST + repeat("a:{"),
         ],
     ),
     "pytest": (
