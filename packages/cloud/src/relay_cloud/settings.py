@@ -11,6 +11,7 @@ from relay_cloud.errors import CloudError
 
 KEY = "settings/platform.json"
 STATE_KEY = "platform/terraform.tfstate"
+REMOVING_KEY = "settings/removing.json"
 MARKER = "relay-cloud"
 
 
@@ -78,3 +79,16 @@ def state_text(s3: Any, bucket: str, account: str) -> str | None:
         raise CloudError(f"I couldn't read the platform state in {bucket}.") from None
     except BotoCoreError:
         raise CloudError(f"I couldn't reach S3 to read the platform state in {bucket}.") from None
+
+
+def removal_started(s3: Any, bucket: str, account: str) -> bool:
+    """Whether a removal of this install has begun, which `down` marks before it changes anything."""
+    try:
+        s3.head_object(Bucket=bucket, Key=REMOVING_KEY, ExpectedBucketOwner=account)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+            return False
+        raise CloudError(f"I couldn't look for {REMOVING_KEY} in {bucket}.") from None
+    except BotoCoreError:
+        raise CloudError(f"I couldn't reach S3 to look for {REMOVING_KEY} in {bucket}.") from None
+    return True

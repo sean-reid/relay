@@ -87,6 +87,20 @@ def inspect(s3: Any, name: str, account: str) -> BucketState:
     return BucketState(name, exists=True, problems=problems)
 
 
+def location(s3: Any, name: str, account: str) -> str:
+    """The region the bucket is in. S3 leaves the constraint empty for us-east-1 and calls the
+    old Ireland region EU."""
+    try:
+        found = s3.get_bucket_location(Bucket=name, ExpectedBucketOwner=account)
+    except (ClientError, BotoCoreError) as error:
+        raise CloudError(
+            f"I couldn't read which region the state bucket {name} is in: "
+            f"{_code(error) if isinstance(error, ClientError) else type(error).__name__}."
+        ) from None
+    constraint = found.get("LocationConstraint") or "us-east-1"
+    return "eu-west-1" if constraint == "EU" else str(constraint)
+
+
 def require_safe(state: BucketState) -> None:
     if state.problems:
         raise CloudError(
