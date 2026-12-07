@@ -1,4 +1,11 @@
-import type { AttemptRecord, Candidate, RunEscalation, RunEvent, RunTask } from "../api/types.ts";
+import type {
+  AttemptRecord,
+  Candidate,
+  CheckRecord,
+  RunEscalation,
+  RunEvent,
+  RunTask,
+} from "../api/types.ts";
 import { h, type Child } from "../dom.ts";
 import { formatClock, formatCount, formatMoney, shortId } from "../format.ts";
 import { attemptEscalation, tierText } from "../runs/escalation.ts";
@@ -24,6 +31,14 @@ export function safeHttpsUrl(value: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+const REUSED = /^reused from attempt [^:]+/;
+
+/** A combined check as one phrase, saying which attempt it was taken from when it was not run again. */
+export function checkText(check: CheckRecord): string {
+  const reused = REUSED.exec(check.detail);
+  return `${check.check_id} ${words(check.outcome)}${reused ? ` (${reused[0]})` : ""}`;
 }
 
 function words(text: string): string {
@@ -149,11 +164,7 @@ export function candidateCard(candidate: Candidate): HTMLElement {
     h("div", { class: "row" }, h("span", { class: "mono" }, `head ${shortId(candidate.head)}`)),
     h("p", { class: "m" }, text),
     candidate.checks.length > 0 &&
-      h(
-        "p",
-        { class: "m" },
-        `Combined checks: ${candidate.checks.map((check) => `${check.check_id} ${words(check.outcome)}`).join(", ")}`,
-      ),
+      h("p", { class: "m" }, `Combined checks: ${candidate.checks.map(checkText).join(", ")}`),
   );
 }
 

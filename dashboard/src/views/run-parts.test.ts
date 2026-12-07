@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AttemptRecord } from "../api/types.ts";
-import { attemptWho, repeatsBlocker } from "./run-parts.ts";
+import { attemptWho, checkText, repeatsBlocker } from "./run-parts.ts";
 
 function attempt(category: string | null, detail: string): AttemptRecord {
   return {
@@ -47,5 +47,26 @@ describe("attemptWho", () => {
   it("names the policy an escalated attempt ran under", () => {
     const found = { ...attempt(null, ""), rung: 1, route_policy: "top-code@1" };
     expect(attemptWho(found)).toEqual(["Attempt 1", "escalated to top-code@1"]);
+  });
+});
+
+describe("checkText", () => {
+  it("names the outcome of a check that ran", () => {
+    expect(checkText({ check_id: "proof-kernel", outcome: "passed", detail: "" })).toBe(
+      "proof-kernel passed",
+    );
+  });
+
+  it("names the attempt a passed check was taken from", () => {
+    const detail = "reused from attempt one-1: every input is unchanged";
+    expect(checkText({ check_id: "proof-kernel", outcome: "passed", detail })).toBe(
+      "proof-kernel passed (reused from attempt one-1)",
+    );
+  });
+
+  it("leaves another detail out", () => {
+    expect(checkText({ check_id: "unit", outcome: "failed", detail: "2 errors" })).toBe(
+      "unit failed",
+    );
   });
 });
