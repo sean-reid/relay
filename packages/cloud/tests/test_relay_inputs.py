@@ -50,30 +50,31 @@ def test_the_worker_gets_its_own_network_unless_a_subnet_and_group_are_given(
     own = created(call.plan())
     assert set(own) >= NETWORK
 
-    given = created(call.plan(worker_subnet_id=subnet_id, worker_security_group_id=group))
+    network = {"subnet_id": subnet_id, "security_group_id": group}
+    given = created(call.plan(worker_network=network))
     assert not NETWORK & set(given)
     assert given["aws_instance.worker[0]"]["subnet_id"] == subnet_id
     assert given["aws_instance.worker[0]"]["vpc_security_group_ids"] == [group]
     assert given["aws_ebs_volume.worker_data[0]"]["availability_zone"] == "us-west-2b"
 
-    both = {"worker_subnet_id": subnet_id, "worker_security_group_id": group}
-    pinned = created(call.plan(**both, worker_availability_zone="us-west-2b"))
+    pinned = created(call.plan(worker_network=network, worker_availability_zone="us-west-2b"))
     assert pinned["aws_ebs_volume.worker_data[0]"]["availability_zone"] == "us-west-2b"
 
-    lone = call.refused(worker_subnet_id=subnet_id)
-    assert "worker_subnet_id and worker_security_group_id together" in lone
-    assert "worker_subnet_id and worker_security_group_id together" in call.refused(
-        worker_security_group_id=group
+    assert "security_group_id" in call.refused(worker_network={"subnet_id": subnet_id})
+    assert "has no effect unless worker_enabled" in call.refused(
+        worker_network=network, worker_enabled=False
     )
-    assert "has no effect unless worker_enabled" in call.refused(**both, worker_enabled=False)
     assert "must look like subnet-" in call.refused(
-        worker_subnet_id="vpc-1234abcd", worker_security_group_id=group
+        worker_network={"subnet_id": "vpc-1234abcd", "security_group_id": group}
     )
-    assert "is not the zone of worker_subnet_id" in call.refused(
-        **both, worker_availability_zone="us-west-2c"
+    assert "must look like sg-" in call.refused(
+        worker_network={"subnet_id": subnet_id, "security_group_id": "subnet-1234abcd"}
     )
-    assert "not in the same VPC as worker_subnet_id" in call.refused(
-        worker_subnet_id=subnet_id, worker_security_group_id=elsewhere
+    assert "is not the zone of the worker_network subnet" in call.refused(
+        worker_network=network, worker_availability_zone="us-west-2c"
+    )
+    assert "not in the same VPC as its subnet" in call.refused(
+        worker_network={"subnet_id": subnet_id, "security_group_id": elsewhere}
     )
 
 
@@ -127,7 +128,7 @@ def test_every_alarm_goes_to_the_topic_given_and_the_modules_alarm_topic_is_not_
     free = created(call.plan())
     assert own <= set(free)
 
-    given = created(call.plan(alarm_topic_arn=topic))
+    given = created(call.plan(alarm_topic={"arn": topic}))
     assert not own & set(given)
     alarms = [a for a in given if a.startswith("aws_cloudwatch_metric_alarm.")]
     assert len(alarms) == 6
@@ -135,7 +136,7 @@ def test_every_alarm_goes_to_the_topic_given_and_the_modules_alarm_topic_is_not_
         assert given[address]["alarm_actions"] == [topic], address
     assert given["aws_sns_topic.owner"]["name"] == "relay-owner"
 
-    assert "must be the ARN of an SNS topic" in call.refused(alarm_topic_arn="team-alarms")
+    assert "must be the ARN of an SNS topic" in call.refused(alarm_topic={"arn": "team-alarms"})
     assert "has no effect unless worker_enabled" in call.refused(
-        alarm_topic_arn=topic, worker_enabled=False
+        alarm_topic={"arn": topic}, worker_enabled=False
     )

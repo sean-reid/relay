@@ -1,14 +1,14 @@
 locals {
   worker_count = var.worker_enabled ? 1 : 0
   worker_zone = (
-    var.worker_subnet_id != null ? one(data.aws_subnet.worker_existing[*].availability_zone) :
+    var.worker_network != null ? one(data.aws_subnet.worker_existing[*].availability_zone) :
     var.worker_availability_zone != "" ? var.worker_availability_zone :
     try(data.aws_availability_zones.worker[0].names[0], "")
   )
-  worker_network_count = var.worker_enabled && var.worker_subnet_id == null ? 1 : 0
-  worker_subnet        = var.worker_subnet_id != null ? var.worker_subnet_id : one(aws_subnet.worker[*].id)
+  worker_network_count = var.worker_enabled && var.worker_network == null ? 1 : 0
+  worker_subnet        = var.worker_network != null ? var.worker_network.subnet_id : one(aws_subnet.worker[*].id)
   worker_security_group = (
-    var.worker_security_group_id != null ? var.worker_security_group_id : one(aws_security_group.worker[*].id)
+    var.worker_network != null ? var.worker_network.security_group_id : one(aws_security_group.worker[*].id)
   )
   worker_cidr = "10.77.0.0/28"
   worker_secret_names = [
@@ -19,8 +19,8 @@ locals {
     "/relay/secrets/pushover-user-key",
   ]
   lifecycle_name         = "${var.name_prefix}-lifecycle"
-  alarm_topic_arn        = coalesce(var.alarm_topic_arn, aws_sns_topic.owner.arn)
-  notify_alarm_topic_arn = coalesce(var.alarm_topic_arn, one(aws_sns_topic.notify_alarms[*].arn))
+  alarm_topic_arn        = var.alarm_topic != null ? var.alarm_topic.arn : aws_sns_topic.owner.arn
+  notify_alarm_topic_arn = var.alarm_topic != null ? var.alarm_topic.arn : one(aws_sns_topic.notify_alarms[*].arn)
 }
 
 data "aws_caller_identity" "worker" {
@@ -42,15 +42,15 @@ data "aws_availability_zones" "worker" {
 }
 
 data "aws_subnet" "worker_existing" {
-  count = var.worker_enabled && var.worker_subnet_id != null ? 1 : 0
+  count = var.worker_enabled && var.worker_network != null ? 1 : 0
 
-  id = var.worker_subnet_id
+  id = var.worker_network.subnet_id
 }
 
 data "aws_security_group" "worker_existing" {
-  count = var.worker_enabled && var.worker_security_group_id != null ? 1 : 0
+  count = var.worker_enabled && var.worker_network != null ? 1 : 0
 
-  id = var.worker_security_group_id
+  id = var.worker_network.security_group_id
 }
 
 data "aws_ssm_parameter" "worker_ami" {
@@ -149,8 +149,8 @@ resource "aws_ebs_volume" "worker_data" {
     prevent_destroy = true
 
     precondition {
-      condition     = var.worker_subnet_id == null || var.worker_availability_zone == "" || var.worker_availability_zone == one(data.aws_subnet.worker_existing[*].availability_zone)
-      error_message = "worker_availability_zone is not the zone of worker_subnet_id. Leave worker_availability_zone empty to use the subnet's zone."
+      condition     = var.worker_network == null || var.worker_availability_zone == "" || var.worker_availability_zone == one(data.aws_subnet.worker_existing[*].availability_zone)
+      error_message = "worker_availability_zone is not the zone of the worker_network subnet. Leave worker_availability_zone empty to use the subnet's zone."
     }
   }
 }
@@ -195,8 +195,8 @@ resource "aws_instance" "worker" {
 
   lifecycle {
     precondition {
-      condition     = var.worker_subnet_id == null || one(data.aws_security_group.worker_existing[*].vpc_id) == one(data.aws_subnet.worker_existing[*].vpc_id)
-      error_message = "worker_security_group_id is not in the same VPC as worker_subnet_id."
+      condition     = var.worker_network == null || one(data.aws_security_group.worker_existing[*].vpc_id) == one(data.aws_subnet.worker_existing[*].vpc_id)
+      error_message = "The worker_network security group is not in the same VPC as its subnet."
     }
 
     # A stopped instance has no public address, and a change to this attribute replaces the instance.

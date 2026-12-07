@@ -190,7 +190,7 @@ resource "aws_sns_topic_subscription" "notify" {
 # The function's own alarms go to a second topic whose only subscriber is the owner's email, so a
 # broken function never has to carry the message that it is broken.
 resource "aws_sns_topic" "notify_alarms" {
-  count = var.alarm_topic_arn == null ? local.worker_count : 0
+  count = var.alarm_topic == null ? local.worker_count : 0
 
   name = "${var.name_prefix}-owner-alarms"
 
@@ -198,7 +198,7 @@ resource "aws_sns_topic" "notify_alarms" {
 }
 
 resource "aws_sns_topic_subscription" "notify_alarms_email" {
-  count = var.alarm_topic_arn == null ? local.worker_count : 0
+  count = var.alarm_topic == null ? local.worker_count : 0
 
   topic_arn = aws_sns_topic.notify_alarms[0].arn
   protocol  = "email"

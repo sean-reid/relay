@@ -271,35 +271,27 @@ variable "worker_availability_zone" {
   default     = ""
 }
 
-variable "worker_subnet_id" {
-  description = "Existing subnet to launch the worker in, with worker_security_group_id. Null makes the worker its own VPC, subnet, internet gateway and security group. The worker needs outbound access to GitHub, the model provider, the package mirrors and the AWS APIs, and it starts without a public address when the subnet is private, so a private subnet needs a NAT gateway. The data volume takes the subnet's zone."
-  type        = string
-  default     = null
+variable "worker_network" {
+  description = "Existing subnet and security group to launch the worker in. Null makes the worker its own VPC, subnet, internet gateway and security group. The group needs no inbound rule and open outbound access, and must be in the subnet's VPC. The worker needs outbound access to GitHub, the model provider, the package mirrors and the AWS APIs, so a private subnet needs a NAT gateway. The data volume takes the subnet's zone, and worker_availability_zone must be empty or the same. This is an object, not two ids, so the module can tell it is set before a subnet made in the same stack has an id."
+  type = object({
+    subnet_id         = string
+    security_group_id = string
+  })
+  default = null
 
   validation {
-    condition     = var.worker_subnet_id == null || can(regex("^subnet-[0-9a-f]{8,17}$", var.worker_subnet_id))
-    error_message = "worker_subnet_id must look like subnet-0123456789abcdef0."
+    condition     = var.worker_network == null || can(regex("^subnet-[0-9a-f]{8,17}$", var.worker_network.subnet_id))
+    error_message = "worker_network.subnet_id must look like subnet-0123456789abcdef0."
   }
 
   validation {
-    condition     = (var.worker_subnet_id == null) == (var.worker_security_group_id == null)
-    error_message = "Set worker_subnet_id and worker_security_group_id together, or neither."
+    condition     = var.worker_network == null || can(regex("^sg-[0-9a-f]{8,17}$", var.worker_network.security_group_id))
+    error_message = "worker_network.security_group_id must look like sg-0123456789abcdef0."
   }
 
   validation {
-    condition     = var.worker_subnet_id == null || var.worker_enabled
-    error_message = "worker_subnet_id has no effect unless worker_enabled is true."
-  }
-}
-
-variable "worker_security_group_id" {
-  description = "Existing security group for the worker, in the VPC of worker_subnet_id. It needs no inbound rule and open outbound access. Null makes the worker its own."
-  type        = string
-  default     = null
-
-  validation {
-    condition     = var.worker_security_group_id == null || can(regex("^sg-[0-9a-f]{8,17}$", var.worker_security_group_id))
-    error_message = "worker_security_group_id must look like sg-0123456789abcdef0."
+    condition     = var.worker_network == null || var.worker_enabled
+    error_message = "worker_network has no effect unless worker_enabled is true."
   }
 }
 
@@ -387,18 +379,20 @@ variable "permissions_boundary_arn" {
   }
 }
 
-variable "alarm_topic_arn" {
-  description = "ARN of an existing SNS topic that receives every CloudWatch alarm the module makes. Null sends the lifecycle and token function alarms to the owner topic, and the notify function alarms to a topic of their own that emails owner_email. The topic policy must let cloudwatch.amazonaws.com publish to it, and its subscribers are the caller to arrange."
-  type        = string
-  default     = null
+variable "alarm_topic" {
+  description = "Existing SNS topic that receives every CloudWatch alarm the module makes. Null sends the lifecycle and token function alarms to the owner topic, and the notify function alarms to a topic of their own that emails owner_email. The topic policy must let cloudwatch.amazonaws.com publish to it, and its subscribers are the caller to arrange. This is an object, not a bare ARN, so the module can tell it is set before a topic made in the same stack has an ARN."
+  type = object({
+    arn = string
+  })
+  default = null
 
   validation {
-    condition     = var.alarm_topic_arn == null || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", var.alarm_topic_arn))
-    error_message = "alarm_topic_arn must be the ARN of an SNS topic."
+    condition     = var.alarm_topic == null || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", var.alarm_topic.arn))
+    error_message = "alarm_topic.arn must be the ARN of an SNS topic."
   }
 
   validation {
-    condition     = var.alarm_topic_arn == null || var.worker_enabled
-    error_message = "alarm_topic_arn has no effect unless worker_enabled is true, since every alarm belongs to the worker."
+    condition     = var.alarm_topic == null || var.worker_enabled
+    error_message = "alarm_topic has no effect unless worker_enabled is true, since every alarm belongs to the worker."
   }
 }

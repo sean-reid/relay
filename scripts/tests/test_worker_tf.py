@@ -578,7 +578,7 @@ def test_the_owner_topic_feeds_the_function_and_the_function_s_alarms_reach_emai
         assert "alarm_actions       = [local.notify_alarm_topic_arn]" in alarm
         assert "aws_sns_topic.owner" not in alarm
     assert (
-        "notify_alarm_topic_arn = coalesce(var.alarm_topic_arn, one(aws_sns_topic.notify_alarms[*].arn))"
+        "notify_alarm_topic_arn = var.alarm_topic != null ? var.alarm_topic.arn : one(aws_sns_topic.notify_alarms[*].arn)"
         in ALL
     )
     email = block("resource", "aws_sns_topic_subscription", "notify_alarms_email")
