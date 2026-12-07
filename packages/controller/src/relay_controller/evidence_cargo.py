@@ -45,7 +45,7 @@ TEST_VALUED = frozenset({"--test-threads", "--skip"})
 FORMATS = ("pretty", "terse")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 STARTED = re.compile(r"^(?: {5}Running (?!`)| {3}Doc-tests ).")
-RESULT = re.compile(r"^test result: ", re.MULTILINE)
+RESULT = re.compile(r"test result: ")
 HARNESS_OFF = re.compile(r"harness\s*=\s*false")
 SKIPPED = frozenset({"vendor", "target", ".git", "node_modules"})
 MAX_MANIFESTS = 2000

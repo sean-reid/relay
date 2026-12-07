@@ -2,16 +2,19 @@
 nothing about the outcome or the worker's text changes."""
 
 import hashlib
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from check_support import definition
+from evidence_support import noted
 
-from relay_controller import feedback
+from relay_controller import checks, feedback
 from relay_controller.check_result import Executed
 from relay_controller.checks import run_check
-from relay_controller.evidence import noted
+from relay_controller.evidence import append_note
+from relay_controller.held_out import OverlayError
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.environments import GO, RUST
 from relay_domain.results import ResultStatus, TaskResult
@@ -30,9 +33,15 @@ class Replaying:
 
     isolated = False
 
-    def __init__(self, logs: dict[bool, str], status: int = 0) -> None:
+    def __init__(
+        self,
+        logs: dict[bool, str],
+        status: int = 0,
+        on_repeat: Callable[[], Executed | None] | None = None,
+    ) -> None:
         self.logs = logs
         self.status = status
+        self.on_repeat = on_repeat
         self.runs: list[tuple[str, ...]] = []
         self.seen: list[bool] = []
 
@@ -41,6 +50,9 @@ class Replaying:
         self.seen.append((tree / "holdout.txt").exists())
         name = self.logs["-v" in check.argv]
         log.write_bytes((LOGS / f"{name}.log").read_bytes())
+        changed = self.on_repeat() if len(self.runs) == 2 and self.on_repeat else None
+        if changed is not None:
+            return changed
         outcome = CheckOutcome.PASSED if self.status == 0 else CheckOutcome.FAILED
         return Executed(outcome, self.status, "" if self.status == 0 else "exited with status 1")
 
@@ -198,3 +210,104 @@ def test_the_note_is_in_the_stored_log_and_nowhere_the_worker_reads(tmp_path: Pa
     )
     shown = [line for entry in feedback.history([attempt]) for line in entry.lines]
     assert shown == ["exited with status 1"]
+
+
+def fails_with(error: BaseException) -> Callable[[], Executed | None]:
+    def raising() -> Executed | None:
+        raise error
+
+    return raising
+
+
+def settled(record: CheckRecord, log: Path) -> None:
+    assert record.outcome is CheckOutcome.PASSED
+    assert record.detail == ""
+    assert record.exit_status == 0
+    assert record.output_sha256 == hashlib.sha256(log.read_bytes()).hexdigest()
+    assert noted(log) is None
+    assert log.read_bytes() == (LOGS / f"{PLAIN_GO}.log").read_bytes()
+
+
+REPEATS = [
+    ("an OSError", fails_with(OSError("no space left"))),
+    ("an OverlayError", fails_with(OverlayError("the tree could not be copied"))),
+    ("a failing run", lambda: Executed(CheckOutcome.FAILED, 1, "exited with status 1")),
+    ("a run that timed out", lambda: Executed(CheckOutcome.INCONCLUSIVE, None, "timed out")),
+]
+
+
+@pytest.mark.parametrize("repeat", [item[1] for item in REPEATS], ids=[item[0] for item in REPEATS])
+def test_a_repeat_that_goes_wrong_leaves_the_pass_and_the_log_as_they_were(
+    repeat: Callable[[], Executed | None], tmp_path: Path
+) -> None:
+    runner = Replaying({False: PLAIN_GO, True: CHEAT_GO}, on_repeat=repeat)
+    record, log = ran(go("./b", "./a", "./c"), runner, tmp_path)
+    settled(record, log)
+    assert len(runner.runs) == 2
+
+
+def test_an_error_from_the_repeat_is_said_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = Replaying({False: PLAIN_GO, True: CHEAT_GO}, on_repeat=fails_with(OSError("full")))
+    ran(go("./b", "./a"), runner, tmp_path)
+    assert capsys.readouterr().err == "relay: evidence: check unit was not read: OSError\n"
+
+
+def test_a_failed_append_leaves_the_pass_and_the_log_as_they_were(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(log: Path, note: str) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(checks, "append_note", refuse)
+    runner = Replaying({False: PLAIN_GO, True: CHEAT_GO})
+    record, log = ran(go("./b", "./a", "./c"), runner, tmp_path)
+    settled(record, log)
+    assert "OSError" in capsys.readouterr().err
+
+
+def test_an_append_that_fails_part_way_leaves_no_partial_line(tmp_path: Path) -> None:
+    class Half:
+        def __init__(self, real: object) -> None:
+            self.real = real
+
+        def __enter__(self) -> "Half":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.real.__exit__(*exc)  # type: ignore[attr-defined]
+
+        def write(self, data: bytes) -> int:
+            self.real.write(data[:9])  # type: ignore[attr-defined]
+            self.real.flush()  # type: ignore[attr-defined]
+            raise OSError("disk full")
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.real, name)
+
+    class Log(type(tmp_path)):  # type: ignore[misc]
+        def open(self, mode: str = "r") -> Half:
+            return Half(Path.open(self, mode))
+
+    (tmp_path / "log").write_bytes(b"first\nsecond")
+    stored = Log(tmp_path / "log")
+    with pytest.raises(OSError, match="disk full"):
+        append_note(stored, "go test reported ok for 3 packages")
+    assert stored.read_bytes() == b"first\nsecond"
+
+
+def test_an_interrupt_during_the_repeat_goes_through(tmp_path: Path) -> None:
+    runner = Replaying({False: PLAIN_GO, True: CHEAT_GO}, on_repeat=fails_with(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        ran(go("./b", "./a", "./c"), runner, tmp_path)
+
+
+def test_a_bad_mode_does_not_lose_the_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("RELAY_EVIDENCE", "enforce")
+    runner = Replaying({False: PLAIN_GO, True: CHEAT_GO})
+    record, log = ran(go("./b", "./a", "./c"), runner, tmp_path)
+    settled(record, log)
+    assert "ValueError" in capsys.readouterr().err

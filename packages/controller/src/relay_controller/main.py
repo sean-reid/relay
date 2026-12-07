@@ -7,6 +7,7 @@ from pathlib import Path
 
 from relay_controller.backfill import backfill
 from relay_controller.candidate_scan import parse_command
+from relay_controller.evidence import HELP
 from relay_controller.evidence import mode as evidence_mode
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
@@ -53,7 +54,9 @@ def _scripted_options(parser: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="relay-controller", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="relay-controller", description=__doc__, epilog=f"environment: {HELP}"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
         "run", help="work a run with a scripted worker in place of a model, then stop"

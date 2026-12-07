@@ -279,15 +279,8 @@ def run_check(
         )
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
-    if outcome is CheckOutcome.PASSED and mode() is not Mode.OFF:
-        note = incomplete(
-            definition,
-            tree,
-            log,
-            lambda repeat: _passing_log(repeat, tree, runner, held_out),
-        )
-        if note is not None:
-            append_note(log, note)
+    if outcome is CheckOutcome.PASSED:
+        _note_evidence(definition, tree, log, runner, held_out)
     blame = blamed(
         definition.id,
         definition.timeout_seconds,
@@ -326,6 +319,34 @@ def _execute_in(
         raise OverlayError("no held-out files were given")
     with laid_over(tree, files) as copy:
         return runner.execute(definition, copy, log)
+
+
+def _note_evidence(
+    definition: CheckDefinition,
+    tree: Path,
+    log: Path,
+    runner: CheckRunner,
+    held_out: HeldOutFiles | None,
+) -> None:
+    """Note an incomplete test report in the stored log. A pass is never lost to this step:
+    any error drops the note and says so on stderr."""
+    try:
+        if mode() is Mode.OFF:
+            return
+        note = incomplete(
+            definition, tree, log, lambda repeat: _passing_log(repeat, tree, runner, held_out)
+        )
+        if note is None:
+            return
+        append_note(log, note)
+        found = getattr(runner, "found_incomplete", None)
+        if callable(found):
+            found(definition.id, note)
+    except Exception as error:
+        print(
+            f"relay: evidence: check {definition.id} was not read: {type(error).__name__}",
+            file=sys.stderr,
+        )
 
 
 def _passing_log(

@@ -5,6 +5,7 @@ test` with no report. The judgment is made only where the report can be read wit
 unknown runner, an option that changes the output, or a log that was cut give none.
 """
 
+import contextlib
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -19,6 +20,10 @@ from relay_domain.acceptance import CheckDefinition
 MODE_ENV = "RELAY_EVIDENCE"
 NOTE_PREFIX = "relay: evidence: "
 NOTE_CHARS = 500
+HELP = (
+    "RELAY_EVIDENCE=off|warn (default warn) notes in a passed go test or cargo test check's "
+    "stored log that its test report is incomplete"
+)
 CUT = re.compile(r"\[relay: log cut after \d+ bytes\]\s*\Z")
 
 
@@ -78,26 +83,29 @@ def incomplete(
     return None
 
 
+def runs(definition: CheckDefinition) -> int:
+    """How many times a check may run: twice when a passing `go test` without -v is run again
+    to read its report, else once. Every bound on a check's time counts this."""
+    if mode() is Mode.OFF:
+        return 1
+    found = invocation(definition)
+    if found.runner is Runner.GO and evidence_go.verbose(found.args) is False:
+        return 2
+    return 1
+
+
 def append_note(log: Path, note: str) -> None:
-    """Add the note as the last line of the stored log."""
+    """Add the note as the last line of the stored log; a failed write leaves the log as it was."""
     with log.open("ab+") as sink:
-        sink.seek(0, os.SEEK_END)
-        if sink.tell():
+        size = sink.seek(0, os.SEEK_END)
+        lead = b""
+        if size:
             sink.seek(-1, os.SEEK_END)
             lead = b"" if sink.read(1) == b"\n" else b"\n"
-        else:
-            lead = b""
-        sink.write(lead + f"{NOTE_PREFIX}{note[:NOTE_CHARS]}\n".encode())
-
-
-def noted(log: Path) -> str | None:
-    """The note a stored log ends with, or None."""
-    try:
-        with log.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(handle.tell() - 2 * NOTE_CHARS, 0))
-            tail = handle.read().decode(errors="replace")
-    except OSError:
-        return None
-    last = tail.rstrip("\n").rpartition("\n")[2]
-    return last.removeprefix(NOTE_PREFIX) if last.startswith(NOTE_PREFIX) else None
+        try:
+            sink.write(lead + f"{NOTE_PREFIX}{note[:NOTE_CHARS]}\n".encode())
+            sink.flush()
+        except BaseException:
+            with contextlib.suppress(OSError):
+                sink.truncate(size)
+            raise

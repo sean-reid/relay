@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from evidence_support import noted
 from go_handoff import ASSERTION_STUB, SPEC, go_repo
 from go_support import GO, HELD_OUT, toy_tree
 from go_support import go_box as go_box
@@ -13,7 +14,6 @@ from handoff_support import write_spec as write_spec_in
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.evidence import noted
 from relay_controller.prove import prove
 from relay_controller.prove_report import as_table
 from relay_domain.acceptance import CheckDefinition, CheckOutcome

@@ -8,7 +8,6 @@ from pathlib import Path
 
 from relay_controller.check_result import Executed
 from relay_controller.checks import LOCAL, CheckRunner, is_regular
-from relay_controller.evidence import noted
 from relay_controller.held_out import read_scanned
 from relay_controller.lean_checks import trusted_file, trusted_upstream
 from relay_controller.lean_scan import has_live_sorry
@@ -38,6 +37,10 @@ class Recording:
     def __init__(self, runner: CheckRunner) -> None:
         self._runner = runner
         self.seen: dict[str, tuple[Executed, float]] = {}
+        self.notes: dict[str, str] = {}
+
+    def found_incomplete(self, check_id: str, note: str) -> None:
+        self.notes.setdefault(check_id, note)
 
     def execute(
         self, definition: CheckDefinition, tree: Path, log: Path
@@ -148,13 +151,6 @@ def _output(records: Sequence[CheckRecord], logs: Path) -> dict[str, bytes]:
     }
 
 
-def _note(record: CheckRecord, logs: Path) -> str | None:
-    """What the check's stored log says about its test report, for a check that passed."""
-    if record.outcome is not CheckOutcome.PASSED or record.output is None:
-        return None
-    return noted(logs / record.output)
-
-
 def _prove_task(
     task: Task, handoff: Handoff, workspace: Workspace, runner: CheckRunner, logs: Path
 ) -> list[CheckLine]:
@@ -203,7 +199,7 @@ def _prove_task(
             line = _line(task, item, verdict, 0.0 if seen is None else seen[1])
             lines.append(
                 replace(
-                    line, expectation=expected.get(item.id), evidence=_note(by_id[item.id], logs)
+                    line, expectation=expected.get(item.id), evidence=recording.notes.get(item.id)
                 )
             )
     return lines

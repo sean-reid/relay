@@ -3,13 +3,13 @@
 from pathlib import Path
 
 import pytest
+from evidence_support import noted
 from rust_support import rust_box as rust_box
 from rust_support import toy_tree
 
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.evidence import noted
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.environments import RUST
 from relay_domain.tasks import CheckRecord

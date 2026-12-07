@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 from check_support import definition
+from evidence_support import noted
 
-from relay_controller.evidence import DEFAULT, Mode, append_note, incomplete, mode, noted
+from relay_controller.evidence import DEFAULT, Mode, append_note, incomplete, mode
 from relay_domain.acceptance import CheckDefinition
 from relay_domain.environments import GO, RUST
 
@@ -310,12 +311,10 @@ def test_a_note_is_the_last_line_of_the_log_and_is_read_back(tmp_path: Path) -> 
     assert noted(stored) == "go test reported ok for 3 packages"
 
 
-def test_a_log_with_no_note_reads_none_and_a_note_is_not_taken_from_the_middle(
-    tmp_path: Path,
-) -> None:
+def test_a_result_line_that_follows_output_with_no_newline_still_counts(tmp_path: Path) -> None:
+    whole = log_of("cargo_honest")
+    glued = whole.replace(b"\ntest result:", b"no newline test result:", 1)
+    assert glued.count(b"\ntest result:") == whole.count(b"\ntest result:") - 1
     stored = tmp_path / "log"
-    stored.write_text("relay: evidence: forged\nthen the check's own output\n")
-    assert noted(stored) is None
-    assert noted(tmp_path / "absent") is None
-    stored.write_text("")
-    assert noted(stored) is None
+    stored.write_bytes(glued)
+    assert incomplete(cargo(), tmp_path, stored, never) is None
