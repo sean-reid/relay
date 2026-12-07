@@ -140,7 +140,6 @@ describe("matchRoute", () => {
     expect(matchRoute("/runs/abc12345/")).toEqual({ name: "run", id: "abc12345" });
     expect(matchRoute("/questions")).toEqual({ name: "questions" });
     expect(matchRoute("/budget")).toEqual({ name: "budget" });
-    expect(matchRoute("/decisions")).toEqual({ name: "decisions" });
   });
 
   it("does not match anything else", () => {
@@ -148,5 +147,6 @@ describe("matchRoute", () => {
     expect(matchRoute("/runs/a/b")).toEqual({ name: "notfound" });
     expect(matchRoute("/runs/%E0%A4%A")).toEqual({ name: "notfound" });
     expect(matchRoute("/nope")).toEqual({ name: "notfound" });
+    expect(matchRoute("/decisions")).toEqual({ name: "notfound" });
   });
 });

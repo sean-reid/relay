@@ -9,17 +9,15 @@ test("the tab bar marks the current screen and keeps Runs current on a run", asy
   await signIn(page);
   const tabs = page.getByRole("navigation", { name: "Primary" });
   const links = tabs.getByRole("link");
-  await expect(links).toHaveCount(4);
+  await expect(links).toHaveCount(3);
   expect(await links.evaluateAll((all) => all.map((el) => el.getAttribute("href")))).toEqual([
     "/",
     "/questions",
     "/budget",
-    "/decisions",
   ]);
   await expect(links.nth(0)).toHaveAccessibleName("Runs");
   await expect(links.nth(1)).toHaveAccessibleName(/^Questions(, .+ waiting)?$/);
   await expect(links.nth(2)).toHaveAccessibleName("Budget");
-  await expect(links.nth(3)).toHaveAccessibleName("Decisions");
   await expect(tabs.getByRole("link", { name: "Runs" })).toHaveAttribute("aria-current", "page");
   await tabs.getByRole("link", { name: "Budget" }).click();
   await expect(tabs.getByRole("link", { name: "Budget" })).toHaveAttribute("aria-current", "page");

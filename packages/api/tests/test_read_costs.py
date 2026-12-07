@@ -47,7 +47,6 @@ def routes(ids: list[str]) -> dict[str, str]:
         "GET /questions": "/questions",
         "GET /budget": "/budget",
         "GET /budget?month": "/budget?month=2026-10",
-        "GET /decisions": "/decisions?limit=50",
         "GET /worker": "/worker",
         "GET /control": "/control",
     }
@@ -126,8 +125,6 @@ def check_calls(runs: int, found: Found, digests: bool = True) -> None:
     if digests:
         unfiled = DAMAGED_OBJECTS_UNFILED * len(DAMAGED_RUNS)
         assert calls["GET /budget"][1] == 1 + attempts // 1000 + unfiled, calls
-    assert calls["GET /decisions"][0] <= 4 * runs + 5, calls
-    assert calls["GET /decisions"][1] <= attempts + runs + EXTRA + 10, calls
     assert calls["GET /questions"][0] <= 4, calls
     assert calls["GET /runs"][0] <= 4, calls
     assert calls["GET /runs/{id}"][0] <= 30, calls

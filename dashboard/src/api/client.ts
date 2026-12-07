@@ -2,7 +2,6 @@ import type { Session } from "../auth/session.ts";
 import type {
   AnswerResult,
   Budget,
-  Decision,
   Page,
   PublishAnswer,
   QuestionPage,
@@ -15,7 +14,6 @@ import type {
 } from "./types.ts";
 import {
   budget,
-  decisionPage,
   eventPage,
   MalformedError,
   publishAnswer,
@@ -91,7 +89,6 @@ async function errorFrom(response: Response, now: number): Promise<ApiError> {
 }
 
 export const EVENT_PAGE = 200;
-export const DECISION_RUNS = 20;
 export const QUESTION_PAGE = 50;
 export const REQUEST_TIMEOUT_MS = 20_000;
 
@@ -253,11 +250,5 @@ export class Api {
   budget(month: string | null, signal?: AbortSignal): Promise<Budget> {
     const query = month === null ? "" : `?${new URLSearchParams({ month }).toString()}`;
     return this.call(`/budget${query}`, budget, signal);
-  }
-
-  decisions(before: string | null, signal?: AbortSignal): Promise<Page<Decision>> {
-    const query = new URLSearchParams({ limit: String(DECISION_RUNS) });
-    if (before !== null) query.set("before", before);
-    return this.call(`/decisions?${query.toString()}`, decisionPage, signal);
   }
 }

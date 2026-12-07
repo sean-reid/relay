@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { budget, decisionPage, MalformedError, runPage } from "./validate.ts";
+import { budget, MalformedError, runPage } from "./validate.ts";
 
 const BUDGET = {
   month: "2026-11",
@@ -14,28 +14,6 @@ const BUDGET = {
     { run_id: "r2", project_id: null, settled_usd: "0.00", held_usd: "0.00", attempts: 0 },
   ],
   unusable: 0,
-};
-
-const DECISION = {
-  run_id: "r1",
-  project_id: "demo",
-  task_id: "api",
-  attempt_id: "api-1",
-  number: 1,
-  state: "accepted",
-  route_policy: "standard-code@1",
-  rung: 0,
-  escalated_from: null,
-  model: null,
-  effort: null,
-  chosen_by: "static_table",
-  turns: null,
-  requests: null,
-  input_tokens: null,
-  output_tokens: null,
-  ledger_usd: null,
-  detail: "",
-  at: "2026-11-26T10:00:00Z",
 };
 
 describe("budget", () => {
@@ -60,55 +38,6 @@ describe("budget", () => {
     ["a limit that is not money", { ...BUDGET, limit_usd: "lots" }],
   ])("refuses %s", (_name, body) => {
     expect(() => budget(body)).toThrow(MalformedError);
-  });
-});
-
-describe("decisionPage", () => {
-  it("accepts attempts with and without evidence", () => {
-    const page = decisionPage({
-      items: [
-        DECISION,
-        { ...DECISION, model: "sonnet", effort: "high", turns: 4, ledger_usd: "0.50" },
-      ],
-      next: "cursor",
-    });
-    expect(page.items).toHaveLength(2);
-    expect(page.next).toBe("cursor");
-  });
-
-  it("reads the rung and the policy that failed before it", () => {
-    const row = {
-      ...DECISION,
-      route_policy: "top-code@1",
-      rung: 1,
-      escalated_from: "small-code@1",
-    };
-    const [item] = decisionPage({ items: [row], next: null }).items;
-    expect([item?.rung, item?.escalated_from]).toEqual([1, "small-code@1"]);
-  });
-
-  it("reads a row from an API that sends neither field as rung 0", () => {
-    const old: Record<string, unknown> = { ...DECISION };
-    delete old["rung"];
-    delete old["escalated_from"];
-    const [item] = decisionPage({ items: [old], next: null }).items;
-    expect([item?.rung, item?.escalated_from]).toEqual([0, null]);
-  });
-
-  it.each([
-    ["items that are not a list", { items: "x", next: null }],
-    ["a rung that is text", { items: [{ ...DECISION, rung: "1" }], next: null }],
-    [
-      "an escalated_from that is a number",
-      { items: [{ ...DECISION, escalated_from: 1 }], next: null },
-    ],
-    ["a next that is a number", { items: [], next: 3 }],
-    ["a state that is not text", { items: [{ ...DECISION, state: 3 }], next: null }],
-    ["a turn count that is text", { items: [{ ...DECISION, turns: "5" }], next: null }],
-    ["a cost that is a float", { items: [{ ...DECISION, ledger_usd: 0.5 }], next: null }],
-    ["a missing detail", { items: [{ ...DECISION, detail: undefined }], next: null }],
-  ])("refuses %s", (_name, body) => {
-    expect(() => decisionPage(body)).toThrow(MalformedError);
   });
 });
 
@@ -153,8 +82,6 @@ describe("runPage summaries", () => {
     const page = runPage({ ...(pageOf({ run: RUN, summary: null }) as object), damaged: ["r-9"] });
     expect(page.items).toHaveLength(1);
     expect(Object.keys(page).sort()).toEqual(["items", "next"]);
-    const decisions = decisionPage({ items: [DECISION], next: null, damaged: ["r-9"] });
-    expect(decisions.items).toHaveLength(1);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });

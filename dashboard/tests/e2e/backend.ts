@@ -60,10 +60,6 @@ export interface Spent {
  * record that still holds funds, and a record from the previous month. */
 export const seedSpend = (): Promise<Seeded & Spent> => seeded<Seeded & Spent>("spend");
 
-/** The spend scenario and 25 more runs with one accepted attempt each, so Decisions has pages. */
-export const seedDecisions = (): Promise<Seeded & Spent & { bulk: string[] }> =>
-  seeded<Seeded & Spent & { bulk: string[] }>("decisions");
-
 /** The spend scenario and one evidence object that is not JSON. */
 export const seedUnusable = (): Promise<Seeded & Spent> => seeded<Seeded & Spent>("unusable");
 

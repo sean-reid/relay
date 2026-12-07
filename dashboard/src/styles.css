@@ -698,45 +698,6 @@ a.card:hover {
   color: var(--accent);
 }
 
-.facts {
-  width: 100%;
-  margin-top: 8px;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-
-.facts th,
-.facts td {
-  padding: 5px 0;
-  border-top: 1px solid var(--line);
-  font-weight: 400;
-  vertical-align: top;
-}
-
-.facts th {
-  text-align: left;
-  color: var(--ink2);
-  padding-right: 12px;
-  white-space: nowrap;
-}
-
-.facts td {
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.decision > .m {
-  display: block;
-}
-
-.decision .facts + .m {
-  margin-top: 8px;
-}
-
-.decision .row .t {
-  min-width: 0;
-}
-
 .tabs {
   position: fixed;
   left: 0;

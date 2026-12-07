@@ -177,29 +177,6 @@ export interface Budget extends Spend {
   unusable: number;
 }
 
-export interface Decision {
-  run_id: string;
-  project_id: string;
-  task_id: string;
-  attempt_id: string;
-  number: number;
-  state: string;
-  route_policy: string | null;
-  rung: number;
-  /** The task's own policy when this attempt ran on rung 1, else null. */
-  escalated_from: string | null;
-  model: string | null;
-  effort: string | null;
-  chosen_by: string;
-  turns: number | null;
-  requests: number | null;
-  input_tokens: number | null;
-  output_tokens: number | null;
-  ledger_usd: string | null;
-  detail: string;
-  at: string;
-}
-
 export interface PublishRequest {
   run_id: string;
   requested_by: { kind: string; id: string };

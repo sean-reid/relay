@@ -77,18 +77,3 @@ test("the runs list shows the ceiling with the pool in each run's card @layout",
   await accepted.click();
   await expect(page).toHaveURL(new RegExp(`/runs/${ids.escalated}$`));
 });
-
-test("a decision for an escalated attempt says which policy it escalated from", async ({
-  page,
-}, info) => {
-  await signIn(page, "/decisions");
-  const second = page.locator(".decision", { hasText: "api · attempt 2" });
-  const escalated = second.filter({ hasText: "Escalated from" });
-  await expect(escalated).toHaveCount(2);
-  await expect(escalated.first()).toContainText("top-code@1");
-  await expect(escalated.first()).toContainText("standard-code@1");
-  await expect(page.locator(".decision", { hasText: "api · attempt 1" }).first()).not.toContainText(
-    "Escalated from",
-  );
-  await shot(page, info, "escalation-decisions");
-});
