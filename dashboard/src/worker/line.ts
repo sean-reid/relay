@@ -29,17 +29,38 @@ function waitsForStart(runs: RunItem[] | null, since: string | null): boolean {
   });
 }
 
-function asleep(status: WorkerStatus, runs: RunItem[] | null, now: number): string {
-  if (status.reason === "month") return "Worker is asleep until the month turns";
-  if (status.reason === "owner") return "Worker is asleep until you act";
+const DUE_WITHIN = 5 * 60_000;
+
+/** A run that was queued or running before the worker went to sleep. */
+function waitsAlready(runs: RunItem[] | null): boolean {
+  return (runs ?? []).some(({ run }) => run.state === "queued" || run.state === "running");
+}
+
+function asleep(status: WorkerStatus, runs: RunItem[] | null, now: number): WorkerLine {
+  if (status.reason === "month")
+    return { text: "Worker is asleep until the month turns", tone: "quiet" };
+  if (status.reason === "owner") return { text: "Worker is asleep until you act", tone: "quiet" };
   if (status.reason === "damaged") {
-    return "Worker is asleep: a damaged run is parked. It starts again if you cancel that run, it changes, or after a day";
+    return {
+      text: "Worker is asleep: a damaged run is parked. It starts again if you cancel that run, it changes, or after a day",
+      tone: "quiet",
+    };
   }
   if (waitsForStart(runs, status.since)) {
-    return "Worker is asleep. It starts within about five minutes.";
+    return { text: "Worker is asleep. It starts within about five minutes.", tone: "quiet" };
   }
-  if (status.wake_at !== null) return `Worker is asleep until ${formatClock(status.wake_at, now)}`;
-  return "Worker is asleep: nothing to do";
+  if (status.wake_at !== null) {
+    const wake = Date.parse(status.wake_at);
+    const clock = formatClock(status.wake_at, now);
+    if (Number.isNaN(wake) || wake > now)
+      return { text: `Worker is asleep until ${clock}`, tone: "quiet" };
+    if (now - wake < DUE_WITHIN)
+      return { text: `Worker is asleep. Its start is due at ${clock}`, tone: "quiet" };
+    return { text: `Worker is asleep. Its start at ${clock} is overdue`, tone: "warn" };
+  }
+  if (waitsAlready(runs))
+    return { text: "Worker is asleep. A waiting run has no start time", tone: "quiet" };
+  return { text: "Worker is asleep: nothing to do", tone: "quiet" };
 }
 
 /** The one line the Runs page shows about the worker, or null when it has nothing to say. */
@@ -51,11 +72,20 @@ export function workerLine(
   if (status === null || status.state === "none") return null;
   let text: string;
   let tone: WorkerLine["tone"] = "quiet";
-  if (status.state === "working") {
+  if (status.state === "starting") {
+    const asked =
+      status.since === null ? "" : ` It was asked at ${formatClock(status.since, now)}.`;
+    if (status.late === true) {
+      tone = "warn";
+      text = `Worker is late to start.${asked}`;
+    } else {
+      text = `Worker is starting.${asked}`;
+    }
+  } else if (status.state === "working") {
     const step = status.step === null ? undefined : STEPS[status.step];
     text = step === undefined ? "Worker is running" : `Worker is running: ${step}`;
   } else if (status.state === "asleep") {
-    text = asleep(status, runs, now);
+    ({ text, tone } = asleep(status, runs, now));
   } else {
     tone = "warn";
     text =

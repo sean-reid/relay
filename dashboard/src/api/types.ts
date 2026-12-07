@@ -269,7 +269,7 @@ export interface AnswerResult {
   drops: boolean;
 }
 
-export type WorkerState = "working" | "asleep" | "silent" | "none";
+export type WorkerState = "starting" | "working" | "asleep" | "silent" | "none";
 export type SleepReason = "idle" | "month" | "owner" | "damaged";
 
 export interface WorkerAlert {
@@ -284,5 +284,7 @@ export interface WorkerStatus {
   wake_at: string | null;
   reason: SleepReason | null;
   last_seen: string | null;
+  /** Only a starting worker has it; an older API leaves it out. */
+  late?: boolean;
   alert: WorkerAlert | null;
 }

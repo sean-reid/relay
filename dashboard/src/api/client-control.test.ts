@@ -203,7 +203,17 @@ describe("the worker status call", () => {
     expect(sent[0]?.init.method).toBe("GET");
   });
 
+  it("reads a starting worker with or without the late flag, and a damaged reason", async () => {
+    const starting = { ...status, state: "starting", reason: null, alert: null };
+    expect((await recording({ ...starting, late: true }, 200).api.worker()).late).toBe(true);
+    expect((await recording(starting, 200).api.worker()).state).toBe("starting");
+    expect((await recording({ ...status, reason: "damaged" }, 200).api.worker()).reason).toBe(
+      "damaged",
+    );
+  });
+
   it.each([
+    ["a late flag that is not a boolean", { ...status, state: "starting", late: "yes" }],
     ["a state it does not know", { ...status, state: "dreaming" }],
     ["a reason it does not know", { ...status, reason: "bored" }],
     ["a time that is a number", { ...status, since: 3 }],
