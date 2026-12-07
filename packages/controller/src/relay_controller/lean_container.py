@@ -2,6 +2,7 @@
 the export. No compiled module of the candidate ever reaches the second container."""
 
 import contextlib
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -12,6 +13,15 @@ from pathlib import Path
 from relay_controller.check_result import SIGNALS, Executed, limit_line, sandbox_failed_line
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.container_start import Finished
+from relay_controller.lean_digest import (
+    LISTING,
+    PROOF,
+    TRUSTED,
+    Observed,
+    candidate_name,
+    input_digest,
+    trusted_name,
+)
 from relay_controller.lean_steps import (
     EXIT_BUDGET_SPENT,
     EXIT_COMPILE_FAILED,
@@ -38,7 +48,14 @@ EXPORT_LOG = "export.log"
 MESSAGE_PREFIX = "  | "
 MAX_EXPORT_LOG_BYTES = 4096
 MAX_VERDICT_BYTES = 4096
-UPSTREAM_LIST = "Upstream.json"
+LIMITS = {
+    "proof_bytes": MAX_PROOF_BYTES,
+    "upstream_file_bytes": MAX_UPSTREAM_FILE_BYTES,
+    "upstream_total_bytes": MAX_UPSTREAM_TOTAL_BYTES,
+    "export_bytes": MAX_EXPORT_BYTES,
+    "export_log_bytes": MAX_EXPORT_LOG_BYTES,
+    "verdict_bytes": MAX_VERDICT_BYTES,
+}
 
 
 def _regular(root: Path, relative: str) -> Path | None:
@@ -51,7 +68,29 @@ def _regular(root: Path, relative: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def _trusted_inputs(plan: Plan, root: Path) -> dict[str, Path]:
+def _stage_trusted(plan: Plan, trusted: Path, root: Path, observed: Observed) -> tuple[Path, Plan]:
+    """Copies in `root` of the trusted file and of the trusted copy of each upstream file, each
+    read once: the bytes hashed are the bytes written, and the containers mount the copies."""
+
+    def copy(source: Path, name: str, *labels: str) -> Path:
+        data = source.read_bytes()
+        target = root / name
+        target.write_bytes(data)
+        observed.stage(name, target, data, *labels)
+        return target
+
+    upstream = plan.challenge.upstream
+    if len(plan.trusted_upstream) != len(upstream):
+        raise ValueError("the trusted copies are not those of the upstream files")
+    staged = tuple(
+        copy(source, trusted_name(index), item.module)
+        for index, (item, source) in enumerate(zip(upstream, plan.trusted_upstream, strict=True))
+    )
+    target = plan.challenge.target or ""
+    return copy(trusted, TRUSTED, target), dataclasses.replace(plan, trusted_upstream=staged)
+
+
+def _trusted_inputs(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
     """The files that name the project modules and hold their trusted copies, for a container
     that compiles the trusted side. Nothing when the proof imports no project module."""
     modules = [item.module for item in plan.challenge.upstream]
@@ -59,15 +98,20 @@ def _trusted_inputs(plan: Plan, root: Path) -> dict[str, Path]:
         raise ValueError("the trusted copies are not those of the upstream files")
     if not modules:
         return {}
-    listing = root / UPSTREAM_LIST
-    listing.write_text(json.dumps(modules), encoding="utf-8")
+    listing = root / LISTING
+    text = json.dumps(modules)
+    listing.write_text(text, encoding="utf-8")
+    if observed is not None:
+        observed.stage(LISTING, listing, text.encode("utf-8"), "modules")
     return {
-        UPSTREAM_LIST: listing,
-        **{f"trusted-{index}.lean": path for index, path in enumerate(plan.trusted_upstream)},
+        LISTING: listing,
+        **{trusted_name(index): path for index, path in enumerate(plan.trusted_upstream)},
     }
 
 
-def _candidate_inputs(plan: Plan, tree: Path, root: Path) -> tuple[dict[str, Path], str | None]:
+def _candidate_inputs(
+    plan: Plan, tree: Path, root: Path, observed: Observed | None = None
+) -> tuple[dict[str, Path], str | None]:
     """The candidate's copy of each upstream file, staged in `root` after it is read once, or
     the line that blames the candidate for a file that is missing, too large, or a fixed file
     that is not the pinned one."""
@@ -87,8 +131,10 @@ def _candidate_inputs(plan: Plan, tree: Path, root: Path) -> tuple[dict[str, Pat
             return {}, f"the upstream file {item.path} cannot be read"
         if item.owner is None and hashlib.sha256(data).hexdigest() != item.sha256:
             return {}, f"{item.path} differs from its pinned copy, and no task may change it"
-        staged = root / f"cand-{index}.lean"
+        staged = root / candidate_name(index)
         staged.write_bytes(data)
+        if observed is not None:
+            observed.stage(staged.name, staged, data, item.module, str(item.path))
         files[staged.name] = staged
     return files, None
 
@@ -169,9 +215,11 @@ class LeanContainers:
             verify_log.touch()
             verify: Step | None = None
             verdict: dict[str, str] | None = None
-            export, build = self.build(plan, tree, trusted, root, build_log)
+            observed = Observed()
+            trusted, plan = _stage_trusted(plan, trusted, root, observed)
+            export, build = self.build(plan, tree, trusted, root, build_log, observed)
             if export is not None:
-                verify, verdict = self.verify(plan, export, trusted, root, verify_log)
+                verify, verdict = self.verify(plan, export, trusted, root, verify_log, observed)
             found = results(
                 definitions,
                 build,
@@ -185,7 +233,19 @@ class LeanContainers:
             for item in definitions:
                 building = item.adapter is CheckAdapter.LEAN_BUILD
                 shutil.copyfile(build_log if building else verify_log, logs[item.id])
-            return found
+            digest = self._digest(observed, plan, definitions)
+            return {check_id: done._replace(digest=digest) for check_id, done in found.items()}
+
+    def _digest(
+        self, observed: Observed, plan: Plan, definitions: Sequence[CheckDefinition]
+    ) -> str | None:
+        """The digest of this group's inputs. Whatever goes wrong while it is worked out leaves
+        none, and never changes what a check found."""
+        try:
+            settings = {"sandbox": self._sandbox.settings(), "limits": LIMITS}
+            return input_digest(observed, plan, definitions, settings)
+        except Exception:
+            return None
 
     def _step(
         self,
@@ -195,11 +255,14 @@ class LeanContainers:
         files: Mapping[str, Path],
         seconds: int,
         log: Path,
+        observed: Observed | None = None,
     ) -> tuple[Finished, Path]:
         """One container on a scratch directory made for it alone and thrown away after."""
         work, out = root / f"{name}-work", root / f"{name}-out"
         work.mkdir()
         out.mkdir()
+        if observed is not None:
+            observed.mounted(name, argv, ENVIRONMENT, seconds, files, derived=(EXPORT,))
         finished = self._sandbox.run_finished(
             argv,
             work,
@@ -211,17 +274,32 @@ class LeanContainers:
             log=log,
         )
         shutil.rmtree(work, ignore_errors=True)
+        if observed is not None:
+            observed.ran(name, finished.image)
         return finished, out
 
     def build(
-        self, plan: Plan, tree: Path, trusted: Path, root: Path, log: Path
+        self,
+        plan: Plan,
+        tree: Path,
+        trusted: Path,
+        root: Path,
+        log: Path,
+        observed: Observed | None = None,
     ) -> tuple[Path | None, Step]:
-        proof = _regular(tree, plan.proof_file)
-        if proof is None:
+        source = _regular(tree, plan.proof_file)
+        if source is None:
             return None, Step(Ended.FAILED, None, "the proof file is missing")
-        if proof.stat().st_size > MAX_PROOF_BYTES:
+        if source.stat().st_size > MAX_PROOF_BYTES:
             return None, Step(Ended.FAILED, None, "the proof file is too large")
-        staged, blame = _candidate_inputs(plan, tree, root)
+        text = source.read_bytes()
+        if len(text) > MAX_PROOF_BYTES:
+            return None, Step(Ended.FAILED, None, "the proof file is too large")
+        proof = root / PROOF
+        proof.write_bytes(text)
+        if observed is not None:
+            observed.stage(PROOF, proof, text, plan.proof_file)
+        staged, blame = _candidate_inputs(plan, tree, root, observed)
         if blame is not None:
             return None, Step(Ended.FAILED, None, blame)
         try:
@@ -230,13 +308,14 @@ class LeanContainers:
                 root,
                 "build",
                 {
-                    "Proof.lean": proof,
-                    "Trusted.lean": trusted,
-                    **_trusted_inputs(plan, root),
+                    PROOF: proof,
+                    TRUSTED: trusted,
+                    **_trusted_inputs(plan, root, observed),
                     **staged,
                 },
                 plan.build_seconds,
                 log,
+                observed,
             )
         except RefusedError:
             return None, Step(Ended.FAILED, None, "the build left output that is not accepted")
@@ -262,16 +341,23 @@ class LeanContainers:
         return kept, step
 
     def verify(
-        self, plan: Plan, export: Path, trusted: Path, root: Path, log: Path
+        self,
+        plan: Plan,
+        export: Path,
+        trusted: Path,
+        root: Path,
+        log: Path,
+        observed: Observed | None = None,
     ) -> tuple[Step, dict[str, str] | None]:
         try:
             finished, out = self._step(
                 [*DRIVER, "verify", str(plan.verify_seconds), *plan.allowed_axioms],
                 root,
                 "verify",
-                {EXPORT: export, "Trusted.lean": trusted, **_trusted_inputs(plan, root)},
+                {EXPORT: export, TRUSTED: trusted, **_trusted_inputs(plan, root, observed)},
                 plan.verify_seconds,
                 log,
+                observed,
             )
         except (SandboxError, RefusedError) as error:
             return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None

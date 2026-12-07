@@ -196,6 +196,23 @@ class DockerSandbox:
         self._labels = dict(labels or {})
         self._inherited: tuple[str, ...] | None = None
 
+    def settings(self) -> dict[str, object]:
+        """Every setting of this sandbox that changes what a container does or what is taken
+        back from it. The image is named by the content id each container reports."""
+        return {
+            "memory": self._memory,
+            "tmp_size": self._tmp_size,
+            "home_size": self._home_size,
+            "pids_limit": self._pids,
+            "max_bytes": self._limits.max_bytes,
+            "max_entries": self._limits.max_entries,
+            "max_log_bytes": self._max_log,
+            "variables": dict(sorted(self._variables.items())),
+            "setup": list(self._setup),
+            "setup_seconds": self._setup_seconds,
+            "discard": list(self._discard),
+        }
+
     def run(
         self,
         argv: Sequence[str],
