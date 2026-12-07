@@ -203,7 +203,7 @@ def _manifest(
         }
         budget["escalation_model_usd"] = format_usd(spec.escalation_pool)
     pull_text = {
-        name: " ".join(value.split())
+        name: value
         for name, value in (
             ("pull_title", spec.pull_title),
             ("pull_description", spec.pull_description),

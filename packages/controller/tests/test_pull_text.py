@@ -98,14 +98,14 @@ def _git(directory: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(directory), *args], capture_output=True, check=True)
 
 
-def _handoff(tmp_path: Path, **fields: Any) -> tuple[Path, Path, list[str]]:
+def _handoff(tmp_path: Path, raw: str = "", **fields: Any) -> tuple[Path, Path, list[str]]:
     """Init into `tmp_path/handoff`; returns the checkout, the handoff and what init refused."""
     repo = init_repo(tmp_path / "project")
     spec = tmp_path / "spec"
     spec.mkdir(parents=True)
     (spec / "brief.md").write_text("# Goal\n\nDescribe reach in two places.\n")
     document = {"brief": "brief.md", "tasks": TASKS, "checks": CHECKS} | fields
-    (spec / "spec.yaml").write_text(yaml.safe_dump(document, sort_keys=False))
+    (spec / "spec.yaml").write_text(yaml.safe_dump(document, sort_keys=False) + raw)
     done = initialize(spec / "spec.yaml", tmp_path / "handoff", repo.root)
     return repo.root, tmp_path / "handoff", done.problems
 
@@ -281,6 +281,38 @@ def test_init_refuses_text_it_cannot_use_and_names_the_field(
     assert not out.exists()
 
 
+def test_folded_yaml_text_is_stripped_and_written_strictly(tmp_path: Path) -> None:
+    raw = (
+        "pull_title: >\n  feat: add reach\n  to the notes\n"
+        "pull_description: >\n  " + "word " * 99 + "\n  tail\n\n"
+    )
+    _, out, problems = _handoff(tmp_path, raw)
+    assert not problems, problems
+    written = yaml.safe_load((out / "run.yaml").read_text())
+    assert written["pull_title"] == "feat: add reach to the notes"
+    assert written["pull_description"] == "word " * 99 + "tail"
+    assert len(written["pull_description"]) == 499
+
+
+def test_a_description_is_measured_after_its_whitespace_is_collapsed(tmp_path: Path) -> None:
+    spaced = ("a" * 40 + "\n\n   ") * 12 + "end"
+    assert len(spaced) > 500
+    _, out, problems = _handoff(tmp_path / "a", pull_description=spaced)
+    assert not problems, problems
+    assert len(yaml.safe_load((out / "run.yaml").read_text())["pull_description"]) < 500
+    _, _, problems = _handoff(tmp_path / "b", pull_description="a " * 251)
+    assert any("pull_description is 501 characters" in p for p in problems), problems
+
+
+def test_run_yaml_keeps_the_strict_rules(tmp_path: Path) -> None:
+    project, out, problems = _handoff(tmp_path, pull_title=TITLE)
+    assert not problems
+    path = out / "run.yaml"
+    path.write_text(path.read_text().replace(TITLE, TITLE + " "))
+    refused = prepare(out, project)
+    assert any("pull_title has a leading or trailing space" in p for p in refused.problems)
+
+
 def test_prepare_refuses_a_manifest_edited_to_hold_text_it_cannot_use(tmp_path: Path) -> None:
     project, out, problems = _handoff(tmp_path, pull_title=TITLE)
     assert not problems
@@ -291,7 +323,7 @@ def test_prepare_refuses_a_manifest_edited_to_hold_text_it_cannot_use(tmp_path: 
     assert any("pull_title is not a Conventional Commit subject" in p for p in refused.problems)
     path.write_text(path.read_text().replace("add reach", "feat: use Bearer abcdef0123456789"))
     refused = prepare(out, project)
-    assert "pull_title looks like it holds a credential" in refused.problems
+    assert 'pull_title looks like it holds a credential (it starts with "Bear")' in refused.problems
 
 
 def test_the_fields_are_the_only_difference_in_the_run_file(tmp_path: Path) -> None:

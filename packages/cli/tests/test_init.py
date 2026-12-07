@@ -717,3 +717,10 @@ def test_a_task_of_only_regression_guards_is_refused_by_init_and_by_prepare(
     refused = prepare(ready, origin.root)
     assert not refused.ready
     assert any("task api has only regression guards" in p for p in refused.problems)
+
+
+def test_init_help_says_what_the_pull_request_text_is_and_its_limits() -> None:
+    text = " ".join(CliRunner().invoke(app, ["init", "--help"], terminal_width=200).output.split())
+    assert "pull_title and pull_description are optional" in text
+    assert "at most 72 characters" in text
+    assert "at most 500 characters once its whitespace is collapsed" in text
