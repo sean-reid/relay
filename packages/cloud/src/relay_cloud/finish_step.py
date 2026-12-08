@@ -19,6 +19,7 @@ from relay_cloud import (
     bucket,
     build,
     checkout,
+    commits,
     finish_outputs,
     github_step,
     identity,
@@ -108,14 +109,20 @@ def _read(source: str) -> str:
     return text
 
 
-def _ask_yes(source: str) -> bool:
+def _ask_yes(source: str, app: bool = False) -> bool:
     try:
         return prompts.confirm()
     except CloudError as error:
+        said = str(error)
+        if app:
+            said += (
+                " The GitHub App is not set up, and a question about it needs a terminal. To go "
+                "on without one, run me again with --github-app skip."
+            )
         if source != "-":
-            raise
+            raise CloudError(said) from None
         raise CloudError(
-            f"{error} I read the outputs from standard input, so there is no terminal to answer "
+            f"{said} I read the outputs from standard input, so there is no terminal to answer "
             "on. Save them with `terraform output -json relay > outputs.json` and run "
             "`finish --outputs outputs.json` in a terminal."
         ) from None
@@ -144,17 +151,32 @@ def _app_needs_asking(connection: Connection, app: github_step.AppOptions) -> bo
     return _app_asked(app) or github_step.stored(connection.client("ssm")) != "both"
 
 
-def _pending_notices(connection: Connection, email: str) -> bool:
-    """Whether the block's notice subscriptions still wait for the owner to confirm."""
-    sns = connection.client("sns")
+def _pending_notices(connection: Connection, who: identity.Identity, record: Record) -> bool:
+    """Whether to tell the owner to confirm the notice emails: the subscriptions of this
+    install's own topic still wait, or the profile may not look."""
+    partition = who.caller_arn.split(":")[1]
+    topic = f"arn:{partition}:sns:{record.region}:{record.account}:{record.name_prefix}-owner"
     try:
-        pages = sns.get_paginator("list_subscriptions").paginate()
+        pages = (
+            connection.client("sns")
+            .get_paginator("list_subscriptions_by_topic")
+            .paginate(TopicArn=topic)
+        )
         return any(
-            item.get("Endpoint") == email and item.get("SubscriptionArn") == "PendingConfirmation"
+            item.get("Endpoint") == record.owner_email
+            and item.get("SubscriptionArn") == "PendingConfirmation"
             for page in pages
             for item in page["Subscriptions"]
         )
-    except (ClientError, BotoCoreError):
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in finish_outputs.DENIED:
+            say(
+                "The profile may not call sns:ListSubscriptionsByTopic, so I can't tell whether "
+                "the notice emails are confirmed."
+            )
+            return True
+        return False
+    except BotoCoreError:
         return False
 
 
@@ -257,7 +279,9 @@ def _finish_run(
     if not (stand_in and stand_in.allow_dirty_checkout):
         checkout.require_clean(root, plain)
     outputs = finish_outputs.check_forms(values, record)
-    finish_outputs.check_account(connection, outputs, record)
+    finish_outputs.check_account(
+        connection, outputs, record, commits.load(connection, name, who.account)
+    )
     outputs["cli_env"] = {
         "value": finish_outputs.settings_text(
             {name: item["value"] for name, item in outputs.items()}
@@ -297,8 +321,13 @@ def _finish_run(
     )
     if quiet:
         layout.harden()
-        if stand_in is None:
-            login.check_health(outputs["api_url"]["value"])
+        health = (
+            outputs["api_url"]["value"]
+            if stand_in is None
+            else (stand_in.health_url or "").removesuffix("/health")
+        )
+        if health:
+            login.check_health(health)
         say(f"Nothing to change: relay is already finished at {outputs['dashboard_url']['value']}")
         return _close(run, outputs, options, new_login=False, worked=False)
     say(
@@ -310,7 +339,7 @@ def _finish_run(
             app_lines,
         )
     )
-    if not _ask_yes(options.outputs or ""):
+    if not _ask_yes(options.outputs or "", app_to_do):
         say("You didn't type yes, so I changed nothing.")
         return 1
     _recheck(run)
@@ -329,7 +358,7 @@ def _finish_run(
         options,
         new_login=new_login,
         unpublished=unpublished,
-        notices=_pending_notices(connection, record.owner_email),
+        notices=_pending_notices(connection, who, record),
     )
 
 

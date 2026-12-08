@@ -91,7 +91,7 @@ def _refuse_unfinished(
 ) -> dict[str, str]:
     """The function names of an install that `up` finished, else the refusal that says to finish it."""
     assert seen.state is not None
-    left = states.tainted(seen.state)
+    left = states.tainted_names(seen.state)
     if left:
         raise CloudError(
             f"An earlier `uv run relay-cloud up` left {', '.join(left)} half made. I changed "
@@ -498,6 +498,13 @@ def _update(
     dist = build.build_dashboard(root, plain, reuse=reuse)
     plan, _ = preview.plan_platform(run, packages[API], packages[BROKER], state=seen.state)
     plans.refuse_removals(plan)
+    if plan.empty and plan.moved:
+        say(preview.MOVES_SAID)
+        _recheck(run)
+        preview.apply_moves(run)
+        plan = replace(plan, moved=0)
+        _stop(run, "moves")
+        say(preview.MOVES_DONE)
     outputs = run.tofu("platform").outputs()
     if not all(name in outputs for name in NEEDED):
         raise CloudError(

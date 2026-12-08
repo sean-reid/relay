@@ -10,7 +10,7 @@ import pytest
 from plan_base import base_commit, unpack
 
 from aws_sandbox import REGION, Sandbox, make_sandbox
-from relay_cloud import bucket
+from relay_cloud import bucket, preview
 from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
 from stand_in_world import (
@@ -243,3 +243,23 @@ def test_an_install_from_before_the_owner_object_is_up_s_for_both_commands(
     assert "settings/owner.json" not in keys
     again = run_with_yes(installed.sandbox, ARGS)
     assert again.code == 0, again.output[-2000:]
+
+
+def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_asks_nothing_for_it(
+    installed: Installed,
+) -> None:
+    restore(installed)
+    ec2 = installed.moto.client("ec2")
+    machine = [
+        i["InstanceId"] for r in ec2.describe_instances()["Reservations"] for i in r["Instances"]
+    ]
+    ec2.stop_instances(InstanceIds=machine)
+    args = ["--profile", "stand-in", "--region", REGION]
+    done = run_with_yes(installed.sandbox, args, command="update")
+    assert done.code == 0, done.output[-3000:]
+    assert NOTICE in done.output
+    assert done.output.index(NOTICE) < done.output.index("The state is up to date.")
+    assert modules(installed.moto) == {"module.relay"}
+    assert preview.MOVES_SAID.startswith(NOTICE.rstrip("."))
+    again = run_with_yes(installed.sandbox, args, command="update")
+    assert NOTICE not in again.output

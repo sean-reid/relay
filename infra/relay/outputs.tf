@@ -148,3 +148,8 @@ output "github_token_function_name" {
   description = "Name of the GitHub token function, the value of /relay/config/github_token_function and of --function when its package is deployed by hand; null while worker_enabled is false."
   value       = one(aws_lambda_function.broker[*].function_name)
 }
+
+output "module_digest" {
+  description = "A digest of the module's own files, so `relay-cloud update` can tell that the infrastructure a stack applied fits the checkout's code."
+  value       = sha256(join("\n", [for f in sort(fileset(path.module, "*")) : "${f} ${filesha256("${path.module}/${f}")}" if !startswith(f, ".")]))
+}

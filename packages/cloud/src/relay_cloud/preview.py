@@ -125,6 +125,13 @@ def plan_platform(
     return plans.summarize(shown), left
 
 
+MOVES_SAID = (
+    "relay's infra files have a new layout. Updating the addresses in the state; nothing in AWS "
+    "changes. An older checkout of relay can't be used with this install after it."
+)
+MOVES_DONE = "The state is up to date."
+
+
 def apply_moves(run: Run) -> None:
     """Applies the saved preview, which holds nothing but the move of each resource's address
     into the module, so the state follows the files. It changes nothing in AWS."""

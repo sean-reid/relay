@@ -355,16 +355,12 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             plans.refuse_removals(planned)
     plans.refuse_unpublished(platform_plan)
     if has_state and not left and platform_plan.empty and platform_plan.moved:
-        say(
-            "relay's infra files have a new layout. Updating the addresses in the state; "
-            "nothing in AWS changes. An older checkout of relay can't be used with this install "
-            "after it."
-        )
+        say(preview.MOVES_SAID)
         _recheck(run)
         preview.apply_moves(run)
         platform_plan = replace(platform_plan, moved=0)
         _stop(run, "moves")
-        say("The state is up to date.")
+        say(preview.MOVES_DONE)
     extra = preview.inspect_existing(run, dist) if has_state else None
     puts = extra.dashboard_puts if extra else sum(f.is_file() for f in dist.rglob("*")) + 1
     missing = extra.user_missing if extra else True

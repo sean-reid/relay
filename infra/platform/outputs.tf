@@ -138,6 +138,11 @@ output "github_token_function_name" {
   value       = module.relay.github_token_function_name
 }
 
+output "module_digest" {
+  description = "A digest of the module's own files, so `relay-cloud update` can tell that the infrastructure a stack applied fits the checkout's code."
+  value       = module.relay.module_digest
+}
+
 output "notify_function_name" {
   description = "Name of the function that posts owner topic messages to Pushover; null while worker_enabled is false."
   value       = module.relay.notify_function_name

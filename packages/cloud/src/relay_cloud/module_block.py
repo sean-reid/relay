@@ -29,6 +29,8 @@ FINISH_OUTPUTS = (
     "table_name",
     "github_token_function_name",
     "lifecycle_function_name",
+    "notify_function_name",
+    "module_digest",
     "worker_instance_id",
     "worker_data_volume_id",
     "worker_zone",

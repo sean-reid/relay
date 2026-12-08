@@ -86,7 +86,9 @@ def test_a_function_that_runs_other_code_than_was_uploaded_is_refused(applied: A
             S3ObjectVersion=recorded["s3_object_version"],
         )
     assert done.code == 1, done.output[-2000:]
-    assert "does not run the package `module` uploaded for it" in " ".join(done.output.split())
+    assert "does not run a package `module` uploaded or code the commit file records" in " ".join(
+        done.output.split()
+    )
 
 
 DAMAGED = {

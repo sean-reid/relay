@@ -24,6 +24,7 @@ from finish_world import (
     undo,
     user_exists,
 )
+from health_stand_in import Health
 from module_caller import environment, execute
 from module_run import BUCKET, record_of
 from plan_base import unpack
@@ -72,8 +73,17 @@ def test_it_shows_one_screen_then_does_what_up_does_after_its_apply(applied: App
     )
 
 
-def test_a_second_run_with_nothing_to_do_says_so_and_asks_nothing(applied: Applied) -> None:
-    done = run_without_terminal(applied.sandbox, finish_args(applied.outputs), command="finish")
+def test_a_second_run_with_nothing_to_do_says_so_asks_nothing_and_asks_the_api_s_health(
+    applied: Applied,
+) -> None:
+    health = Health()
+    try:
+        env = {**applied.sandbox.env, "RELAY_TEST_HEALTH": health.url}
+        box = dataclasses.replace(applied.sandbox, env=env)
+        done = run_without_terminal(box, finish_args(applied.outputs), command="finish")
+        assert health.asked >= 1
+    finally:
+        health.stop()
     assert done.code == 0, done.output[-2000:]
     assert "Nothing to change: relay is already finished at" in done.output
     assert "Type yes" not in done.output
