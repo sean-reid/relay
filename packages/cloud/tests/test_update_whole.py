@@ -341,7 +341,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
         f"I will bring this install to commit {installed.head[:12]} of github.com/sean-reid/relay"
         in screen
     )
-    assert f"It is at {installed.base[:12]} now." in screen
+    assert f"The worker's release is {installed.base[:12]} now." in screen
     assert "there is no option to leave one behind" in screen
     assert "1. Infrastructure: 0 to create, 2 to update in place, 0 to delete." in screen, screen
     assert "Updates aws_lambda_function.lifecycle[0] (environment)" in screen
@@ -515,7 +515,7 @@ def validates_pull_title(package: Path, work: Path) -> str:
     with zipfile.ZipFile(package) as archive:
         names = [n for n in archive.namelist() if n.startswith("relay_domain/")]
         archive.extractall(work / "code", names)
-    shown = RunManifest.model_validate(load_yaml(str(REFERENCE / "run.yaml"))).model_dump(
+    shown = RunManifest.model_validate(load_yaml((REFERENCE / "run.yaml").read_text())).model_dump(
         mode="json"
     )
     (work / "manifest.json").write_text(json.dumps(shown | {"pull_title": "feat: a title"}))
@@ -591,6 +591,7 @@ def test_up_does_not_say_nothing_to_change_when_the_api_runs_another_commit(
     installed: Installed, first_api: Path
 ) -> None:
     moto = installed.moto
+    assert update(installed).code == 0
     before = live(moto)[API]["version"]
     put_api_package(moto, first_api)
     mark = len(moto.writes())

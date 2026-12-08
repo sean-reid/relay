@@ -385,6 +385,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             say(line)
         waited = worker_step.wait_for_beat(run, extra.outputs)
         return 130 if not waited else 1 if app.failed else 0
+    if late:
+        say(commits.note_late(late, chosen.head))
     say(
         screen.render(
             screen.Facts(

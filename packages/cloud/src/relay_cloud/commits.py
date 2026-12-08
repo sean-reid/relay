@@ -140,6 +140,13 @@ def say_late(late: list[Part], head: str, url: str) -> str:
     )
 
 
+def note_late(late: list[Part], head: str) -> str:
+    return (
+        f"The {_say(late, head)}. `up` leaves it as it is. When it is done, run "
+        "`uv run relay-cloud update` to bring every part to this commit."
+    )
+
+
 def refuse_adding_a_worker(late: list[Part], head: str) -> CloudError:
     return CloudError(
         f"This install's {_say(late, head)}, which is the commit this checkout is at, and `up` "
