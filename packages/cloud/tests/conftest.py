@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import os
 from collections.abc import Iterator
@@ -40,11 +41,12 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, home: Path) -> Sandbox:
     return box
 
 
-@pytest.fixture(autouse=True, scope="session")
-def _session_sandbox(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """The stand-in server and the shared install are made before any module's own fixtures."""
+@contextlib.contextmanager
+def isolated(factory: pytest.TempPathFactory) -> Iterator[None]:
+    """The protection of every test, for the session fixtures that are made once. It ends with the
+    fixture's making, so nothing outside this package, and no later test, sees these variables."""
     with pytest.MonkeyPatch.context() as monkeypatch:
-        _isolate(monkeypatch, tmp_path_factory.mktemp("session") / "home")
+        _isolate(monkeypatch, factory.mktemp("isolated") / "home")
         yield
 
 
@@ -65,7 +67,8 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
 @pytest.fixture(scope="session")
 def stand_in_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Moto]:
     folder = tmp_path_factory.mktemp("moto")
-    moto = Moto(folder / "server.log", folder)
+    with isolated(tmp_path_factory):
+        moto = Moto(folder / "server.log", folder)
     yield moto
     moto.stop()
 
@@ -113,6 +116,11 @@ STANDARD_ARGS = [
 
 @pytest.fixture(scope="session")
 def standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Standard:
+    with isolated(tmp_path_factory):
+        return _make_standard(stand_in_server, tmp_path_factory)
+
+
+def _make_standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Standard:
     """The first install of a session builds the packages itself, which is the command's own
     build, answers the key's hidden prompt, and starts every program through a shim that records
     its environment. Runs after it reuse the build."""

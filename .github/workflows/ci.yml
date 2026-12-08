@@ -194,18 +194,23 @@ jobs:
         include:
           - group: installed
             tofu: 1.12.4
-            paths: packages/cloud/tests/test_up_install.py,packages/cloud/tests/test_up_worker.py,packages/cloud/tests/test_up_github_app_existing.py packages/cloud/tests/test_up_republish.py packages/cloud/tests/test_up_github_app.py
+            parallel: 4
+            paths: packages/cloud/tests/test_up_install.py,packages/cloud/tests/test_up_github_app_existing.py packages/cloud/tests/test_up_worker.py packages/cloud/tests/test_up_republish.py packages/cloud/tests/test_up_github_app.py
           - group: recovery
             tofu: 1.12.4
-            paths: packages/cloud/tests/test_up_recovery.py packages/cloud/tests/test_up_halfway.py packages/cloud/tests/test_up_worker_boot.py
+            parallel: 4
+            paths: packages/cloud/tests/test_up_recovery.py packages/cloud/tests/test_up_halfway.py packages/cloud/tests/test_up_worker_boot.py packages/cloud/tests/test_up_whole.py
           - group: interrupt
             tofu: 1.12.4
-            paths: packages/cloud/tests/test_up_cut_short.py packages/cloud/tests/test_up_apply_failures.py packages/cloud/tests/test_up_changes.py,packages/cloud/tests/test_up_refusals.py packages/cloud/tests/test_status.py packages/cloud/tests/test_up_whole_function.py
+            parallel: 4
+            paths: packages/cloud/tests/test_up_cut_short.py packages/cloud/tests/test_up_apply_failures.py packages/cloud/tests/test_up_whole_function.py packages/cloud/tests/test_up_changes.py,packages/cloud/tests/test_up_refusals.py
           - group: signals
             tofu: 1.12.4
-            paths: packages/cloud/tests/test_up_signals.py packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_up_upgrade.py packages/cloud/tests/test_up_whole.py
+            parallel: 4
+            paths: packages/cloud/tests/test_up_signals.py packages/cloud/tests/test_up_upgrade.py packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_status.py
           - group: opentofu
             tofu: 1.13.10
+            parallel: 5
             paths: packages/cloud/tests/test_up_signals.py packages/cloud/tests/test_up_cut_short.py packages/cloud/tests/test_up_apply_failures.py packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_up_upgrade.py
     env:
       RELAY_REQUIRE_TOFU: "1"
@@ -224,7 +229,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - run: python3 scripts/ci_cloud_tests.py --parallel 3 --deadline 600 ${{ matrix.paths }}
+      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 600 ${{ matrix.paths }}
 
   dynamodb:
     needs: changes

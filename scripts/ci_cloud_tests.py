@@ -1,6 +1,6 @@
 """Runs the units of one cloud job as separate pytest processes, a few at a time.
 
-    python3 scripts/ci_cloud_tests.py [--parallel N] UNIT...
+    python3 scripts/ci_cloud_tests.py [--parallel N] [--deadline SECONDS] UNIT...
 
 A unit is a file, or files joined by commas that share one pytest process, because they share
 the install a process makes once.
@@ -25,20 +25,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OWNS_THE_BUILD = "test_up_install.py"
 SECONDS = {
-    "test_up_recovery.py": 520,
-    "test_up_republish.py": 340,
-    "test_up_install.py": 330,
-    "test_up_worker.py": 280,
-    "test_up_cut_short.py": 220,
-    "test_up_halfway.py": 230,
-    "test_up_apply_failures.py": 200,
-    "test_platform_plan.py": 200,
-    "test_up_worker_boot.py": 200,
-    "test_up_github_app.py": 210,
-    "test_up_upgrade.py": 170,
-    "test_up_signals.py": 255,
-    "test_up_whole.py": 140,
-    "test_up_whole_function.py": 140,
+    "test_up_republish.py": 413,
+    "test_up_install.py": 300,
+    "test_up_worker.py": 340,
+    "test_up_github_app_existing.py": 24,
+    "test_up_github_app.py": 269,
+    "test_up_recovery.py": 294,
+    "test_up_worker_boot.py": 260,
+    "test_up_halfway.py": 255,
+    "test_up_cut_short.py": 287,
+    "test_up_apply_failures.py": 264,
+    "test_up_whole_function.py": 243,
+    "test_up_whole.py": 258,
+    "test_up_changes.py": 100,
+    "test_up_refusals.py": 102,
+    "test_status.py": 199,
+    "test_up_signals.py": 286,
+    "test_up_upgrade.py": 252,
+    "test_platform_plan.py": 242,
 }
 Running = tuple[str, "subprocess.Popen[bytes]", Path, float]
 Starter = Callable[[str, dict[str, str], Path], "subprocess.Popen[bytes]"]
