@@ -1,18 +1,20 @@
 """`down`, in order. Nothing in AWS changes before the owner types the account number, and each
-step after it can be run again.
+step after it can be run again. When in doubt the command refuses before it has changed anything.
 
-The steps are: the marker, the schedule that wakes the worker, the worker, the two protections,
-the buckets, then the destroy through a configuration with no resources. Parameters outside the
-state, the state bucket and the files on this computer are not part of this version.
+Before the number: the install is read and proved to be the one `up` made, everything its state
+records is checked against what this checkout's infra declares, and the removal is planned and the
+plan checked. After it, the state is read, proved and planned again and must be what the screen
+was made from. Then, each group after a check of who the profile answers as: the marker, the
+schedule that wakes the worker and the lifecycle function that starts it, the worker, the buckets,
+the two protections, and the destroy through a configuration with no resources. Parameters outside
+the state, the state bucket and the files on this computer are not part of this version.
 """
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-from botocore.exceptions import BotoCoreError, ClientError, WaiterError
 
 from relay_cloud import (
     checkout,
@@ -20,17 +22,20 @@ from relay_cloud import (
     down_read,
     down_screen,
     emptying,
+    halt,
     identity,
     ownership,
     preview,
     prompts,
     protections,
     removal,
+    settings,
     signals,
     stub,
     tools,
 )
 from relay_cloud import install as reading
+from relay_cloud import inventory as states
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
@@ -41,8 +46,7 @@ from relay_cloud.standin import StandIn
 from relay_cloud.target import region_for
 from relay_cloud.tofu import Tofu
 
-STOP_SECONDS = 600
-STOP_POLL_SECONDS = 5
+CHANGED = "The install changed while you were reading. I changed nothing. Run me again."
 
 
 @dataclass(frozen=True)
@@ -53,103 +57,101 @@ class DownOptions:
     confirm_account: str | None = None
 
 
+@dataclass
+class Progress:
+    """What this run has done, so that a stop after the first change says so."""
+
+    done: list[str] = field(default_factory=list)
+
+    def sentence(self) -> str:
+        if not self.done:
+            return "I changed nothing."
+        return f"So far I have {', '.join(self.done)}, and I stopped there."
+
+
+@dataclass(frozen=True)
+class Look:
+    found: reading.Install
+    inventory: Inventory
+    marker: removal.Marker | None
+
+
 def _stop(run: Run, step: str) -> None:
     if run.stand_in is not None:
         run.stand_in.reached(step)
 
 
-def _code(error: ClientError) -> str:
-    return str(error.response.get("Error", {}).get("Code") or "an error")
-
-
-def disable_schedule(events: Any, inventory: Inventory) -> None:
-    """Turns off the rule that wakes the worker every few minutes, by the name the state records."""
-    for rule in inventory.of("aws_cloudwatch_event_rule"):
-        name = str(rule.attributes.get("name") or "")
-        if not name:
-            continue
-        try:
-            events.disable_rule(Name=name)
-        except ClientError as error:
-            if _code(error) != "ResourceNotFoundException":
-                raise CloudError(
-                    f"EventBridge would not turn off the rule {name} ({_code(error)}). Nothing "
-                    "was deleted. Allow events:DisableRule and run me again."
-                ) from None
-        except BotoCoreError as error:
-            raise CloudError(
-                f"I couldn't reach EventBridge to turn off {name} ({type(error).__name__}). "
-                "Run me again."
-            ) from None
-
-
-def stop_worker(ec2: Any, inventory: Inventory, *, poll: float = STOP_POLL_SECONDS) -> bool:
-    """Stops the machine the state records and waits for it, at most STOP_SECONDS. True when it
-    was awake."""
-    machine = inventory.one("aws_instance", "worker")
-    if machine is None or not machine.id:
-        return False
-    try:
-        state = ec2.describe_instances(InstanceIds=[machine.id])["Reservations"][0]["Instances"][0][
-            "State"
-        ]["Name"]
-        if state in ("pending", "running"):
-            ec2.stop_instances(InstanceIds=[machine.id])
-        if state in ("stopped", "terminated", "shutting-down"):
-            return False
-        ec2.get_waiter("instance_stopped").wait(
-            InstanceIds=[machine.id],
-            WaiterConfig={"Delay": poll, "MaxAttempts": max(int(STOP_SECONDS // poll), 1)},
-        )
-    except WaiterError:
-        raise CloudError(
-            f"The worker {machine.id} was still not stopped after {STOP_SECONDS // 60} minutes. "
-            "Nothing was deleted. Run me again."
-        ) from None
-    except ClientError as error:
-        if _code(error) == "InvalidInstanceID.NotFound":
-            return False
-        raise CloudError(
-            f"EC2 would not stop the worker {machine.id} ({_code(error)}). Nothing was deleted. "
-            "Run me again once that is fixed."
-        ) from None
-    except (BotoCoreError, IndexError, KeyError) as error:
-        raise CloudError(
-            f"I couldn't stop the worker {machine.id} ({type(error).__name__}). It may still be "
-            "running. Nothing was deleted. Run me again."
-        ) from None
-    return True
-
-
-def _facts(
-    found: reading.Install, inventory: Inventory, options: DownOptions, environ: Mapping[str, str]
-) -> down_screen.Facts:
-    connection = found.connection
+def _look(connection: Connection, prefix: str, root: Path) -> Look:
+    """Reads the install and proves it. A removal that was begun may only continue what it began."""
+    found = reading.read(connection, prefix)
+    inventory = ownership.verify(found)
+    ownership.verify_parameters(connection.client("ssm"), inventory)
+    ownership.verify_live(connection, inventory, prefix)
+    ownership.verify_declared(inventory, root)
     marker = removal.read(connection.client("s3"), found.bucket.name, found.account)
+    if marker is not None:
+        removal.require_same_install(marker, found.account, found.region, prefix, found.bucket.name)
+        removal.require_recorded(marker, inventory)
+    return Look(found, inventory, marker)
+
+
+def _credentials(options: DownOptions, environ: Mapping[str, str]) -> tuple[str | None, bool]:
+    named = options.profile or environ.get("AWS_PROFILE")
+    return named, named is None and bool(environ.get("AWS_ACCESS_KEY_ID"))
+
+
+def _facts(look: Look, options: DownOptions, environ: Mapping[str, str]) -> down_screen.Facts:
+    found, inventory = look.found, look.inventory
+    connection = found.connection
     volume = inventory.one("aws_ebs_volume", "worker_data")
+    profile, from_environment = _credentials(options, environ)
     return down_screen.Facts(
         account=found.account,
         region=found.region,
-        profile=options.profile or environ.get("AWS_PROFILE"),
+        profile=profile,
+        from_environment=from_environment,
         prefix=found.prefix,
         set_up=down_read.set_up_on(connection.client("s3"), found.bucket.name, found.account),
         history=down_read.history(connection, inventory, found.account),
+        has_history=bool(inventory.of("aws_dynamodb_table") or inventory.of("aws_s3_bucket")),
         disk_gb=int(volume.attributes.get("size") or 0) if volume else None,
         users=down_read.users(connection.client("cognito-idp"), inventory),
-        settings=len(inventory.of("aws_ssm_parameter")),
+        counts={
+            kind: len(inventory.of(kind))
+            for kind in (
+                "aws_cloudfront_distribution",
+                "aws_cognito_user_pool",
+                "aws_apigatewayv2_api",
+                "aws_cloudwatch_metric_alarm",
+                "aws_sns_topic",
+                "aws_cloudwatch_event_rule",
+                "aws_ssm_parameter",
+            )
+        },
         worker=inventory.one("aws_instance", "worker") is not None,
         awake=down_read.awake(connection.client("ec2"), inventory),
-        resuming=marker.started_at if marker else None,
+        resuming=look.marker.started_at if look.marker else None,
         state_bucket=found.bucket.name,
     )
 
 
-def _recheck(run: Run) -> None:
+def _recheck(run: Run, progress: Progress) -> None:
+    """Asks AWS, with a session of its own, who the profile answers as now."""
     again = identity.current_account(run.connection)
     if again != run.account:
         raise CloudError(
             f"The profile now answers as account {again}, and you read account {run.account} "
-            "on the screen. I changed nothing. Run me again."
+            f"on the screen. {progress.sentence()} Run me again with the profile you meant."
+        )
+
+
+def _unchanged(run: Run, s3: Any, baseline: Inventory, progress: Progress) -> None:
+    """The state is the one the removal was planned on, which only tofu writes."""
+    text = settings.state_text(s3, run.bucket, run.account)
+    if text is None or states.parse(text).fingerprint() != baseline.fingerprint():
+        raise CloudError(
+            f"The platform state changed while I was removing it. {progress.sentence()} "
+            "Run me again to look at it again."
         )
 
 
@@ -184,29 +186,53 @@ def _destroy(run: Run, inventory: Inventory) -> None:
     run.layout.harden()
 
 
-def _remove(run: Run, s3: Any, inventory: Inventory) -> None:
+def _keep_stopped(run: Run, inventory: Inventory) -> None:
+    halt.keep_stopped(run.connection.client("ec2"), run.connection.client("lambda"), inventory, say)
+
+
+def _empty(run: Run, inventory: Inventory, progress: Progress) -> None:
+    for bucket in inventory.of("aws_s3_bucket"):
+        if bucket.id:
+            say(f"Emptying {bucket.id}.")
+            emptying.empty(run.connection.client("s3"), bucket.id, run.account)
+            progress.done.append(f"emptied {bucket.id}")
+
+
+def _remove(run: Run, s3: Any, look: Look, progress: Progress) -> None:
+    inventory = look.inventory
+    _recheck(run, progress)
     say("Marking the removal as started.")
     if removal.begin(s3, run.bucket, run.account, run.region, run.prefix, inventory):
         say(f"Wrote {run.bucket}/settings/removing.json.")
+        progress.done.append("written the removal marker")
     _stop(run, "marker")
-    say("Turning off the schedule that wakes the worker.")
-    disable_schedule(run.connection.client("events"), inventory)
+    _recheck(run, progress)
+    say("Turning off the schedule that wakes the worker, and holding the function that starts it.")
+    halt.disable_schedule(run.connection.client("events"), inventory)
+    halt.hold_lifecycle(run.connection.client("lambda"), inventory)
+    progress.done.append("turned off the schedule and held the lifecycle function")
     _stop(run, "rule")
+    _recheck(run, progress)
     say("Stopping the worker.")
-    stop_worker(run.connection.client("ec2"), inventory)
+    _keep_stopped(run, inventory)
+    progress.done.append("stopped the worker")
     _stop(run, "worker")
+    _recheck(run, progress)
+    _unchanged(run, s3, inventory, progress)
+    _keep_stopped(run, inventory)
+    _empty(run, inventory, progress)
+    _stop(run, "emptied")
+    _recheck(run, progress)
+    _unchanged(run, s3, inventory, progress)
     lifted = protections.lift(
         run.connection.client("dynamodb"), run.connection.client("cognito-idp"), inventory
     )
     if lifted:
         say(f"Lifted the deletion protection on {' and '.join(lifted)}.")
+        progress.done.append("lifted the deletion protection")
     _stop(run, "protections")
-    for bucket in inventory.of("aws_s3_bucket"):
-        if bucket.id:
-            say(f"Emptying {bucket.id}.")
-            emptying.empty(run.connection.client("s3"), bucket.id, run.account)
-    _stop(run, "emptied")
-    _recheck(run)
+    _recheck(run, progress)
+    _keep_stopped(run, inventory)
     _destroy(run, inventory)
     _stop(run, "destroyed")
 
@@ -227,6 +253,19 @@ def down(
         os.umask(previous)
 
 
+def _finish(run: Run, s3: Any, found: reading.Install) -> None:
+    """The marker goes last, and only when the state is empty, so a later `up` works."""
+    text = settings.state_text(s3, run.bucket, run.account)
+    if text is not None and not states.parse(text).resources:
+        removal.finish(s3, run.bucket, run.account)
+    say("")
+    say(
+        f"Removed the platform from account {found.account}. I did not check that nothing is "
+        f"left. Still there: the state bucket {found.bucket.name}, the keys under /relay/secrets/ "
+        "in Parameter Store, and the files under ~/.relay."
+    )
+
+
 def _down(
     options: DownOptions, stand_in: StandIn | None, environ: Mapping[str, str], base: Path
 ) -> int:
@@ -244,12 +283,16 @@ def _down(
         given=options.name_prefix,
     )
     connection = Connection(
-        options.profile, region_for(options.profile, options.region, environ), stand_in
+        options.profile, region_for(options.profile, options.region, environ), stand_in, True
     )
-    found = reading.read(connection, prefix)
-    inventory = ownership.verify(found)
-    ownership.verify_parameters(connection.client("ssm"), inventory)
-    ownership.verify_live(connection, inventory, prefix)
+    look = _look(connection, prefix, root)
+    found = look.found
+    s3 = connection.client("s3")
+    if not look.inventory.resources:
+        if look.marker is not None:
+            removal.finish(s3, found.bucket.name, found.account)
+        say("Nothing is left in the platform's state.")
+        return 0
     layout = Layout.for_target(base, found.account, found.region, prefix)
     layout.create()
     stored = found.settings
@@ -267,18 +310,19 @@ def _down(
         found.bucket.name,
     )
     say("Checking what the removal would delete. This changes nothing.")
-    _, checked, _ = _plan(run, inventory)
+    _, checked, planned = _plan(run, look.inventory)
     checked.unlink(missing_ok=True)
-    say(down_screen.render(_facts(found, inventory, options, environ)))
+    say(down_screen.render(_facts(look, options, environ)))
     if not prompts.confirm_account(found.account, options.confirm_account):
         say("That wasn't the account number, so I changed nothing.")
         return 1
-    _recheck(run)
-    _remove(run, connection.client("s3"), inventory)
-    say("")
-    say(
-        f"Removed the platform from account {found.account}. I did not check that nothing is "
-        f"left. Still there: the state bucket {found.bucket.name}, the keys under /relay/secrets/ "
-        "in Parameter Store, and the files under ~/.relay."
-    )
+    progress = Progress()
+    _recheck(run, progress)
+    again = _look(connection, prefix, root)
+    _, checked, replanned = _plan(run, again.inventory)
+    checked.unlink(missing_ok=True)
+    if again.inventory.fingerprint() != look.inventory.fingerprint() or replanned != planned:
+        raise CloudError(CHANGED)
+    _remove(run, s3, again, progress)
+    _finish(run, s3, found)
     return 0

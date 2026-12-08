@@ -13,12 +13,14 @@ class Facts:
     account: str
     region: str
     profile: str | None
+    from_environment: bool
     prefix: str
     set_up: datetime | None
     history: History
+    has_history: bool
     disk_gb: int | None
     users: int | None
-    settings: int
+    counts: dict[str, int]
     worker: bool
     awake: bool | None
     resuming: str | None
@@ -47,16 +49,33 @@ def _history(found: History) -> str:
     shown = f"{'more than ' if found.size.more else ''}{size(found.size.number)}"
     return (
         f"Your history: {_n(found.runs, 'run')}, and {files} ({shown}) in the evidence, "
-        "inputs and reports buckets."
+        "inputs and reports buckets, and every earlier version of those files."
     )
 
 
+def _list(items: list[str], comma: bool = False) -> str:
+    if len(items) < 3:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])}{',' if comma else ''} and {items[-1]}"
+
+
+def _first(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _who(facts: Facts) -> str:
+    if facts.profile:
+        return f"Profile: {facts.profile}. "
+    if facts.from_environment:
+        return "Credentials: from the environment. "
+    return ""
+
+
 def render(facts: Facts) -> str:
-    profile = f"Profile: {facts.profile}." if facts.profile else "Profile: the default one."
     made = f" Set up by relay-cloud on {facts.set_up:%Y-%m-%d}." if facts.set_up else ""
     out = [
         f"Remove relay from AWS account {facts.account} ({facts.region})",
-        f"{profile} Name prefix: {facts.prefix}.{made}",
+        f"{_who(facts)}Name prefix: {facts.prefix}.{made}",
         "",
     ]
     if facts.resuming:
@@ -65,21 +84,43 @@ def render(facts: Facts) -> str:
             "This run finishes it.",
             "",
         ]
-    out += ["This will delete, for good:", f"  {_history(facts.history)}"]
-    if facts.worker:
-        disk = f" and its {facts.disk_gb} GB disk" if facts.disk_gb else ""
-        out.append(f"  The worker machine{disk}.")
+    count = facts.counts
     users = (
         "its users"
         if facts.users is None
         else f"{facts.users} user{'' if facts.users == 1 else 's'}"
     )
-    out += [
-        f"  The dashboard, the login ({users}) and the control API.",
-        "  The alarms, the email notices, the schedule that wakes the worker, and "
-        f"{facts.settings} settings.",
-        "",
+    serving = [
+        text
+        for kind, text in (
+            ("aws_cloudfront_distribution", "the dashboard"),
+            ("aws_cognito_user_pool", f"the login ({users})"),
+            ("aws_apigatewayv2_api", "the control API"),
+        )
+        if count.get(kind)
     ]
+    watching = [
+        text
+        for kind, text in (
+            ("aws_cloudwatch_metric_alarm", "the alarms"),
+            ("aws_sns_topic", "the email notices"),
+            ("aws_cloudwatch_event_rule", "the schedule that wakes the worker"),
+            ("aws_ssm_parameter", f"{count.get('aws_ssm_parameter', 0)} settings"),
+        )
+        if count.get(kind)
+    ]
+    lines = []
+    if facts.has_history:
+        lines.append(_history(facts.history))
+    if facts.worker:
+        disk = f" and its {facts.disk_gb} GB disk" if facts.disk_gb else ""
+        lines.append(f"The worker machine{disk}.")
+    if serving:
+        lines.append(f"{_first(_list(serving))}.")
+    if watching:
+        lines.append(f"{_first(_list(watching, comma=True))}.")
+    out += ["This will delete, for good:", *(f"  {line}" for line in lines)]
+    out.append("")
     if facts.awake:
         out += ["The worker is awake. It may be in the middle of a run, and that run is lost.", ""]
     elif facts.awake is None:

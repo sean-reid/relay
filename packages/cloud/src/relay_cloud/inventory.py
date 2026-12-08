@@ -46,6 +46,12 @@ class Inventory:
     resources: tuple[Resource, ...]
     account: str | None
     outputs: dict[str, Any] = field(repr=False)
+    lineage: str = ""
+    serial: int = -1
+
+    def fingerprint(self) -> tuple[str, int, tuple[tuple[str, str], ...]]:
+        """What a removal was shown: the state's lineage and serial, and every address and id."""
+        return self.lineage, self.serial, tuple(sorted((r.address, r.id) for r in self.resources))
 
     def of(self, kind: str) -> list[Resource]:
         return [r for r in self.resources if r.type == kind]
@@ -133,4 +139,11 @@ def parse(text: str) -> Inventory:
                     attributes=attributes,
                 )
             )
-    return Inventory(tuple(found), account, outputs)
+    serial = document.get("serial")
+    return Inventory(
+        tuple(found),
+        account,
+        outputs,
+        str(document.get("lineage") or ""),
+        serial if isinstance(serial, int) and not isinstance(serial, bool) else -1,
+    )

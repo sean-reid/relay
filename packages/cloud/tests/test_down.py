@@ -11,6 +11,7 @@ import pytest
 from an_install import READ_ARGS, STATE_BUCKET, Installed, install
 
 from aws_sandbox import REGION
+from relay_cloud import settings
 from stand_in_world import ACCOUNT, Moto, Result, Terminal, run_without_terminal
 
 pytestmark = pytest.mark.tofu
@@ -121,7 +122,8 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     assert "stopped after marker" in first.output
     assert f"Remove relay from AWS account {ACCOUNT} ({REGION})" in first.output
     assert (
-        "Your history: 3 runs, and 3 files (300 bytes) in the evidence, inputs and reports buckets."
+        "Your history: 3 runs, and 3 files (300 bytes) in the evidence, inputs and reports "
+        "buckets, and every earlier version of those files."
     ) in first.output
     assert "The worker machine and its 64 GB disk." in first.output
     assert "The worker is awake. It may be in the middle of a run, and that run is lost." in (
@@ -137,27 +139,40 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     assert "A removal of this install began on" in done.output
     assert fresh.marker_versions() == 1
     assert (fresh.rule_state(), fresh.machine_state()) == ("DISABLED", "running")
+    held = moto.client("lambda").get_function_concurrency(FunctionName="relay-lifecycle")
+    assert held["ReservedConcurrentExecutions"] == 0
 
     done = down(fresh, stop="worker")
     assert done.code == 3, done.output
     assert (fresh.rule_state(), fresh.machine_state()) == ("DISABLED", "stopped")
     assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
+    assert all(versions(moto, b) for b in all_buckets.values())
+
+    machine = fresh.output("worker_instance_id")
+    moto.client("ec2").start_instances(InstanceIds=[machine])
+    assert fresh.machine_state() == "running"
+
+    done = down(fresh, stop="emptied")
+    assert done.code == 3, done.output
+    assert fresh.machine_state() == "stopped"
+    assert [versions(moto, b) for b in all_buckets.values()] == [0] * len(all_buckets)
+    assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
+    assert left(moto)["tables"]
 
     done = down(fresh, stop="protections")
     assert done.code == 3, done.output
     assert "The worker is awake" not in done.output
     assert (fresh.table_protected(), fresh.pool_protection()) == (False, "INACTIVE")
-    assert all(versions(moto, b) for b in all_buckets.values())
+    pool = fresh.inventory().one("aws_cognito_user_pool", "main")
+    assert pool is not None
+    kept = moto.client("cognito-idp").describe_user_pool(UserPoolId=pool.id)["UserPool"]
+    assert kept["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
 
-    done = down(fresh, stop="emptied")
-    assert done.code == 3, done.output
-    assert [versions(moto, b) for b in all_buckets.values()] == [0] * len(all_buckets)
-    assert fresh.table_protected() is False
-    assert left(moto)["tables"]
-
+    moto.client("ec2").start_instances(InstanceIds=[machine])
     done = down(fresh, stop="plan")
     assert done.code == 3, done.output
     assert "Removing " in done.output
+    assert fresh.machine_state() == "stopped"
     assert left(moto)["tables"]
     assert left(moto)["functions"]
 
@@ -168,6 +183,7 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     assert final.code == 0, final.output[-3000:]
     assert "Removed the platform from account" in final.output
     assert fresh.marker_versions() == 1
+    assert not settings.removal_started(moto.client("s3"), STATE_BUCKET, ACCOUNT)
     gone = left(moto)
     assert {k: v for k, v in gone.items() if k != "topics"} == {
         "tables": [],
@@ -183,7 +199,36 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     assert fresh.state()["resources"] == []
     assert moto.client("s3").head_bucket(Bucket=STATE_BUCKET)
 
+    moto.forget_calls()
     again = down(fresh)
     assert again.code == 0, again.output[-3000:]
     assert "Nothing is left in the platform's state." in again.output
     assert fresh.marker_versions() == 1
+    assert moto.writes() == []
+
+
+def test_a_profile_that_changes_between_two_groups_stops_the_run_and_says_what_was_done(
+    fresh: Installed,
+) -> None:
+    moto = fresh.moto
+    moto.beats = False
+    moto.hold("events:DisableRule")
+    terminal = Terminal(fresh.sandbox, [*READ_ARGS, *CONFIRM], command="down")
+    try:
+        terminal.wait_for("Turning off the schedule")
+        moto.wait_held("events:DisableRule")
+        with fresh.in_account("210987654321"):
+            moto.release("events:DisableRule")
+            done = terminal.finish()
+    finally:
+        moto.release("events:DisableRule")
+    assert done.code == 1, done.output
+    assert "The profile now answers as account 210987654321" in done.output
+    assert (
+        "So far I have written the removal marker, turned off the schedule and held the "
+        "lifecycle function, and I stopped there."
+    ) in done.output
+    assert "I changed nothing" not in done.output.split("The profile now answers")[1]
+    assert fresh.marker_versions() == 1
+    assert fresh.machine_state() == "running"
+    assert fresh.rule_state() == "DISABLED"

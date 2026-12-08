@@ -1,5 +1,6 @@
 """An install made by the real `up` in the stand-in, for the tests of what reads or removes one."""
 
+import contextlib
 import dataclasses
 import json
 import shutil
@@ -94,12 +95,14 @@ class Installed:
         keys = self.moto.client("sts").assume_role(
             RoleArn=f"arn:aws:iam::{account}:role/elsewhere", RoleSessionName="swap"
         )["Credentials"]
-        self.moto.client(
+        elsewhere = self.moto.client(
             "iam",
             key=keys["AccessKeyId"],
             secret=keys["SecretAccessKey"],
             aws_session_token=keys["SessionToken"],
-        ).create_role(RoleName="elsewhere", AssumeRolePolicyDocument="{}")
+        )
+        with contextlib.suppress(ClientError):
+            elsewhere.create_role(RoleName="elsewhere", AssumeRolePolicyDocument="{}")
         owner = self.sandbox.credentials.read_text()
         self.sandbox.use_keys(keys["AccessKeyId"], keys["SecretAccessKey"], keys["SessionToken"])
         try:

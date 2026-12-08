@@ -287,6 +287,11 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     s3 = connection.client("s3")
     name = bucket.name_for(who.account, connection.region, prefix)
     state = bucket.inspect(s3, name, who.account)
+    if state.exists and settings.removal_started(s3, name, who.account):
+        raise CloudError(
+            f"A removal of this install is half done in account {who.account}. I changed "
+            "nothing. Run `uv run relay-cloud down` to finish it, and then I can set it up again."
+        )
     layout = Layout.for_target(base, who.account, connection.region, prefix)
     layout.create()
     resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()

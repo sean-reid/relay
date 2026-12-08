@@ -49,7 +49,9 @@ def read(s3: Any, bucket: str, account: str) -> Marker | None:
         ) from None
 
 
-def _same_install(found: Marker, account: str, region: str, prefix: str, bucket: str) -> None:
+def require_same_install(
+    found: Marker, account: str, region: str, prefix: str, bucket: str
+) -> None:
     if (found.account, found.region, found.name_prefix) != (account, region, prefix):
         raise CloudError(
             f"{REMOVING_KEY} in {bucket} was written for another install. I changed nothing."
@@ -63,7 +65,7 @@ def begin(
     another account, region or prefix stops the run."""
     before = read(s3, bucket, account)
     if before is not None:
-        _same_install(before, account, region, prefix, bucket)
+        require_same_install(before, account, region, prefix, bucket)
         return False
     made = Marker(
         started_at=datetime.now(UTC).isoformat(timespec="seconds"),
@@ -93,5 +95,31 @@ def begin(
     found = read(s3, bucket, account)
     if found is None:
         raise CloudError(f"{REMOVING_KEY} in {bucket} could not be read back. I changed nothing.")
-    _same_install(found, account, region, prefix, bucket)
+    require_same_install(found, account, region, prefix, bucket)
     return False
+
+
+def require_recorded(found: Marker, inventory: Inventory) -> None:
+    """On a run that continues one, everything the state still records was recorded when the
+    removal began. Anything else was added since, and is not this removal's to delete."""
+    began = {(kind, ident) for kind, ident in found.things}
+    added = sorted(r.address for r in inventory.resources if (r.type, r.id) not in began)
+    if added:
+        raise CloudError(
+            f"The platform state records {', '.join(added[:5])}, which was not there when this "
+            f"removal began on {found.started_at[:10]}. Something was added to the state since, "
+            "so I won't delete it. I changed nothing. Take it out of the state or put it back "
+            "where it came from, and run me again."
+        )
+
+
+def finish(s3: Any, bucket: str, account: str) -> None:
+    """Deletes the marker, as the last step of a removal that left the platform's state empty, so
+    that `up` can set the install up again."""
+    try:
+        s3.delete_object(Bucket=bucket, Key=REMOVING_KEY, ExpectedBucketOwner=account)
+    except (ClientError, BotoCoreError):
+        raise CloudError(
+            f"The platform is removed, but I couldn't delete {REMOVING_KEY} from {bucket}, and "
+            "`up` refuses while it is there. Run me again, or delete it yourself."
+        ) from None

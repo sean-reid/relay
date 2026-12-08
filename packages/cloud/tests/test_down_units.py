@@ -13,10 +13,10 @@ from botocore.exceptions import ClientError
 from aws_sandbox import Sandbox
 from relay_cloud import (
     destroy_plan,
-    down,
     down_read,
     down_screen,
     emptying,
+    halt,
     inventory,
     ownership,
     protections,
@@ -247,12 +247,22 @@ def screen(**changes: Any) -> str:
         "account": ACCOUNT,
         "region": "us-west-2",
         "profile": "personal",
+        "from_environment": False,
         "prefix": "relay",
         "set_up": datetime(2026, 12, 7, tzinfo=UTC),
         "history": History(Count(41), Count(1208), Count(310_000_000)),
+        "has_history": True,
         "disk_gb": 64,
         "users": 1,
-        "settings": 12,
+        "counts": {
+            "aws_cloudfront_distribution": 1,
+            "aws_cognito_user_pool": 1,
+            "aws_apigatewayv2_api": 1,
+            "aws_cloudwatch_metric_alarm": 7,
+            "aws_sns_topic": 2,
+            "aws_cloudwatch_event_rule": 1,
+            "aws_ssm_parameter": 12,
+        },
         "worker": True,
         "awake": False,
         "resuming": None,
@@ -269,7 +279,7 @@ def test_the_screen_says_what_goes_and_what_stays() -> None:
             "",
             "This will delete, for good:",
             "  Your history: 41 runs, and 1,208 files (310 MB) in the evidence, inputs and "
-            "reports buckets.",
+            "reports buckets, and every earlier version of those files.",
             "  The worker machine and its 64 GB disk.",
             "  The dashboard, the login (1 user) and the control API.",
             "  The alarms, the email notices, the schedule that wakes the worker, and 12 settings.",
@@ -312,7 +322,8 @@ def test_a_started_removal_and_unknowns_are_said() -> None:
         "A removal of this install began on 2026-12-07 and stopped. This run finishes it." in text
     )
     assert "the login (its users)" in text
-    assert "Profile: the default one. Name prefix: relay." in text
+    assert "Profile" not in text
+    assert "\nName prefix: relay." in text
     assert "Set up by" not in text
 
 
@@ -482,11 +493,11 @@ def test_the_schedule_is_turned_off_by_the_name_the_state_records(
             {"name": "relay-lifecycle-schedule"},
         )
     )
-    down.disable_schedule(events, held)
+    halt.disable_schedule(events, held)
     assert events.describe_rule(Name="relay-lifecycle-schedule")["State"] == "DISABLED"
     assert events.describe_rule(Name="relay-other-schedule")["State"] == "ENABLED"
     events.delete_rule(Name="relay-lifecycle-schedule")
-    down.disable_schedule(events, held)
+    halt.disable_schedule(events, held)
 
 
 def test_the_worker_is_stopped_and_waited_for_and_a_stopped_one_is_left_alone(
@@ -498,9 +509,9 @@ def test_the_worker_is_stopped_and_waited_for_and_a_stopped_one_is_left_alone(
     other = ec2.run_instances(ImageId="ami-12345678", MinCount=1, MaxCount=1)["Instances"][0]
     held = state(("aws_instance", "worker", made["InstanceId"], {}))
     assert down_read.awake(ec2, held) is True
-    assert down.stop_worker(ec2, held, poll=0.1) is True
+    assert halt.stop_worker(ec2, held, poll=0.1) is True
     assert down_read.awake(ec2, held) is False
-    assert down.stop_worker(ec2, held, poll=0.1) is False
+    assert halt.stop_worker(ec2, held, poll=0.1) is False
     states = {
         i["InstanceId"]: i["State"]["Name"]
         for r in ec2.describe_instances()["Reservations"]
@@ -668,3 +679,338 @@ def test_the_checks_and_the_stub_read_a_state_whose_addresses_start_with_a_modul
             ),
             held,
         )
+
+
+def test_the_screen_lists_only_what_the_state_has() -> None:
+    text = screen(
+        counts={"aws_ssm_parameter": 3, "aws_cognito_user_pool": 2},
+        users=5,
+        worker=False,
+        has_history=False,
+    )
+    assert text.split("Not removed")[0].endswith(
+        "This will delete, for good:\n  The login (5 users).\n  3 settings.\n\n"
+    )
+
+
+def test_the_screen_says_where_the_credentials_came_from_or_leaves_it_out() -> None:
+    assert "Profile: personal. Name prefix: relay." in screen()
+    assert "Credentials: from the environment. Name prefix: relay." in screen(
+        profile=None, from_environment=True
+    )
+    plain = screen(profile=None)
+    assert "Profile" not in plain
+    assert "Credentials" not in plain
+    assert "\nName prefix: relay. Set up by" in plain
+
+
+def test_a_plan_that_imports_or_moves_is_refused() -> None:
+    base = plan(
+        ("aws_dynamodb_table.main", "aws_dynamodb_table", "relay-main", ["delete"], "managed")
+    )
+    base["resource_changes"][0]["change"]["importing"] = {"id": "x"}
+    with pytest.raises(CloudError, match="is imported or moved"):
+        destroy_plan.require_only_recorded_deletions(base, HELD)
+    moved = plan(
+        ("aws_dynamodb_table.main", "aws_dynamodb_table", "relay-main", ["delete"], "managed")
+    )
+    moved["resource_changes"][0]["previous_address"] = "aws_dynamodb_table.old"
+    with pytest.raises(CloudError, match="is imported or moved"):
+        destroy_plan.require_only_recorded_deletions(moved, HELD)
+
+
+def tree(tmp_path: Path, **files: str) -> Path:
+    for name, text in files.items():
+        folder = tmp_path / name.split(":")[0]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name.split(":")[1]).write_text(text)
+    return tmp_path
+
+
+def test_what_the_checkout_declares_is_read_from_both_places_infra_can_be(tmp_path: Path) -> None:
+    root = tree(
+        tmp_path,
+        **{
+            "infra/platform:a.tf": 'resource "aws_s3_bucket" "data" {}\n',
+            "infra/relay:b.tf": 'resource "aws_vpc" "worker" {}\nresource "aws_x" "y" {}\n',
+        },
+    )
+    assert ownership.declared(root) == {
+        ("aws_s3_bucket", "data"),
+        ("aws_vpc", "worker"),
+        ("aws_x", "y"),
+    }
+    with pytest.raises(CloudError, match="can't read which resources"):
+        ownership.declared(tmp_path / "empty")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ("aws_s3_bucket", "extra", "relay-extra-ab12cd34"),
+        ("aws_dynamodb_table", "second", "relay-main"),
+        ("aws_vpc", "mine", "vpc-1"),
+        ("aws_sns_topic", "mine", "relay-owner"),
+    ],
+)
+def test_a_resource_the_checkout_does_not_declare_is_named_and_refused(
+    tmp_path: Path, extra: tuple[str, str, str]
+) -> None:
+    root = tree(
+        tmp_path,
+        **{
+            "infra/platform:a.tf": 'resource "aws_s3_bucket" "data" {}\n'
+            'resource "aws_dynamodb_table" "main" {}\n'
+        },
+    )
+    held = state(
+        ("aws_dynamodb_table", "main", "relay-main", {}), (extra[0], extra[1], extra[2], {})
+    )
+    with pytest.raises(CloudError, match=rf"{extra[0]}\.{extra[1]}, which this checkout's infra"):
+        ownership.verify_declared(held, root)
+    ownership.verify_declared(state(("aws_dynamodb_table", "main", "relay-main", {})), root)
+
+
+def test_a_module_prefix_does_not_hide_an_undeclared_resource(tmp_path: Path) -> None:
+    root = tree(tmp_path, **{"infra/platform:a.tf": 'resource "aws_s3_bucket" "data" {}\n'})
+    held = inventory.parse(
+        json.dumps(
+            {
+                "resources": [
+                    {
+                        "module": "module.relay",
+                        "mode": "managed",
+                        "type": "aws_s3_bucket",
+                        "name": "extra",
+                        "provider": AWS,
+                        "instances": [{"attributes": {"id": "b"}}],
+                    }
+                ]
+            }
+        )
+    )
+    with pytest.raises(CloudError, match=r"module.relay.aws_s3_bucket.extra"):
+        ownership.verify_declared(held, root)
+
+
+def test_a_rerun_may_only_continue_what_the_marker_recorded() -> None:
+    marker = removal.Marker(
+        "2026-12-07T10:00:00+00:00",
+        ACCOUNT,
+        "us-west-2",
+        "relay",
+        [["aws_dynamodb_table", "relay-main"]],
+    )
+    removal.require_recorded(marker, state(("aws_dynamodb_table", "main", "relay-main", {})))
+    removal.require_recorded(marker, state())
+    with pytest.raises(CloudError, match=r"aws_s3_bucket.added, which was not there"):
+        removal.require_recorded(
+            marker,
+            state(
+                ("aws_dynamodb_table", "main", "relay-main", {}),
+                ("aws_s3_bucket", "added", "b", {}),
+            ),
+        )
+
+
+def test_the_marker_goes_last_and_a_later_up_is_not_stopped_by_it(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    s3 = moto.client("s3")
+    s3.create_bucket(Bucket="state", CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
+    s3.put_bucket_versioning(Bucket="state", VersioningConfiguration={"Status": "Enabled"})
+    removal.begin(s3, "state", ACCOUNT, "us-west-2", "relay", marker_inventory())
+    assert settings.removal_started(s3, "state", ACCOUNT)
+    removal.finish(s3, "state", ACCOUNT)
+    assert not settings.removal_started(s3, "state", ACCOUNT)
+
+
+class FakeEc2:
+    """An instance whose state follows a script, one entry per look, so a machine that starts
+    again, that is pending or stopping, or that never stops can be played."""
+
+    def __init__(self, states: list[str], *, never: bool = False) -> None:
+        self.states = states
+        self.never = never
+        self.stops = 0
+
+    def describe_instances(self, InstanceIds: list[str]) -> dict[str, Any]:  # noqa: N803
+        now = self.states[0] if len(self.states) == 1 else self.states.pop(0)
+        return {"Reservations": [{"Instances": [{"State": {"Name": now}}]}]}
+
+    def stop_instances(self, InstanceIds: list[str]) -> None:  # noqa: N803
+        self.stops += 1
+
+    def get_waiter(self, name: str) -> Any:
+        owner = self
+
+        class Waiter:
+            def wait(self, **kwargs: Any) -> None:
+                if owner.never:
+                    from botocore.exceptions import WaiterError
+
+                    raise WaiterError("instance_stopped", "never", {})
+
+        return Waiter()
+
+
+class FakeLambda:
+    def __init__(self, timeout: int = 60) -> None:
+        self.timeout = timeout
+        self.held: list[tuple[str, int]] = []
+
+    def put_function_concurrency(self, **kwargs: Any) -> None:
+        self.held.append((kwargs["FunctionName"], kwargs["ReservedConcurrentExecutions"]))
+
+    def get_function_configuration(self, FunctionName: str) -> dict[str, int]:  # noqa: N803
+        return {"Timeout": self.timeout}
+
+
+WORKER = state(
+    ("aws_instance", "worker", "i-1", {}),
+    ("aws_lambda_function", "lifecycle", "relay-lifecycle", {"function_name": "relay-lifecycle"}),
+)
+
+
+def keep(ec2: FakeEc2, lam: FakeLambda) -> tuple[list[str], list[float]]:
+    said: list[str] = []
+    slept: list[float] = []
+    halt.keep_stopped(ec2, lam, WORKER, said.append, poll=0.1, sleep=slept.append)
+    return said, slept
+
+
+def test_the_lifecycle_function_is_held_at_zero_by_the_name_the_state_records() -> None:
+    lam = FakeLambda()
+    halt.hold_lifecycle(lam, WORKER)
+    assert lam.held == [("relay-lifecycle", 0)]
+    halt.hold_lifecycle(lam, state(("aws_instance", "worker", "i-1", {})))
+    assert len(lam.held) == 1
+
+
+def test_a_machine_that_stays_stopped_is_stopped_once_and_nothing_is_waited_for() -> None:
+    ec2 = FakeEc2(["running", "stopped"])
+    said, slept = keep(ec2, FakeLambda())
+    assert (ec2.stops, said, slept) == (1, [], [])
+
+
+def test_a_machine_that_is_already_stopped_is_left_alone() -> None:
+    ec2 = FakeEc2(["stopped"])
+    assert keep(ec2, FakeLambda()) == ([], [])
+    assert ec2.stops == 0
+
+
+def test_a_machine_that_is_stopping_is_waited_for_and_not_stopped_again() -> None:
+    ec2 = FakeEc2(["stopping", "stopped"])
+    keep(ec2, FakeLambda())
+    assert ec2.stops == 0
+
+
+def test_a_machine_that_is_pending_is_stopped() -> None:
+    ec2 = FakeEc2(["pending", "stopped"])
+    keep(ec2, FakeLambda())
+    assert ec2.stops == 1
+
+
+def test_a_machine_the_api_started_again_waits_out_the_functions_timeout_once() -> None:
+    ec2 = FakeEc2(["running", "running", "running", "stopped"])
+    said, slept = keep(ec2, FakeLambda(timeout=90))
+    assert slept == [90]
+    assert ec2.stops == 2
+    assert "started again while I was stopping it. I'm waiting 90 seconds" in said[0]
+
+
+def test_a_machine_that_keeps_starting_stops_the_run_and_says_so() -> None:
+    ec2 = FakeEc2(["running", "running", "running", "pending"])
+    with pytest.raises(CloudError, match="pending again after I stopped it twice"):
+        keep(ec2, FakeLambda())
+
+
+def test_a_wait_that_times_out_stops_the_run_and_says_what_stays_done() -> None:
+    ec2 = FakeEc2(["running"], never=True)
+    with pytest.raises(CloudError, match=r"still not stopped after 10 minutes\. Run me again\."):
+        keep(ec2, FakeLambda())
+
+
+def test_the_pool_keeps_its_sign_up_and_second_factor_when_the_protection_is_lifted(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    cognito = moto.client("cognito-idp")
+    made = cognito.create_user_pool(
+        PoolName="relay-owner",
+        DeletionProtection="ACTIVE",
+        MfaConfiguration="OPTIONAL",
+        AdminCreateUserConfig={"AllowAdminCreateUserOnly": True},
+        Policies={"PasswordPolicy": {"MinimumLength": 14}},
+    )["UserPool"]["Id"]
+    before = cognito.describe_user_pool(UserPoolId=made)["UserPool"]
+    assert before["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
+    held = state(("aws_cognito_user_pool", "main", made, {}))
+    protections.lift(moto.client("dynamodb"), cognito, held)
+    after = cognito.describe_user_pool(UserPoolId=made)["UserPool"]
+    assert after["DeletionProtection"] == "INACTIVE"
+    assert after["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
+    assert after["Policies"]["PasswordPolicy"]["MinimumLength"] == 14
+    cognito.delete_user_pool(UserPoolId=made)
+
+
+def test_the_call_that_sends_only_the_protection_opens_sign_up_which_is_why_it_is_not_used(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    cognito = moto.client("cognito-idp")
+    made = cognito.create_user_pool(
+        PoolName="relay-owner",
+        DeletionProtection="ACTIVE",
+        AdminCreateUserConfig={"AllowAdminCreateUserOnly": True},
+    )["UserPool"]["Id"]
+    cognito.update_user_pool(UserPoolId=made, DeletionProtection="INACTIVE")
+    after = cognito.describe_user_pool(UserPoolId=made)["UserPool"]
+    assert after["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is False
+
+
+def test_a_setting_that_will_not_go_back_stops_the_run_and_names_sign_up(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    real = moto.client("cognito-idp")
+    made = real.create_user_pool(
+        PoolName="relay-owner",
+        DeletionProtection="ACTIVE",
+        AdminCreateUserConfig={"AllowAdminCreateUserOnly": True},
+    )["UserPool"]["Id"]
+
+    class Forgetful:
+        """A pool that opens sign-up on every update, whatever it was sent."""
+
+        def describe_user_pool(self, **kwargs: Any) -> Any:
+            return real.describe_user_pool(**kwargs)
+
+        def update_user_pool(self, **kwargs: Any) -> Any:
+            kwargs["AdminCreateUserConfig"] = {"AllowAdminCreateUserOnly": False}
+            return real.update_user_pool(**kwargs)
+
+    with pytest.raises(CloudError, match="so anyone may now sign up to the login"):
+        protections.lift(
+            moto.client("dynamodb"), Forgetful(), state(("aws_cognito_user_pool", "main", made, {}))
+        )
+
+
+def test_one_session_keeps_the_credentials_it_began_with_and_a_fresh_one_reads_them_again(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    from relay_cloud.aws import Connection
+
+    moto, sandbox = world
+    one = Connection("stand-in", "us-west-2", StandIn(moto.endpoint), True)
+    many = Connection("stand-in", "us-west-2", StandIn(moto.endpoint))
+    assert one.client("sts").get_caller_identity()["Account"] == ACCOUNT
+    assert many.client("sts").get_caller_identity()["Account"] == ACCOUNT
+    keys = moto.client("sts").assume_role(
+        RoleArn="arn:aws:iam::210987654321:role/elsewhere", RoleSessionName="swap"
+    )["Credentials"]
+    sandbox.use_keys(keys["AccessKeyId"], keys["SecretAccessKey"], keys["SessionToken"])
+    assert one.client("sts").get_caller_identity()["Account"] == ACCOUNT
+    assert one.fresh("sts").get_caller_identity()["Account"] == "210987654321"
+    assert many.client("sts").get_caller_identity()["Account"] == "210987654321"

@@ -10,7 +10,7 @@ import json
 from collections.abc import Iterator
 
 import pytest
-from an_install import READ_ARGS, STATE_BUCKET, Installed, install
+from an_install import ARGS, READ_ARGS, STATE_BUCKET, Installed, install
 
 from aws_sandbox import REGION
 from relay_cloud import settings
@@ -293,3 +293,129 @@ def test_a_lock_left_by_a_killed_run_stops_it_before_anything_changes_and_names_
     finally:
         for found in s3.list_object_versions(Bucket=STATE_BUCKET, Prefix=key).get("Versions", []):
             s3.delete_object(Bucket=STATE_BUCKET, Key=key, VersionId=found["VersionId"])
+
+
+def extra(kind: str, resource: str, **attributes: object) -> str:
+    """A resource that someone added to the state, as the state text holds one."""
+    return json.dumps(
+        {
+            "mode": "managed",
+            "type": kind,
+            "name": resource,
+            "provider": 'provider["registry.opentofu.org/hashicorp/aws"]',
+            "instances": [
+                {"schema_version": 0, "attributes": attributes, "sensitive_attributes": []}
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("added", "said"),
+    [
+        (extra("aws_s3_bucket", "extra", id="mine-bucket"), "aws_s3_bucket.extra"),
+        (
+            extra("aws_dynamodb_table", "second", id="mine", name="mine"),
+            "aws_dynamodb_table.second",
+        ),
+        (extra("aws_vpc", "mine", id="vpc-0123456789abcdef0"), "aws_vpc.mine"),
+        (extra("aws_sns_topic", "mine", id="mine", name="mine"), "aws_sns_topic.mine"),
+        (
+            extra("aws_sns_topic", "second", id="x", name="relay-owner"),
+            "which this checkout's infra does not declare",
+        ),
+    ],
+)
+def test_something_added_to_the_state_is_named_and_nothing_is_deleted(
+    installed: Installed, added: str, said: str
+) -> None:
+    with installed.altered(
+        settings.STATE_KEY, '"resources":[', f'"resources":[{added},', once=True
+    ):
+        done = refused(installed, said)
+    assert "I changed nothing" in done.output
+
+
+def test_a_bucket_imported_at_a_declared_address_is_refused_by_its_name(
+    installed: Installed,
+) -> None:
+    inputs = next(r.id for r in installed.inventory().of("aws_s3_bucket") if r.index == "inputs")
+    with installed.altered(settings.STATE_KEY, inputs, "someone-elses-bucket"):
+        refused(installed, 'aws_s3_bucket.data["inputs"] as someone-elses-bucket')
+
+
+def test_a_marker_that_does_not_list_what_the_state_records_stops_the_run(
+    installed: Installed,
+) -> None:
+    s3 = installed.moto.client("s3")
+    marker = {
+        "started_at": "2026-12-01T00:00:00+00:00",
+        "account": ACCOUNT,
+        "region": REGION,
+        "name_prefix": "relay",
+        "things": [["aws_dynamodb_table", "relay-main"]],
+        "format": 1,
+    }
+    s3.put_object(Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY, Body=json.dumps(marker).encode())
+    try:
+        installed.moto.forget_calls()
+        done = run_without_terminal(installed.sandbox, [*READ_ARGS, *CONFIRM], command="down")
+        assert written(installed) == []
+    finally:
+        installed.drop_marker()
+    assert done.code == 1, done.output
+    assert "which was not there when this removal began on 2026-12-01" in done.output
+
+
+def test_up_refuses_while_a_removal_is_half_done_and_gives_the_command(
+    installed: Installed,
+) -> None:
+    s3 = installed.moto.client("s3")
+    s3.put_object(Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY, Body=b"{}")
+    try:
+        installed.moto.forget_calls()
+        done = run_without_terminal(installed.sandbox, ARGS, command="up")
+        assert written(installed) == []
+    finally:
+        installed.drop_marker()
+    assert done.code == 1, done.output
+    assert "A removal of this install is half done in account 123456789012" in done.output
+    assert "Run `uv run relay-cloud down` to finish it" in done.output
+    assert "I changed nothing" in done.output
+
+
+def test_a_profile_that_changes_after_the_number_is_typed_changes_nothing(
+    installed: Installed,
+) -> None:
+    installed.moto.forget_calls()
+    terminal = Terminal(installed.sandbox, READ_ARGS, command="down")
+    terminal.wait_for(f"Type the account number {ACCOUNT} to go ahead")
+    with installed.in_account(OTHER):
+        installed.moto.forget_calls()
+        terminal.send(ACCOUNT)
+        done = terminal.finish()
+        assert written(installed) == []
+    assert done.code == 1, done.output
+    assert f"The profile now answers as account {OTHER}" in done.output
+    assert "I changed nothing." in done.output
+
+
+def test_an_install_that_changes_while_the_screen_is_read_is_not_removed(
+    installed: Installed,
+) -> None:
+    serial = installed.state()["serial"]
+    installed.moto.forget_calls()
+    terminal = Terminal(installed.sandbox, READ_ARGS, command="down")
+    terminal.wait_for(f"Type the account number {ACCOUNT} to go ahead")
+    with installed.altered(
+        settings.STATE_KEY, f'"serial":{serial},', f'"serial":{serial + 1},', once=True
+    ):
+        installed.moto.forget_calls()
+        terminal.send(ACCOUNT)
+        done = terminal.finish()
+        assert written(installed) == []
+    assert done.code == 1, done.output
+    assert (
+        "The install changed while you were reading. I changed nothing. Run me again."
+        in done.output
+    )
