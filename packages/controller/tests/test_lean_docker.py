@@ -241,7 +241,7 @@ def test_a_trusted_theorem_with_a_dotted_name_part_is_an_image_fault_for_every_c
     assert found[0][1] == "the trusted file is not usable"
 
 
-def test_a_proof_that_overflows_the_checkers_stack_is_rejected_by_the_kernel_check_alone(
+def test_a_proof_too_deep_for_dockers_usual_stack_passes_on_every_host(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
     trusted = tmp_path / "Equal.lean"
@@ -251,12 +251,7 @@ def test_a_proof_that_overflows_the_checkers_stack_is_rejected_by_the_kernel_che
         "  have _ : (List.range 60000).length = 60000 := by decide +kernel\n"
         "  rfl\n"
     )
-    assert verdicts(runner, tmp_path, proof, trusted=trusted) == [
-        (P, ""),
-        (P, ""),
-        (P, ""),
-        (F, "kernel: rejected"),
-    ]
+    assert verdicts(runner, tmp_path, proof, trusted=trusted) == HONEST
 
 
 @pytest.mark.lean_mathlib

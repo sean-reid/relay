@@ -170,7 +170,7 @@ jobs:
   lean:
     needs: changes
     if: needs.changes.outputs.lean == 'true'
-    runs-on: ubuntu-24.04-arm # the worker is ARM, and a deep proof overflows the checker at another depth there
+    runs-on: ubuntu-24.04-arm # like the worker
     timeout-minutes: 20
     env:
       RELAY_LEAN_IMAGE_TESTS: "1"
