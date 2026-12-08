@@ -110,8 +110,8 @@ def render(record: Record) -> str:
     outputs = _rows({name: Reference(f"module.relay.{name}") for name in FINISH_OUTPUTS}, "    ")
     region = record.region
     return f"""# Apply this as usual, then run `uv run relay-cloud finish`.
-# An account and region hold one relay. The worker's data volume is protected from destroy
-# only while this module block exists.
+# An account and region hold one relay. The prevent_destroy guards on the worker's data volume
+# and the data buckets last only while this module block exists.
 
 # Use these two providers only if your stack has none for {region} and none for us-east-1.
 # provider "aws" {{
