@@ -443,6 +443,8 @@
   "scripts/tests/test_ci_cloud_groups.py": 0.0,
   "scripts/tests/test_ci_container_shards.py": 6.8,
   "scripts/tests/test_ci_endpoint_lists.py": 11.7,
+  "scripts/tests/test_ci_shards.py": 1.5,
+  "scripts/tests/test_ci_test_shards.py": 20.5,
   "scripts/tests/test_conftest_sigint.py": 0.1,
   "scripts/tests/test_deploy_api.py": 2.8,
   "scripts/tests/test_deploy_changes.py": 0.1,

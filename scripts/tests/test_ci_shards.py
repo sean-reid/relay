@@ -102,3 +102,9 @@ def test_pytest_refuses_a_shard_it_cannot_read(tmp_path: Path) -> None:
     done = run_shard(tmp_path, "none:3/2")
     assert done.returncode != 0
     assert "--shard wants NAME:K/N" in done.stdout + done.stderr
+
+
+def test_files_recorded_at_zero_seconds_still_spread_over_the_shards() -> None:
+    files = [f"t/test_{n}.py" for n in range(8)]
+    shards = ci_shards.split(files, dict.fromkeys(files, 0.0), 4)
+    assert [len(shard) for shard in shards] == [2, 2, 2, 2]
