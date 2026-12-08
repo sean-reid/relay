@@ -130,8 +130,9 @@ def test_the_keys_stay_when_the_stack_left_parameters_of_its_own(
     assert found.foreign == ["/relay/config/table_name"]
     assert found.kept == [down_params.SECRETS[0]]
     assert down_params.SECRETS[0] in names(ssm)
-    assert "aws ssm delete-parameters --names /relay/config/table_name" in found.refusal()
-    assert "The keys that stay because of them: /relay/secrets/provider-api-key." in (
+    assert "did not make: /relay/config/table_name." in found.refusal()
+    assert "If another relay install in this account uses them, leave them" in found.refusal()
+    assert "I also kept these keys, which go with them: /relay/secrets/provider-api-key." in (
         found.refusal()
     )
 
@@ -477,8 +478,8 @@ def test_parameters_the_stack_left_end_the_run_with_what_is_the_installs_done_an
 
     assert finish(target, held, lambda step: None) is False
     shown = capsys.readouterr().out
-    assert "aws ssm delete-parameters --names /relay/config/table_name" in shown
-    assert "The keys that stay because of them: /relay/secrets/provider-api-key." in shown
+    assert "If nothing uses them, delete them in Parameter Store" in shown
+    assert "I also kept these keys, which go with them: /relay/secrets/provider-api-key." in shown
     assert not target.root.exists()
     assert names(ssm) == {"/relay/config/table_name", down_params.SECRETS[0]}
     assert removal.read_held(s3, "state", ACCOUNT) is not None

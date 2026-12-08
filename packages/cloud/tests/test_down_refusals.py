@@ -458,7 +458,7 @@ def test_a_removal_with_an_empty_state_leaves_the_keys_of_another_install_alone(
             s3.delete_object(Bucket=name, Key=found["Key"], VersionId=found["VersionId"])
         s3.delete_bucket(Bucket=name)
     assert done.code == 1, done.output
-    assert "this removal did not make them" in done.output
+    assert "that this removal did not make: " in done.output
     assert set(written) == {("PUT", "removing.json")}
     assert taken
     assert set(down_params.names(installed.moto.client("ssm"))) >= {

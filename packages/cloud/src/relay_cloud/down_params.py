@@ -49,15 +49,19 @@ class Removed:
     kept: list[str]
 
     def refusal(self) -> str:
-        """What the owner does when parameters of the stack remain: they delete those, and a
-        rerun removes the keys and finishes."""
-        listed = " ".join(self.foreign)
-        stay = f" The keys that stay because of them: {', '.join(self.kept)}." if self.kept else ""
+        """What the owner decides when parameters of the stack remain. They may be another
+        install's, which would stop working without them."""
+        stay = (
+            f" I also kept these keys, which go with them: {', '.join(self.kept)}."
+            if self.kept
+            else ""
+        )
         return (
-            f"Parameters under {' and '.join(STACK_PATHS)} remain, and this removal did not make "
-            f"them: {', '.join(self.foreign)}.{stay} Delete them with `aws ssm delete-parameters "
-            f"--names {listed}` and run `uv run relay-cloud down` again, which then removes the "
-            "keys and finishes. I kept the state bucket and the marker."
+            f"There are still parameters that this removal did not make: {', '.join(self.foreign)}."
+            f"{stay} If another relay install in this account uses them, leave them: this "
+            "install's own resources are gone, and the state bucket I kept costs next to "
+            "nothing. If nothing uses them, delete them in Parameter Store and run `uv run "
+            "relay-cloud down` again, which then removes the keys and the state bucket."
         )
 
 
