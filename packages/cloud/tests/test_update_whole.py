@@ -770,20 +770,22 @@ def test_a_rollback_that_fails_prints_the_command_that_does_it_by_hand(
     rewind(installed)
     moto = installed.moto
     installed.health.status = 500
+    terminal = Terminal(installed.sandbox, ARGS, command="update")
+    terminal.wait_for("Type yes to go ahead")
     installed.health.on_ask = lambda: moto.deny("lambda:UpdateAlias")
-    try:
-        done = update(installed)
-    finally:
-        installed.health.on_ask = None
-        installed.health.status = 200
-        moto.allow("lambda:UpdateAlias")
+    terminal.send("yes")
+    done = terminal.finish()
+    installed.health.on_ask = None
+    installed.health.status = 200
+    moto.allow("lambda:UpdateAlias")
     out = done.output.replace("\r", "")
     assert done.code == 1, out[-3000:]
+    assert "could not be moved back" in out
+    assert f"I couldn't move {LIFECYCLE} back to version {installed.old[LIFECYCLE]}" in out
     assert (
-        f"I couldn't move {LIFECYCLE} back to version {installed.old[LIFECYCLE]}" in out
-        or "could not be moved back" in out
-    )
-    assert "aws lambda update-alias --function-name" in out
+        f"aws lambda update-alias --function-name {LIFECYCLE} --name live --function-version "
+        f"{installed.old[LIFECYCLE]}"
+    ) in out
     again = update(installed)
     assert again.code == 0, again.output[-3000:]
     settled(installed, dict.fromkeys(ORDER, True))
@@ -803,7 +805,9 @@ def test_a_damaged_commit_file_is_replaced_by_update_and_by_up(installed: Instal
     again = run_with_yes(installed.sandbox, UP_ARGS)
     assert again.code == 0, again.output[-3000:]
     assert "settings/commits.json was damaged, so I replaced it with a new one." in again.output
-    assert record(moto, API) == installed.head
+    body = s3.get_object(Bucket=STATE_BUCKET, Key="settings/commits.json")["Body"].read()
+    known = {e["sha"]: e["commit"] for e in json.loads(body)["entries"]}
+    assert known[installed.new[API]] == installed.head
     assert update(installed).code == 0
 
 
