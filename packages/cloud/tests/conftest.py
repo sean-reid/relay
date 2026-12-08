@@ -126,6 +126,9 @@ def standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) ->
     build, answers the key's hidden prompt, and starts every program through a shim that records
     its environment. Runs after it reuse the build."""
     require_programs()
+    shared_build = os.environ.get("RELAY_TEST_SHARED_BUILD") == "1"
+    if shared_build:
+        build_once()
     stand_in_server.reset()
     iam = stand_in_server.client("iam")
     iam.create_user(UserName="owner")
@@ -134,6 +137,8 @@ def standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) ->
     sandbox = make_sandbox(home, stand_in_server.endpoint)
     sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
     sandbox.env["RELAY_TEST_BEAT_POLL"] = "1"
+    if shared_build:
+        sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
     records = tmp_path_factory.mktemp("records") / "first"
     shims = _shims(tmp_path_factory.mktemp("shims") / "bin", records)
     plain = sandbox.env["PATH"]
@@ -144,6 +149,8 @@ def standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) ->
     terminal.send(PROVIDER_KEY)
     terminal.wait_for("Type yes to go ahead")
     screen = terminal.output
+    if os.environ.get("RELAY_TEST_BUILT_FLAG"):
+        Path(os.environ["RELAY_TEST_BUILT_FLAG"]).touch()
     ssm = stand_in_server.client("ssm")
     with pytest.raises(ssm.exceptions.ParameterNotFound):
         ssm.get_parameter(Name=KEY_PARAMETER, WithDecryption=True)

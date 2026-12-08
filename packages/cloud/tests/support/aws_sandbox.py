@@ -76,7 +76,8 @@ def make_sandbox(home: Path, endpoint: str) -> Sandbox:
     config = home / ".aws" / "config"
     config.write_text(f"[profile {PROFILE}]\nregion = {REGION}\n")
     shared = SHARED
-    for name in ("plugins", "npm", "uv"):
+    plugins = os.environ.get("RELAY_TEST_PLUGINS", "plugins")
+    for name in (plugins, "npm", "uv"):
         (shared / name).mkdir(parents=True, exist_ok=True)
     env = {
         "PATH": os.environ["PATH"],
@@ -85,7 +86,7 @@ def make_sandbox(home: Path, endpoint: str) -> Sandbox:
         "AWS_SHARED_CREDENTIALS_FILE": str(home / ".aws" / "credentials"),
         "AWS_PROFILE": PROFILE,
         "AWS_EC2_METADATA_DISABLED": "true",
-        "TF_PLUGIN_CACHE_DIR": str(shared / "plugins"),
+        "TF_PLUGIN_CACHE_DIR": str(shared / plugins),
         "NPM_CONFIG_CACHE": str(shared / "npm"),
         "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR", str(shared / "uv")),
         "LANG": "C.UTF-8",

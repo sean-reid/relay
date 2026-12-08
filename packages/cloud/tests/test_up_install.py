@@ -4,6 +4,7 @@ The session's one real install is made once, and each test starts from it as it 
 
 import dataclasses
 import json
+import os
 import stat
 import subprocess
 import zipfile
@@ -267,7 +268,9 @@ def test_no_program_the_first_install_started_saw_the_key_and_an_apply_was_among
 ) -> None:
     seen = sorted(standard.records.iterdir())
     names = {path.name.split(".")[0] for path in seen}
-    assert names >= {"git", "tofu", "node", "npm", "uv", "zip"}, names
+    built_here = os.environ.get("RELAY_TEST_SHARED_BUILD") != "1"
+    needed = {"git", "tofu", "node", "npm", "uv", "zip"} if built_here else {"git", "tofu"}
+    assert names >= needed, names
     assert len(seen) > 10
     applies = [p for p in seen if p.name.startswith("tofu.") and "ARGS: apply" in p.read_text()]
     assert len(applies) >= 2, "the bucket's apply and the platform's apply were not both seen"

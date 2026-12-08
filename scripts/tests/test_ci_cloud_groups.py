@@ -30,7 +30,10 @@ def pinned() -> str:
 
 def files(version: str) -> list[str]:
     return sorted(
-        path for entry in entries() if entry["tofu"] == version for path in entry["paths"].split()
+        path
+        for entry in entries()
+        if entry["tofu"] == version
+        for path in re.split(r"[\s,]+", entry["paths"])
     )
 
 
@@ -60,8 +63,8 @@ def test_a_group_name_is_used_once_for_each_opentofu() -> None:
 
 def test_the_cloud_job_runs_the_files_of_its_group_and_nothing_else() -> None:
     commands = [step["run"] for step in job()["steps"] if "run" in step]
-    assert "uv run pytest -q -rs --durations=15 -m tofu ${{ matrix.paths }}" in commands
+    assert "python3 scripts/ci_cloud_tests.py --parallel 3 ${{ matrix.paths }}" in commands
 
 
 def test_the_cloud_job_cannot_hang_for_hours() -> None:
-    assert job()["timeout-minutes"] <= 15
+    assert job()["timeout-minutes"] <= 12
