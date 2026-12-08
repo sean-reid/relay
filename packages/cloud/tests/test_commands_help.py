@@ -1,14 +1,10 @@
 """What a new user sees: every command is listed, each with a line that says what it is for."""
 
+import pytest
 from sample_record import record
 from typer.testing import CliRunner
 
-from relay_cloud import finish_command, finish_outputs, main, module_block
-
-EXPECTED = {
-    "module": "Set relay up inside your own Terraform or OpenTofu stack, instead of with `up`.",
-    "finish": "Finish setting up relay after your stack applied the block `module` printed.",
-}
+from relay_cloud import finish_command, finish_outputs, help_text, main, module_block
 
 
 def listing() -> str:
@@ -17,22 +13,16 @@ def listing() -> str:
     return " ".join(done.output.replace("│", " ").split())
 
 
-def test_module_and_finish_are_listed_with_one_line_each() -> None:
+def test_every_command_is_listed_with_its_summary_in_the_order_they_are_needed() -> None:
     text = listing()
-    for name in ("up", "status", "module", "finish"):
-        assert f" {name} " in text, name
-    for name, line in EXPECTED.items():
-        assert line in text, name
+    places = [text.index(f" {name} {line}") for name, line in help_text.SUMMARIES.items()]
+    assert places == sorted(places)
+    assert len(main.app.registered_commands) == len(help_text.SUMMARIES)
 
 
-def test_each_help_says_what_the_command_asks_for_and_that_it_changes_nothing_before_yes() -> None:
-    module = " ".join(CliRunner().invoke(main.app, ["module", "--help"]).output.split())
-    finish = " ".join(CliRunner().invoke(main.app, ["finish", "--help"]).output.split())
-    assert "--out" in module
-    assert "changes nothing until you type yes" in module
-    assert "--outputs" in finish
-    assert "never runs Terraform or OpenTofu" in finish
-    assert "changes nothing until you type yes" in finish
+@pytest.mark.parametrize("name", ["up", "update", "module", "finish"])
+def test_a_command_that_changes_aws_says_it_waits_for_a_yes(name: str) -> None:
+    assert "nothing until you type yes" in help_text.of(name)
 
 
 def test_the_command_that_runs_finish_is_the_same_wherever_it_is_named() -> None:

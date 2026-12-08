@@ -15,6 +15,10 @@ from relay_cloud.errors import CloudError
 PARAMETER = "/relay/secrets/provider-api-key"
 SHAPE = re.compile(r"^[\x21-\x7e]{20,512}$")
 VARIABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ADVICE = (
+    "Make a new API key just for relay, and give it a monthly limit at the provider. You can "
+    "then revoke it without touching anything else."
+)
 PROBLEM = "20 to 512 printable characters with no spaces"
 
 
@@ -72,6 +76,7 @@ def _prompt() -> Secret:
             "I need the model provider's API key. Name an environment variable that holds it "
             "with --provider-key-env, or run me in a terminal and I'll ask."
         )
+    prompts.say(ADVICE)
     while True:
         value = getpass.getpass("Model provider API key (hidden): ").strip()
         if SHAPE.match(value):
