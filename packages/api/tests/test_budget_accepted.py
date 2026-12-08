@@ -22,7 +22,13 @@ from relay_store import evidence_digest
 from relay_store.backend import Backend
 from relay_store.calls import watch
 from relay_store.evidence import reading
-from relay_store.evidence_digest import PARTITION, DynamoDigests, Stamped, encode
+from relay_store.evidence_digest import (
+    PARTITION,
+    DigestedEvidence,
+    DynamoDigests,
+    Stamped,
+    encode,
+)
 from relay_store.metering import Meter, Shown
 
 pytestmark = pytest.mark.docker
@@ -214,7 +220,7 @@ def unflag(cloud: Backend) -> None:
         put_item(cloud, sort_key, json.dumps(document, separators=(",", ":")))
 
 
-def test_the_first_request_after_a_release_costs_what_it_did_before(
+def test_the_first_request_after_a_release_costs_at_most_twice_what_it_did_before(
     cloud: Backend, idp: FakeIdp
 ) -> None:
     watch(cloud.records.client, "dynamodb")  # type: ignore[attr-defined]
@@ -238,7 +244,7 @@ def test_the_first_request_after_a_release_costs_what_it_did_before(
                 break
         before = timed(lines, old, idp)
     print(f"\nafter a release: {later}; before: {before['ddb_calls']}")
-    assert first["ddb_calls"] <= before["ddb_calls"] + 2 + 50
+    assert first["ddb_calls"] <= 2 * before["ddb_calls"]
     assert later[-1] <= 4
     assert all(flag is not None for key, flag in flags(cloud).items() if key[0][:6] != "stray-")
 
@@ -362,8 +368,12 @@ def test_an_old_reader_refuses_a_document_with_flags_and_reads_one_without() -> 
         Old.model_validate_json(with_flag)
 
 
+@pytest.mark.parametrize("by_save", [False, True])
 def test_a_chunk_another_request_wrote_meanwhile_is_not_overwritten(
-    cloud: Backend, pair: Callable[[str], tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+    cloud: Backend,
+    pair: Callable[[str], tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    by_save: bool,
 ) -> None:
     run = seed(cloud, 3)[1]
     pair("/budget")
@@ -373,15 +383,54 @@ def test_a_chunk_another_request_wrote_meanwhile_is_not_overwritten(
     theirs["e"] = theirs["e"][:-1]
     text = json.dumps(theirs, separators=(",", ":"))
     real = evidence_digest._flagged
+    assert cloud.digested is not None
+    digests = cloud.digested.digests
 
     def raced(item: Any, found: Mapping[tuple[str, str], bool]) -> str | None:
         made = real(item, found)
-        put_item(cloud, key, text)
+        if by_save:
+            digests.save(run, [text], set())
+        else:
+            put_item(cloud, key, text)
         return made
 
     monkeypatch.setattr(evidence_digest, "_flagged", raced)
     pair("/budget")
     assert stored(cloud)[key]["digest"]["S"] == text
+
+
+def test_an_item_with_no_digest_entry_causes_no_filing(
+    cloud: Backend, idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = seed(cloud, 3)[1]
+    task = make_task(cloud.records, run, "huge")
+    make_attempt(cloud.records, task, 1)
+    huge = evidence(run, "huge", 1, settled="0.5").model_copy(update={"ledger_nanos": 2**63})
+    keep(cloud, huge)
+    asked: list[Mapping[str, Mapping[tuple[str, str], bool]]] = []
+    real = DigestedEvidence.file_flags
+
+    def counting(
+        self: DigestedEvidence, flags: Mapping[str, Mapping[tuple[str, str], bool]]
+    ) -> None:
+        asked.append(flags)
+        real(self, flags)
+
+    monkeypatch.setattr(DigestedEvidence, "file_flags", counting)
+    lines: list[str] = []
+    with (
+        serve(make_app(cloud, idp, request_seconds=600, log_line=lines.append)) as url,
+        serve(
+            make_app(cloud, idp, request_seconds=600, log_line=lines.append, digests=False)
+        ) as old,
+    ):
+        for _ in range(3):
+            body = _get(url, idp, "/budget")
+        assert body == _get(old, idp, "/budget")
+        assert json.loads(body)["attempts"] > 48
+        asked.clear()
+        _get(url, idp, "/budget")
+    assert asked == []
 
 
 def test_an_unreadable_digest_costs_no_more_calls_than_reading_every_attempt(

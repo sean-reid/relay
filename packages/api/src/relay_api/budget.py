@@ -38,6 +38,7 @@ class Spend(NamedTuple):
     ledger_nanos: int
     held_nanos: int
     accepted: bool | None = None
+    from_digest: bool = False
 
 
 class _Sum:
@@ -88,6 +89,7 @@ def counted(stores: Services, month: str, now: str) -> tuple[list[Spend], int]:
                             found.meter.ledger or 0,
                             found.meter.held or 0,
                             found.accepted,
+                            True,
                         )
                     )
                 continue
@@ -131,8 +133,8 @@ def _accepted(stores: Services, items: list[Spend]) -> int:
     state any more is filed in the digests."""
     unknown = [item for item in items if item.accepted is None]
     states = _recorded(stores, unknown)
-    if stores.digested is not None and unknown:
-        _file(stores.digested, unknown, states)
+    if stores.digested is not None and any(item.from_digest for item in unknown):
+        _file(stores.digested, [item for item in unknown if item.from_digest], states)
     return sum(item.accepted is True for item in items) + sum(
         states.get((item.run_id, item.task_id, item.attempt_id)) is AttemptState.ACCEPTED
         for item in unknown

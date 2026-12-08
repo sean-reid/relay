@@ -3,6 +3,7 @@ readers it stands in for."""
 
 import json
 import random
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -10,12 +11,15 @@ import pytest
 from pydantic import ValidationError
 
 from relay_domain.evidence import Evidence
+from relay_store import evidence_digest
 from relay_store.dynamo_items import ITEM_LIMIT
 from relay_store.evidence import PROVISIONAL_DETAIL, UNAVAILABLE, Found
 from relay_store.evidence_digest import (
     CHUNK_BYTES,
     VERSION,
+    DigestedEvidence,
     Document,
+    DynamoDigests,
     Loaded,
     Stamped,
     _Filing,
@@ -220,3 +224,49 @@ def test_only_a_run_with_no_objects_left_is_dropped(unreadable: str, dropped: se
     filing.finish()
     filing.settle()
     assert saves.runs == {run: [] for run in dropped}
+
+
+class Slow:
+    """A table client whose every read takes `seconds`, counting the reads."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.reads = 0
+
+    def query(self, **_: Any) -> dict[str, Any]:
+        self.reads += 1
+        time.sleep(self.seconds)
+        return {"Items": []}
+
+
+def test_a_flagging_job_that_runs_out_of_time_ends_at_its_next_step() -> None:
+    client = Slow(0.1)
+    digests = DynamoDigests("table", client)  # type: ignore[arg-type]
+    flags = {f"run-{number}": {("t", "a"): True} for number in range(20)}
+    with pytest.raises(TimeoutError):
+        digests.flag(flags, time.monotonic() + 0.25)
+    assert 2 <= client.reads <= 4
+
+
+def test_flagging_does_not_start_when_the_time_is_already_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Slow(0.0)
+    evidence = DigestedEvidence(None, DynamoDigests("table", client))  # type: ignore[arg-type]
+    monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.0)
+    evidence.file_flags({"run-a": {("t", "a"): True}})
+    time.sleep(0.2)
+    assert client.reads == 0
+
+
+def test_a_timed_out_flagging_job_stops_reading_in_its_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Slow(0.1)
+    evidence = DigestedEvidence(None, DynamoDigests("table", client))  # type: ignore[arg-type]
+    monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.25)
+    evidence.file_flags({f"run-{number}": {("t", "a"): True} for number in range(20)})
+    seen = client.reads
+    time.sleep(0.6)
+    assert client.reads <= seen + 1
+    assert client.reads < 20

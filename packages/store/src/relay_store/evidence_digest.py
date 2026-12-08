@@ -71,7 +71,7 @@ def _version() -> str:
 
 # Raise FORMAT, and record the results in tests/support/meter_results.json again, when a change
 # alters what `meter_of` returns for an object; a change to a schema alone changes the hash.
-# `x` is left out of the hash so digests filed without it stay readable; raise FORMAT when what it means changes.
+# `x` is left out of the hash: this release reads digests filed without it, and an older one reads a document with it as unreadable. Raise FORMAT when what it means changes.
 VERSION = _version()
 
 
@@ -207,25 +207,27 @@ class DynamoDigests:
             self.client.delete_item(TableName=self.table, Key=key)
 
     def flag(self, flags: Mapping[str, Mapping[tuple[str, str], bool]], until: float) -> None:
-        for item in self._items(None):
-            run = item["sk"]["S"].partition("#")[0]
-            text = _flagged(item, flags[run]) if run in flags else None
-            if text is None:
-                continue
+        for run in sorted(flags):
             if time.monotonic() >= until:
                 raise TimeoutError
-            put: Item = {"pk": item["pk"], "sk": item["sk"], "digest": s(text)}
-            require_fits(put)
-            try:
-                self.client.put_item(
-                    TableName=self.table,
-                    Item=put,
-                    ConditionExpression="#d = :old",
-                    ExpressionAttributeNames={"#d": "digest"},
-                    ExpressionAttributeValues={":old": item["digest"]},
-                )
-            except self.client.exceptions.ConditionalCheckFailedException:
-                continue
+            for item in self._items(run):
+                text = _flagged(item, flags[run])
+                if text is None:
+                    continue
+                if time.monotonic() >= until:
+                    raise TimeoutError
+                put: Item = {"pk": item["pk"], "sk": item["sk"], "digest": s(text)}
+                require_fits(put)
+                try:
+                    self.client.put_item(
+                        TableName=self.table,
+                        Item=put,
+                        ConditionExpression="#d = :old",
+                        ExpressionAttributeNames={"#d": "digest"},
+                        ExpressionAttributeValues={":old": item["digest"]},
+                    )
+                except self.client.exceptions.ConditionalCheckFailedException:
+                    continue
 
 
 def _flagged(item: Item, flags: Mapping[tuple[str, str], bool]) -> str | None:
@@ -267,6 +269,8 @@ class DigestedEvidence:
         """File what the attempt records say of attempts that can no longer change state: `flags`
         by run, then task and attempt id. It is bounded by WRITE_SECONDS and never raises."""
         until = clip(time.monotonic() + WRITE_SECONDS)
+        if not flags or time.monotonic() >= until:
+            return
         job = _WRITERS.submit(contextvars.copy_context().run, self.digests.flag, flags, until)
         try:
             job.result(timeout=max(0.0, until - time.monotonic()))
