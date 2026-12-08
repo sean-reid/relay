@@ -184,6 +184,6 @@ def update_command(
 ) -> None:
     """Bring an install to this checkout's commit.
 
-    It moves the functions, the dashboard and the worker's release to that one commit. It shows every change and asks first: nothing changes until you type yes at a terminal. It refuses while the worker machine is awake, and it never starts or stops it. A function that fails its check after it moves is put back. If it stops, run it again and it carries on. It won't go back to an older commit unless you pass --allow-older. The commit must be on the public repository's main.
+    It brings the infrastructure, the functions, the dashboard and the worker's release to that one commit. It shows every change and asks first: nothing changes until you type yes at a terminal. It refuses while the worker machine is awake, and it never starts or stops it. A function that fails its check after it moves is put back. If it stops, run it again and it carries on. It won't go back to an older commit unless you pass --allow-older. The commit must be on the public repository's main.
     """
     raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older)))
