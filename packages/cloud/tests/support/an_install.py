@@ -4,15 +4,19 @@ import dataclasses
 import json
 import shutil
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from api_stand_in import BEARER
+from botocore.exceptions import ClientError
 
 from aws_sandbox import REGION, Sandbox, make_sandbox
 from relay_cli.auth import Tokens
 from relay_cli.tokenstore import FileStore
 from relay_cloud import bucket, settings
+from relay_cloud.inventory import Inventory, parse
 from stand_in_world import ACCOUNT, Moto, Result, require_programs, run_with_yes
 
 ARGS = [
@@ -41,6 +45,10 @@ class Installed:
         body = self.moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=settings.STATE_KEY)
         return dict(json.loads(body["Body"].read()))
 
+    def inventory(self) -> Inventory:
+        body = self.moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=settings.STATE_KEY)
+        return parse(body["Body"].read().decode())
+
     def put_state(self, text: str) -> None:
         self.moto.client("s3").put_object(Bucket=STATE_BUCKET, Key=settings.STATE_KEY, Body=text)
 
@@ -65,6 +73,40 @@ class Installed:
         )
         FileStore(self.sandbox.home / ".relay" / "auth").set(client, tokens.dump())
 
+    @contextmanager
+    def altered(self, key: str, change: str, to: str, *, once: bool = False) -> Iterator[None]:
+        """An object in the state bucket with `change` replaced by `to`, everywhere or with `once`
+        in the first place only, put back afterwards."""
+        s3 = self.moto.client("s3")
+        original = s3.get_object(Bucket=STATE_BUCKET, Key=key)["Body"].read().decode()
+        assert change in original, f"{change!r} is not in {key}"
+        s3.put_object(
+            Bucket=STATE_BUCKET, Key=key, Body=original.replace(change, to, 1 if once else -1)
+        )
+        try:
+            yield
+        finally:
+            s3.put_object(Bucket=STATE_BUCKET, Key=key, Body=original)
+
+    @contextmanager
+    def in_account(self, account: str) -> Iterator[None]:
+        """The profile answers as a role in another account, with the role made there."""
+        keys = self.moto.client("sts").assume_role(
+            RoleArn=f"arn:aws:iam::{account}:role/elsewhere", RoleSessionName="swap"
+        )["Credentials"]
+        self.moto.client(
+            "iam",
+            key=keys["AccessKeyId"],
+            secret=keys["SecretAccessKey"],
+            aws_session_token=keys["SessionToken"],
+        ).create_role(RoleName="elsewhere", AssumeRolePolicyDocument="{}")
+        owner = self.sandbox.credentials.read_text()
+        self.sandbox.use_keys(keys["AccessKeyId"], keys["SecretAccessKey"], keys["SessionToken"])
+        try:
+            yield
+        finally:
+            self.sandbox.credentials.write_text(owner)
+
     def make_state_bucket(self, prefix: str, region: str = REGION) -> str:
         """A bucket with the derived name for the prefix, as safe as `up` makes one: versioned,
         encrypted and private. `region` may be one the name was not derived for."""
@@ -85,6 +127,61 @@ class Installed:
             Bucket=name, PublicAccessBlockConfiguration=dict.fromkeys(bucket.PUBLIC_BLOCK, True)
         )
         return name
+
+    def table_protected(self) -> bool | None:
+        name = self.inventory().attribute("aws_dynamodb_table", "main", "name")
+        try:
+            found = self.moto.client("dynamodb").describe_table(TableName=name)["Table"]
+        except ClientError:
+            return None
+        return bool(found["DeletionProtectionEnabled"])
+
+    def pool_protection(self) -> str | None:
+        pool = self.inventory().one("aws_cognito_user_pool", "main")
+        assert pool is not None
+        try:
+            found = self.moto.client("cognito-idp").describe_user_pool(UserPoolId=pool.id)
+        except ClientError:
+            return None
+        return str(found["UserPool"].get("DeletionProtection"))
+
+    def rule_state(self) -> str | None:
+        rule = self.inventory().one("aws_cloudwatch_event_rule", "lifecycle")
+        assert rule is not None
+        try:
+            found = self.moto.client("events").describe_rule(Name=rule.attributes["name"])
+        except ClientError:
+            return None
+        return str(found["State"])
+
+    def machine_state(self) -> str | None:
+        machine = self.inventory().one("aws_instance", "worker")
+        assert machine is not None
+        try:
+            found = self.moto.client("ec2").describe_instances(InstanceIds=[machine.id])
+        except ClientError:
+            return None
+        return str(found["Reservations"][0]["Instances"][0]["State"]["Name"])
+
+    def marker_versions(self) -> int:
+        found = self.moto.client("s3").list_object_versions(
+            Bucket=STATE_BUCKET, Prefix=settings.REMOVING_KEY
+        )
+        return len(found.get("Versions", []))
+
+    def drop_marker(self) -> None:
+        """Takes every version of the removal marker out of the state bucket."""
+        s3 = self.moto.client("s3")
+        found = s3.list_object_versions(Bucket=STATE_BUCKET, Prefix=settings.REMOVING_KEY)
+        for item in (*found.get("Versions", []), *found.get("DeleteMarkers", [])):
+            s3.delete_object(Bucket=STATE_BUCKET, Key=item["Key"], VersionId=item["VersionId"])
+
+    def intact(self) -> None:
+        """Nothing of the install has been touched: no marker, the schedule on, the worker up,
+        both protections on."""
+        assert self.marker_versions() == 0
+        assert (self.rule_state(), self.machine_state()) == ("ENABLED", "running")
+        assert (self.table_protected(), self.pool_protection()) == (True, "ACTIVE")
 
     def sign_out(self) -> None:
         shutil.rmtree(self.sandbox.home / ".relay" / "auth", ignore_errors=True)

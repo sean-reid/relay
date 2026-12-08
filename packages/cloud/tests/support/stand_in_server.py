@@ -26,6 +26,9 @@ from moto.awslambda.models import LambdaFunction
 from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
+from moto.cognitoidp.exceptions import InvalidParameterException
+from moto.cognitoidp.models import CognitoIdpBackend
+from moto.cognitoidp.responses import CognitoIdpResponse
 from moto.core.exceptions import JsonRESTError
 from moto.core.responses import ActionResult, EmptyResult
 from moto.core.utils import utcnow
@@ -184,6 +187,33 @@ def list_subscriptions_by_topic(self: SNSResponse) -> ActionResult:
 ServiceQuotasResponse.get_service_quota = get_service_quota
 ServiceQuotasResponse.get_aws_default_service_quota = get_aws_default_service_quota
 
+
+_delete_user_pool = CognitoIdpBackend.delete_user_pool
+
+
+def delete_user_pool_unless_protected(self: CognitoIdpBackend, user_pool_id: str) -> None:
+    """moto stores a pool's DeletionProtection and ignores it; AWS refuses to delete a pool that
+    has it ACTIVE, until an update sets it INACTIVE."""
+    pool = self.describe_user_pool(user_pool_id)
+    if pool.extended_config.get("DeletionProtection") == "ACTIVE":
+        raise InvalidParameterException(
+            "User pool cannot be deleted while deletion protection is active."
+        )
+    _delete_user_pool(self, user_pool_id)
+
+
+CognitoIdpBackend.delete_user_pool = delete_user_pool_unless_protected
+
+
+def delete_resource_server(self: CognitoIdpResponse) -> EmptyResult:
+    """moto can make and read a pool's resource servers and answers a delete with a server error."""
+    pool_id, identifier = self._get_param("UserPoolId"), self._get_param("Identifier")
+    self.backend.describe_resource_server(pool_id, identifier)
+    del self.backend.describe_user_pool(pool_id).resource_servers[identifier]
+    return EmptyResult()
+
+
+CognitoIdpResponse.delete_resource_server = delete_resource_server
 
 _BUDGET_TAGS: dict[str, dict[str, str]] = {}
 _create_budget = BudgetsResponse.create_budget
@@ -386,6 +416,7 @@ S3Backend.put_bucket_policy = _put_policy_over_http
 S3Backend.get_bucket_policy = _read_policy_as_sent
 CONTROL = os.environ.get("STAND_IN_CONTROL_DIR")
 HOLD_SECONDS = 300
+SMITHY = re.compile(r"^/service/[^/]+/operation/([A-Za-z]+)$")
 _SCOPE = re.compile(r"Credential=[^/]+/[^/]+/[^/]+/([^/]+)/")
 _dispatch = DomainDispatcherApplication.__call__
 
@@ -409,6 +440,9 @@ REST_ACTIONS = (
 
 def _rest_action(service: str, environ: dict[str, Any]) -> str:
     method, path = environ.get("REQUEST_METHOD", ""), environ.get("PATH_INFO", "")
+    named = SMITHY.match(path)
+    if named:
+        return f"{service}:{named.group(1)}"
     query = environ.get("QUERY_STRING", "")
     for name, verb, pattern, needs, action in REST_ACTIONS:
         if service == name and method == verb and pattern.match(path) and needs in query:
