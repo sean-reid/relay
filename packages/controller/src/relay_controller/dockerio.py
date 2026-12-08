@@ -4,6 +4,8 @@ import hashlib
 import re
 import shlex
 import subprocess
+import time
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 
@@ -14,6 +16,9 @@ COPY = re.compile(r"^\s*COPY\s+(.+)$", re.MULTILINE)
 BUILD_TIMEOUT_SECONDS = 1800
 PROBE_SECONDS = 10
 AVAILABLE_SECONDS = 30
+INTERRUPTED = 130
+SETTLE_SECONDS = 2.0
+SETTLE_STEP = 0.2
 UNREACHABLE = re.compile(r"Cannot connect to the Docker daemon|failed to connect to the docker API")
 
 
@@ -27,11 +32,16 @@ class Daemon(Enum):
 
 class SandboxError(Exception):
     """Docker itself failed: the candidate is not at fault. `daemon` is what a probe right after
-    the failure found, and None when none was made."""
+    the failure found, and None when none was made. `cut` says the client was ended before it
+    finished, by a signal, by an interrupt that returns 130, or by its time limit, so what it
+    asked for may still be done by the daemon."""
 
-    def __init__(self, message: str = "", *, daemon: Daemon | None = None) -> None:
+    def __init__(
+        self, message: str = "", *, daemon: Daemon | None = None, cut: bool = False
+    ) -> None:
         super().__init__(message)
         self.daemon = daemon
+        self.cut = cut
 
 
 def probe_daemon() -> Daemon:
@@ -65,14 +75,56 @@ def docker(*args: str, check: bool = True, timeout: float | None = 120) -> str:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise SandboxError(f"docker {args[0]} failed: {error}", daemon=_probed(args)) from error
+        cut = isinstance(error, subprocess.TimeoutExpired)
+        raise SandboxError(
+            f"docker {args[0]} failed: {error}", daemon=_probed(args), cut=cut
+        ) from error
     if check and done.returncode != 0:
         lines = done.stderr.strip().splitlines()
         raise SandboxError(
             f"docker {args[0]} failed: {lines[-1] if lines else done.returncode}",
             daemon=_probed(args),
+            cut=done.returncode < 0 or done.returncode == INTERRUPTED,
         )
     return done.stdout
+
+
+def was_cut(error: BaseException) -> bool:
+    """Whether `error` ended a docker call before the daemon was done with it: an interrupt, or a
+    client that was signalled, interrupted or out of time."""
+    return not isinstance(error, Exception) or (isinstance(error, SandboxError) and error.cut)
+
+
+def remove(
+    *command: str,
+    after: BaseException | None = None,
+    creating: bool = False,
+    run: Callable[..., str] | None = None,
+) -> None:
+    """Run a removal, `rm --force ...` or `network rm ...`.
+
+    `after` is the exception that leaves the block this runs in, None on a normal exit. An error
+    in the removal never replaces it, and neither does a later interrupt replace an interrupt;
+    an interrupt does replace an ordinary exception, so that a request to stop is not lost.
+
+    `creating` says a create of the object was asked for and has not returned. A client that was
+    cut short leaves the daemon to finish it, so the removal is repeated until it removes
+    something or SETTLE_SECONDS pass. `run` is the caller's own `docker`, so that a caller whose
+    docker is replaced has its removals replaced too."""
+    ask = run or docker
+    retry = creating and after is not None and was_cut(after)
+    deadline = time.monotonic() + SETTLE_SECONDS
+    while True:
+        try:
+            if ask(*command, check=False).strip() or not retry:
+                return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(SETTLE_STEP)
+        except BaseException as error:
+            if after is None or (isinstance(after, Exception) and not isinstance(error, Exception)):
+                raise
+            return
 
 
 def _probed(args: tuple[str, ...]) -> Daemon | None:

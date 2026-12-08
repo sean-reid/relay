@@ -36,6 +36,7 @@ from kill_support import workers as workers
 from sandbox_fixtures import OWN_LABEL, leftovers
 from sandbox_fixtures import net_mode as net_mode
 from scripted import agent_answers
+from stop_support import remember, stacks_env, wait_for_exit
 
 from relay_controller.dockerio import docker
 from relay_controller.sandbox_labels import SANDBOX, STORE
@@ -71,8 +72,11 @@ def start_loop(
         *flags,
     ]
     with log.open("ab") as sink:
-        process = subprocess.Popen(argv, stdout=sink, stderr=subprocess.STDOUT, env=child_env(temp))
+        process = subprocess.Popen(
+            argv, stdout=sink, stderr=subprocess.STDOUT, env={**child_env(temp), **stacks_env(log)}
+        )
     started.append(process)
+    remember(process, log)
     return process
 
 
@@ -142,7 +146,7 @@ def test_sigterm_interrupts_the_attempt_and_a_restart_finishes_the_run_counting_
         )
         wait_until(lambda: quiet(store, run_id), "the agent to wait on its tool")
         child.send_signal(signal.SIGTERM)
-        assert child.wait(STOP_SECONDS) == 130
+        assert wait_for_exit(child, STOP_SECONDS) == 130
         assert sandbox_objects() == before[:2]
         (interrupted,) = evidence_files(store, run_id)
         assert (interrupted["outcome"], interrupted["detail"]) == (
@@ -158,7 +162,7 @@ def test_sigterm_interrupts_the_attempt_and_a_restart_finishes_the_run_counting_
         )
         wait_until(lambda: state(store, run_id) is RunState.PUBLISHING, "the run to publish")
         again.send_signal(signal.SIGINT)
-        assert again.wait(STOP_SECONDS) == 0
+        assert wait_for_exit(again, STOP_SECONDS) == 0
         assert sandbox_objects() == before[:2]
     assert leftovers() == []
     first, second = sorted(evidence_files(store, run_id), key=lambda item: item["number"])
@@ -256,7 +260,7 @@ def test_a_killed_loop_is_swept_recovered_and_finished_by_the_next_start_and_not
             assert [exists(name) for name in decoys] == [True, True]
             wait_until(lambda: state(store, run_id) is RunState.PUBLISHING, "the run to publish")
             again.send_signal(signal.SIGINT)
-            assert again.wait(STOP_SECONDS) == 0
+            assert wait_for_exit(again, STOP_SECONDS) == 0
     finally:
         for name in decoys:
             docker("rm", "--force", "--volumes", name, check=False)
@@ -316,10 +320,11 @@ def start_in_own_group(
             argv,
             stdout=sink,
             stderr=subprocess.STDOUT,
-            env=child_env(temp),
+            env={**child_env(temp), **stacks_env(log)},
             start_new_session=True,
         )
     workers.append(process)
+    remember(process, log)
     return process
 
 
@@ -365,7 +370,7 @@ def test_sigterm_and_a_second_ctrl_c_stop_the_container_and_leave_no_client(
         assert fake.arrived.wait(WAIT_SECONDS * 3), "the loop never reached the provider"
         term.send_signal(signal.SIGTERM)
         fake.release.set()
-        assert term.wait(STOP_SECONDS) == 130
+        assert wait_for_exit(term, STOP_SECONDS) == 130
         assert sandbox_objects() == before[:2]
         assert docker_clients() == clients
 
@@ -378,7 +383,7 @@ def test_sigterm_and_a_second_ctrl_c_stop_the_container_and_leave_no_client(
         time.sleep(1)
         os.killpg(again.pid, signal.SIGINT)
         fake.release.set()
-        assert again.wait(STOP_SECONDS) == 130
+        assert wait_for_exit(again, STOP_SECONDS) == 130
         assert sandbox_objects() == before[:2]
     assert leftovers() == []
     assert docker_clients() == clients
