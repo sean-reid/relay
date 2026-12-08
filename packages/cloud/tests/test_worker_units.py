@@ -501,7 +501,8 @@ def test_a_worker_that_is_there_keeps_its_release_and_the_screen_says_so() -> No
     assert "already there, a t4g.large" in text
     assert f"the release it runs ({SHA[:12]}) alone" in text
     assert (
-        "This checkout is at ffffffffffff; updating a worker is not something `up` does yet" in text
+        "This checkout is at ffffffffffff; to move the worker to it, run `uv run relay-cloud update`"
+        in text
     )
     assert "Provider key: the one already at /relay/secrets/provider-api-key stays." in text
     assert "I never read it." in text
