@@ -4,6 +4,7 @@ nothing else to change: the state moves under module.relay and AWS is left as it
 import dataclasses
 import json
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -285,3 +286,38 @@ def test_update_asks_before_it_moves_the_addresses_and_a_no_changes_nothing(
     assert SCREEN in refused.output
     assert NOTICE not in refused.output
     assert modules(installed.moto) == {None}
+
+
+def test_outputs_for_an_install_that_up_looks_after_are_refused_without_a_question_or_a_write(
+    installed: Installed, tmp_path: Path
+) -> None:
+    file = tmp_path / "outputs.json"
+    file.write_text("{}")
+    mark = len(installed.moto.writes())
+    done = run_without_terminal(
+        installed.sandbox,
+        ["--profile", "stand-in", "--region", REGION, "--outputs", str(file)],
+        command="update",
+    )
+    assert done.code == 1, done.output[-2000:]
+    text = " ".join(done.output.split())
+    assert (
+        "`up` looks after this install's infrastructure itself, so --outputs does not apply" in text
+    )
+    assert "Type yes" not in done.output
+    assert installed.moto.writes()[mark:] == []
+
+
+@pytest.mark.parametrize("command", ["up", "update"])
+def test_a_move_that_is_all_there_is_is_refused_without_a_terminal_and_the_state_stays(
+    installed: Installed, command: str
+) -> None:
+    restore(installed)
+    args = ARGS if command == "up" else ["--profile", "stand-in", "--region", REGION]
+    mark = len(installed.moto.writes())
+    done = run_without_terminal(installed.sandbox, args, command=command)
+    assert done.code == 1, done.output[-2000:]
+    assert "no terminal to type yes in" in " ".join(done.output.split())
+    assert NOTICE not in done.output
+    assert modules(installed.moto) == {None}
+    assert installed.moto.writes()[mark:] == []

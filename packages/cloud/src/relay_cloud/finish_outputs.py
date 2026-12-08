@@ -264,21 +264,19 @@ def check_account(
     check_found(connection, outputs, record, found, known or {})
 
 
-def check_found(
-    connection: Connection,
-    outputs: dict[str, dict[str, Any]],
-    record: Record,
-    found: existing.Found,
-    known: Mapping[str, str],
-) -> None:
-    try:
-        _check_found(connection, outputs, record, found, known)
-    except (KeyError, IndexError, TypeError, AttributeError) as error:
-        raise CloudError(
-            f"An answer I read from AWS or from the outputs lacks {error}, so I can't check "
-            "the outputs. I changed nothing. Run me again, and if it keeps happening, check "
-            "that the outputs are from this install."
-        ) from None
+def _field(answer: Any, *path: str | int) -> Any:
+    """A field of an answer from AWS. One that is not there is a sentence that names it."""
+    here = answer
+    for step in path:
+        try:
+            here = here[step]
+        except (KeyError, IndexError, TypeError):
+            raise _bad(
+                f"AWS answered without the field {'.'.join(str(s) for s in path)}, so I can't "
+                "check the outputs. Run me again, and if it keeps happening, check that the "
+                "outputs are from this install."
+            ) from None
+    return here
 
 
 def _head_bucket(s3: Any, name: str, account: str) -> None:
@@ -287,13 +285,14 @@ def _head_bucket(s3: Any, name: str, account: str) -> None:
     except ClientError as error:
         if str(error.response.get("Error", {}).get("Code")) in {"403", "Forbidden"}:
             raise _bad(
-                f"The dashboard bucket {name} is not account {account}'s. The outputs are from "
-                "another install."
+                f"AWS refused the dashboard bucket {name}. Either it is not account {account}'s, "
+                "so the outputs are from another install, or the profile may not call "
+                "s3:ListBucket on it. Check which, and run me again."
             ) from None
         raise
 
 
-def _check_found(
+def check_found(
     connection: Connection,
     outputs: dict[str, dict[str, Any]],
     record: Record,
@@ -337,16 +336,17 @@ def _check_found(
         "ec2:DescribeInstances",
         lambda: ec2.describe_instances(InstanceIds=[value["worker_instance_id"]]),
     )
-    instance = machine["Reservations"][0]["Instances"][0]
-    zone = instance["Placement"]["AvailabilityZone"]
-    names = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
+    instance = _field(machine, "Reservations", 0, "Instances", 0)
+    zone = _field(instance, "Placement", "AvailabilityZone")
+    names = {t.get("Key"): t.get("Value") for t in instance.get("Tags") or []}
     disk = asked(
         "ec2:DescribeVolumes",
         lambda: ec2.describe_volumes(VolumeIds=[value["worker_data_volume_id"]]),
-    )["Volumes"][0]
-    if zone != value["worker_zone"] or disk["AvailabilityZone"] != zone:
+    )
+    disk = _field(disk, "Volumes", 0)
+    if zone != value["worker_zone"] or _field(disk, "AvailabilityZone") != zone:
         raise _bad(
-            f"The worker is in {zone} and its disk in {disk['AvailabilityZone']}, and the "
+            f"The worker is in {zone} and its disk in {_field(disk, 'AvailabilityZone')}, and the "
             f"outputs say {value['worker_zone']}. They are from another install."
         )
     if names.get("Name") != f"{record.name_prefix}-worker":
@@ -354,7 +354,8 @@ def _check_found(
     pool_id = value["user_pool_id"]
     pool = asked(
         "cognito-idp:DescribeUserPool", lambda: cognito.describe_user_pool(UserPoolId=pool_id)
-    )["UserPool"]
+    )
+    pool = _field(pool, "UserPool")
     auth_host = urlsplit(value["auth_url"]).hostname or ""
     if auth_host != f"{pool.get('Domain')}.auth.{record.region}.amazoncognito.com":
         raise _bad("The output auth_url is not the sign-in address of this install's user pool.")
@@ -365,18 +366,20 @@ def _check_found(
         client = asked(
             "cognito-idp:DescribeUserPoolClient",
             partial(cognito.describe_user_pool_client, UserPoolId=pool_id, ClientId=value[name]),
-        )["UserPoolClient"]
+        )
+        client = _field(client, "UserPoolClient")
         if client.get("ClientName") != client_name:
             raise _bad(f"The output {name} is not this install's {client_name} app client.")
     servers = asked(
         "cognito-idp:ListResourceServers",
         lambda: cognito.list_resource_servers(UserPoolId=pool_id, MaxResults=50),
-    )["ResourceServers"]
+    )
+    servers = _field(servers, "ResourceServers")
     wanted_scopes = sorted(
-        f"{server['Identifier']}/{scope['ScopeName']}"
+        f"{server.get('Identifier')}/{scope.get('ScopeName')}"
         for server in servers
-        if server["Identifier"] == f"{record.name_prefix}-api"
-        for scope in server.get("Scopes", [])
+        if server.get("Identifier") == f"{record.name_prefix}-api"
+        for scope in server.get("Scopes") or []
     )
     given = value["api_scopes"]
     given = sorted(given.values() if isinstance(given, dict) else given)
@@ -388,13 +391,19 @@ def _check_found(
     shown = asked(
         "cloudfront:GetDistribution",
         lambda: cloudfront.get_distribution(Id=value["dashboard_distribution_id"]),
-    )["Distribution"]
-    aliases = shown["DistributionConfig"].get("Aliases", {}).get("Items", [])
-    if (urlsplit(value["dashboard_url"]).hostname or "") not in [shown["DomainName"], *aliases]:
+    )
+    shown = _field(shown, "Distribution")
+    aliases = _field(shown, "DistributionConfig").get("Aliases", {}).get("Items", [])
+    if (urlsplit(value["dashboard_url"]).hostname or "") not in [
+        _field(shown, "DomainName"),
+        *aliases,
+    ]:
         raise _bad(
             "The output dashboard_url is not an address of this install's dashboard distribution."
         )
-    origins = [o["DomainName"] for o in shown["DistributionConfig"]["Origins"]["Items"]]
+    origins = [
+        o.get("DomainName", "") for o in _field(shown, "DistributionConfig", "Origins", "Items")
+    ]
     if not any(origin.startswith(f"{value['dashboard_bucket']}.s3") for origin in origins):
         raise _bad(
             "The output dashboard_bucket is not the bucket this install's dashboard distribution "

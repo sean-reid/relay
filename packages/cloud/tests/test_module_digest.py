@@ -1,10 +1,12 @@
 import hashlib
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from relay_cloud import module_digest
+from relay_cloud.checkout import find
 from relay_cloud.errors import CloudError
 from repo_fixture import Repo, isolated_git
 
@@ -59,3 +61,18 @@ def test_a_committed_change_is_in_it(repo: Repo) -> None:
 def test_a_folder_that_is_not_a_repository_is_a_sentence(tmp_path: Path) -> None:
     with pytest.raises(CloudError, match="couldn't read infra/relay"):
         module_digest.of(tmp_path, {})
+
+
+def test_the_module_holds_only_regular_files_at_its_top_level() -> None:
+    root = find()
+    listing = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", "HEAD", "infra/relay/"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert listing
+    for line in listing:
+        mode, kind, _ = line.split("\t")[0].split(" ")
+        assert kind == "blob", line
+        assert mode in {"100644", "100755"}, line

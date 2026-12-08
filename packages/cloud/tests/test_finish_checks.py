@@ -49,6 +49,7 @@ class World:
         }
         self.zone, self.disk_zone = "us-west-2a", "us-west-2a"
         self.tags = [{"Key": "Name", "Value": "relay-worker"}]
+        self.placement = True
         self.domain = "relay-abcd"
         self.client_names = {
             "abcdefghij1234567890": "relay-dashboard",
@@ -74,7 +75,14 @@ class World:
                     "Reservations": [
                         {
                             "Instances": [
-                                {"Placement": {"AvailabilityZone": self.zone}, "Tags": self.tags}
+                                {
+                                    **(
+                                        {"Placement": {"AvailabilityZone": self.zone}}
+                                        if self.placement
+                                        else {}
+                                    ),
+                                    "Tags": self.tags,
+                                }
                             ]
                         }
                     ]
@@ -319,19 +327,20 @@ def test_a_connection_error_says_it_could_not_reach_aws_and_to_run_again() -> No
         run(world)
 
 
-def test_an_answer_without_the_field_that_is_expected_is_a_sentence_not_a_traceback() -> None:
+def test_an_answer_without_a_field_is_a_sentence_that_names_the_field() -> None:
     world = clients(World())
-    world.tags = None  # type: ignore[assignment]
-    with pytest.raises(CloudError, match="I changed nothing") as raised:
+    world.placement = False
+    with pytest.raises(CloudError, match=r"without the field Placement\.AvailabilityZone"):
         run(world)
-    assert "Traceback" not in str(raised.value)
 
 
-def test_a_bucket_that_answers_403_for_the_expected_owner_belongs_to_another_account() -> None:
+def test_a_bucket_that_answers_403_for_the_expected_owner_is_either_another_account_or_a_missing_permission() -> (
+    None
+):
     world = clients(World())
     world.fail["head_bucket"] = denied("head_bucket", "403")
     with pytest.raises(
-        CloudError, match=r"is not account .*\. The outputs are from another install"
+        CloudError, match=r"Either it is not account .* or the profile may not call s3:ListBucket"
     ):
         run(world)
 

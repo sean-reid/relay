@@ -206,7 +206,9 @@ def module_command(
 ) -> None:
     """Set relay up inside your own Terraform or OpenTofu stack, instead of with `up`.
 
-    Use it when your own stack should own relay's resources. It asks the same questions as `up`, stores the model provider's key, uploads the packages to a versioned state bucket, and prints a block of Terraform to paste into your stack. It shows what the block will create and what it costs, and changes nothing until you type yes at a terminal. Run it again and it prints the same block. Apply the block with your own tools, then finish from this checkout. Later, `update --outputs` brings the code to a newer commit. To finish:
+    Use it when your own stack should own relay's resources. It asks the same questions as `up`, stores the model provider's key, uploads the packages to a versioned state bucket, and prints a block of Terraform to paste into your stack. It shows what the block will create and what it costs, and changes nothing until you type yes at a terminal. Run it again and it prints the same block. Apply the block with your own tools, then finish from this checkout. Later, `update --outputs` brings the code to a newer commit.
+
+    To finish:
     terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish --outputs -
     """
     options = ModuleOptions(
