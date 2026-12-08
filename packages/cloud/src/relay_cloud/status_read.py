@@ -77,10 +77,10 @@ class Machine:
 @dataclass(frozen=True)
 class Ran:
     """The release the worker's loop last ran and when it went to sleep, and when the release
-    parameter was last written. Either time is None when it could not be known."""
+    parameter was last written, None when that could not be read."""
 
     release: str
-    slept_at: datetime | None
+    slept_at: datetime
     set_at: datetime | None
 
 
@@ -157,8 +157,8 @@ def worker_ran(connection: Connection, inventory: Inventory, ssm: Any) -> Ran | 
         return None
     try:
         sleep = worker_release.last_sleep(connection, str(table))
-    except CloudError as error:
-        return Unread(str(error))
+    except CloudError:
+        return Unread("the worker's record could not be read")
     if sleep is None:
         return None
     return Ran(sleep.release, sleep.slept_at, _set_at(ssm))

@@ -698,10 +698,11 @@ def test_a_worker_whose_loop_ran_another_release_is_told_apart_by_its_last_start
     table = installed.output("table_name")
     dynamodb = installed.moto.client("dynamodb")
     old = "0639bc59afee0639bc59afee0639bc59afee0639"
-    at = datetime.now(UTC) + timedelta(hours=1)
     store = DynamoLifecycle(DynamoRecords(table, dynamodb))
-    store.sleep(
-        Sleep(
+
+    def slept() -> None:
+        at = datetime.now(UTC)
+        sleep = Sleep(
             slept_at=at,
             wake_at=None,
             cutover_at=at,
@@ -710,23 +711,35 @@ def test_a_worker_whose_loop_ran_another_release_is_told_apart_by_its_last_start
             limit_usd=Decimal("5"),
             status=10,
             host_update=HostUpdate.OK,
-        ),
-        at,
-    )
+        )
+        store.sleep(sleep, at)
+
+    def launched() -> datetime:
+        found = ec2.describe_instances(InstanceIds=[machine])["Reservations"][0]["Instances"][0]
+        return datetime.fromisoformat(str(found["LaunchTime"]))
+
     try:
         time.sleep(1.2)
         ssm.put_parameter(Name=name, Value=release, Type="String", Overwrite=True)
+        slept()
         waiting = status(installed, api)
         assert (
-            f"The worker's loop last ran {old[:12]}. It takes {release[:12]} at its next start."
+            f"The worker last ran {old[:12]}. It takes {release[:12]} at its next start."
             in waiting.output
         )
         assert waiting.code == 0, waiting.output
+        before = launched()
         time.sleep(1.2)
         ec2.stop_instances(InstanceIds=[machine])
         ec2.start_instances(InstanceIds=[machine])
+        assert launched() > before
+        time.sleep(1.2)
+        slept()
         failed = status(installed, api)
-        assert "so its code update failed. It tries again at each start." in failed.output
+        assert (
+            f"The worker still ran {old[:12]} the last time it was on, so its update failed. "
+            "It tries again at each start."
+        ) in failed.output
         assert failed.code == 3, failed.output
     finally:
         dynamodb.delete_item(TableName=table, Key={"pk": {"S": PARTITION}, "sk": {"S": SORT_KEY}})

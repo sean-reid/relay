@@ -7,8 +7,8 @@ import pytest
 from old_install import (
     ARGS,
     NOTICE,
-    SCREEN,
     STATE_BUCKET,
+    UP_SCREEN,
     Installed,
     install_before_the_module,
     modules,
@@ -40,7 +40,7 @@ def test_a_forced_stop_in_the_middle_of_the_move_leaves_the_state_and_aws_as_the
     moto.hold("s3:PutState")
     terminal = Terminal(installed.sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
-    assert SCREEN in terminal.output
+    assert UP_SCREEN in terminal.output
     assert NOTICE not in terminal.output
     terminal.send("yes")
     terminal.wait_for(NOTICE)
@@ -78,7 +78,7 @@ def test_the_run_after_that_says_what_it_does_then_moves_the_state_and_changes_n
     moto = installed.moto
     done = run_with_yes(installed.sandbox, ARGS)
     assert done.code == 1, done.output[-4000:]
-    assert done.output.index(SCREEN) < done.output.index("Type yes to go ahead")
+    assert done.output.index(UP_SCREEN) < done.output.index("Type yes to go ahead")
     assert done.output.index("Type yes to go ahead") < done.output.index(NOTICE)
     assert done.output.index(NOTICE) < done.output.index("The state is up to date.")
     assert "Run `uv run relay-cloud update` to bring every part to it." in done.output
@@ -122,7 +122,7 @@ def test_a_move_with_another_change_is_shown_and_asked_before_the_state_is_touch
     terminal.wait_for("Type yes to go ahead")
     assert NOTICE not in terminal.output
     assert "Updating the addresses" not in terminal.output
-    assert SCREEN in terminal.output
+    assert UP_SCREEN in terminal.output
     assert "Platform: " in terminal.output
     assert modules(moto) == {None}
     terminal.send("no")
