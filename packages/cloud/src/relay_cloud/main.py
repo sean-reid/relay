@@ -215,10 +215,20 @@ def down_command(
             help="Mark the removal as cancelled, if it has not started deleting. `up` puts back what it turned off."
         ),
     ] = False,
+    outputs: Annotated[
+        str | None,
+        typer.Option(
+            help="Only for an install your own stack looks after, one set up with `module`: what "
+            "`terraform output -json relay` (or tofu) printed, from a file or - for standard "
+            "input, the first time. Without it I print the command that gets it."
+        ),
+    ] = None,
 ) -> None:
     raise typer.Exit(
         run_down(
-            DownOptions(profile, region, name_prefix, confirm_account, cancel, keep_github_app)
+            DownOptions(
+                profile, region, name_prefix, confirm_account, cancel, keep_github_app, outputs
+            )
         )
     )
 

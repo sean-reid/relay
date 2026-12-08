@@ -46,7 +46,7 @@ jobs:
         env:
           HEAVY: ${{ steps.paths.outputs.heavy }}
         run: |
-          jobs=7
+          jobs=8
           if [ "$HEAVY" != true ]; then jobs=11; fi
           matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"
           test -n "$matrix"
@@ -296,7 +296,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 ${{ matrix.paths }}
+      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 --mirror ${{ matrix.paths }}
 
   dynamodb:
     needs: changes

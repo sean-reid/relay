@@ -13,7 +13,16 @@ from app_github import FakeGitHub
 from botocore.exceptions import ClientError
 
 from aws_sandbox import Sandbox
-from relay_cloud import down_app, down_check, down_params, emptying, envfile, github_params, removal
+from relay_cloud import (
+    down_app,
+    down_check,
+    down_params,
+    down_stack,
+    emptying,
+    envfile,
+    github_params,
+    removal,
+)
 from relay_cloud.aws import Connection
 from relay_cloud.down_rest import Target, describe_rest, finish, is_empty
 from relay_cloud.errors import CloudError
@@ -492,3 +501,48 @@ def test_parameters_the_stack_left_end_the_run_with_what_is_the_installs_done_an
     assert names(ssm) == set()
     with pytest.raises(ClientError):
         s3.head_bucket(Bucket="state")
+
+
+def named(kind: str, value: str) -> list[dict[str, Any]]:
+    return [{"ResourceType": kind, "Tags": [{"Key": "Name", "Value": value}]}]
+
+
+def test_what_of_the_block_is_in_the_account_is_found_by_its_tags_and_its_bucket_names(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    ec2, s3 = moto.client("ec2"), moto.client("s3")
+    place = {"LocationConstraint": "us-west-2"}
+    assert down_stack.in_aws(link(moto), "relay") == []
+    ec2.run_instances(
+        ImageId="ami-12345678",
+        MinCount=1,
+        MaxCount=1,
+        TagSpecifications=named("instance", "other-worker"),
+    )
+    s3.create_bucket(Bucket="relay-reports-0123abcd", CreateBucketConfiguration=place)
+    s3.create_bucket(Bucket="relay-notes-0123abcd", CreateBucketConfiguration=place)
+    assert down_stack.in_aws(link(moto), "relay") == ["the bucket relay-reports-0123abcd"]
+    made = ec2.run_instances(
+        ImageId="ami-12345678",
+        MinCount=1,
+        MaxCount=1,
+        TagSpecifications=named("instance", "relay-worker"),
+    )["Instances"][0]["InstanceId"]
+    volume = ec2.create_volume(
+        AvailabilityZone="us-west-2a",
+        Size=1,
+        TagSpecifications=named("volume", "relay-worker-data"),
+    )["VolumeId"]
+    vpc = ec2.create_vpc(CidrBlock="10.9.0.0/16", TagSpecifications=named("vpc", "relay-worker"))[
+        "Vpc"
+    ]["VpcId"]
+    assert down_stack.in_aws(link(moto), "relay") == [
+        f"the worker machine {made}",
+        f"the data volume {volume}",
+        f"the network {vpc}",
+        "the bucket relay-reports-0123abcd",
+    ]
+    assert not down_stack.nothing_in_aws(link(moto), "relay")
+    ec2.terminate_instances(InstanceIds=[made])
+    assert f"the worker machine {made}" not in down_stack.in_aws(link(moto), "relay")

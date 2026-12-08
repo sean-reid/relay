@@ -37,6 +37,11 @@ def outputs_of(zone: str) -> dict[str, Any]:
         "api_scopes": SCOPES,
         "api_function_name": "relay-api",
         "table_name": "relay-main",
+        "bucket_names": {
+            "inputs": "relay-inputs-0123abcd",
+            "evidence": "relay-evidence-0123abcd",
+            "reports": "relay-reports-0123abcd",
+        },
         "github_token_function_name": "relay-github-token",
         "notify_function_name": "relay-notify",
         "module_digest": "0123456789abcdef" * 4,

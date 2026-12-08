@@ -9,6 +9,12 @@ from relay_cloud.down_read import Count, History
 PROVIDER = "/relay/secrets/provider-api-key"
 ROUTING = "/relay/secrets/typesafe-api-key"
 PUSHOVER = ("/relay/secrets/pushover-api-token", "/relay/secrets/pushover-user-key")
+STACK_NOTE = (
+    "Your own stack owns the platform, so I empty the data and turn off what starts the worker, "
+    "and you take the block out and apply. `up` can't put the settings back for a stack's "
+    "install. Until the data is emptied `--cancel` stops this, and your next apply puts the "
+    "settings back."
+)
 LOGOUT = "uv run agentctl logout"
 
 
@@ -33,6 +39,7 @@ class Facts:
     app: Choice = field(default_factory=Choice)
     stored_keys: tuple[str, ...] = ()
     env_changed: bool = False
+    stack: bool = False
 
 
 def size(number: int) -> str:
@@ -147,15 +154,18 @@ def render(facts: Facts) -> str:
         if count.get(kind)
     ]
     lines = []
+    platform = []
     if facts.has_history:
         lines.append(_history(facts.history))
     if facts.worker:
         disk = f" and its {facts.disk_gb} GB disk" if facts.disk_gb else ""
-        lines.append(f"The worker machine{disk}.")
+        platform.append(f"The worker machine{disk}.")
     if serving:
-        lines.append(f"{_first(_list(serving))}.")
+        platform.append(f"{_first(_list(serving))}.")
     if watching:
-        lines.append(f"{_first(_list(watching, comma=True))}.")
+        platform.append(f"{_first(_list(watching, comma=True))}.")
+    if not facts.stack:
+        lines += platform
     keys = _keys(facts)
     if keys:
         lines.append(f"The keys relay uses in Parameter Store: {keys}.")
@@ -165,6 +175,15 @@ def render(facts: Facts) -> str:
     lines += [files, f"The state bucket {facts.state_bucket}, last."]
     out += ["This will delete, for good:", *(f"  {line}" for line in lines)]
     out.append("")
+    if facts.stack:
+        out += [
+            "Your stack deletes this when you take the module block out of it and apply, "
+            "which I can't do for you:",
+            *(f"  {line}" for line in platform),
+            "",
+            STACK_NOTE,
+            "",
+        ]
     if facts.app.stored and facts.app.keep:
         out += ["The GitHub App's key stays in AWS, as you asked.", ""]
     if facts.awake:
@@ -182,7 +201,9 @@ def render(facts: Facts) -> str:
         "  The plugin cache under ~/.relay/cloud/plugins, which every install here shares.",
         "",
         "This can't be undone.",
-        "It takes up to 25 minutes, and you can run it again if it stops.",
+        "You can run it again if it stops."
+        if facts.stack
+        else "It takes up to 25 minutes, and you can run it again if it stops.",
         "",
     ]
     return "\n".join(out)

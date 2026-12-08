@@ -13,7 +13,7 @@ from stand_in_world import ACCOUNT, Moto, Terminal, is_write
 
 pytestmark = pytest.mark.tofu
 
-from down_world import CONFIRM, down, left, names, seed, versions  # noqa: E402
+from down_world import CONFIRM, down, left, names, pool_settings, seed, versions  # noqa: E402
 
 
 @pytest.fixture
@@ -29,6 +29,9 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     moto = fresh.moto
     moto.beats = False
     all_buckets = names(fresh)
+    pool_id = fresh.inventory().one("aws_cognito_user_pool", "main").id  # type: ignore[union-attr]
+    pool_before = pool_settings(moto, pool_id)
+    assert pool_before["sent"]["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
     assert fresh.table_protected() is True
     assert fresh.pool_protection() == "ACTIVE"
     assert fresh.rule_state() == "ENABLED"
@@ -77,6 +80,7 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     assert pool is not None
     kept = moto.client("cognito-idp").describe_user_pool(UserPoolId=pool.id)["UserPool"]
     assert kept["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
+    assert pool_settings(moto, pool_id) == pool_before
     assert all(versions(moto, b) for b in all_buckets.values())
     assert fresh.marker() is not None
     assert not fresh.marker().deleting_since  # type: ignore[union-attr]

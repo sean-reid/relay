@@ -21,7 +21,7 @@ from relay_cloud.errors import CloudError
 from relay_cloud.module_block import FINISH_OUTPUTS
 from relay_cloud.module_record import Record
 
-LIST_OUTPUTS = ("worker_ssm_parameters", "api_scopes")
+LIST_OUTPUTS = ("worker_ssm_parameters", "api_scopes", "bucket_names")
 DIGEST = re.compile(r"-([0-9a-f]{12})\.zip$")
 
 
@@ -151,6 +151,13 @@ def check_forms(values: dict[str, Any], record: Record) -> dict[str, dict[str, A
     _matches("worker_instance_id", text["worker_instance_id"], r"i-[0-9a-f]{8,17}")
     _matches("worker_data_volume_id", text["worker_data_volume_id"], r"vol-[0-9a-f]{8,17}")
     _matches("worker_zone", text["worker_zone"], rf"{region}[a-z]")
+    names = values["bucket_names"]
+    suffix = text["dashboard_bucket"].rsplit("-", 1)[1]
+    if not isinstance(names, dict) or set(names) != {"inputs", "evidence", "reports"}:
+        raise _bad("The output bucket_names is not the three data buckets by purpose.")
+    for key, name in names.items():
+        if name != f"{record.name_prefix}-{key}-{suffix}":
+            raise _bad(f"The {key} bucket in the outputs is {name!r}, not this install's.")
     parameters = values["worker_ssm_parameters"]
     if not isinstance(parameters, list) or not all(
         isinstance(p, str) and p.startswith("/relay/secrets/") for p in parameters
@@ -328,10 +335,23 @@ def check_found(
                 f"{value[name]} does not run a package `module` uploaded or code the commit file "
                 "records. It was changed since, or the block was applied with other packages."
             )
-    asked(
-        "s3:ListBucket",
-        lambda: _head_bucket(s3, value["dashboard_bucket"], record.account),
+    for name in (value["dashboard_bucket"], *value["bucket_names"].values()):
+        asked("s3:ListBucket", partial(_head_bucket, s3, name, record.account))
+    named = asked(
+        "lambda:GetFunctionConfiguration",
+        lambda: lam.get_function_configuration(FunctionName=value["api_function_name"]),
     )
+    variables = (named.get("Environment") or {}).get("Variables") or {}
+    for key, variable in (
+        ("inputs", "RELAY_INPUTS_BUCKET"),
+        ("evidence", "RELAY_EVIDENCE_BUCKET"),
+        ("reports", "RELAY_REPORTS_BUCKET"),
+    ):
+        if variables.get(variable) != value["bucket_names"][key]:
+            raise _bad(
+                f"The function {value['api_function_name']} does not name the {key} bucket the "
+                "outputs give, so the outputs are not from this install."
+            )
     machine = asked(
         "ec2:DescribeInstances",
         lambda: ec2.describe_instances(InstanceIds=[value["worker_instance_id"]]),
@@ -351,6 +371,15 @@ def check_found(
         )
     if names.get("Name") != f"{record.name_prefix}-worker":
         raise _bad(f"The machine {value['worker_instance_id']} is not this install's worker.")
+    held_by = [a.get("InstanceId") for a in disk.get("Attachments") or []]
+    tags = {t.get("Key"): t.get("Value") for t in disk.get("Tags") or []}
+    if value["worker_instance_id"] not in held_by and (
+        held_by or tags.get("Name") != f"{record.name_prefix}-worker-data"
+    ):
+        raise _bad(
+            f"The disk {value['worker_data_volume_id']} is not attached to this install's worker "
+            "and does not carry its name. The outputs are from another install."
+        )
     pool_id = value["user_pool_id"]
     pool = asked(
         "cognito-idp:DescribeUserPool", lambda: cognito.describe_user_pool(UserPoolId=pool_id)
