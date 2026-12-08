@@ -19,11 +19,10 @@ import threading
 import time
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs
 
 import xmltodict
-from moto.awslambda.models import LambdaAlias, LambdaFunction
-from moto.awslambda.responses import LambdaResponse
+from moto.awslambda.models import LambdaAlias, LambdaBackend, LambdaFunction
 from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
@@ -327,7 +326,9 @@ def _function_update(self: LambdaFunction, updates: dict[str, Any]) -> dict[str,
 
 
 _alias_update = LambdaAlias.update
-_alias_request = LambdaResponse.update_alias
+_alias_backend_update = LambdaBackend.update_alias
+_REQUEST = threading.local()
+ALIAS_PATH = re.compile(r"^/2015-03-31/functions/[^/]+/aliases/[^/]+$")
 
 
 def _alias_update_with_new_revision(self: LambdaAlias, *args: Any) -> None:
@@ -336,24 +337,32 @@ def _alias_update_with_new_revision(self: LambdaAlias, *args: Any) -> None:
     self.revision_id = secrets.token_hex(16)
 
 
-def _alias_request_checked(self: LambdaResponse) -> Any:
+def _alias_backend_checked(self: LambdaBackend, name: str, function_name: str, **rest: Any) -> Any:
     """Lambda refuses an alias update that names a RevisionId the alias no longer has."""
-    wanted = json.loads(self.body).get("RevisionId")
-    if wanted:
-        function_name = unquote(self.path.rsplit("/")[-3])
-        alias = self.backend.get_alias(
-            name=unquote(self.path.rsplit("/", 2)[-1]), function_name=function_name
+    wanted = getattr(_REQUEST, "revision", None)
+    if wanted and self.get_alias(name, function_name).revision_id != wanted:
+        raise JsonRESTError(
+            "PreconditionFailedException",
+            "The Revision Id provided does not match the latest Revision Id.",
         )
-        if alias.revision_id != wanted:
-            raise JsonRESTError(
-                "PreconditionFailedException",
-                "The Revision Id provided does not match the latest Revision Id.",
-            )
-    return _alias_request(self)
+    return _alias_backend_update(self, name=name, function_name=function_name, **rest)
+
+
+def _note_revision(environ: dict[str, Any]) -> None:
+    """The RevisionId an alias update names, kept for the backend call that follows."""
+    _REQUEST.revision = None
+    if environ.get("REQUEST_METHOD") == "PUT" and ALIAS_PATH.match(environ.get("PATH_INFO", "")):
+        size = int(environ.get("CONTENT_LENGTH") or 0)
+        sent = environ["wsgi.input"].read(size)
+        environ["wsgi.input"] = io.BytesIO(sent)
+        try:
+            _REQUEST.revision = json.loads(sent).get("RevisionId")
+        except ValueError:
+            return
 
 
 LambdaAlias.update = _alias_update_with_new_revision
-LambdaResponse.update_alias = _alias_request_checked
+LambdaBackend.update_alias = _alias_backend_checked
 _create_bucket = S3Response._bucket_response_put
 
 
@@ -546,6 +555,7 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
     """A test can hold a call until it removes its hold file, or have a call done and its answer
     dropped by closing the connection, to cut a create short at a known place."""
     action = _action(environ) if CONTROL else ""
+    _note_revision(environ)
     if CONTROL:
         _record(environ, action)
     if action and os.path.exists(os.path.join(CONTROL or "", f"deny-{action}")):
