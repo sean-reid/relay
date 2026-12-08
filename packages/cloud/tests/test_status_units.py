@@ -23,6 +23,7 @@ def facts(**changes: Any) -> Facts:
         "owner_email": "owner@example.com",
         "month_limit": "5",
         "machine": Machine("stopped", NOW - timedelta(minutes=12)),
+        "worker_off": False,
         "worker": {"state": "asleep", "since": "2026-12-07T18:40:00Z", "reason": "idle"},
         "api_version": "0.14.2",
         "newest": "0.15.0",
@@ -103,7 +104,7 @@ def test_a_healthy_install_reads_as_one_screen() -> None:
             },
             "Asleep since 18:40 UTC today, because it is waiting on you. "
             "It wakes at 09:00 UTC on 2026-12-08.",
-            False,
+            True,
         ),
         (
             {"state": "asleep", "since": "2026-12-07T18:40:00Z", "reason": "month"},
@@ -149,7 +150,9 @@ def test_without_a_sign_in_the_worker_and_the_spend_say_they_could_not_be_read()
     assert "Couldn't ask the worker what it is doing: not logged in." in text
     assert "The machine is stopped. Last heard from 18:40 UTC today." in text
     assert "Couldn't read this month's spend: not logged in. The limit is set to $5." in text
-    assert "Sign in to see the worker's state and the month's spend: uv run agentctl login" in text
+    assert (
+        "Sign in to see the worker's state and the month's spend: `uv run agentctl login`" in text
+    )
     assert needs
     assert "relay login" not in text
 
@@ -344,3 +347,26 @@ def test_what_is_printed_has_no_control_characters(capsys: pytest.CaptureFixture
     shown = capsys.readouterr()
     assert shown.out == "ok?[31m red? evil?\tkept\nline\n"
     assert shown.err == "err?]0;title?\n"
+
+
+def test_an_install_with_no_worker_is_healthy_and_says_so_without_a_release() -> None:
+    text, needs = screen(
+        worker_off=True,
+        machine=None,
+        worker=None,
+        release=None,
+        behind=None,
+        spend={"settled_usd": "0.00", "held_usd": "0.00", "limit_usd": "5", "unusable": 0},
+    )
+    assert "Worker      No worker was set up." in text
+    assert "Worker is set to release" not in text
+    assert "release is not set" not in text
+    assert not needs
+
+
+def test_the_app_line_says_what_relay_cannot_do_and_the_command_that_fixes_it() -> None:
+    text, _ = screen(app=(False, False))
+    assert (
+        "No GitHub App is stored. Until one is, relay can't open pull requests by itself. "
+        "Run `uv run relay-cloud up` to set one up."
+    ) in text

@@ -65,6 +65,27 @@ class Installed:
         )
         FileStore(self.sandbox.home / ".relay" / "auth").set(client, tokens.dump())
 
+    def make_state_bucket(self, prefix: str, region: str = REGION) -> str:
+        """A bucket with the derived name for the prefix, as safe as `up` makes one: versioned,
+        encrypted and private. `region` may be one the name was not derived for."""
+        s3 = self.moto.client("s3", region_name=region)
+        name = bucket.name_for(ACCOUNT, REGION, prefix)
+        if region == "us-east-1":
+            s3.create_bucket(Bucket=name)
+        else:
+            s3.create_bucket(Bucket=name, CreateBucketConfiguration={"LocationConstraint": region})
+        s3.put_bucket_versioning(Bucket=name, VersioningConfiguration={"Status": "Enabled"})
+        s3.put_bucket_encryption(
+            Bucket=name,
+            ServerSideEncryptionConfiguration={
+                "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
+            },
+        )
+        s3.put_public_access_block(
+            Bucket=name, PublicAccessBlockConfiguration=dict.fromkeys(bucket.PUBLIC_BLOCK, True)
+        )
+        return name
+
     def sign_out(self) -> None:
         shutil.rmtree(self.sandbox.home / ".relay" / "auth", ignore_errors=True)
 

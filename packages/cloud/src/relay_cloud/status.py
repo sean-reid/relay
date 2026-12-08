@@ -53,20 +53,29 @@ def _facts(
     now: datetime,
 ) -> Facts:
     inventory = ownership.verify(found)
+    if not inventory.resources:
+        raise CloudError("Nothing of relay is left in the platform's state.")
     connection = found.connection
     ssm = connection.client("ssm")
     spent = status_read.Budget()
     other = _parameters_are_ours(ssm, inventory)
+    stored = found.settings
+    assert stored is not None
+    off = not stored.worker_enabled and not (
+        inventory.output("worker_instance_id") or inventory.of("aws_instance")
+    )
     api = status_read.sign_in(inventory, environ, stand_in)
-    told = status_read.worker(status_read.ask(api, "/worker", spent))
+    told: Any = None if off else status_read.worker(status_read.ask(api, "/worker", spent))
     if isinstance(told, Unread) and told.transport:
         money: Any = told
     else:
         money = status_read.budget(status_read.ask(api, "/budget", spent))
-    release = other or status_read.commit(status_read.plain(ssm, status_read.RELEASE_PARAMETER))
+    release = (
+        None
+        if off
+        else other or status_read.commit(status_read.plain(ssm, status_read.RELEASE_PARAMETER))
+    )
     distribution = inventory.output("dashboard_distribution_id")
-    stored = found.settings
-    assert stored is not None
     return Facts(
         account=found.account,
         region=found.region,
@@ -74,7 +83,8 @@ def _facts(
         now=now,
         owner_email=stored.owner_email,
         month_limit=stored.month_limit_usd,
-        machine=status_read.machine(connection, inventory),
+        machine=None if off else status_read.machine(connection, inventory),
+        worker_off=off,
         worker=told,
         api_version=status_read.health(status_read.api_base(inventory, stand_in), spent),
         newest=status_read.newest(stand_in, spent),

@@ -9,7 +9,7 @@ from relay_cloud.status_read import Machine, Notice, SignedOut, Unread
 from relay_cloud.status_read import when as when_of
 
 LABEL = 12
-SIGN_IN = "uv run agentctl login"
+SIGN_IN = "`uv run agentctl login`"
 REASONS = {
     "idle": "it had no work",
     "month": "this month's spend limit is reached",
@@ -33,6 +33,7 @@ class Facts:
     owner_email: str
     month_limit: str
     machine: Machine | Unread | None
+    worker_off: bool
     worker: Any
     api_version: str | Unread
     newest: str | Unread
@@ -90,6 +91,7 @@ def _worker_says(worker: Any, now: datetime) -> tuple[str, bool]:
         return f"Asleep since {when(since, now)}{because}.{wakes}", worker.get("reason") in (
             "month",
             "damaged",
+            "owner",
         )
     return (
         "Couldn't tell what the worker is doing: the API answered with a state I don't know.",
@@ -146,6 +148,8 @@ def _disagree(worker: Any, found: Machine | Unread | None, now: datetime) -> str
 
 
 def worker_line(facts: Facts) -> Line:
+    if facts.worker_off:
+        return Line("Worker", ["No worker was set up."])
     says, bad = _worker_says(facts.worker, facts.now)
     machine, machine_bad = _machine_says(facts.machine, facts.now)
     text = [says, machine]
@@ -200,9 +204,11 @@ def versions_line(facts: Facts) -> Line:
         if isinstance(facts.newest, Unread)
         else f"The newest release is {facts.newest}."
     )
+    bad = isinstance(facts.api_version, Unread) or isinstance(facts.newest, Unread)
+    if facts.worker_off:
+        return Line("Versions", [f"{api} {latest}"], bad)
     worker, worker_bad = _compare(facts)
-    bad = isinstance(facts.api_version, Unread) or isinstance(facts.newest, Unread) or worker_bad
-    return Line("Versions", [f"{api} {latest} {worker}"], bad)
+    return Line("Versions", [f"{api} {latest} {worker}"], bad or worker_bad)
 
 
 def dashboard_line(facts: Facts) -> Line:
@@ -260,7 +266,9 @@ def app_line(facts: Facts) -> Line:
     if not (has_id or has_key):
         return Line(
             "GitHub App",
-            ["No GitHub App is stored. Until one is, a run has no way to publish to GitHub."],
+            [
+                "No GitHub App is stored. Until one is, relay can't open pull requests by itself. Run `uv run relay-cloud up` to set one up."
+            ],
             True,
         )
     if has_id != has_key:

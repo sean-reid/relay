@@ -680,3 +680,50 @@ def test_a_distribution_the_state_does_not_record_is_said_so(
         done = status(installed, api)
     assert done.code == 3, done.output
     assert "The state doesn't record a distribution id." in done.output
+
+
+def test_a_state_emptied_by_a_finished_removal_is_said_so_and_exits_1(
+    installed: Installed, api: Api
+) -> None:
+    """An install of its own prefix whose platform was removed: the bucket and settings are
+    there, the state holds no resource, and the account holds nothing under its names."""
+    complete(installed, api)
+    s3 = installed.moto.client("s3")
+    name = installed.make_state_bucket("gone")
+    stored = json.loads(s3.get_object(Bucket=STATE_BUCKET, Key=settings.KEY)["Body"].read())
+    s3.put_object(
+        Bucket=name, Key=settings.KEY, Body=json.dumps({**stored, "name_prefix": "gone"}).encode()
+    )
+    emptied = installed.state() | {"resources": [], "outputs": {}}
+    s3.put_object(Bucket=name, Key=settings.STATE_KEY, Body=json.dumps(emptied).encode())
+    try:
+        done = status(installed, api, [*READ_ARGS, "--name-prefix", "gone"])
+    finally:
+        for found in s3.list_object_versions(Bucket=name).get("Versions", []):
+            s3.delete_object(Bucket=name, Key=found["Key"], VersionId=found["VersionId"])
+        s3.delete_bucket(Bucket=name)
+    assert done.code == 1, done.output
+    assert "Nothing of relay is left in the platform's state." in done.output
+    assert "relay in account" not in done.output
+
+
+def test_an_install_made_without_a_worker_is_healthy_and_says_no_worker_was_set_up(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    machine = installed.output("worker_instance_id")
+    with (
+        altered(installed, settings.KEY, '"worker_enabled": true', '"worker_enabled": false'),
+        altered(
+            installed,
+            settings.STATE_KEY,
+            f'"worker_instance_id":{{"value":"{machine}"',
+            '"worker_instance_id":{"value":null',
+        ),
+        altered(installed, settings.STATE_KEY, '"type":"aws_instance"', '"type":"aws_box"'),
+    ):
+        done = status(installed, api)
+    assert done.code == 0, done.output
+    assert "Worker      No worker was set up." in done.output
+    assert "Worker is set to release" not in done.output
+    assert "/worker" not in [p for _, p, _ in api.asked]
