@@ -57,7 +57,11 @@ def test_every_property_ok_passes_all_four() -> None:
     [
         ({"statement": "changed"}, "lean-challenge", "statement: changed"),
         ({"kind": "not_a_theorem"}, "lean-challenge", "kind: not a theorem"),
-        ({"declarations": "changed"}, "lean-challenge", "declarations: changed"),
+        (
+            {"declarations": "changed"},
+            "lean-challenge",
+            "declarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
+        ),
         ({"axioms": "sorryAx"}, "lean-axioms", "axioms: sorryAx"),
         ({"axioms": "sorryAx,other"}, "lean-axioms", "axioms: sorryAx, other"),
         ({"kernel": "rejected"}, "lean-recheck", "kernel: rejected"),

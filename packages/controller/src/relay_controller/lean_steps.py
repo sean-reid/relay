@@ -18,6 +18,9 @@ from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition
 STANDARD_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
 MESSAGE_LINES = 40
 MESSAGE_CHARS = 2000
+DECLARATIONS_ADVICE = (
+    " (keep every declaration the file gives as it is, and put your own helpers below them)"
+)
 PROOF_AS_COMPILED = (("Trusted/Target", "Cand/Proof"), ("Trusted.Target", "Cand.Proof"))
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DROPPED = {"Cc", "Cf", "Zl", "Zp"}
@@ -43,7 +46,7 @@ EXPORT_LINES = {
 CHALLENGE_LINES = {
     ("kind", "not_a_theorem"): "kind: not a theorem",
     ("statement", "changed"): "statement: changed",
-    ("declarations", "changed"): "declarations: changed",
+    ("declarations", "changed"): f"declarations: changed{DECLARATIONS_ADVICE}",
 }
 
 EXIT_TRUSTED_UNUSABLE = 3

@@ -16,7 +16,15 @@ from relay_domain.acceptance import CheckDefinition, CheckOutcome
 P, F, N = CheckOutcome.PASSED, CheckOutcome.FAILED, CheckOutcome.NOT_RUN
 HONEST = [(P, ""), (P, ""), (P, ""), (P, "")]
 SORRY = [(P, ""), (P, ""), (F, "axioms: sorryAx"), (F, "kernel: rejected")]
-CHANGED = [(P, ""), (F, "declarations: changed"), (P, ""), (P, "")]
+CHANGED = [
+    (P, ""),
+    (
+        F,
+        "declarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
+    ),
+    (P, ""),
+    (P, ""),
+]
 
 DEFS = "def double (n : Nat) : Nat := n + n\n"
 A_STATEMENT = (
