@@ -6,7 +6,6 @@ Nothing in AWS changes before the owner types yes. Run again, it only reads and 
 block."""
 
 import os
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +23,7 @@ from relay_cloud import (
     preview,
     prompts,
     provider_key,
+    screen,
     settings,
     signals,
     tools,
@@ -36,7 +36,7 @@ from relay_cloud.errors import CloudError
 from relay_cloud.layout import Layout, home_directory
 from relay_cloud.module_record import Record
 from relay_cloud.plans import Plan
-from relay_cloud.prices import Worker
+from relay_cloud.prices import BUDGET_USD, Worker
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_cloud.standin import StandIn
@@ -48,11 +48,10 @@ from relay_cloud.steps import (
     _region,
     _settle_bucket,
     _stop,
+    take_key_out_of_the_environment,
     without_variable,
 )
 from relay_cloud.worker_screen import KEY_KEEP, KEY_REPLACE, KEY_STORE, WorkerFacts
-
-ALARM, BUDGET = "aws_cloudwatch_metric_alarm", "aws_budgets_budget"
 
 
 @dataclass(frozen=True)
@@ -78,7 +77,8 @@ def module(
     environ: Mapping[str, str] | None = None,
     base: Path | None = None,
 ) -> int:
-    environ = os.environ if environ is None else environ
+    if environ is None:
+        environ = take_key_out_of_the_environment(options.provider_key_env)
     previous = os.umask(0o077)
     try:
         with signals.ending_on_hangup():
@@ -112,26 +112,18 @@ def _same_answers(options: ModuleOptions, record: Record) -> None:
             )
 
 
-def _module_plan(root: Path) -> Plan:
-    """The alarms and the budget the module makes with a worker, counted from its own files, for
-    the lines of the screen that depend on them."""
-    text = "".join(p.read_text() for p in (root / "infra" / "relay").glob("worker*.tf"))
-    types = {
-        f"{kind}.{n}": kind
-        for kind in (ALARM, BUDGET)
-        for n in range(len(re.findall(rf'^resource "{kind}"', text, re.MULTILINE)))
-    }
-    return Plan({}, types)
-
-
 def _megabytes(path: Path) -> str:
     return f"{path.stat().st_size / 1048576:.1f} MB"
 
 
 def _screen(
-    run: Run, who: identity.Identity, profile: str | None, work: Work, facts: WorkerFacts
+    run: Run,
+    who: identity.Identity,
+    profile: str | None,
+    work: Work,
+    facts: WorkerFacts,
+    plan: Plan,
 ) -> str:
-    plan = _module_plan(run.root)
     lines = [
         "",
         f"Account {run.account}, region {run.region}, using {profile or 'the default credentials'} "
@@ -151,10 +143,12 @@ def _screen(
         lines += [
             f"  API package: upload it ({_megabytes(package)}) to the bucket, in parts.",
             f"  Token function package: upload it ({_megabytes(broker)}) the same way.",
-            f"  Record: save your answers, with no secret, as {module_record.KEY} in the bucket "
-            f"and as {run.layout.root / module_record.LOCAL}.",
+            f"  Record: save your answers, with no secret, as {module_record.KEY} in the bucket.",
         ]
-    lines += worker_screen.lines(facts, wait=False)
+    if plan.types:
+        lines += ["", "What the block will create when you apply it, in your own stack:"]
+        lines += screen.groups(plan)
+    lines += worker_screen.lines(facts, by_up=False)
     lines += [
         "",
         "The bucket and the packages stay after the module is applied, and nothing removes them. "
@@ -223,14 +217,16 @@ def _module(
     resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
     if not resuming:
         bucket.require_safe(state)
-    record = module_record.read(s3, name, who.account) if state.exists else None
+    target = (who.account, connection.region, prefix)
+    record = module_record.read(s3, name, target) if state.exists else None
     made_by_up = state.exists and settings.read(s3, name, who.account) is not None
     found = existing.look(connection, prefix)
-    _require_new(found, record, made_by_up, (who.account, connection.region, prefix))
+    _require_new(found, record, made_by_up, target)
     if record is not None:
         _same_answers(options, record)
         email, limit = record.owner_email, record.month_limit_usd
-        chosen = worker_step.Chosen(Worker(record.release, record.zone), False, record.release)
+        held = Worker(record.release, record.zone, record.instance_type, record.data_volume_gb)
+        chosen = worker_step.Chosen(held, False, record.release)
     else:
         email, limit = _answers(options, None)
         chosen = worker_step.choose(connection, root, plain, None, None, stand_in)
@@ -256,7 +252,11 @@ def _module(
         bucket_plan, saved, left = preview.plan_bootstrap(run)
     work = Work(bucket_plan, saved, left, packages, mode)
     facts = WorkerFacts(chosen.worker, False, chosen.head, mode, chosen.quota, chosen.in_use)
-    say(_screen(run, who, options.profile or given.get("AWS_PROFILE"), work, facts))
+    plan = Plan({}, {})
+    if packages is not None:
+        say("Planning what the block would create. This only reads.")
+        plan, _ = preview.plan_platform(run, packages[0], packages[1], state=None)
+    say(_screen(run, who, options.profile or given.get("AWS_PROFILE"), work, facts, plan))
     if not prompts.confirm():
         say("You didn't type yes, so I changed nothing.")
         return 1
@@ -301,6 +301,10 @@ def _upload_and_record(
         state_bucket=run.bucket,
         release=chosen.worker.release,
         zone=chosen.worker.zone,
+        instance_type=chosen.worker.instance_type,
+        data_volume_gb=chosen.worker.data_volume_gb,
+        budget_usd=BUDGET_USD,
+        lifecycle_schedule_enabled=True,
         api_artifact={"s3_bucket": run.bucket, "s3_key": key, "s3_object_version": version},
         broker_artifact={
             "s3_bucket": run.bucket,
@@ -308,7 +312,7 @@ def _upload_and_record(
             "s3_object_version": broker_version,
         },
     )
-    module_record.write(s3, made, run.layout.root)
+    module_record.write(s3, made)
     return made
 
 

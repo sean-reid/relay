@@ -6,10 +6,13 @@ It runs the same `run_command` as the installed script, with a StandIn that only
 loopback address, and it works on the checkout it sits in, uncommitted changes allowed.
 """
 
+import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -21,7 +24,28 @@ from relay_cloud.status import StatusOptions
 from relay_cloud.steps import Options
 
 
+def record_children() -> None:
+    """With RELAY_TEST_CHILD_LOG set, writes a line for every process the command starts, saying
+    whether the variable that holds the provider key, or its value, is in what it inherits."""
+    log = os.environ.get("RELAY_TEST_CHILD_LOG")
+    name = os.environ.get("RELAY_TEST_KEY_ENV")
+    if not log or not name:
+        return
+    value = os.environ.get(name, "")
+    started = subprocess.Popen.__init__
+
+    def logged(self: Any, args: Any, *more: Any, **options: Any) -> None:
+        env = os.environ if options.get("env") is None else options["env"]
+        leaked = name in env or (bool(value) and value in env.values())
+        with open(log, "a") as handle:
+            handle.write(json.dumps({"command": str(args)[:100], "leaked": leaked}) + "\n")
+        started(self, args, *more, **options)
+
+    subprocess.Popen.__init__ = logged  # type: ignore[method-assign]
+
+
 def main(argv: list[str]) -> int:
+    record_children()
     endpoint, stop, command, *rest = argv
     app = typer.Typer()
 

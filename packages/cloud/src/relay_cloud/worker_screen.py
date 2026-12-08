@@ -63,22 +63,31 @@ def _key(facts: WorkerFacts) -> str:
     return text
 
 
-def lines(facts: WorkerFacts, *, wait: bool = True) -> list[str]:
+def lines(facts: WorkerFacts, *, by_up: bool = True) -> list[str]:
+    """`by_up` is False when the owner applies the machine from their own stack, so this command
+    makes nothing and waits for nothing."""
     out = [*_machine(facts), _key(facts)]
     out.append(
         "  When it runs: it starts when a run needs it, from a check every 5 minutes and when "
         "you submit work, and it powers itself off after about 10 minutes with nothing to do."
     )
-    if not facts.kept and wait:
-        out.append(
-            "  It starts right away, as soon as it is made, to set itself up; that first start "
-            "bills like any other."
-        )
     if not facts.kept:
         out.append(
-            f"  After the apply I wait for its first beat, for up to {WAIT_SECONDS // 60} "
-            "minutes. Ctrl-C then is safe; run me again to look again."
+            (
+                "  It starts right away, as soon as it is made, to set itself up; that first start "
+                "bills like any other."
+            )
+            if by_up
+            else (
+                "  When you apply the block it starts right away, as soon as it is made, to set "
+                "itself up; that first start bills like any other."
+            )
         )
+        if by_up:
+            out.append(
+                f"  After the apply I wait for its first beat, for up to {WAIT_SECONDS // 60} "
+                "minutes. Ctrl-C then is safe; run me again to look again."
+            )
     return out
 
 

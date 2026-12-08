@@ -42,12 +42,15 @@ def get_json(s3: Any, bucket: str, key: str, account: str) -> Any | None:
     except BotoCoreError:
         raise CloudError(f"I couldn't reach S3 to read {key} from {bucket}.") from None
     try:
-        return json.loads(body)
+        document = json.loads(body)
     except ValueError:
+        document = None
+    if not isinstance(document, dict):
         raise CloudError(
             f"{key} in {bucket} is not something I wrote. I changed nothing. "
             "Look at it, and remove it if it is stale."
-        ) from None
+        )
+    return document
 
 
 def put_json(s3: Any, bucket: str, key: str, account: str, document: dict[str, Any]) -> None:

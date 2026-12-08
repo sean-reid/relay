@@ -1,11 +1,14 @@
 """A stack of its own that calls infra/relay, planned against the stand-in on empty state."""
 
 import json
+import os
 import shutil
 import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from aws_sandbox import REGION, Sandbox
 from relay_cloud import tofu
@@ -40,6 +43,14 @@ def execute(
         timeout=900,
         check=False,
     )
+
+
+def require(binary: str) -> None:
+    """tofu must be there; terraform is skipped when it is not, unless the run says it must be."""
+    if shutil.which(binary) is None:
+        if binary == "tofu" or os.environ.get("RELAY_REQUIRE_TERRAFORM") == "1":
+            pytest.fail(f"{binary} is not installed")
+        pytest.skip(f"{binary} is not installed")
 
 
 class Caller:

@@ -16,6 +16,7 @@ from relay_cloud import (
     github_step,
     identity,
     login,
+    module_record,
     plans,
     preview,
     prompts,
@@ -261,15 +262,22 @@ def up(
         options, app=github_step.check(options.app, interactive=prompts.interactive())
     )
     if environ is None:
-        environ = dict(os.environ)
-        if options.provider_key_env:
-            os.environ.pop(options.provider_key_env, None)
+        environ = take_key_out_of_the_environment(options.provider_key_env)
     previous = os.umask(0o077)
     try:
         with signals.ending_on_hangup():
             return _up(options, stand_in, environ, base or home_directory())
     finally:
         os.umask(previous)
+
+
+def take_key_out_of_the_environment(variable: str | None) -> dict[str, str]:
+    """The environment as it was, for reading the key from; the process itself no longer has the
+    variable, so nothing it starts can inherit it."""
+    environ = dict(os.environ)
+    if variable:
+        os.environ.pop(variable, None)
+    return environ
 
 
 def without_variable(environ: Mapping[str, str], name: str | None) -> dict[str, str]:
@@ -298,6 +306,12 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
     if not resuming:
         bucket.require_safe(state)
+    if state.exists and module_record.exists(s3, name, who.account):
+        raise CloudError(
+            f"The state bucket {name} holds a record from `relay-cloud module`, so this install "
+            "belongs to your own Terraform or OpenTofu stack. I changed nothing. Change it there, "
+            "or use another --name-prefix for one that `up` looks after."
+        )
     stored = settings.read(s3, name, who.account) if state.exists else None
     platform_state = settings.state_text(s3, name, who.account) if state.exists else None
     found = existing.look(connection, prefix)

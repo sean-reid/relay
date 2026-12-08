@@ -1,21 +1,16 @@
-"""What `module` settled on, kept so that running it again prints the same block and `finish`
-knows where to look. It holds no secret.
+"""What `module` settled on, kept in the state bucket as settings/module.json, so that running it
+again prints the same block and `finish` knows where to look. It holds everything the block is
+made from, and no secret."""
 
-It lives in the state bucket as settings/module.json, and in the private directory this command
-keeps per account, region and prefix as module.json.
-"""
-
-import json
-from dataclasses import asdict, dataclass
-from pathlib import Path
+from dataclasses import asdict, dataclass, fields
 from typing import Any
 
 from relay_cloud import settings
 from relay_cloud.errors import CloudError
-from relay_cloud.layout import FILE_MODE
+from relay_cloud.release import SHA
 
 KEY = "settings/module.json"
-LOCAL = "module.json"
+ARTIFACT = {"s3_bucket", "s3_key", "s3_object_version"}
 
 
 @dataclass(frozen=True)
@@ -29,29 +24,68 @@ class Record:
     state_bucket: str
     release: str
     zone: str
+    instance_type: str
+    data_volume_gb: int
+    budget_usd: int
+    lifecycle_schedule_enabled: bool
     api_artifact: dict[str, str]
     broker_artifact: dict[str, str]
     created_by: str = settings.MARKER
     format: int = 1
 
 
-def read(s3: Any, bucket: str, account: str) -> Record | None:
-    found = settings.get_json(s3, bucket, KEY, account)
-    if found is None:
-        return None
-    try:
-        return Record(**found)
-    except TypeError:
-        raise CloudError(
-            f"{KEY} in {bucket} is not something I wrote. I changed nothing. "
-            "Look at it, and remove it if it is stale."
-        ) from None
+def _unreadable(bucket: str, why: str) -> CloudError:
+    return CloudError(
+        f"{KEY} in {bucket} is not something I wrote ({why}). I changed nothing. "
+        "Look at it, and remove it if it is stale."
+    )
 
 
-def write(s3: Any, record: Record, directory: Path) -> None:
-    """In the bucket, and as a private file beside the rest of this run's files."""
-    document = asdict(record)
-    settings.put_json(s3, record.state_bucket, KEY, record.account, document)
-    path = directory / LOCAL
-    path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
-    path.chmod(FILE_MODE)
+def _artifact(found: Any, bucket: str, name: str) -> None:
+    if (
+        not isinstance(found, dict)
+        or set(found) != ARTIFACT
+        or not all(isinstance(value, str) and value for value in found.values())
+    ):
+        raise _unreadable(bucket, f"{name} is not a package location")
+    if found["s3_bucket"] != bucket:
+        raise _unreadable(bucket, f"{name} names another bucket")
+
+
+def parse(found: Any, bucket: str, target: tuple[str, str, str]) -> Record:
+    """The record, when the document is exactly one this command wrote for this account, region
+    and prefix, and the bucket it was found in."""
+    if not isinstance(found, dict):
+        raise _unreadable(bucket, "it is not an object")
+    wanted = {field.name: field.type for field in fields(Record)}
+    if set(found) != set(wanted):
+        raise _unreadable(bucket, "its fields are not the ones expected")
+    for name, kind in wanted.items():
+        value = found[name]
+        if kind in (str, int, bool) and type(value) is not kind:
+            raise _unreadable(bucket, f"{name} has the wrong type")
+    _artifact(found["api_artifact"], bucket, "api_artifact")
+    _artifact(found["broker_artifact"], bucket, "broker_artifact")
+    record = Record(**found)
+    if record.created_by != settings.MARKER or record.format != 1:
+        raise _unreadable(bucket, "another program or version made it")
+    if not SHA.match(record.release):
+        raise _unreadable(bucket, "release is not a commit")
+    if (record.account, record.region, record.name_prefix) != target:
+        raise _unreadable(bucket, "it is for another account, region or prefix")
+    if record.state_bucket != bucket:
+        raise _unreadable(bucket, "it is for another bucket")
+    return record
+
+
+def read(s3: Any, bucket: str, target: tuple[str, str, str]) -> Record | None:
+    found = settings.get_json(s3, bucket, KEY, target[0])
+    return None if found is None else parse(found, bucket, target)
+
+
+def exists(s3: Any, bucket: str, account: str) -> bool:
+    return settings.get_json(s3, bucket, KEY, account) is not None
+
+
+def write(s3: Any, record: Record) -> None:
+    settings.put_json(s3, record.state_bucket, KEY, record.account, asdict(record))

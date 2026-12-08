@@ -1,4 +1,5 @@
-"""The block `module` prints: the providers, the module call and the outputs `finish` reads.
+"""The block `module` prints: the providers to use if the stack has none, the module call and the
+outputs `finish` reads.
 
 It is made from the record alone, so it is the same every time, and holds no secret.
 """
@@ -32,8 +33,10 @@ FINISH_OUTPUTS = (
     "worker_ssm_parameters",
 )
 OPTIONAL = (
-    "  # The worker's own network is made unless you give it one:",
+    "  # The worker makes its own network unless you give it one. If you do, remove",
+    "  # worker_availability_zone above, since the zone is the subnet's:",
     '  # worker_network = { subnet_id = "subnet-...", security_group_id = "sg-..." }',
+    "",
     '  # tags = { team = "..." }',
     '  # permissions_boundary_arn = "arn:aws:iam::...:policy/..."',
     '  # alarm_topic = { arn = "arn:aws:sns:...:..." }',
@@ -88,7 +91,7 @@ def _rows(values: dict[str, Any], indent: str) -> str:
 
 
 def render(record: Record) -> str:
-    worker = Worker(record.release, record.zone)
+    worker = Worker(record.release, record.zone, record.instance_type, record.data_volume_gb)
     values = platform_values(
         region=record.region,
         prefix=record.name_prefix,
@@ -98,26 +101,34 @@ def render(record: Record) -> str:
         worker=worker,
         artifact=record.api_artifact,
         broker=record.broker_artifact,
+        budget_usd=record.budget_usd,
+        lifecycle_schedule_enabled=record.lifecycle_schedule_enabled,
     )
     del values["region"]
+    values = {"expected_account_id": record.account, "expected_region": record.region, **values}
     arguments = _rows(values, "  ")
     outputs = _rows({name: Reference(f"module.relay.{name}") for name in FINISH_OUTPUTS}, "    ")
+    region = record.region
     return f"""# Apply this as usual, then run `uv run relay-cloud finish`.
 # An account and region hold one relay. The worker's data volume is protected from destroy
 # only while this module block exists.
 
-provider "aws" {{
-  region = {_text(record.region)}
-}}
-
-provider "aws" {{
-  alias  = "us_east_1"
-  region = "us-east-1"
-}}
+# Use these two providers only if your stack has none for {region} and none for us-east-1.
+# provider "aws" {{
+#   region = {_text(region)}
+# }}
+#
+# provider "aws" {{
+#   alias  = "us_east_1"
+#   region = "us-east-1"
+# }}
 
 module "relay" {{
   source = {_text(source(record.release))}
 
+  # These are your stack's own provider names. The default one must be in {region}, and the
+  # module refuses another region. The us_east_1 one must be in us-east-1. A stack locked to an
+  # older AWS provider than 6.74 needs `init -upgrade`.
   providers = {{
     aws           = aws
     aws.us_east_1 = aws.us_east_1

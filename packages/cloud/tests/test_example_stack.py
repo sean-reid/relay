@@ -2,14 +2,13 @@
 validate and plan with OpenTofu and with Terraform, against the stand-in."""
 
 import json
-import os
 import shutil
 import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
-from module_caller import IGNORED, RELEASE, created, environment, execute
+from module_caller import IGNORED, RELEASE, created, environment, execute, require
 
 from aws_sandbox import Sandbox
 from relay_cloud import tofu
@@ -18,13 +17,6 @@ from relay_cloud.standin import StandIn
 from stand_in_world import ACCOUNT, Moto, require_programs
 
 pytestmark = pytest.mark.tofu
-
-
-def require(binary: str) -> None:
-    if shutil.which(binary) is None:
-        if os.environ.get("RELAY_REQUIRE_TERRAFORM") == "1" or binary == "tofu":
-            pytest.fail(f"{binary} is not installed")
-        pytest.skip(f"{binary} is not installed")
 
 
 @pytest.mark.parametrize("binary", ["tofu", "terraform"])

@@ -26,6 +26,8 @@ def platform_values(
     worker: Worker | None,
     artifact: dict[str, str],
     broker: dict[str, str] | None,
+    budget_usd: int = BUDGET_USD,
+    lifecycle_schedule_enabled: bool = True,
 ) -> dict[str, Any]:
     """The inputs of the platform, which `up` hands to infra/platform and `module` prints."""
     values: dict[str, Any] = {
@@ -46,8 +48,8 @@ def platform_values(
             "worker_availability_zone": worker.zone,
             "worker_instance_type": worker.instance_type,
             "worker_data_volume_gb": worker.data_volume_gb,
-            "lifecycle_schedule_enabled": True,
-            "budget_usd": BUDGET_USD,
+            "lifecycle_schedule_enabled": lifecycle_schedule_enabled,
+            "budget_usd": budget_usd,
         }
     return values
 

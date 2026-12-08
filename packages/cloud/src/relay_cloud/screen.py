@@ -96,7 +96,7 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
-def _groups(plan: Plan) -> list[str]:
+def groups(plan: Plan) -> list[str]:
     counts: Counter[str] = Counter()
     other: Counter[str] = Counter()
     for address, type_ in plan.types.items():
@@ -176,7 +176,7 @@ def render(facts: Facts) -> str:
     if facts.plan.empty:
         lines.append("  Nothing in the platform changes.")
     else:
-        lines += _groups(facts.plan)
+        lines += groups(facts.plan)
         lines.append(f"  Platform: {_changes(facts.plan)}.")
         lines += _updated(facts.plan)
     if facts.worker is not None:
