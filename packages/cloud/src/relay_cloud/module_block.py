@@ -22,6 +22,7 @@ FINISH_OUTPUTS = (
     "user_pool_id",
     "dashboard_client_id",
     "cli_client_id",
+    "api_scopes",
     "api_function_name",
     "table_name",
     "github_token_function_name",
