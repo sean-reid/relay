@@ -13,12 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import ci_provider_mirror
 from github_stand_in import shared_github
 
 PROFILE = "stand-in"
 REGION = "us-west-2"
 FORBIDDEN = ("AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 SHARED = Path(tempfile.gettempdir()) / "relay-cloud-tests"
+MIRROR = "RELAY_TEST_PROVIDER_MIRROR"
 PROVIDER_KEY = "sk-test-0123456789abcdefghijklmnopqrstuvwxyz"
 
 
@@ -70,11 +72,27 @@ def assert_sandboxed(sandbox: Sandbox) -> None:
     assert Path(env["AWS_SHARED_CREDENTIALS_FILE"]).read_text().count(f"[{PROFILE}]") == 1
 
 
+def install_mirror(home: Path) -> None:
+    """With RELAY_TEST_PROVIDER_MIRROR set, tofu and terraform install providers from that
+    directory and from nowhere else; a directory that holds no mirror is an error, not a
+    fallback to the registry."""
+    named = os.environ.get(MIRROR)
+    if not named:
+        return
+    mirror = Path(named)
+    if not any((mirror / host).is_dir() for host in ci_provider_mirror.HOSTS.values()):
+        raise RuntimeError(f"{MIRROR} is {named}, which holds no provider mirror")
+    for name in (".tofurc", ".terraformrc"):
+        (home / name).write_text(ci_provider_mirror.config(mirror))
+        (home / name).chmod(0o444)
+
+
 def make_sandbox(home: Path, endpoint: str) -> Sandbox:
     require_loopback(endpoint)
     (home / ".aws").mkdir(parents=True)
     config = home / ".aws" / "config"
     config.write_text(f"[profile {PROFILE}]\nregion = {REGION}\n")
+    install_mirror(home)
     shared = SHARED
     plugins = os.environ.get("RELAY_TEST_PLUGINS", "plugins")
     for name in (plugins, "npm", "uv"):

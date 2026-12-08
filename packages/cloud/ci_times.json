@@ -13,6 +13,9 @@
    "test_stack_owner.py"
   ]
  ],
+ "registry": [
+  "test_up_install.py"
+ ],
  "pinned": {
   "tofu": "1.12.4",
   "seconds": {
@@ -32,6 +35,7 @@
    "test_module_resume.py": 660,
    "test_platform_moves.py": 560,
    "test_platform_moves_options.py": 470,
+   "test_provider_mirror_init.py": 30,
    "test_relay_inputs.py": 216,
    "test_stack_owner.py": 10,
    "test_status.py": 558,

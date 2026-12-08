@@ -161,7 +161,7 @@ def test_the_cloud_job_takes_its_matrix_from_the_changes_job_and_runs_one_group(
     assert job["strategy"]["matrix"] == "${{ fromJSON(needs.changes.outputs.cloud_matrix) }}"
     commands = [step["run"] for step in job["steps"] if "run" in step]
     assert (
-        "python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 ${{ matrix.paths }}"
+        "python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 --mirror ${{ matrix.paths }}"
         in commands
     )
 
