@@ -11,6 +11,7 @@ from relay_cloud import (
     bucket,
     build,
     checkout,
+    commits,
     envfile,
     existing,
     github_step,
@@ -30,6 +31,7 @@ from relay_cloud import (
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.layout import Layout, home_directory
+from relay_cloud.parts import API, BROKER
 from relay_cloud.plans import Plan
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
@@ -344,6 +346,15 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     api_stale = plans.goes_live_by_republish(platform_plan) or bool(extra and extra.api_stale)
     if api_stale and extra:
         republish.require_sound(connection, extra.outputs["api_function_name"]["value"])
+    late = (
+        commits.late_in_state(
+            connection, platform_state, {API: package, BROKER: broker}, chosen.head
+        )
+        if platform_state is not None
+        else []
+    )
+    if late and not chosen.kept:
+        raise commits.refuse_adding_a_worker(late, chosen.head)
     only_dashboard = (
         bool(extra) and platform_plan.empty and bucket_idle and not unfinished and secret is None
     )
@@ -355,6 +366,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     ):
         layout.harden()
         bucket.require_safe(state)
+        if late:
+            say(commits.say_late(late, chosen.head, extra.outputs["dashboard_url"]["value"]))
+            return 1
         if run.stand_in is None:
             login.check_health(extra.outputs["api_url"]["value"])
         env_path = run.base / "env"
@@ -421,6 +435,12 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     except CloudError as error:
         unpublished = error
     _stop(run, "published")
+    if not has_state:
+        noted = commits.record_after_install(
+            connection, s3, run.bucket, run.account, {API: package, BROKER: broker}, chosen.head
+        )
+        if noted:
+            say(noted)
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
