@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from relay_cloud import (
+    commits,
     existing,
     module_record,
     ownership,
@@ -54,6 +55,15 @@ def _parameters_are_ours(ssm: Any, inventory: Inventory) -> Unread | None:
     return None
 
 
+def _recorded(
+    connection: Connection, bucket: str, account: str, inventory: Inventory
+) -> dict[str, str | None] | Unread:
+    try:
+        return commits.recorded(connection, bucket, account, commits.function_names(inventory))
+    except CloudError as error:
+        return Unread(str(error))
+
+
 def _facts(
     found: reading.Install,
     environ: Mapping[str, str],
@@ -83,6 +93,10 @@ def _facts(
         if off
         else other or status_read.commit(status_read.plain(ssm, status_read.RELEASE_PARAMETER))
     )
+    recorded = _recorded(connection, found.bucket.name, found.account, inventory)
+    reference = release if isinstance(release, str) else None
+    if reference is None and isinstance(recorded, dict):
+        reference = recorded.get("api")
     distribution = inventory.output("dashboard_distribution_id")
     return Facts(
         account=found.account,
@@ -97,7 +111,8 @@ def _facts(
         api_version=status_read.health(status_read.api_base(inventory, stand_in), spent),
         newest=status_read.newest(stand_in, spent),
         release=release,
-        behind=status_read.behind(release, stand_in, spent) if isinstance(release, str) else None,
+        behind=status_read.behind(reference, stand_in, spent) if reference else None,
+        recorded=recorded,
         dashboard=inventory.output("dashboard_url"),
         dashboard_present=(
             None if not distribution else str(distribution) in found.found.distributions

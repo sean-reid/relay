@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from lean_attack_support import OK, Verdict
@@ -70,7 +71,12 @@ HELPERS = {
 }
 
 
-@pytest.mark.parametrize("name", CASES)
+def case(name: str) -> Any:
+    marks = [pytest.mark.lean_mathlib] if CASES[name][0].startswith("import Mathlib") else []
+    return pytest.param(name, marks=marks)
+
+
+@pytest.mark.parametrize("name", [case(name) for name in CASES])
 def test_an_honest_proof_that_generates_auxiliary_constants_passes(
     exports: Build, judge: Judge, name: str
 ) -> None:

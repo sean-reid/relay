@@ -9,6 +9,7 @@ import pytest
 from module_run import ARGS, record_of, relay_parameters
 
 from aws_sandbox import REGION, Sandbox
+from relay_cloud.finish_outputs import settings_text
 from stand_in_world import Moto, require_programs, run_with_yes, run_without_terminal
 
 pytestmark = pytest.mark.tofu
@@ -27,14 +28,14 @@ def outputs_of(zone: str) -> dict[str, Any]:
         "api_url": api,
         "auth_url": auth,
         "issuer_url": issuer,
-        "cli_env": "\n".join(
-            [
-                f"RELAY_API_URL={api}",
-                f"RELAY_AUTH_URL={auth}",
-                f"RELAY_AUTH_ISSUER={issuer}",
-                f"RELAY_CLI_CLIENT_ID={client}",
-                "",
-            ]
+        "cli_env": settings_text(
+            {
+                "api_url": api,
+                "auth_url": auth,
+                "issuer_url": issuer,
+                "cli_client_id": client,
+                "api_scopes": ["relay/runs"],
+            }
         ),
         "dashboard_url": "https://d111111abcdef8.cloudfront.net/",
         "dashboard_bucket": "relay-dashboard-0123abcd",

@@ -1,6 +1,6 @@
 """The relay-cloud command with a stand-in endpoint, for the tests. Nothing ships this file.
 
-    python stand_in_main.py ENDPOINT STOP_AFTER|- up|module|finish|status [--email ...] [--region ...]
+    python stand_in_main.py ENDPOINT STOP_AFTER|- up|module|finish|status|update [--email ...]
 
 It runs the same `run_command` as the installed script, with a StandIn that only accepts a
 loopback address, and it works on the checkout it sits in, uncommitted changes allowed.
@@ -18,11 +18,12 @@ import typer
 
 from relay_cloud.finish_step import FinishOptions
 from relay_cloud.github_step import AppOptions
-from relay_cloud.main import run_command, run_finish, run_module, run_status
+from relay_cloud.main import run_command, run_finish, run_module, run_status, run_update
 from relay_cloud.module_step import ModuleOptions
 from relay_cloud.standin import StandIn, StoppedForTestError
 from relay_cloud.status import StatusOptions
 from relay_cloud.steps import Options
+from relay_cloud.update import Options as UpdateOptions
 
 
 def record_children() -> None:
@@ -160,6 +161,16 @@ def main(argv: list[str]) -> int:
     ) -> None:
         options = StatusOptions(profile, region, name_prefix)
         stopped(lambda: run_status(options, stand_in()))
+
+    @app.command()
+    def update(
+        profile: str | None = None,
+        region: str | None = None,
+        name_prefix: str = "relay",
+        allow_older: bool = False,
+    ) -> None:
+        options = UpdateOptions(profile, region, name_prefix, allow_older)
+        stopped(lambda: run_update(options, stand_in()))
 
     return int(app([command, *rest], standalone_mode=False) or 0)
 

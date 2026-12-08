@@ -97,6 +97,18 @@ class StateFile(_Model):
     runs: dict[str, RunMemory] = {}
 
 
+def _retrying_stuck(data: StateFile, now: datetime) -> StateFile:
+    runs = {
+        run_id: (
+            held.model_copy(update={"publish": held.publish.model_copy(update={"not_before": now})})
+            if held.publish is not None and held.publish.stuck and held.publish.not_before > now
+            else held
+        )
+        for run_id, held in data.runs.items()
+    }
+    return data.model_copy(update={"runs": runs})
+
+
 @dataclass(frozen=True)
 class PublishFailed:
     count: int
@@ -131,6 +143,8 @@ class LoopState:
         A state file that is there but cannot be read refuses, as does one that is gone where
         the loop has run before: a new cutover would publish every run already waiting. Failing to
         write the first file refuses too; later writes that fail are kept in memory.
+
+        A start tries every stuck publish at once, since its cause may have been fixed.
         """
         path = root / STATE
         try:
@@ -150,9 +164,10 @@ class LoopState:
             reason = getattr(error, "strerror", None) or type(error).__name__
             raise StateError(f"{path} cannot be read ({reason}); fix or restore it") from None
         try:
-            return cls(path, StateFile.model_validate_json(text), say)
+            data = StateFile.model_validate_json(text)
         except (ValidationError, json.JSONDecodeError):
             raise StateError(f"{path} is not a loop state file; fix or restore it") from None
+        return cls(path, _retrying_stuck(data, now), say)
 
     @property
     def cutover_at(self) -> datetime:

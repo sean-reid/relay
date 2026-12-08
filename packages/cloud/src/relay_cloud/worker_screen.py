@@ -35,7 +35,7 @@ def _machine(facts: WorkerFacts) -> list[str]:
         return [
             f"  Worker machine: already there, a {size} {where}. I leave it, its disks and the "
             f"release it runs ({worker.release[:12]}) alone. This checkout is at "
-            f"{facts.head[:12]}; updating a worker is not something `up` does yet.",
+            f"{facts.head[:12]}; to move the worker to it, run `uv run relay-cloud update`.",
         ]
     lines = [
         f"  Worker machine: a {size} {where}, installing release {worker.release[:12]} of "

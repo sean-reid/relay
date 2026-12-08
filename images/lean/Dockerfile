@@ -1,9 +1,10 @@
-FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS fetch
+ARG LIBS=full
+
+FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS toolchain
 
 ARG LEAN_VERSION=4.36.0
 ARG LEAN_SHA256_X86_64=2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb
 ARG LEAN_SHA256_AARCH64=35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726
-ARG LIBS_SHA256=0d9f7a2350dcef8523c246fa79f75694aa22bceabd90280e21c0846681c74816
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl git zstd \
@@ -22,9 +23,23 @@ RUN set -eu; \
     tar --zstd --extract --file /tmp/lean.tar.zst --directory /opt/lean --strip-components=1; \
     rm /tmp/lean.tar.zst
 
+ENV PATH=/opt/lean/bin:/usr/local/bin:/usr/bin:/bin
+
+FROM toolchain AS export
+
+# The trusted side's export program, linked against the toolchain's own exporter.
+COPY relay-lean/Export.lean /build/Export.lean
+RUN set -eu; \
+    cd /build; \
+    lean Export.lean -c Export.c; \
+    leanc Export.c -o relay-export -lLeanExport
+
+FROM export AS full
+
+ARG LIBS_SHA256=0d9f7a2350dcef8523c246fa79f75694aa22bceabd90280e21c0846681c74816
+
 COPY project /project
 WORKDIR /project
-ENV PATH=/opt/lean/bin:/usr/local/bin:/usr/bin:/bin
 RUN lake exe cache get
 
 # Keep only what `lean` reads when it imports a module.
@@ -47,12 +62,11 @@ RUN set -eu; \
     found=$(python3 /project/digest.py /opt/lean-libs); \
     [ "$found" = "$LIBS_SHA256" ] || { echo "compiled libraries hash to $found, not $LIBS_SHA256" >&2; exit 1; }
 
-# The trusted side's export program, linked against the toolchain's own exporter.
-COPY relay-lean/Export.lean /build/Export.lean
-RUN set -eu; \
-    cd /build; \
-    lean Export.lean -c Export.c; \
-    leanc Export.c -o relay-export -lLeanExport
+FROM export AS bare
+
+RUN mkdir /opt/lean-libs
+
+FROM ${LIBS} AS fetch
 
 FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
 

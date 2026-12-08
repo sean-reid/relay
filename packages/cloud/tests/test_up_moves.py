@@ -168,10 +168,10 @@ def test_the_run_after_that_says_what_it_does_then_moves_the_state_and_changes_n
 ) -> None:
     moto = installed.moto
     done = run_with_yes(installed.sandbox, ARGS)
-    assert done.code == 0, done.output[-4000:]
+    assert done.code == 1, done.output[-4000:]
     assert "Type yes" not in done.output
     assert done.output.index(NOTICE) < done.output.index("The state is up to date.")
-    assert "Nothing to change" in done.output
+    assert "Run `uv run relay-cloud update` to bring every part to it." in done.output
     assert modules(moto) == {"module.relay"}
     only_state_written(installed)
 
@@ -194,9 +194,9 @@ def test_one_ctrl_c_lets_the_move_finish_and_the_run_after_it_finds_none_left(
     only_state_written(installed)
 
     again = run_with_yes(installed.sandbox, ARGS)
-    assert again.code == 0, again.output[-3000:]
+    assert again.code == 1, again.output[-3000:]
     assert NOTICE not in again.output
-    assert "Nothing to change" in again.output
+    assert "Run `uv run relay-cloud update` to bring every part to it." in again.output
     only_state_written(installed)
 
 

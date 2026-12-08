@@ -71,7 +71,10 @@ def test_a_proof_task_prompt_says_what_a_proof_task_is_and_where_the_compile_com
     assert "This is a Lean proof task." in text
     assert "replace the `sorry`" in text
     assert "leave the statement exactly as written" in text
-    assert "Helper lemmas above the theorem are fine." in text
+    assert (
+        "Put helper lemmas directly above the theorem, below everything the file already declares."
+        in text
+    )
     assert "The proof is complete when lean prints no error and no warning about `sorry`." in text
     assert "lean -DautoImplicit=false FILE" not in text
     noted = agent_prompt(description(kind="lean_proof", environment_note=LEAN.note))

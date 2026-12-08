@@ -10,7 +10,9 @@ verify  reads /relay/in/proof.export as text only. It exports the same theorems 
 
 /relay/in/Upstream.json, when there is one, lists the project modules the proof imports, in the order
 to compile them. The trusted side compiles trusted-<n>.lean as the n-th module, the candidate's
-side cand-<n>.lean, each under its own module name in a root of its own.
+side cand-<n>.lean, each under its own module name in a root of its own. The proof is compiled
+under the module name of the trusted file, in a root of its own, so that a private name, which
+carries its module's name, is the same on both sides.
 
 Before it runs any code of the candidate's the build step prints PHASE_LINE, so whatever ends
 the container after that is the candidate's doing.
@@ -48,6 +50,7 @@ EXIT_COMPILE_FAILED = 20
 LEAN = "/usr/local/bin/lean"
 EXPORTER = "/usr/local/bin/relay-export"
 CHECKER = "/opt/lean/bin/nanoda_bin"
+CHECKER_STACK_BYTES = 1024 * 1024 * 1024
 TARGETS = "/opt/relay-lean/Targets.lean"
 FLAGS = ["-DautoImplicit=false"]
 IN, OUT = (
@@ -63,6 +66,8 @@ UPSTREAM = "Upstream.json"
 MAX_UPSTREAM = 64
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 RESERVED_ROOTS = ("Cand", "Trusted")
+MODULE_ROOT, MODULE_LEAF = "Trusted", "Target"
+TARGET_MODULE = f"{MODULE_ROOT}.{MODULE_LEAF}"
 LIBRARIES = ("/opt/lean-libs", "/opt/lean/lib/lean")
 PHASE_LINE = "relay-phase candidate"
 TOO_LARGE = {
@@ -121,6 +126,14 @@ class _Clock:
 
 def _limit_files() -> None:
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_FILE_BYTES, MAX_FILE_BYTES))
+
+
+def _limit_stack() -> None:
+    """A fixed stack for the checker, which recurses as deep as the proof does. Docker's default
+    differs from host to host, and a proof must get the same verdict on each."""
+    hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
+    soft = CHECKER_STACK_BYTES if hard == resource.RLIM_INFINITY else min(CHECKER_STACK_BYTES, hard)
+    resource.setrlimit(resource.RLIMIT_STACK, (soft, hard))
 
 
 def _run(
@@ -223,7 +236,7 @@ def _targets(root: Path, budget: Budget | None = None) -> list[list[str | int]] 
     """The theorems the trusted file proves by sorry, each as its parts, or None when there are
     none, there are too many, or a name could be misread."""
     done = _run(
-        [LEAN, "--run", TARGETS, "Trusted.Target"],
+        [LEAN, "--run", TARGETS, TARGET_MODULE],
         str(root),
         budget,
         cwd=root,
@@ -293,10 +306,10 @@ def _trusted(root: Path, budget: Budget | None = None) -> list[list[str | int]] 
     modules = _modules()
     if modules is None or not _lay(root, modules, "trusted"):
         return None
-    (root / "Trusted").mkdir()
-    shutil.copyfile(IN / "Trusted.lean", root / "Trusted" / "Target.lean")
+    (root / MODULE_ROOT).mkdir()
+    shutil.copyfile(IN / "Trusted.lean", root / MODULE_ROOT / f"{MODULE_LEAF}.lean")
     clock = _Clock()
-    for module in [*modules, "Trusted.Target"]:
+    for module in [*modules, TARGET_MODULE]:
         if not _compile(root, module, budget, quiet=True):
             return None
     clock.note("compile-trusted")
@@ -309,23 +322,23 @@ def build() -> int:
     with tempfile.TemporaryDirectory(prefix="build-") as scratch:
         trusted, candidate = Path(scratch, "trusted"), Path(scratch, "candidate")
         trusted.mkdir()
-        (candidate / "Cand").mkdir(parents=True)
+        (candidate / MODULE_ROOT).mkdir(parents=True)
         names = _trusted(trusted)
         if names is None:
             return EXIT_TRUSTED_UNUSABLE
         modules = _modules()
         if modules is None or not _lay(candidate, modules, "cand"):
             return EXIT_TRUSTED_UNUSABLE
-        shutil.copyfile(IN / "Proof.lean", candidate / "Cand" / "Proof.lean")
+        shutil.copyfile(IN / "Proof.lean", candidate / MODULE_ROOT / f"{MODULE_LEAF}.lean")
         clock = _Clock()
         print(PHASE_LINE, file=sys.stderr, flush=True)
-        for module in [*modules, "Cand.Proof"]:
+        for module in [*modules, TARGET_MODULE]:
             if not _compile(candidate, module):
                 return EXIT_COMPILE_FAILED
         clock.note("compile-candidate")
         try:
             made = _export(
-                candidate, "Cand.Proof", names, OUT / "proof.export", report=OUT / EXPORT_REPORT
+                candidate, TARGET_MODULE, names, OUT / "proof.export", report=OUT / EXPORT_REPORT
             )
             size = (OUT / "proof.export").stat().st_size
             clock.note("export-candidate", size)
@@ -356,6 +369,7 @@ def _nanoda(export: Path, allowed: list[str], config: Path, budget: Budget) -> b
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        preexec_fn=_limit_stack,
         start_new_session=True,
     )
     try:
@@ -386,7 +400,7 @@ def _trusted_reference(
     candidate's has been read yet, so a failure here is the image's."""
     first = root / "targets.export"
     try:
-        if not _export(root, "Trusted.Target", names, first, budget):
+        if not _export(root, TARGET_MODULE, names, first, budget):
             return False
         clock.note("export-targets", first.stat().st_size)
         reference = exportreader.read(str(first), interner)
@@ -443,7 +457,7 @@ def _candidate_verdict(
     candidate = exportreader.read(str(source), interner, canonical=str(canonical))
     clock.note("parse-candidate", source.stat().st_size, candidate.records)
     every = root / "every.export"
-    if not _export(root, "Trusted.Target", [*names, *_candidate_names(candidate)], every, budget):
+    if not _export(root, TARGET_MODULE, [*names, *_candidate_names(candidate)], every, budget):
         if every.exists() and every.stat().st_size >= MAX_FILE_BYTES:
             raise exportmodel.TooLargeError("the trusted export of the closure is too large")
         raise exportmodel.TrustedSideError("the trusted export of the closure failed")

@@ -28,20 +28,6 @@ ARGS = [
 ]
 
 
-def test_a_different_env_file_is_left_alone(world: tuple[Moto, Sandbox]) -> None:
-    _, sandbox = world
-    env = sandbox.home / ".relay" / "env"
-    env.parent.mkdir(mode=0o700)
-    env.write_text("RELAY_API_URL=https://other.example.com\n")
-    env.chmod(0o600)
-    done = run_with_yes(sandbox, ARGS)
-    assert done.code == 0, done.output[-3000:]
-    assert env.read_text() == "RELAY_API_URL=https://other.example.com\n"
-    beside = env.with_name(f"env.{ACCOUNT}-{REGION}-relay")
-    assert beside.read_text().startswith("RELAY_API_URL=https://")
-    assert "left it alone" in done.output
-
-
 def test_a_terminal_is_asked_for_what_the_flags_left_out(world: tuple[Moto, Sandbox]) -> None:
     moto, sandbox = world
     terminal = Terminal(sandbox, ["--profile", "stand-in", "--region", REGION])

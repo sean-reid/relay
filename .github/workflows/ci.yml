@@ -25,6 +25,9 @@ jobs:
       infra: ${{ steps.paths.outputs.infra }}
       cloud: ${{ steps.paths.outputs.cloud }}
       pages: ${{ steps.paths.outputs.pages }}
+      lean: ${{ steps.paths.outputs.lean }}
+      heavy: ${{ steps.paths.outputs.heavy }}
+      cloud_matrix: ${{ steps.matrix.outputs.cloud_matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,12 +35,22 @@ jobs:
       - id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          NARROW: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please') && '--narrow' || '' }}
         run: |
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py $NARROW | tee -a "$GITHUB_OUTPUT"
           else
-            echo .github/workflows/ci.yml | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+            echo .github/workflows/ci.yml | python3 scripts/ci_changes.py $NARROW | tee -a "$GITHUB_OUTPUT"
           fi
+      - id: matrix
+        env:
+          HEAVY: ${{ steps.paths.outputs.heavy }}
+        run: |
+          jobs=5
+          if [ "$HEAVY" != true ]; then jobs=9; fi
+          matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"
+          test -n "$matrix"
+          echo "cloud_matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   check:
     needs: changes
@@ -51,9 +64,34 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest -q -m "not docker and not tofu"
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
+
+  tests:
+    name: tests (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1/4
+          - shard: 2/4
+          - shard: 3/4
+          - shard: 4/4
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q -m "not docker and not tofu" --shard tests:${{ matrix.shard }} --shard-record timings.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-tests-${{ strategy.job-index }}
+          path: timings.json
+          retention-days: 7
+          if-no-files-found: ignore
 
   pages:
     needs: changes
@@ -71,19 +109,40 @@ jobs:
   container:
     name: container (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.dashboard == 'true'
+    if: needs.changes.outputs.heavy == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - shard: light
-            paths: packages/controller packages/api scripts packages/store packages/cli
+          - shard: sandbox 1/5
+            split: --shard sandbox:1/5 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 2/5
+            split: --shard sandbox:2/5 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 3/5
+            split: --shard sandbox:3/5 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 4/5
+            split: --shard sandbox:4/5 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 5/5
+            split: --shard sandbox:5/5 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+            cap: 'yes'
           - shard: worker-loop
             paths: packages/worker/tests/test_loop_container.py
+            split: ""
           - shard: worker
             paths: packages/worker
             ignore: packages/worker/tests/test_loop_container.py
+            split: ""
     env:
       RELAY_REQUIRE_DOCKER: "1"
       RELAY_S3_ENDPOINT: http://127.0.0.1:9000
@@ -109,13 +168,37 @@ jobs:
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
       - env:
           IGNORE: ${{ matrix.ignore }}
-        run: uv run pytest -q -rs --durations=30 -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound $(for path in $IGNORE; do echo "--ignore=$path"; done) ${{ matrix.paths }}
-      - if: matrix.shard == 'light'
+        run: uv run pytest -q -rs --durations=30 -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound $(for path in $IGNORE; do echo "--ignore=$path"; done) ${{ matrix.split }} ${{ matrix.paths }}
+      - if: matrix.cap == 'yes'
         run: uv run pytest -q -rP packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-sandbox-${{ strategy.job-index }}
+          path: timings.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  lean:
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
+    runs-on: ubuntu-24.04-arm # like the worker
+    timeout-minutes: 20
+    env:
+      RELAY_LEAN_IMAGE_TESTS: "1"
+      RELAY_REQUIRE_LEAN_IMAGE: "1"
+      RELAY_REQUIRE_DOCKER: "1"
+      RELAY_LEAN_BASE_IMAGE: relay-lean-slim:ci
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --build-arg LIBS=bare -t relay-lean-slim:ci images/lean
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q -rs --durations=20 -m "lean_image and not lean_mathlib" packages/controller
 
   agent:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -187,36 +270,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.cloud == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        tofu: [1.12.4, 1.13.10]
-        group: [install, interrupt, signals, whole, plan, terraform, worker, boot, upgrade, republish, app, status]
-        include:
-          - group: install
-            paths: packages/cloud/tests/test_up_install.py packages/cloud/tests/test_up_changes.py packages/cloud/tests/test_up_refusals.py packages/cloud/tests/test_up_recovery.py
-          - group: interrupt
-            paths: packages/cloud/tests/test_up_cut_short.py
-          - group: signals
-            paths: packages/cloud/tests/test_up_signals.py
-          - group: whole
-            paths: packages/cloud/tests/test_up_whole.py
-          - group: plan
-            paths: packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_relay_inputs.py
-          - group: terraform
-            paths: packages/cloud/tests/test_example_stack.py packages/cloud/tests/test_module_command.py packages/cloud/tests/test_module_resume.py packages/cloud/tests/test_stack_owner.py packages/cloud/tests/test_finish.py packages/cloud/tests/test_finish_fresh.py packages/cloud/tests/test_finish_network.py
-          - group: worker
-            paths: packages/cloud/tests/test_up_worker.py
-          - group: boot
-            paths: packages/cloud/tests/test_up_worker_boot.py
-          - group: upgrade
-            paths: packages/cloud/tests/test_up_upgrade.py packages/cloud/tests/test_up_moves.py
-          - group: republish
-            paths: packages/cloud/tests/test_up_republish.py
-          - group: app
-            paths: packages/cloud/tests/test_up_github_app.py
-          - group: status
-            paths: packages/cloud/tests/test_status.py
+      matrix: ${{ fromJSON(needs.changes.outputs.cloud_matrix) }}
     env:
       RELAY_REQUIRE_TOFU: "1"
       RELAY_REQUIRE_TERRAFORM: "1"
@@ -231,7 +288,6 @@ jobs:
           tofu_version: ${{ matrix.tofu }}
           tofu_wrapper: false
       - uses: hashicorp/setup-terraform@v3
-        if: matrix.group == 'terraform'
         with:
           terraform_version: ${{ matrix.tofu == '1.12.4' && '1.13.0' || '1.17.2' }}
           terraform_wrapper: false
@@ -240,11 +296,11 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - run: uv run pytest -q -rs --durations=10 -m tofu ${{ matrix.paths }}
+      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 ${{ matrix.paths }}
 
   dynamodb:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
@@ -262,7 +318,7 @@ jobs:
 
   stores:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
@@ -288,9 +344,17 @@ jobs:
       - run: uv run pytest -q -rs packages/store/tests/test_store_contract.py packages/store/tests/test_backend.py packages/store/tests/test_work_view.py packages/controller/tests/test_backends.py packages/store/tests/test_evidence.py packages/store/tests/test_evidence_s3.py packages/worker/tests/test_evidence_cloud.py packages/worker/tests/test_evidence_sync.py packages/lifecycle/tests packages/worker/tests/test_role_scope.py packages/broker packages/controller/tests/test_publish_broker.py packages/cli/tests/test_questions.py packages/store/tests/test_control_contract.py packages/store/tests/test_stack_contract.py packages/store/tests/test_answering.py packages/worker/tests/test_recovery_sync.py packages/controller/tests/test_questions.py packages/controller/tests/test_questions_boundary.py packages/controller/tests/test_questions_recovery.py packages/controller/tests/test_giving_up.py packages/controller/tests/test_stop_task.py packages/controller/tests/test_loop_damaged_s3.py packages/store/tests/test_cloud_damaged.py packages/cli/tests/test_runs_damaged.py
 
   api:
+    name: api (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1/2
+          - shard: 2/2
+            package: 'yes'
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
       RELAY_REQUIRE_DYNAMODB: "1"
@@ -312,19 +376,30 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - run: uv run pytest -q -rs --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound packages/api packages/cli/tests/test_remote.py packages/cli/tests/test_remote_client.py packages/cli/tests/test_remote_interrupt.py packages/cli/tests/test_remote_control.py packages/cli/tests/test_remote_questions.py packages/store/tests/test_presign.py packages/store/tests/test_unavailable.py packages/store/tests/test_availability.py packages/store/tests/test_s3.py
-      - run: scripts/package-api.sh
-      - run: uv run pytest -q scripts/tests/test_package_api.py
+      - run: uv run pytest -q -rs --shard api:${{ matrix.shard }} --shard-record timings.json --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound packages/api packages/cli/tests/test_remote.py packages/cli/tests/test_remote_client.py packages/cli/tests/test_remote_interrupt.py packages/cli/tests/test_remote_control.py packages/cli/tests/test_remote_questions.py packages/store/tests/test_presign.py packages/store/tests/test_unavailable.py packages/store/tests/test_availability.py packages/store/tests/test_s3.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-api-${{ strategy.job-index }}
+          path: timings.json
+          retention-days: 7
+          if-no-files-found: ignore
+      - if: matrix.package == 'yes'
+        run: scripts/package-api.sh
+      - if: matrix.package == 'yes'
+        run: uv run pytest -q scripts/tests/test_package_api.py
         env:
           RELAY_REQUIRE_ZIP: "1"
-      - run: uv run pytest -q scripts/tests/test_package_notify.py
+      - if: matrix.package == 'yes'
+        run: uv run pytest -q scripts/tests/test_package_notify.py
         env:
           RELAY_REQUIRE_ZIP: "1"
-      - run: scripts/package-broker.sh
+      - if: matrix.package == 'yes'
+        run: scripts/package-broker.sh
 
   dashboard:
     needs: changes
-    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.dashboard == 'true'
+    if: needs.changes.outputs.heavy == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000

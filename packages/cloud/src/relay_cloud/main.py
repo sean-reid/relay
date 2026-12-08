@@ -14,6 +14,8 @@ from relay_cloud.prompts import warn
 from relay_cloud.standin import StandIn
 from relay_cloud.status import StatusOptions, status
 from relay_cloud.steps import Options, up
+from relay_cloud.update import Options as UpdateOptions
+from relay_cloud.update import update
 
 app = typer.Typer(
     no_args_is_help=True, add_completion=False, help=__doc__, pretty_exceptions_show_locals=False
@@ -55,6 +57,10 @@ def run_finish(options: FinishOptions, stand_in: StandIn | None = None) -> int:
 
 def run_module(options: ModuleOptions, stand_in: StandIn | None = None) -> int:
     return _guarded(lambda: module(options, stand_in=stand_in), UP_CARRY_ON)
+
+
+def run_update(options: UpdateOptions, stand_in: StandIn | None = None) -> int:
+    return _guarded(lambda: update(options, stand_in=stand_in), UP_CARRY_ON)
 
 
 def run_status(options: StatusOptions, stand_in: StandIn | None = None) -> int:
@@ -298,3 +304,23 @@ def finish_command(
         ),
     )
     raise typer.Exit(run_finish(options))
+
+
+@app.command("update")
+def update_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix of the install's names.")] = "relay",
+    allow_older: Annotated[
+        bool,
+        typer.Option(
+            help="Go to this checkout's commit even when it is older than the commit the "
+            "install runs, or the install's commit is not in this checkout."
+        ),
+    ] = False,
+) -> None:
+    """Bring an install to this checkout's commit.
+
+    It brings the infrastructure, the functions, the dashboard and the worker's release to that one commit. It shows every change and asks first: nothing changes until you type yes at a terminal. It refuses while the worker machine is awake, and it never starts or stops it. A function that fails its check after it moves is put back. If it stops, run it again and it carries on. It won't go back to an older commit unless you pass --allow-older. The commit must be on the public repository's main.
+    """
+    raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older)))
