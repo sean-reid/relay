@@ -332,8 +332,14 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
     )
     assert "This adds no monthly cost." in screen
     positions = [
-        screen.index(f"  {label}  ")
-        for label in ("Token", "Lifecycle", "Notify", "Worker release", "API ")
+        screen.index(f"  {label:<20}")
+        for label in (
+            "Token function",
+            "Lifecycle function",
+            "Notify function",
+            "Worker release",
+            "API",
+        )
     ]
     assert positions == sorted(positions)
     assert screen.index("Dashboard           1 file") > positions[-1]
