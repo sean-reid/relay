@@ -699,15 +699,15 @@ def test_a_function_killed_between_its_alias_move_and_its_check_is_found_and_has
 ) -> None:
     rewind(installed)
     moto = installed.moto
-    moto.hold("lambda:Invoke")
     terminal = Terminal(installed.sandbox, ARGS, command="update")
     terminal.wait_for("Type yes to go ahead")
+    moto.hold("lambda:Invoke")
     terminal.send("yes")
     moto.wait_held("lambda:Invoke")
     terminal.process.kill()
-    terminal.finish()
+    killed = terminal.finish()
     moto.release("lambda:Invoke", abandon=True)
-    assert live(moto)[TOKEN]["version"] != installed.old[TOKEN]
+    assert live(moto)[TOKEN]["version"] != installed.old[TOKEN], killed.output[-2500:]
     assert live(moto)[TOKEN]["sha"] == installed.new[TOKEN]
     moto.set_answer(TOKEN, json.dumps({"refused": "internal_error"}))
     mark = len(moto.writes())

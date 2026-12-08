@@ -138,6 +138,7 @@ class Moto:
         if abandon:
             (self.control / f"abandon-{action}").touch()
         (self.control / f"hold-{action}").unlink(missing_ok=True)
+        (self.control / f"held-{action}").unlink(missing_ok=True)
 
     def drop(self, action: str) -> None:
         """Do every call of service:Action and close the connection without the answer."""
