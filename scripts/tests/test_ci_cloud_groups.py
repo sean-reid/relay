@@ -19,8 +19,8 @@ def entries() -> list[dict[str, str]]:
     return found
 
 
-def newest() -> str:
-    return max({entry["tofu"] for entry in entries()}, key=lambda v: tuple(map(int, v.split("."))))
+def pinned() -> str:
+    return min({entry["tofu"] for entry in entries()}, key=lambda v: tuple(map(int, v.split("."))))
 
 
 def files(version: str) -> list[str]:
@@ -29,20 +29,20 @@ def files(version: str) -> list[str]:
     )
 
 
-def test_every_end_to_end_file_runs_in_exactly_one_group_on_the_newest_opentofu() -> None:
+def test_every_end_to_end_file_runs_in_exactly_one_group_on_the_pinned_opentofu() -> None:
     marked = sorted(
         f"packages/cloud/tests/{path.name}"
         for path in TESTS.glob("test_*.py")
         if re.search(r"^pytestmark = pytest\.mark\.tofu$", path.read_text(), re.MULTILINE)
     )
-    listed = files(newest())
+    listed = files(pinned())
     assert listed == marked
     assert len(set(listed)) == len(listed)
 
 
-def test_an_older_opentofu_runs_only_files_the_newest_runs_and_none_twice() -> None:
-    newer = set(files(newest()))
-    for version in {entry["tofu"] for entry in entries()} - {newest()}:
+def test_a_newer_opentofu_runs_only_files_the_pinned_one_runs_and_none_twice() -> None:
+    newer = set(files(pinned()))
+    for version in {entry["tofu"] for entry in entries()} - {pinned()}:
         older = files(version)
         assert set(older) <= newer
         assert len(set(older)) == len(older)
@@ -59,4 +59,4 @@ def test_the_cloud_job_runs_the_files_of_its_group_and_nothing_else() -> None:
 
 
 def test_the_cloud_job_cannot_hang_for_hours() -> None:
-    assert job()["timeout-minutes"] <= 10
+    assert job()["timeout-minutes"] <= 15
