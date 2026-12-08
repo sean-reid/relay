@@ -178,7 +178,10 @@ def down_command(
         typer.Option(help="The account number, for a run with no terminal to type it in."),
     ] = None,
     cancel: Annotated[
-        bool, typer.Option(help="Undo a removal that has not started deleting anything.")
+        bool,
+        typer.Option(
+            help="Mark the removal as cancelled, if it has not started deleting. `up` puts back what it turned off."
+        ),
     ] = False,
 ) -> None:
     """Remove what up made in an AWS account, after you type the account number."""

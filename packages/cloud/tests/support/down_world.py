@@ -5,7 +5,7 @@ from typing import Any
 
 from an_install import READ_ARGS, STATE_BUCKET, Installed
 
-from stand_in_world import ACCOUNT, Moto, Result, run_without_terminal
+from stand_in_world import ACCOUNT, Moto, Result, Terminal, run_without_terminal
 
 CONFIRM = ["--confirm-account", ACCOUNT]
 STEPS = ("marker", "rule", "worker", "protections", "emptied", "plan")
@@ -87,3 +87,55 @@ def left(moto: Moto) -> dict[str, Any]:
             if not p["Name"].startswith("/relay/secrets/")
         ],
     }
+
+
+FUNCTION = "relay-lifecycle"
+TWO = ["--email", "owner@example.com", "--month-limit-usd", "5"]
+
+
+def settings_of(installed: Installed) -> dict[str, Any]:
+    """Every setting a removal turns off and `up` must put back."""
+    moto = installed.moto
+    held = moto.client("lambda").get_function_concurrency(FunctionName=FUNCTION)
+    pool = installed.inventory().one("aws_cognito_user_pool", "main")
+    assert pool is not None
+    idp = moto.client("cognito-idp")
+    found = idp.describe_user_pool(UserPoolId=pool.id)["UserPool"]
+    mfa = idp.get_user_pool_mfa_config(UserPoolId=pool.id)
+    return {
+        "rule": installed.rule_state(),
+        "concurrency": held.get("ReservedConcurrentExecutions"),
+        "table": installed.table_protected(),
+        "pool protection": found.get("DeletionProtection"),
+        "sign-up": found["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"],
+        "multi-factor": found.get("MfaConfiguration"),
+        "authenticator app": mfa.get("SoftwareTokenMfaConfiguration"),
+        "password policy": found["Policies"]["PasswordPolicy"],
+    }
+
+
+def kill_at(installed: Installed, action: str, args: list[str], *, after: str) -> None:
+    """Runs down, holds it at the call, and kills it with SIGKILL there: the call is dropped
+    unprocessed, as when a machine dies as it sends it."""
+    moto = installed.moto
+    moto.hold(action)
+    terminal = Terminal(installed.sandbox, [*args, *CONFIRM], None, command="down")
+    try:
+        terminal.wait_for(after)
+        moto.wait_held(action)
+        terminal.process.kill()
+    finally:
+        moto.release(action, abandon=True)
+    terminal.finish()
+
+
+def started(installed: Installed, args: list[str], stop: str | None = None) -> Terminal:
+    """A run of down on a terminal, to be held and watched while another command runs beside it."""
+    return Terminal(installed.sandbox, [*args, *CONFIRM], stop, command="down")
+
+
+def second(installed: Installed, args: list[str], *rest: str, stop: str | None = None) -> Result:
+    """A command run as the second profile, whose calls the stand-in's hold can let through."""
+    return run_without_terminal(
+        installed.sandbox, [*args, *CONFIRM, *rest], stop_after=stop, command="down"
+    )

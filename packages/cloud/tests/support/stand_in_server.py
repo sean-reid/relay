@@ -473,6 +473,7 @@ REST_ACTIONS = (
         "",
         "PutFunctionConcurrency",
     ),
+    ("s3", "GET", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "GetMarker"),
     ("s3", "PUT", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "PutMarker"),
     ("s3", "DELETE", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "DeleteMarker"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),

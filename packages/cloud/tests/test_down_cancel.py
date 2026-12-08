@@ -6,19 +6,14 @@ had turned off. Each install here is made once and used for several cases, which
 because `up` leaves it as it was before: every case ends by comparing the settings with those the
 install began with, and the next case starts from them."""
 
-import json
-from typing import Any
-
 import pytest
-from an_install import ARGS, READ_ARGS, STATE_BUCKET, Installed, install
-from down_world import CONFIRM, down, names, seed, versions
+from an_install import ARGS, READ_ARGS, Installed, install
+from down_world import down, kill_at, names, seed, settings_of, versions
 
-from relay_cloud import settings
-from stand_in_world import ACCOUNT, Moto, Result, Terminal, run_with_yes, run_without_terminal
+from stand_in_world import Moto, Result, run_with_yes, run_without_terminal
 
 pytestmark = pytest.mark.tofu
 
-FUNCTION = "relay-lifecycle"
 KILLS = (
     ("events:DisableRule", "Turning off the schedule"),
     ("lambda:PutFunctionConcurrency", "Turning off the schedule"),
@@ -33,42 +28,6 @@ def shared(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> I
     seed(installed)
     stand_in_server.beats = False
     return installed
-
-
-def settings_of(installed: Installed) -> dict[str, Any]:
-    """Every setting a removal turns off and `up` must put back."""
-    moto = installed.moto
-    held = moto.client("lambda").get_function_concurrency(FunctionName=FUNCTION)
-    pool = installed.inventory().one("aws_cognito_user_pool", "main")
-    assert pool is not None
-    idp = moto.client("cognito-idp")
-    found = idp.describe_user_pool(UserPoolId=pool.id)["UserPool"]
-    mfa = idp.get_user_pool_mfa_config(UserPoolId=pool.id)
-    return {
-        "rule": installed.rule_state(),
-        "concurrency": held.get("ReservedConcurrentExecutions"),
-        "table": installed.table_protected(),
-        "pool protection": found.get("DeletionProtection"),
-        "sign-up": found["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"],
-        "multi-factor": found.get("MfaConfiguration"),
-        "authenticator app": mfa.get("SoftwareTokenMfaConfiguration"),
-        "password policy": found["Policies"]["PasswordPolicy"],
-    }
-
-
-def kill_at(installed: Installed, action: str, args: list[str], *, after: str) -> None:
-    """Runs down, holds it at the call, and kills it with SIGKILL there: the call is dropped
-    unprocessed, as when a machine dies as it sends it."""
-    moto = installed.moto
-    moto.hold(action)
-    terminal = Terminal(installed.sandbox, [*args, *CONFIRM], None, command="down")
-    try:
-        terminal.wait_for(after)
-        moto.wait_held(action)
-        terminal.process.kill()
-    finally:
-        moto.release(action, abandon=True)
-    terminal.finish()
 
 
 def up(installed: Installed) -> Result:
@@ -165,96 +124,3 @@ def test_a_refused_lift_leaves_every_file_and_cancel_and_up_leave_the_install_as
     assert down(shared, "--cancel").code == 0
     assert up(shared).code == 0
     assert settings_of(shared) == before
-
-
-def started(installed: Installed, args: list[str], stop: str | None = None) -> Terminal:
-    return Terminal(installed.sandbox, [*args, *CONFIRM], stop, command="down")
-
-
-def test_a_cancel_and_a_down_race_in_both_orders_and_two_downs_after_deleting_began_leave_one(
-    shared: Installed,
-) -> None:
-    moto = shared.moto
-    other, key = shared.second_profile()
-    buckets = names(shared)
-
-    # Killed in three groups in turn, a down is carried on by the next one.
-    for action, after in (
-        ("events:DisableRule", "Turning off the schedule"),
-        ("ec2:StopInstances", "Stopping the worker"),
-        ("dynamodb:UpdateTable", "Stopping the worker"),
-    ):
-        kill_at(shared, action, READ_ARGS, after=after)
-        assert shared.marker() is not None
-
-    # A cancel that lands first stops a down that was about to go on.
-    assert down(shared, stop="marker").code == 3
-    moto.hold("s3:PutMarker", key)
-    first = started(shared, READ_ARGS)
-    try:
-        first.wait_for("Marking the removal as started.")
-        moto.wait_held("s3:PutMarker")
-        cancelled = run_without_terminal(
-            shared.sandbox, [*other, *CONFIRM, "--cancel"], command="down"
-        )
-        assert cancelled.code == 0, cancelled.output
-    finally:
-        moto.release("s3:PutMarker")
-    stopped = first.finish()
-    assert stopped.code == 1, stopped.output
-    assert "The removal was cancelled while I was working, so I stopped. I changed nothing." in (
-        stopped.output
-    )
-    assert "Run `uv run relay-cloud up` to put back what was turned off" in stopped.output
-    assert all(versions(moto, b) for b in buckets.values())
-
-    # A down on a cancelled marker starts over, after the screen and the number.
-    started_over = down(shared, stop="rule")
-    assert started_over.code == 3, started_over.output
-    assert "A removal of this install was cancelled on" in started_over.output
-    assert "This run starts a new one." in started_over.output
-    held = shared.marker()
-    assert held is not None
-    assert held.cancelled_at == ""
-
-    # A down that has claimed deleting beats a cancel that comes later.
-    began = down(shared, stop="emptied")
-    assert began.code == 3, began.output
-    refused = down(shared, "--cancel")
-    assert refused.code == 1, refused.output
-    assert "so the removal can no longer be cancelled" in refused.output
-    assert "Run `uv run relay-cloud down` to finish it. I changed nothing." in refused.output
-
-    # Two downs after deleting began: the run whose write lands first at each group goes on.
-    moto.hold("s3:PutMarker", key)
-    loser = started(shared, READ_ARGS)
-    try:
-        loser.wait_for("Marking the removal as started.")
-        moto.wait_held("s3:PutMarker")
-        winner = run_without_terminal(
-            shared.sandbox,
-            [*other, *CONFIRM],
-            stop_after="plan",
-            command="down",
-        )
-    finally:
-        moto.release("s3:PutMarker")
-    done = loser.finish()
-    assert winner.code == 3, winner.output
-    assert done.code == 1, done.output
-    assert (
-        "Another run of down wrote the removal marker first, so I stopped, and that run goes on."
-        in (done.output)
-    )
-    assert "Run `uv run relay-cloud down` again to finish whatever it leaves." in done.output
-
-    finished = down(shared)
-    assert finished.code == 0, finished.output[-3000:]
-    assert shared.marker() is None
-    assert (
-        json.loads(
-            moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=settings.STATE_KEY)["Body"].read()
-        )["resources"]
-        == []
-    )
-    assert ACCOUNT

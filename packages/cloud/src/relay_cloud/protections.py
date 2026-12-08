@@ -34,12 +34,13 @@ def _message(error: ClientError) -> str:
     return str(error.response.get("Error", {}).get("Message") or _code(error))
 
 
-def _table_off(dynamodb: Any, name: str) -> bool:
+def _table_off(dynamodb: Any, name: str, guard: Callable[[], None]) -> bool:
     """True when the table's protection was on and is now off; a table that is gone or already
     unprotected is left alone."""
     try:
         if not dynamodb.describe_table(TableName=name)["Table"]["DeletionProtectionEnabled"]:
             return False
+        guard()
         dynamodb.update_table(TableName=name, DeletionProtectionEnabled=False)
     except ClientError as error:
         if _code(error) in GONE:
@@ -96,12 +97,13 @@ def settings_for_update(pool: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _pool_off(cognito: Any, pool_id: str) -> bool:
+def _pool_off(cognito: Any, pool_id: str, guard: Callable[[], None]) -> bool:
     """True when the pool's protection was on and is now off."""
     try:
         pool = dict(cognito.describe_user_pool(UserPoolId=pool_id)["UserPool"])
         if pool.get("DeletionProtection") != "ACTIVE":
             return False
+        guard()
         cognito.update_user_pool(
             UserPoolId=pool_id, DeletionProtection="INACTIVE", **settings_for_update(pool)
         )
@@ -130,17 +132,18 @@ def lift(
     cognito: Any,
     inventory: Inventory,
     said: Callable[[str], None] = lambda text: None,
+    guard: Callable[[], None] = lambda: None,
 ) -> list[str]:
     """Takes both protections off. Each is reported to `said` as soon as it is done, so what was
     done is known when the next one fails."""
     done = []
     for table in inventory.of("aws_dynamodb_table"):
         name = str(table.attributes.get("name") or "")
-        if name and _table_off(dynamodb, name):
+        if name and _table_off(dynamodb, name, guard):
             done.append(f"the table {name}")
             said(f"lifted the deletion protection on the table {name}")
     for pool in inventory.of("aws_cognito_user_pool"):
-        if pool.id and _pool_off(cognito, pool.id):
+        if pool.id and _pool_off(cognito, pool.id, guard):
             done.append(f"the user pool {pool.id}")
             said(f"lifted the deletion protection on the user pool {pool.id}")
     return done

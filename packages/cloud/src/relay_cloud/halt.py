@@ -22,13 +22,16 @@ def _code(error: ClientError) -> str:
     return str(error.response.get("Error", {}).get("Code") or "an error")
 
 
-def disable_schedule(events: Any, inventory: Inventory) -> None:
+def disable_schedule(
+    events: Any, inventory: Inventory, guard: Callable[[], None] = lambda: None
+) -> None:
     """Turns off the rule that wakes the worker every few minutes, by the name the state records."""
     for rule in inventory.of("aws_cloudwatch_event_rule"):
         name = str(rule.attributes.get("name") or "")
         if not name:
             continue
         try:
+            guard()
             events.disable_rule(Name=name)
         except ClientError as error:
             if _code(error) not in GONE:
@@ -51,7 +54,9 @@ def lifecycle_name(inventory: Inventory) -> str | None:
 REFUSED = {"InvalidParameterValueException", "LimitExceededException"}
 
 
-def hold_lifecycle(lam: Any, inventory: Inventory) -> str | None:
+def hold_lifecycle(
+    lam: Any, inventory: Inventory, guard: Callable[[], None] = lambda: None
+) -> str | None:
     """Sets the lifecycle function's reserved concurrency to zero, so no call of it can start the
     machine again, and returns None. A new account has a Lambda limit of 10 in all, which can
     refuse that; then the reason comes back, and the repeated stop checks carry the run."""
@@ -59,6 +64,7 @@ def hold_lifecycle(lam: Any, inventory: Inventory) -> str | None:
     if name is None:
         return None
     try:
+        guard()
         lam.put_function_concurrency(FunctionName=name, ReservedConcurrentExecutions=0)
     except ClientError as error:
         if _code(error) in GONE:
@@ -105,7 +111,13 @@ def _state_or_unknown(ec2: Any, inventory: Inventory) -> str:
         return "in a state I couldn't read"
 
 
-def stop_worker(ec2: Any, inventory: Inventory, *, poll: float = STOP_POLL_SECONDS) -> bool:
+def stop_worker(
+    ec2: Any,
+    inventory: Inventory,
+    *,
+    poll: float = STOP_POLL_SECONDS,
+    guard: Callable[[], None] = lambda: None,
+) -> bool:
     """Stops the machine the state records and waits for it, at most STOP_SECONDS. True when it
     was awake."""
     machine = inventory.one("aws_instance", "worker")
@@ -120,6 +132,7 @@ def stop_worker(ec2: Any, inventory: Inventory, *, poll: float = STOP_POLL_SECON
             )
             state = "running"
         if state == "running":
+            guard()
             ec2.stop_instances(InstanceIds=[machine.id])
         ec2.get_waiter("instance_stopped").wait(
             InstanceIds=[machine.id],
@@ -168,11 +181,12 @@ def keep_stopped(
     *,
     poll: float = STOP_POLL_SECONDS,
     sleep: Callable[[float], Any] = time.sleep,
+    guard: Callable[[], None] = lambda: None,
 ) -> None:
     """Stops the machine and makes sure it stays stopped. A machine that is awake again after
     the stop was started by a call already under way, so the function's own timeout is waited
     out, once, and the machine is stopped again."""
-    stop_worker(ec2, inventory, poll=poll)
+    stop_worker(ec2, inventory, poll=poll, guard=guard)
     if state_of(ec2, inventory) not in AWAKE:
         return
     seconds = _timeout(lam, inventory)
@@ -181,7 +195,7 @@ def keep_stopped(
         "time a call of the lifecycle function can take, and then I stop it again."
     )
     sleep(seconds)
-    stop_worker(ec2, inventory, poll=poll)
+    stop_worker(ec2, inventory, poll=poll, guard=guard)
     again = state_of(ec2, inventory)
     if again in AWAKE:
         raise CloudError(

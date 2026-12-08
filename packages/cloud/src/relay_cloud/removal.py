@@ -171,23 +171,23 @@ def take(
     prefix: str,
     inventory: Inventory,
     token: str,
+    shown: Held | None,
 ) -> tuple[Held, bool]:
-    """The marker this run goes on with, and whether it wrote it. A marker that is there must be
-    for this install. One that was cancelled is taken over by a new removal, with a conditional
-    write, so it is as if there had been none."""
-    held = read_held(s3, bucket, account)
-    if held is None:
+    """The marker this run goes on with, and whether it wrote one. `down` acts only on exactly the
+    marker its confirmed screen showed: none, which is then created, or `shown` with its ETag,
+    which is then the one the first claim must name. A marker that was cancelled is taken over
+    with a conditional write on that ETag, so it is as if there had been none. Anything else
+    that has happened since, a marker that appeared, was cancelled, changed or is gone, fails
+    the write, and the owner runs `down` again and sees a new screen."""
+    if shown is None:
         made = create(s3, bucket, account, start(inventory, account, region, prefix, token))
-        if made is not None:
-            return made, True
-        held = read_held(s3, bucket, account)
-        if held is None:
-            raise MarkerChanged(f"{REMOVING_KEY} in {bucket} changed.")
-    require_same_install(held.marker, account, region, prefix, bucket)
-    if held.marker.cancelled_at:
+        if made is None:
+            raise MarkerChanged(f"{REMOVING_KEY} in {bucket} appeared.")
+        return made, True
+    if shown.marker.cancelled_at:
         fresh = start(inventory, account, region, prefix, token)
-        return write(s3, bucket, account, held, replace(fresh, step=held.marker.step + 1)), True
-    return held, False
+        return write(s3, bucket, account, shown, replace(fresh, step=shown.marker.step + 1)), True
+    return shown, False
 
 
 def claim(s3: Any, bucket: str, account: str, held: Held, token: str, *, deleting: bool) -> Held:
@@ -214,8 +214,15 @@ def remove(s3: Any, bucket: str, account: str, held: Held) -> None:
     """Deletes the marker. A marker that is gone is success. The condition is asked for and may be
     refused by a bucket that does not take it, then the delete is made without it: the only
     callers run after the destroy has finished or the apply has worked, so nothing here protects
-    a file."""
+    a file. Without the condition the marker is read and its token and step compared right
+    before the delete."""
     for condition in ({"IfMatch": held.etag}, {}):
+        if not condition:
+            now = read_held(s3, bucket, account)
+            if now is None:
+                return
+            if (now.marker.token, now.marker.step) != (held.marker.token, held.marker.step):
+                raise MarkerChanged(f"{REMOVING_KEY} in {bucket} changed.")
         try:
             s3.delete_object(
                 Bucket=bucket, Key=REMOVING_KEY, ExpectedBucketOwner=account, **condition

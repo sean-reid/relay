@@ -1,0 +1,112 @@
+"""A removal that is killed, that loses its credentials, and that is run beside another, until it
+is finished: the real commands, real OpenTofu, the stand-in."""
+
+import json
+
+import pytest
+from an_install import ARGS, READ_ARGS, STATE_BUCKET, Installed, install
+from down_world import (
+    CONFIRM,
+    down,
+    kill_at,
+    names,
+    second,
+    seed,
+    settings_of,
+    started,
+    versions,
+)
+
+from relay_cloud import settings
+from stand_in_world import Moto, run_with_yes, run_without_terminal
+
+pytestmark = pytest.mark.tofu
+
+
+@pytest.fixture(scope="module")
+def shared(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Installed:
+    installed = install(stand_in_server, tmp_path_factory.mktemp("race"))
+    seed(installed)
+    stand_in_server.beats = False
+    return installed
+
+
+def test_credentials_that_stop_working_midway_say_what_was_done_and_not_that_nothing_was(
+    shared: Installed,
+) -> None:
+    moto = shared.moto
+    before = settings_of(shared)
+    moto.hold("events:DisableRule")
+    first = started(shared, READ_ARGS)
+    try:
+        first.wait_for("Turning off the schedule")
+        moto.wait_held("events:DisableRule")
+        moto.deny("sts:GetCallerIdentity")
+    finally:
+        moto.release("events:DisableRule")
+    done = first.finish()
+    moto.allow("sts:GetCallerIdentity")
+    assert done.code == 1, done.output
+    assert "AWS stopped accepting this profile (AccessDenied)." in done.output
+    assert (
+        "So far I have written the removal marker, turned off the schedule and held the "
+        "lifecycle function, and I stopped there. Sign in again and run me again."
+    ) in done.output
+    assert "I changed nothing" not in done.output.split("AWS stopped accepting")[1]
+    assert down(shared, "--cancel").code == 0
+    assert run_with_yes(shared.sandbox, ARGS).code == 0
+    assert settings_of(shared) == before
+
+
+def test_killed_in_three_groups_a_down_is_carried_on_and_two_downs_leave_one_to_finish(
+    shared: Installed,
+) -> None:
+    moto = shared.moto
+    other, key = shared.second_profile()
+    buckets = names(shared)
+
+    for action, after in (
+        ("events:DisableRule", "Turning off the schedule"),
+        ("ec2:StopInstances", "Stopping the worker"),
+        ("dynamodb:UpdateTable", "Stopping the worker"),
+    ):
+        kill_at(shared, action, READ_ARGS, after=after)
+        assert shared.marker() is not None
+
+    # A down that has claimed deleting beats a cancel that comes later.
+    began = down(shared, stop="emptied")
+    assert began.code == 3, began.output
+    assert shared.marker().deleting_since  # type: ignore[union-attr]
+    refused = down(shared, "--cancel")
+    assert refused.code == 1, refused.output
+    assert "so the removal can no longer be cancelled" in refused.output
+    assert "Run `uv run relay-cloud down` to finish it. I changed nothing." in refused.output
+    assert not any(versions(moto, b) for b in buckets.values())
+
+    # Two downs after deleting began: the run whose write lands first at each group goes on.
+    moto.hold("s3:PutMarker", key)
+    loser = started(shared, READ_ARGS)
+    try:
+        loser.wait_for("Marking the removal as started.")
+        moto.wait_held("s3:PutMarker")
+        winner = second(shared, other, stop="plan")
+    finally:
+        moto.release("s3:PutMarker")
+    done = loser.finish()
+    assert winner.code == 3, winner.output
+    assert done.code == 1, done.output
+    assert (
+        "Another run of down wrote the removal marker first, so I stopped, and that run goes on."
+        in (done.output)
+    )
+    assert "Run `uv run relay-cloud down` again to finish whatever it leaves." in done.output
+
+    finished = down(shared)
+    assert finished.code == 0, finished.output[-3000:]
+    assert finished.output.count("Removed the platform from account") == 1
+    assert shared.marker() is None
+    state = moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=settings.STATE_KEY)["Body"].read()
+    assert json.loads(state)["resources"] == []
+    again = run_without_terminal(shared.sandbox, [*READ_ARGS, *CONFIRM], command="down")
+    assert again.code == 0
+    assert "Removed the platform" not in again.output

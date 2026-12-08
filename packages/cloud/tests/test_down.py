@@ -113,7 +113,7 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     terminal.send(ACCOUNT)
     final = terminal.finish()
     assert final.code == 0, final.output[-3000:]
-    assert "Removed the platform from account" in final.output
+    assert final.output.count("Removed the platform from account") == 1
     assert fresh.marker() is None
     assert not settings.removal_started(moto.client("s3"), STATE_BUCKET, ACCOUNT)
     gone = left(moto)
