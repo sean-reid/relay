@@ -15,7 +15,7 @@ from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_steps import MAX_EXPORT_BYTES, MAX_EXPORT_RECORDS
 from relay_domain.acceptance import CheckOutcome
 
-pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image, pytest.mark.lean_mathlib]
 
 SMALL_LIMIT = 4096
 SMALL_TAG = f"relay-lean-limit-test:{SMALL_LIMIT}"

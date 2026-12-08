@@ -154,6 +154,7 @@ addopts = "--import-mode=importlib"
 markers = [
   "docker: runs real containers and needs a Docker daemon",
   "lean_image: needs the real Lean image; runs only with RELAY_LEAN_IMAGE_TESTS=1",
+  "lean_mathlib: needs the Lean image with Mathlib in it, which CI does not build",
   "tofu: runs real tofu against a local AWS stand-in and needs tofu and node; RELAY_REQUIRE_TOFU=1 fails instead of skipping",
 ]
 pythonpath = [

@@ -56,14 +56,17 @@ def written(tmp_path: Path, records: Records) -> Path:
     return path
 
 
-def verified(sandbox: DockerSandbox, plan: Plan, tmp_path: Path, export: Path) -> dict[str, str]:
+def verified(
+    sandbox: DockerSandbox, plan: Plan, tmp_path: Path, export: Path, trusted: Path = TRUSTED
+) -> dict[str, str]:
     containers = LeanContainers(sandbox)
-    step, verdict = containers.verify(plan, export, TRUSTED, tmp_path, tmp_path / "verify.log")
+    step, verdict = containers.verify(plan, export, trusted, tmp_path, tmp_path / "verify.log")
     assert step.ended.value == "passed", step
     assert verdict is not None
     return verdict
 
 
+@pytest.mark.lean_mathlib
 def test_the_honest_export_passes_every_property(
     sandbox: DockerSandbox, plan: Plan, honest: Path, tmp_path: Path
 ) -> None:
@@ -78,6 +81,7 @@ def test_the_honest_export_passes_every_property(
     }
 
 
+@pytest.mark.lean_mathlib
 def test_a_proof_term_that_is_ill_typed_is_rejected_by_the_checker(
     sandbox: DockerSandbox, plan: Plan, honest: Path, tmp_path: Path
 ) -> None:
@@ -90,6 +94,7 @@ def test_a_proof_term_that_is_ill_typed_is_rejected_by_the_checker(
     assert verdict["kernel"] == "rejected"
 
 
+@pytest.mark.lean_mathlib
 def test_a_redefined_nat_is_a_changed_declaration(
     sandbox: DockerSandbox, plan: Plan, honest: Path, tmp_path: Path
 ) -> None:
@@ -102,6 +107,7 @@ def test_a_redefined_nat_is_a_changed_declaration(
     assert verdict["declarations"] == "changed"
 
 
+@pytest.mark.lean_mathlib
 def test_a_name_table_that_disagrees_with_the_declarations_finds_no_theorem(
     sandbox: DockerSandbox, plan: Plan, honest: Path, tmp_path: Path
 ) -> None:
@@ -132,7 +138,9 @@ def test_text_that_is_not_an_export_gets_a_fixed_line_and_the_checker_is_not_run
 ) -> None:
     path = tmp_path / "junk.export"
     path.write_bytes(text)
-    assert verified(sandbox, plan, tmp_path, path) == {"export": export}
+    trusted = tmp_path / "Trusted.lean"
+    trusted.write_text("theorem t : True := by\n  sorry\n", encoding="utf-8")
+    assert verified(sandbox, plan, tmp_path, path, trusted) == {"export": export}
 
 
 def _name(records: Records, text: str) -> int:

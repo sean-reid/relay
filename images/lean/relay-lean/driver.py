@@ -54,6 +54,7 @@ EXIT_COMPILE_FAILED = 20
 LEAN = "/usr/local/bin/lean"
 EXPORTER = "/usr/local/bin/relay-export"
 CHECKER = "/opt/lean/bin/nanoda_bin"
+CHECKER_STACK_BYTES = 1024 * 1024 * 1024
 TARGETS = "/opt/relay-lean/Targets.lean"
 FLAGS = ["-DautoImplicit=false"]
 IN, OUT = (
@@ -130,6 +131,14 @@ class _Clock:
 
 def _limit_files() -> None:
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_FILE_BYTES, MAX_FILE_BYTES))
+
+
+def _limit_stack() -> None:
+    """A fixed stack for the checker, which recurses as deep as the proof does. Docker's default
+    differs from host to host, and a proof must get the same verdict on each."""
+    hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
+    soft = CHECKER_STACK_BYTES if hard == resource.RLIM_INFINITY else min(CHECKER_STACK_BYTES, hard)
+    resource.setrlimit(resource.RLIMIT_STACK, (soft, hard))
 
 
 def _run(
@@ -389,6 +398,7 @@ def _nanoda(export: Path, allowed: list[str], config: Path, budget: Budget) -> b
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        preexec_fn=_limit_stack,
         start_new_session=True,
     )
     try:
