@@ -12,23 +12,29 @@ from relay_cloud.aws import without_aws
 from stand_in_world import Released
 
 
-def base_commit(root: Path) -> str:
-    """The commit before the one that gave infra/relay its versions.tf, from the history this
-    checkout has, so it stays the same commit after a squash merge. It fails when there is none,
-    or when the history is too short to hold its parent, instead of comparing with nothing."""
-    given = os.environ.get("RELAY_PLAN_BASE")
-    if given:
-        return given
-    added = subprocess.run(
+def added_in(root: Path, path: str) -> list[str]:
+    """The commits of the checkout's history, newest first, that added the file."""
+    return subprocess.run(
         [
             *("git", "-C", str(root), "log", "--first-parent", "--no-renames"),
-            *("--diff-filter=A", "--format=%H", "HEAD", "--", "infra/relay/versions.tf"),
+            *("--diff-filter=A", "--format=%H", "HEAD", "--", path),
         ],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     ).stdout.split()
+
+
+def base_commit(root: Path) -> str:
+    """The commit before the one that gave infra/relay its versions.tf, from the history this
+    checkout has. A squash merge puts that file in one commit whose parent is the same commit, so
+    it stays the same after it. It fails when there is none, or when the history is too short to
+    hold its parent, instead of comparing with nothing."""
+    given = os.environ.get("RELAY_PLAN_BASE")
+    if given:
+        return given
+    added = added_in(root, "infra/relay/versions.tf")
     if not added:
         pytest.fail("no commit in this checkout's history added infra/relay, so I have no base")
     parent = subprocess.run(
@@ -41,6 +47,15 @@ def base_commit(root: Path) -> str:
     if parent.returncode:
         pytest.fail(f"{added[-1]} has no parent here: fetch the full history (fetch-depth: 0)")
     return parent.stdout.strip()
+
+
+def move_commit(root: Path) -> str:
+    """The commit that gave infra/platform its moved blocks: the files as the move left them,
+    which later changes to the module do not touch."""
+    added = added_in(root, "infra/platform/moved.tf")
+    if not added:
+        pytest.fail("no commit in this checkout's history added infra/platform/moved.tf")
+    return added[-1]
 
 
 def unpack(root: Path, destination: Path, base: str) -> Released:
