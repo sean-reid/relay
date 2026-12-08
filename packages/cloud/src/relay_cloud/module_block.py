@@ -27,6 +27,7 @@ FINISH_OUTPUTS = (
     "api_scopes",
     "api_function_name",
     "table_name",
+    "bucket_names",
     "github_token_function_name",
     "lifecycle_function_name",
     "notify_function_name",

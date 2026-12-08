@@ -59,12 +59,22 @@ class World:
         self.alias_domain = "d111111abcdef8.cloudfront.net"
         self.origin = "relay-dashboard-0123abcd.s3.us-west-2.amazonaws.com"
         self.fail: dict[str, ClientError] = {}
+        self.named = {
+            "RELAY_INPUTS_BUCKET": "relay-inputs-0123abcd",
+            "RELAY_EVIDENCE_BUCKET": "relay-evidence-0123abcd",
+            "RELAY_REPORTS_BUCKET": "relay-reports-0123abcd",
+        }
+        self.attached = ["i-0123456789abcdef0"]
+        self.disk_tags = [{"Key": "Name", "Value": "relay-worker-data"}]
 
     def lam(self) -> Any:
         return Calls(self, {"get_function_configuration": self.function})
 
-    def function(self, FunctionName: str) -> dict[str, str]:  # noqa: N803
-        return {"CodeSha256": self.codes[FunctionName]}
+    def function(self, FunctionName: str) -> dict[str, Any]:  # noqa: N803
+        return {
+            "CodeSha256": self.codes[FunctionName],
+            "Environment": {"Variables": self.named},
+        }
 
     def calls(self, name: str) -> Any:
         table: dict[str, dict[str, Callable[..., Any]]] = {
@@ -87,7 +97,15 @@ class World:
                         }
                     ]
                 },
-                "describe_volumes": lambda **_: {"Volumes": [{"AvailabilityZone": self.disk_zone}]},
+                "describe_volumes": lambda **_: {
+                    "Volumes": [
+                        {
+                            "AvailabilityZone": self.disk_zone,
+                            "Attachments": [{"InstanceId": i} for i in self.attached],
+                            "Tags": self.disk_tags,
+                        }
+                    ]
+                },
             },
             "cognito-idp": {
                 "describe_user_pool": lambda **_: {"UserPool": {"Domain": self.domain}},
@@ -189,6 +207,17 @@ FORMS: dict[str, dict[str, Any]] = {
     "a function of another prefix": {"api_function_name": "other-api"},
     "a notify function of another prefix": {"notify_function_name": "other-notify"},
     "a digest that is not a digest": {"module_digest": "not a digest"},
+    "buckets of another suffix": {
+        "bucket_names": {
+            "inputs": "relay-inputs-ffffffff",
+            "evidence": "relay-evidence-0123abcd",
+            "reports": "relay-reports-0123abcd",
+        }
+    },
+    "a bucket of another purpose": {
+        "bucket_names": {"inputs": "relay-inputs-0123abcd", "evidence": "relay-inputs-0123abcd"}
+    },
+    "buckets that are not an object": {"bucket_names": ["relay-inputs-0123abcd"]},
 }
 
 
@@ -204,6 +233,26 @@ def test_a_cli_env_with_a_line_the_other_outputs_do_not_give_is_refused() -> Non
     values["cli_env"] += "RELAY_API_URL=https://elsewhere.example\n"
     with pytest.raises(CloudError, match="cli_env is not what the other outputs make"):
         finish_outputs.check_forms(values, RECORD)
+
+
+def test_a_function_that_does_not_name_the_buckets_of_the_outputs_is_refused() -> None:
+    world = World()
+    world.named = {**world.named, "RELAY_REPORTS_BUCKET": "relay-reports-ffffffff"}
+    with pytest.raises(CloudError, match="does not name the reports bucket"):
+        run(world)
+
+
+def test_a_disk_that_is_not_the_workers_is_refused_unless_it_is_detached_and_named_for_it() -> None:
+    world = World()
+    world.attached = ["i-0aaaaaaaaaaaaaaaa"]
+    with pytest.raises(CloudError, match="is not attached to this install's worker"):
+        run(world)
+    world.attached = []
+    world.disk_tags = []
+    with pytest.raises(CloudError, match="does not carry its name"):
+        run(world)
+    world.disk_tags = [{"Key": "Name", "Value": "relay-worker-data"}]
+    run(world)
 
 
 def run(world: World, **changes: Any) -> None:
