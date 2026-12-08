@@ -145,10 +145,14 @@ def _stack_owns(found: reading.Install) -> int | None:
             f"{record.zone}, for {record.owner_email}, with a ${record.month_limit_usd} a month "
             "limit on model spend."
         )
+    half = found.removing
+    if half:
+        marker = removal.peek(s3, name, found.account)
+        say(f"  {REMOVAL} {removal.way_on(marker, stack=True)}")
     kinds = {kind for kind, _, _ in found.found.owned()}
     if kinds:
         say(f"  In the account, under relay's names: {found.found.describe()}.")
-        return 0 if len(kinds) == len(existing.KEYS) else 3
+        return 0 if len(kinds) == len(existing.KEYS) and not half else 3
     say(
         "  I found none of its functions, tables, roles, user pools, APIs or distributions under "
         f"the prefix {found.prefix} in {found.region}."

@@ -212,10 +212,13 @@ FIXED_AT_CREATION = ("UsernameAttributes", "AliasAttributes", "Schema", "Usernam
 def update_user_pool_without_the_pair(
     self: CognitoIdpBackend, user_pool_id: str, extended_config: dict[str, Any]
 ) -> None:
-    """AWS reads a pool back with UnusedAccountValidityDays and the password policy's temporary
-    password validity together, and refuses an update that sends both, and the same for
-    verification messages that differ from their template. An update also resets the authenticator app, which
-    only SetUserPoolMfaConfig can set, and it cannot change what a pool was made with."""
+    """What the stand-in holds of Cognito's rules for an update. Not confirmed on real AWS: that
+    a pool read back has UnusedAccountValidityDays beside the temporary password validity, and
+    that sending both is refused; that verification messages are refused only when they differ
+    from their template; that an update resets the authenticator app, which only
+    SetUserPoolMfaConfig can set; and that it leaves what a pool was made with, such as the
+    username attributes. Each was set from what a command or the AWS provider sends, so a test
+    that depends on one says so."""
     admin = extended_config.get("AdminCreateUserConfig") or {}
     policy = (extended_config.get("Policies") or {}).get("PasswordPolicy") or {}
     if "UnusedAccountValidityDays" in admin and "TemporaryPasswordValidityDays" in policy:

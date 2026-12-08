@@ -24,6 +24,24 @@ MODULE = "module.relay"
 DATA = ("inputs", "evidence", "reports")
 FUNCTIONS = ("api", "lifecycle", "notify", "github-token")
 
+NO_OUTPUTS = (
+    "This install is looked after by your own stack, and part of it is in the account, so I "
+    "read the stack's outputs to know what to empty and turn off. If your stack's apply "
+    "stopped part way there are none: run the apply again until it succeeds, then run me. If "
+    "it can't succeed, take the module block out of your stack and apply that. It stops at the "
+    "deletion protection of the table and of the user pool, if they exist: switch those two "
+    "off in the AWS console or with the CLI, then apply again.\n"
+)
+APPLIED_SINCE = (
+    "The removal began when none of this install was in the account, and now something of it "
+    "is. I need the stack's outputs to know what, and I changed nothing.\n"
+)
+NEVER_APPLIED = (
+    "Your stack has none of the block in the account: no function, table, worker, data volume, "
+    "network or bucket of this install, so I remove only the state bucket, the stored key and "
+    "the files on this computer. If a block of yours is half applied, take it out of your "
+    "stack and apply that first."
+)
 NEXT_STEP = (
     "What is left is your stack's to remove. In your stack:\n"
     "  1. Delete the module block that calls relay, and the output that shows it.\n"
@@ -82,20 +100,19 @@ def _plain(ssm: Any, name: str) -> str | None:
         raise CloudError(f"I couldn't reach Parameter Store to read {name}.") from None
 
 
-def _data_buckets(connection: Connection, value: dict[str, Any], prefix: str) -> list[str]:
-    """The three data buckets share the dashboard bucket's suffix. The stack's own settings in
-    Parameter Store must name the same ones, or the outputs are not this install's."""
-    suffix = value["dashboard_bucket"].rsplit("-", 1)[1]
-    names = {key: f"{prefix}-{key}-{suffix}" for key in DATA}
+def _settings_name_them(connection: Connection, names: dict[str, str]) -> None:
+    """The stack's own settings in Parameter Store must name the inputs and the evidence bucket
+    the outputs give. A missing one is as much a reason to stop as a different one."""
     ssm = connection.client("ssm")
-    for key, name in (("inputs_bucket", names["inputs"]), ("evidence_bucket", names["evidence"])):
-        held = _plain(ssm, f"/relay/config/{key}")
-        if held is not None and held != name:
+    for key in ("inputs", "evidence"):
+        held = _plain(ssm, f"/relay/config/{key}_bucket")
+        if held != names[key]:
+            said = "is not there" if held is None else f"says {held}"
             raise CloudError(
-                f"/relay/config/{key} says {held}, and the outputs lead to {name}. They are not "
-                "from the install this account holds. I changed nothing."
+                f"/relay/config/{key}_bucket {said}, and the outputs name {names[key]}. I only "
+                "empty buckets that the stack's own settings name too, so I changed nothing. "
+                "Apply your stack again, then run me again."
             )
-    return [names[key] for key in DATA]
 
 
 def things_of(
@@ -107,6 +124,7 @@ def things_of(
     finish_outputs.check_account(connection, outputs, record, known)
     value = {name: item["value"] for name, item in outputs.items()}
     prefix = record.name_prefix
+    _settings_name_them(connection, value["bucket_names"])
     api = (urlsplit(value["api_url"]).hostname or "").split(".")[0]
     things = [
         ["aws_dynamodb_table", value["table_name"]],
@@ -118,7 +136,7 @@ def things_of(
         ["aws_cloudfront_distribution", value["dashboard_distribution_id"]],
         ["aws_apigatewayv2_api", api],
         ["aws_s3_bucket", value["dashboard_bucket"]],
-        *[["aws_s3_bucket", name] for name in _data_buckets(connection, value, prefix)],
+        *[["aws_s3_bucket", name] for name in value["bucket_names"].values()],
         ["aws_instance", value["worker_instance_id"]],
         ["aws_ebs_volume", value["worker_data_volume_id"]],
         ["aws_cloudwatch_event_rule", f"{prefix}-lifecycle-schedule"],
@@ -126,11 +144,49 @@ def things_of(
     return things, str(value["cli_env"])
 
 
-def nothing_in_aws(connection: Connection, prefix: str) -> bool:
-    """`module` began and the stack never applied the block: no function, table, role, user pool,
-    API or distribution of this install's names, and no stack parameter."""
+def _tagged(connection: Connection, prefix: str) -> list[str]:
+    """What the block makes outside the names that existing.look knows, found by the Name tag it
+    gives: the worker, its disk and its network."""
+    ec2 = connection.client("ec2")
+    found: list[str] = []
+    asked = ({"Name": "tag:Name", "Values": [f"{prefix}-worker"]},)
+    machines = ec2.describe_instances(Filters=[*asked])["Reservations"]
+    found += [
+        f"the worker machine {i['InstanceId']}"
+        for r in machines
+        for i in r["Instances"]
+        if i["State"]["Name"] != "terminated"
+    ]
+    disks = ec2.describe_volumes(
+        Filters=[{"Name": "tag:Name", "Values": [f"{prefix}-worker-data"]}]
+    )["Volumes"]
+    found += [f"the data volume {v['VolumeId']}" for v in disks]
+    networks = ec2.describe_vpcs(Filters=[*asked])["Vpcs"]
+    found += [f"the network {v['VpcId']}" for v in networks]
+    return found
+
+
+def _buckets_of(connection: Connection, prefix: str) -> list[str]:
+    pattern = re.compile(rf"{re.escape(prefix)}-(dashboard|inputs|evidence|reports)-[0-9a-f]{{8}}")
+    listed = connection.client("s3").list_buckets()["Buckets"]
+    return [f"the bucket {b['Name']}" for b in listed if pattern.fullmatch(b["Name"])]
+
+
+def in_aws(connection: Connection, prefix: str) -> list[str]:
+    """What of the block is in the account: a function, table, role, user pool, API or
+    distribution by name, a stack parameter, the worker machine, its disk or network, or a
+    dashboard or data bucket. Nothing here means `module` began and the stack never applied."""
     found = existing.look(connection, prefix)
-    return not found.owned() and not any(n.startswith(STACK_PATHS) for n in found.parameters)
+    return [
+        *(label for _, _, label in found.owned()),
+        *(f"the parameter {n}" for n in found.parameters if n.startswith(STACK_PATHS)),
+        *_tagged(connection, prefix),
+        *_buckets_of(connection, prefix),
+    ]
+
+
+def nothing_in_aws(connection: Connection, prefix: str) -> bool:
+    return not in_aws(connection, prefix)
 
 
 def put_back(connection: Connection, inventory: Inventory) -> list[str]:

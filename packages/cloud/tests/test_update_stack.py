@@ -167,6 +167,6 @@ def test_down_without_outputs_prints_the_command_that_gets_them_and_writes_nothi
     )
     text = " ".join(done.output.split())
     assert done.code == 1, done.output[-2000:]
-    assert "looked after by your own stack, so I read its outputs" in text
+    assert "looked after by your own stack" in text
     assert "relay-cloud down --outputs -" in text
     assert installed.moto.writes()[mark:] == []

@@ -72,7 +72,8 @@ IN_A_STACK = "Your stack's next apply puts back what the removal turned off."
 CANCELLED_IN_A_STACK = (
     "Cancelled. Nothing was deleted, and the removal is cancelled. The schedule that wakes the "
     "worker, the lifecycle function, the worker and the deletion protections may still be "
-    f"turned off. {IN_A_STACK}"
+    f"turned off. {IN_A_STACK} If the plan still shows a change after that apply, apply once "
+    "more."
 )
 ALREADY_IN_A_STACK = f"The removal is already cancelled. Nothing was deleted. {IN_A_STACK}"
 
@@ -503,10 +504,14 @@ def _cancel(connection: Connection, prefix: str) -> int:
                 "cancelled. Run `uv run relay-cloud down` to finish it. I changed nothing."
             )
         if marker.cancelled_at:
+            if stack:
+                removal.remove(s3, bucket_name, account, held)
             say(ALREADY_IN_A_STACK if stack else ALREADY)
             return 0
         try:
-            removal.cancel(s3, bucket_name, account, held, token)
+            cancelled = removal.cancel(s3, bucket_name, account, held, token)
+            if stack:
+                removal.remove(s3, bucket_name, account, cancelled)
         except removal.MarkerChanged:
             continue
         say(CANCELLED_IN_A_STACK if stack else CANCELLED)
@@ -648,6 +653,22 @@ def _gone_from_the_state(
     return _carry_on(connection, who.account, prefix, name, base, held)
 
 
+def _outputs(
+    options: DownOptions, connection: Connection, name: str, record: Any
+) -> tuple[list[list[str]], str]:
+    assert options.outputs is not None
+    known = commits.load(connection, name, record.account)
+    return down_stack.things_of(
+        connection, finish_outputs.read_source(options.outputs), record, known
+    )
+
+
+def _how_to_get(options: DownOptions, prefix: str) -> str:
+    return "\n" + finish_outputs.how_to_get_them(
+        profile=options.profile, region=options.region, prefix=prefix, subcommand="down"
+    )
+
+
 def _stack(
     options: DownOptions,
     connection: Connection,
@@ -677,7 +698,21 @@ def _stack(
     active = marker is not None and not marker.cancelled_at
     if marker is not None and active:
         things, cli_env = marker.things, marker.cli_env
-        if marker.deleting_since:
+        rerun = False
+        if options.outputs is not None:
+            new, shown = _outputs(options, connection, name, record)
+            added = [thing for thing in new if thing not in things]
+            if added:
+                assert held is not None
+                held = removal.record(s3, name, account, held, [*things, *added], cli_env or shown)
+                things, cli_env = held.marker.things, held.marker.cli_env
+                say(
+                    f"The outputs name {len(added)} things this removal did not know. I added them."
+                )
+                rerun = True
+        elif not things and not down_stack.nothing_in_aws(connection, prefix):
+            raise CloudError(down_stack.APPLIED_SINCE + _how_to_get(options, prefix))
+        if marker.deleting_since and not rerun:
             gone = down_check.look(
                 connection,
                 account,
@@ -705,27 +740,12 @@ def _stack(
                 "I turn them off again, after the account number."
             )
     elif options.outputs is not None:
-        known = commits.load(connection, name, account)
-        things, cli_env = down_stack.things_of(
-            connection, finish_outputs.read_source(options.outputs), record, known
-        )
+        things, cli_env = _outputs(options, connection, name, record)
     elif down_stack.nothing_in_aws(connection, prefix):
         things, cli_env = [], ""
-        say(
-            "Your stack never applied the block, so there is nothing in AWS but the state "
-            "bucket, the stored key and the files on this computer."
-        )
+        say(down_stack.NEVER_APPLIED)
     else:
-        raise CloudError(
-            "This install is looked after by your own stack, so I read its outputs to know "
-            "what to empty and turn off.\n"
-            + finish_outputs.how_to_get_them(
-                profile=options.profile,
-                region=options.region,
-                prefix=prefix,
-                subcommand="down",
-            )
-        )
+        raise CloudError(down_stack.NO_OUTPUTS + _how_to_get(options, prefix))
     inventory = down_stack.inventory_of(things, prefix, account, cli_env)
     found = reading.read(connection, prefix)
     look = Look(found, inventory, held)

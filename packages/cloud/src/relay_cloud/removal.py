@@ -233,6 +233,21 @@ def take(
     return shown, False
 
 
+def record(
+    s3: Any, bucket: str, account: str, held: Held, things: list[list[str]], cli_env: str
+) -> Held:
+    """The ids a removal works on, written to its marker when they were not known at first."""
+    marker = replace(
+        held.marker,
+        things=things,
+        cli_env=cli_env,
+        token=new_token(),
+        step=held.marker.step + 1,
+        settings_off=True,
+    )
+    return write(s3, bucket, account, held, marker)
+
+
 def claim(s3: Any, bucket: str, account: str, held: Held, token: str, *, deleting: bool) -> Held:
     """Written before each group of changes, and before the first file is deleted with
     `deleting`, which is what a cancel can no longer undo. It fails if the marker is not the one

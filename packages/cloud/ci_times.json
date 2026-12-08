@@ -21,7 +21,7 @@
    "test_down_race.py": 705,
    "test_down_refusals.py": 383,
    "test_down_rest.py": 662,
-   "test_down_stack.py": 650,
+   "test_down_stack.py": 950,
    "test_down_window.py": 327,
    "test_example_stack.py": 80,
    "test_finish.py": 400,
