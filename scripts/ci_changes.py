@@ -44,6 +44,7 @@ PREFIXES = {
         "scripts/ci_cloud_tests.py",
         "uv.lock",
         ".python-version",
+        ".gitattributes",
     ),
     "pages": ("site/", "skills/", "tests/pages/"),
     "lean": (

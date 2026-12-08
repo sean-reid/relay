@@ -79,6 +79,17 @@ def _belongs(s3: Any, bucket: str, account: str, who: str, command: str) -> Clou
             f"If it is not running any more and you want `{other}` here instead, delete "
             f"s3://{bucket}/{KEY} and run `{command}` again. I changed nothing."
         )
+    if who == MODULE and command == "down":
+        return CloudError(
+            f"The state bucket {bucket} holds a record from `relay-cloud module`, so this install "
+            "belongs to your own Terraform or OpenTofu stack, and `down` does not remove it yet. "
+            "To remove it by hand, take the block out of your stack and apply. That stops at "
+            "prevent_destroy on the table, the inputs, evidence and reports buckets and the "
+            "worker's data volume, and at the deletion protection on the table and the user "
+            "pool, which you turn off first. It leaves the keys under /relay/secrets/ in "
+            f"Parameter Store, the state bucket {bucket} and the files under ~/.relay. "
+            "I changed nothing."
+        )
     if who == MODULE:
         return CloudError(
             f"The state bucket {bucket} holds a record from `relay-cloud module`, so this "

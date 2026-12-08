@@ -32,10 +32,11 @@ from update_support import (
     versions,
 )
 
+from aws_sandbox import REGION
 from relay_cloud import build, lambdas
 from relay_cloud.checkout import find
 from relay_cloud.release import head as head_of
-from stand_in_world import Moto, run_with_yes, run_without_terminal
+from stand_in_world import ACCOUNT, Moto, run_with_yes, run_without_terminal
 
 pytestmark = pytest.mark.tofu
 
@@ -152,3 +153,25 @@ def test_a_cut_after_the_token_function_is_finished_by_the_next_run_and_the_stac
     finished = run_without_terminal(applied.sandbox, finish_args(applied.outputs), command="finish")
     assert finished.code == 0, finished.output[-3000:]
     assert "Nothing to change" in finished.output
+
+
+def test_down_refuses_an_install_a_stack_looks_after_before_any_question_or_write(
+    older: tuple[Installed, Applied],
+) -> None:
+    installed, _ = older
+    mark = len(installed.moto.writes())
+    done = run_without_terminal(
+        installed.sandbox,
+        ["--profile", "stand-in", "--region", REGION, "--confirm-account", ACCOUNT],
+        command="down",
+    )
+    text = " ".join(done.output.split())
+    assert done.code == 1, done.output[-2000:]
+    assert (
+        "belongs to your own Terraform or OpenTofu stack, and `down` does not remove it yet" in text
+    )
+    assert "prevent_destroy" in text
+    assert "/relay/secrets/" in text
+    assert "~/.relay" in text
+    assert "I changed nothing." in text
+    assert installed.moto.writes()[mark:] == []
