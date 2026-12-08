@@ -3,6 +3,7 @@ stack does when the whole block is removed (OpenTofu and Terraform), an install 
 the stack never applied, and a block applied after a removal began with nothing."""
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -46,7 +47,7 @@ def test_removing_the_whole_block_is_the_one_way_past_prevent_destroy(
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "CHECKPOINT_DISABLE": "1"},
+            env={"PATH": os.environ["PATH"], "CHECKPOINT_DISABLE": "1"},
             check=False,
             timeout=300,
         )
