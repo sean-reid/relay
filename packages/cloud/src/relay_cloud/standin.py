@@ -29,7 +29,11 @@ class StandIn:
     beat_poll_seconds: float | None = None
 
     def __post_init__(self) -> None:
-        for name, address in (("GitHub", self.github), ("GitHub", self.app_github), ("API", self.api_url)):
+        for name, address in (
+            ("GitHub", self.github),
+            ("GitHub", self.app_github),
+            ("API", self.api_url),
+        ):
             if address is not None and urlsplit(address).hostname != "127.0.0.1":
                 raise CloudError(
                     f"A stand-in's {name} must be http://127.0.0.1:PORT, not {address}."
