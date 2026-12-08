@@ -1,15 +1,17 @@
 """What the owner sees while the worker's first boot goes badly, and when it comes right.
 
 The stand-in boots no machine, so the worker's beat is written by the test, with the store's own
-writer, or not written at all."""
+writer, or not written at all. Each run is a repeat of the shared install, whose machine has been
+started again and has not beaten since."""
 
 import dataclasses
 from typing import Any
 
 import pytest
+from stand_in_state import Standard
 
-from aws_sandbox import REGION, Sandbox, make_sandbox
-from stand_in_world import Moto, Result, Terminal, require_programs, run_with_yes
+from aws_sandbox import REGION, Sandbox
+from stand_in_world import Moto, Result, Terminal, run_with_yes
 
 pytestmark = pytest.mark.tofu
 
@@ -43,21 +45,17 @@ def instance_of(moto: Moto) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def parked(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Parked:
-    """An install whose machine never beats, run with a wait of a few seconds."""
-    require_programs()
-    stand_in_server.reset()
-    stand_in_server.beats = False
-    iam = stand_in_server.client("iam")
-    iam.create_user(UserName="owner")
-    key = iam.create_access_key(UserName="owner")["AccessKey"]
-    sandbox = make_sandbox(tmp_path_factory.mktemp("boot") / "home", stand_in_server.endpoint)
-    sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
-    sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
-    short = dataclasses.replace(
-        sandbox, env={**sandbox.env, "RELAY_TEST_BEAT_WAIT": "4", "RELAY_TEST_BEAT_POLL": "1"}
-    )
-    return Parked(stand_in_server, sandbox, run_with_yes(short, ARGS))
+def parked(standard: Standard) -> Parked:
+    """The shared install with its machine started again and no beat since, run with a wait of a
+    few seconds."""
+    standard.restore()
+    moto, sandbox = standard.moto, standard.sandbox
+    moto.beats = False
+    machine = instance_of(moto)["InstanceId"]
+    moto.client("ec2").stop_instances(InstanceIds=[machine])
+    moto.client("ec2").start_instances(InstanceIds=[machine])
+    short = dataclasses.replace(sandbox, env={**sandbox.env, "RELAY_TEST_BEAT_WAIT": "4"})
+    return Parked(moto, sandbox, run_with_yes(short, ARGS))
 
 
 def test_a_machine_that_stays_silent_is_reported_and_left_running(parked: Parked) -> None:
