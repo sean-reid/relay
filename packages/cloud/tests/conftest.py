@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterator
 from pathlib import Path
 
+import boto3
 import pytest
 from app_github import FakeGitHub
 from stand_in_state import (
@@ -31,6 +32,9 @@ DEAD_ENDPOINT = "http://127.0.0.1:9"
 
 
 def _isolate(monkeypatch: pytest.MonkeyPatch, home: Path) -> Sandbox:
+    """Also drops boto3's default session, which another package's test may have made under
+    other variables and which keeps the profiles it first read."""
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
     for name in list(os.environ):
         if name.startswith(("AWS_", "RELAY_AWS")):
             monkeypatch.delenv(name)

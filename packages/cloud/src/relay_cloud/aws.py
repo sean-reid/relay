@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import boto3
@@ -51,12 +52,30 @@ def without_aws(environ: Mapping[str, str]) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class Connection:
+    """With `one_session`, every client is made from one boto3 session, so the run keeps the
+    credentials it started with, and `fresh` is how it asks who the profile answers as now."""
+
     profile: str | None
     region: str
     stand_in: StandIn | None = None
+    one_session: bool = False
+
+    @cached_property
+    def _session(self) -> Any:
+        return boto3.session.Session(profile_name=self.profile, region_name=self.region)
 
     def client(self, service: str, *, quick: bool = False) -> Any:
         """`quick` bounds each call to a few seconds, for writes a signal waits on."""
+        return self._make(service, self._session if self.one_session else self._new(), quick)
+
+    def fresh(self, service: str) -> Any:
+        """A client from a session of its own, which reads the profile's credentials again."""
+        return self._make(service, self._new(), False)
+
+    def _new(self) -> Any:
+        return boto3.session.Session(profile_name=self.profile, region_name=self.region)
+
+    def _make(self, service: str, session: Any, quick: bool) -> Any:
         options: dict[str, Any] = {"ignore_configured_endpoint_urls": True}
         if self.stand_in is not None:
             options["s3"] = {"addressing_style": "path"}
@@ -66,7 +85,6 @@ class Connection:
             retries={"max_attempts": 2 if quick else 3, "mode": "standard"},
             **options,
         )
-        session: Any = boto3.session.Session(profile_name=self.profile, region_name=self.region)
         endpoint = self.stand_in.endpoint if self.stand_in else None
         return session.client(service, config=config, endpoint_url=endpoint)
 

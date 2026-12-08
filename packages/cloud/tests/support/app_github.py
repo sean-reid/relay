@@ -284,7 +284,15 @@ class _Handler(BaseHTTPRequestHandler):
                 fake.hide_new_app -= 1
                 self._json(404, {"message": "Not Found"})
             elif app:
-                self._json(200, {"id": app.app_id, "name": app.name, "slug": app.slug})
+                self._json(
+                    200,
+                    {
+                        "id": app.app_id,
+                        "name": app.name,
+                        "slug": app.slug,
+                        "owner": {"login": app.owner, "type": "User"},
+                    },
+                )
         elif parts.path == "/app/installations":
             app = self._app()
             if app:

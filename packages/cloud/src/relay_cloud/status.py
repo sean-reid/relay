@@ -18,6 +18,7 @@ from relay_cloud import (
     module_record,
     ownership,
     prompts,
+    removal,
     stack_owner,
     status_read,
     status_screen,
@@ -181,7 +182,14 @@ def status(
             return told
     ownership.require_bucket(found)
     if found.removing:
-        say(REMOVAL)
+        marker = removal.peek(connection.client("s3"), found.bucket.name, found.account)
+        if marker is not None and marker.cancelled_at:
+            say(
+                f"A removal of this install was cancelled on {marker.cancelled_at[:10]}. Run "
+                "`uv run relay-cloud up` to put back what it turned off."
+            )
+            return 3
+        say(f"{REMOVAL} {removal.way_on(marker)}")
         return 3
     facts = _facts(found, environ, stand_in, datetime.now(UTC))
     screen, attention = status_screen.render(facts)
