@@ -3,9 +3,9 @@
 The stand-in refuses a package sent in the request above 4 MB for the owner's profile, closing the
 connection as AWS did, so a package sent that way cannot come back unnoticed."""
 
-import _thread
 import hashlib
 import os
+import signal
 import threading
 import time
 import zipfile
@@ -20,6 +20,7 @@ from botocore.stub import Stubber
 from deploy_api import DeployError, Location, check_package, deploy
 
 from aws_sandbox import REGION, Sandbox
+from deploy_dashboard import InputError
 from relay_cloud import artifacts, lambdas, prompts, update
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
@@ -47,6 +48,22 @@ def package(tmp_path: Path) -> Path:
     path = tmp_path / "relay-api.zip"
     path.write_bytes(os.urandom(SIZE))
     return path
+
+
+def botocore_client(moto: Moto, *, read_timeout: int, attempts: int) -> Any:
+    from botocore.config import Config
+
+    return boto3.session.Session(
+        aws_access_key_id="owner", aws_secret_access_key="owner", region_name=REGION
+    ).client(
+        "s3",
+        endpoint_url=moto.endpoint,
+        config=Config(
+            read_timeout=read_timeout,
+            retries={"max_attempts": attempts, "mode": "standard"},
+            s3={"addressing_style": "path"},
+        ),
+    )
 
 
 def parts(moto: Moto) -> dict[int, int]:
@@ -108,23 +125,58 @@ def test_a_line_that_keeps_dropping_ends_in_a_plain_message_and_the_next_run_wor
     assert moto.client("s3").head_object(Bucket=BUCKET, Key=key)["ContentLength"] == SIZE
 
 
-def test_ctrl_c_stops_at_once_aborts_the_upload_and_says_no_function_changed(
-    stand_in: tuple[Moto, Any], package: Path, capsys: pytest.CaptureFixture[str]
+def quick_client(moto: Moto) -> Any:
+    """The patient client with its waits cut to seconds, so a held part ends in a test's time."""
+    return Connection("stand-in", REGION, StandIn(moto.endpoint))._make(
+        "s3", boto3.session.Session(region_name=REGION), False, False
+    )
+
+
+def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_changed(
+    stand_in: tuple[Moto, Any],
+    package: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    moto, s3 = stand_in
-    moto.hold("s3:UploadPart")
-    timer = threading.Timer(1.5, _thread.interrupt_main)
-    timer.start()
+    """The transfer waits for the parts in flight, which on a stalled line can be minutes: held
+    here until three seconds in, the line is heard at one and a half."""
+    moto, _ = stand_in
+    s3 = botocore_client(moto, read_timeout=2, attempts=1)
+    heard: list[float] = []
+    say = prompts.say
     began = time.monotonic()
+
+    def noting(text: str = "") -> None:
+        if text.startswith("Stopping"):
+            heard.append(time.monotonic() - began)
+        say(text)
+
+    monkeypatch.setattr(prompts, "say", noting)
+    main = threading.main_thread().ident or 0
+
+    def press() -> None:
+        """A real SIGINT to the main thread, as the terminal sends, which wakes its wait."""
+        signal.pthread_kill(main, signal.SIGINT)
+
+    moto.hold("s3:UploadPart")
+    timers = [
+        threading.Timer(1.5, press),
+        threading.Timer(3.0, lambda: moto.release("s3:UploadPart")),
+    ]
+    for timer in timers:
+        timer.start()
     try:
         with pytest.raises(KeyboardInterrupt):
             artifacts.upload(s3, BUCKET, package, ACCOUNT)
     finally:
-        timer.cancel()
+        for timer in timers:
+            timer.cancel()
         moto.release("s3:UploadPart")
-    assert time.monotonic() - began < 15
+    assert heard, "the line was never said"
+    assert heard[0] < 2.5, heard
+    out = capsys.readouterr().out
+    assert "Stopping the upload of the API package. No function was changed." in out
     assert moto.client("s3").list_multipart_uploads(Bucket=BUCKET).get("Uploads", []) == []
-    assert "No function was changed." in capsys.readouterr().out
 
 
 def test_progress_is_said_at_a_terminal_and_not_without_one(
@@ -273,3 +325,160 @@ def test_one_upload_serves_the_three_functions_that_share_a_package_and_only_nee
     assert run_upload(monkeypatch, nothing, Plan({}, {})) == []
     plan = Plan({"aws_x.y": ("update",)}, {"aws_x.y": "aws_x"}, {}, {})
     assert sorted(run_upload(monkeypatch, nothing, plan)) == ["relay-api", "relay-broker"]
+
+
+def test_an_exact_multiple_of_the_part_size_goes_up_whole(
+    stand_in: tuple[Moto, Any], tmp_path: Path
+) -> None:
+    moto, s3 = stand_in
+    for size, count in ((artifacts.PART_BYTES, 1), (2 * artifacts.PART_BYTES, 2)):
+        moto.forget_calls()
+        path = tmp_path / f"p{size}.zip"
+        path.write_bytes(os.urandom(size))
+        key, _ = artifacts.upload(s3, BUCKET, path, ACCOUNT, name=f"relay-api{size}")
+        assert parts(moto) == dict.fromkeys(range(1, count + 1), 1)
+        body = moto.client("s3").get_object(Bucket=BUCKET, Key=key)["Body"].read()
+        assert body == path.read_bytes()
+
+
+def test_a_read_error_after_the_hash_ends_in_a_plain_message_and_leaves_no_object(
+    stand_in: tuple[Moto, Any], package: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moto, s3 = stand_in
+    hashed = artifacts._hash
+
+    def then_unreadable(path: Path) -> str:
+        found = hashed(path)
+        path.chmod(0)
+        return found
+
+    monkeypatch.setattr(artifacts, "_hash", then_unreadable)
+    try:
+        with pytest.raises(CloudError) as error:
+            artifacts.upload(s3, BUCKET, package, ACCOUNT)
+    finally:
+        package.chmod(0o600)
+    assert "(the package file could not be read). No function was changed." in str(error.value)
+    assert moto.client("s3").list_objects_v2(Bucket=BUCKET).get("Contents", []) == []
+    assert moto.client("s3").list_multipart_uploads(Bucket=BUCKET).get("Uploads", []) == []
+
+
+def test_a_file_that_changes_while_it_goes_up_is_not_used(
+    stand_in: tuple[Moto, Any], package: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, s3 = stand_in
+    hashed = artifacts._hash
+
+    def then_changed(path: Path) -> str:
+        found = hashed(path)
+        with path.open("ab") as handle:
+            handle.write(b"x")
+        return found
+
+    monkeypatch.setattr(artifacts, "_hash", then_changed)
+    with pytest.raises(CloudError, match="changed on disk while I uploaded it"):
+        artifacts.upload(s3, BUCKET, package, ACCOUNT)
+
+
+def key_of(package: Path) -> str:
+    return f"artifacts/relay-api-{artifacts._hash(package)[:12]}.zip"
+
+
+def test_a_bad_object_with_the_right_key_is_replaced_and_a_matching_one_is_kept(
+    stand_in: tuple[Moto, Any], package: Path
+) -> None:
+    moto, s3 = stand_in
+    direct = moto.client("s3")
+    key = key_of(package)
+    wrong_size = direct.put_object(Bucket=BUCKET, Key=key, Body=b"short")["VersionId"]
+    made = artifacts.upload(s3, BUCKET, package, ACCOUNT)[1]
+    assert made != wrong_size
+    assert direct.get_object(Bucket=BUCKET, Key=key)["Body"].read() == package.read_bytes()
+    other_hash = direct.put_object(
+        Bucket=BUCKET, Key=key, Body=os.urandom(SIZE), Metadata={"sha256": "0" * 64}
+    )["VersionId"]
+    healed = artifacts.upload(s3, BUCKET, package, ACCOUNT)[1]
+    assert healed not in (wrong_size, made, other_hash)
+    assert artifacts.upload(s3, BUCKET, package, ACCOUNT)[1] == healed
+    plain = direct.put_object(Bucket=BUCKET, Key=key, Body=package.read_bytes())["VersionId"]
+    assert artifacts.upload(s3, BUCKET, package, ACCOUNT)[1] == plain
+
+
+def test_the_version_lambda_took_wrong_code_from_is_deleted_so_the_next_run_uploads_again(
+    stand_in: tuple[Moto, Any], package: Path
+) -> None:
+    moto, s3 = stand_in
+    key, version = artifacts.upload(s3, BUCKET, package, ACCOUNT)
+    connection = SimpleNamespace(client=lambda *a, **k: moto.client("s3"))
+    lambdas._drop_object(connection, (BUCKET, key, version))  # type: ignore[arg-type]
+    again = artifacts.upload(s3, BUCKET, package, ACCOUNT)
+    assert again[1] != version
+
+
+def api_zip(path: Path, *names: str) -> Location:
+    with zipfile.ZipFile(path, "w") as archive:
+        for name in names:
+            archive.writestr(name, "x\n")
+    return check_package(path, "state", "k", "1")
+
+
+def refuses(function: str, handler: str, where: Location) -> str:
+    client = lam()
+    with Stubber(client) as stub:
+        stub.add_response("get_alias", {"FunctionVersion": "2", "RevisionId": "a"})
+        stub.add_response("get_function_configuration", {"Handler": handler})
+        with pytest.raises(InputError) as error:
+            deploy(client, function, "live", where, None, wait=1, poll=0)
+    return str(error.value)
+
+
+def test_each_package_is_refused_by_the_other_kind_of_function_with_the_exact_error(
+    tmp_path: Path,
+) -> None:
+    api = api_zip(tmp_path / "a.zip", "relay_api/handler.py")
+    broker = api_zip(tmp_path / "b.zip", "relay_broker/handler.py")
+    both = api_zip(tmp_path / "c.zip", "relay_api/handler.py", "relay_broker/handler.py")
+    assert refuses("relay-github-token", "relay_broker.handler.handle", api) == (
+        "relay-github-token runs relay_broker.handler.handle but the zip holds no "
+        "relay_broker/handler.py; not deployed"
+    )
+    assert refuses("relay-api", "relay_api.handler.handler", broker) == (
+        "relay-api runs relay_api.handler.handler but the zip holds no relay_api/handler.py; "
+        "not deployed"
+    )
+    assert refuses("relay-api", "relay_api.handler.handler", both) == (
+        "the zip and relay-api are not the same package; not deployed"
+    )
+
+
+def test_a_package_a_function_no_longer_needs_when_uploads_were_made_is_uploaded_when_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[str] = []
+
+    def fake(s3: Any, bucket: str, package: Path, account: str, *, name: str) -> tuple[str, str]:
+        sent.append(name)
+        return f"artifacts/{name}.zip", "9"
+
+    monkeypatch.setattr(artifacts, "upload", fake)
+    run = SimpleNamespace(
+        connection=SimpleNamespace(client=lambda *a, **k: object()), bucket="b", account="1"
+    )
+    uploads = {API: ("artifacts/relay-api.zip", "1")}
+    packages = {API: Path("a"), BROKER: Path("b")}
+    assert update._where(run, packages, uploads, API) == ("b", "artifacts/relay-api.zip", "1")  # type: ignore[arg-type]
+    assert update._where(run, packages, uploads, BROKER) == ("b", "artifacts/relay-broker.zip", "9")  # type: ignore[arg-type]
+    assert sent == ["relay-broker"]
+
+
+def test_credentials_and_other_errors_get_their_own_words() -> None:
+    from botocore.exceptions import ClientError, NoCredentialsError, ParamValidationError
+
+    expired = ClientError({"Error": {"Code": "ExpiredToken"}}, "UpdateFunctionCode")
+    assert lambdas._plain(expired) == "AWS answered ExpiredToken"
+    assert lambdas._plain(NoCredentialsError()) == (
+        "your AWS credentials are missing or expired, so sign in again"
+    )
+    assert lambdas._plain(ParamValidationError(report="x")) == (
+        "the AWS client stopped with ParamValidationError"
+    )

@@ -381,6 +381,12 @@ def _worker(seen: install.Install, head: str) -> Worker | None:
     return Worker(head, str(held["zone"]), str(held["instance_type"]), int(held["volume_gb"]))
 
 
+def _upload_one(run: Run, packages: Mapping[str, Path], kind: str) -> tuple[str, str]:
+    name = "relay-api" if kind == API else "relay-broker"
+    s3 = run.connection.client("s3", patient=True)
+    return artifacts.upload(s3, run.bucket, packages[kind], run.account, name=name)
+
+
 def _upload(
     run: Run, packages: Mapping[str, Path], before: survey.Survey, plan: Plan
 ) -> dict[str, tuple[str, str]]:
@@ -390,12 +396,7 @@ def _upload(
     needed = {item.part.package for item in before.functions if not item.current}
     if not plan.empty:
         needed |= set(packages)
-    s3 = run.connection.client("s3", patient=True)
-    found: dict[str, tuple[str, str]] = {}
-    for kind in sorted(needed):
-        name = "relay-api" if kind == API else "relay-broker"
-        found[kind] = artifacts.upload(s3, run.bucket, packages[kind], run.account, name=name)
-    return found
+    return {kind: _upload_one(run, packages, kind) for kind in sorted(needed)}
 
 
 def _apply_infra(
@@ -416,6 +417,16 @@ def _apply_infra(
     runner.apply(out, what="applying the plan")
     run.layout.harden()
     return runner.outputs()
+
+
+def _where(
+    run: Run, packages: Mapping[str, Path], uploads: dict[str, tuple[str, str]], kind: str
+) -> tuple[str, str, str]:
+    """Where a package is in the state bucket. One that no function needed when the uploads were
+    made, because it was current then, is uploaded now."""
+    if kind not in uploads:
+        uploads[kind] = _upload_one(run, packages, kind)
+    return run.bucket, *uploads[kind]
 
 
 def _checker(lam: Any, item: survey.Function) -> Callable[[], str | None]:
@@ -490,7 +501,7 @@ def _move_functions(
     previous: str | None,
     write_release: bool,
     awake: Callable[[], str | None],
-    uploads: Mapping[str, tuple[str, str]],
+    uploads: dict[str, tuple[str, str]],
 ) -> None:
     """The functions in order, with the worker's release just before the API. The worker is
     asked again before the release is written and before the API moves. A failed API puts the
@@ -518,7 +529,7 @@ def _move_functions(
                         package,
                         url=url if part.resource == "api" else None,
                         check=None if part.resource == "api" else _checker(lam, item),
-                        location=(run.bucket, *uploads[part.package]) if package else None,
+                        location=_where(run, packages, uploads, part.package) if package else None,
                     )
                     moved[item.name] = (after, item.served.version)
                 except CloudError as error:

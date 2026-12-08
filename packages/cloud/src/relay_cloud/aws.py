@@ -86,7 +86,7 @@ class Connection:
         )
         config = Config(
             connect_timeout=3 if quick else 20 if patient else 5,
-            read_timeout=8 if quick else 300 if patient else 30,
+            read_timeout=8 if quick else 60 if patient else 30,
             retries={"max_attempts": attempts, "mode": "standard"},
             **options,
         )

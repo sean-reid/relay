@@ -20,7 +20,19 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    CredentialRetrievalError,
+    EndpointConnectionError,
+    HTTPClientError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ReadTimeoutError,
+    TokenRetrievalError,
+)
 
 from relay_cloud import republish
 from relay_cloud.aws import Connection
@@ -226,14 +238,42 @@ def _source(script: ModuleType, package: Path | None, location: tuple[str, str, 
     return script.check_package(package, *location)
 
 
+CONNECTION = (
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    HTTPClientError,
+    ReadTimeoutError,
+)
+SIGN_IN = (
+    NoCredentialsError,
+    PartialCredentialsError,
+    CredentialRetrievalError,
+    TokenRetrievalError,
+)
+
+
 def _plain(error: Exception) -> str:
     """What stopped a move, in a sentence without a trailing full stop or a URL."""
     if isinstance(error, ClientError):
         return f"AWS answered {error.response.get('Error', {}).get('Code') or 'an error'}"
-    if isinstance(error, BotoCoreError):
+    if isinstance(error, CONNECTION):
         return "the connection to AWS closed or timed out before it answered"
+    if isinstance(error, SIGN_IN):
+        return "your AWS credentials are missing or expired, so sign in again"
+    if isinstance(error, BotoCoreError):
+        return f"the AWS client stopped with {type(error).__name__}"
     text = str(getattr(error, "args", [""])[0] or type(error).__name__)
     return text.rstrip(".")
+
+
+def _drop_object(connection: Connection, location: tuple[str, str, str]) -> None:
+    """Deletes the version Lambda took the wrong code from, so the next run uploads the package
+    again. Without a copy that has the same size and hash, nothing else would tell it from a good
+    one."""
+    bucket, key, version = location
+    with contextlib.suppress(ClientError, BotoCoreError):
+        connection.client("s3").delete_object(Bucket=bucket, Key=key, VersionId=version)
 
 
 def _raced(error: Exception) -> bool:
@@ -262,6 +302,8 @@ def move(
             with contextlib.redirect_stdout(io.StringIO()):
                 script.deploy(lam, function, ALIAS, zipped, url, expect_sha=expect)
         except Exception as error:
+            if isinstance(error, script.HashMismatchError) and location is not None:
+                _drop_object(connection, location)
             if _raced(error):
                 raise MoveFailedError(
                     f"The live alias of {function} was changed by something else while I was "
