@@ -214,3 +214,31 @@ def test_a_second_run_does_not_ask_again_about_repositories_it_was_told_to_leave
     )
     assert added.repositories == ("owner/one", "owner/two")
     assert listed(ssm) == "owner/one,owner/two"
+
+
+def test_a_plain_rerun_asks_while_relay_can_use_no_repository_and_then_stays_quiet(
+    github: FakeGitHub,
+    host: GitHubHost,
+    ssm: Any,
+    browser: Browser,
+    terminal: Terminal,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    request = req(choice="new", personal=True, allow=None, name="relay-test")
+    first = set_up(ssm, request, tools_for(host, browser, terminal, install_seconds=0.3))
+    assert first.status == "not_installed"
+    github.install(next(iter(github.apps.values())), "owner", REPOS)
+    capsys.readouterr()
+    terminal.answers = ["owner/one"]
+
+    second = set_up(ssm, request, tools_for(host, browser, terminal))
+    assert terminal.asked[-1].startswith("Allow which?")
+    assert second.status == "ready"
+    assert second.repositories == ("owner/one",)
+    assert listed(ssm) == "owner/one"
+
+    terminal.asked.clear()
+    third = set_up(ssm, request, tools_for(host, browser, terminal))
+    assert terminal.asked == []
+    assert third.repositories == ("owner/one",)
+    assert listed(ssm) == "owner/one"

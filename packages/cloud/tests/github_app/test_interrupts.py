@@ -316,7 +316,7 @@ def test_a_failure_after_the_save_says_the_details_are_saved(
             tools_for(host, browser, terminal),
         )
     assert str(raised.value).startswith("The App's id and key are saved. ")
-    assert str(raised.value).endswith("Run relay-cloud up again to finish.")
+    assert str(raised.value).endswith("Run uv run relay-cloud up again to finish.")
     assert stored(ssm) is not None
 
 

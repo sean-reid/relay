@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -212,6 +212,19 @@ def _finish(
         say(line)
 
 
+def _stopped(
+    run: Run, outputs: Mapping[str, Any], app: github_step.Step, *, closed: bool = False
+) -> None:
+    """A signal in the App step: the closing lines still print, the wait for the worker is
+    skipped, and the signal ends the run."""
+    if not closed:
+        _finish(run, outputs, new_login=False, new_topic=False, app=app)
+    say("I skipped the wait for the worker's first beat, because you stopped me.")
+    worker_step.say_state(run, outputs)
+    assert app.stop is not None
+    raise app.stop
+
+
 def _env_line(run: Run, extra: Any) -> str | None:
     if extra is None:
         return f"Settings file: write {run.base / 'env'}, or a file beside it if you already have a different one."
@@ -247,6 +260,9 @@ def up(
     environ: Mapping[str, str] | None = None,
     base: Path | None = None,
 ) -> int:
+    options = replace(
+        options, app=github_step.check(options.app, interactive=prompts.interactive())
+    )
     if environ is None:
         environ = dict(os.environ)
         if options.provider_key_env:
@@ -364,11 +380,13 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         )
         worker_step.say_kept(chosen)
         app = github_step.run_step(run, options.app)
+        if app.stop is not None:
+            _stopped(run, extra.outputs, app)
         say("")
         for line in github_step.closing(app):
             say(line)
         waited = worker_step.wait_for_beat(run, extra.outputs)
-        return 130 if not waited else 1 if app.error else 0
+        return 130 if not waited else 1 if app.failed else 0
     say(
         screen.render(
             screen.Facts(
@@ -424,6 +442,10 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     _save_env(run, outputs)
     app = github_step.run_step(run, options.app)
     _finish(run, outputs, new_login=new_login, new_topic=bool(platform_plan.emails()), app=app)
+    if app.stop is not None:
+        if unpublished is not None:
+            say(str(unpublished))
+        _stopped(run, outputs, app, closed=True)
     try:
         waited = worker_step.wait_for_beat(run, outputs)
     except CloudError:
@@ -432,4 +454,4 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         raise
     if unpublished is not None:
         raise unpublished
-    return 130 if not waited else 1 if app.error else 0
+    return 130 if not waited else 1 if app.failed else 0

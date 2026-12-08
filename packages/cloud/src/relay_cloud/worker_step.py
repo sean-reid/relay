@@ -152,3 +152,19 @@ def _watch(run: Run, outputs: Mapping[str, Any]) -> bool:
     )
     say(f"Worker: the first beat came at {at:%Y-%m-%d %H:%M} UTC. It is running.")
     return True
+
+
+def say_state(run: Run, outputs: Mapping[str, Any]) -> None:
+    """Where the worker stands, read once, for a run that does not wait."""
+    instance = outputs.get("worker_instance_id", {}).get("value")
+    if not instance:
+        return
+    try:
+        seen = beat.look(run.connection, outputs["table_name"]["value"], instance)
+    except beat.ReadError:
+        say("Worker: I couldn't read its state. Run me again to look again.")
+        return
+    if seen.last is None:
+        say(f"Worker: no beat yet, and the machine is {seen.state}.")
+    else:
+        say(f"Worker: it last beat at {seen.last:%Y-%m-%d %H:%M} UTC, and is {seen.state}.")

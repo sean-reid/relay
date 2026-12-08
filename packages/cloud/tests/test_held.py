@@ -50,3 +50,21 @@ def test_nothing_is_raised_when_nothing_arrived() -> None:
         pass
     held.reraise()
     assert held.signum is None
+
+
+def test_off_the_main_thread_nothing_is_held_and_nothing_breaks() -> None:
+    import threading
+
+    seen: dict[str, object] = {}
+
+    def work() -> None:
+        with Held() as held:
+            seen["signum"] = held.signum
+        held.reraise()
+        seen["done"] = True
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    thread.join(10)
+    assert seen == {"signum": None, "done": True}
+    assert not set(HELD) & signal.pthread_sigmask(signal.SIG_BLOCK, [])

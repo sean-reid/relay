@@ -94,7 +94,8 @@ def _listed(
         )
         return Outcome("not_listed", name, accounts, (), tuple(installed), changed=changed)
     candidates = [repo for repo in installed if repo not in listed.entries]
-    if candidates and (changed or request.allow is not None):
+    nothing_usable = len(candidates) == len(installed)
+    if candidates and (changed or request.allow is not None or nothing_usable):
         picked = github_list.choose(candidates, request, tools, everything=everything)
         if picked:
             listed = github_list.add(ssm, listed, picked)

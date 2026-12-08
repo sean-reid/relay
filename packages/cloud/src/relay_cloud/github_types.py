@@ -9,7 +9,8 @@ from typing import Literal
 
 from relay_cloud.github_host import GitHubHost
 
-AGAIN = "relay-cloud up"
+COMMAND = "uv run relay-cloud up"
+AGAIN = COMMAND
 SSH_VARIABLES = ("SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT")
 
 Status = Literal[
@@ -38,6 +39,7 @@ class Request:
     replace: bool = False
     wanted: tuple[str, ...] = ()
     allow: str | None = None
+    key_pem: bytes | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

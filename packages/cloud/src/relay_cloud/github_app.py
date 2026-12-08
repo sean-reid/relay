@@ -435,14 +435,19 @@ def _existing(request: Request, tools: Tools) -> tuple[AppKey, AppInfo]:
         given=request.app_id,
         read=tools.read,
     )
-    if request.key_file is not None:
-        path = request.key_file
-    else:
-        if not prompts.interactive():
-            raise CloudError("I need --github-app-key-file, or run me in a terminal.")
-        path = Path(tools.read("Path to the App's private key file (.pem): ").strip()).expanduser()
     try:
-        pem = read_key(path)
+        if request.key_pem is not None:
+            pem = request.key_pem
+        else:
+            if request.key_file is not None:
+                path = request.key_file
+            elif prompts.interactive():
+                path = Path(
+                    tools.read("Path to the App's private key file (.pem): ").strip()
+                ).expanduser()
+            else:
+                raise CloudError("I need --github-app-key-file, or run me in a terminal.")
+            pem = read_key(path)
         app_jwt(app_id, pem)
     except PublishError as error:
         raise CloudError(f"I can't use that key file: {error}") from None

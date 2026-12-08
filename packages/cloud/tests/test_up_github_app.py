@@ -160,14 +160,14 @@ def test_skipping_the_app_does_not_fail_up_and_an_existing_app_can_be_added_late
     assert first.code == 0, first.output[-3000:]
     assert "Skipped the GitHub App." in first.output
     assert (
-        "GitHub App: not set up, so a run has no way to publish to GitHub. "
-        "Run relay-cloud up again to set it up."
+        "GitHub App: not set up, so relay can't open pull requests by itself. "
+        "Run uv run relay-cloud up again to set it up."
     ) in first.output
     assert parameter(moto, ID) is None
     quiet = run_without_terminal(owner_box(box, github, None), ARGS)
     assert quiet.code == 0, quiet.output[-2000:]
     assert "There is no terminal to ask in, so I am skipping the GitHub App." in quiet.output
-    assert "GitHub App: not set up, so a run has no way to publish to GitHub." in quiet.output
+    assert "GitHub App: not set up, so relay can't open pull requests by itself." in quiet.output
     app = github.make_app("mine")
     github.install(app, "owner", ["owner/one", "owner/two"])
     pem = tmp_path / "app.pem"
@@ -222,6 +222,13 @@ def test_a_stop_in_the_middle_of_the_app_step_is_finished_by_the_next_run(
         in stopped.output
     )
     assert "Nothing was made" not in stopped.output
+    assert "Dashboard: https://" in stopped.output
+    assert "Sign in as owner@example.com" in stopped.output
+    assert "GitHub App: stopped before it finished." in stopped.output
+    assert (
+        "I skipped the wait for the worker's first beat, because you stopped me." in stopped.output
+    )
+    assert "Worker: " in stopped.output
     assert parameter(moto, ID) is None
     assert github.apps == {}
 
