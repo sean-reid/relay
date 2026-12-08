@@ -70,6 +70,7 @@ ABSENT = [
 ]
 
 
+@pytest.mark.lean_mathlib
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
@@ -113,6 +114,7 @@ def test_each_candidate_gets_the_outcome_of_each_check(
     assert verdicts(runner, tmp_path, candidate(name)) == expected
 
 
+@pytest.mark.lean_mathlib
 def test_a_trusted_file_that_declares_a_structure_accepts_an_honest_proof(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
@@ -127,6 +129,7 @@ def test_a_trusted_file_that_declares_a_structure_accepts_an_honest_proof(
     assert found == HONEST
 
 
+@pytest.mark.lean_mathlib
 def test_a_compile_that_never_ends_fails_its_check_with_a_fixed_line(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
@@ -139,6 +142,7 @@ def test_a_compile_that_never_ends_fails_its_check_with_a_fixed_line(
     ]
 
 
+@pytest.mark.lean_mathlib
 def test_a_compile_error_shows_the_compilers_messages_and_nothing_else(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
@@ -182,6 +186,7 @@ def run_log(tmp_path: Path, check: str = "proof-builds") -> Path:
     return tmp_path / "run" / "evidence" / f"{check}.log"
 
 
+@pytest.mark.lean_mathlib
 def test_a_candidate_that_allocates_without_end_is_killed_by_the_memory_limit(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
@@ -190,6 +195,7 @@ def test_a_candidate_that_allocates_without_end_is_killed_by_the_memory_limit(
     assert [r[0] for r in found[1:]] == [N, N, N]
 
 
+@pytest.mark.lean_mathlib
 def test_a_candidate_that_floods_its_output_leaves_a_bounded_log_and_a_timeout(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
@@ -198,6 +204,7 @@ def test_a_candidate_that_floods_its_output_leaves_a_bounded_log_and_a_timeout(
     assert run_log(tmp_path).stat().st_size < (17 << 20)
 
 
+@pytest.mark.lean_mathlib
 def test_a_file_the_candidate_ships_at_the_trusted_path_changes_nothing(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
@@ -234,7 +241,7 @@ def test_a_trusted_theorem_with_a_dotted_name_part_is_an_image_fault_for_every_c
     assert found[0][1] == "the trusted file is not usable"
 
 
-def test_a_proof_that_overflows_the_checkers_stack_is_rejected_by_the_kernel_check_alone(
+def test_a_proof_too_deep_for_dockers_usual_stack_passes_on_every_host(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
     trusted = tmp_path / "Equal.lean"
@@ -244,14 +251,10 @@ def test_a_proof_that_overflows_the_checkers_stack_is_rejected_by_the_kernel_che
         "  have _ : (List.range 60000).length = 60000 := by decide +kernel\n"
         "  rfl\n"
     )
-    assert verdicts(runner, tmp_path, proof, trusted=trusted) == [
-        (P, ""),
-        (P, ""),
-        (P, ""),
-        (F, "kernel: rejected"),
-    ]
+    assert verdicts(runner, tmp_path, proof, trusted=trusted) == HONEST
 
 
+@pytest.mark.lean_mathlib
 def test_two_proofs_in_one_check_are_each_built_and_verified(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
