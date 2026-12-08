@@ -3,10 +3,13 @@ has the form this install's names give it, and each thing it names is in this ac
 by the block `module` recorded, and runs the packages `module` uploaded."""
 
 import base64
+import contextlib
 import json
 import re
+import sys
 from collections.abc import Callable, Mapping
 from functools import partial
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -31,6 +34,23 @@ def how_to_get_them(**given: Any) -> str:
         "stack in place of PATH_TO_YOUR_STACK. If your stack calls the output something else, "
         "use that name."
     )
+
+
+def read_source(source: str) -> str:
+    """The outputs, from the file or from standard input. After standard input, the terminal is
+    asked for answers if there is one."""
+    if source != "-":
+        try:
+            return Path(source).read_text()
+        except (OSError, UnicodeDecodeError) as error:
+            raise CloudError(
+                f"I couldn't read {source}: {getattr(error, 'strerror', None) or 'not text'}. "
+                "I changed nothing."
+            ) from None
+    text = sys.stdin.read()
+    with contextlib.suppress(OSError):
+        sys.stdin = open("/dev/tty")  # noqa: SIM115
+    return text
 
 
 def _bad(why: str) -> CloudError:

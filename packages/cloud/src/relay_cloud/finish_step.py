@@ -5,9 +5,7 @@ writes the CLI's settings file, looks after the GitHub App, and waits for the wo
 It never runs Terraform or OpenTofu, and changes nothing the stack owns. Nothing in AWS changes
 before the owner types yes."""
 
-import contextlib
 import os
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -79,7 +77,7 @@ def finish(
                 profile=options.profile, region=options.region, prefix=options.name_prefix
             )
         )
-    text = _read(options.outputs)
+    text = finish_outputs.read_source(options.outputs)
     options = replace(
         options, app=github_step.check(options.app, interactive=prompts.interactive())
     )
@@ -90,23 +88,6 @@ def finish(
             return _finish_run(options, text, stand_in, environ, base or home_directory())
     finally:
         os.umask(previous)
-
-
-def _read(source: str) -> str:
-    """The outputs, from the file or from standard input. After standard input, the terminal is
-    asked for answers if there is one."""
-    if source != "-":
-        try:
-            return Path(source).read_text()
-        except (OSError, UnicodeDecodeError) as error:
-            raise CloudError(
-                f"I couldn't read {source}: {getattr(error, 'strerror', None) or 'not text'}. "
-                "I changed nothing."
-            ) from None
-    text = sys.stdin.read()
-    with contextlib.suppress(OSError):
-        sys.stdin = open("/dev/tty")  # noqa: SIM115
-    return text
 
 
 def _ask_yes(source: str, app: bool = False) -> bool:

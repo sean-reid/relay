@@ -15,6 +15,7 @@ def command(
     region: str | None = None,
     prefix: str = DEFAULT_PREFIX,
     program: str = "terraform",
+    subcommand: str = "finish",
 ) -> str:
     flags = []
     if profile:
@@ -25,5 +26,6 @@ def command(
         flags += ["--name-prefix", prefix]
     tail = "".join(f" {shlex.quote(flag)}" for flag in flags)
     return (
-        f"{program} -chdir={PLACE} output -json relay | uv run relay-cloud finish --outputs -{tail}"
+        f"{program} -chdir={PLACE} output -json relay | "
+        f"uv run relay-cloud {subcommand} --outputs -{tail}"
     )

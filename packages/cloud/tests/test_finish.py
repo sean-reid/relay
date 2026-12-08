@@ -250,3 +250,43 @@ def test_a_stop_in_the_middle_of_the_app_step_is_finished_by_the_next_run(
         assert stored["Parameter"]["Value"] == app.pem
     finally:
         github.stop()
+
+
+UPDATE = ["--profile", "stand-in", "--region", REGION]
+
+
+def test_update_for_a_stack_s_install_says_how_to_get_the_outputs_and_stops(
+    applied: Applied,
+) -> None:
+    done = run_without_terminal(applied.sandbox, UPDATE, command="update")
+    text = " ".join(done.output.split())
+    assert done.code == 1, done.output[-2000:]
+    assert "looked after by your own stack" in text
+    assert "output -json relay | uv run relay-cloud update --outputs -" in text, text
+
+
+def test_update_for_a_stack_s_install_is_content_when_the_digest_and_the_code_match(
+    applied: Applied,
+) -> None:
+    before = plan_code(applied.stack, applied.moto, applied.sandbox, applied.data)
+    done = run_without_terminal(
+        applied.sandbox, [*UPDATE, "--outputs", str(applied.outputs)], command="update"
+    )
+    assert done.code == 0, done.output[-3000:]
+    assert "Nothing to change: every part is already at" in done.output
+    assert "Type yes" not in done.output
+    assert plan_code(applied.stack, applied.moto, applied.sandbox, applied.data) == before
+
+
+def test_update_for_a_stack_s_install_refuses_infrastructure_that_is_not_the_checkout_s(
+    applied: Applied, tmp_path: Path
+) -> None:
+    other = {**applied.values, "module_digest": "0" * 64}
+    outputs = tmp_path / "outputs.json"
+    outputs.write_text(json.dumps(other))
+    args = [*UPDATE, "--outputs", str(outputs)]
+    done = run_without_terminal(applied.sandbox, args, command="update")
+    text = " ".join(done.output.split())
+    assert done.code == 1, done.output[-2000:]
+    assert re.search(r"Set the block's source to end in \?ref=[0-9a-f]{40}", text), text
+    assert "I changed nothing." in text

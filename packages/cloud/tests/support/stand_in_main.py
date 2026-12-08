@@ -168,8 +168,9 @@ def main(argv: list[str]) -> int:
         region: str | None = None,
         name_prefix: str = "relay",
         allow_older: bool = False,
+        outputs: str | None = None,
     ) -> None:
-        options = UpdateOptions(profile, region, name_prefix, allow_older)
+        options = UpdateOptions(profile, region, name_prefix, allow_older, outputs)
         stopped(lambda: run_update(options, stand_in()))
 
     return int(app([command, *rest], standalone_mode=False) or 0)

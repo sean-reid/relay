@@ -8,7 +8,7 @@
   "tofu": "1.12.4",
   "seconds": {
    "test_example_stack.py": 40,
-   "test_finish.py": 178,
+   "test_finish.py": 195,
    "test_finish_fresh.py": 15,
    "test_finish_network.py": 89,
    "test_finish_refusals.py": 104,
