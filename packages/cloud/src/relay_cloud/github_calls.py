@@ -62,6 +62,8 @@ class AppInfo:
     app_id: str
     name: str
     slug: str
+    owner: str = ""
+    owner_type: str = ""
 
 
 @dataclass(frozen=True)
@@ -181,7 +183,14 @@ class AsApp:
     def info(self) -> AppInfo:
         try:
             reply = self._get("/app")
-            found = AppInfo(str(reply["id"]), str(reply["name"]), str(reply["slug"]))
+            owner = reply.get("owner") or {}
+            found = AppInfo(
+                str(reply["id"]),
+                str(reply["name"]),
+                str(reply["slug"]),
+                str(owner.get("login") or ""),
+                str(owner.get("type") or ""),
+            )
         except (KeyError, TypeError):
             raise UnavailableError(
                 "GitHub's answer about the App was not what I expected."

@@ -6,12 +6,13 @@ records is checked against what this checkout's infra declares, and the removal 
 plan checked. After it, the state is read, proved and planned again and must be what the screen
 was made from. Then, each group after a check of who the profile answers as: the marker, the
 schedule that wakes the worker and the lifecycle function that starts it, the worker, the buckets,
-the two protections, and the destroy through a configuration with no resources. Parameters outside
-the state, the state bucket and the files on this computer are not part of this version.
+the two protections, and the destroy through a configuration with no resources. Then, in
+`down_rest`, the parameters outside the state, this install's files on the computer, a check of
+what is left in AWS, and the state bucket last.
 """
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,10 +21,13 @@ from relay_cloud import (
     bucket,
     checkout,
     destroy_plan,
+    down_app,
     down_read,
+    down_rest,
     down_screen,
     emptying,
     existing,
+    github_step,
     halt,
     identity,
     ownership,
@@ -65,6 +69,7 @@ class DownOptions:
     name_prefix: str = "relay"
     confirm_account: str | None = None
     cancel: bool = False
+    keep_github_app: bool = False
 
 
 @dataclass
@@ -124,7 +129,9 @@ def _credentials(options: DownOptions, environ: Mapping[str, str]) -> tuple[str 
     return named, named is None and bool(environ.get("AWS_ACCESS_KEY_ID"))
 
 
-def _facts(look: Look, options: DownOptions, environ: Mapping[str, str]) -> down_screen.Facts:
+def _facts(
+    look: Look, options: DownOptions, environ: Mapping[str, str], app: down_app.Choice
+) -> down_screen.Facts:
     found, inventory = look.found, look.inventory
     connection = found.connection
     volume = inventory.one("aws_ebs_volume", "worker_data")
@@ -157,6 +164,7 @@ def _facts(look: Look, options: DownOptions, environ: Mapping[str, str]) -> down
         resuming=look.marker.started_at if look.marker and not look.marker.cancelled_at else None,
         cancelled_on=look.marker.cancelled_at if look.marker else None,
         state_bucket=found.bucket.name,
+        app=app,
     )
 
 
@@ -326,23 +334,32 @@ def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str)
     )
 
 
-def _remove(run: Run, s3: Any, look: Look, progress: Progress) -> bool:
-    """Runs the groups and then the finish, and says whether the platform is proved removed."""
+def _remove(run: Run, s3: Any, look: Look, progress: Progress, choice: removal.AppChoice) -> bool:
+    """Runs the groups, proves the platform removed, and then removes what is outside it."""
     token = removal.new_token()
     try:
-        _removing(run, s3, look, progress, token)
-        return _finish(run, s3, look.found)
+        marker = _removing(run, s3, look, progress, token, choice)
+        if not _finish(run, s3):
+            return False
+        return down_rest.finish(_target(run), marker, lambda step: _stop(run, step))
     except removal.MarkerChanged:
         raise _changed(s3, run.bucket, run.account, progress, token) from None
 
 
-def _removing(run: Run, s3: Any, look: Look, progress: Progress, token: str) -> None:
+def _removing(
+    run: Run,
+    s3: Any,
+    look: Look,
+    progress: Progress,
+    token: str,
+    choice: removal.AppChoice,
+) -> removal.Marker:
     inventory = look.inventory
     events, lam = run.connection.client("events"), run.connection.client("lambda")
     _recheck(run, progress)
     say("Marking the removal as started.")
     held, wrote = removal.take(
-        s3, run.bucket, run.account, run.region, run.prefix, inventory, token, look.held
+        s3, run.bucket, run.account, run.region, run.prefix, inventory, token, look.held, choice
     )
     progress.off = progress.off or held.marker.settings_off
     claims = Claims(run, s3, held, token, progress)
@@ -389,6 +406,7 @@ def _removing(run: Run, s3: Any, look: Look, progress: Progress, token: str) -> 
     _keep_stopped(run, inventory, claims)
     _destroy(run, inventory)
     _stop(run, "destroyed")
+    return claims.held.marker
 
 
 def _proof(connection: Connection, prefix: str) -> tuple[Any, str, str]:
@@ -462,9 +480,9 @@ def down(
         os.umask(previous)
 
 
-def _finish(run: Run, s3: Any, found: reading.Install) -> bool:
-    """Says the platform is removed only when the state, read again, is readable and holds
-    nothing, and then deletes the marker so that a later `up` works. Otherwise the marker stays."""
+def _finish(run: Run, s3: Any) -> bool:
+    """True only when the state, read again, is readable and holds nothing. The marker stays
+    until the state bucket goes with it."""
     try:
         text = settings.state_text(s3, run.bucket, run.account)
         left = None if text is None else len(states.parse(text).resources)
@@ -485,14 +503,89 @@ def _finish(run: Run, s3: Any, found: reading.Install) -> bool:
             "what is left."
         )
         return False
-    removal.finish(s3, run.bucket, run.account)
-    say("")
-    say(
-        f"Removed the platform from account {found.account}. I did not check that nothing is "
-        f"left. Still there: the state bucket {found.bucket.name}, the keys under /relay/secrets/ "
-        "in Parameter Store, and the files under ~/.relay."
-    )
     return True
+
+
+def _target(run: Run) -> down_rest.Target:
+    return down_rest.Target(run.connection, run.account, run.prefix, run.bucket, run.base)
+
+
+def _after_the_platform(look: Look, connection: Connection, base: Path) -> int:
+    """The state is readable and holds nothing. A removal that is deleting goes on from there;
+    otherwise there is nothing for it to do."""
+    found, marker = look.found, look.marker
+    if marker is None or marker.cancelled_at or not marker.deleting_since:
+        if marker is not None and not marker.cancelled_at:
+            s3 = connection.client("s3")
+            try:
+                removal.finish(s3, found.bucket.name, found.account)
+            except removal.MarkerChanged:
+                raise _changed(s3, found.bucket.name, found.account, Progress(), "") from None
+        say("Nothing is left in the platform's state.")
+        return 0
+    return _carry_on(connection, found.account, found.prefix, found.bucket.name, base, marker)
+
+
+def _carry_on(
+    connection: Connection,
+    account: str,
+    prefix: str,
+    bucket_name: str,
+    base: Path,
+    marker: removal.Marker,
+) -> int:
+    say(
+        f"A removal of this install began on {marker.started_at[:10]} and the platform is gone. "
+        "This run removes what is left."
+    )
+    target = down_rest.Target(connection, account, prefix, bucket_name, base)
+    return 0 if down_rest.finish(target, marker, _hook(connection)) else 1
+
+
+def _hook(connection: Connection) -> Callable[[str], None]:
+    def stop(step: str) -> None:
+        if connection.stand_in is not None:
+            connection.stand_in.reached(step)
+
+    return stop
+
+
+def _gone_from_the_state(connection: Connection, prefix: str, base: Path) -> int | None:
+    """What is left once the platform's state is deleted, which is the end of the state bucket:
+    the marker, the bucket itself, and this install's files. None when the platform's state is
+    there, or when nothing here is proved to be this install's."""
+    who = identity.resolve(connection)
+    s3 = connection.client("s3")
+    name = bucket.name_for(who.account, connection.region, prefix)
+    state = bucket.inspect(s3, name, who.account)
+    target = down_rest.Target(connection, who.account, prefix, name, base)
+    if not state.exists:
+        if target.root.exists() and not existing.look(connection, prefix):
+            return 0 if down_rest.finish_local(target) else 1
+        return None
+    if (
+        state.problems
+        or bucket.location(s3, name, who.account) != connection.region
+        or settings.state_text(s3, name, who.account) is not None
+    ):
+        return None
+    held = removal.read_held(s3, name, who.account)
+    if held is None:
+        if settings.read(s3, name, who.account) is None and down_rest.is_empty(
+            s3, name, who.account
+        ):
+            return 0 if down_rest.finish_empty(target, _hook(connection)) else 1
+        return None
+    marker = held.marker
+    removal.require_same_install(marker, who.account, connection.region, prefix, name)
+    stored = settings.read(s3, name, who.account)
+    if marker.cancelled_at or not marker.deleting_since:
+        return None
+    if stored is not None and not existing.made_here(
+        stored, who.account, connection.region, prefix
+    ):
+        return None
+    return _carry_on(connection, who.account, prefix, name, base, marker)
 
 
 def _down(
@@ -513,6 +606,9 @@ def _down(
     )
     if options.cancel:
         return _cancel(connection, prefix)
+    resumed = _gone_from_the_state(connection, prefix, base)
+    if resumed is not None:
+        return resumed
     tools.require(plain, ("tofu",))
     root = checkout.find()
     tools.check_tofu(root, plain)
@@ -520,13 +616,14 @@ def _down(
     found = look.found
     s3 = connection.client("s3")
     if not look.inventory.resources:
-        if look.marker is not None:
-            try:
-                removal.finish(s3, found.bucket.name, found.account)
-            except removal.MarkerChanged:
-                raise _changed(s3, found.bucket.name, found.account, Progress(), "") from None
-        say("Nothing is left in the platform's state.")
-        return 0
+        return _after_the_platform(look, connection, base)
+    app = down_app.decide(
+        connection.client("ssm"),
+        github_step.host_for(connection.stand_in),
+        options.keep_github_app,
+        look.marker,
+    )
+    choice = removal.AppChoice(app.keep, app.name, app.url)
     layout = Layout.for_target(base, found.account, found.region, prefix)
     layout.create()
     stored = found.settings
@@ -546,7 +643,7 @@ def _down(
     say("Checking what the removal would delete. This changes nothing.")
     _, checked, planned = _plan(run, look.inventory)
     checked.unlink(missing_ok=True)
-    say(down_screen.render(_facts(look, options, environ)))
+    say(down_screen.render(_facts(look, options, environ, app)))
     if not prompts.confirm_account(found.account, options.confirm_account):
         say("That wasn't the account number, so I changed nothing.")
         return 1
@@ -557,4 +654,4 @@ def _down(
     checked.unlink(missing_ok=True)
     if again.inventory.fingerprint() != look.inventory.fingerprint() or replanned != planned:
         raise CloudError(CHANGED)
-    return 0 if _remove(run, s3, look, progress) else 1
+    return 0 if _remove(run, s3, look, progress, choice) else 1

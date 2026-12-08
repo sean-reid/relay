@@ -100,8 +100,11 @@ def main(argv: list[str]) -> int:
         name_prefix: str = "relay",
         confirm_account: str | None = None,
         cancel: bool = False,
+        keep_github_app: bool = False,
     ) -> None:
-        options = DownOptions(profile, region, name_prefix, confirm_account, cancel)
+        options = DownOptions(
+            profile, region, name_prefix, confirm_account, cancel, keep_github_app
+        )
         stopped(lambda: run_down(options, stand_in()))
 
     return int(app([command, *rest], standalone_mode=False) or 0)

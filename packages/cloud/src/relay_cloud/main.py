@@ -168,7 +168,7 @@ def status_command(
     raise typer.Exit(run_status(StatusOptions(profile, region, name_prefix)))
 
 
-@app.command("down", hidden=True)
+@app.command("down")
 def down_command(
     profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
     region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
@@ -177,6 +177,13 @@ def down_command(
         str | None,
         typer.Option(help="The account number, for a run with no terminal to type it in."),
     ] = None,
+    keep_github_app: Annotated[
+        bool,
+        typer.Option(
+            help="Keep the GitHub App's key in Parameter Store for a later install. "
+            "Without it a terminal is asked, and no terminal means the key is removed."
+        ),
+    ] = False,
     cancel: Annotated[
         bool,
         typer.Option(
@@ -184,5 +191,14 @@ def down_command(
         ),
     ] = False,
 ) -> None:
-    """Remove what up made in an AWS account, after you type the account number."""
-    raise typer.Exit(run_down(DownOptions(profile, region, name_prefix, confirm_account, cancel)))
+    """Remove what up made in an AWS account, after you type the account number.
+
+    It removes the platform, the keys under /relay/secrets/, this install's files under ~/.relay and
+    the state bucket last, then checks AWS for anything left. It never removes the GitHub App on
+    GitHub. Run it again if it stops; it carries on from where it was.
+    """
+    raise typer.Exit(
+        run_down(
+            DownOptions(profile, region, name_prefix, confirm_account, cancel, keep_github_app)
+        )
+    )

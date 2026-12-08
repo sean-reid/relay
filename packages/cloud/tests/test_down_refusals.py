@@ -13,7 +13,7 @@ import pytest
 from an_install import ARGS, READ_ARGS, STATE_BUCKET, Installed, install
 
 from aws_sandbox import REGION
-from relay_cloud import settings
+from relay_cloud import down_params, settings
 from stand_in_world import ACCOUNT, Moto, Result, Terminal, run_without_terminal
 
 pytestmark = pytest.mark.tofu
@@ -421,8 +421,11 @@ def test_an_install_that_changes_while_the_screen_is_read_is_not_removed(
     )
 
 
-def test_a_marker_with_an_empty_state_is_finished_and_taken_away(installed: Installed) -> None:
-    """A removal that destroyed everything and stopped before it deleted its marker."""
+def test_a_removal_with_an_empty_state_leaves_the_keys_of_another_install_alone(
+    installed: Installed,
+) -> None:
+    """The platform is gone from the state, but the account still holds another install's
+    parameters under /relay/config/, so the keys under /relay/secrets/ may be its."""
     s3 = installed.moto.client("s3")
     name = installed.make_state_bucket("gone")
     stored = json.loads(s3.get_object(Bucket=STATE_BUCKET, Key=settings.KEY)["Body"].read())
@@ -454,10 +457,14 @@ def test_a_marker_with_an_empty_state_is_finished_and_taken_away(installed: Inst
         for found in s3.list_object_versions(Bucket=name).get("DeleteMarkers", []):
             s3.delete_object(Bucket=name, Key=found["Key"], VersionId=found["VersionId"])
         s3.delete_bucket(Bucket=name)
-    assert done.code == 0, done.output
-    assert "Nothing is left in the platform's state." in done.output
-    assert written == [("DELETE", "removing.json")]
-    assert not taken
+    assert done.code == 1, done.output
+    assert "belong to another install in this account" in done.output
+    assert written == []
+    assert taken
+    assert set(down_params.names(installed.moto.client("ssm"))) >= {
+        "/relay/config/table_name",
+        "/relay/secrets/provider-api-key",
+    }
 
 
 def test_up_and_status_name_the_cancel_only_while_nothing_has_been_deleted(

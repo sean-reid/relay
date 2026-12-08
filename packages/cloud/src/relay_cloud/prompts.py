@@ -90,6 +90,14 @@ def confirm(read: Callable[[str], str] = input) -> bool:
         return False
 
 
+def yes_or_no(question: str, read: Callable[[str], str] = input) -> bool:
+    """The answer to a question at a terminal: no unless it starts with y."""
+    try:
+        return read(question).strip().lower().startswith("y")
+    except EOFError:
+        return False
+
+
 def confirm_account(account: str, given: str | None, read: Callable[[str], str] = input) -> bool:
     """True only when the account number is typed at a terminal, or passed with the flag."""
     if given is not None:

@@ -24,6 +24,7 @@ from relay_cloud.github_params import ID_PARAMETER, KEY_PARAMETER
 from relay_cloud.github_types import COMMAND as AGAIN
 from relay_cloud.prompts import say, warn
 from relay_cloud.run import Run
+from relay_cloud.standin import StandIn
 from relay_publish.appconfig import app_jwt, read_key
 from relay_publish.publish import PublishError
 
@@ -204,15 +205,17 @@ def screen_lines(ssm: Any, options: AppOptions) -> list[str]:
     ]
 
 
-def run_step(run: Run, options: AppOptions) -> Step:
-    """The step. An error or a signal is said and returned, so the rest of `up` still finishes."""
-    stand = run.stand_in
-    host = (
+def host_for(stand: StandIn | None) -> GitHubHost:
+    return (
         GitHubHost(stand.app_github, stand.app_github)
         if stand and stand.app_github
         else GitHubHost()
     )
-    tools = Tools(host=host, environ=run.environ)
+
+
+def run_step(run: Run, options: AppOptions) -> Step:
+    """The step. An error or a signal is said and returned, so the rest of `up` still finishes."""
+    tools = Tools(host=host_for(run.stand_in), environ=run.environ)
     say("")
     say("GitHub App")
     try:

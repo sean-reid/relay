@@ -43,6 +43,19 @@ class Marker:
     deleting_since: str = ""
     cancelled_at: str = ""
     settings_off: bool = False
+    cli_env: str = ""
+    keep_app_key: bool = False
+    app_name: str = ""
+    app_url: str = ""
+
+
+@dataclass(frozen=True)
+class AppChoice:
+    """What the owner chose for the GitHub App's key, and where the App's settings are."""
+
+    keep: bool = False
+    name: str = ""
+    url: str = ""
 
 
 @dataclass(frozen=True)
@@ -155,7 +168,15 @@ def create(s3: Any, bucket: str, account: str, marker: Marker) -> Held | None:
     return _put(s3, bucket, account, marker, IfNoneMatch="*")
 
 
-def start(inventory: Inventory, account: str, region: str, prefix: str, token: str) -> Marker:
+def start(
+    inventory: Inventory,
+    account: str,
+    region: str,
+    prefix: str,
+    token: str,
+    app: "AppChoice | None" = None,
+) -> Marker:
+    chosen = app or AppChoice()
     return Marker(
         started_at=_now(),
         account=account,
@@ -164,6 +185,10 @@ def start(inventory: Inventory, account: str, region: str, prefix: str, token: s
         things=[[r.type, r.id] for r in inventory.resources],
         token=token,
         step=1,
+        cli_env=str(inventory.output("cli_env") or ""),
+        keep_app_key=chosen.keep,
+        app_name=chosen.name,
+        app_url=chosen.url,
     )
 
 
@@ -176,6 +201,7 @@ def take(
     inventory: Inventory,
     token: str,
     shown: Held | None,
+    app: "AppChoice | None" = None,
 ) -> tuple[Held, bool]:
     """The marker this run goes on with, and whether it wrote one. `down` acts only on exactly the
     marker its confirmed screen showed: none, which is then created, or `shown` with its ETag,
@@ -184,12 +210,12 @@ def take(
     that has happened since, a marker that appeared, was cancelled, changed or is gone, fails
     the write, and the owner runs `down` again and sees a new screen."""
     if shown is None:
-        made = create(s3, bucket, account, start(inventory, account, region, prefix, token))
+        made = create(s3, bucket, account, start(inventory, account, region, prefix, token, app))
         if made is None:
             raise MarkerChanged(f"{REMOVING_KEY} in {bucket} appeared.")
         return made, True
     if shown.marker.cancelled_at:
-        fresh = start(inventory, account, region, prefix, token)
+        fresh = start(inventory, account, region, prefix, token, app)
         return write(
             s3,
             bucket,

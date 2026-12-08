@@ -1,10 +1,9 @@
 """A removal that is killed, that loses its credentials, and that is run beside another, until it
 is finished: the real commands, real OpenTofu, the stand-in."""
 
-import json
-
 import pytest
 from an_install import ARGS, READ_ARGS, STATE_BUCKET, Installed, install
+from botocore.exceptions import ClientError
 from down_world import (
     CONFIRM,
     down,
@@ -17,7 +16,6 @@ from down_world import (
     versions,
 )
 
-from relay_cloud import settings
 from stand_in_world import Moto, run_with_yes, run_without_terminal
 
 pytestmark = pytest.mark.tofu
@@ -140,10 +138,9 @@ def test_killed_in_three_groups_a_down_is_carried_on_and_two_downs_leave_one_to_
 
     finished = down(shared)
     assert finished.code == 0, finished.output[-3000:]
-    assert finished.output.count("Removed the platform from account") == 1
-    assert shared.marker() is None
-    state = moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=settings.STATE_KEY)["Body"].read()
-    assert json.loads(state)["resources"] == []
+    assert finished.output.count("Removed. I checked") == 1
+    with pytest.raises(ClientError):
+        moto.client("s3").head_bucket(Bucket=STATE_BUCKET)
     again = run_without_terminal(shared.sandbox, [*READ_ARGS, *CONFIRM], command="down")
-    assert again.code == 0
-    assert "Removed the platform" not in again.output
+    assert again.code == 1
+    assert "Removed. I checked" not in again.output

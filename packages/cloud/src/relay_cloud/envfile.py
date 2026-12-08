@@ -71,3 +71,22 @@ def save(text: str, base: Path, tag: str) -> tuple[Path, str]:
         if _create(path, text):
             return path, how
     raise CloudError("The env files kept changing while I wrote them. Run me again.")
+
+
+def remove(text: str, base: Path, tag: str) -> tuple[list[Path], list[Path]]:
+    """Deletes ~/.relay/env and the side files of this deployment when they hold exactly the
+    settings it printed; returns what was deleted and what was left because it differs."""
+    if not text:
+        return [], [p for p in (base / "env", *_candidates(base, tag)) if p.exists()]
+    wanted = _wanted(text, base / "env")
+    gone: list[Path] = []
+    left: list[Path] = []
+    for path in (base / "env", *_candidates(base, tag)):
+        if not path.exists():
+            continue
+        if _same(path, wanted):
+            path.unlink(missing_ok=True)
+            gone.append(path)
+        else:
+            left.append(path)
+    return gone, left

@@ -31,22 +31,32 @@ def _delete(s3: Any, bucket: str, account: str, keys: list[dict[str, str]]) -> N
             )
 
 
-def empty(s3: Any, bucket: str, account: str) -> int:
-    """How many versions and markers were deleted. A bucket that is gone has none."""
+def empty(s3: Any, bucket: str, account: str, keep: frozenset[str] = frozenset()) -> int:
+    """How many versions and markers were deleted, leaving every version of the keys in `keep`.
+    A bucket that is gone has none."""
     deleted = 0
     try:
+        after: dict[str, str] = {}
         while True:
             page = s3.list_object_versions(
-                Bucket=bucket, MaxKeys=BATCH, ExpectedBucketOwner=account
+                Bucket=bucket, MaxKeys=BATCH, ExpectedBucketOwner=account, **after
             )
             found = [
                 {"Key": item["Key"], "VersionId": item["VersionId"]}
                 for item in (*page.get("Versions", []), *page.get("DeleteMarkers", []))
+                if item["Key"] not in keep
             ]
-            if not found:
+            if found:
+                _delete(s3, bucket, account, found)
+                deleted += len(found)
+                after = {}
+            elif page.get("IsTruncated"):
+                after = {
+                    "KeyMarker": page["NextKeyMarker"],
+                    "VersionIdMarker": page["NextVersionIdMarker"],
+                }
+            else:
                 break
-            _delete(s3, bucket, account, found)
-            deleted += len(found)
         while True:
             page = s3.list_multipart_uploads(Bucket=bucket, ExpectedBucketOwner=account)
             uploads = page.get("Uploads", [])

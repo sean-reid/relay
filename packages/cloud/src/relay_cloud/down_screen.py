@@ -1,8 +1,9 @@
 """The screen the owner reads before typing the account number."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
+from relay_cloud.down_app import Choice
 from relay_cloud.down_read import Count, History
 
 LOGOUT = "uv run agentctl logout"
@@ -26,6 +27,7 @@ class Facts:
     resuming: str | None
     cancelled_on: str | None
     state_bucket: str
+    app: Choice = field(default_factory=Choice)
 
 
 def size(number: int) -> str:
@@ -70,6 +72,14 @@ def _who(facts: Facts) -> str:
     if facts.from_environment:
         return "Credentials: from the environment. "
     return ""
+
+
+def _github(app: Choice) -> str:
+    if not app.stored:
+        return "The GitHub App on GitHub, if you made one. relay can't delete it."
+    name = f" '{app.name}'" if app.name else ""
+    where = f" Its settings: {app.url}" if app.url else ""
+    return f"The GitHub App{name} on GitHub. relay can't delete it.{where}"
 
 
 def render(facts: Facts) -> str:
@@ -126,8 +136,21 @@ def render(facts: Facts) -> str:
         lines.append(f"{_first(_list(serving))}.")
     if watching:
         lines.append(f"{_first(_list(watching, comma=True))}.")
+    keys = (
+        "The keys relay uses in Parameter Store: the model provider key, the routing key and "
+        "the Pushover keys"
+    )
+    if facts.app.stored and not facts.app.keep:
+        keys += ", and the GitHub App's key"
+    lines += [
+        f"{keys}.",
+        "The files of this install under ~/.relay on this computer.",
+        f"The state bucket {facts.state_bucket}, last.",
+    ]
     out += ["This will delete, for good:", *(f"  {line}" for line in lines)]
     out.append("")
+    if facts.app.stored and facts.app.keep:
+        out += ["The GitHub App's key stays in AWS, as you asked.", ""]
     if facts.awake:
         out += ["The worker is awake. It may be in the middle of a run, and that run is lost.", ""]
     elif facts.awake is None:
@@ -136,13 +159,11 @@ def render(facts: Facts) -> str:
             "",
         ]
     out += [
-        "Not removed by this version of down:",
-        "  The model provider key and any GitHub App key under /relay/secrets/ in Parameter Store.",
-        f"  The state bucket {facts.state_bucket}.",
-        "  The files under ~/.relay on this computer.",
-        "  The GitHub App itself, on GitHub. relay can't delete it.",
+        "Not removed:",
+        f"  {_github(facts.app)}",
         "  Parameter Store's own key, which AWS keeps for free.",
         f"  Your sign-in on this computer. Run `{LOGOUT}`.",
+        "  The plugin cache under ~/.relay/cloud/plugins, which every install here shares.",
         "",
         "This can't be undone.",
         "It takes up to 25 minutes, and you can run it again if it stops.",

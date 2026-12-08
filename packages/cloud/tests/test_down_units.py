@@ -22,6 +22,7 @@ from relay_cloud import (
     ownership,
     protections,
     removal,
+    settings,
     stub,
 )
 from relay_cloud.aws import Connection
@@ -272,6 +273,12 @@ def screen(**changes: Any) -> str:
     return down_screen.render(down_screen.Facts(**{**found, **changes}))
 
 
+KEYS = (
+    "The keys relay uses in Parameter Store: the model provider key, the routing key and the "
+    "Pushover keys"
+)
+
+
 def test_the_screen_says_what_goes_and_what_stays() -> None:
     assert screen() == "\n".join(
         [
@@ -284,15 +291,15 @@ def test_the_screen_says_what_goes_and_what_stays() -> None:
             "  The worker machine and its 64 GB disk.",
             "  The dashboard, the login (1 user) and the control API.",
             "  The alarms, the email notices, the schedule that wakes the worker, and 12 settings.",
+            f"  {KEYS}.",
+            "  The files of this install under ~/.relay on this computer.",
+            "  The state bucket relay-tfstate-ab12cd34ef56, last.",
             "",
-            "Not removed by this version of down:",
-            "  The model provider key and any GitHub App key under /relay/secrets/ in "
-            "Parameter Store.",
-            "  The state bucket relay-tfstate-ab12cd34ef56.",
-            "  The files under ~/.relay on this computer.",
-            "  The GitHub App itself, on GitHub. relay can't delete it.",
+            "Not removed:",
+            "  The GitHub App on GitHub, if you made one. relay can't delete it.",
             "  Parameter Store's own key, which AWS keeps for free.",
             "  Your sign-in on this computer. Run `uv run agentctl logout`.",
+            "  The plugin cache under ~/.relay/cloud/plugins, which every install here shares.",
             "",
             "This can't be undone.",
             "It takes up to 25 minutes, and you can run it again if it stops.",
@@ -745,17 +752,34 @@ def test_a_recorded_id_that_is_called_something_else_in_the_account_is_refused(
         ownership.verify_live(link, state(("aws_instance", "worker", machine, {})), "relay")
 
 
-def test_down_is_there_to_run_and_not_in_the_help() -> None:
+def test_the_screen_says_what_happens_to_the_apps_key_and_where_the_app_is() -> None:
+    from relay_cloud.down_app import Choice
+
+    url = "https://github.com/settings/apps/relay-bot"
+    removing = screen(app=Choice(True, False, "relay-bot", url))
+    assert f"{KEYS}, and the GitHub App's key." in removing
+    assert "stays in AWS" not in removing
+    assert (
+        f"  The GitHub App 'relay-bot' on GitHub. relay can't delete it. Its settings: {url}\n"
+        in (removing)
+    )
+    keeping = screen(app=Choice(True, True, "relay-bot", url))
+    assert f"{KEYS}.\n" in keeping
+    assert "The GitHub App's key stays in AWS, as you asked." in keeping
+
+
+def test_down_is_in_the_help_and_has_the_flag_for_the_apps_key() -> None:
     from typer.testing import CliRunner
 
     from relay_cloud.main import app
 
     shown = CliRunner().invoke(app, ["--help"])
     assert "status" in shown.output
-    assert "down" not in shown.output
+    assert "down" in shown.output
     asked = CliRunner().invoke(app, ["down", "--help"])
     assert asked.exit_code == 0
     assert "--confirm-account" in asked.output
+    assert "--keep-github-app" in asked.output
 
 
 def test_the_checks_and_the_stub_read_a_state_whose_addresses_start_with_a_module() -> None:
@@ -836,8 +860,10 @@ def test_the_screen_lists_only_what_the_state_has() -> None:
         worker=False,
         has_history=False,
     )
-    assert text.split("Not removed")[0].endswith(
-        "This will delete, for good:\n  The login (5 users).\n  3 settings.\n\n"
+    assert text.split("Not removed")[0].startswith(
+        "Remove relay from AWS account 123456789012 (us-west-2)\nProfile: personal. Name prefix: "
+        "relay. Set up by relay-cloud on 2026-12-07.\n\nThis will delete, for good:\n"
+        "  The login (5 users).\n  3 settings.\n  The keys"
     )
 
 
@@ -1592,7 +1618,7 @@ def test_the_real_check_says_something_may_be_off_only_once_it_passes(
         protections._pool_off(pool, "us-west-2_AbCdEf123", claims.check)
     assert progress.off is False
     assert progress.sentence() == "I changed nothing."
-    claims.held = removal.read_held(s3, "state", ACCOUNT)  # type: ignore[assignment]
+    claims.held = removal.read_held(s3, "state", ACCOUNT)
     claims.check()
     assert progress.off is True
     assert progress.sentence() == "Some settings may be turned off, and I stopped there."
@@ -1658,11 +1684,11 @@ def test_a_marker_that_is_not_json_names_the_object_to_delete_and_when_that_is_s
 ) -> None:
     moto, _ = world
     s3 = state_bucket(moto)
-    s3.put_object(Bucket="state", Key=removal.REMOVING_KEY, Body=b"not json")
+    s3.put_object(Bucket="state", Key=settings.REMOVING_KEY, Body=b"not json")
     with pytest.raises(CloudError) as caught:
         removal.read_held(s3, "state", ACCOUNT)
     text = str(caught.value)
-    assert f"s3://state/{removal.REMOVING_KEY}" in text
+    assert f"s3://state/{settings.REMOVING_KEY}" in text
     assert "safe when no earlier removal turned anything off or deleted anything" in text
     assert "relay-cloud up" in text
 
@@ -1673,7 +1699,7 @@ def test_a_finish_that_cannot_prove_the_removal_returns_false_and_keeps_the_mark
 ) -> None:
     from types import SimpleNamespace
 
-    from relay_cloud import down, settings
+    from relay_cloud import down
 
     moto, _ = world
     s3 = state_bucket(moto)
@@ -1697,8 +1723,7 @@ def test_a_finish_that_cannot_prove_the_removal_returns_false_and_keeps_the_mark
             ).encode(),
         )
     run = SimpleNamespace(bucket="state", account=ACCOUNT)
-    found = SimpleNamespace(account=ACCOUNT, bucket=SimpleNamespace(name="state"))
-    assert down._finish(run, s3, found) is False  # type: ignore[arg-type]
+    assert down._finish(run, s3) is False  # type: ignore[arg-type]
     shown = capsys.readouterr().out
     assert ("still records 1 resource" if records else "could not read") in shown
     assert removal.read_held(s3, "state", ACCOUNT) == held

@@ -6,9 +6,9 @@ bucket that is not empty, so a destroy that skipped the steps before it would fa
 
 import pytest
 from an_install import READ_ARGS, STATE_BUCKET, Installed, install
+from botocore.exceptions import ClientError
 
 from aws_sandbox import REGION
-from relay_cloud import settings
 from stand_in_world import ACCOUNT, Moto, Terminal, is_write
 
 pytestmark = pytest.mark.tofu
@@ -113,9 +113,8 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     terminal.send(ACCOUNT)
     final = terminal.finish()
     assert final.code == 0, final.output[-3000:]
-    assert final.output.count("Removed the platform from account") == 1
-    assert fresh.marker() is None
-    assert not settings.removal_started(moto.client("s3"), STATE_BUCKET, ACCOUNT)
+    assert final.output.count("Removed. I checked") == 1
+    assert "found nothing left." in final.output
     gone = left(moto)
     assert {k: v for k, v in gone.items() if k != "topics"} == {
         "tables": [],
@@ -128,14 +127,13 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
         "parameters": [],
     }
     assert gone["topics"] == []
-    assert fresh.state()["resources"] == []
-    assert moto.client("s3").head_bucket(Bucket=STATE_BUCKET)
+    with pytest.raises(ClientError):
+        moto.client("s3").head_bucket(Bucket=STATE_BUCKET)
 
     moto.forget_calls()
     again = down(fresh)
-    assert again.code == 0, again.output[-3000:]
-    assert "Nothing is left in the platform's state." in again.output
-    assert fresh.marker() is None
+    assert again.code == 1, again.output[-3000:]
+    assert "there is no state bucket" in again.output
     assert moto.writes() == []
 
 
