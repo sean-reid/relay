@@ -9,6 +9,8 @@ import dataclasses
 import json
 import os
 import subprocess
+import sys
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -18,8 +20,11 @@ from github_stand_in import shared_github
 from health_stand_in import Health
 
 from aws_sandbox import REGION, Sandbox, make_sandbox
+from bundle_fixture import REFERENCE
 from relay_cloud import bucket, build, lambdas
 from relay_cloud.checkout import find
+from relay_domain.loading import load_yaml
+from relay_domain.manifest import RunManifest
 from stand_in_world import (
     ACCOUNT,
     Moto,
@@ -209,6 +214,7 @@ def refused(i: Installed, text: str, *flags: str, released: Released | None = No
 def test_the_install_runs_the_older_commits_packages(installed: Installed) -> None:
     assert release_parameter(installed.moto) == BASE
     assert installed.base != installed.head
+    assert [record(installed.moto, name) for name in ORDER] == [""] * 4
     now = live(installed.moto)
     for name in ORDER:
         assert now[name]["sha"] != installed.new[name], name
@@ -459,6 +465,7 @@ def test_a_full_update_moves_every_part_to_one_commit(installed: Installed) -> N
     ]
     assert order == sorted(order)
     assert "BEHIND" not in out
+    assert [record(moto, name) for name in ORDER] == [f"relay {installed.head}"] * 4
     assert "/health reports version test." in out
     assert f"Everything is at {installed.head[:12]}, except that the worker machine" in out
 
@@ -489,3 +496,111 @@ def test_a_run_cut_after_each_step_is_finished_by_the_next(installed: Installed)
     done = update(installed)
     assert done.code == 0, done.output[-3000:]
     assert "Nothing to change" in done.output
+
+
+FIRST_API = "abba392d46eb863c4588657a5e827b3b53d823ca"
+WORKER_AT = "0639bc59afee0e518abecaf5c71acd3136facef4"
+REFUSED = "Extra inputs are not permitted"
+
+
+def record(moto: Moto, name: str) -> str:
+    lam = moto.client("lambda")
+    version = lam.get_alias(FunctionName=name, Name="live")["FunctionVersion"]
+    return str(lam.get_function_configuration(FunctionName=name, Qualifier=version)["Description"])
+
+
+def validates_pull_title(package: Path, work: Path) -> str:
+    """Runs the package's own relay_domain on a manifest that carries pull_title and returns what
+    it says: empty when it accepts, the error when it does not."""
+    with zipfile.ZipFile(package) as archive:
+        names = [n for n in archive.namelist() if n.startswith("relay_domain/")]
+        archive.extractall(work / "code", names)
+    shown = RunManifest.model_validate(load_yaml(str(REFERENCE / "run.yaml"))).model_dump(
+        mode="json"
+    )
+    (work / "manifest.json").write_text(json.dumps(shown | {"pull_title": "feat: a title"}))
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1])\n"
+        "from relay_domain.manifest import RunManifest\n"
+        "RunManifest.model_validate_json(open(sys.argv[2]).read())\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(work / "code"), str(work / "manifest.json")],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    return "" if done.returncode == 0 else done.stderr
+
+
+def machine_id(moto: Moto) -> str:
+    found = moto.client("ec2").describe_instances()["Reservations"][0]["Instances"][0]
+    return str(found["InstanceId"])
+
+
+def put_api_package(moto: Moto, package: Path) -> None:
+    lam = moto.client("lambda")
+    lam.update_function_code(FunctionName=API, ZipFile=package.read_bytes())
+    version = lam.publish_version(FunctionName=API)["Version"]
+    lam.update_alias(FunctionName=API, Name="live", FunctionVersion=version)
+
+
+@pytest.fixture(scope="module")
+def first_api(installed: Installed, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The API package of a commit from before pull_title existed."""
+    clone = tmp_path_factory.mktemp("first") / "relay"
+    clone_at(installed.root, clone, FIRST_API)
+    subprocess.run(
+        [str(clone / "scripts" / "package-api.sh")], check=True, capture_output=True, timeout=900
+    )
+    return clone / "dist" / "relay-api.zip"
+
+
+def test_a_mixed_install_with_a_stopped_worker_ends_at_one_commit(
+    installed: Installed, first_api: Path, tmp_path: Path
+) -> None:
+    """The API runs a package that refuses a manifest field the worker and the token function
+    already know, the lifecycle and notify functions run an older commit's, and the worker
+    machine is stopped."""
+    rewind(installed)
+    moto = installed.moto
+    put_api_package(moto, first_api)
+    moto.client("ssm").put_parameter(Name=RELEASE, Value=WORKER_AT, Type="String", Overwrite=True)
+    moto.client("ec2").stop_instances(InstanceIds=[machine_id(moto)])
+    current = installed.root / "dist" / "relay-api.zip"
+    assert REFUSED in validates_pull_title(first_api, tmp_path / "before")
+    assert validates_pull_title(current, tmp_path / "now") == ""
+    assert lambdas.package_sha(first_api) == live(moto)[API]["sha"]
+    mark = len(moto.calls())
+    done = update(installed)
+    print(done.output)
+    assert done.code == 0, done.output[-4000:]
+    assert f"The worker's release is {WORKER_AT[:12]} now." in done.output
+    settled(installed, dict.fromkeys(ORDER, True))
+    assert lambdas.package_sha(current) == live(moto)[API]["sha"]
+    assert release_parameter(moto) == installed.head
+    state = moto.client("ec2").describe_instances()["Reservations"][0]["Instances"][0]
+    assert state["State"]["Name"] == "stopped"
+    machine_untouched(installed, mark)
+    for name in ORDER:
+        assert record(moto, name) == f"relay {installed.head}"
+
+
+def test_up_does_not_say_nothing_to_change_when_the_api_runs_another_commit(
+    installed: Installed, first_api: Path
+) -> None:
+    moto = installed.moto
+    before = live(moto)[API]["version"]
+    put_api_package(moto, first_api)
+    mark = len(moto.writes())
+    done = run_with_yes(installed.sandbox, UP_ARGS)
+    assert done.code == 1, done.output[-3000:]
+    assert "Nothing to change" not in done.output
+    assert "API runs another commit than" in done.output
+    assert "Run `uv run relay-cloud update` to bring every part to it." in done.output
+    assert moto.writes()[mark:] == []
+    moto.client("lambda").update_alias(FunctionName=API, Name="live", FunctionVersion=before)
+    again = run_with_yes(installed.sandbox, UP_ARGS)
+    assert again.code == 0, again.output[-3000:]
+    assert "Nothing to change" in again.output
