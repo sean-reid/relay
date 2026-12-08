@@ -408,9 +408,10 @@ def test_a_part_that_is_behind_never_also_fails_and_one_that_could_not_be_asked_
 def test_the_command_takes_the_flags_it_documents() -> None:
     result = CliRunner().invoke(app, ["update", "--help"])
     assert result.exit_code == 0
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     for flag in ("--profile", "--region", "--name-prefix", "--allow-older"):
-        assert flag in result.output
-    assert "--email" not in result.output
+        assert flag in plain
+    assert "--email" not in plain
 
 
 def test_a_function_is_current_by_its_code_or_by_the_commit_its_code_was_built_from() -> None:
