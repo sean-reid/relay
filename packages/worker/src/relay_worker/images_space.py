@@ -143,10 +143,14 @@ def make_room(out: Callable[[str], None], err: Callable[[str], None]) -> None:
     )
 
 
-def lacks_space(error: Exception) -> str | None:
-    """A plain message when a failed build ran out of disk, else None."""
+def space_note(error: Exception) -> str:
+    """What to add to a failed build's error when the disk is full or, on a worker host, has less
+    free than a build can need. The step that ran out of space does not always say so."""
     root = data_root()
-    free = free_gb(root)
+    try:
+        free = free_gb(root)
+    except OSError:
+        return ""
     if "no space left" in str(error).lower() or (host_tree() and free < NEEDED_GB):
-        return f"not enough disk space, {free:.1f} GB free on {root} and {NEEDED_GB} GB needed"
-    return None
+        return f" ({free:.1f} GB is free on {root}, and a build can need {NEEDED_GB} GB)"
+    return ""

@@ -192,10 +192,45 @@ def test_a_build_that_runs_out_of_space_says_so_with_the_numbers(
     assert main(["images", "build"]) == 1
     err = capsys.readouterr().err.strip()
     assert err == (
-        f"{tag_in(tree)} failed: not enough disk space, 0.4 GB free on /var/lib/docker "
-        f"and {images_space.NEEDED_GB} GB needed"
+        f"{tag_in(tree)} failed: docker build failed: failed to solve: no space left on device "
+        "(0.4 GB is free on /var/lib/docker, and a build can need 30 GB)"
     )
     assert disk.free == ENOUGH
+
+
+@pytest.mark.parametrize(
+    ("host", "free", "note"),
+    [(True, LOW, True), (True, ENOUGH, False), (False, LOW, False)],
+)
+def test_another_build_error_is_kept_and_the_free_space_is_added_only_on_a_host_that_is_low(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    host: bool,
+    free: float,
+    note: bool,
+) -> None:
+    tree = make_tree(tmp_path, "abc", host=host)
+    docker, _ = setup(monkeypatch, tree, free)
+    docker.build_error = "could not resolve host"
+    monkeypatch.setattr(images_space, "free_gb", lambda path: free)
+    assert main(["images", "build"]) == 1
+    err = capsys.readouterr().err
+    assert "failed: docker build failed: could not resolve host" in err
+    assert ("12.0 GB is free on /var/lib/docker" in err) is note
+
+
+def test_a_superseded_image_that_a_container_uses_stays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    new = make_tree(tmp_path, "new", host=True)
+    older = make_tree(tmp_path, "older", host=True)
+    docker, _ = setup(monkeypatch, new, LOW)
+    docker.tags[tag_in(older)] = tag_in(older)
+    docker.used = {tag_in(older)}
+    monkeypatch.setattr(images_space, "free_gb", lambda path: LOW)
+    assert main(["images", "build"]) == 0
+    assert docker.removed() == []
 
 
 def test_images_of_neither_this_release_nor_the_current_one_go_and_the_current_ones_stay(

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from relay_controller.container import available, build_image
 from relay_controller.dockerio import image_exists, image_tag
 from relay_controller.environments import ENVIRONMENTS, Sandboxes
-from relay_worker.images_space import lacks_space, make_room
+from relay_worker.images_space import make_room, space_note
 
 
 def _out(line: str) -> None:
@@ -45,8 +45,7 @@ def build_images(out: Callable[[str], None] = _out, err: Callable[[str], None] =
             if not present:
                 Sandboxes(build=build_image).get(name)
         except Exception as error:
-            reason = lacks_space(error)
-            err(f"{tag} failed: {reason}" if reason else f"{tag} failed: {error}")
+            err(f"{tag} failed: {error}{space_note(error)}")
             status = 1
             continue
         out(f"{tag} {'present' if present else 'built'}")

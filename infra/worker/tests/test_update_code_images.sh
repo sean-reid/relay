@@ -135,7 +135,7 @@ param /relay/host/release v1.4.0
 touch "$T/nospace"
 run
 check "a build with no space left fails the update" test $? -ne 0
-check "the failure says the disk is full" grep -q 'not enough disk space, .* GB free on .* and [0-9]* GB needed' "$T/out"
+check "the failure says the disk is full" grep -q 'GB is free on .*, and a build can need [0-9]* GB' "$T/out"
 check "a failed build leaves current alone" test "$(target)" = "$RELEASES/$(sha v1.3.0)"
 
 finish
