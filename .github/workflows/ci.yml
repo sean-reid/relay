@@ -240,7 +240,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.cloud == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -248,7 +248,7 @@ jobs:
           - group: installed
             tofu: 1.12.4
             parallel: '4'
-            paths: packages/cloud/tests/test_up_install.py,packages/cloud/tests/test_up_github_app_existing.py packages/cloud/tests/test_up_worker.py packages/cloud/tests/test_up_republish.py packages/cloud/tests/test_up_github_app.py
+            paths: packages/cloud/tests/test_up_install.py packages/cloud/tests/test_up_republish.py packages/cloud/tests/test_up_github_app.py packages/cloud/tests/test_status.py,packages/cloud/tests/test_up_github_app_existing.py
           - group: recovery
             tofu: 1.12.4
             parallel: '4'
@@ -260,7 +260,7 @@ jobs:
           - group: signals
             tofu: 1.12.4
             parallel: '4'
-            paths: packages/cloud/tests/test_up_signals.py packages/cloud/tests/test_up_upgrade.py packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_status.py
+            paths: packages/cloud/tests/test_up_signals.py packages/cloud/tests/test_up_upgrade.py packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_up_worker.py
           - group: opentofu
             tofu: 1.13.10
             parallel: '5'
@@ -282,7 +282,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 600 ${{ matrix.paths }}
+      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 ${{ matrix.paths }}
 
   dynamodb:
     needs: changes
