@@ -21,7 +21,7 @@ NONE = dict.fromkeys(ALL, False)
         (["uv.lock"], NONE | {"python": True, "cloud": True}),
         (
             ["pyproject.toml", "schemas/run-summary.schema.json"],
-            NONE | {"python": True, "lean": True},
+            NONE | {"python": True},
         ),
         (["scripts/package-api.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/package-broker.sh"], NONE | {"python": True, "cloud": True}),
