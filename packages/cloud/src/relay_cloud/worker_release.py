@@ -1,0 +1,52 @@
+"""The release the worker takes at its next start, and the one its loop last ran."""
+
+from typing import Any
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+from relay_cloud.aws import Connection
+from relay_cloud.errors import CloudError
+from relay_store.dynamo import DynamoRecords
+from relay_store.dynamo_lifecycle import DynamoLifecycle
+from relay_store.errors import StoreError
+
+PARAMETER = "/relay/host/release"
+
+
+def read(ssm: Any) -> str | None:
+    try:
+        return str(ssm.get_parameter(Name=PARAMETER)["Parameter"]["Value"])
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ParameterNotFound":
+            return None
+        raise CloudError(f"I couldn't read {PARAMETER}. I changed nothing. Run me again.") from None
+    except BotoCoreError:
+        raise CloudError(
+            f"I couldn't reach Parameter Store to read {PARAMETER}. I changed nothing. "
+            "Run me again."
+        ) from None
+
+
+def write(ssm: Any, release: str) -> None:
+    """The machine takes this at its next start. SSM keeps the value it replaces in the
+    parameter's history."""
+    try:
+        ssm.put_parameter(Name=PARAMETER, Value=release, Type="String", Overwrite=True)
+    except (ClientError, BotoCoreError):
+        raise CloudError(
+            f"I couldn't write {PARAMETER}, so the worker still takes its old release at its "
+            "next start. Run `uv run relay-cloud update` again."
+        ) from None
+
+
+def last_ran(connection: Connection, table: str) -> str | None:
+    """The release the loop recorded when it last went to sleep, None when it never has."""
+    try:
+        record = DynamoLifecycle(DynamoRecords(table, connection.client("dynamodb"))).read()
+    except (ClientError, BotoCoreError, StoreError):
+        raise CloudError(
+            "I couldn't read the worker's record to see which release it last ran. "
+            "Run `uv run relay-cloud update` again to look again."
+        ) from None
+    sleep = record.sleep if record is not None else None
+    return sleep.release if sleep is not None else None
