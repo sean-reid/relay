@@ -103,7 +103,8 @@ def test_a_workflow_refused_to_the_owners_own_credential_does_not_blame_the_app(
     )
     assert said is not None
     assert "workflow scope" in said
-    assert "GitHub App" not in said and "--as owner" not in said
+    assert "GitHub App" not in said
+    assert "--as owner" not in said
 
 
 def test_a_long_workflow_name_with_a_token_in_it_is_cut_and_cleaned() -> None:
