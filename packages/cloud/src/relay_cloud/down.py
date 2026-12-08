@@ -297,6 +297,9 @@ def _lift(
             inventory,
             said,
             claims.check,
+            protections.Remembered(
+                dict(claims.held.marker.authenticator), claims.keep_authenticator
+            ),
         )
     except removal.MarkerChanged:
         raise
@@ -328,6 +331,23 @@ class Claims:
         if now is None or now.etag != self.held.etag:
             raise removal.MarkerChanged("The marker is not the one this run wrote.")
         self.progress.off = True
+
+    def keep_authenticator(self, pool_id: str, settings: dict[str, Any]) -> None:
+        """Writes a pool's authenticator app into the marker, before the pool is updated."""
+        marker = self.held.marker
+        self.held = removal.write(
+            self.s3,
+            self.run.bucket,
+            self.run.account,
+            self.held,
+            replace(
+                marker,
+                authenticator={**marker.authenticator, pool_id: settings},
+                token=self.token,
+                step=marker.step + 1,
+                settings_off=True,
+            ),
+        )
 
     def next(self, *, deleting: bool = False) -> None:
         run = self.run
@@ -482,6 +502,14 @@ def _proof(connection: Connection, prefix: str) -> tuple[Any, str, str]:
     return s3, name, who.account
 
 
+def _put_back_authenticator(connection: Connection, marker: removal.Marker) -> None:
+    """Sets the authenticator app of each pool to what the removal saved of it."""
+    cognito = connection.client("cognito-idp")
+    for kind, ident in marker.things:
+        if kind == "aws_cognito_user_pool":
+            protections.restore(cognito, ident, marker.authenticator.get(ident))
+
+
 def _cancel(connection: Connection, prefix: str) -> int:
     """Marks the removal cancelled and undoes nothing: `up` puts back what it turned off. The
     write is conditional, so it lands only if `down` has not started deleting, and `down` then
@@ -504,12 +532,17 @@ def _cancel(connection: Connection, prefix: str) -> int:
                 "cancelled. Run `uv run relay-cloud down` to finish it. I changed nothing."
             )
         if marker.cancelled_at:
+            _put_back_authenticator(connection, marker)
             if stack:
                 removal.remove(s3, bucket_name, account, held)
             say(ALREADY_IN_A_STACK if stack else ALREADY)
             return 0
         try:
             cancelled = removal.cancel(s3, bucket_name, account, held, token)
+        except removal.MarkerChanged:
+            continue
+        _put_back_authenticator(connection, marker)
+        try:
             if stack:
                 removal.remove(s3, bucket_name, account, cancelled)
         except removal.MarkerChanged:
@@ -696,24 +729,14 @@ def _stack(
     if marker is not None:
         removal.require_same_install(marker, account, connection.region, prefix, name)
     active = marker is not None and not marker.cancelled_at
+    recorded: tuple[list[list[str]], str] | None = None
     if marker is not None and active:
         things, cli_env = marker.things, marker.cli_env
         rerun = False
-        if options.outputs is not None:
-            new, shown = _outputs(options, connection, name, record)
-            added = [thing for thing in new if thing not in things]
-            if added:
-                assert held is not None
-                held = removal.record(s3, name, account, held, [*things, *added], cli_env or shown)
-                things, cli_env = held.marker.things, held.marker.cli_env
-                say(
-                    f"The outputs name {len(added)} things this removal did not know. I added them."
-                )
-                rerun = True
-        elif not things and not down_stack.nothing_in_aws(connection, prefix):
-            raise CloudError(down_stack.APPLIED_SINCE + _how_to_get(options, prefix))
-        if marker.deleting_since and not rerun:
-            gone = down_check.look(
+        gone = None
+
+        def check() -> down_check.Result:
+            return down_check.look(
                 connection,
                 account,
                 prefix,
@@ -721,6 +744,35 @@ def _stack(
                 marker.keep_app_key,
                 leave=frozenset(down_params.removable(marker.keep_app_key)),
             )
+
+        if marker.deleting_since and things:
+            gone = check()
+            if gone.clean:
+                assert held is not None
+                return _carry_on(connection, account, prefix, name, base, held)
+        if options.outputs is not None:
+            try:
+                new, shown = _outputs(options, connection, name, record)
+            except CloudError as error:
+                if not things:
+                    raise
+                raise CloudError(
+                    f"{error} The removal already holds this install's ids, so run `uv run "
+                    "relay-cloud down` without --outputs."
+                ) from None
+            added = [thing for thing in new if thing not in things]
+            if added:
+                recorded = ([*things, *added], cli_env or shown)
+                things, cli_env = recorded
+                say(
+                    f"The outputs name {len(added)} things this removal did not know. I add them "
+                    "after the account number."
+                )
+                rerun = True
+        elif not things and not down_stack.nothing_in_aws(connection, prefix):
+            raise CloudError(down_stack.APPLIED_SINCE + _how_to_get(options, prefix))
+        if marker.deleting_since and not rerun:
+            gone = gone or check()
             if gone.clean:
                 assert held is not None
                 return _carry_on(connection, account, prefix, name, base, held)
@@ -775,6 +827,9 @@ def _stack(
         return 1
     progress = Progress(stack=True)
     _recheck(run, progress)
+    if recorded is not None and held is not None:
+        held = removal.record(s3, name, account, held, *recorded)
+        look = replace(look, held=held)
     token = removal.new_token()
     try:
         done = _removing(run, s3, look, progress, token, choice, stack=True)

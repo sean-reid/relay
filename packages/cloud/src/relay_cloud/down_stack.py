@@ -8,6 +8,7 @@ kept in the removal marker, so the run after the owner's apply needs no outputs:
 with the block."""
 
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -144,31 +145,56 @@ def things_of(
     return things, str(value["cli_env"])
 
 
+def _asked[T](action: str, call: Callable[[], T]) -> T:
+    """One call of the look for the block's own things. One that is refused or fails names the
+    permission, since no answer is not the answer that nothing is there."""
+    try:
+        return call()
+    except ClientError as error:
+        code = error.response.get("Error", {}).get("Code") or "an error"
+        raise CloudError(
+            f"I couldn't look for what the block made, because {action} answered {code}. I "
+            f"changed nothing. Allow the profile to call {action} and run me again; I won't go "
+            "on without looking."
+        ) from None
+    except BotoCoreError as error:
+        raise CloudError(
+            f"I couldn't reach AWS for {action} ({type(error).__name__}). I changed nothing. "
+            "Run me again."
+        ) from None
+
+
 def _tagged(connection: Connection, prefix: str) -> list[str]:
     """What the block makes outside the names that existing.look knows, found by the Name tag it
     gives: the worker, its disk and its network."""
     ec2 = connection.client("ec2")
-    found: list[str] = []
-    asked = ({"Name": "tag:Name", "Values": [f"{prefix}-worker"]},)
-    machines = ec2.describe_instances(Filters=[*asked])["Reservations"]
-    found += [
-        f"the worker machine {i['InstanceId']}"
-        for r in machines
-        for i in r["Instances"]
-        if i["State"]["Name"] != "terminated"
+    named = {"Name": "tag:Name", "Values": [f"{prefix}-worker"]}
+    machines = _asked(
+        "ec2:DescribeInstances", lambda: ec2.describe_instances(Filters=[named])["Reservations"]
+    )
+    disks = _asked(
+        "ec2:DescribeVolumes",
+        lambda: ec2.describe_volumes(
+            Filters=[{"Name": "tag:Name", "Values": [f"{prefix}-worker-data"]}]
+        )["Volumes"],
+    )
+    networks = _asked("ec2:DescribeVpcs", lambda: ec2.describe_vpcs(Filters=[named])["Vpcs"])
+    return [
+        *(
+            f"the worker machine {i['InstanceId']}"
+            for r in machines
+            for i in r["Instances"]
+            if i["State"]["Name"] != "terminated"
+        ),
+        *(f"the data volume {v['VolumeId']}" for v in disks),
+        *(f"the network {v['VpcId']}" for v in networks),
     ]
-    disks = ec2.describe_volumes(
-        Filters=[{"Name": "tag:Name", "Values": [f"{prefix}-worker-data"]}]
-    )["Volumes"]
-    found += [f"the data volume {v['VolumeId']}" for v in disks]
-    networks = ec2.describe_vpcs(Filters=[*asked])["Vpcs"]
-    found += [f"the network {v['VpcId']}" for v in networks]
-    return found
 
 
 def _buckets_of(connection: Connection, prefix: str) -> list[str]:
     pattern = re.compile(rf"{re.escape(prefix)}-(dashboard|inputs|evidence|reports)-[0-9a-f]{{8}}")
-    listed = connection.client("s3").list_buckets()["Buckets"]
+    s3 = connection.client("s3")
+    listed = _asked("s3:ListAllMyBuckets", lambda: s3.list_buckets()["Buckets"])
     return [f"the bucket {b['Name']}" for b in listed if pattern.fullmatch(b["Name"])]
 
 

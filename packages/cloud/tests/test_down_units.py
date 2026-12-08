@@ -1816,12 +1816,10 @@ def test_the_screen_for_a_stack_says_who_deletes_what() -> None:
     assert "Your stack deletes" not in screen()
 
 
-def test_the_way_on_after_a_cancel_in_a_stack_is_the_stacks_next_apply() -> None:
+def test_the_way_on_after_a_cancel_in_a_stack_is_to_cancel_once_more() -> None:
     cancelled = replace(
         removal.Marker("2026-12-01T00:00:00+00:00", ACCOUNT, "us-west-2", "relay", []),
         cancelled_at="2026-12-01T00:05:00+00:00",
     )
     assert "relay-cloud up" in removal.way_on(cancelled)
-    assert "Your stack's next apply puts back what it turned off" in removal.way_on(
-        cancelled, stack=True
-    )
+    assert "`uv run relay-cloud down --cancel` once more" in removal.way_on(cancelled, stack=True)

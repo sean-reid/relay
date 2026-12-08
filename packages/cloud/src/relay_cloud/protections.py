@@ -10,6 +10,7 @@ changed it. A pool of a stack lives for days after this, and must not be weaker 
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import botocore.session
@@ -97,8 +98,17 @@ def settings_for_update(pool: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _authenticator(cognito: Any, pool_id: str) -> dict[str, Any]:
-    """The pool's multi-factor settings in the form the call that sets them takes."""
+@dataclass
+class Remembered:
+    """What the removal's marker holds of each pool's authenticator app: `saved` is what it
+    holds, and `save` writes one into it. It is written before the pool is updated, so a run that
+    is cut or refused after the update can set the app again, and so can a cancel."""
+
+    saved: dict[str, dict[str, Any]]
+    save: Callable[[str, dict[str, Any]], None]
+
+
+def _mfa_shape() -> Any:
     shape = (
         botocore.session.get_session()
         .get_service_model("cognito-idp")
@@ -106,23 +116,69 @@ def _authenticator(cognito: Any, pool_id: str) -> dict[str, Any]:
         .input_shape
     )
     assert shape is not None
-    found = cognito.get_user_pool_mfa_config(UserPoolId=pool_id)
+    return shape
+
+
+def _authenticator(cognito: Any, pool_id: str) -> dict[str, Any]:
+    """The pool's multi-factor settings in the form the call that sets them takes."""
+    try:
+        found = cognito.get_user_pool_mfa_config(UserPoolId=pool_id)
+    except ClientError as error:
+        if _code(error) in GONE:
+            return {}
+        raise CloudError(
+            f"Cognito would not tell me the authenticator app of the user pool {pool_id} "
+            f"({_code(error)}). Allow cognito-idp:GetUserPoolMfaConfig and run me again. I "
+            "changed nothing in the pool."
+        ) from None
+    shape = _mfa_shape()
     return {k: _trim(found[k], shape.members[k]) for k in shape.members if k in found}
 
 
-def _pool_off(cognito: Any, pool_id: str, guard: Callable[[], None]) -> bool:
-    """True when the pool's protection was on and is now off."""
+def _set_authenticator(cognito: Any, pool_id: str, wanted: dict[str, Any]) -> None:
+    try:
+        cognito.set_user_pool_mfa_config(UserPoolId=pool_id, **wanted)
+    except ClientError as error:
+        if _code(error) in GONE:
+            return
+        raise CloudError(
+            f"Cognito would not set the authenticator app of the user pool {pool_id} again "
+            f"({_code(error)}). Allow cognito-idp:SetUserPoolMfaConfig and run me again; "
+            "the removal keeps the original settings in its marker."
+        ) from None
+
+
+def restore(cognito: Any, pool_id: str, saved: dict[str, Any] | None) -> bool:
+    """Sets the authenticator app to what the removal saved, if it is something else now."""
+    if not saved or _authenticator(cognito, pool_id) == saved:
+        return False
+    _set_authenticator(cognito, pool_id, saved)
+    return True
+
+
+def _pool_off(
+    cognito: Any,
+    pool_id: str,
+    guard: Callable[[], None],
+    remembered: Remembered | None = None,
+) -> bool:
+    """True when the pool's protection was on and is now off. The authenticator app is set again
+    from the marker whenever it differs, also on a run that finds the protection already off."""
+    memory = remembered or Remembered({}, lambda pool, settings: None)
     try:
         pool = dict(cognito.describe_user_pool(UserPoolId=pool_id)["UserPool"])
+        saved = memory.saved.get(pool_id)
+        restore(cognito, pool_id, saved)
         if pool.get("DeletionProtection") != "ACTIVE":
             return False
         guard()
-        authenticator = _authenticator(cognito, pool_id)
+        original = saved or _authenticator(cognito, pool_id)
+        if not saved:
+            memory.save(pool_id, original)
         cognito.update_user_pool(
             UserPoolId=pool_id, DeletionProtection="INACTIVE", **settings_for_update(pool)
         )
-        if authenticator and _authenticator(cognito, pool_id) != authenticator:
-            cognito.set_user_pool_mfa_config(UserPoolId=pool_id, **authenticator)
+        restore(cognito, pool_id, original)
     except ClientError as error:
         if _code(error) in GONE:
             return False
@@ -149,6 +205,7 @@ def lift(
     inventory: Inventory,
     said: Callable[[str], None] = lambda text: None,
     guard: Callable[[], None] = lambda: None,
+    remembered: Remembered | None = None,
 ) -> list[str]:
     """Takes both protections off. Each is reported to `said` as soon as it is done, so what was
     done is known when the next one fails."""
@@ -159,7 +216,7 @@ def lift(
             done.append(f"the table {name}")
             said(f"lifted the deletion protection on the table {name}")
     for pool in inventory.of("aws_cognito_user_pool"):
-        if pool.id and _pool_off(cognito, pool.id, guard):
+        if pool.id and _pool_off(cognito, pool.id, guard, remembered):
             done.append(f"the user pool {pool.id}")
             said(f"lifted the deletion protection on the user pool {pool.id}")
     return done

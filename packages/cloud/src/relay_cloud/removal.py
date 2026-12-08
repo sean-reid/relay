@@ -15,7 +15,7 @@ what the run meant to write is the run's own write, and it goes on with that mar
 
 import json
 import secrets
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -54,6 +54,7 @@ class Marker:
     keep_app_key: bool = False
     app_name: str = ""
     app_url: str = ""
+    authenticator: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -243,7 +244,6 @@ def record(
         cli_env=cli_env,
         token=new_token(),
         step=held.marker.step + 1,
-        settings_off=True,
     )
     return write(s3, bucket, account, held, marker)
 
@@ -332,8 +332,7 @@ CANCELLED = (
     "to remove the install after all."
 )
 CANCELLED_IN_A_STACK = (
-    "Your stack's next apply puts back what it turned off, or run `uv run relay-cloud down` "
-    "to remove the install after all."
+    "The cancel did not finish. Run `uv run relay-cloud down --cancel` once more."
 )
 
 
