@@ -1,6 +1,5 @@
 """What a new user sees: every command is listed, each with a line that says what it is for."""
 
-
 from typer.testing import CliRunner
 
 from relay_cloud import main
