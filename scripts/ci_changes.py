@@ -4,6 +4,9 @@
 
 Prints `python=`, `dashboard=`, `infra=`, `cloud=` and `pages=` lines, each `true` or `false`. A path
 this file does not know turns every group on.
+
+A last line, `heavy=`, says whether the jobs that nothing in LEAF can change must run: it is `python`
+unless --narrow is given, and with it a change that touches only LEAF files turns it off.
 """
 
 import sys
@@ -41,6 +44,13 @@ PREFIXES = {
     ),
     "pages": ("site/", "skills/", "tests/pages/"),
 }
+LEAF = (
+    "packages/cloud/",
+    "scripts/ci_cloud_tests.py",
+    "scripts/tests/test_ci_cloud_groups.py",
+    "scripts/tests/test_ci_cloud_tests.py",
+    "scripts/tests/test_cloud_tests_leave_no_aws_variables.py",
+)
 NO_JOBS = frozenset(
     {
         "README.md",
@@ -71,12 +81,26 @@ def needed(paths: Iterable[str]) -> dict[str, bool]:
     return found
 
 
-def main() -> int:
+def heavy(paths: Iterable[str], narrow: bool = False) -> bool:
+    """Whether the jobs outside the leaf must run: any python path, or one nobody listed, counts,
+    and with `narrow` a path under LEAF does not."""
+    for path in paths:
+        if path in NO_JOBS:
+            continue
+        if not any(path.startswith(PREFIXES[group]) for group in GROUPS):
+            return True
+        if path.startswith(PREFIXES["python"]) and not (narrow and path.startswith(LEAF)):
+            return True
+    return False
+
+
+def main(argv: list[str]) -> int:
     paths = [line.strip() for line in sys.stdin if line.strip()]
     for group, on in needed(paths).items():
         print(f"{group}={'true' if on else 'false'}")
+    print(f"heavy={'true' if heavy(paths, '--narrow' in argv) else 'false'}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

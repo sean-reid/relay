@@ -25,6 +25,7 @@ jobs:
       infra: ${{ steps.paths.outputs.infra }}
       cloud: ${{ steps.paths.outputs.cloud }}
       pages: ${{ steps.paths.outputs.pages }}
+      heavy: ${{ steps.paths.outputs.heavy }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,11 +33,12 @@ jobs:
       - id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          NARROW: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please') && '--narrow' || '' }}
         run: |
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py $NARROW | tee -a "$GITHUB_OUTPUT"
           else
-            echo .github/workflows/ci.yml | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+            echo .github/workflows/ci.yml | python3 scripts/ci_changes.py $NARROW | tee -a "$GITHUB_OUTPUT"
           fi
 
   check:
@@ -96,7 +98,7 @@ jobs:
   container:
     name: container (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.dashboard == 'true'
+    if: needs.changes.outputs.heavy == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -168,7 +170,7 @@ jobs:
 
   agent:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -286,7 +288,7 @@ jobs:
 
   dynamodb:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
@@ -304,7 +306,7 @@ jobs:
 
   stores:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
@@ -332,7 +334,7 @@ jobs:
   api:
     name: api (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -385,7 +387,7 @@ jobs:
 
   dashboard:
     needs: changes
-    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.dashboard == 'true'
+    if: needs.changes.outputs.heavy == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
