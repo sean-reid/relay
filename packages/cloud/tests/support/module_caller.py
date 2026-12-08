@@ -54,7 +54,15 @@ def require(binary: str) -> None:
 
 
 class Caller:
-    def __init__(self, tmp_path: Path, sandbox: Sandbox, stand_in: StandIn, binary: str = "tofu"):
+    def __init__(
+        self,
+        tmp_path: Path,
+        sandbox: Sandbox,
+        stand_in: StandIn,
+        binary: str = "tofu",
+        east_region: str = "us-east-1",
+    ):
+        self.east_region = east_region
         self.binary = binary
         self.directory = tmp_path / "caller"
         self.data = tmp_path / "data"
@@ -82,7 +90,7 @@ class Caller:
         arguments.update(inputs)
         stack = {
             "provider": {
-                "aws": [{"region": REGION}, {"alias": "us_east_1", "region": "us-east-1"}]
+                "aws": [{"region": REGION}, {"alias": "us_east_1", "region": self.east_region}]
             },
             "module": {"relay": arguments},
         }

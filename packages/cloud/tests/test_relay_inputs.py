@@ -155,3 +155,14 @@ def test_the_module_refuses_another_account_or_region_than_the_one_it_was_made_f
     elsewhere = call.refused(expected_region="eu-west-1")
     assert f"The aws provider is in {REGION}" in elsewhere
     assert "must be a 12 digit account id" in call.refused(expected_account_id="abc")
+
+
+def test_the_module_refuses_a_us_east_1_provider_that_is_in_another_region(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    call = Caller(tmp_path, sandbox, StandIn(moto.endpoint), east_region="eu-west-1")
+    call.init()
+    said = call.refused()
+    assert "The us_east_1 provider is in eu-west-1" in said
