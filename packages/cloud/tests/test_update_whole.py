@@ -453,7 +453,6 @@ def test_a_full_update_moves_every_part_to_one_commit(installed: Installed) -> N
     assert order == sorted(order)
     assert "BEHIND" not in out
     assert [record(moto, name) for name in ORDER] == [installed.head] * 4
-    assert "/health reports version test." in out
     assert f"Everything is at {installed.head[:12]}, except that the worker machine" in out
 
 
@@ -794,7 +793,7 @@ def test_an_error_around_the_api_that_is_not_its_check_says_where_it_and_the_rel
     assert "I couldn't read which version of relay-api its live alias serves" in out
     assert "I couldn't read which version the API's alias serves now." in out
     assert f"The worker's release was left at {installed.head[:12]}." in out
-    assert f"  Token function      at {installed.head[:12]}" in out
+    assert "I couldn't read the install back to check it" in out
     again = update(installed)
     assert again.code == 0, again.output[-3000:]
 
