@@ -276,8 +276,8 @@ def test_a_default_provider_in_another_region_is_refused_before_anything_is_made
     made: Made, tmp_path: Path
 ) -> None:
     theirs, aliases = STACKS["default elsewhere and aliases for relay"]
+    block = made.block.replace("aws.us_east_1 = aws.us_east_1", "aws.us_east_1 = aws.east")
     with pytest.raises(AssertionError) as refused:
-        block = made.block.replace("aws.us_east_1 = aws.us_east_1", "aws.us_east_1 = aws.east")
         plan_block(made, tmp_path, "tofu", block, theirs, aliases)
     said = " ".join(str(refused.value).replace("│", " ").split())
     assert "The aws provider is in us-east-2" in said
