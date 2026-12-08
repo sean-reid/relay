@@ -29,6 +29,7 @@ def facts(**changes: Any) -> Facts:
         "newest": "0.15.0",
         "release": SHA,
         "behind": ("behind", 12),
+        "recorded": dict.fromkeys(("api", "broker", "lifecycle", "notify"), SHA),
         "dashboard": "https://d111111abcdef8.cloudfront.net/",
         "dashboard_present": True,
         "notices": [
@@ -54,7 +55,7 @@ def test_a_healthy_install_reads_as_one_screen() -> None:
             "",
             "Worker      Asleep since 18:40 UTC today, because it had no work. It wakes when there is work.",
             "            The machine is stopped. Last heard from 18:40 UTC today.",
-            "Versions    API 0.14.2. The newest release is 0.15.0. Worker is set to release "
+            "Versions    API 0.14.2. The newest release is 0.15.0. Every part at "
             "1a2b3c4d5e6f, 12 commits behind main.",
             "Dashboard   https://d111111abcdef8.cloudfront.net/",
             "Notices     owner@example.com has confirmed the notice emails. "
@@ -165,6 +166,7 @@ def test_a_source_that_cannot_be_read_is_never_worded_as_fine() -> None:
         "api_version": down,
         "newest": down,
         "release": down,
+        "recorded": down,
         "dashboard_present": down,
         "notices": [Notice("notice", None, down), Notice("alarm", None, down)],
         "app": down,
@@ -355,7 +357,8 @@ def test_an_install_with_no_worker_is_healthy_and_says_so_without_a_release() ->
         machine=None,
         worker=None,
         release=None,
-        behind=None,
+        behind=("identical", 0),
+        recorded={"api": SHA},
         spend={"settled_usd": "0.00", "held_usd": "0.00", "limit_usd": "5", "unusable": 0},
     )
     assert "Worker      No worker was set up." in text
@@ -370,3 +373,45 @@ def test_the_app_line_says_what_relay_cannot_do_and_the_command_that_fixes_it() 
         "No GitHub App is stored. Until one is, relay can't open pull requests by itself. "
         "Run `uv run relay-cloud up` to set one up."
     ) in text
+
+
+OTHER = "0639bc59afee" + "0" * 28
+
+
+def test_parts_at_one_commit_are_said_once_and_a_single_function_is_named() -> None:
+    text, needs = screen(behind=("identical", 0))
+    assert "Every part at 1a2b3c4d5e6f, level with main." in text
+    assert not needs
+    text, needs = screen(
+        worker_off=True,
+        machine=None,
+        worker=None,
+        release=None,
+        recorded={"api": SHA},
+        behind=("identical", 0),
+    )
+    assert "API at 1a2b3c4d5e6f, level with main." in text
+    assert not needs
+
+
+def test_parts_at_different_commits_are_listed_and_need_the_owner() -> None:
+    recorded = {"api": OTHER, "broker": SHA, "lifecycle": SHA, "notify": SHA}
+    text, needs = screen(recorded=recorded)
+    assert (
+        "Parts run different commits: API 0639bc59afee, token function 1a2b3c4d5e6f, "
+        "lifecycle function 1a2b3c4d5e6f, notify function 1a2b3c4d5e6f, worker "
+        "1a2b3c4d5e6f. Run `uv run relay-cloud update`."
+    ) in text
+    assert needs
+
+
+def test_a_function_with_no_record_says_so_and_needs_the_owner() -> None:
+    text, needs = screen(recorded={"api": None, "broker": SHA, "lifecycle": SHA, "notify": SHA})
+    assert "The API's commit isn't recorded. Run `uv run relay-cloud update`." in text
+    assert needs
+    text, needs = screen(recorded={"api": None, "broker": None, "lifecycle": SHA, "notify": SHA})
+    assert (
+        "The commits of the API and the token function aren't recorded. "
+        "Run `uv run relay-cloud update`."
+    ) in text
+    assert needs

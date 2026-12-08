@@ -113,7 +113,7 @@ def test_a_real_install_reads_as_one_screen_and_nothing_is_written(
     assert "disagree" not in out
     assert "The machine is running. Last heard from" in out
     assert (
-        f"API 0.14.2. The newest release is 0.15.0. Worker is set to release "
+        f"API 0.14.2. The newest release is 0.15.0. Every part at "
         f"{release['Value'][:12]}, level with main."
     ) in out
     assert installed.output("dashboard_url") in out
