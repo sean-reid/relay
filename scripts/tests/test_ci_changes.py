@@ -49,6 +49,10 @@ NONE = dict.fromkeys(ALL, False)
             NONE | {"python": True, "lean": True},
         ),
         (["packages/worker/tests/test_script_lean.py"], NONE | {"python": True, "lean": True}),
+        (
+            ["packages/controller/src/relay_controller/sandbox_net.py"],
+            NONE | {"python": True, "lean": True},
+        ),
         (["packages/controller/src/relay_controller/loop.py"], NONE | {"python": True}),
         (["packages/worker/src/relay_worker/main.py"], NONE | {"python": True}),
         (["packages/domain/src/relay_domain/manifest.py"], NONE | {"python": True}),
