@@ -188,7 +188,7 @@ class Tofu:
         parts.append(f"tofu -chdir={shlex.quote(str(self.workdir))} force-unlock {lock}")
         return " ".join(parts)
 
-    def _failure(self, what: str, text: str, *, destroying: bool = False) -> CloudError:
+    def _failure(self, what: str, text: str, *, mode: str = "make") -> CloudError:
         if "Error acquiring the state lock" in text:
             return CloudError(
                 f"Another run holds the state lock while I was {what}. If one is still going, "
@@ -212,7 +212,12 @@ class Tofu:
                 " AWS has not yet verified this account for CloudFront, which new accounts "
                 "often wait on. Ask AWS Support to enable it, then run me again."
             )
-        if destroying:
+        if mode == "read":
+            return CloudError(
+                f"OpenTofu failed while {what}: {reasons}.{hint} This step changes nothing. Fix "
+                "the cause and run me again."
+            )
+        if mode == "remove":
             return CloudError(
                 f"OpenTofu failed while {what}: {reasons}.{hint} Whatever it already removed is "
                 "gone, and the state records that. Fix the cause and run me again; I'll plan "
@@ -231,7 +236,7 @@ class Tofu:
         seconds: int,
         progress: bool = False,
         safe_to_stop: bool = True,
-        destroying: bool = False,
+        mode: str = "make",
     ) -> str:
         """Runs tofu to its own end. Only a step that changes nothing may be stopped, and none is
         ever killed except when it has run far past its time."""
@@ -245,6 +250,7 @@ class Tofu:
             progress=(lambda line: bool(PROGRESS.search(line))) if progress else None,
             hook=self.hook,
             popen=self.popen,
+            removing=mode == "remove",
         )
         if done.asked:
             raise Terminated(done.asked[0])
@@ -256,7 +262,7 @@ class Tofu:
                 "Run me again and I'll carry on from where it got to."
             )
         if done.returncode:
-            raise self._failure(what, done.text, destroying=destroying)
+            raise self._failure(what, done.text, mode=mode)
         return done.text
 
     def _json(self, args: list[str], *, what: str) -> Any:
@@ -305,7 +311,7 @@ class Tofu:
     def destroy_plan(self, out: Path, *, what: str) -> dict[str, Any]:
         """The plan that deletes everything the state holds, as `tofu show -json` prints it."""
         args = ["plan", "-destroy", "-input=false", "-no-color", f"-out={out}"]
-        self._run(args, what=what, seconds=PLAN_SECONDS, destroying=True)
+        self._run(args, what=what, seconds=PLAN_SECONDS, mode="read")
         return dict(self._json(["show", "-json", str(out)], what="reading the plan"))
 
     def destroy(self, plan: Path, *, what: str) -> None:
@@ -315,7 +321,7 @@ class Tofu:
             seconds=APPLY_SECONDS,
             progress=True,
             safe_to_stop=False,
-            destroying=True,
+            mode="remove",
         )
 
     def untaint(self, address: str) -> None:
