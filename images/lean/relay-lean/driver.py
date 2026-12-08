@@ -8,6 +8,10 @@ verify  reads /relay/in/proof.export as text only. It exports the same theorems 
         writes one result per property to /relay/out/verdict.txt. No compiled module of the
         candidate is read.
 
+/relay/in/Theorem.txt, when there is one, names a theorem the verify step must find among the
+targets; it stops with EXIT_TRUSTED_UNUSABLE when none matches, and otherwise adds theorem=ok to
+the result. Without the file it adds nothing.
+
 /relay/in/Upstream.json, when there is one, lists the project modules the proof imports, in the order
 to compile them. The trusted side compiles trusted-<n>.lean as the n-th module, the candidate's
 side cand-<n>.lean, each under its own module name in a root of its own. The proof is compiled
@@ -62,6 +66,8 @@ REPORT_BYTES = 2048
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
 UPSTREAM = "Upstream.json"
+THEOREM = "Theorem.txt"
+NAME_PART = re.compile(r"(?:«([^»]+)»|([^.«»]+))(?:\.|\Z)")
 MAX_UPSTREAM = 64
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 RESERVED_ROOTS = ("Cand", "Trusted")
@@ -197,6 +203,37 @@ def _modules() -> list[str] | None:
         return None
     libraries = _library_roots()
     return None if any(module.split(".")[0] in libraries for module in found) else found
+
+
+def _theorem_parts(text: str) -> list[str] | None:
+    """The parts of a theorem name as written in the source, or None when it is not one."""
+    parts: list[str] = []
+    position = 0
+    while position < len(text):
+        found = NAME_PART.match(text, position)
+        if found is None:
+            return None
+        parts.append(found.group(1) or found.group(2))
+        position = found.end()
+    return parts if parts and not text.endswith(".") else None
+
+
+def _theorem_note(names: list[list[str | int]]) -> list[str] | None:
+    """The result lines that report the theorem in Theorem.txt: none without the file, and None
+    when the file is unusable or its theorem is not among `names`, as the whole name or as its
+    last parts, which is how the source writes a theorem inside a namespace."""
+    path = IN / THEOREM
+    if not path.exists():
+        return []
+    try:
+        wanted = _theorem_parts(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if wanted is not None and any(
+        [str(p) for p in name][-len(wanted) :] == wanted for name in names
+    ):
+        return ["theorem=ok"]
+    return None
 
 
 def _lay(root: Path, modules: list[str], prefix: str) -> bool:
@@ -401,7 +438,13 @@ def _trusted_reference(
     return True
 
 
-def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget: Budget) -> int:
+def _judge(
+    root: Path,
+    names: list[list[str | int]],
+    allowed: list[str],
+    budget: Budget,
+    notes: list[str],
+) -> int:
     clock = _Clock()
     interner = exportmodel.Interner()
     targets = [exportmodel.intern_name(interner, parts) for parts in names]
@@ -415,18 +458,18 @@ def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget:
     except BudgetSpentError:
         raise
     except exportmodel.TooLargeError as error:
-        _verdict([f"export={TOO_LARGE[error.what]}"])
+        _verdict([f"export={TOO_LARGE[error.what]}", *notes])
         return 0
     except (exportmodel.TrustedSideError, OSError, MemoryError):
         return EXIT_TRUSTED_UNUSABLE
     except Exception:
-        _verdict(["export=malformed"])
+        _verdict(["export=malformed", *notes])
         return 0
     kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
     clock.note("nanoda")
     order = ("kind", "statement", "declarations", "axioms")
     lines = ["export=ok", *(f"{key}={found[key]}" for key in order)]
-    _verdict([*lines, f"kernel={'ok' if kernel else 'rejected'}"])
+    _verdict([*lines, f"kernel={'ok' if kernel else 'rejected'}", *notes])
     return 0
 
 
@@ -467,7 +510,11 @@ def verify(seconds: int, allowed: list[str]) -> int:
             names = _trusted(root, budget)
             if names is None:
                 return EXIT_TRUSTED_UNUSABLE
-            return _judge(root, names, allowed, budget)
+            notes = _theorem_note(names)
+            if notes is None:
+                print("relay: the theorem to prove is not one of the targets", file=sys.stderr)
+                return EXIT_TRUSTED_UNUSABLE
+            return _judge(root, names, allowed, budget, notes)
         except BudgetSpentError:
             return EXIT_BUDGET_SPENT
         finally:

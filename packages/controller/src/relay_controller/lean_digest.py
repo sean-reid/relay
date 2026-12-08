@@ -22,11 +22,12 @@ from typing import Any
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 
-FORMAT = 1
+FORMAT = 2
 DOMAIN = "relay.lean-inputs"
 PROOF = "Proof.lean"
 TRUSTED = "Trusted.lean"
 LISTING = "Upstream.json"
+THEOREM = "Theorem.txt"
 STEPS = ("build", "verify")
 
 
@@ -102,6 +103,8 @@ def _complete(observed: Observed, plan: Plan) -> bool:
             *map(candidate_name, range(upstream)),
             *map(trusted_name, range(upstream)),
         }
+    if plan.challenge.theorem is not None:
+        wanted.add(THEOREM)
     steps = observed.steps
     return (
         not observed.unaccounted

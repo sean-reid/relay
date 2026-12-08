@@ -148,10 +148,11 @@ def clip_messages(data: bytes) -> str:
 VERDICT_KEYS = {"kind", "statement", "declarations", "axioms", "kernel"}
 
 
-def parse_verdict(text: str) -> dict[str, str] | None:
+def parse_verdict(text: str, theorem: bool = False) -> dict[str, str] | None:
     """The verify step's result lines, or None unless they are exactly the known ones.
 
-    The export line comes first; the other five follow it when the export was readable.
+    The export line comes first; the other five follow it when the export was readable. The
+    theorem line is there exactly when the step was asked to find a theorem among the targets.
     """
     found: dict[str, str] = {}
     for line in text.splitlines():
@@ -161,6 +162,8 @@ def parse_verdict(text: str) -> dict[str, str] | None:
         found[key] = value
     readable = found.get("export") == "ok"
     expected = {"export", *VERDICT_KEYS} if readable else {"export"}
+    if theorem:
+        expected.add("theorem")
     return found if set(found) == expected else None
 
 
@@ -171,6 +174,8 @@ def _known(key: str, value: str) -> bool:
         return value == "ok" or (bool(value) and set(value.split(",")) <= AXIOM_NAMES)
     if key == "kernel":
         return value in ("ok", "rejected")
+    if key == "theorem":
+        return value == "ok"
     return value == "ok" or (key, value) in CHALLENGE_LINES
 
 

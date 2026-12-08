@@ -55,6 +55,33 @@ def test_a_malformed_lean_check_is_refused(
         CheckDefinition.model_validate({k: v for k, v in definition.items() if v is not None})
 
 
+def test_a_challenge_may_name_the_theorem_to_prove() -> None:
+    _, checks = load()
+    named = check(checks, "proof-statement") | {"theorem": "Even.add_even"}
+    assert CheckDefinition.model_validate(named).theorem == "Even.add_even"
+
+
+def test_a_challenge_that_names_no_theorem_stays_valid() -> None:
+    run, checks = load()
+    del check(checks, "proof-statement")["theorem"]
+    assert problems(run, checks) == []
+    assert CheckDefinition.model_validate(check(checks, "proof-statement")).theorem is None
+
+
+@pytest.mark.parametrize("check_id", ["proof-builds", "proof-axioms", "proof-kernel"])
+def test_only_a_challenge_names_a_theorem(check_id: str) -> None:
+    _, checks = load()
+    with pytest.raises(ValidationError, match="names a theorem but is not a challenge"):
+        CheckDefinition.model_validate(check(checks, check_id) | {"theorem": "t"})
+
+
+@pytest.mark.parametrize("theorem", ["", "a b", "a\n", "x" * 513])
+def test_a_theorem_name_is_one_word_of_bounded_length(theorem: str) -> None:
+    _, checks = load()
+    with pytest.raises(ValidationError):
+        CheckDefinition.model_validate(check(checks, "proof-statement") | {"theorem": theorem})
+
+
 def test_a_command_check_names_no_proof_file() -> None:
     with pytest.raises(ValidationError, match="needs a proof file"):
         CheckDefinition.model_validate(

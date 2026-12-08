@@ -55,6 +55,8 @@ LEAN_ADAPTERS = frozenset(
 EXECUTABLE_ADAPTERS = frozenset({CheckAdapter.COMMAND}) | LEAN_ADAPTERS
 
 
+MAX_THEOREM_CHARS = 512
+
 HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
 
 
@@ -72,6 +74,7 @@ class CheckDefinition(Contract):
     protected_paths: tuple[RelativeGlob, ...] = ()
     held_out: RelativePath | None = None
     proof_file: RelativePath | None = None
+    theorem: str | None = Field(default=None, pattern=r"^\S+$", max_length=MAX_THEOREM_CHARS)
     upstream: tuple[UpstreamFile, ...] = Field(default=(), max_length=MAX_UPSTREAM_FILES)
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
     feedback_shows_output: bool = Field(
@@ -118,6 +121,8 @@ class CheckDefinition(Contract):
             raise ValueError(f"challenge check {self.id} needs a target and its sha256")
         if (self.target is None) != (self.target_sha256 is None):
             raise ValueError(f"check {self.id} gives a target without its hash, or the reverse")
+        if self.theorem is not None and self.adapter is not CheckAdapter.LEAN_CHALLENGE:
+            raise ValueError(f"check {self.id} names a theorem but is not a challenge")
         if self.upstream and self.adapter is not CheckAdapter.LEAN_CHALLENGE:
             raise ValueError(f"check {self.id} lists upstream files but is not a challenge")
         modules = [item.module for item in self.upstream]

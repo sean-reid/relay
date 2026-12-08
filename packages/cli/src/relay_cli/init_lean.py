@@ -222,6 +222,7 @@ def proof_checks(
             **proof,
             "target": trusted_target(task),
             "target_sha256": hashlib.sha256(statement).hexdigest(),
+            "theorem": task.theorem,
             "held_out": held_dir(task),
             **({"upstream": upstream} if upstream else {}),
         },

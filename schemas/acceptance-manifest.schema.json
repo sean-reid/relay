@@ -135,6 +135,20 @@
           "default": null,
           "title": "Target Sha256"
         },
+        "theorem": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "pattern": "^\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Theorem"
+        },
         "timeout_seconds": {
           "maximum": 21600,
           "minimum": 1,

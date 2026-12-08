@@ -149,6 +149,7 @@ def test_the_derived_checks_carry_the_hash_the_timeouts_and_the_environment(
         "proof_file": PROOF,
         "target": "trusted/EvenAdd.lean",
         "target_sha256": digest,
+        "theorem": "even_add_even",
         "held_out": "heldout/even-add",
     }
     assert checks["even-add-builds"]["timeout_seconds"] == 1800

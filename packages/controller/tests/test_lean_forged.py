@@ -29,7 +29,7 @@ def sandbox(lean_sandboxes: Sandboxes) -> DockerSandbox:
 
 @pytest.fixture(scope="module")
 def plan() -> Plan:
-    found = shared_steps(fixture_checks())
+    found = shared_steps(fixture_checks(theorem=None))
     assert found is not None
     return found
 

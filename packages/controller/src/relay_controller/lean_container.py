@@ -17,6 +17,7 @@ from relay_controller.container_start import Finished
 from relay_controller.lean_digest import (
     LISTING,
     PROOF,
+    THEOREM,
     TRUSTED,
     Observed,
     candidate_name,
@@ -108,6 +109,19 @@ def _trusted_inputs(plan: Plan, root: Path, observed: Observed | None = None) ->
         LISTING: listing,
         **{trusted_name(index): path for index, path in enumerate(plan.trusted_upstream)},
     }
+
+
+def _theorem_input(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
+    """The file that names the theorem the verify container must find among the targets.
+    Nothing when the challenge names none."""
+    theorem = plan.challenge.theorem
+    if theorem is None:
+        return {}
+    path = root / THEOREM
+    path.write_text(theorem, encoding="utf-8")
+    if observed is not None:
+        observed.stage(THEOREM, path, theorem.encode("utf-8"), "theorem")
+    return {THEOREM: path}
 
 
 def _candidate_inputs(
@@ -258,6 +272,7 @@ def _verify_files(prepared: Prepared, export: Path, observed: Observed | None) -
         EXPORT: export,
         TRUSTED: prepared.trusted,
         **_trusted_inputs(prepared.plan, prepared.root, observed),
+        **_theorem_input(prepared.plan, prepared.root, observed),
     }
 
 
@@ -485,5 +500,6 @@ class LeanContainers:
         if written.stat().st_size > MAX_VERDICT_BYTES:
             return step, None
         with contextlib.suppress(UnicodeDecodeError):
-            return step, parse_verdict(written.read_text(encoding="utf-8"))
+            text = written.read_text(encoding="utf-8")
+            return step, parse_verdict(text, plan.challenge.theorem is not None)
         return step, None
