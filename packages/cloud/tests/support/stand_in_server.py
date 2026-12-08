@@ -24,7 +24,7 @@ from urllib.parse import parse_qs
 import stand_in_fast  # noqa: F401
 import stand_in_snapshot  # noqa: F401
 import xmltodict
-from moto.awslambda.models import LambdaFunction
+from moto.awslambda.models import LambdaAlias, LambdaBackend, LambdaFunction
 from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
@@ -327,6 +327,44 @@ def _function_update(self: LambdaFunction, updates: dict[str, Any]) -> dict[str,
     return _lambda_update(self, updates)
 
 
+_alias_update = LambdaAlias.update
+_alias_backend_update = LambdaBackend.update_alias
+_REQUEST = threading.local()
+ALIAS_PATH = re.compile(r"^/2015-03-31/functions/[^/]+/aliases/[^/]+$")
+
+
+def _alias_update_with_new_revision(self: LambdaAlias, *args: Any) -> None:
+    """Every change of an alias gives it a new revision, as Lambda does."""
+    _alias_update(self, *args)
+    self.revision_id = secrets.token_hex(16)
+
+
+def _alias_backend_checked(self: LambdaBackend, name: str, function_name: str, **rest: Any) -> Any:
+    """Lambda refuses an alias update that names a RevisionId the alias no longer has."""
+    wanted = getattr(_REQUEST, "revision", None)
+    if wanted and self.get_alias(name, function_name).revision_id != wanted:
+        raise JsonRESTError(
+            "PreconditionFailedException",
+            "The Revision Id provided does not match the latest Revision Id.",
+        )
+    return _alias_backend_update(self, name=name, function_name=function_name, **rest)
+
+
+def _note_revision(environ: dict[str, Any]) -> None:
+    """The RevisionId an alias update names, kept for the backend call that follows."""
+    _REQUEST.revision = None
+    if environ.get("REQUEST_METHOD") == "PUT" and ALIAS_PATH.match(environ.get("PATH_INFO", "")):
+        size = int(environ.get("CONTENT_LENGTH") or 0)
+        sent = environ["wsgi.input"].read(size)
+        environ["wsgi.input"] = io.BytesIO(sent)
+        try:
+            _REQUEST.revision = json.loads(sent).get("RevisionId")
+        except ValueError:
+            return
+
+
+LambdaAlias.update = _alias_update_with_new_revision
+LambdaBackend.update_alias = _alias_backend_checked
 _create_bucket = S3Response._bucket_response_put
 
 
@@ -395,6 +433,8 @@ _dispatch = DomainDispatcherApplication.__call__
 REST_ACTIONS = (
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
+    ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/aliases$"), "", "CreateAlias"),
+    ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+/aliases/[^/]+$"), "", "GetAlias"),
     (
         "lambda",
         "PUT",
@@ -402,6 +442,7 @@ REST_ACTIONS = (
         "",
         "UpdateAlias",
     ),
+    ("s3", "PUT", re.compile(r"^/[^/]+/settings/commits\.json$"), "", "PutCommitsFile"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "tagging", "PutBucketTagging"),
     ("s3", "POST", re.compile(r"^/v20180820/tags/"), "", "TagResource"),
@@ -409,8 +450,17 @@ REST_ACTIONS = (
 )
 
 
+INVOKE = re.compile(r"^/2015-03-31/functions/([^/]+)/invocations$")
+OPERATION = re.compile(r"/operation/([A-Za-z0-9]+)$")
+REFUSAL = {"refused": "no_run"}
+
+
 def _rest_action(service: str, environ: dict[str, Any]) -> str:
     method, path = environ.get("REQUEST_METHOD", ""), environ.get("PATH_INFO", "")
+    if service == "lambda" and method == "POST" and INVOKE.match(path):
+        return "lambda:Invoke"
+    if method == "POST" and (named := OPERATION.search(path)):
+        return f"{service}:{named.group(1)}"
     query = environ.get("QUERY_STRING", "")
     for name, verb, pattern, needs, action in REST_ACTIONS:
         if service == name and method == verb and pattern.match(path) and needs in query:
@@ -492,14 +542,48 @@ def _denied(action: str, environ: dict[str, Any], respond: Any) -> list[bytes]:
     return [data]
 
 
+def _unreadable(environ: dict[str, Any], respond: Any) -> list[bytes] | None:
+    """A GET of any path that holds the text a test put in the control file `unreadable` fails
+    with a server error, as a read that cannot be done does."""
+    path = os.path.join(CONTROL or "", "unreadable")
+    if environ.get("REQUEST_METHOD") != "GET" or not os.path.exists(path):
+        return None
+    with open(path) as handle:
+        needle = handle.read().strip()
+    if not needle or needle not in environ.get("PATH_INFO", ""):
+        return None
+    body = b"<Error><Code>InternalError</Code><Message>failed</Message></Error>"
+    respond(
+        "500 Internal Server Error",
+        [("Content-Type", "application/xml"), ("Content-Length", str(len(body)))],
+    )
+    return [body]
+
+
+def _answered(environ: dict[str, Any], respond: Any) -> list[bytes]:
+    """The stand-in cannot run a function's code, so an invoke is answered with what a test set,
+    or the token function's refusal for a run that does not exist."""
+    name = INVOKE.match(environ.get("PATH_INFO", ""))
+    body = json.dumps(REFUSAL).encode()
+    path = os.path.join(CONTROL or "", f"answer-{name.group(1) if name else ''}")
+    if os.path.exists(path):
+        with open(path, "rb") as answer:
+            body = answer.read()
+    respond("200 OK", [("Content-Type", "application/json"), ("Content-Length", str(len(body)))])
+    return [body]
+
+
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
     """A test can hold a call until it removes its hold file, or have a call done and its answer
     dropped by closing the connection, to cut a create short at a known place."""
     action = _action(environ) if CONTROL else ""
+    _note_revision(environ)
     if CONTROL:
         _record(environ, action)
     if action and os.path.exists(os.path.join(CONTROL or "", f"deny-{action}")):
         return _denied(action, environ, respond)
+    if (failed := _unreadable(environ, respond)) is not None:
+        return failed
     if action:
         hold = os.path.join(CONTROL or "", f"hold-{action}")
         if os.path.exists(hold):
@@ -519,6 +603,8 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
                 connection.close()
             respond("200 OK", [("Content-Length", "0")])
             return [b""]
+    if action == "lambda:Invoke":
+        return _answered(environ, respond)
     return _dispatch(self, environ, respond)
 
 

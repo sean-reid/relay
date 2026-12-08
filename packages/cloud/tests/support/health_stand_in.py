@@ -4,6 +4,7 @@ one run for real."""
 
 import json
 import threading
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -12,11 +13,14 @@ class Health:
     def __init__(self) -> None:
         self.status = 200
         self.asked = 0
+        self.on_ask: Callable[[], None] | None = None
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 owner.asked += 1
+                if owner.on_ask is not None:
+                    owner.on_ask()
                 body = json.dumps({"version": "test"} if owner.status == 200 else {}).encode()
                 self.send_response(owner.status)
                 self.send_header("Content-Type", "application/json")

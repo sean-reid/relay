@@ -1,6 +1,7 @@
 """Runs the units of one cloud job as separate pytest processes, a few at a time.
 
     python3 scripts/ci_cloud_tests.py [--parallel N] [--deadline SECONDS] UNIT...
+    python3 scripts/ci_cloud_tests.py --matrix GROUPS
 
 A unit is a file, or files joined by commas that share one pytest process, because they share
 the install a process makes once.
@@ -10,10 +11,16 @@ finishes the job sooner with its files side by side. Each file is a pytest proce
 its own stand-in server, home directory and OpenTofu plugin cache; the packages are built once.
 Files start longest first. The output of each is printed whole when it ends, and the exit code is
 nonzero if any process failed. Nothing here changes a plain `pytest` run.
+
+--matrix prints the job matrix as JSON: the units of packages/cloud/ci_times.json packed into
+GROUPS jobs, the longest first into the lightest, and the newer OpenTofu's own units as one more.
+An end-to-end file with no seconds there, or a list that cannot fill GROUPS jobs, is an error.
 """
 
 import argparse
+import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -24,26 +31,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNS_THE_BUILD = "test_up_install.py"
-SECONDS = {
-    "test_up_republish.py": 413,
-    "test_up_install.py": 300,
-    "test_up_worker.py": 340,
-    "test_up_github_app_existing.py": 24,
-    "test_up_github_app.py": 269,
-    "test_up_recovery.py": 294,
-    "test_up_worker_boot.py": 260,
-    "test_up_halfway.py": 255,
-    "test_up_cut_short.py": 287,
-    "test_up_apply_failures.py": 264,
-    "test_up_whole_function.py": 243,
-    "test_up_whole.py": 258,
-    "test_up_changes.py": 100,
-    "test_up_refusals.py": 102,
-    "test_status.py": 199,
-    "test_up_signals.py": 286,
-    "test_up_upgrade.py": 252,
-    "test_platform_plan.py": 242,
-}
+TIMES = ROOT / "packages" / "cloud" / "ci_times.json"
+TESTS = "packages/cloud/tests"
+SIDE_BY_SIDE = 5
+SECONDS: dict[str, int] = json.loads(TIMES.read_text("utf-8"))["pinned"]["seconds"]
 Running = tuple[str, "subprocess.Popen[bytes]", Path, float]
 Starter = Callable[[str, dict[str, str], Path], "subprocess.Popen[bytes]"]
 
@@ -210,12 +201,87 @@ def positive(text: str) -> int:
     return value
 
 
+def merged(seconds: dict[str, int], joined: Sequence[Sequence[str]]) -> list[tuple[str, int]]:
+    """The units of a list of files with their seconds: files that share a process are one unit."""
+    left = dict(seconds)
+    found: list[tuple[str, int]] = []
+    for names in joined:
+        if not set(names) <= set(left):
+            if set(names) & set(left):
+                raise ValueError(f"{', '.join(names)} share a process, so all need seconds")
+            continue
+        path = ",".join(f"{TESTS}/{name}" for name in names)
+        found.append((path, sum(left.pop(name) for name in names)))
+    found.extend((f"{TESTS}/{name}", took) for name, took in left.items())
+    return found
+
+
+def pack(units: Sequence[tuple[str, int]], count: int) -> list[list[str]]:
+    """`count` groups, each unit going to the lightest group so far, the longest first."""
+    if count < 1 or count > len(units):
+        raise ValueError(f"{len(units)} units cannot fill {count} jobs")
+    loads = [0] * count
+    groups: list[list[str]] = [[] for _ in range(count)]
+    for unit, took in sorted(units, key=lambda item: (-item[1], item[0])):
+        lightest = min(range(count), key=lambda i: (loads[i], i))
+        loads[lightest] += took
+        groups[lightest].append(unit)
+    return groups
+
+
+def row(group: str, tofu: str, units: Sequence[str]) -> dict[str, str]:
+    return {
+        "group": group,
+        "tofu": tofu,
+        "parallel": str(min(SIDE_BY_SIDE, len(units))),
+        "paths": " ".join(longest_first(units)),
+    }
+
+
+def marked_files(tests: Path = ROOT / TESTS) -> set[str]:
+    """The names of the end-to-end files in the cloud tests folder."""
+    return {
+        path.name
+        for path in tests.glob("test_*.py")
+        if re.search(r"^pytestmark = pytest\.mark\.tofu$", path.read_text("utf-8"), re.MULTILINE)
+    }
+
+
+def check_listed(seconds: dict[str, int]) -> None:
+    """Every end-to-end file needs seconds, and every entry needs a file."""
+    found = marked_files()
+    if missing := sorted(found - seconds.keys()):
+        raise ValueError(f"{', '.join(missing)} have no seconds in {TIMES.name}")
+    if extra := sorted(seconds.keys() - found):
+        raise ValueError(f"{', '.join(extra)} in {TIMES.name} are not end-to-end test files")
+
+
+def matrix(count: int, times: Path = TIMES) -> dict[str, list[dict[str, str]]]:
+    """The cloud job's matrix: `count` jobs on the pinned OpenTofu, one on the newer."""
+    data = json.loads(times.read_text("utf-8"))
+    check_listed(data["pinned"]["seconds"])
+    pinned = pack(merged(data["pinned"]["seconds"], data["joined"]), count)
+    rows = [
+        row(f"{number} of {count}", data["pinned"]["tofu"], group)
+        for number, group in enumerate(pinned, start=1)
+    ]
+    (newer,) = pack(merged(data["newer"]["seconds"], data["joined"]), 1)
+    rows.append(row("opentofu", data["newer"]["tofu"], newer))
+    return {"include": rows}
+
+
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parallel", type=positive, default=3)
     parser.add_argument("--deadline", type=float, default=600.0, help="seconds before the run ends")
-    parser.add_argument("units", nargs="+")
+    parser.add_argument("--matrix", type=positive, help="print the job matrix for this many jobs")
+    parser.add_argument("units", nargs="*")
     arguments = parser.parse_args(argv)
+    if arguments.matrix:
+        print(json.dumps(matrix(arguments.matrix), separators=(",", ":")))
+        return 0
+    if not arguments.units:
+        parser.error("name the units to run, or ask for --matrix")
     return run(arguments.units, arguments.parallel, deadline=arguments.deadline)
 
 

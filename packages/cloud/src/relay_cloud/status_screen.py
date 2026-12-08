@@ -39,6 +39,7 @@ class Facts:
     newest: str | Unread
     release: str | Unread | None
     behind: tuple[str, int] | Unread | None
+    recorded: dict[str, str | None] | Unread
     dashboard: str | None
     dashboard_present: bool | Unread | None
     notices: list[Notice]
@@ -167,26 +168,57 @@ def worker_line(facts: Facts) -> Line:
     return Line("Worker", text, bad or machine_bad or signed_out)
 
 
-def _compare(facts: Facts) -> tuple[str, bool]:
-    sha, behind = facts.release, facts.behind
-    if sha is None:
-        return "The worker's release is not set.", True
-    if isinstance(sha, Unread):
-        return f"Couldn't read the worker's release: {sha.why}.", True
-    short = sha[:12]
+UPDATE = "Run `uv run relay-cloud update`."
+LABELS = {
+    "api": "API",
+    "broker": "token function",
+    "lifecycle": "lifecycle function",
+    "notify": "notify function",
+}
+
+
+def _main(behind: tuple[str, int] | Unread | None) -> tuple[str, bool]:
     if isinstance(behind, Unread):
-        return (
-            f"Worker is set to release {short}; couldn't compare it with main ({behind.why}).",
-            True,
-        )
+        return f"couldn't compare it with main ({behind.why})", True
     if behind is None:
-        return f"Worker is set to release {short}, which GitHub's main doesn't have.", True
+        return "which GitHub's main doesn't have", True
     status, count = behind
     if status == "identical":
-        return f"Worker is set to release {short}, level with main.", False
+        return "level with main", False
     if status == "behind":
-        return f"Worker is set to release {short}, {_count(count, 'commit')} behind main.", False
-    return f"Worker is set to release {short}, which GitHub says is {status} against main.", True
+        return f"{_count(count, 'commit')} behind main", False
+    return f"which GitHub says is {status} against main", True
+
+
+def _compare(facts: Facts) -> tuple[str, bool]:
+    """Which commit each function and the worker run, and whether they agree."""
+    found, sha = facts.recorded, facts.release
+    if isinstance(found, Unread):
+        return f"Couldn't read which commit each function runs ({found.why}).", True
+    missing = [LABELS[key] for key in LABELS if key in found and found[key] is None]
+    if missing:
+        who = (
+            f"The {missing[0]}'s commit isn't"
+            if len(missing) == 1
+            else f"The commits of the {' and the '.join(missing)} aren't"
+        )
+        return f"{who} recorded. {UPDATE}", True
+    parts = {LABELS[key]: str(found[key]) for key in LABELS if key in found}
+    if facts.worker_off:
+        pass
+    elif sha is None:
+        return "The worker's release is not set.", True
+    elif isinstance(sha, Unread):
+        return f"Couldn't read the worker's release: {sha.why}.", True
+    else:
+        parts["worker"] = sha
+    if len(set(parts.values())) > 1:
+        shown = ", ".join(f"{name} {commit[:12]}" for name, commit in parts.items())
+        return f"Parts run different commits: {shown}. {UPDATE}", True
+    commit = next(iter(parts.values()))
+    where, bad = _main(facts.behind)
+    who = "Every function and the worker's release" if len(parts) > 1 else "API"
+    return f"{who} at {commit[:12]}, {where}.", bad
 
 
 def _count(count: int, noun: str) -> str:
@@ -205,10 +237,8 @@ def versions_line(facts: Facts) -> Line:
         else f"The newest release is {facts.newest}."
     )
     bad = isinstance(facts.api_version, Unread) or isinstance(facts.newest, Unread)
-    if facts.worker_off:
-        return Line("Versions", [f"{api} {latest}"], bad)
-    worker, worker_bad = _compare(facts)
-    return Line("Versions", [f"{api} {latest} {worker}"], bad or worker_bad)
+    commits, commits_bad = _compare(facts)
+    return Line("Versions", [f"{api} {latest} {commits}"], bad or commits_bad)
 
 
 def dashboard_line(facts: Facts) -> Line:

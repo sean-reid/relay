@@ -103,6 +103,7 @@ def test_the_script_prints_every_group() -> None:
         "cloud=true",
         "pages=false",
         "lean=false",
+        "heavy=false",
     ]
 
 
@@ -110,20 +111,21 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text("utf-8"))
     jobs = workflow["jobs"]
     assert jobs["changes"]["outputs"] == {
-        group: f"${{{{ steps.paths.outputs.{group} }}}}" for group in ci_changes.GROUPS
-    }
+        group: f"${{{{ steps.paths.outputs.{group} }}}}" for group in (*ci_changes.GROUPS, "heavy")
+    } | {"cloud_matrix": "${{ steps.matrix.outputs.cloud_matrix }}"}
     python = "needs.changes.outputs.python == 'true'"
     dashboard = "needs.changes.outputs.dashboard == 'true'"
     infra = "needs.changes.outputs.infra == 'true'"
+    heavy = "needs.changes.outputs.heavy == 'true'"
     expected = {
         "check": python,
         "tests": python,
-        "agent": python,
-        "dynamodb": python,
-        "stores": python,
-        "api": python,
-        "container": f"{python} || {dashboard}",
-        "dashboard": f"{python} || {dashboard}",
+        "agent": heavy,
+        "dynamodb": heavy,
+        "stores": heavy,
+        "api": heavy,
+        "container": f"{heavy} || {dashboard}",
+        "dashboard": f"{heavy} || {dashboard}",
         "infra": infra,
         "pages": "needs.changes.outputs.pages == 'true'",
         "infra-latest": infra,
@@ -198,3 +200,63 @@ def test_a_push_diffs_against_the_commit_before_it() -> None:
     steps = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"]
     env = next(step["env"] for step in steps if step.get("id") == "paths")
     assert env["BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
+
+
+CLOUD_ONLY = ["packages/cloud/src/relay_cloud/up.py", "packages/cloud/tests/test_up_whole.py"]
+
+
+@pytest.mark.parametrize(
+    ("paths", "narrow", "expected"),
+    [
+        (CLOUD_ONLY, True, False),
+        (CLOUD_ONLY, False, True),
+        ([*CLOUD_ONLY, "README.md"], True, False),
+        (["scripts/ci_cloud_tests.py", "scripts/tests/test_ci_cloud_groups.py"], True, False),
+        ([*CLOUD_ONLY, "packages/store/src/relay_store/s3.py"], True, True),
+        ([*CLOUD_ONLY, "uv.lock"], True, True),
+        ([*CLOUD_ONLY, "scripts/package-api.sh"], True, True),
+        ([*CLOUD_ONLY, "packages/cli/src/relay_cli/config.py"], True, True),
+        ([*CLOUD_ONLY, "infra/platform/api.tf"], True, False),
+        ([*CLOUD_ONLY, "infra/platform/worker.tf"], True, True),
+        ([*CLOUD_ONLY, "Makefile"], True, True),
+        ([*CLOUD_ONLY, ".github/workflows/ci.yml"], True, True),
+        (["dashboard/src/views/runs.ts"], True, False),
+        (["dashboard/src/views/runs.ts"], False, False),
+        (["packages/store/src/relay_store/s3.py"], False, True),
+        (["README.md"], True, False),
+        ([], True, False),
+    ],
+)
+def test_only_a_change_confined_to_the_leaf_turns_the_heavy_jobs_off(
+    paths: list[str], narrow: bool, expected: bool
+) -> None:
+    assert ci_changes.heavy(paths, narrow) is expected
+    if not narrow:
+        assert ci_changes.heavy(paths) is ci_changes.needed(paths)["python"]
+
+
+def test_the_heavy_line_follows_the_narrow_flag() -> None:
+    def run(*flags: str) -> list[str]:
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ci_changes.py"), *flags],
+            input="packages/cloud/tests/test_up_whole.py\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.splitlines()
+
+    assert run()[-1] == "heavy=true"
+    assert run("--narrow")[-1] == "heavy=false"
+    assert run("--narrow")[:-1] == run()[:-1]
+
+
+def test_only_a_pull_request_that_is_not_a_release_narrows_the_jobs() -> None:
+    steps = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"]
+    env = next(step["env"] for step in steps if step.get("id") == "paths")
+    assert env["NARROW"] == (
+        "${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, "
+        "'release-please') && '--narrow' || '' }}"
+    )
+    script = next(step["run"] for step in steps if step.get("id") == "paths")
+    assert script.count("python3 scripts/ci_changes.py $NARROW") == 2
