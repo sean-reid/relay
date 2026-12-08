@@ -204,7 +204,7 @@ jobs:
           - group: plan
             paths: packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_relay_inputs.py
           - group: terraform
-            paths: packages/cloud/tests/test_example_stack.py packages/cloud/tests/test_module_command.py packages/cloud/tests/test_module_resume.py
+            paths: packages/cloud/tests/test_example_stack.py packages/cloud/tests/test_module_command.py packages/cloud/tests/test_module_resume.py packages/cloud/tests/test_stack_owner.py
           - group: worker
             paths: packages/cloud/tests/test_up_worker.py
           - group: boot

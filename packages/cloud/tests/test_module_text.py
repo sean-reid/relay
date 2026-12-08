@@ -3,6 +3,7 @@
 import pytest
 
 from relay_cloud import module_block, prompts
+from relay_cloud.errors import CloudError
 
 BACKSLASH = "\\"
 
@@ -36,3 +37,10 @@ def test_an_address_that_cannot_be_one_is_refused_including_a_trailing_line_brea
 def test_an_address_with_the_characters_hcl_reads_specially_is_still_an_address() -> None:
     odd = 'o"w${x}%{y}' + BACKSLASH + "né\U0001f600@example.com"
     assert prompts.EMAIL.match(odd)
+
+
+def test_half_of_a_pair_cannot_be_written_or_typed_as_an_address() -> None:
+    lone = "a" + chr(0xD800)
+    with pytest.raises(CloudError, match="half of a pair"):
+        module_block._text(lone)
+    assert prompts.EMAIL.match(lone + "@example.com") is None

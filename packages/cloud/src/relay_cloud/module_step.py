@@ -94,16 +94,40 @@ def _require_new(
         existing.refuse_if_not_ours(found, None, None, target)
 
 
-def _same_answers(options: ModuleOptions, record: Record) -> None:
+EDIT_IN_THE_BLOCK = {
+    "--email": (
+        "To change the address, edit owner_email in your block and apply it. The notice "
+        "subscriptions are replaced, and the new address has to confirm them. The login `finish` "
+        "made keeps the old address."
+    ),
+    "--month-limit-usd": (
+        "To change the limit, edit month_limit_usd in your block and apply it. The worker keeps "
+        "its own limit in the parameter /relay/config/month_limit_usd, which you edit by hand."
+    ),
+}
+
+
+def _differs(flag: str, given: str, held: str, applied: bool, bucket: str) -> CloudError:
+    if applied:
+        return CloudError(
+            f"{flag} {given} is not what the block was made with ({held}), and your stack has "
+            f"applied it. I changed nothing, and I won't print another block for this install. "
+            f"{EDIT_IN_THE_BLOCK[flag]} The name prefix, the region and the account can't be "
+            "changed in an install: remove it first, or use another --name-prefix for a new one."
+        )
+    return CloudError(
+        f"{flag} {given} is not what the block was made with ({held}), and nothing of it is in "
+        f"the account yet. I changed nothing. {module_record.start_over(bucket)}"
+    )
+
+
+def _same_answers(options: ModuleOptions, record: Record, found: existing.Found) -> None:
     for flag, given, held in (
         ("--email", options.email, record.owner_email),
         ("--month-limit-usd", options.month_limit_usd, record.month_limit_usd),
     ):
         if given is not None and given != held:
-            raise CloudError(
-                f"{flag} {given} is not what the block was made with ({held}). I changed nothing. "
-                f"{module_record.start_over(record.state_bucket)}"
-            )
+            raise _differs(flag, given, held, bool(found.owned()), record.state_bucket)
 
 
 def _megabytes(path: Path) -> str:
@@ -225,7 +249,7 @@ def _module(
     found = existing.look(connection, prefix)
     _require_new(found, record, target)
     if record is not None:
-        _same_answers(options, record)
+        _same_answers(options, record, found)
         email, limit = record.owner_email, record.month_limit_usd
         held = Worker(record.release, record.zone, record.instance_type, record.data_volume_gb)
         chosen = worker_step.Chosen(held, False, record.release)
@@ -264,6 +288,15 @@ def _module(
     stack_owner.refuse_if_up_owns(s3, name, who.account, "module")
     if record is None:
         recorded = module_record.read(s3, name, target)
+        if recorded is not None and (recorded.owner_email, recorded.month_limit_usd) != (
+            email,
+            limit,
+        ):
+            raise CloudError(
+                "Another run of this command recorded different answers first "
+                f"({recorded.owner_email}, ${recorded.month_limit_usd} a month). I changed "
+                "nothing. Run me again to print its block, with the same answers."
+            )
         if recorded is not None:
             say(
                 "Another run of this command recorded its answers while you were reading. Its block:"

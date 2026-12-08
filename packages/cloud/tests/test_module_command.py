@@ -319,16 +319,19 @@ def test_what_the_screen_said_the_block_creates_is_what_a_plan_of_it_creates(
     assert f"CloudWatch alarms: {alarms} at" in text
 
 
-def test_status_says_the_stack_looks_after_the_install_and_what_it_can_still_tell(
+def test_status_says_the_stack_looks_after_the_install_and_that_nothing_is_applied(
     made: Made,
 ) -> None:
     args = ["--profile", "stand-in", "--region", REGION]
     done = run_without_terminal(made.sandbox, args, command="status")
-    assert done.code == 1, done.output
+    assert done.code == 3, done.output
     text = " ".join(done.output.split())
     assert "Your own Terraform or OpenTofu stack looks after this install." in text
     assert "Recorded by `relay-cloud module`: release" in text
-    assert "so the block is not applied yet" in text
+    assert (
+        f"I found none of its functions, tables, roles, user pools, APIs or distributions under the prefix relay in {REGION}."
+        in text
+    )
     assert "/relay/secrets/provider-api-key" not in text
 
 

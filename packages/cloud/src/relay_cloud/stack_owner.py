@@ -1,7 +1,8 @@
 """Who looks after an install in the state bucket: `up`, or the owner's own Terraform or OpenTofu
-stack through `module`. One conditional object, settings/owner.json, holds the answer, so two runs
-that start at once cannot both win. An install `up` made before the object existed is `up`'s by
-its settings file, and one `module` recorded is the stack's by its record.
+stack through `module`. One conditional object, settings/owner.json, holds the claim, so two runs
+that start at once cannot both win. What `up` leaves behind (its settings file) is checked first,
+so an install made before the object existed is `up`'s, and nothing a stack's claim says can take
+it away.
 
 `update` and `down` call refuse_if_a_stack_owns before they change anything."""
 
@@ -14,6 +15,7 @@ from relay_cloud.errors import CloudError
 
 KEY = "settings/owner.json"
 UP_SETTINGS = "settings/platform.json"
+UP_STATE = "platform/terraform.tfstate"
 MODULE_RECORD = "settings/module.json"
 UP, MODULE = "up", "module"
 ABSENT = {"NoSuchKey", "NoSuchBucket", "404"}
@@ -34,8 +36,15 @@ def _read(s3: Any, bucket: str, account: str, key: str) -> bytes | None:
     return bytes(body)
 
 
+def _there(s3: Any, bucket: str, account: str, key: str) -> bool:
+    return _read(s3, bucket, account, key) is not None
+
+
 def owner_of(s3: Any, bucket: str, account: str) -> str | None:
-    """`up`, `module` or None, from the object, and failing that from what each command leaves."""
+    """`up`, `module` or None. What `up` left behind comes first, then the claim, then the
+    record `module` made."""
+    if _there(s3, bucket, account, UP_SETTINGS):
+        return UP
     marked = _read(s3, bucket, account, KEY)
     if marked is not None:
         try:
@@ -45,17 +54,31 @@ def owner_of(s3: Any, bucket: str, account: str) -> str | None:
         if who not in (UP, MODULE):
             raise CloudError(
                 f"{KEY} in {bucket} is not something I wrote. I changed nothing. Look at it, "
-                "and remove it if it is stale."
+                f"and if it is stale delete s3://{bucket}/{KEY}."
             )
         return str(who)
-    if _read(s3, bucket, account, UP_SETTINGS) is not None:
-        return UP
-    if _read(s3, bucket, account, MODULE_RECORD) is not None:
+    if _there(s3, bucket, account, MODULE_RECORD):
         return MODULE
     return None
 
 
-def _belongs(who: str, command: str, bucket: str) -> CloudError:
+def _started_only(s3: Any, bucket: str, account: str, who: str) -> bool:
+    """A claim with nothing behind it: the run that made it stopped before it wrote anything."""
+    if who == UP:
+        return not (
+            _there(s3, bucket, account, UP_SETTINGS) or _there(s3, bucket, account, UP_STATE)
+        )
+    return not _there(s3, bucket, account, MODULE_RECORD)
+
+
+def _belongs(s3: Any, bucket: str, account: str, who: str, command: str) -> CloudError:
+    other = "module" if who == UP else "up"
+    if _started_only(s3, bucket, account, who):
+        return CloudError(
+            f"`{who}` started on the state bucket {bucket} and did not finish. Run `{who}` again. "
+            f"If it is not running any more and you want `{other}` here instead, delete "
+            f"s3://{bucket}/{KEY} and run `{command}` again. I changed nothing."
+        )
     if who == MODULE:
         return CloudError(
             f"The state bucket {bucket} holds a record from `relay-cloud module`, so this "
@@ -73,17 +96,26 @@ def refuse_if_a_stack_owns(s3: Any, bucket: str, account: str, command: str) -> 
     """For `up`, `update` and `down`: stop, before any change, when the owner's own stack looks
     after the install in this bucket."""
     if owner_of(s3, bucket, account) == MODULE:
-        raise _belongs(MODULE, command, bucket)
+        raise _belongs(s3, bucket, account, MODULE, command)
 
 
 def refuse_if_up_owns(s3: Any, bucket: str, account: str, command: str) -> None:
     if owner_of(s3, bucket, account) == UP:
-        raise _belongs(UP, command, bucket)
+        raise _belongs(s3, bucket, account, UP, command)
+
+
+def _refuse_the_other(s3: Any, bucket: str, account: str, who: str, command: str) -> None:
+    held = owner_of(s3, bucket, account)
+    if held not in (who, None):
+        raise _belongs(s3, bucket, account, held, command)
 
 
 def claim(s3: Any, bucket: str, account: str, who: str, command: str) -> None:
-    """Takes the install for `who`, once. A second claim by the same one is fine; by the other
-    is refused."""
+    """Takes the install for `who`. A second claim by the same one is fine, and by the other is
+    refused, before the write and again after it, so that neither a lost answer nor a race with
+    what `up` writes can leave both."""
+    _refuse_the_other(s3, bucket, account, who, command)
+    created = False
     try:
         s3.put_object(
             Bucket=bucket,
@@ -93,12 +125,7 @@ def claim(s3: Any, bucket: str, account: str, who: str, command: str) -> None:
             ExpectedBucketOwner=account,
             IfNoneMatch="*",
         )
-        if who == MODULE and _read(s3, bucket, account, UP_SETTINGS) is not None:
-            s3.delete_object(Bucket=bucket, Key=KEY, ExpectedBucketOwner=account)
-            raise _belongs(UP, command, bucket)
-        return
-    except CloudError:
-        raise
+        created = True
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") not in LOST_RACE:
             raise CloudError(
@@ -107,6 +134,9 @@ def claim(s3: Any, bucket: str, account: str, who: str, command: str) -> None:
             ) from None
     except BotoCoreError:
         raise CloudError(f"I couldn't reach S3 to write {KEY} to {bucket}.") from None
-    held = owner_of(s3, bucket, account)
-    if held not in (who, None):
-        raise _belongs(str(held), command, bucket)
+    try:
+        _refuse_the_other(s3, bucket, account, who, command)
+    except CloudError:
+        if created:
+            s3.delete_object(Bucket=bucket, Key=KEY, ExpectedBucketOwner=account)
+        raise

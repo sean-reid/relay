@@ -6,6 +6,7 @@ It is made from the record alone, so it is the same every time, and holds no sec
 
 from typing import Any
 
+from relay_cloud.errors import CloudError
 from relay_cloud.module_record import Record
 from relay_cloud.prices import Worker
 from relay_cloud.release import REPOSITORY
@@ -54,6 +55,8 @@ class Reference(str):
 def _text(value: str) -> str:
     """A quoted HCL string: quotes, backslashes, line breaks and everything outside printable
     ASCII are escaped, and a `${` or `%{` is written so it is not a template."""
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+        raise CloudError("An answer holds a character that is half of a pair, which I can't write.")
     escaped = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
     out = []
     for index, char in enumerate(value):

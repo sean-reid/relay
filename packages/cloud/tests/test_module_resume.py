@@ -202,3 +202,57 @@ def test_the_advice_for_starting_over_is_complete_and_following_it_works(
     assert done.code == 0, done.output[-3000:]
     record = record_of(moto)
     assert (record["owner_email"], record["month_limit_usd"]) == ("other@example.com", "6")
+
+
+def test_a_module_that_died_after_its_claim_is_gone_past_by_following_the_advice(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    stopped = run_with_yes(sandbox, ARGS, stop_after="packages", command="module")
+    assert stopped.code == 3, stopped.output[-2000:]
+    refused = run_without_terminal(sandbox, ARGS)
+    assert refused.code == 1
+    text = " ".join(refused.output.split())
+    assert "`module` started on the state bucket" in text
+    assert f"delete s3://{BUCKET}/settings/owner.json and run `up` again" in text
+    moto.client("s3").delete_object(Bucket=BUCKET, Key="settings/owner.json")
+    done = run_with_yes(sandbox, ARGS)
+    assert done.code == 0, done.output[-3000:]
+
+
+def test_an_up_that_died_after_its_claim_is_gone_past_by_following_the_advice(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    stopped = run_with_yes(sandbox, ARGS, stop_after="packages")
+    assert stopped.code == 3, stopped.output[-2000:]
+    refused = run_without_terminal(sandbox, ARGS, command="module")
+    assert refused.code == 1
+    text = " ".join(refused.output.split())
+    assert "`up` started on the state bucket" in text
+    assert f"delete s3://{BUCKET}/settings/owner.json and run `module` again" in text
+    moto.client("s3").delete_object(Bucket=BUCKET, Key="settings/owner.json")
+    done = run_with_yes(sandbox, ARGS, command="module")
+    assert done.code == 0, done.output[-3000:]
+    assert block_of(done)
+
+
+def test_a_run_that_finds_another_run_s_different_answers_after_its_yes_stops(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    first = Terminal(sandbox, ARGS, command="module")
+    different = [*ARGS[:-1], "9"]
+    second = Terminal(another_machine(moto, tmp_path), different, command="module")
+    first.wait_for("Type yes to go ahead")
+    second.wait_for("Type yes to go ahead")
+    first.send("yes")
+    assert first.finish().code == 0
+    second.send("yes")
+    refused = second.finish()
+    assert refused.code == 1, refused.output[-2000:]
+    assert "recorded different answers first" in " ".join(refused.output.split())
+    assert record_of(moto)["month_limit_usd"] == "5"

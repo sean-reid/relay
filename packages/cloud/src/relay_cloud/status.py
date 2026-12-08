@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from relay_cloud import install as reading
 from relay_cloud import (
+    existing,
     module_record,
     ownership,
     prompts,
@@ -21,6 +21,7 @@ from relay_cloud import (
     status_read,
     status_screen,
 )
+from relay_cloud import install as reading
 from relay_cloud.aws import Connection, refuse_endpoint_variables
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
@@ -109,12 +110,12 @@ def _facts(
     )
 
 
-def _stack_owns(found: reading.Install) -> bool:
+def _stack_owns(found: reading.Install) -> int | None:
     """Says what is known of an install the owner's own stack looks after, and whether it is one."""
     s3 = found.connection.client("s3")
     name = found.bucket.name
     if stack_owner.owner_of(s3, name, found.account) != stack_owner.MODULE:
-        return False
+        return None
     target = (found.account, found.region, found.prefix)
     record = module_record.read(s3, name, target)
     say("Your own Terraform or OpenTofu stack looks after this install.")
@@ -128,14 +129,15 @@ def _stack_owns(found: reading.Install) -> bool:
             f"{record.zone}, for {record.owner_email}, with a ${record.month_limit_usd} a month "
             "limit on model spend."
         )
-    if found.found.owned():
+    kinds = {kind for kind, _, _ in found.found.owned()}
+    if kinds:
         say(f"  In the account, under relay's names: {found.found.describe()}.")
-    else:
-        say(
-            "  In the account, under relay's names: no function, table, role, user pool, API or "
-            "distribution, so the block is not applied yet."
-        )
-    return True
+        return 0 if len(kinds) == len(existing.KEYS) else 3
+    say(
+        "  I found none of its functions, tables, roles, user pools, APIs or distributions under "
+        f"the prefix {found.prefix} in {found.region}."
+    )
+    return 3
 
 
 def status(
@@ -158,8 +160,10 @@ def status(
         options.profile, region_for(options.profile, options.region, environ), stand_in
     )
     found = reading.read(connection, prefix)
-    if found.bucket.exists and _stack_owns(found):
-        return 1
+    if found.bucket.exists:
+        told = _stack_owns(found)
+        if told is not None:
+            return told
     ownership.require_bucket(found)
     if found.removing:
         say(REMOVAL)

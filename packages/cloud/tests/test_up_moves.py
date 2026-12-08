@@ -229,3 +229,17 @@ def test_module_refuses_the_account_of_an_install_up_made(installed: Installed) 
     assert done.code == 1, done.output
     assert "belongs to an install `up` set up" in " ".join(done.output.split())
     assert objects(installed.moto) == before
+
+
+def test_an_install_from_before_the_owner_object_is_up_s_for_both_commands(
+    installed: Installed,
+) -> None:
+    s3 = installed.moto.client("s3")
+    s3.delete_object(Bucket=STATE_BUCKET, Key="settings/owner.json")
+    refused = run_without_terminal(installed.sandbox, ARGS, command="module")
+    assert refused.code == 1
+    assert "belongs to an install `up` set up" in " ".join(refused.output.split())
+    keys = [o["Key"] for o in s3.list_objects_v2(Bucket=STATE_BUCKET)["Contents"]]
+    assert "settings/owner.json" not in keys
+    again = run_with_yes(installed.sandbox, ARGS)
+    assert again.code == 0, again.output[-2000:]

@@ -7,6 +7,7 @@ from typing import Any
 
 from relay_cloud import settings
 from relay_cloud.errors import CloudError
+from relay_cloud.provider_key import PARAMETER
 from relay_cloud.release import SHA
 
 KEY = "settings/module.json"
@@ -36,8 +37,10 @@ class Record:
 
 def _unreadable(bucket: str, why: str) -> CloudError:
     return CloudError(
-        f"{KEY} in {bucket} is not something I wrote ({why}). I changed nothing. "
-        f"{start_over(bucket)}"
+        f"{KEY} in {bucket} is not something I wrote ({why}). I changed nothing. If your "
+        "stack has applied the block, restore the file from the bucket's version history, "
+        f"since the bucket is versioned. If not, {start_over(bucket)[0].lower()}"
+        f"{start_over(bucket)[1:]}"
     )
 
 
@@ -106,5 +109,6 @@ def start_over(bucket: str) -> str:
     """What to do to start over: the record is not all the command leaves behind."""
     return (
         f"To start over, delete {KEY} and settings/owner.json from the bucket {bucket}, and the "
-        "parameter /relay/secrets/provider-api-key in Parameter Store, then run me again."
+        f"parameter {PARAMETER} in Parameter Store, then run me again. Do that only while nothing "
+        "of the install is in the account."
     )
