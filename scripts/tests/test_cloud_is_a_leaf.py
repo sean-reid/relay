@@ -1,0 +1,85 @@
+"""Nothing outside the cloud package depends on it, so a change that touches only the cloud files
+(ci_changes.LEAF) cannot change what the other jobs report."""
+
+import re
+import subprocess
+import tomllib
+from pathlib import Path
+
+from shard_proof import ids_for
+
+import ci_changes
+
+ROOT = Path(__file__).resolve().parents[2]
+NAMES = ("relay_cloud", "packages/cloud")
+MENTIONS = {
+    ".github/workflows/ci.yml",
+    "pyproject.toml",
+    "scripts/ci_changes.py",
+    "scripts/ci_timings.json",
+    "scripts/tests/test_ci_changes.py",
+    "scripts/tests/test_ci_endpoint_lists.py",
+    "scripts/tests/test_cloud_is_a_leaf.py",
+    "uv.lock",
+}
+IMPORT = re.compile(r"^\s*(?:from|import)\s+relay_cloud\b", re.MULTILINE)
+
+
+def tracked() -> list[str]:
+    listing = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "ls-files"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return [path for path in listing.splitlines() if path and (ROOT / path).is_file()]
+
+
+def outside() -> list[str]:
+    return [path for path in tracked() if not path.startswith(ci_changes.LEAF)]
+
+
+def test_every_leaf_path_exists() -> None:
+    for path in ci_changes.LEAF:
+        assert (ROOT / path).exists(), path
+
+
+def test_no_file_outside_the_leaf_imports_the_cloud_package() -> None:
+    importing = [path for path in outside() if path.endswith(".py") and IMPORT.search(_text(path))]
+    assert importing == []
+
+
+def test_no_other_package_declares_the_cloud_package_as_a_dependency() -> None:
+    declaring = []
+    for pyproject in sorted((ROOT / "packages").glob("*/pyproject.toml")):
+        if pyproject.parent.name == "cloud":
+            continue
+        project = tomllib.loads(pyproject.read_text("utf-8"))["project"]
+        needs = [*project.get("dependencies", []), *project.get("optional-dependencies", {})]
+        if any("relay-cloud" in str(need) for need in needs):
+            declaring.append(pyproject.parent.name)
+    assert declaring == []
+
+
+def test_no_file_outside_the_leaf_names_its_files_but_the_ones_that_route_the_jobs() -> None:
+    naming = [
+        path
+        for path in outside()
+        if path not in MENTIONS and any(name in _text(path) for name in NAMES)
+    ]
+    assert naming == [], (
+        "a file outside packages/cloud names it, so a change there can change this file's "
+        "tests: put the file in ci_changes.LEAF, or in MENTIONS if it only names a path"
+    )
+
+
+def test_no_cloud_test_needs_docker() -> None:
+    assert ids_for(["-m", "docker", "packages/cloud"]) == []
+
+
+def _text(path: str) -> str:
+    try:
+        return (ROOT / path).read_text("utf-8")
+    except UnicodeDecodeError:
+        return ""
