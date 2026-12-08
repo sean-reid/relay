@@ -15,8 +15,10 @@ def test_no_beat_lands_after_beats_is_set_to_false(
     landed: list[bool] = []
 
     def slow_beat(self: Moto) -> None:
+        if self.control != tmp_path:
+            return  # the session's own server, which beats too
         started.set()
-        go_on.wait(120)
+        go_on.wait(10)
         landed.append(self._beats)
 
     monkeypatch.setattr(Moto, "_beat_for_running_workers", slow_beat)
