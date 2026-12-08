@@ -137,7 +137,10 @@ def step_for(args: list[str], where: str, env: set[str]) -> Step:
 
 
 def rows_of(job: dict[str, Any]) -> list[dict[str, str]]:
-    include: list[dict[str, str]] = job.get("strategy", {}).get("matrix", {}).get("include", [{}])
+    matrix = job.get("strategy", {}).get("matrix", {})
+    include: list[dict[str, str]] = (
+        matrix.get("include", [{}]) if isinstance(matrix, dict) else [{}]
+    )
     return include
 
 

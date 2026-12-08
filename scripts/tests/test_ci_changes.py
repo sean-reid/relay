@@ -81,7 +81,7 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
     jobs = workflow["jobs"]
     assert jobs["changes"]["outputs"] == {
         group: f"${{{{ steps.paths.outputs.{group} }}}}" for group in (*ci_changes.GROUPS, "heavy")
-    }
+    } | {"cloud_matrix": "${{ steps.matrix.outputs.cloud_matrix }}"}
     python = "needs.changes.outputs.python == 'true'"
     dashboard = "needs.changes.outputs.dashboard == 'true'"
     infra = "needs.changes.outputs.infra == 'true'"
