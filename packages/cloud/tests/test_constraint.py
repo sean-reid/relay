@@ -47,7 +47,7 @@ def _tofu_versions(node: Any) -> set[str]:
             if key == "tofu_version":
                 found.add(str(value))
             elif key == "tofu":
-                found.update(str(v) for v in value)
+                found.update(str(v) for v in (value if isinstance(value, list) else [value]))
             else:
                 found |= _tofu_versions(value)
     elif isinstance(node, list):

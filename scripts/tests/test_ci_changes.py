@@ -22,6 +22,7 @@ NONE = dict.fromkeys(ALL, False)
         (["pyproject.toml", "schemas/run-summary.schema.json"], NONE | {"python": True}),
         (["scripts/package-api.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/package-broker.sh"], NONE | {"python": True, "cloud": True}),
+        (["scripts/ci_cloud_tests.py"], NONE | {"python": True, "cloud": True}),
         (["packages/cloud/tests/conftest.py"], NONE | {"python": True, "cloud": True}),
         (["infra/worker/relay-disk"], NONE | {"infra": True}),
         (["images/python/Dockerfile"], NONE | {"python": True}),
@@ -85,6 +86,7 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
     infra = "needs.changes.outputs.infra == 'true'"
     expected = {
         "check": python,
+        "tests": python,
         "agent": python,
         "dynamodb": python,
         "stores": python,

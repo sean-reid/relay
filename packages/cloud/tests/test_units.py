@@ -250,6 +250,26 @@ def test_without_a_terminal_a_missing_answer_and_the_yes_both_stop_the_command()
         prompts.confirm()
 
 
+@pytest.mark.parametrize(
+    ("answer", "goes_ahead"),
+    [("yes", True), (" yes ", True), ("y", False), ("YES", False), ("no", False), ("", False)],
+)
+def test_only_the_word_yes_goes_ahead(
+    monkeypatch: pytest.MonkeyPatch, answer: str, goes_ahead: bool
+) -> None:
+    monkeypatch.setattr(prompts, "interactive", lambda: True)
+    assert prompts.confirm(lambda _: answer) is goes_ahead
+
+
+def test_a_closed_input_at_the_question_is_not_a_yes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(prompts, "interactive", lambda: True)
+
+    def closed(_: str) -> str:
+        raise EOFError
+
+    assert prompts.confirm(closed) is False
+
+
 def test_a_flag_that_is_not_valid_is_named() -> None:
     with pytest.raises(CloudError, match="--email 'nope' is not valid"):
         prompts.ask("Email", "--email", prompts.EMAIL, "an email address", given="nope")

@@ -99,6 +99,8 @@ known-first-party = [
   "fake_jev",
   "deploy_dashboard",
   "ci_changes",
+  "ci_shards",
+  "ci_shard_plugin",
   "deploy_support",
   "jev_harness",
   "tf_text",

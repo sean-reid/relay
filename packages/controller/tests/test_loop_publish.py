@@ -12,15 +12,18 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fake_github import Reply
+from idle_support import Exit
 from loop_support import Shop
 from slice_support import OWNER, scripted
 
 import relay_publish.publish as publish_module
 from relay_controller.autopublish import AUTOMATIC
 from relay_controller.control import Wishes
+from relay_controller.idling import IDLE
 from relay_controller.local import carry
 from relay_domain.control import Wanted
 from relay_domain.events import ActorKind
+from relay_domain.lifecycle import Why
 from relay_domain.publishing import PublishRequest
 from relay_domain.states import RunState
 from relay_publish.github_app import AppSession, GitHubApp
@@ -298,32 +301,142 @@ def lookups(shop: Shop) -> int:
     return sum(seen.path.endswith("/installation") for seen in shop.github.requests)
 
 
+Step = tuple[Callable[[], bool], Callable[[], None]]
+
+
+def cycle_of(shop: Shop) -> int:
+    beat = shop.root / "loop" / "heartbeat.json"
+    return int(json.loads(beat.read_text())["cycle"]) if beat.exists() else 0
+
+
+def running(shop: Shop, *steps: Step, cycles: int = 150) -> None:
+    """One loop that is never restarted: each step's action runs once its condition holds.
+    A step that never comes fails after `cycles` cycles."""
+    pending = list(steps)
+    (shop.root / "loop" / "heartbeat.json").unlink(missing_ok=True)
+
+    def stop() -> bool:
+        while pending and pending[0][0]():
+            pending.pop(0)[1]()
+        return not pending or cycle_of(shop) > cycles
+
+    assert shop.loop(stop=stop, once=False) == 0
+    assert not pending, f"{len(pending)} steps did not come within {cycles} cycles"
+
+
+def three_cycles_on(shop: Shop) -> tuple[Callable[[], None], Callable[[], bool]]:
+    """A marker to call when time is moved, and a condition that holds three cycles after it."""
+    mark = [0]
+
+    def set_mark() -> None:
+        mark[0] = cycle_of(shop)
+
+    return set_mark, lambda: cycle_of(shop) >= mark[0] + 3
+
+
 def test_a_publish_that_cannot_heal_is_tried_hourly_and_told_of_once(shop: Shop) -> None:
     stuck = shop.submit("stuck")
     shop.github.installed.clear()
-    shop.until(failed(shop, stuck, 1))
-    assert request_of(shop, stuck).problem is not None
-    assert [(n.run_id, n.count) for n in shop.heard.notices] == [(stuck, 1)]
-    held = state_file(shop)["runs"][stuck]["publish"]
-    assert held["stuck"] is True
-    assert datetime.fromisoformat(held["not_before"]) - shop.wall() == timedelta(hours=1)
+    others: list[str] = []
+    steps: list[Step] = []
 
-    other = shop.submit("other")
-    shop.until(failed(shop, other, 1))
-    assert failures(shop, other) == 1
-    shop.wall.jump(timedelta(minutes=59))
-    shop.cycles(3)
-    assert (failures(shop, stuck), lookups(shop)) == (1, 2)
+    def told_once() -> None:
+        assert request_of(shop, stuck).problem is not None
+        assert [(n.run_id, n.count) for n in shop.heard.notices] == [(stuck, 1)]
+        held = state_file(shop)["runs"][stuck]["publish"]
+        assert held["stuck"] is True
+        assert datetime.fromisoformat(held["not_before"]) - shop.wall() == timedelta(hours=1)
+        others.append(shop.submit("other"))
 
-    for attempt in (2, 3, 4):
+    steps.append((failed(shop, stuck, 1), told_once))
+    mark, later = three_cycles_on(shop)
+
+    def other_failed() -> None:
+        assert failures(shop, others[0]) == 1
+        held = state_file(shop)["runs"][stuck]["publish"]
+        wait = datetime.fromisoformat(held["not_before"]) - shop.wall()
+        shop.wall.jump(wait - timedelta(minutes=1))
+        mark()
+
+    def not_yet() -> None:
+        assert (failures(shop, stuck), lookups(shop)) == (1, 2)
         shop.wall.jump(timedelta(hours=1, minutes=1))
-        shop.until(failed(shop, stuck, attempt), limit=3)
+
+    steps.append((lambda: bool(others) and failed(shop, others[0], 1)(), other_failed))
+    steps.append((later, not_yet))
+    for attempt in (2, 3):
+
+        def hourly() -> None:
+            assert [n.run_id for n in shop.heard.notices].count(stuck) == 1
+            shop.wall.jump(timedelta(hours=1, minutes=1))
+
+        steps.append((failed(shop, stuck, attempt), hourly))
+
+    def heal() -> None:
+        assert [n.run_id for n in shop.heard.notices].count(stuck) == 1
+        assert lookups(shop) == failures(shop, stuck) + failures(shop, others[0])
+        shop.github.installed.add("OWNER/REPO")
+        shop.wall.jump(timedelta(hours=1, minutes=1))
+
+    steps.append((failed(shop, stuck, 4), heal))
+    steps.append((lambda: done(shop, stuck, others[0])(), lambda: None))
+    running(shop, *steps)
     assert [n.run_id for n in shop.heard.notices].count(stuck) == 1
-    assert lookups(shop) == failures(shop, stuck) + failures(shop, other)
+
+
+def test_a_wait_that_is_not_stuck_survives_a_restart(shop: Shop) -> None:
+    run = shop.submit("unknown")
+    _refuse_pushes(shop, "error: the hook could not reach its database")
+    shop.until(failed(shop, run, 1))
+    held = state_file(shop)["runs"][run]["publish"]
+    assert held["stuck"] is False
+    seen = lookups(shop)
+    for _ in range(3):
+        shop.wall.jump(timedelta(seconds=5))
+        shop.loop()
+    assert (failures(shop, run), lookups(shop)) == (1, seen)
+    assert state_file(shop)["runs"][run]["publish"]["not_before"] == held["not_before"]
+
+
+def test_a_machine_with_one_stuck_run_tries_it_once_and_parks(shop: Shop) -> None:
+    stuck = shop.submit("stuck")
+    shop.github.installed.clear()
+    shop.until(failed(shop, stuck, 1))
+    seen = lookups(shop)
+    exit_ = Exit(shop)
+    assert exit_.loop() == IDLE
+    assert (failures(shop, stuck), lookups(shop)) == (2, seen + 1)
+    (left,) = exit_.left
+    held = state_file(shop)["runs"][stuck]["publish"]
+    assert left.wake_at == datetime.fromisoformat(held["not_before"])
+    assert [(each.run_id, each.why) for each in left.parked] == [(stuck, Why.BACKOFF)]
+    assert [n.run_id for n in shop.heard.notices] == [stuck]
+
+
+def test_a_stuck_publish_is_tried_at_once_after_a_restart_and_the_owner_is_not_told_again(
+    shop: Shop,
+) -> None:
+    stuck = shop.submit("stuck")
+    shop.github.installed.clear()
+    shop.until(failed(shop, stuck, 1))
+    held = state_file(shop)["runs"][stuck]["publish"]
+    assert (held["count"], held["stuck"]) == (1, True)
+    assert datetime.fromisoformat(held["not_before"]) - shop.wall() == timedelta(hours=1)
+    assert [n.run_id for n in shop.heard.notices] == [stuck]
+
+    shop.wall.jump(timedelta(minutes=5))
+    shop.loop()
+    held = state_file(shop)["runs"][stuck]["publish"]
+    assert (held["count"], held["stuck"]) == (2, True)
+    assert datetime.fromisoformat(held["not_before"]) - shop.wall() == timedelta(hours=1)
+    assert [n.run_id for n in shop.heard.notices] == [stuck]
 
     shop.github.installed.add("OWNER/REPO")
-    shop.wall.jump(timedelta(hours=1, minutes=1))
-    shop.until(done(shop, stuck, other), limit=6)
+    shop.wall.jump(timedelta(minutes=5))
+    shop.loop()
+    assert done(shop, stuck)()
+    assert [n.run_id for n in shop.heard.notices] == [stuck]
+    assert state_file(shop)["runs"] == {}
 
 
 TOO_LONG = Reply(
@@ -446,23 +559,29 @@ def test_a_push_github_refuses_for_good_is_told_once_and_tried_hourly(shop: Shop
         "error: GH013: Repository rule violations found for refs/heads/x.\n"
         "- GITHUB PUSH PROTECTION\n- Push cannot contain secrets",
     )
-    shop.until(failed(shop, run, 1))
-    problem = request_of(shop, run).problem
-    assert problem is not None
-    assert problem.startswith("GitHub's push protection found a secret")
-    assert "GH013" not in problem
-    held = state_file(shop)["runs"][run]["publish"]
-    assert held["stuck"] is True
-    assert [(n.run_id, n.count) for n in shop.heard.notices] == [(run, 1)]
-    assert shop.pushed(run) is None
+    mark, later = three_cycles_on(shop)
+    seen: list[int] = []
 
-    seen = lookups(shop)
-    shop.wall.jump(timedelta(minutes=50))
-    shop.cycles(3)
-    assert (failures(shop, run), lookups(shop)) == (1, seen)
+    def first() -> None:
+        problem = request_of(shop, run).problem
+        assert problem is not None
+        assert problem.startswith("GitHub's push protection found a secret")
+        assert "GH013" not in problem
+        held = state_file(shop)["runs"][run]["publish"]
+        assert held["stuck"] is True
+        assert [(n.run_id, n.count) for n in shop.heard.notices] == [(run, 1)]
+        assert shop.pushed(run) is None
+        seen.append(lookups(shop))
+        shop.wall.jump(timedelta(minutes=50))
+        mark()
 
-    shop.wall.jump(timedelta(minutes=20))
-    shop.until(failed(shop, run, 2), limit=3)
+    def waited() -> None:
+        assert (failures(shop, run), lookups(shop)) == (1, seen[0])
+        shop.wall.jump(timedelta(minutes=20))
+
+    running(
+        shop, (failed(shop, run, 1), first), (later, waited), (failed(shop, run, 2), lambda: None)
+    )
     assert [n.run_id for n in shop.heard.notices] == [run]
 
 
@@ -484,5 +603,6 @@ def test_the_owner_can_fix_the_cause_and_the_run_publishes(shop: Shop) -> None:
     assert state_file(shop)["runs"][run]["publish"]["stuck"] is True
     (shop.remote / "hooks" / "pre-receive").unlink()
     shop.wall.jump(timedelta(hours=1, minutes=1))
-    shop.until(done(shop, run), limit=4)
+    shop.loop()
+    assert done(shop, run)()
     assert shop.pulls(run)

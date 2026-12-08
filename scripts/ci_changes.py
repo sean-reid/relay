@@ -35,6 +35,7 @@ PREFIXES = {
         "scripts/package-api.sh",
         "scripts/package-broker.sh",
         "scripts/deploy_dashboard.py",
+        "scripts/ci_cloud_tests.py",
         "uv.lock",
         ".python-version",
     ),

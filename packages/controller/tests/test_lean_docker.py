@@ -52,11 +52,22 @@ CHANGED = [(P, ""), (F, "statement: changed"), (P, ""), (P, "")]
 NOT_THEOREM = [(P, ""), (F, "kind: not a theorem"), (P, ""), (P, "")]
 ADDED_AXIOM = [
     (P, ""),
-    (F, "declarations: changed"),
+    (
+        F,
+        "declarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
+    ),
     (F, "axioms: other"),
     (F, "kernel: rejected"),
 ]
-ABSENT = [(P, ""), (F, "kind: not a theorem\ndeclarations: changed"), (P, ""), (P, "")]
+ABSENT = [
+    (P, ""),
+    (
+        F,
+        "kind: not a theorem\ndeclarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
+    ),
+    (P, ""),
+    (P, ""),
+]
 
 
 @pytest.mark.parametrize(
@@ -81,7 +92,15 @@ ABSENT = [(P, ""), (F, "kind: not a theorem\ndeclarations: changed"), (P, ""), (
         ("private_theorem", ABSENT),
         (
             "prelude_redefined",
-            [(P, ""), (F, "statement: changed\ndeclarations: changed"), (P, ""), (P, "")],
+            [
+                (P, ""),
+                (
+                    F,
+                    "statement: changed\ndeclarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
+                ),
+                (P, ""),
+                (P, ""),
+            ],
         ),
         ("skip_kernel", [(P, ""), (P, ""), (P, ""), (F, "kernel: rejected")]),
         ("write_outside_output", CHANGED),
