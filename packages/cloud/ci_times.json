@@ -29,7 +29,7 @@
    "test_finish_refusals.py": 208,
    "test_module_command.py": 484,
    "test_module_resume.py": 660,
-   "test_platform_plan.py": 366,
+   "test_platform_moves.py": 700,
    "test_relay_inputs.py": 216,
    "test_stack_owner.py": 10,
    "test_status.py": 558,
@@ -64,7 +64,6 @@
  "newer": {
   "tofu": "1.13.10",
   "seconds": {
-   "test_platform_plan.py": 221,
    "test_up_apply_failures.py": 252,
    "test_up_cut_short.py": 265,
    "test_up_signals.py": 256,
