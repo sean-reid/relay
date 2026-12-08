@@ -313,7 +313,8 @@ class Terminal:
         self.output = ""
         main = released.main if released else MAIN
         self.process = subprocess.Popen(
-            argv or [sys.executable, str(main), sandbox.endpoint, stop_after or "-", command, *args],
+            argv
+            or [sys.executable, str(main), sandbox.endpoint, stop_after or "-", command, *args],
             stdin=slave,
             stdout=slave,
             stderr=slave,
