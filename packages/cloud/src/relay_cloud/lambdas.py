@@ -38,6 +38,7 @@ class MoveFailedError(CloudError):
 class Served:
     version: str
     sha: str
+    revision: str = ""
 
 
 def package_sha(path: Path) -> str:
@@ -51,14 +52,38 @@ def package_sha(path: Path) -> str:
 
 def served(lam: Any, function: str) -> Served:
     try:
-        version = str(lam.get_alias(FunctionName=function, Name=ALIAS)["FunctionVersion"])
+        alias = lam.get_alias(FunctionName=function, Name=ALIAS)
         config = lam.get_function_configuration(FunctionName=function, Qualifier=ALIAS)
-        return Served(version, str(config["CodeSha256"]))
+        return Served(
+            str(alias["FunctionVersion"]),
+            str(config["CodeSha256"]),
+            str(alias.get("RevisionId", "")),
+        )
     except (ClientError, BotoCoreError, KeyError):
         raise CloudError(
             f"I couldn't read which version of {function} its live alias serves. Run "
             "`uv run relay-cloud update` again to look again."
         ) from None
+
+
+def served_or_none(lam: Any, function: str) -> Served | None:
+    """What the live alias serves, None when the function or the alias is not there yet, as an
+    install that was cut short leaves it."""
+    try:
+        return served(lam, function)
+    except CloudError:
+        pass
+    try:
+        lam.get_alias(FunctionName=function, Name=ALIAS)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
+            return None
+    except BotoCoreError:
+        pass
+    raise CloudError(
+        f"I couldn't read which version of {function} its live alias serves. Run "
+        "`uv run relay-cloud update` again to look again."
+    )
 
 
 @contextmanager
@@ -128,10 +153,13 @@ def _where(lam: Any, function: str) -> str:
         return "serves a version I couldn't read"
 
 
-def back(connection: Connection, function: str, version: str) -> None:
+def back(connection: Connection, function: str, version: str, revision: str | None = None) -> None:
+    """Moves the live alias to `version`, and only if it is still the revision this run left it
+    at, so another deploy's alias is not overwritten."""
+    named = {"RevisionId": revision} if revision else {}
     try:
         connection.client("lambda").update_alias(
-            FunctionName=function, Name=ALIAS, FunctionVersion=version
+            FunctionName=function, Name=ALIAS, FunctionVersion=version, **named
         )
     except (ClientError, BotoCoreError) as error:
         code = (
@@ -139,11 +167,21 @@ def back(connection: Connection, function: str, version: str) -> None:
             if isinstance(error, ClientError)
             else type(error).__name__
         )
+        if code == "PreconditionFailedException":
+            raise CloudError(
+                f"{function}'s live alias was moved by something else after I moved it, so I "
+                f"left it where it is. Look at it with: aws lambda get-alias --function-name "
+                f"{function} --name {ALIAS}"
+            ) from None
         raise CloudError(
             f"I couldn't move {function} back to version {version} ({code}). Move it yourself "
             f"with: aws lambda update-alias --function-name {function} --name {ALIAS} "
             f"--function-version {version}"
         ) from None
+
+
+def _raced(error: Exception) -> bool:
+    return "PreconditionFailed" in f"{type(error).__name__} {error}"
 
 
 def move(
@@ -154,21 +192,25 @@ def move(
     *,
     url: str | None,
     check: Check | None,
-    description: str | None = None,
-) -> str:
+) -> Served:
     """Puts the package on the function, or with no package publishes its current code and
-    settings again, and returns the version its alias serves now. A failed probe or check leaves
-    the alias where it was and raises MoveFailedError."""
+    settings again, and returns what its alias serves now. A failed probe or check leaves the
+    alias where it was and raises MoveFailedError."""
     lam = connection.client("lambda")
     before = served(lam, function)
     expect = republish.require_sound(connection, function) if package is None else None
     with deploy_script(root) as script:
         try:
             zipped = script.check_zip(package) if package else None
-            script.deploy(
-                lam, function, ALIAS, zipped, url, expect_sha=expect, description=description
-            )
+            script.deploy(lam, function, ALIAS, zipped, url, expect_sha=expect)
         except Exception as error:
+            if _raced(error):
+                raise MoveFailedError(
+                    f"The live alias of {function} was changed by something else while I was "
+                    "moving it. Another update, or a deploy, may be running. I left the alias as "
+                    "it is. Wait for the other one to finish, then run "
+                    "`uv run relay-cloud update` again."
+                ) from None
             raise MoveFailedError(
                 f"{function} did not take the new package: {getattr(error, 'args', [''])[0]}. "
                 f"It {_where(lam, function)}; it served version {before.version} before."
@@ -176,9 +218,9 @@ def move(
     now = served(lam, function)
     problem = check() if check else None
     if problem is None:
-        return now.version
+        return now
     try:
-        back(connection, function, before.version)
+        back(connection, function, before.version, now.revision)
     except CloudError as error:
         raise MoveFailedError(
             f"{function} took the new package, version {now.version}, and then failed its "

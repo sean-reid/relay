@@ -11,7 +11,10 @@ from relay_cloud.plans import Plan
 from relay_cloud.release import REPOSITORY
 from relay_cloud.survey import Function, Site, Survey
 
-TOKEN_CHECK = "I then ask it about a run that does not exist, which it must refuse, and which proves it reads the store."
+TOKEN_CHECK = (
+    "I then invoke it for a run that does not exist. It must answer that there is no such run, "
+    "which shows that it starts and reads the table. That is all the check proves."
+)
 SETTLED_CHECK = "I then check that it is active and that its update went through."
 API_CHECK = "I then request /health, which must answer 200 with a version."
 BACK = " If it fails, I move the live alias back."
@@ -32,7 +35,8 @@ class Facts:
     plan: Plan
     survey: Survey
     sizes: Mapping[str, int]
-    cache_cleared: bool = True
+    backwards: tuple[tuple[str, str], ...] = ()
+    unknown: tuple[str, ...] = ()
 
 
 def short(sha: str) -> str:
@@ -75,10 +79,7 @@ def _function(item: Function, facts: Facts) -> str:
     part = item.part
     where = f"{part.label} {item.name}"
     if item.current:
-        what = (
-            "publish the code it already runs again, with this commit written on the version "
-            "and its current settings, and move its live alias to it."
-        )
+        what = "publish its current settings as a new version and move its live alias to it."
     else:
         size = megabytes(facts.sizes[part.package])
         what = (
@@ -104,23 +105,30 @@ def _dashboard(facts: Facts) -> str:
     return f"Dashboard: {' and '.join(did)}, then clear its cache."
 
 
+def _worker_step(facts: Facts) -> str | None:
+    machine = facts.survey.machine
+    if machine.next_start == facts.head:
+        return None
+    return (
+        f"Worker release: set {worker_release.PARAMETER} to {facts.head[:12]}, just before the "
+        f"API moves. It is {(machine.next_start or 'not set')[:12]} now. If the API fails, I "
+        "put it back."
+    )
+
+
 def changes(facts: Facts) -> list[str]:
     """The numbered changes, in the order they are made."""
     found: list[str] = []
     if not facts.plan.empty:
         found += _infrastructure(facts)
     for item in facts.survey.functions:
+        if item.part.resource == "api" and (step := _worker_step(facts)):
+            found.append(step)
         if item.moves:
             found.append(_function(item, facts))
     if facts.survey.site.behind:
         found.append(_dashboard(facts))
-    machine = facts.survey.machine
-    if machine.next_start != facts.head:
-        found.append(
-            f"Worker release: set {worker_release.PARAMETER} to {facts.head[:12]}. It is "
-            f"{(machine.next_start or 'not set')[:12]} now."
-        )
-    if machine.recorded != facts.head:
+    if facts.survey.machine.recorded != facts.head:
         found.append(
             f"Settings: record release {facts.head[:12]} in the state bucket's settings file."
         )
@@ -145,6 +153,23 @@ def _installed_line(facts: Facts) -> str:
     return f"The worker's release is {(facts.installed or 'not set')[:12]} now."
 
 
+def _backwards(facts: Facts) -> list[str]:
+    lines = []
+    if facts.backwards:
+        went = ", ".join(f"the {name} from {commit[:12]}" for name, commit in facts.backwards)
+        lines.append(
+            f"I am going back, because you passed --allow-older: {went}, to {facts.head[:12]}. "
+            "Older code may not read what newer code wrote."
+        )
+    if facts.unknown:
+        lines.append(
+            f"I can't tell which commit the {' and the '.join(facts.unknown)} run, since their "
+            f"code is not one I recorded, so I can't tell whether {facts.head[:12]} is older. "
+            "They move to it."
+        )
+    return lines
+
+
 def render(facts: Facts) -> str:
     who = facts.profile or "the default credentials"
     head = facts.head[:12]
@@ -155,15 +180,16 @@ def render(facts: Facts) -> str:
         f"I will bring this install to commit {head} of github.com/{REPOSITORY} main. Every part "
         "moves to that one commit, and there is no option to leave one behind.",
         _installed_line(facts),
+        *_backwards(facts),
         "",
         "I will make these changes, in this order:",
         *_numbered(changes(facts)),
         "",
         "The token function and the lifecycle function read the manifest of a run, so they "
         "move before the API, which is the only way a manifest gets in. The notify function "
-        "runs the API's package and goes with them. The dashboard follows. The worker's release "
-        "goes last, so the machine never starts on a release that is newer than the functions "
-        "it talks to.",
+        "runs the API's package and goes with them. The worker's release is set just before the "
+        "API moves, so a run submitted to the new API cannot start the worker on the old "
+        "release. The dashboard goes last.",
         "",
         "I will not start, stop or replace the worker machine. It takes the new release the "
         "next time it starts, and a run in progress is not touched. The provider key, the "
@@ -184,8 +210,6 @@ def _function_line(item: Function, head: str) -> str:
         return f"{where}: BEHIND. It serves {served}, which is not this commit's package."
     if item.settings_pending:
         return f"{where}: BEHIND. {served}, but its settings changed and its live alias still serves the old ones."
-    if item.unrecorded:
-        return f"{where}: BEHIND. {served}, but its version does not say which commit it was made from."
     if item.problem is not None:
         return f"{where}: FAILING. {served}, this commit's package, but {item.problem}."
     return f"{where}: {served}, this commit's package."

@@ -348,7 +348,13 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         republish.require_sound(connection, extra.outputs["api_function_name"]["value"])
     late = (
         commits.late_in_state(
-            connection, platform_state, {API: package, BROKER: broker}, chosen.head
+            connection,
+            run.bucket,
+            run.account,
+            platform_state,
+            {API: package, BROKER: broker},
+            chosen.head,
+            left,
         )
         if platform_state is not None
         else []
@@ -424,6 +430,15 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         _settle_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")
     _recheck(run)
+    if not only_dashboard:
+        commits.add(
+            connection,
+            run.bucket,
+            run.account,
+            commits.package_hashes({API: package, BROKER: broker}, chosen.head),
+            root=root,
+            env=plain,
+        )
     outputs = (
         extra.outputs
         if only_dashboard and extra
@@ -437,12 +452,6 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     except CloudError as error:
         unpublished = error
     _stop(run, "published")
-    if not has_state:
-        noted = commits.record_after_install(
-            connection, s3, run.bucket, run.account, {API: package, BROKER: broker}, chosen.head
-        )
-        if noted:
-            say(noted)
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)

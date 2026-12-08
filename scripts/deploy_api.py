@@ -1,7 +1,7 @@
 """Publish the API to its Lambda function and move the live alias to it.
 
     uv run python scripts/deploy_api.py --zip dist/relay-api.zip --function NAME
-        [--alias live] [--check-url URL] [--description TEXT] [--dry-run]
+        [--alias live] [--check-url URL] [--dry-run]
     uv run python scripts/deploy_api.py --republish --function NAME [--check-url URL]
 
 --zip uploads the package, waits for the update, publishes a version, and moves the alias to it.
@@ -165,7 +165,6 @@ def publish(
     wait: float,
     poll: float,
     expect_sha: str | None = None,
-    description: str | None = None,
 ) -> str:
     if zip_bytes is None:
         sha = wait_updated(client, function, wait, poll)["CodeSha256"]
@@ -177,8 +176,7 @@ def publish(
         sha = client.update_function_code(FunctionName=function, ZipFile=zip_bytes)["CodeSha256"]
         print(f"uploaded {len(zip_bytes)} bytes")
         wait_updated(client, function, wait, poll)
-    named = {"Description": description} if description else {}
-    version = str(client.publish_version(FunctionName=function, CodeSha256=sha, **named)["Version"])
+    version = str(client.publish_version(FunctionName=function, CodeSha256=sha)["Version"])
     print(f"published version {version}")
     return version
 
@@ -192,14 +190,13 @@ def deploy(
     wait: float = WAIT_SECONDS,
     poll: float = POLL_SECONDS,
     expect_sha: str | None = None,
-    description: str | None = None,
 ) -> str:
     live = client.get_alias(FunctionName=function, Name=alias)
     before = str(live["FunctionVersion"])
     print(f"{alias} is at version {before}")
     if zip_bytes is not None:
         require_handler(client, function, zip_bytes)
-    version = publish(client, function, zip_bytes, wait, poll, expect_sha, description)
+    version = publish(client, function, zip_bytes, wait, poll, expect_sha)
     try:
         revision = move_alias(client, function, alias, version, live.get("RevisionId"))
     except Exception as error:
@@ -235,7 +232,6 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--alias", default="live")
     parser.add_argument("--check-url", help="the API health URL, requested after the move")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
-    parser.add_argument("--description", help="the description the published version carries")
     return parser.parse_args(argv)
 
 
@@ -256,9 +252,7 @@ def run(args: argparse.Namespace) -> int:
         print("dry run, nothing changed")
         return 0
     try:
-        print(
-            deploy(client, args.function, args.alias, zip_bytes, url, description=args.description)
-        )
+        print(deploy(client, args.function, args.alias, zip_bytes, url))
     except DeployError as error:
         print(error, file=sys.stderr)
         return 1

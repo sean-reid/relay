@@ -1,29 +1,31 @@
-"""The commit each Lambda function was made from, kept in the description of its published
-version, which is written when `update` publishes it and read without building anything.
+"""The commit each Lambda package was built from, kept in `settings/commits.json` in the state
+bucket as a map from a package's CodeSha256 to the commit.
 
-The description belongs to one version, so it can never claim more than was published: a deploy
-that sets none leaves the live version with no record, which reads as an unknown commit. OpenTofu
-does not track a version's description, so a record changes no plan.
+The hash names the code, so an entry can never claim more than was built: code that came from
+somewhere else, such as a CI deploy, is not in the file and reads as an unknown commit. `up` and
+`update` add their two packages before they deploy them. Nothing is published to make a record. A
+missing or damaged file reads as no records at all, never as an error.
 """
 
+import json
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_cloud import lambdas, republish, settings
+from relay_cloud import ancestry, lambdas
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory, parse
 from relay_cloud.parts import FUNCTIONS, Part
 
-RECORD = re.compile(r"^relay ([0-9a-f]{40})$")
-
-
-def label(commit: str) -> str:
-    return f"relay {commit}"
+KEY = "settings/commits.json"
+KEEP = 50
+SHA = re.compile(r"^[0-9a-f]{40}$")
+CONFLICTS = ("PreconditionFailed", "ConditionalRequestConflict", "412", "409")
 
 
 def function_names(inventory: Inventory) -> dict[str, str]:
@@ -36,94 +38,188 @@ def function_names(inventory: Inventory) -> dict[str, str]:
     return found
 
 
-def recorded(connection: Connection, names: Mapping[str, str]) -> dict[str, str | None]:
-    """The commit recorded on the version each function's live alias serves, by the same keys as
-    `names` (the part's resource: broker, lifecycle, notify, api). None where the version has
-    no record."""
+def _read(s3: Any, bucket: str, account: str) -> tuple[list[dict[str, str]], str | None]:
+    """The entries, oldest first, and the file's ETag. A file that is missing, damaged or not
+    readable gives no entries."""
+    try:
+        reply = s3.get_object(Bucket=bucket, Key=KEY, ExpectedBucketOwner=account)
+        etag = str(reply.get("ETag") or "") or None
+        document = json.loads(reply["Body"].read())
+    except (ClientError, BotoCoreError, ValueError, KeyError):
+        return [], None
+    entries = document.get("entries") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        return [], etag
+    good = [
+        {"sha": str(e["sha"]), "commit": str(e["commit"]), "at": str(e.get("at", ""))}
+        for e in entries
+        if isinstance(e, dict) and isinstance(e.get("sha"), str) and SHA.match(str(e.get("commit")))
+    ]
+    return good, etag
+
+
+def load(connection: Connection, bucket: str, account: str) -> dict[str, str]:
+    """CodeSha256 to commit, for every package that was recorded."""
+    entries, _ = _read(connection.client("s3"), bucket, account)
+    return {e["sha"]: e["commit"] for e in entries}
+
+
+def _newer(root: Path, env: Mapping[str, str], held: str, new: str) -> bool:
+    """Whether `new` is a descendant of `held`, which is all this checkout can tell."""
+    return ancestry.relation(root, env, held, new) == ancestry.NEWER
+
+
+def _merge(
+    entries: list[dict[str, str]],
+    built: Mapping[str, str],
+    live: set[str],
+    newer: Any,
+    now: datetime,
+) -> list[dict[str, str]]:
+    kept = {e["sha"]: e for e in entries}
+    for sha, commit in built.items():
+        held = kept.get(sha)
+        if held is not None and (held["commit"] == commit or not newer(held["commit"], commit)):
+            continue
+        kept.pop(sha, None)
+        kept[sha] = {"sha": sha, "commit": commit, "at": f"{now:%Y-%m-%dT%H:%M:%SZ}"}
+    ordered = list(kept.values())
+    while len(ordered) > KEEP:
+        drop = next((e for e in ordered if e["sha"] not in live and e["sha"] not in built), None)
+        if drop is None:
+            break
+        ordered.remove(drop)
+    return ordered
+
+
+def add(
+    connection: Connection,
+    bucket: str,
+    account: str,
+    built: Mapping[str, str],
+    *,
+    root: Path,
+    env: Mapping[str, str],
+    live: set[str] | None = None,
+) -> None:
+    """Records that these packages (CodeSha256 to commit) were built from these commits. The write
+    is conditional on the file's ETag and tried once more after a conflict. An entry for the same
+    code keeps the newer commit this checkout can tell. The file keeps its last 50 entries and
+    never drops a package that `live` names or that is being added."""
+    s3 = connection.client("s3")
+    for attempt in range(2):
+        entries, etag = _read(s3, bucket, account)
+        merged = _merge(
+            entries,
+            built,
+            live or set(),
+            lambda held, new: _newer(root, env, held, new),
+            datetime.now(UTC),
+        )
+        if merged == entries:
+            return
+        body = json.dumps({"format": 1, "entries": merged}, indent=2).encode() + b"\n"
+        options: dict[str, Any] = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
+        try:
+            s3.put_object(
+                Bucket=bucket,
+                Key=KEY,
+                Body=body,
+                ContentType="application/json",
+                ExpectedBucketOwner=account,
+                **options,
+            )
+        except ClientError as error:
+            if attempt == 0 and error.response.get("Error", {}).get("Code") in CONFLICTS:
+                continue
+            raise _failed(bucket) from None
+        except BotoCoreError:
+            raise _failed(bucket) from None
+        return
+
+
+def _failed(bucket: str) -> CloudError:
+    return CloudError(
+        f"I couldn't write {KEY} to {bucket}, where I note which commit each package was built "
+        "from. I changed nothing else. Run the command again."
+    )
+
+
+def recorded(
+    connection: Connection, bucket: str, account: str, names: Mapping[str, str]
+) -> dict[str, str | None]:
+    """The commit each function's live code was built from, by the same keys as `names` (the
+    part's resource: broker, lifecycle, notify, api). None where the code is not in the file, and
+    for a function or alias that is not there yet."""
+    known = load(connection, bucket, account)
     lam = connection.client("lambda")
     found: dict[str, str | None] = {}
     for key, function in names.items():
-        try:
-            version = lam.get_alias(FunctionName=function, Name=republish.ALIAS)["FunctionVersion"]
-            text = lam.get_function_configuration(FunctionName=function, Qualifier=version)
-        except (ClientError, BotoCoreError, KeyError):
-            raise CloudError(
-                f"I couldn't read which commit {function} was made from. I changed nothing. Run "
-                "the command again to look again."
-            ) from None
-        match = RECORD.match(str(text.get("Description") or ""))
-        found[key] = match.group(1) if match else None
+        served = lambdas.served_or_none(lam, function)
+        found[key] = known.get(served.sha) if served else None
     return found
 
 
 def is_current(served_sha: str, built_sha: str, record: str | None, head: str) -> bool:
-    """Whether a function runs this checkout's commit: its code is this build's, or its version
-    says it was made from this commit, which holds when another machine built the same commit
+    """Whether a function runs this checkout's commit: its code is this build's, or the file says
+    that code was built from this commit, which holds when another machine built the same commit
     into other bytes."""
     return served_sha == built_sha or record == head
 
 
+def unfinished(connection: Connection, names: Mapping[str, str]) -> list[str]:
+    """The functions that are in the state but have no live alias yet, as an install that was
+    cut short leaves them."""
+    lam = connection.client("lambda")
+    return [name for name in names.values() if lambdas.served_or_none(lam, name) is None]
+
+
 def behind(
     connection: Connection,
+    bucket: str,
+    account: str,
     names: Mapping[str, str],
     packages: Mapping[str, Path],
     head: str,
 ) -> list[Part]:
-    """The functions that exist and run another commit than this checkout's, in update's order."""
-    records = recorded(connection, names)
+    """The functions that are there and run another commit than this checkout's, in update's order."""
+    records = recorded(connection, bucket, account, names)
     lam = connection.client("lambda")
     late = []
     for part in FUNCTIONS:
         if part.resource not in names:
             continue
-        served = lambdas.served(lam, names[part.resource])
+        served = lambdas.served_or_none(lam, names[part.resource])
+        if served is None:
+            continue
         built = lambdas.package_sha(packages[part.package])
         if not is_current(served.sha, built, records[part.resource], head):
             late.append(part)
     return late
 
 
-def record_built(
+def late_in_state(
     connection: Connection,
-    names: Mapping[str, str],
+    bucket: str,
+    account: str,
+    state: str,
     packages: Mapping[str, Path],
     head: str,
-) -> list[str]:
-    """Writes the record for each function whose live code is exactly this build's and that has
-    none, by publishing that code again with the description and moving the alias to it. It is the
-    same code, so nothing is checked. A function with settings not yet live is left alone, since
-    publishing would put them live. Returns the functions it recorded."""
-    records = recorded(connection, names)
-    lam = connection.client("lambda")
-    done = []
-    for part in FUNCTIONS:
-        function = names.get(part.resource)
-        if function is None or records[part.resource] == head:
-            continue
-        served = lambdas.served(lam, function)
-        if served.sha != lambdas.package_sha(packages[part.package]):
-            continue
-        if republish.pending(connection, function):
-            continue
-        try:
-            version = lam.publish_version(
-                FunctionName=function, CodeSha256=served.sha, Description=label(head)
-            )["Version"]
-            lam.update_alias(FunctionName=function, Name=republish.ALIAS, FunctionVersion=version)
-        except (ClientError, BotoCoreError):
-            raise CloudError(
-                f"I couldn't record the commit on {function}. Nothing else is wrong with it. "
-                "Run `uv run relay-cloud update` to record it."
-            ) from None
-        done.append(function)
-    return done
-
-
-def late_in_state(
-    connection: Connection, state: str, packages: Mapping[str, Path], head: str
+    tainted: list[str],
 ) -> list[Part]:
-    """The functions an install's state holds that run another commit than this checkout's."""
-    return behind(connection, function_names(parse(state)), packages, head)
+    """The functions an install's state holds that run another commit than this checkout's. An
+    install that an earlier run left unfinished is not compared: `up` has to finish it first."""
+    if tainted:
+        return []
+    names = function_names(parse(state))
+    if unfinished(connection, names):
+        return []
+    return behind(connection, bucket, account, names, packages, head)
+
+
+def package_hashes(packages: Mapping[str, Path], head: str) -> dict[str, str]:
+    """CodeSha256 to commit for each built package."""
+    return {lambdas.package_sha(path): head for path in packages.values()}
 
 
 def _say(late: list[Part], head: str) -> str:
@@ -154,23 +250,3 @@ def refuse_adding_a_worker(late: list[Part], head: str) -> CloudError:
         "code that does not know what they know. I changed nothing. Run "
         "`uv run relay-cloud update` first, then run `uv run relay-cloud up` again."
     )
-
-
-def record_after_install(
-    connection: Connection,
-    s3: Any,
-    bucket: str,
-    account: str,
-    packages: Mapping[str, Path],
-    head: str,
-) -> str | None:
-    """Records the commit on each function `up` has just made. A failure is returned as text, since
-    the install itself is whole."""
-    state = settings.state_text(s3, bucket, account)
-    if state is None:
-        return None
-    try:
-        record_built(connection, function_names(parse(state)), packages, head)
-    except CloudError as error:
-        return str(error)
-    return None

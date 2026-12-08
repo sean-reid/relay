@@ -23,14 +23,9 @@ class Function:
     head: str = ""
 
     @property
-    def unrecorded(self) -> bool:
-        """Its code is this commit's, but its live version does not say so."""
-        return self.current and self.record != self.head
-
-    @property
     def moves(self) -> bool:
         """Whether update has to publish it again."""
-        return not self.current or self.settings_pending or self.unrecorded
+        return not self.current or self.settings_pending
 
     @property
     def behind(self) -> bool:
@@ -134,7 +129,7 @@ def read(
 ) -> Survey:
     """`check` also asks each function whether it works. The questions read and write nothing."""
     api_url = health_url(run, outputs)
-    records = commits.recorded(run.connection, names)
+    records = commits.recorded(run.connection, run.bucket, run.account, names)
     functions = tuple(
         _function(
             run,

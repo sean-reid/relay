@@ -50,3 +50,15 @@ def last_ran(connection: Connection, table: str) -> str | None:
         ) from None
     sleep = record.sleep if record is not None else None
     return sleep.release if sleep is not None else None
+
+
+def machine_state(connection: Connection, instance_id: str) -> str:
+    """The EC2 state of the worker machine: running, stopped, and the others."""
+    try:
+        found = connection.client("ec2").describe_instances(InstanceIds=[instance_id])
+        return str(found["Reservations"][0]["Instances"][0]["State"]["Name"])
+    except (ClientError, BotoCoreError, IndexError, KeyError):
+        raise CloudError(
+            f"I couldn't read whether the worker machine {instance_id} is running. I changed "
+            "nothing. Run `uv run relay-cloud update` again."
+        ) from None
