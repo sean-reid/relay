@@ -393,6 +393,7 @@ _dispatch = DomainDispatcherApplication.__call__
 REST_ACTIONS = (
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
+    ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/aliases$"), "", "CreateAlias"),
     (
         "lambda",
         "PUT",

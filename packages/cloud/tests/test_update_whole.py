@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 from github_stand_in import shared_github
 from health_stand_in import Health
 
@@ -30,6 +31,7 @@ from stand_in_world import (
     Moto,
     Released,
     Result,
+    Terminal,
     require_programs,
     run_with_yes,
     run_without_terminal,
@@ -183,6 +185,7 @@ def installed(
     new[NOTIFY] = new[API] = new[LIFECYCLE]
     ahead = tmp_path_factory.mktemp("ahead") / "relay"
     head = git(root, "rev-parse", "HEAD")
+    stand_in_server.client("ec2").stop_instances(InstanceIds=[machine_id(stand_in_server)])
     yield Installed(stand_in_server, sandbox, health, root, head, BASE, old, new, ahead)
     health.stop()
 
@@ -214,7 +217,7 @@ def refused(i: Installed, text: str, *flags: str, released: Released | None = No
 def test_the_install_runs_the_older_commits_packages(installed: Installed) -> None:
     assert release_parameter(installed.moto) == BASE
     assert installed.base != installed.head
-    assert [record(installed.moto, name) for name in ORDER] == [""] * 4
+    assert [record(installed.moto, name) for name in ORDER] == [None] * 4
     now = live(installed.moto)
     for name in ORDER:
         assert now[name]["sha"] != installed.new[name], name
@@ -267,8 +270,8 @@ def test_a_removal_in_progress_is_refused(installed: Installed) -> None:
     s3 = installed.moto.client("s3")
     s3.put_object(Bucket=STATE_BUCKET, Key="settings/removing.json", Body=b"{}")
     try:
-        done = refused(installed, "A removal of this install is half done")
-        assert "uv run relay-cloud down" in done.output
+        done = refused(installed, "A removal of this install is half done.")
+        assert "I don't update an install being removed." in done.output
     finally:
         s3.delete_object(Bucket=STATE_BUCKET, Key="settings/removing.json")
 
@@ -353,8 +356,10 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
     assert "I will not start, stop or replace the worker machine." in screen
     positions = [screen.index(f"{name}: publish") for name in ORDER]
     assert positions == sorted(positions)
-    assert screen.index("Dashboard: upload") > positions[-1]
-    assert screen.index("Worker release: set") > screen.index("Dashboard: upload")
+    assert screen.index("Worker release: set") > positions[2]
+    assert screen.index("Worker release: set") < positions[3]
+    assert screen.index("Dashboard: upload") > positions[3]
+    assert "That is all the check proves." in screen
 
 
 def test_without_a_terminal_it_changes_nothing(installed: Installed) -> None:
@@ -374,7 +379,7 @@ def settled(i: Installed, expected: dict[str, bool]) -> None:
 
 
 def machine_untouched(i: Installed, mark: int) -> None:
-    called = i.moto.calls()[mark:]
+    called = [call["action"] for call in i.moto.calls()[mark:]]
     for action in ("StartInstances", "StopInstances", "RunInstances", "TerminateInstances"):
         assert f"ec2:{action}" not in called, action
     for action in ("ModifyInstanceAttribute", "ModifyVolume", "AttachVolume", "DetachVolume"):
@@ -458,14 +463,14 @@ def test_a_full_update_moves_every_part_to_one_commit(installed: Installed) -> N
             f"Token function {TOKEN}: now serves version",
             f"Lifecycle function {LIFECYCLE}: now serves version",
             f"Notify function {NOTIFY}: now serves version",
+            f"Worker: {RELEASE} is now {installed.head[:12]}.",
             f"API {API}: now serves version",
             "Dashboard: 1 uploaded",
-            f"Worker: {RELEASE} is now {installed.head[:12]}.",
         )
     ]
     assert order == sorted(order)
     assert "BEHIND" not in out
-    assert [record(moto, name) for name in ORDER] == [f"relay {installed.head}"] * 4
+    assert [record(moto, name) for name in ORDER] == [installed.head] * 4
     assert "/health reports version test." in out
     assert f"Everything is at {installed.head[:12]}, except that the worker machine" in out
 
@@ -483,14 +488,14 @@ def test_a_run_cut_after_each_step_is_finished_by_the_next(installed: Installed)
     rewind(installed)
     moto = installed.moto
     old = dict.fromkeys(ORDER, False)
-    steps = ("infra", "broker", "lifecycle", "notify", "api", "dashboard", "worker", "settings")
+    steps = ("infra", "broker", "lifecycle", "notify", "worker", "api", "dashboard", "settings")
     for done_steps, step in enumerate(steps):
         cut = update(installed, stop=step)
         assert cut.code == 3, (step, cut.output[-3000:])
-        moved = dict(zip(ORDER, [done_steps > k for k in range(4)], strict=True))
+        moved = dict(zip(ORDER, [done_steps >= n for n in (1, 2, 3, 5)], strict=True))
         settled(installed, old | moved)
-        assert (index_page(moto) != STALE_PAGE) is (done_steps >= 5), step
-        assert (release_parameter(moto) == installed.head) is (done_steps >= 6), step
+        assert (index_page(moto) != STALE_PAGE) is (done_steps >= 6), step
+        assert (release_parameter(moto) == installed.head) is (done_steps >= 4), step
         assert (settings_file(moto)["worker_release"] == installed.head) is (done_steps >= 7), step
         assert lifecycle_topic(moto) != "arn:aws:sns:drifted", step
     done = update(installed)
@@ -503,10 +508,17 @@ WORKER_AT = "0639bc59afee0e518abecaf5c71acd3136facef4"
 REFUSED = "Extra inputs are not permitted"
 
 
-def record(moto: Moto, name: str) -> str:
-    lam = moto.client("lambda")
-    version = lam.get_alias(FunctionName=name, Name="live")["FunctionVersion"]
-    return str(lam.get_function_configuration(FunctionName=name, Qualifier=version)["Description"])
+def record(moto: Moto, name: str) -> str | None:
+    """The commit the file in the state bucket gives for the code the function's live alias
+    serves, None when the code is not in it."""
+    try:
+        body = moto.client("s3").get_object(Bucket=STATE_BUCKET, Key="settings/commits.json")[
+            "Body"
+        ]
+    except ClientError:
+        return None
+    known = {e["sha"]: e["commit"] for e in json.loads(body.read())["entries"]}
+    return known.get(live(moto)[name]["sha"])
 
 
 def validates_pull_title(package: Path, work: Path) -> str:
@@ -584,7 +596,7 @@ def test_a_mixed_install_with_a_stopped_worker_ends_at_one_commit(
     assert state["State"]["Name"] == "stopped"
     machine_untouched(installed, mark)
     for name in ORDER:
-        assert record(moto, name) == f"relay {installed.head}"
+        assert record(moto, name) == installed.head
 
 
 def test_up_does_not_say_nothing_to_change_when_the_api_runs_another_commit(
@@ -605,3 +617,57 @@ def test_up_does_not_say_nothing_to_change_when_the_api_runs_another_commit(
     again = run_with_yes(installed.sandbox, UP_ARGS)
     assert again.code == 0, again.output[-3000:]
     assert "Nothing to change" in again.output
+
+
+def test_a_running_worker_is_refused_with_nothing_written(installed: Installed) -> None:
+    rewind(installed)
+    ec2 = installed.moto.client("ec2")
+    ec2.start_instances(InstanceIds=[machine_id(installed.moto)])
+    try:
+        done = refused(installed, "is running. It runs the release it started with")
+        assert "Try again once it has stopped" in done.output
+        assert "uv run relay-cloud status" in done.output
+    finally:
+        ec2.stop_instances(InstanceIds=[machine_id(installed.moto)])
+
+
+def test_going_back_is_said_on_the_screen_when_it_is_allowed(installed: Installed) -> None:
+    rewind(installed)
+    ssm = installed.moto.client("ssm")
+    ssm.put_parameter(Name=RELEASE, Value="0" * 40, Type="String", Overwrite=True)
+    try:
+        done = update(installed, "--allow-older", answer="no")
+    finally:
+        ssm.put_parameter(Name=RELEASE, Value=installed.base, Type="String", Overwrite=True)
+    screen = done.output.replace("\r", "")
+    assert "I am going back, because you passed --allow-older: the worker release from " in screen
+    assert f"000000000000, to {installed.head[:12]}." in screen
+    assert "Older code may not read what newer code wrote." in screen
+    assert "I can't tell which commit the token function and the lifecycle" in screen
+
+
+def test_a_function_whose_code_was_not_recorded_says_so_before_the_yes(
+    installed: Installed,
+) -> None:
+    rewind(installed)
+    done = update(installed, answer="no")
+    assert "I can't tell which commit the token function and the lifecycle function" in done.output
+
+
+def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence(
+    installed: Installed,
+) -> None:
+    rewind(installed)
+    moto = installed.moto
+    lam = moto.client("lambda")
+    moto.hold("lambda:PublishVersion")
+    terminal = Terminal(installed.sandbox, ARGS, command="update")
+    terminal.wait_for("Type yes to go ahead")
+    terminal.send("yes")
+    moto.wait_held("lambda:PublishVersion")
+    lam.update_alias(FunctionName=TOKEN, Name="live", FunctionVersion=installed.old[TOKEN])
+    moto.release("lambda:PublishVersion")
+    done = terminal.finish()
+    assert done.code == 1, done.output[-3000:]
+    assert "was changed by something else while I was moving it" in done.output
+    assert release_parameter(moto) == installed.base

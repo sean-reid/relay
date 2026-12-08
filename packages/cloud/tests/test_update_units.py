@@ -4,6 +4,7 @@ ships, how a commit compares to the install's, and its screens word for word."""
 import base64
 import hashlib
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -146,15 +147,28 @@ def test_an_older_commit_is_refused_without_the_flag_and_goes_with_it(
     history: dict[str, str],
 ) -> None:
     root = Path(history["root"])
+    known = {history["c"]: ["API", "worker release"]}
     with pytest.raises(CloudError) as older:
-        update._require_forward(root, {}, history["c"], history["b"], False)
+        update._require_forward(root, {}, known, history["b"], False)
     text = str(older.value)
-    assert f"which is older than {history['c'][:12]}" in text
+    assert f"which is older than {history['c'][:12]}, which the API and worker release runs" in text
     assert "I changed nothing." in text
     assert "`uv run relay-cloud update --allow-older`" in text
-    update._require_forward(root, {}, history["c"], history["b"], True)
-    update._require_forward(root, {}, history["b"], history["c"], False)
-    update._require_forward(root, {}, history["b"], history["b"], False)
+    assert update._require_forward(root, {}, known, history["b"], True) == (
+        ("API", history["c"]),
+        ("worker release", history["c"]),
+    )
+    assert update._require_forward(root, {}, {history["b"]: ["API"]}, history["c"], False) == ()
+    assert update._require_forward(root, {}, {history["b"]: ["API"]}, history["b"], False) == ()
+
+
+def test_every_commit_the_install_holds_is_compared_and_the_part_is_named(
+    history: dict[str, str],
+) -> None:
+    root = Path(history["root"])
+    known = {history["b"]: ["worker release"], history["c"]: ["token function"]}
+    with pytest.raises(CloudError, match="which the token function runs"):
+        update._require_forward(root, {}, known, history["b"], False)
 
 
 def test_a_commit_on_another_line_and_an_unknown_one_are_refused_in_their_own_words(
@@ -162,9 +176,9 @@ def test_a_commit_on_another_line_and_an_unknown_one_are_refused_in_their_own_wo
 ) -> None:
     root = Path(history["root"])
     with pytest.raises(CloudError, match="on another line from"):
-        update._require_forward(root, {}, history["c"], history["d"], False)
+        update._require_forward(root, {}, {history["c"]: ["API"]}, history["d"], False)
     with pytest.raises(CloudError, match="which this checkout does not hold"):
-        update._require_forward(root, {}, "0" * 40, history["d"], False)
+        update._require_forward(root, {}, {"0" * 40: ["API"]}, history["d"], False)
 
 
 def function(resource: str, version: str, *, current: bool, **more: object) -> Function:
@@ -209,15 +223,15 @@ I will make these changes, in this order:
   1. Infrastructure: 0 to create, 1 to update in place, 0 to delete.
      Updates aws_lambda_function.lifecycle[0] (environment)
      The plan is applied against the packages in the state bucket, so I first upload the API package (21.0 MB) and the token function's package (26.0 MB) there, in parts.
-  2. Token function relay-github-token: publish this commit's package (26.0 MB) as a new version and move its live alias from version 1 to it. I then ask it about a run that does not exist, which it must refuse, and which proves it reads the store. If it fails, I move the live alias back.
+  2. Token function relay-github-token: publish this commit's package (26.0 MB) as a new version and move its live alias from version 1 to it. I then invoke it for a run that does not exist. It must answer that there is no such run, which shows that it starts and reads the table. That is all the check proves. If it fails, I move the live alias back.
   3. Lifecycle function relay-lifecycle: publish this commit's package (21.0 MB) as a new version and move its live alias from version 1 to it. I then check that it is active and that its update went through. If it fails, I move the live alias back.
   4. Notify function relay-notify: publish this commit's package (21.0 MB) as a new version and move its live alias from version 1 to it. I then check that it is active and that its update went through. If it fails, I move the live alias back.
-  5. API relay-api: publish this commit's package (21.0 MB) as a new version and move its live alias from version 1 to it. I then request /health, which must answer 200 with a version. If it fails, I move the live alias back, and the lifecycle and notify functions with it, since they run its package.
-  6. Dashboard: upload 3 files and remove 1 file this build no longer has, then clear its cache.
-  7. Worker release: set /relay/host/release to {HEAD[:12]}. It is {BASE[:12]} now.
+  5. Worker release: set /relay/host/release to {HEAD[:12]}, just before the API moves. It is {BASE[:12]} now. If the API fails, I put it back.
+  6. API relay-api: publish this commit's package (21.0 MB) as a new version and move its live alias from version 1 to it. I then request /health, which must answer 200 with a version. If it fails, I move the live alias back, and the lifecycle and notify functions with it, since they run its package.
+  7. Dashboard: upload 3 files and remove 1 file this build no longer has, then clear its cache.
   8. Settings: record release {HEAD[:12]} in the state bucket's settings file.
 
-The token function and the lifecycle function read the manifest of a run, so they move before the API, which is the only way a manifest gets in. The notify function runs the API's package and goes with them. The dashboard follows. The worker's release goes last, so the machine never starts on a release that is newer than the functions it talks to.
+The token function and the lifecycle function read the manifest of a run, so they move before the API, which is the only way a manifest gets in. The notify function runs the API's package and goes with them. The worker's release is set just before the API moves, so a run submitted to the new API cannot start the worker on the old release. The dashboard goes last.
 
 I will not start, stop or replace the worker machine. It takes the new release the next time it starts, and a run in progress is not touched. The provider key, the GitHub App and the answers you gave `up` stay as they are.
 
@@ -261,7 +275,7 @@ def test_a_screen_has_only_the_changes_that_are_left() -> None:
     lines = changes(
         Facts("1", "r", None, "c", HEAD, BASE, Plan({}, {}), stale, {API: 2, BROKER: 2})
     )
-    assert [line.split(":")[0] for line in lines] == ["API relay-api", "Worker release"]
+    assert [line.split(":")[0] for line in lines] == ["Worker release", "API relay-api"]
 
 
 def test_a_part_that_is_behind_is_said_plainly() -> None:
@@ -322,18 +336,41 @@ def test_the_command_takes_the_flags_it_documents() -> None:
     assert "--email" not in result.output
 
 
-def test_a_function_is_current_by_its_code_or_by_the_commit_on_its_version() -> None:
+def test_a_function_is_current_by_its_code_or_by_the_commit_its_code_was_built_from() -> None:
     assert commits.is_current(SHA, SHA, None, HEAD)
+    assert commits.is_current(SHA, SHA, BASE, HEAD)
     assert commits.is_current(OTHER, SHA, HEAD, HEAD)
     assert not commits.is_current(OTHER, SHA, None, HEAD)
     assert not commits.is_current(OTHER, SHA, BASE, HEAD)
 
 
-def test_a_record_is_read_only_in_the_form_update_writes() -> None:
-    assert commits.RECORD.match(commits.label(HEAD))
-    assert commits.RECORD.match(commits.label(HEAD)).group(1) == HEAD  # type: ignore[union-attr]
-    for text in ("", "relay abc", f"relay {HEAD} extra", f"other {HEAD}", HEAD):
-        assert commits.RECORD.match(text) is None
+NOW = datetime(2026, 12, 8, tzinfo=UTC)
+
+
+def test_the_commit_file_keeps_the_newer_commit_for_the_same_code(
+    history: dict[str, str],
+) -> None:
+    root = Path(history["root"])
+
+    def newer(held: str, new: str) -> bool:
+        return commits._newer(root, {}, held, new)
+
+    held = [{"sha": "x", "commit": history["b"], "at": ""}]
+    forward = commits._merge(held, {"x": history["c"]}, set(), newer, NOW)
+    assert [e["commit"] for e in forward] == [history["c"]]
+    backward = commits._merge(forward, {"x": history["b"]}, set(), newer, NOW)
+    assert [e["commit"] for e in backward] == [history["c"]]
+    unknown = commits._merge(forward, {"x": "0" * 40}, set(), newer, NOW)
+    assert [e["commit"] for e in unknown] == [history["c"]]
+
+
+def test_the_commit_file_keeps_fifty_entries_and_never_drops_a_live_or_added_one() -> None:
+    held = [{"sha": f"s{i}", "commit": HEAD, "at": ""} for i in range(commits.KEEP)]
+    merged = commits._merge(held, {"new": HEAD}, {"s0", "s1"}, lambda a, b: False, NOW)
+    kept = [e["sha"] for e in merged]
+    assert len(kept) == commits.KEEP
+    assert {"s0", "s1", "new"} <= set(kept)
+    assert "s2" not in kept
 
 
 def test_up_says_which_parts_are_from_another_commit_and_what_to_run() -> None:

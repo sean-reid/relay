@@ -369,8 +369,9 @@ def run_with_yes(
     answer: str = "yes",
     *,
     released: Released | None = None,
+    command: str = "up",
 ) -> Result:
-    terminal = Terminal(sandbox, args, stop_after, released=released)
+    terminal = Terminal(sandbox, args, stop_after, released=released, command=command)
     try:
         terminal.wait_for("Type yes to go ahead")
     except AssertionError:
