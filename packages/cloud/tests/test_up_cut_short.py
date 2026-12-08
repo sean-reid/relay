@@ -59,7 +59,7 @@ def one_of_everything(moto: Moto) -> None:
     ]
     assert len(moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"]) == 1
     assert len(moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]) == 1
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []
 
 
 def finish_line(output: str) -> str:
@@ -94,7 +94,7 @@ def test_a_create_cut_short_by_ctrl_c_is_finished_in_place_by_the_next_run(
     cut = terminal.finish()
     moto.release(action)
     assert cut.code == 130, cut.output[-3000:]
-    assert address in states.tainted(platform_state(moto))
+    assert address in states.tainted_names(platform_state(moto))
 
     resumed = Terminal(sandbox, ARGS)
     resumed.wait_for("Type yes to go ahead")
@@ -117,7 +117,7 @@ def test_a_create_that_fails_without_ctrl_c_is_finished_by_the_next_run(
     assert "OpenTofu failed while applying the plan" in failed.output
     assert "Whatever it already created stays" in failed.output
     assert "Traceback" not in failed.output
-    assert POOL in states.tainted(platform_state(moto))
+    assert POOL in states.tainted_names(platform_state(moto))
     moto.undrop("cognito-idp:DescribeUserPool")
     resumed = Terminal(sandbox, ARGS)
     resumed.wait_for("Type yes to go ahead")
@@ -134,7 +134,7 @@ def test_a_table_created_in_aws_but_never_recorded_is_named_and_left_alone(
     moto.drop("dynamodb:CreateTable")
     failed = run_with_yes(sandbox, ARGS)
     assert failed.code == 1, failed.output[-3000:]
-    assert TABLE not in states.tainted(platform_state(moto))
+    assert TABLE not in states.tainted_names(platform_state(moto))
     assert ("aws_dynamodb_table", "relay-main") not in existing.recorded(platform_state(moto))
     assert moto.client("dynamodb").list_tables()["TableNames"] == ["relay-main"]
     moto.undrop("dynamodb:CreateTable")
@@ -162,7 +162,7 @@ def test_the_first_ctrl_c_during_an_apply_lets_it_finish_and_stops_before_the_ne
     assert "Stopping an apply halfway is not safe" in interrupted.output
     assert "Stopping OpenTofu now" not in interrupted.output
     assert "Traceback" not in interrupted.output
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []
     assert len(moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]) == 1
     pool = moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"][0]["Id"]
     assert moto.client("cognito-idp").list_users(UserPoolId=pool)["Users"] == []

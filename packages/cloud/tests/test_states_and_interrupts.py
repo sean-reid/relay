@@ -42,6 +42,15 @@ def test_tainted_resources_are_found_by_address() -> None:
     assert states.tainted(_state(_resource("aws_sns_topic", "owner", {}))) == []
 
 
+def test_a_tainted_resource_in_the_module_keeps_its_address_and_is_named_as_plans_name_it() -> None:
+    text = _state(
+        _resource("aws_sns_topic", "owner", {"status": "tainted"}, module="module.relay"),
+        _resource("aws_thing", "b", {"status": "tainted"}, module="module.m"),
+    )
+    assert states.tainted(text) == ["module.m.aws_thing.b", "module.relay.aws_sns_topic.owner"]
+    assert states.tainted_names(text) == ["aws_sns_topic.owner", "module.m.aws_thing.b"]
+
+
 def test_the_copy_planned_on_has_no_taint_and_nothing_else_changed() -> None:
     text = _state(
         _resource("aws_sns_topic", "owner", {"status": "tainted", "attributes": {"id": "x"}})

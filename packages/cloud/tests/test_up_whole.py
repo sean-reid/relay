@@ -175,7 +175,7 @@ def test_what_a_cut_leaves_unapplied_is_applied_when_the_resource_is_finished(
     assert cut.code == 130, cut.output[-3000:]
     if which.startswith("table"):
         unapplied(moto)
-    cut_kinds = {a.split(".")[0] + "." for a in states.tainted(platform_state(moto))}
+    cut_kinds = {a.split(".")[0] + "." for a in states.tainted_names(platform_state(moto))}
     assert cut_kinds >= set(held.values()), cut_kinds
     time.sleep(1)
 
@@ -184,5 +184,5 @@ def test_what_a_cut_leaves_unapplied_is_applied_when_the_resource_is_finished(
     resumed.send("yes")
     done = resumed.finish()
     assert done.code == 0, done.output[-4000:]
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []
     assert settings(moto) == clean

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from aws_sandbox import Sandbox, make_sandbox
-from stand_in_world import ACCOUNT, Moto, require_programs
+from stand_in_world import ACCOUNT, Moto, end_all_commands, require_programs
 
 REQUIRED = ("tofu", "node", "npm", "uv", "zip", "git")
 DEAD_ENDPOINT = "http://127.0.0.1:9"
@@ -68,3 +68,9 @@ def world(stand_in_server: Moto, sandbox: Sandbox) -> tuple[Moto, Sandbox]:
 
 def account_arn(path: str) -> str:
     return f"arn:aws:iam::{ACCOUNT}:{path}"
+
+
+@pytest.fixture(autouse=True)
+def no_command_outlives_its_test() -> Iterator[None]:
+    yield
+    end_all_commands()

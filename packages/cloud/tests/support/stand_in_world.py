@@ -256,6 +256,15 @@ def _take_terminal() -> None:
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
+_RUNNING: "list[Terminal]" = []
+
+
+def end_all_commands() -> None:
+    """Ends every command a test started and left running, whatever made the test stop."""
+    while _RUNNING:
+        _RUNNING.pop().end()
+
+
 class Terminal:
     """The command on a pseudo-terminal, so it can ask and the test can answer."""
 
@@ -283,6 +292,7 @@ class Terminal:
             preexec_fn=_take_terminal,
         )
         os.close(slave)
+        _RUNNING.append(self)
 
     def _read(self, wait: float) -> bool:
         ready, _, _ = select.select([self.master], [], [], wait)
@@ -301,8 +311,15 @@ class Terminal:
             if time.monotonic() > deadline or (
                 self.process.poll() is not None and not self._read(0.2)
             ):
+                self.end()
                 raise AssertionError(f"never saw {text!r}; got:\n{self.output[-3000:]}")
             self._read(0.5)
+
+    def end(self) -> None:
+        """Stops the command if it is still running, so a test that gives up leaves none behind."""
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
 
     def send(self, line: str) -> None:
         os.write(self.master, line.encode() + b"\n")
@@ -391,7 +408,7 @@ def in_flight(output: str) -> set[str]:
     applying = output.partition("Applying the plan.")[2]
     started = set(re.findall(r"^\s*(\S+): Creating\.\.\.", applying, re.MULTILINE))
     done = set(re.findall(r"^\s*(\S+): Creation complete", applying, re.MULTILINE))
-    return started - done
+    return {address.removeprefix("module.relay.") for address in started - done}
 
 
 def wait_until_only_held_creates_remain(
