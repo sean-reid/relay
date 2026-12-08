@@ -13,6 +13,7 @@ from relay_controller.dockerio import build_image, docker, image_exists, image_t
 from relay_controller.environments import Sandboxes, environment
 
 SWITCH = "RELAY_LEAN_IMAGE_TESTS"
+REQUIRE = "RELAY_REQUIRE_LEAN_IMAGE"
 SKIP_REASON = f"needs the Lean image; set {SWITCH}=1 to run"
 FIXTURE = "lean_sandboxes"
 MARKER = "lean_image"
@@ -44,10 +45,16 @@ def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -
 
 
 def sandboxes() -> Sandboxes:
-    """Sandboxes whose Lean image is built on first use, or a skip unless the switch is set."""
+    """Sandboxes whose Lean image is built on first use, or a skip unless the switch is set. With
+    RELAY_REQUIRE_LEAN_IMAGE=1 a missing switch or base image fails instead."""
+    required = os.environ.get(REQUIRE) == "1"
     if os.environ.get(SWITCH) != "1":
+        if required:
+            pytest.fail(f"{REQUIRE}=1 but {SWITCH} is not 1")
         pytest.skip(SKIP_REASON)
     base = os.environ.get(BASE)
+    if required and not (base and image_exists(base)):
+        pytest.fail(f"{REQUIRE}=1 but {BASE} does not name an image that exists")
     if not base:
         return Sandboxes()
     spec = environment(LEAN)

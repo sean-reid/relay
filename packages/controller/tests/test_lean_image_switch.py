@@ -5,7 +5,7 @@ from typing import Any
 
 import lean_image
 import pytest
-from lean_image import BASE, FIXTURE, MARKER, SKIP_REASON, SWITCH, sandboxes, unmarked
+from lean_image import BASE, FIXTURE, MARKER, REQUIRE, SKIP_REASON, SWITCH, sandboxes, unmarked
 
 from relay_controller.dockerio import image_tag
 from relay_controller.environments import Sandboxes, environment
@@ -32,6 +32,41 @@ def test_with_the_switch_the_sandboxes_are_made_without_building_anything(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(SWITCH, "1")
+    assert isinstance(sandboxes(), Sandboxes)
+
+
+def test_when_the_image_is_required_a_missing_switch_fails_instead_of_skipping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(SWITCH, raising=False)
+    monkeypatch.setenv(REQUIRE, "1")
+    with pytest.raises(pytest.fail.Exception, match=SWITCH):
+        sandboxes()
+
+
+@pytest.mark.parametrize("base", [None, "relay-lean-sandbox:gone"])
+def test_when_the_image_is_required_a_base_image_that_does_not_exist_fails(
+    monkeypatch: pytest.MonkeyPatch, base: str | None
+) -> None:
+    monkeypatch.setenv(SWITCH, "1")
+    monkeypatch.setenv(REQUIRE, "1")
+    if base is None:
+        monkeypatch.delenv(BASE, raising=False)
+    else:
+        monkeypatch.setenv(BASE, base)
+    monkeypatch.setattr(lean_image, "image_exists", lambda tag: False)
+    with pytest.raises(pytest.fail.Exception, match=BASE):
+        sandboxes()
+
+
+def test_when_the_image_is_required_one_that_exists_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(SWITCH, "1")
+    monkeypatch.setenv(REQUIRE, "1")
+    monkeypatch.setenv(BASE, "relay-lean-slim:ci")
+    monkeypatch.setattr(lean_image, "image_exists", lambda tag: True)
+    monkeypatch.setattr(lean_image, "derive", lambda base, tag, *rest: tag)
     assert isinstance(sandboxes(), Sandboxes)
 
 

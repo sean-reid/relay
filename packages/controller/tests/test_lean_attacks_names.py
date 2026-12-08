@@ -280,6 +280,7 @@ DEEP = [
 ]
 
 
+@pytest.mark.lean_mathlib
 def test_a_candidate_that_names_deep_mathlib_constants_gets_a_verdict_not_an_image_fault(
     exports: Build, judged: Judged, tmp_path: Path
 ) -> None:
