@@ -22,6 +22,7 @@ from relay_cloud import (
     preview,
     prompts,
     provider_key,
+    republish,
     screen,
     settings,
     signals,
@@ -189,9 +190,7 @@ def _save_env(run: Run, outputs: Mapping[str, Any], *, missing_note: bool = Fals
     return path
 
 
-def _finish(
-    run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic: bool, new_worker: bool
-) -> None:
+def _finish(run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic: bool) -> None:
     say("")
     say(f"Dashboard: {outputs['dashboard_url']['value']}")
     if new_login:
@@ -200,9 +199,6 @@ def _finish(
         say(f"Sign in as {run.email}.")
     if new_topic:
         say(f"Confirm the subscription emails AWS sent to {run.email} to receive notices.")
-    if new_worker:
-        for line in worker_step.first_boot_note(run, outputs["worker_instance_id"]["value"]):
-            say(line)
     say("Not set up yet: the GitHub App. Until it is, a run has no way to publish to GitHub.")
 
 
@@ -335,6 +331,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     bucket_idle = bucket_plan is None or bucket_plan.empty
     stale = extra.invalidate if extra else False
     unfinished = [*bucket_left, *left]
+    api_stale = plans.goes_live_by_republish(platform_plan) or bool(extra and extra.api_stale)
+    if api_stale and extra:
+        republish.require_sound(connection, extra.outputs["api_function_name"]["value"])
     only_dashboard = (
         bool(extra) and platform_plan.empty and bucket_idle and not unfinished and secret is None
     )
@@ -342,7 +341,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         platform_plan.empty
         and bucket_idle
         and extra
-        and not (puts or missing or stale or unfinished or secret)
+        and not (puts or missing or stale or unfinished or api_stale or secret)
     ):
         layout.harden()
         bucket.require_safe(state)
@@ -354,7 +353,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
         )
         worker_step.say_kept(chosen)
-        return 0
+        return 0 if worker_step.wait_for_beat(run, extra.outputs) else 130
     say(
         screen.render(
             screen.Facts(
@@ -379,6 +378,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                 worker=WorkerFacts(
                     chosen.worker, chosen.kept, chosen.head, mode, chosen.quota, chosen.in_use
                 ),
+                republish=api_stale,
             )
         )
     )
@@ -397,14 +397,22 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             run, s3, (package, broker), secret, mode == KEY_REPLACE, platform_plan, left
         )
     )
+    unpublished: CloudError | None = None
+    try:
+        worker_step.put_settings_live(run, outputs)
+    except CloudError as error:
+        unpublished = error
+    _stop(run, "published")
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
-    _finish(
-        run,
-        outputs,
-        new_login=new_login,
-        new_topic=bool(platform_plan.emails()),
-        new_worker="aws_instance.worker[0]" in platform_plan.of("create"),
-    )
-    return 0
+    _finish(run, outputs, new_login=new_login, new_topic=bool(platform_plan.emails()))
+    try:
+        waited = worker_step.wait_for_beat(run, outputs)
+    except CloudError:
+        if unpublished is not None:
+            say(str(unpublished))
+        raise
+    if unpublished is not None:
+        raise unpublished
+    return 0 if waited else 130

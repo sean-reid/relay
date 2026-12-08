@@ -193,15 +193,32 @@ def test_an_in_place_update_is_shown_with_its_attributes_and_needs_a_yes(
     assert "temporary password" not in done.output.split("Type yes")[1]
 
 
-def test_a_new_month_limit_that_the_running_api_would_not_see_is_refused(
+def live_environment(moto: Moto) -> dict[str, str]:
+    config = moto.client("lambda").get_function_configuration(
+        FunctionName="relay-api", Qualifier="live"
+    )
+    return dict(config["Environment"]["Variables"])
+
+
+def test_a_new_month_limit_is_applied_and_then_put_live_by_publishing_the_api_again(
     installed: Installed,
 ) -> None:
-    before = objects(installed.moto)
-    done = run_with_yes(installed.sandbox, [*ARGS[:-1], "9"])
-    assert done.code == 1, done.output[-3000:]
-    assert "deploy_api.py --republish" in done.output
-    assert "Type yes" not in done.output
-    assert objects(installed.moto) == before
+    moto = installed.moto
+    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
+    terminal = Terminal(installed.sandbox, [*ARGS[:-1], "9"])
+    terminal.wait_for("Type yes to go ahead")
+    assert "aws_lambda_function.api (environment)" in terminal.output, terminal.output
+    assert "publish its function again and move the live alias" in terminal.output
+    assert "The API reports $9; the worker keeps the limit" in terminal.output
+    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
+    terminal.send("yes")
+    done = terminal.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert "Putting the API's new settings live." in done.output
+    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "9"
+    back = run_with_yes(installed.sandbox, ARGS)
+    assert back.code == 0, back.output[-3000:]
+    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
 
 
 def test_a_plan_that_replaces_something_is_refused_and_nothing_moves(

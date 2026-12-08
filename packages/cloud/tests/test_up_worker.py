@@ -82,6 +82,8 @@ def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -
     sandbox = make_sandbox(tmp_path_factory.mktemp("worker") / "home", stand_in_server.endpoint)
     sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
     sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
+    sandbox.env["RELAY_TEST_BEAT_POLL"] = "1"
+    stand_in_server.beats = False
     terminal = Terminal(without_key(sandbox), ARGS)
     terminal.wait_for("Model provider API key (hidden)")
     terminal.send(PROVIDER_KEY)
@@ -90,6 +92,9 @@ def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -
     with pytest.raises(Exception, match=r"ParameterNotFound"):
         key_parameter(stand_in_server)
     terminal.send("yes")
+    terminal.wait_for("Waiting for the worker's first beat")
+    terminal.wait_for("the machine is running; no beat yet")
+    stand_in_server.beats = True
     return Installed(stand_in_server, sandbox, terminal.finish(), screen)
 
 
@@ -117,15 +122,14 @@ def test_the_screen_before_the_yes_says_what_it_will_do_and_what_it_costs(
     assert "0 to delete" in screen
 
 
-def test_a_fresh_install_makes_the_worker_and_says_how_to_read_its_boot_log(
+def test_a_fresh_install_makes_the_worker_and_waits_for_its_first_beat(
     installed: Installed,
 ) -> None:
     done = installed.first
     assert done.code == 0, done.output[-4000:]
-    assert "installing relay on its first boot, which I do not watch" in done.output
-    assert "powers itself off 45 minutes after it starts" in done.output
-    assert "aws ec2 get-console-output --instance-id i-" in done.output
-    assert "--profile stand-in --region us-west-2" in done.output
+    assert "Waiting for the worker's first beat, for up to 60 minutes" in done.output
+    assert "Ctrl-C is safe" in done.output
+    assert "Worker: the first beat came at" in done.output
     ec2, moto = installed.moto.client("ec2"), installed.moto
     (machine,) = [
         i
@@ -201,6 +205,7 @@ def test_a_repeat_asks_for_no_key_and_changes_nothing(installed: Installed) -> N
     assert done.code == 0, done.output[-3000:]
     assert "Model provider API key" not in done.output
     assert "Nothing to change" in done.output
+    assert "Worker: it last beat at" in done.output
     assert objects(installed.moto) == before
     assert key_parameter(installed.moto)["version"] == 1
 

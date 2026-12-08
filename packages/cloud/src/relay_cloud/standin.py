@@ -22,6 +22,9 @@ class StandIn:
     allow_dirty_checkout: bool = False
     reuse_build: bool = False
     github: str | None = None
+    health_url: str | None = None
+    beat_wait_seconds: float | None = None
+    beat_poll_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.github is not None and urlsplit(self.github).hostname != "127.0.0.1":

@@ -10,9 +10,11 @@ import socket
 import subprocess
 import sys
 import termios
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,9 @@ import boto3
 import pytest
 
 from aws_sandbox import REGION, Sandbox, assert_sandboxed
+from relay_domain.lifecycle import Beat
+from relay_store.dynamo import DynamoRecords
+from relay_store.dynamo_lifecycle import DynamoLifecycle
 
 HERE = Path(__file__).resolve().parent
 SERVER = HERE / "stand_in_server.py"
@@ -46,7 +51,15 @@ def free_port() -> int:
 
 
 class Moto:
+    """The stand-in server. Nothing here boots a machine, so while `beats` is on a thread plays
+    the worker's one visible act: it writes the loop's beat, with the store's own writer, for
+    every worker machine that is running. A test that wants a boot that never finishes turns it
+    off."""
+
     def __init__(self, log: Path, control: Path | None = None) -> None:
+        self.beats = True
+        self._beaten: set[tuple[str, str]] = set()
+        self._ended = threading.Event()
         self.control = control or log.parent
         self.port = free_port()
         self.endpoint = f"http://127.0.0.1:{self.port}"
@@ -60,11 +73,39 @@ class Moto:
         while time.monotonic() < deadline:
             try:
                 urllib.request.urlopen(f"{self.endpoint}/moto-api/", timeout=2).read()
+                threading.Thread(target=self._play_the_worker, daemon=True).start()
                 return
             except OSError:
                 time.sleep(0.3)
         self.process.kill()
         raise RuntimeError("the stand-in server did not start")
+
+    def _play_the_worker(self) -> None:
+        while not self._ended.wait(0.5):
+            if self.beats:
+                try:
+                    self._beat_for_running_workers()
+                except Exception:
+                    continue
+
+    def _beat_for_running_workers(self) -> None:
+        dynamodb = self.client("dynamodb")
+        if "relay-main" not in dynamodb.list_tables()["TableNames"]:
+            return
+        found = self.client("ec2").describe_instances(
+            Filters=[
+                {"Name": "tag:Name", "Values": ["relay-worker"]},
+                {"Name": "instance-state-name", "Values": ["running"]},
+            ]
+        )
+        lifecycle = DynamoLifecycle(DynamoRecords("relay-main", dynamodb))
+        for reservation in found["Reservations"]:
+            for instance in reservation["Instances"]:
+                mark = (instance["InstanceId"], str(instance["LaunchTime"]))
+                if mark not in self._beaten:
+                    at = datetime.now(UTC)
+                    lifecycle.beat(Beat(at=at, host=instance["InstanceId"], started_at=at, cycle=0))
+                    self._beaten.add(mark)
 
     def hold(self, action: str) -> None:
         """Hold every call of service:Action until release."""
@@ -99,6 +140,8 @@ class Moto:
             (self.control / "quota-applied").write_text(str(applied))
 
     def reset(self) -> None:
+        self.beats = True
+        self._beaten.clear()
         for name in ("quota", "quota-applied"):
             (self.control / name).unlink(missing_ok=True)
         for path in self.control.glob("hold-*"):
@@ -113,6 +156,7 @@ class Moto:
         urllib.request.urlopen(request, timeout=30).read()
 
     def stop(self) -> None:
+        self._ended.set()
         self.process.terminate()
         self.process.wait(timeout=30)
 
@@ -126,6 +170,15 @@ class Moto:
             region_name=extra.pop("region_name", REGION),
         )
         return session.client(service, endpoint_url=self.endpoint, **extra)
+
+
+@dataclass(frozen=True)
+class Released:
+    """An earlier version of the command, unpacked beside this one: its own checkout, run with
+    its own code, to make an install the way that version made it."""
+
+    main: Path
+    env: dict[str, str]
 
 
 @dataclass
@@ -149,17 +202,20 @@ class Terminal:
         sandbox: Sandbox,
         args: list[str],
         stop_after: str | None = None,
+        *,
+        released: Released | None = None,
     ) -> None:
         assert_sandboxed(sandbox)
         master, slave = pty.openpty()
         self.master = master
         self.output = ""
+        main = released.main if released else MAIN
         self.process = subprocess.Popen(
-            [sys.executable, str(MAIN), sandbox.endpoint, stop_after or "-", "up", *args],
+            [sys.executable, str(main), sandbox.endpoint, stop_after or "-", "up", *args],
             stdin=slave,
             stdout=slave,
             stderr=slave,
-            env=sandbox.env,
+            env={**sandbox.env, **(released.env if released else {})},
             close_fds=True,
             preexec_fn=_take_terminal,
         )
@@ -237,8 +293,10 @@ def run_with_yes(
     args: list[str],
     stop_after: str | None = None,
     answer: str = "yes",
+    *,
+    released: Released | None = None,
 ) -> Result:
-    terminal = Terminal(sandbox, args, stop_after)
+    terminal = Terminal(sandbox, args, stop_after, released=released)
     try:
         terminal.wait_for("Type yes to go ahead")
     except AssertionError:

@@ -8,6 +8,8 @@ from relay_cloud.errors import CloudError
 SAFE = {"create", "update"}
 PACKAGE_LOCATION = ("filename", "source_code_hash", "s3_bucket", "s3_key", "s3_object_version")
 API_FUNCTION = "aws_lambda_function.api"
+REPUBLISHED = frozenset({"environment"})
+COMPUTED = ("qualified_arn", "qualified_invoke_arn", "version")
 
 
 @dataclass(frozen=True)
@@ -64,7 +66,7 @@ def summarize(shown: dict[str, Any]) -> Plan:
             changed[address] = sorted(
                 k
                 for k in set(before) | set(after)
-                if k not in PACKAGE_LOCATION and before.get(k) != after.get(k)
+                if k not in PACKAGE_LOCATION + COMPUTED and before.get(k) != after.get(k)
             )
     return Plan(changes, types, values, changed)
 
@@ -79,14 +81,22 @@ def refuse_removals(plan: Plan) -> None:
         )
 
 
+def goes_live_by_republish(plan: Plan) -> bool:
+    """A change to the API function's environment reaches the live alias only through a
+    republish, which `up` does after the apply."""
+    return API_FUNCTION in plan.of("update")
+
+
 def refuse_unpublished(plan: Plan) -> None:
-    """A change to the API function's settings reaches the live alias only after a republish."""
-    if API_FUNCTION in plan.of("update"):
+    """The API function may change only in its environment. Any other change needs a deploy of
+    its own, which `up` does not do."""
+    other = [k for k in plan.changed.get(API_FUNCTION, []) if k not in REPUBLISHED]
+    if other:
         raise CloudError(
-            "That change updates the API function's settings, and the API serves them only after "
-            "a new version is published, which I don't do yet. I changed nothing. To make it, "
-            "apply it with tofu yourself and then run: uv run python scripts/deploy_api.py "
-            "--republish --function NAME --check-url API_URL/health"
+            f"That change updates the API function's {', '.join(other)}, which the API serves "
+            "only after a new version is published, and I publish only a changed environment. "
+            "I changed nothing. To make it, apply it with tofu yourself and then run: uv run "
+            "python scripts/deploy_api.py --republish --function NAME --check-url API_URL/health"
         )
 
 

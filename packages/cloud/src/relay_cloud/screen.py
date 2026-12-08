@@ -88,6 +88,7 @@ class Facts:
     env_line: str | None = None
     finish: list[str] = field(default_factory=list)
     worker: WorkerFacts | None = None
+    republish: bool = False
 
 
 def _count(number: int, noun: str) -> str:
@@ -191,6 +192,11 @@ def render(facts: Facts) -> str:
         lines.append(f"  Dashboard: upload {_count(facts.dashboard_files, 'file')}.")
     if facts.invalidate:
         lines.append("  Dashboard cache: clear it, since the last upload was not followed by one.")
+    if facts.republish:
+        lines.append(
+            "  API settings: the API's environment changes, so I publish its function again and "
+            "move the live alias to it, with a health check and a rollback."
+        )
     if facts.user_missing:
         lines.append(f"  Login: create the user {facts.email}.")
     if facts.env_line:
