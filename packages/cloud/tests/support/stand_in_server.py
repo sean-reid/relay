@@ -508,6 +508,7 @@ _dispatch = DomainDispatcherApplication.__call__
 REST_ACTIONS = (
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
+    ("lambda", "PUT", re.compile(r"^/2015-03-31/functions/[^/]+/code$"), "", "UpdateFunctionCode"),
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/aliases$"), "", "CreateAlias"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+/aliases/[^/]+$"), "", "GetAlias"),
     (
@@ -676,6 +677,18 @@ def _answered(environ: dict[str, Any], respond: Any) -> list[bytes]:
     return [body]
 
 
+CODE_LIMIT = 4 * 1024 * 1024
+TESTS_OWN_KEY = "testing"
+
+
+def _too_big_for_the_owner(environ: dict[str, Any]) -> bool:
+    """AWS closed the connection on the owner's UpdateFunctionCode with a 27 MB ZipFile in the
+    request. The tests' own client, which sets up state, is not the owner's."""
+    key = _KEY.search(environ.get("HTTP_AUTHORIZATION", ""))
+    sent = int(environ.get("CONTENT_LENGTH") or 0)
+    return sent > CODE_LIMIT and not (key and key.group(1) == TESTS_OWN_KEY)
+
+
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
     """A test can hold a call until it removes its hold file, or have a call done and its answer
     dropped by closing the connection, to cut a create short at a known place."""
@@ -719,6 +732,13 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
             return [b""]
     if action == "lambda:Invoke":
         return _answered(environ, respond)
+    if action == "lambda:UpdateFunctionCode" and _too_big_for_the_owner(environ):
+        connection = environ.get("werkzeug.socket")
+        if connection is not None:
+            connection.shutdown(socket.SHUT_RDWR)
+            connection.close()
+        respond("200 OK", [("Content-Length", "0")])
+        return [b""]
     return _dispatch(self, environ, respond)
 
 
