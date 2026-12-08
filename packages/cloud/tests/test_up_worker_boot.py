@@ -79,14 +79,15 @@ def parked(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> I
     cut = run_with_yes(sandbox, ARGS, stop_after="secrets")
     assert cut.code == 3, cut.output[-3000:]
     assert moto.client("lambda").list_functions()["Functions"] == []
-    short = without_key(owner_box(sandbox, github, None))
+    owner = owner_box(sandbox, github, None)
+    short = without_key(owner)
     short = dataclasses.replace(short, env={**short.env, "RELAY_TEST_BEAT_WAIT": "4"})
     terminal = Terminal(short, [*ARGS, "--github-allow", "all"])
     terminal.wait_for("Type yes to go ahead")
     screen = terminal.output
     terminal.send("yes")
     first = terminal.finish()
-    yield Parked(moto, sandbox, first, screen, cut, github, app)
+    yield Parked(moto, owner, first, screen, cut, github, app)
     github.stop()
 
 
