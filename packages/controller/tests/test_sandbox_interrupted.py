@@ -327,6 +327,33 @@ def test_an_error_in_a_removal_never_replaces_the_exception_that_is_leaving() ->
         remove("rm", "--force", "x", run=run)
 
 
+def test_an_interrupt_in_a_removal_wins_over_an_ordinary_exception_that_is_leaving() -> None:
+    run = fake([], rm=interrupting("the stop"))
+    with pytest.raises(KeyboardInterrupt, match="the stop"):
+        remove("rm", "--force", "x", after=SandboxError("an ordinary failure"), run=run)
+
+
+@pytest.mark.parametrize("leaving", [KeyboardInterrupt("the first"), SystemExit(3)])
+def test_an_interrupt_in_a_removal_does_not_replace_an_interrupt_that_is_leaving(
+    leaving: BaseException,
+) -> None:
+    run = fake([], rm=interrupting("the second"))
+    remove("rm", "--force", "x", after=leaving, run=run)
+
+
+def test_a_stop_during_the_removal_after_a_failed_create_still_stops_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(tmp_path, monkeypatch, fail=RUN)
+    monkeypatch.setattr(
+        container,
+        "docker",
+        fake([], rm=interrupting("the stop"), image=lambda nth: "[]", create=broken),
+    )
+    with pytest.raises(KeyboardInterrupt, match="the stop"):
+        DockerSandbox("stand-in")._launch(["true"], [], {}, "none", 5, tmp_path / "log")
+
+
 def test_an_interrupt_in_a_removal_on_a_normal_exit_comes_out() -> None:
     with pytest.raises(KeyboardInterrupt, match="the only"):
         remove("rm", "--force", "x", run=fake([], rm=interrupting("the only")))

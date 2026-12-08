@@ -103,8 +103,9 @@ def remove(
 ) -> None:
     """Run a removal, `rm --force ...` or `network rm ...`.
 
-    `after` is the exception that leaves the block this runs in, None on a normal exit; an error
-    in the removal then never replaces it. `creating` says a create of the object was asked for
+    `after` is the exception that leaves the block this runs in, None on a normal exit. An error
+    in the removal never replaces it, and neither does a later interrupt replace an interrupt;
+    an interrupt does replace an ordinary exception, so that a request to stop is not lost. `creating` says a create of the object was asked for
     and has not returned. A client that was cut short leaves the daemon to finish it, so the
     removal is repeated until it removes something or SETTLE_SECONDS pass. `run` is the caller's
     own `docker`, so that a caller whose docker is replaced has its removals replaced too."""
@@ -118,8 +119,8 @@ def remove(
             if time.monotonic() >= deadline:
                 return
             time.sleep(SETTLE_STEP)
-        except BaseException:
-            if after is None:
+        except BaseException as error:
+            if after is None or (isinstance(after, Exception) and not isinstance(error, Exception)):
                 raise
             return
 
