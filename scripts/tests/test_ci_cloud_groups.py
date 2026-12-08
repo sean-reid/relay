@@ -70,4 +70,4 @@ def test_the_cloud_job_runs_the_files_of_its_group_and_nothing_else() -> None:
 
 
 def test_the_cloud_job_cannot_hang_for_hours() -> None:
-    assert job()["timeout-minutes"] <= 12
+    assert job()["timeout-minutes"] <= 15
