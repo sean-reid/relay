@@ -17,6 +17,7 @@ from relay_cloud import (
     destroy_plan,
     down_read,
     down_screen,
+    down_stack,
     emptying,
     halt,
     inventory,
@@ -1748,3 +1749,47 @@ def test_a_finish_that_cannot_prove_the_removal_returns_false_and_keeps_the_mark
     shown = capsys.readouterr().out
     assert ("still records 1 resource" if records else "could not read") in shown
     assert removal.read_held(s3, "state", ACCOUNT) == held
+
+
+def test_a_stacks_inventory_has_the_names_the_groups_look_for() -> None:
+    things = [
+        ["aws_dynamodb_table", "relay-main"],
+        ["aws_lambda_function", "relay-lifecycle"],
+        ["aws_cognito_user_pool", "us-west-2_abc"],
+        ["aws_s3_bucket", "relay-inputs-1234abcd"],
+        ["aws_s3_bucket", "relay-dashboard-1234abcd"],
+        ["aws_instance", "i-0123456789abcdef0"],
+        ["aws_cloudwatch_event_rule", "relay-lifecycle-schedule"],
+    ]
+    found = down_stack.inventory_of(things, "relay", ACCOUNT, "RELAY_API_URL=x\n")
+    assert found.attribute("aws_dynamodb_table", "main", "name") == "relay-main"
+    assert halt.lifecycle_name(found) == "relay-lifecycle"
+    assert found.one("aws_instance", "worker") is not None
+    assert [r.index for r in found.of("aws_s3_bucket")] == ["inputs", None]
+    assert found.output("cli_env") == "RELAY_API_URL=x\n"
+    assert [[r.type, r.id] for r in found.resources] == things
+
+
+def test_the_screen_for_a_stack_says_who_deletes_what() -> None:
+    from relay_cloud.down_screen import STACK_NOTE
+
+    shown = screen(stack=True)
+    assert STACK_NOTE in shown
+    assert "Your stack deletes this when you take the module block out of it" in shown
+    assert "You can run it again if it stops." in shown
+    assert "25 minutes" not in shown
+    above = shown.split("Your stack deletes this")[0]
+    assert "The worker machine" not in above
+    assert "The worker machine" in shown.split("Your stack deletes this")[1]
+    assert "Your stack deletes" not in screen()
+
+
+def test_the_way_on_after_a_cancel_in_a_stack_is_the_stacks_next_apply() -> None:
+    cancelled = replace(
+        removal.Marker("2026-12-01T00:00:00+00:00", ACCOUNT, "us-west-2", "relay", []),
+        cancelled_at="2026-12-01T00:05:00+00:00",
+    )
+    assert "relay-cloud up" in removal.way_on(cancelled)
+    assert "Your stack's next apply puts back what it turned off" in removal.way_on(
+        cancelled, stack=True
+    )

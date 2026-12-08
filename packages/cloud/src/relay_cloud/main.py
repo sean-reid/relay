@@ -328,8 +328,18 @@ def down_command(
             help="Mark the removal as cancelled, if it has not started deleting. `up` puts back what it turned off."
         ),
     ] = False,
+    outputs: Annotated[
+        str | None,
+        typer.Option(
+            help="Only for an install your own stack looks after, one set up with `module`: what "
+            "`terraform output -json relay` (or tofu) printed, from a file or - for standard "
+            "input, the first time. Without it I print the command that gets it."
+        ),
+    ] = None,
 ) -> None:
     """Remove what up made in an AWS account, after you type the account number.
+
+    For an install your own stack looks after (set up with `module`), I empty the data and turn off what starts the worker, then you take the module block out of your stack and apply, and run me again to remove the rest.
 
     It removes the platform, the keys under /relay/secrets/, this install's files under ~/.relay and
     the state bucket last, then checks AWS for anything left. It never removes the GitHub App on
@@ -337,7 +347,9 @@ def down_command(
     """
     raise typer.Exit(
         run_down(
-            DownOptions(profile, region, name_prefix, confirm_account, cancel, keep_github_app)
+            DownOptions(
+                profile, region, name_prefix, confirm_account, cancel, keep_github_app, outputs
+            )
         )
     )
 

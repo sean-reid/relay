@@ -316,14 +316,18 @@ CANCELLED = (
     "Run `uv run relay-cloud up` to put back what it turned off, or `uv run relay-cloud down` "
     "to remove the install after all."
 )
+CANCELLED_IN_A_STACK = (
+    "Your stack's next apply puts back what it turned off, or run `uv run relay-cloud down` "
+    "to remove the install after all."
+)
 
 
-def way_on(found: Marker | None) -> str:
+def way_on(found: Marker | None, stack: bool = False) -> str:
     """How the owner goes on with a removal that was begun: finish it, and until deleting begins,
     cancel it."""
     finish_it = "Run `uv run relay-cloud down` to finish it"
     if found is not None and found.cancelled_at:
-        return CANCELLED
+        return CANCELLED_IN_A_STACK if stack else CANCELLED
     if found is not None and not found.deleting_since:
         return f"{finish_it}, or `uv run relay-cloud down --cancel` to cancel it."
     return f"{finish_it}."

@@ -178,9 +178,10 @@ def main(argv: list[str]) -> int:
         confirm_account: str | None = None,
         cancel: bool = False,
         keep_github_app: bool = False,
+        outputs: str | None = None,
     ) -> None:
         options = DownOptions(
-            profile, region, name_prefix, confirm_account, cancel, keep_github_app
+            profile, region, name_prefix, confirm_account, cancel, keep_github_app, outputs
         )
         stopped(lambda: run_down(options, stand_in()))
 

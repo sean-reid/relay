@@ -169,6 +169,7 @@ def look(
     things: list[list[str]],
     keep_app_key: bool,
     sleep: Callable[[float], None] = time.sleep,
+    leave: frozenset[str] = frozenset(),
 ) -> Result:
     """Everything recorded, by id; the names the install uses; and every parameter under /relay/
     except the App's pair when it was kept. The IAM and CloudFront kinds are looked at again
@@ -186,7 +187,7 @@ def look(
         for _, key, label in existing.look(connection, prefix).owned()
         if not any(key in text for text in left)
     ]
-    kept = set(down_params.APP) if keep_app_key else set()
+    kept = {*(down_params.APP if keep_app_key else ()), *leave}
     left += [
         f"the parameter {n}" for n in down_params.names(connection.client("ssm")) if n not in kept
     ]
