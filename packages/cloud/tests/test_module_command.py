@@ -10,9 +10,17 @@ from typing import Any
 
 import pytest
 from module_caller import IGNORED, created, environment, execute, require
-from module_run import ARGS, BUCKET, block_of, record_of, relay_parameters
+from module_run import (
+    ARGS,
+    BUCKET,
+    block_of,
+    record_of,
+    relay_parameters,
+    sandbox_for,
+    uncomment_providers,
+)
 
-from aws_sandbox import PROVIDER_KEY, REGION, Sandbox, make_sandbox
+from aws_sandbox import PROVIDER_KEY, REGION, Sandbox
 from relay_cloud import module_block, module_record, plans, provider_key, screen, tofu
 from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
@@ -38,17 +46,6 @@ class Made:
     first: Result
     block: str
     children: Path
-
-
-def sandbox_for(moto: Moto, home: Path) -> Sandbox:
-    moto.reset()
-    iam = moto.client("iam")
-    iam.create_user(UserName="owner")
-    key = iam.create_access_key(UserName="owner")["AccessKey"]
-    sandbox = make_sandbox(home, moto.endpoint)
-    sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
-    sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
-    return sandbox
 
 
 @pytest.fixture(scope="module")
@@ -184,16 +181,6 @@ def test_replacing_the_key_asks_once_stores_the_new_one_and_prints_the_same_bloc
     stored = made.moto.client("ssm").get_parameter(Name=provider_key.PARAMETER, WithDecryption=True)
     assert stored["Parameter"]["Value"] == NEW_KEY
     assert NEW_KEY not in done.output
-
-
-def uncomment_providers(block: str) -> str:
-    lines = block.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith("# Use these two")) + 1
-    end = next(i for i, line in enumerate(lines) if line.startswith('module "relay"'))
-    lines[start:end] = [
-        line[2:] if line.startswith("# ") else line.removeprefix("#") for line in lines[start:end]
-    ]
-    return "\n".join(lines) + "\n"
 
 
 def with_worker_network(block: str, subnet: str, group: str) -> str:
