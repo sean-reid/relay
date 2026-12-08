@@ -25,6 +25,7 @@ jobs:
       infra: ${{ steps.paths.outputs.infra }}
       cloud: ${{ steps.paths.outputs.cloud }}
       pages: ${{ steps.paths.outputs.pages }}
+      lean: ${{ steps.paths.outputs.lean }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -165,6 +166,23 @@ jobs:
           path: timings.json
           retention-days: 7
           if-no-files-found: ignore
+
+  lean:
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RELAY_LEAN_IMAGE_TESTS: "1"
+      RELAY_REQUIRE_LEAN_IMAGE: "1"
+      RELAY_REQUIRE_DOCKER: "1"
+      RELAY_LEAN_BASE_IMAGE: relay-lean-slim:ci
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --build-arg LIBS=bare -t relay-lean-slim:ci images/lean
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q -rs --durations=20 -m "lean_image and not lean_mathlib" packages/controller
 
   agent:
     needs: changes

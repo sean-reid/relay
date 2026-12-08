@@ -2,14 +2,14 @@
 
     git diff --no-renames --name-only BASE HEAD | python3 scripts/ci_changes.py
 
-Prints `python=`, `dashboard=`, `infra=`, `cloud=` and `pages=` lines, each `true` or `false`. A path
+Prints `python=`, `dashboard=`, `infra=`, `cloud=`, `pages=` and `lean=` lines, each `true` or `false`. A path
 this file does not know turns every group on.
 """
 
 import sys
 from collections.abc import Iterable
 
-GROUPS = ("python", "dashboard", "infra", "cloud", "pages")
+GROUPS = ("python", "dashboard", "infra", "cloud", "pages", "lean")
 PREFIXES = {
     "python": (
         "packages/",
@@ -40,6 +40,26 @@ PREFIXES = {
         ".python-version",
     ),
     "pages": ("site/", "skills/", "tests/pages/"),
+    "lean": (
+        "images/lean/",
+        "fixtures/handoffs/lean-proof/",
+        "packages/controller/src/relay_controller/lean_",
+        "packages/controller/src/relay_controller/container",
+        "packages/controller/src/relay_controller/check_result.py",
+        "packages/controller/src/relay_controller/dockerio.py",
+        "packages/controller/src/relay_controller/environments.py",
+        "packages/controller/src/relay_controller/sandbox_tree.py",
+        "packages/controller/tests/conftest.py",
+        "packages/controller/tests/lean_",
+        "packages/controller/tests/support/lean_",
+        "packages/cli/tests/repo_fixture.py",
+        "packages/controller/tests/support/sandbox_fixtures.py",
+        "packages/controller/tests/test_lean_",
+        "packages/domain/src/relay_domain/acceptance.py",
+        "packages/domain/src/relay_domain/lean_imports.py",
+        "packages/domain/tests/test_lean_",
+        "packages/worker/tests/test_script_lean.py",
+    ),
 }
 NO_JOBS = frozenset(
     {

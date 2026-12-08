@@ -10,7 +10,7 @@ import ci_changes
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-ALL = dict.fromkeys(("python", "dashboard", "infra", "cloud", "pages"), True)
+ALL = dict.fromkeys(("python", "dashboard", "infra", "cloud", "pages", "lean"), True)
 NONE = dict.fromkeys(ALL, False)
 
 
@@ -19,13 +19,39 @@ NONE = dict.fromkeys(ALL, False)
     [
         (["packages/store/src/relay_store/s3.py"], NONE | {"python": True}),
         (["uv.lock"], NONE | {"python": True, "cloud": True}),
-        (["pyproject.toml", "schemas/run-summary.schema.json"], NONE | {"python": True}),
+        (
+            ["pyproject.toml", "schemas/run-summary.schema.json"],
+            NONE | {"python": True, "lean": True},
+        ),
         (["scripts/package-api.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/package-broker.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/ci_cloud_tests.py"], NONE | {"python": True, "cloud": True}),
         (["packages/cloud/tests/conftest.py"], NONE | {"python": True, "cloud": True}),
         (["infra/worker/relay-disk"], NONE | {"infra": True}),
         (["images/python/Dockerfile"], NONE | {"python": True}),
+        (["images/lean/Dockerfile"], NONE | {"python": True, "lean": True}),
+        (["images/lean/relay-lean/driver.py"], NONE | {"python": True, "lean": True}),
+        (
+            ["packages/controller/src/relay_controller/lean_steps.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (
+            ["packages/controller/src/relay_controller/container.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (["packages/controller/tests/test_lean_private.py"], NONE | {"python": True, "lean": True}),
+        (
+            ["packages/controller/tests/support/lean_image.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (
+            ["packages/domain/src/relay_domain/lean_imports.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (["packages/worker/tests/test_script_lean.py"], NONE | {"python": True, "lean": True}),
+        (["packages/controller/src/relay_controller/loop.py"], NONE | {"python": True}),
+        (["packages/worker/src/relay_worker/main.py"], NONE | {"python": True}),
+        (["packages/domain/src/relay_domain/manifest.py"], NONE | {"python": True}),
         ([".python-version"], NONE | {"python": True, "cloud": True}),
         (["site/index.html", "README.md"], NONE | {"pages": True}),
         (["skills/handoff/SKILL.md"], NONE | {"pages": True}),
@@ -72,6 +98,7 @@ def test_the_script_prints_every_group() -> None:
         "infra=true",
         "cloud=true",
         "pages=false",
+        "lean=false",
     ]
 
 
@@ -97,6 +124,7 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
         "pages": "needs.changes.outputs.pages == 'true'",
         "infra-latest": infra,
         "cloud": "needs.changes.outputs.cloud == 'true'",
+        "lean": "needs.changes.outputs.lean == 'true'",
     }
     gated = {name: job for name, job in jobs.items() if name != "changes"}
     assert {name: job.get("if") for name, job in gated.items()} == expected
