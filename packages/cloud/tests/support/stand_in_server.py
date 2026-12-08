@@ -19,10 +19,11 @@ import threading
 import time
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 import xmltodict
-from moto.awslambda.models import LambdaFunction
+from moto.awslambda.models import LambdaAlias, LambdaFunction
+from moto.awslambda.responses import LambdaResponse
 from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
@@ -325,6 +326,34 @@ def _function_update(self: LambdaFunction, updates: dict[str, Any]) -> dict[str,
     return _lambda_update(self, updates)
 
 
+_alias_update = LambdaAlias.update
+_alias_request = LambdaResponse.update_alias
+
+
+def _alias_update_with_new_revision(self: LambdaAlias, *args: Any) -> None:
+    """Every change of an alias gives it a new revision, as Lambda does."""
+    _alias_update(self, *args)
+    self.revision_id = secrets.token_hex(16)
+
+
+def _alias_request_checked(self: LambdaResponse) -> Any:
+    """Lambda refuses an alias update that names a RevisionId the alias no longer has."""
+    wanted = json.loads(self.body).get("RevisionId")
+    if wanted:
+        function_name = unquote(self.path.rsplit("/")[-3])
+        alias = self.backend.get_alias(
+            name=unquote(self.path.rsplit("/", 2)[-1]), function_name=function_name
+        )
+        if alias.revision_id != wanted:
+            raise JsonRESTError(
+                "PreconditionFailedException",
+                "The Revision Id provided does not match the latest Revision Id.",
+            )
+    return _alias_request(self)
+
+
+LambdaAlias.update = _alias_update_with_new_revision
+LambdaResponse.update_alias = _alias_request_checked
 _create_bucket = S3Response._bucket_response_put
 
 

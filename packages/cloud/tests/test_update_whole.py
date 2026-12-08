@@ -19,6 +19,7 @@ import pytest
 from botocore.exceptions import ClientError
 from github_stand_in import shared_github
 from health_stand_in import Health
+from older_commit import clone_at, git
 
 from aws_sandbox import REGION, Sandbox, make_sandbox
 from bundle_fixture import REFERENCE
@@ -74,31 +75,6 @@ class Installed:
     old: dict[str, str]
     new: dict[str, str]
     clone: Path
-
-
-def git(root: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, timeout=300
-    )
-    return done.stdout.strip()
-
-
-def clone_at(root: Path, destination: Path, commit: str) -> Released:
-    """A checkout of the commit in its own directory, run with its own code."""
-    try:
-        subprocess.run(
-            ["git", "clone", "-q", "--no-checkout", str(root), str(destination)],
-            check=True,
-            capture_output=True,
-            timeout=300,
-        )
-        git(destination, "checkout", "-q", commit)
-    except subprocess.CalledProcessError:
-        if os.environ.get("RELAY_REQUIRE_TOFU") == "1":
-            pytest.fail(f"{commit} is not in this checkout, so there is no earlier version to run")
-        pytest.skip(f"{commit} is not in this checkout")
-    main = destination / "packages" / "cloud" / "tests" / "support" / "stand_in_main.py"
-    return Released(main, {"PYTHONPATH": str(destination / "packages" / "cloud" / "src")})
 
 
 def live(moto: Moto) -> dict[str, dict[str, str]]:
@@ -351,7 +327,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
     for name in ORDER:
         assert f" {name}: publish this commit's package" in screen
     assert "Dashboard: upload" in screen
-    assert f"Worker release: set {RELEASE} to {installed.head[:12]}." in screen
+    assert f"Worker release: set {RELEASE} to {installed.head[:12]}, just before the API" in screen
     assert f"Settings: record release {installed.head[:12]}" in screen
     assert "I will not start, stop or replace the worker machine." in screen
     positions = [screen.index(f"{name}: publish") for name in ORDER]
