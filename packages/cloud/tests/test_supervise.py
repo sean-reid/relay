@@ -315,7 +315,10 @@ def test_two_ctrl_c_back_to_back_send_the_child_exactly_one_interrupt(
     assert screen.text.count("Stopping OpenTofu now") == 1
 
 
-def test_the_third_ctrl_c_forces_an_apply(tmp_path: Path, screen: Screen) -> None:
+def test_the_third_ctrl_c_forces_an_apply(
+    tmp_path: Path, screen: Screen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(supervise, "FORCE_AGAIN_SECONDS", 600.0)
     child = Child(tmp_path)
     with pytest.raises(KeyboardInterrupt):
         run(screen, child.runner(hook=at("line", *[signal.SIGINT] * 3)), apply=True)
@@ -323,9 +326,11 @@ def test_the_third_ctrl_c_forces_an_apply(tmp_path: Path, screen: Screen) -> Non
     assert "end" in child.seen()
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
 def test_a_forced_stop_works_when_both_interrupts_reach_a_busy_child_as_one(
-    tmp_path: Path, screen: Screen
+    tmp_path: Path, screen: Screen, error: type[BaseException]
 ) -> None:
+    """Also when something unexpected is raised in the loop after the stop was forced."""
     child = Child(tmp_path, FAKE_EXIT_ON_INT="2", FAKE_LINES="1000")
 
     def wake() -> None:
@@ -338,9 +343,11 @@ def test_a_forced_stop_works_when_both_interrupts_reach_a_busy_child_as_one(
             os.kill(child.process.pid, signal.SIGSTOP)
             waker.start()
             fire(*[signal.SIGINT] * 3)
+        elif reached == "line" and len(child.sent) == 2 and error is RuntimeError:
+            raise RuntimeError("unexpected")
 
     waker = threading.Thread(target=wake, daemon=True)
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(error):
         run(screen, child.runner(hook=hook), apply=True)
     assert child.code() == 130
     assert child.ints() == 2
@@ -349,8 +356,9 @@ def test_a_forced_stop_works_when_both_interrupts_reach_a_busy_child_as_one(
 
 
 def test_two_ctrl_c_back_to_back_on_a_plan_stop_it_and_force_it(
-    tmp_path: Path, screen: Screen
+    tmp_path: Path, screen: Screen, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(supervise, "FORCE_AGAIN_SECONDS", 600.0)
     child = Child(tmp_path)
     with pytest.raises(KeyboardInterrupt):
         run(screen, child.runner(hook=at("line", signal.SIGINT, signal.SIGINT)), apply=False)

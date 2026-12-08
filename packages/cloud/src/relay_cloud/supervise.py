@@ -280,6 +280,7 @@ def run(
             failure = error
             while True:
                 try:
+                    _force(process, state)
                     if output.get(timeout=1) is _END:
                         break
                 except queue.Empty:
