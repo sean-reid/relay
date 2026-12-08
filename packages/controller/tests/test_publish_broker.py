@@ -194,7 +194,7 @@ def test_a_run_naming_an_unlisted_repository_is_refused_and_stays_retryable(
     refused = world.attempt(unlisted, sessions, clock)
     assert refused.published is None
     assert refused.problem is not None
-    assert f"The repository {UNLISTED} is not in the list" in refused.problem
+    assert f"Publishing to {UNLISTED} is not allowed yet" in refused.problem
     assert isinstance(refused.error, PublishError)
     assert not isinstance(refused.error, RefusedError)
     assert len(world.github.pulls) == 1
