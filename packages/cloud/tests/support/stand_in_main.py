@@ -54,7 +54,7 @@ def main(argv: list[str]) -> int:
         return StandIn(
             endpoint,
             None if stop == "-" else stop,
-            allow_dirty_checkout=True,
+            allow_dirty_checkout=not os.environ.get("RELAY_TEST_REQUIRE_CLEAN"),
             reuse_build=os.environ.get("RELAY_TEST_REUSE_BUILD") == "1",
             github=os.environ.get("RELAY_TEST_GITHUB"),
             app_github=os.environ.get("RELAY_TEST_APP_GITHUB"),

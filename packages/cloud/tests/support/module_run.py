@@ -25,7 +25,7 @@ ARGS = [
 ]
 BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
 HEADING = "Paste this into your Terraform or OpenTofu stack:"
-CLOSING = "Apply it as usual, then run: uv run relay-cloud finish"
+CLOSING = "Apply it as usual, then, from this checkout, run:"
 
 
 def block_of(result: Result) -> str:
@@ -68,6 +68,19 @@ def uncomment_providers(block: str) -> str:
         line[2:] if line.startswith("# ") else line.removeprefix("#") for line in lines[start:end]
     ]
     return "\n".join(lines) + "\n"
+
+
+def with_worker_network(block: str, subnet: str, group: str) -> str:
+    lines = [line for line in block.splitlines() if "worker_availability_zone" not in line]
+    return (
+        "\n".join(
+            f'  worker_network = {{ subnet_id = "{subnet}", security_group_id = "{group}" }}'
+            if line.startswith("  # worker_network = ")
+            else line
+            for line in lines
+        )
+        + "\n"
+    )
 
 
 def apply_block(moto: Moto, sandbox: Sandbox, block: str, tmp_path: Path) -> tuple[Path, str]:

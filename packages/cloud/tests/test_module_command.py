@@ -18,6 +18,7 @@ from module_run import (
     relay_parameters,
     sandbox_for,
     uncomment_providers,
+    with_worker_network,
 )
 
 from aws_sandbox import PROVIDER_KEY, REGION, Sandbox
@@ -181,19 +182,6 @@ def test_replacing_the_key_asks_once_stores_the_new_one_and_prints_the_same_bloc
     stored = made.moto.client("ssm").get_parameter(Name=provider_key.PARAMETER, WithDecryption=True)
     assert stored["Parameter"]["Value"] == NEW_KEY
     assert NEW_KEY not in done.output
-
-
-def with_worker_network(block: str, subnet: str, group: str) -> str:
-    lines = [line for line in block.splitlines() if "worker_availability_zone" not in line]
-    return (
-        "\n".join(
-            f'  worker_network = {{ subnet_id = "{subnet}", security_group_id = "{group}" }}'
-            if line.startswith("  # worker_network = ")
-            else line
-            for line in lines
-        )
-        + "\n"
-    )
 
 
 STACKS = {

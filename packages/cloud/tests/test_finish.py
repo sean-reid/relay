@@ -4,6 +4,8 @@ OpenTofu in a stack of its own."""
 import dataclasses
 import io
 import json
+import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -11,6 +13,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app_github import FakeGitHub
+from app_steps import make_new_app
+from browser_stand_in import Browser
 from module_caller import environment, execute, require
 from module_run import (
     ARGS,
@@ -20,8 +25,10 @@ from module_run import (
     record_of,
     sandbox_for,
 )
+from plan_base import unpack
 
 from aws_sandbox import REGION, Sandbox
+from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
 from stand_in_world import (
     ACCOUNT,
@@ -116,7 +123,7 @@ def test_it_shows_one_screen_then_does_what_up_does_after_its_apply(applied: App
     assert "Settings file: write " in screen
     assert "GitHub App: skipped, as you asked." in screen
     assert "Worker: then I look at it, and wait for its first beat" in screen
-    assert "Cost: this creates nothing in AWS." in screen
+    assert "Cost: nothing this makes bills by the hour or the month." in screen
     assert "Nothing has been changed in AWS so far." in screen
     assert not user_exists(applied)
     terminal.send("yes")
@@ -251,8 +258,12 @@ def test_without_outputs_it_says_the_command_to_run_and_changes_nothing(applied:
     done = run_without_terminal(applied.sandbox, FINISH, command="finish")
     assert done.code == 1
     text = " ".join(done.output.split())
-    assert "terraform output -json relay | uv run relay-cloud finish --outputs -" in text
+    assert (
+        "terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish "
+        "--outputs - --profile stand-in --region us-west-2"
+    ) in text
     assert "never run Terraform or OpenTofu myself" in text
+    assert "From the relay checkout, run:" in text
 
 
 def run_with_input(
@@ -316,3 +327,152 @@ def test_status_of_an_applied_install_says_the_stack_looks_after_it_and_is_well(
     assert done.code == 0, done.output
     assert "Your own Terraform or OpenTofu stack looks after this install." in done.output
     assert ACCOUNT
+
+
+def test_a_checkout_that_is_not_at_the_commit_the_block_was_made_from_is_refused(
+    applied: Applied,
+) -> None:
+    s3 = applied.moto.client("s3")
+    good = record_of(applied.moto)
+    s3.put_object(
+        Bucket=BUCKET,
+        Key="settings/module.json",
+        Body=json.dumps({**good, "release": "0" * 40}).encode(),
+    )
+    try:
+        done = run_without_terminal(applied.sandbox, finish_args(applied.outputs), command="finish")
+    finally:
+        s3.put_object(Bucket=BUCKET, Key="settings/module.json", Body=json.dumps(good).encode())
+    assert done.code == 1, done.output
+    assert "This checkout is at" in " ".join(done.output.split())
+    assert "git checkout " + "0" * 40 in " ".join(done.output.split())
+
+
+def test_a_checkout_with_uncommitted_changes_is_refused(applied: Applied, tmp_path: Path) -> None:
+    head = record_of(applied.moto)["release"]
+    released = unpack(find(), tmp_path / "dirty", head)
+    (tmp_path / "dirty" / "README.md").write_text("changed\n")
+    env = {**applied.sandbox.env, "RELAY_TEST_REQUIRE_CLEAN": "1"}
+    box = dataclasses.replace(applied.sandbox, env=env)
+    terminal = Terminal(box, finish_args(applied.outputs), released=released, command="finish")
+    done = terminal.finish()
+    assert done.code == 1, done.output[-2000:]
+    assert "uncommitted changes to tracked files" in " ".join(done.output.split())
+
+
+def test_outputs_from_a_pipe_and_the_answer_from_the_terminal_work_together(
+    applied: Applied,
+) -> None:
+    undo(applied)
+    text = applied.outputs.read_text()
+    terminal = Terminal(
+        applied.sandbox, [*FINISH, "--outputs", "-"], command="finish", stdin_text=text
+    )
+    terminal.wait_for("Type yes to go ahead")
+    assert not user_exists(applied)
+    terminal.send("yes")
+    done = terminal.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert user_exists(applied)
+    assert env_files(applied)
+
+
+def test_a_dashboard_that_is_already_there_still_says_where_it_is_and_how_to_sign_in(
+    applied: Applied,
+) -> None:
+    undo(applied)
+    s3, bucket = applied.moto.client("s3"), applied.values["dashboard_bucket"]
+    assert user_exists(applied) is False
+    assert dashboard_files(applied) == 0
+    done = run_with_yes(applied.sandbox, finish_args(applied.outputs), command="finish")
+    assert done.code == 0, done.output[-3000:]
+    assert f"Dashboard: {applied.values['dashboard_url']}" in done.output
+    assert "Sign in as" in done.output
+    assert s3.list_objects_v2(Bucket=bucket)["KeyCount"] > 3
+
+
+def test_a_run_that_made_nothing_is_not_asked_for_and_checks_the_api_first(
+    applied: Applied,
+) -> None:
+    done = run_without_terminal(applied.sandbox, finish_args(applied.outputs), command="finish")
+    assert done.code == 0, done.output[-2000:]
+    assert "Type yes" not in done.output
+    assert "Nothing to change: relay is already finished at" in done.output
+    assert not [p for p in env_files(applied) if p.name != "env"]
+
+
+def test_settings_still_to_publish_are_put_live_and_the_stack_s_plan_is_unchanged(
+    applied: Applied,
+) -> None:
+    main = applied.stack / "main.tf"
+    text = main.read_text()
+    changed_text = re.sub(r'(\n  month_limit_usd\s*=\s*)"5"', r'\1"6"', text)
+    assert changed_text != text
+    main.write_text(changed_text)
+    env = environment(applied.sandbox, StandIn(applied.moto.endpoint), applied.data)
+    changed = execute(
+        "tofu", applied.stack, env, "apply", "-auto-approve", "-input=false", "-no-color"
+    )
+    assert changed.returncode == 0, changed.stderr + changed.stdout[-2000:]
+    before = plan_code(applied.stack, applied.moto, applied.sandbox, applied.data)
+    terminal = Terminal(applied.sandbox, finish_args(applied.outputs), command="finish")
+    terminal.wait_for("Type yes to go ahead")
+    assert "API settings: the API's environment changed" in terminal.output
+    terminal.send("yes")
+    done = terminal.finish()
+    assert done.code == 0, done.output[-3000:]
+    assert "Putting the API's new settings live." in done.output
+    assert plan_code(applied.stack, applied.moto, applied.sandbox, applied.data) == before
+
+
+def owner_box(box: Sandbox, github: FakeGitHub) -> Sandbox:
+    """The owner's environment with the fake GitHub, and no way to open a browser."""
+    env = {k: v for k, v in box.env.items() if k != "RELAY_TEST_GITHUB_APP"}
+    env["RELAY_TEST_APP_GITHUB"] = github.url
+    env["SSH_CONNECTION"] = "10.0.0.1 22 10.0.0.2 22"
+    return dataclasses.replace(box, env=env)
+
+
+def test_a_stop_in_the_middle_of_the_app_step_is_finished_by_the_next_run(
+    applied: Applied,
+) -> None:
+    undo(applied)
+    github = FakeGitHub()
+    try:
+        box = owner_box(applied.sandbox, github)
+        args = ["--profile", "stand-in", "--region", REGION, "--outputs", str(applied.outputs)]
+        first = Terminal(box, args, command="finish")
+        first.wait_for("Type yes to go ahead")
+        assert "GitHub App: after the install, I open your browser" in first.output
+        first.send("yes")
+        first.wait_for("Which one [1]: ")
+        first.send("")
+        first.wait_for("belong to your own account")
+        first.send("account")
+        first.wait_for("Name for the App")
+        first.send("relay-stopped")
+        first.wait_for("on this computer.")
+        os.write(first.master, b"\x03")
+        stopped = first.finish()
+        assert stopped.code == 130, stopped.output[-3000:]
+        assert "GitHub App: stopped before it finished. Run `uv run relay-cloud finish` again." in (
+            " ".join(stopped.output.split())
+        )
+        assert "Dashboard: https://" in stopped.output
+        assert github.apps == {}
+
+        browser = Browser(github.url)
+        second = Terminal(box, args, command="finish")
+        second.wait_for("Type yes to go ahead")
+        second.send("yes")
+        app = make_new_app(second, github, browser, ["owner/one"], "all")
+        done = second.finish()
+        browser.join()
+        assert done.code == 0, done.output[-3000:]
+        assert "GitHub App: 'relay-e2e' is set up." in done.output
+        stored = applied.moto.client("ssm").get_parameter(
+            Name="/relay/secrets/github-app-key", WithDecryption=True
+        )
+        assert stored["Parameter"]["Value"] == app.pem
+    finally:
+        github.stop()

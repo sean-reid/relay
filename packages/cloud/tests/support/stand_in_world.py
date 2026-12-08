@@ -250,11 +250,11 @@ class Result:
     output: str
 
 
-def _take_terminal() -> None:
+def _take_terminal(fd: int = 0) -> None:
     """Make the pseudo-terminal the child's controlling terminal, so Ctrl-C reaches it as it would
     from a shell."""
     os.setsid()
-    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
 
 
 _RUNNING: "list[Terminal]" = []
@@ -277,7 +277,10 @@ class Terminal:
         *,
         released: Released | None = None,
         command: str = "up",
+        stdin_text: str | None = None,
     ) -> None:
+        """`stdin_text` is what a pipe gives the command on its standard input, while the
+        terminal is still its own, as in `output | relay-cloud finish --outputs -`."""
         assert_sandboxed(sandbox)
         master, slave = pty.openpty()
         self.master = master
@@ -285,14 +288,18 @@ class Terminal:
         main = released.main if released else MAIN
         self.process = subprocess.Popen(
             [sys.executable, str(main), sandbox.endpoint, stop_after or "-", command, *args],
-            stdin=slave,
+            stdin=slave if stdin_text is None else subprocess.PIPE,
             stdout=slave,
             stderr=slave,
             env={**sandbox.env, **(released.env if released else {})},
             close_fds=True,
-            preexec_fn=_take_terminal,
+            preexec_fn=lambda: _take_terminal(0 if stdin_text is None else 1),
         )
         os.close(slave)
+        if stdin_text is not None:
+            assert self.process.stdin is not None
+            self.process.stdin.write(stdin_text.encode())
+            self.process.stdin.close()
         _RUNNING.append(self)
 
     def _read(self, wait: float) -> bool:

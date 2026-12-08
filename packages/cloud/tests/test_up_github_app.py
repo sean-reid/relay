@@ -3,13 +3,13 @@ loopback. The tests play the owner's browser over HTTP and answer on a pseudo-te
 
 import dataclasses
 import os
-import re
 import stat
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from app_github import App, FakeGitHub
+from app_github import FakeGitHub
+from app_steps import make_new_app
 from browser_stand_in import Browser
 
 from aws_sandbox import REGION, Sandbox
@@ -30,7 +30,6 @@ ARGS = [
 ID = "/relay/secrets/github-app-id"
 KEY = "/relay/secrets/github-app-key"
 LIST = "/relay/config/broker_repositories"
-ADDRESS = re.compile(r"Open (http://127\.0\.0\.1:\d+/) in a browser on this computer")
 
 
 @pytest.fixture
@@ -57,30 +56,6 @@ def parameter(moto: Moto, name: str) -> str | None:
         )
     except Exception:
         return None
-
-
-def make_new_app(
-    terminal: Terminal, github: FakeGitHub, browser: Browser, repos: list[str], allow: str | None
-) -> App:
-    """Answers the questions of a new App, plays the browser, and installs the App."""
-    terminal.wait_for("Which one [1]: ")
-    terminal.send("")
-    terminal.wait_for("belong to your own account")
-    terminal.send("account")
-    terminal.wait_for("Name for the App")
-    terminal.send("relay-e2e")
-    terminal.wait_for("I couldn't open a browser.")
-    terminal.wait_for("on this computer.")
-    address = ADDRESS.search(terminal.output)
-    assert address is not None
-    browser.start(address.group(1))
-    terminal.wait_for("Press Ctrl-C to skip the wait.")
-    app = next(iter(github.apps.values()))
-    github.install(app, "owner", repos)
-    if allow is not None:
-        terminal.wait_for("Allow which?")
-        terminal.send(allow)
-    return app
 
 
 def interrupt(terminal: Terminal) -> None:
