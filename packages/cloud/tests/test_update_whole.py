@@ -636,6 +636,10 @@ def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence
     rewind(installed)
     moto = installed.moto
     lam = moto.client("lambda")
+    kept = lam.get_function_configuration(FunctionName=LIFECYCLE, Qualifier="live")
+    lam.update_function_configuration(
+        FunctionName=LIFECYCLE, Environment={"Variables": kept["Environment"]["Variables"]}
+    )
     moto.hold("lambda:PublishVersion")
     terminal = Terminal(installed.sandbox, ARGS, command="update")
     terminal.wait_for("Type yes to go ahead")
