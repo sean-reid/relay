@@ -11,6 +11,18 @@ HEAD = (
     "uv run pytest -q -rs --shard api:${{ matrix.shard }} --shard-record timings.json "
     f"--deselect {CAP} "
 )
+PATHS = [
+    "packages/api",
+    "packages/cli/tests/test_remote.py",
+    "packages/cli/tests/test_remote_client.py",
+    "packages/cli/tests/test_remote_interrupt.py",
+    "packages/cli/tests/test_remote_control.py",
+    "packages/cli/tests/test_remote_questions.py",
+    "packages/store/tests/test_presign.py",
+    "packages/store/tests/test_unavailable.py",
+    "packages/store/tests/test_availability.py",
+    "packages/store/tests/test_s3.py",
+]
 PACKAGING = (
     "scripts/package-api.sh",
     "uv run pytest -q scripts/tests/test_package_api.py",
@@ -52,7 +64,7 @@ def test_the_shards_are_numbered_one_to_n_of_n() -> None:
 
 def test_each_shard_runs_one_command_over_the_same_paths() -> None:
     assert main_run().startswith(HEAD)
-    assert shlex.split(main_run().removeprefix(HEAD))[0] == "packages/api"
+    assert shlex.split(main_run().removeprefix(HEAD)) == PATHS
 
 
 def test_the_packaging_steps_run_in_exactly_one_shard() -> None:

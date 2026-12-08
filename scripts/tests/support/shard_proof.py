@@ -46,7 +46,9 @@ def ids_for(args: list[str]) -> list[str]:
     assert process.stdout is not None
     process.stdin.write(json.dumps(args) + "\n")
     process.stdin.flush()
-    answer = json.loads(process.stdout.readline())
+    line = process.stdout.readline()
+    assert line, f"the collecting process ended with {process.wait()} for {args}"
+    answer = json.loads(line)
     assert answer["code"] == 0, f"pytest exited {answer['code']} for {args}"
     ids: list[str] = answer["ids"]
     return ids
