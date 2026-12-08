@@ -765,7 +765,7 @@ PINNED_MODULES = (
     sandbox_tree,
 )
 PINNED_FUNCTIONS = (docker, module_path, held_landing)
-SOURCES_PINNED = {1: "ca0643e230c26114f635e602e86cc63c02236f106f35fa013bcae9ba5981a60f"}
+SOURCES_PINNED = {1: "0cb3d93c304f0adf7a0ab8dc786b477d7442ccd219e47eae9c8ff67e4d211bf2"}
 
 
 def _sources() -> str:
