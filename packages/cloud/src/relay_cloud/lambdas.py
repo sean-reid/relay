@@ -20,7 +20,19 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    CredentialRetrievalError,
+    EndpointConnectionError,
+    HTTPClientError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ReadTimeoutError,
+    TokenRetrievalError,
+)
 
 from relay_cloud import republish
 from relay_cloud.aws import Connection
@@ -216,6 +228,45 @@ def back(connection: Connection, function: str, version: str, revision: str | No
         ) from None
 
 
+def _source(script: ModuleType, package: Path | None, location: tuple[str, str, str] | None) -> Any:
+    """What the deploy script is given: the package at its S3 location, whose size, zip and
+    handler it checks on the local copy, or the republish of the code the function has."""
+    if package is None:
+        return None
+    if location is None:
+        return script.check_zip(package)
+    return script.check_package(package, *location)
+
+
+CONNECTION = (
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    HTTPClientError,
+    ReadTimeoutError,
+)
+SIGN_IN = (
+    NoCredentialsError,
+    PartialCredentialsError,
+    CredentialRetrievalError,
+    TokenRetrievalError,
+)
+
+
+def _plain(error: Exception) -> str:
+    """What stopped a move, in a sentence without a trailing full stop or a URL."""
+    if isinstance(error, ClientError):
+        return f"AWS answered {error.response.get('Error', {}).get('Code') or 'an error'}"
+    if isinstance(error, CONNECTION):
+        return "the connection to AWS closed or timed out before it answered"
+    if isinstance(error, SIGN_IN):
+        return "your AWS credentials are missing or expired, so sign in again"
+    if isinstance(error, BotoCoreError):
+        return f"the AWS client stopped with {type(error).__name__}"
+    text = str(getattr(error, "args", [""])[0] or type(error).__name__)
+    return text.rstrip(".")
+
+
 def _raced(error: Exception) -> bool:
     return "PreconditionFailed" in f"{type(error).__name__} {error}"
 
@@ -228,6 +279,7 @@ def move(
     *,
     url: str | None,
     check: Check | None,
+    location: tuple[str, str, str] | None = None,
 ) -> Served:
     """Puts the package on the function, or with no package publishes its current code and
     settings again, and returns what its alias serves now. A failed probe or check leaves the
@@ -237,7 +289,7 @@ def move(
     expect = republish.require_sound(connection, function) if package is None else None
     with deploy_script(root) as script:
         try:
-            zipped = script.check_zip(package) if package else None
+            zipped = _source(script, package, location)
             with contextlib.redirect_stdout(io.StringIO()):
                 script.deploy(lam, function, ALIAS, zipped, url, expect_sha=expect)
         except Exception as error:
@@ -249,7 +301,7 @@ def move(
                     "`uv run relay-cloud update` again."
                 ) from None
             raise MoveFailedError(
-                f"{function} did not take the new package: {getattr(error, 'args', [''])[0]}. "
+                f"{function} did not take the new package: {_plain(error)}. "
                 f"It {_where(lam, function)}; it served version {before.version} before."
             ) from None
     now = served(lam, function)

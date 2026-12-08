@@ -19,6 +19,8 @@ call can take 3 tries of up to 60 s each.
 """
 
 import argparse
+import base64
+import hashlib
 import io
 import json
 import os
@@ -54,6 +56,19 @@ class DeployError(Exception):
 
 
 @dataclass(frozen=True)
+class Location:
+    """A package that is already in S3, with what the local copy says about it: the file names it
+    holds and its CodeSha256, which Lambda must report for the code it takes from there."""
+
+    bucket: str
+    key: str
+    version: str
+    names: frozenset[str]
+    sha: str
+    size: int
+
+
+@dataclass(frozen=True)
 class Verdict:
     ok: bool
     detail: str
@@ -70,7 +85,21 @@ def check_zip(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def require_handler(client: Any, function: str, zip_bytes: bytes) -> None:
+def check_package(path: Path, bucket: str, key: str, version: str) -> Location:
+    """The checks of check_zip on the local copy of a package that was uploaded to S3."""
+    check_zip(path)
+    with zipfile.ZipFile(path) as archive:
+        names = frozenset(archive.namelist())
+    sha = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            sha.update(block)
+    return Location(
+        bucket, key, version, names, base64.b64encode(sha.digest()).decode(), path.stat().st_size
+    )
+
+
+def require_handler(client: Any, function: str, source: bytes | Location) -> None:
     """Refuse a zip that does not hold the module the function's configured handler names.
 
     That keeps the token function's package, which can sign as the GitHub App, off every other
@@ -78,8 +107,11 @@ def require_handler(client: Any, function: str, zip_bytes: bytes) -> None:
     """
     handler = str(client.get_function_configuration(FunctionName=function)["Handler"])
     wanted = handler.rpartition(".")[0].replace(".", "/") + ".py"
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
-        names = set(archive.namelist())
+    if isinstance(source, Location):
+        names = set(source.names)
+    else:
+        with zipfile.ZipFile(io.BytesIO(source)) as archive:
+            names = set(archive.namelist())
     brokers = handler.startswith("relay_broker.")
     if wanted not in names:
         raise InputError(f"{function} runs {handler} but the zip holds no {wanted}; not deployed")
@@ -161,12 +193,30 @@ def move_alias(client: Any, function: str, alias: str, version: str, revision: s
 def publish(
     client: Any,
     function: str,
-    zip_bytes: bytes | None,
+    zip_bytes: bytes | Location | None,
     wait: float,
     poll: float,
     expect_sha: str | None = None,
 ) -> str:
-    if zip_bytes is None:
+    if isinstance(zip_bytes, Location):
+        where = f"s3://{zip_bytes.bucket}/{zip_bytes.key} (version {zip_bytes.version})"
+        taken = client.update_function_code(
+            FunctionName=function,
+            S3Bucket=zip_bytes.bucket,
+            S3Key=zip_bytes.key,
+            S3ObjectVersion=zip_bytes.version,
+        )["CodeSha256"]
+        if taken != zip_bytes.sha:
+            raise DeployError(
+                f"the object {where} holds code with hash {taken}, not the package's "
+                f"{zip_bytes.sha}; nothing was published and the alias was not moved. The "
+                "function's latest code is now that code, and its live alias is unchanged. "
+                "Delete that version of the object and run update again"
+            )
+        print(f"took {zip_bytes.size} bytes from {where}")
+        sha = taken
+        wait_updated(client, function, wait, poll)
+    elif zip_bytes is None:
         sha = wait_updated(client, function, wait, poll)["CodeSha256"]
         if expect_sha is not None and sha != expect_sha:
             raise DeployError(
@@ -185,7 +235,7 @@ def deploy(
     client: Any,
     function: str,
     alias: str,
-    zip_bytes: bytes | None,
+    zip_bytes: bytes | Location | None,
     url: str | None,
     wait: float = WAIT_SECONDS,
     poll: float = POLL_SECONDS,

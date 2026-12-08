@@ -196,6 +196,10 @@ class Moto:
         else:
             path.write_text(body)
 
+    def drop_parts(self, *numbers: int) -> None:
+        """Each of these upload parts loses its answer once, so the client sends it again."""
+        (self.control / "dropparts").write_text(",".join(str(n) for n in numbers))
+
     def make_unreadable(self, text: str | None) -> None:
         """Every GET of a path that holds `text` fails with a server error until None is given."""
         path = self.control / "unreadable"
@@ -226,7 +230,7 @@ class Moto:
         for path in self.control.glob("confirmed-*"):
             path.unlink()
         self._beaten.clear()
-        for name in ("quota", "quota-applied"):
+        for name in ("quota", "quota-applied", "dropparts", "unreadable"):
             (self.control / name).unlink(missing_ok=True)
         for path in self.control.glob("hold-*"):
             path.unlink()

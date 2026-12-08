@@ -508,6 +508,7 @@ _dispatch = DomainDispatcherApplication.__call__
 REST_ACTIONS = (
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
+    ("lambda", "PUT", re.compile(r"^/2015-03-31/functions/[^/]+/code$"), "", "UpdateFunctionCode"),
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/aliases$"), "", "CreateAlias"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+/aliases/[^/]+$"), "", "GetAlias"),
     (
@@ -518,6 +519,10 @@ REST_ACTIONS = (
         "UpdateAlias",
     ),
     ("s3", "PUT", re.compile(r"^/[^/]+/platform/terraform\.tfstate$"), "", "PutState"),
+    ("s3", "POST", re.compile(r"^/[^/]+/artifacts/.+$"), "uploads", "CreateMultipartUpload"),
+    ("s3", "PUT", re.compile(r"^/[^/]+/artifacts/.+$"), "partNumber", "UploadPart"),
+    ("s3", "POST", re.compile(r"^/[^/]+/artifacts/.+$"), "uploadId", "CompleteMultipartUpload"),
+    ("s3", "DELETE", re.compile(r"^/[^/]+/artifacts/.+$"), "uploadId", "AbortMultipartUpload"),
     (
         "lambda",
         "PUT",
@@ -596,6 +601,7 @@ def _record(environ: dict[str, Any], action: str) -> None:
                 "path": path,
                 "action": action,
                 "body": body,
+                "query": environ.get("QUERY_STRING", ""),
                 "key": key.group(1) if key else "",
             }
         )
@@ -676,6 +682,39 @@ def _answered(environ: dict[str, Any], respond: Any) -> list[bytes]:
     return [body]
 
 
+PARTS_TO_DROP = "dropparts"
+
+
+def _drop_this_part(environ: dict[str, Any]) -> bool:
+    """The part numbers in the control file `dropparts` each lose the answer once, as a line that
+    drops does, and are then taken out of the file."""
+    path = os.path.join(CONTROL or "", PARTS_TO_DROP)
+    number = parse_qs(environ.get("QUERY_STRING", "")).get("partNumber", [""])[0]
+    with _LOG_LOCK:
+        if not os.path.exists(path):
+            return False
+        with open(path) as handle:
+            wanted = [n for n in handle.read().split(",") if n]
+        if number not in wanted:
+            return False
+        wanted.remove(number)
+        with open(path, "w") as handle:
+            handle.write(",".join(wanted))
+    return True
+
+
+CODE_LIMIT = 4 * 1024 * 1024
+TESTS_OWN_KEY = "testing"
+
+
+def _too_big_for_the_owner(environ: dict[str, Any]) -> bool:
+    """AWS closed the connection on the owner's UpdateFunctionCode with a 27 MB ZipFile in the
+    request. The tests' own client, which sets up state, is not the owner's."""
+    key = _KEY.search(environ.get("HTTP_AUTHORIZATION", ""))
+    sent = int(environ.get("CONTENT_LENGTH") or 0)
+    return sent > CODE_LIMIT and not (key and key.group(1) == TESTS_OWN_KEY)
+
+
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
     """A test can hold a call until it removes its hold file, or have a call done and its answer
     dropped by closing the connection, to cut a create short at a known place."""
@@ -706,6 +745,8 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         if os.path.exists(once):
             os.unlink(once)
             dropping = True
+        elif action == "s3:UploadPart" and _drop_this_part(environ):
+            dropping = True
         else:
             dropping = os.path.exists(os.path.join(CONTROL or "", f"drop-{action}"))
         if dropping:
@@ -719,6 +760,13 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
             return [b""]
     if action == "lambda:Invoke":
         return _answered(environ, respond)
+    if action == "lambda:UpdateFunctionCode" and _too_big_for_the_owner(environ):
+        connection = environ.get("werkzeug.socket")
+        if connection is not None:
+            connection.shutdown(socket.SHUT_RDWR)
+            connection.close()
+        respond("200 OK", [("Content-Length", "0")])
+        return [b""]
     return _dispatch(self, environ, respond)
 
 
