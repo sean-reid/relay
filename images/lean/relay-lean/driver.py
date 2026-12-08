@@ -67,7 +67,6 @@ MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
 UPSTREAM = "Upstream.json"
 THEOREM = "Theorem.txt"
-NAME_PART = re.compile(r"(?:«([^»]+)»|([^.«»]+))(?:\.|\Z)")
 MAX_UPSTREAM = 64
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 RESERVED_ROOTS = ("Cand", "Trusted")
@@ -207,15 +206,8 @@ def _modules() -> list[str] | None:
 
 def _theorem_parts(text: str) -> list[str] | None:
     """The parts of a theorem name as written in the source, or None when it is not one."""
-    parts: list[str] = []
-    position = 0
-    while position < len(text):
-        found = NAME_PART.match(text, position)
-        if found is None:
-            return None
-        parts.append(found.group(1) or found.group(2))
-        position = found.end()
-    return parts if parts and not text.endswith(".") else None
+    parts = text.split(".")
+    return parts if all(parts) and "«" not in text and "»" not in text else None
 
 
 def _theorem_note(names: list[list[str | int]]) -> list[str] | None:

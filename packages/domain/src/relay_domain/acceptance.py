@@ -4,7 +4,7 @@ import re
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.environments import FORBIDDEN_AXIOMS, environment_problem
@@ -87,6 +87,24 @@ class CheckDefinition(Contract):
         ),
     )
     regression_guard: bool = False
+
+    @field_validator("theorem")
+    @classmethod
+    def _name_the_driver_can_find(cls, value: str | None) -> str | None:
+        """A theorem name the driver can match against the trusted file's public targets: dotted
+        parts that are not empty, internal or quoted, and text that can be written to a file."""
+        if value is None:
+            return None
+        parts = value.split(".")
+        if not all(parts) or any(part.startswith("_") for part in parts):
+            raise ValueError("a theorem name has empty or internal parts")
+        if "«" in value or "»" in value:
+            raise ValueError("a theorem name has no quoted parts")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("a theorem name must be text") from None
+        return value
 
     @model_validator(mode="after")
     def _shape(self) -> Self:

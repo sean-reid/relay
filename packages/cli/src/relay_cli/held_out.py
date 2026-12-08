@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from relay_cli.lean_source import sorry_theorems
+from relay_cli.lean_source import sorry_theorems, theorem_among
 from relay_cli.source import Capture
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
 from relay_domain.bundle import BundleFile
@@ -55,6 +55,12 @@ def _trusted_problems(
                 problems.append(
                     f"the trusted file {entry.path} of check {check.id} has no public theorem "
                     "proved by sorry"
+                )
+            if check.theorem is not None and names and not theorem_among(check.theorem, names):
+                problems.append(
+                    f"check {check.id} names the theorem {check.theorem}, which the trusted file "
+                    f"{entry.path} does not leave to sorry; its public theorems proved by sorry "
+                    f"are {', '.join(names)}"
                 )
             if any("«" in name or "»" in name for name in names):
                 problems.append(

@@ -99,3 +99,15 @@ def sorry_theorems(source: str) -> list[str]:
         if header and SORRY.search(chunk) and not _internal(header.group(1)):
             found.append(header.group(1))
     return found
+
+
+def theorem_among(theorem: str, names: list[str]) -> bool:
+    """Whether `theorem` names one of the theorems `names` lists. The driver matches it against
+    full names, as whole or by its last parts. The text shows only what the source writes, a name
+    relative to its namespace, so either name may be the longer one."""
+    wanted = theorem.split(".")
+    for name in names:
+        have = name.split(".")
+        if have[-len(wanted) :] == wanted or wanted[-len(have) :] == have:
+            return True
+    return False

@@ -22,6 +22,15 @@ def trust(handoff: Path, text: str) -> None:
     path.write_text(json.dumps(data))
 
 
+def name_theorem(handoff: Path, theorem: str) -> None:
+    path = handoff / "acceptance.json"
+    data = json.loads(path.read_text())
+    for check in data["checks"]:
+        if check["id"] == "lean-challenge":
+            check["theorem"] = theorem
+    path.write_text(json.dumps(data))
+
+
 def refused(repo: Repo, handoff: Path) -> list[str]:
     result = prepare(handoff, repo.root)
     assert not result.ready
@@ -81,6 +90,41 @@ def test_a_trusted_theorem_with_a_quoted_name_is_refused(repo: Repo, handoff: Pa
         f"the trusted file {TRUSTED} of check lean-challenge names a theorem with a quoted name, "
         "which cannot be told from a dotted one"
     ]
+
+
+@pytest.mark.parametrize("theorem", ["t", "Space.t", "Outer.Space.t"])
+def test_a_challenge_may_name_a_theorem_the_trusted_file_leaves_to_sorry(
+    repo: Repo, handoff: Path, theorem: str
+) -> None:
+    trust(handoff, HEAD + "namespace Space\ntheorem t : 1 = 1 := by\n  sorry\nend Space\n")
+    name_theorem(handoff, theorem)
+    assert prepare(handoff, repo.root).problems == []
+
+
+@pytest.mark.parametrize("theorem", ["u", "s", "Space.u"])
+def test_a_challenge_that_names_a_theorem_the_trusted_file_does_not_leave_to_sorry_is_refused(
+    repo: Repo, handoff: Path, theorem: str
+) -> None:
+    trust(handoff, HEAD + "theorem t : 1 = 1 := by\n  sorry\n\ntheorem s : 2 = 2 := rfl\n")
+    name_theorem(handoff, theorem)
+    assert refused(repo, handoff) == [
+        f"check lean-challenge names the theorem {theorem}, which the trusted file {TRUSTED} "
+        "does not leave to sorry; its public theorems proved by sorry are t"
+    ]
+
+
+@pytest.mark.parametrize("theorem", ["_root_.t", "a..b", "«t»", "t.", "\ud800"])
+def test_a_theorem_name_the_driver_cannot_match_is_refused_by_the_model(
+    repo: Repo, handoff: Path, theorem: str
+) -> None:
+    trust(handoff, HEAD + "theorem t : 1 = 1 := by\n  sorry\n")
+    path = handoff / "acceptance.json"
+    data = json.loads(path.read_text())
+    for check in data["checks"]:
+        if check["id"] == "lean-challenge":
+            check["theorem"] = theorem
+    path.write_text(json.dumps(data), encoding="utf-8", errors="surrogatepass")
+    assert not prepare(handoff, repo.root).ready
 
 
 def test_a_proof_file_whose_name_cannot_be_mounted_is_refused(repo: Repo, handoff: Path) -> None:

@@ -134,7 +134,7 @@ def test_a_theorem_that_is_a_target_passes_whole_or_by_its_last_parts(
     assert sandbox.verdict == GOOD + "theorem=ok\n"
 
 
-@pytest.mark.parametrize("theorem", ["Nat.add_assoc", "comm", "Foo.Nat.add_comm", "add", "a..b"])
+@pytest.mark.parametrize("theorem", ["Nat.add_assoc", "comm", "Foo.Nat.add_comm", "add"])
 def test_a_theorem_that_is_not_a_target_ends_the_check_in_an_environment_error(
     sandbox: DriverSandbox, tmp_path: Path, theorem: str
 ) -> None:
@@ -184,7 +184,7 @@ def test_a_newer_image_under_a_controller_that_names_no_theorem_still_parses(
     [
         ("bar", ["bar"]),
         ("Foo.bar", ["Foo", "bar"]),
-        ("«a b».c", ["a b", "c"]),
+        ("«a».c", None),
         ("x'.y_1", ["x'", "y_1"]),
         ("", None),
         (".", None),

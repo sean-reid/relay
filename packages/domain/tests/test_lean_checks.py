@@ -75,7 +75,23 @@ def test_only_a_challenge_names_a_theorem(check_id: str) -> None:
         CheckDefinition.model_validate(check(checks, check_id) | {"theorem": "t"})
 
 
-@pytest.mark.parametrize("theorem", ["", "a b", "a\n", "x" * 513])
+@pytest.mark.parametrize(
+    "theorem",
+    [
+        "",
+        "a b",
+        "a\n",
+        "x" * 513,
+        "_root_.t",
+        "a._b",
+        "a..b",
+        ".a",
+        "a.",
+        "«a»",
+        "\ud800",
+        "a\udfff",
+    ],
+)
 def test_a_theorem_name_is_one_word_of_bounded_length(theorem: str) -> None:
     _, checks = load()
     with pytest.raises(ValidationError):
