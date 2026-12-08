@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from aws_sandbox import Sandbox, make_sandbox
-from stand_in_world import ACCOUNT, Moto, require_programs
+from stand_in_world import ACCOUNT, Moto, end_open_terminals, require_programs
 
 REQUIRED = ("tofu", "node", "npm", "uv", "zip", "git")
 DEAD_ENDPOINT = "http://127.0.0.1:9"
@@ -44,6 +44,13 @@ def stand_in_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Moto]:
     moto = Moto(folder / "server.log", folder)
     yield moto
     moto.stop()
+
+
+@pytest.fixture(autouse=True)
+def _no_command_left_running() -> Iterator[None]:
+    """A test that fails or gives up does not leave `up` or OpenTofu running behind it."""
+    yield
+    end_open_terminals()
 
 
 @pytest.fixture(autouse=True)
