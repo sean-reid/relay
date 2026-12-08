@@ -48,3 +48,12 @@ def relation(root: Path, env: Mapping[str, str], installed: str, head: str) -> s
     except (OSError, subprocess.SubprocessError):
         return UNKNOWN
     return DIVERGED
+
+
+def is_shallow(root: Path, env: Mapping[str, str]) -> bool:
+    """Whether the checkout holds only part of the history, so a commit may be missing from it."""
+    try:
+        done = _git(root, env, "rev-parse", "--is-shallow-repository")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.stdout.strip() == "true"

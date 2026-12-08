@@ -155,11 +155,24 @@ def test_an_older_commit_is_refused_without_the_flag_and_goes_with_it(
     assert "I changed nothing." in text
     assert "`uv run relay-cloud update --allow-older`" in text
     assert update._require_forward(root, {}, known, history["b"], True) == (
-        ("API", history["c"]),
-        ("worker release", history["c"]),
+        (("API", history["c"]), ("worker release", history["c"])),
+        (),
     )
-    assert update._require_forward(root, {}, {history["b"]: ["API"]}, history["c"], False) == ()
-    assert update._require_forward(root, {}, {history["b"]: ["API"]}, history["b"], False) == ()
+    assert update._require_forward(root, {}, {history["b"]: ["API"]}, history["c"], False) == (
+        (),
+        (),
+    )
+    assert update._require_forward(root, {}, {history["b"]: ["API"]}, history["b"], False) == (
+        (),
+        (),
+    )
+
+
+def test_a_commit_this_checkout_lacks_is_not_called_going_back(history: dict[str, str]) -> None:
+    root = Path(history["root"])
+    back, unsure = update._require_forward(root, {}, {"0" * 40: ["API"]}, history["b"], True)
+    assert back == ()
+    assert unsure == (("API", "0" * 40),)
 
 
 def test_every_commit_the_install_holds_is_compared_and_the_part_is_named(
@@ -313,19 +326,36 @@ def test_a_part_that_is_current_is_read_back_with_what_the_machine_ran() -> None
     assert behind(survey(behind=False), HEAD) == []
 
 
-def test_a_function_that_fails_its_check_is_not_called_current() -> None:
+def test_a_current_function_that_fails_its_check_gets_a_way_out_that_works() -> None:
     broken = function("broker", "2", current=True)
     broken = Function(
-        broken.part, broken.name, broken.served, True, False, "it raised an error", HEAD, HEAD
+        broken.part,
+        broken.name,
+        broken.served,
+        True,
+        False,
+        "it raised an error",
+        HEAD,
+        HEAD,
+        "1",
     )
-    lines = readback(Survey((broken,), Site(0, 0, False), Machine(HEAD, None, HEAD)), HEAD)
+    found = Survey((broken,), Site(0, 0, False), Machine(HEAD, None, HEAD))
+    lines = readback(found, HEAD)
     assert lines[1] == (
-        "  Token function relay-github-token: FAILING. version 2, code 000102030405, this "
-        "commit's package, but it raised an error."
+        "  Token function relay-github-token: FAILING its check: it raised an error. version 2, "
+        "code 000102030405, this commit's package."
     )
-    assert behind(Survey((broken,), Site(0, 0, False), Machine(HEAD, None, HEAD)), HEAD) == [
-        "token function relay-github-token"
-    ]
+    assert behind(found, HEAD) == []
+    assert lines[-1] == (
+        "Token function relay-github-token serves this commit's package and fails its check, so "
+        "running update again would change nothing: the code is already this commit's. To put "
+        "its live alias back on version 1, run: aws lambda update-alias --function-name "
+        "relay-github-token --name live --function-version 1"
+    )
+    assert "Run `uv run relay-cloud update` again" not in "\n".join(lines)
+    alone = Function(broken.part, broken.name, broken.served, True, False, "x", HEAD, HEAD, None)
+    last = readback(Survey((alone,), Site(0, 0, False), Machine(HEAD, None, HEAD)), HEAD)[-1]
+    assert last.endswith("It has no earlier version to go back to. Look at its logs.")
 
 
 def test_the_command_takes_the_flags_it_documents() -> None:

@@ -25,7 +25,7 @@ from relay_cloud.parts import FUNCTIONS, Part
 KEY = "settings/commits.json"
 KEEP = 50
 SHA = re.compile(r"^[0-9a-f]{40}$")
-CONFLICTS = ("PreconditionFailed", "ConditionalRequestConflict", "412", "409")
+CONFLICTS = ("PreconditionFailed", "ConditionalRequestConflict", "NoSuchKey", "412", "409", "404")
 
 
 def function_names(inventory: Inventory) -> dict[str, str]:
@@ -38,29 +38,47 @@ def function_names(inventory: Inventory) -> dict[str, str]:
     return found
 
 
-def _read(s3: Any, bucket: str, account: str) -> tuple[list[dict[str, str]], str | None]:
-    """The entries, oldest first, and the file's ETag. A file that is missing, damaged or not
-    readable gives no entries."""
+MISSING = ("NoSuchKey", "404", "NotFound")
+
+
+def _read(s3: Any, bucket: str, account: str) -> tuple[list[dict[str, str]], str | None, bool]:
+    """The entries, oldest first, the file's ETag and whether the file is damaged. Only a missing
+    file means no records; a file that cannot be read stops the command."""
     try:
         reply = s3.get_object(Bucket=bucket, Key=KEY, ExpectedBucketOwner=account)
         etag = str(reply.get("ETag") or "") or None
-        document = json.loads(reply["Body"].read())
-    except (ClientError, BotoCoreError, ValueError, KeyError):
-        return [], None
+        raw = reply["Body"].read()
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in MISSING:
+            return [], None, False
+        raise _unreadable(bucket) from None
+    except (BotoCoreError, KeyError):
+        raise _unreadable(bucket) from None
+    try:
+        document = json.loads(raw)
+    except ValueError:
+        return [], etag, True
     entries = document.get("entries") if isinstance(document, dict) else None
     if not isinstance(entries, list):
-        return [], etag
+        return [], etag, True
     good = [
         {"sha": str(e["sha"]), "commit": str(e["commit"]), "at": str(e.get("at", ""))}
         for e in entries
         if isinstance(e, dict) and isinstance(e.get("sha"), str) and SHA.match(str(e.get("commit")))
     ]
-    return good, etag
+    return good, etag, len(good) != len(entries)
+
+
+def _unreadable(bucket: str) -> CloudError:
+    return CloudError(
+        f"I couldn't read {KEY} from {bucket}, where I note which commit each package was built "
+        "from. I changed nothing. Check the profile's S3 access and run the command again."
+    )
 
 
 def load(connection: Connection, bucket: str, account: str) -> dict[str, str]:
     """CodeSha256 to commit, for every package that was recorded."""
-    entries, _ = _read(connection.client("s3"), bucket, account)
+    entries, _, _ = _read(connection.client("s3"), bucket, account)
     return {e["sha"]: e["commit"] for e in entries}
 
 
@@ -101,14 +119,15 @@ def add(
     root: Path,
     env: Mapping[str, str],
     live: set[str] | None = None,
-) -> None:
+) -> bool:
     """Records that these packages (CodeSha256 to commit) were built from these commits. The write
     is conditional on the file's ETag and tried once more after a conflict. An entry for the same
     code keeps the newer commit this checkout can tell. The file keeps its last 50 entries and
-    never drops a package that `live` names or that is being added."""
+    never drops a package that `live` names or that is being added. A damaged file is replaced
+    under its own ETag, and the result is True then."""
     s3 = connection.client("s3")
     for attempt in range(2):
-        entries, etag = _read(s3, bucket, account)
+        entries, etag, damaged = _read(s3, bucket, account)
         merged = _merge(
             entries,
             built,
@@ -116,8 +135,8 @@ def add(
             lambda held, new: _newer(root, env, held, new),
             datetime.now(UTC),
         )
-        if merged == entries:
-            return
+        if merged == entries and not damaged:
+            return False
         body = json.dumps({"format": 1, "entries": merged}, indent=2).encode() + b"\n"
         options: dict[str, Any] = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
         try:
@@ -135,13 +154,14 @@ def add(
             raise _failed(bucket) from None
         except BotoCoreError:
             raise _failed(bucket) from None
-        return
+        return damaged
+    raise _failed(bucket)
 
 
 def _failed(bucket: str) -> CloudError:
     return CloudError(
         f"I couldn't write {KEY} to {bucket}, where I note which commit each package was built "
-        "from. I changed nothing else. Run the command again."
+        "from."
     )
 
 
@@ -158,6 +178,9 @@ def recorded(
         served = lambdas.served_or_none(lam, function)
         found[key] = known.get(served.sha) if served else None
     return found
+
+
+DAMAGED_LINE = f"{KEY} was damaged, so I replaced it with a new one."
 
 
 def is_current(served_sha: str, built_sha: str, record: str | None, head: str) -> bool:

@@ -138,10 +138,11 @@ def _require_forward(
     known: Mapping[str, list[str]],
     head: str,
     allow_older: bool,
-) -> tuple[tuple[str, str], ...]:
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
     """Refuses to go back from any commit the install holds. With --allow-older it returns the
-    parts that go back, as (part, commit)."""
+    parts that go back, and those whose commit this checkout does not hold, as (part, commit)."""
     back: list[tuple[str, str]] = []
+    unsure: list[tuple[str, str]] = []
     for commit, labels in known.items():
         found = ancestry.relation(root, env, commit, head)
         if found in (ancestry.SAME, ancestry.NEWER):
@@ -150,18 +151,19 @@ def _require_forward(
         if not allow_older:
             again = f"To go to {head[:12]} anyway, run `{AGAIN} --allow-older`."
             if found == ancestry.UNKNOWN:
+                fetch = "git fetch --unshallow" if ancestry.is_shallow(root, env) else "git fetch"
                 raise CloudError(
                     f"The {who} runs {commit[:12]}, which this checkout does not hold, so I can't "
                     f"tell whether {head[:12]} is newer. I changed nothing. Fetch it with "
-                    f"`git fetch` and run `{AGAIN}` again. {again}"
+                    f"`{fetch}` and run `{AGAIN}` again. {again}"
                 )
             how = "older than" if found == ancestry.OLDER else "on another line from"
             raise CloudError(
                 f"This checkout is at {head[:12]}, which is {how} {commit[:12]}, which the {who} "
                 f"runs. I changed nothing. Check out a commit that contains {commit[:12]}. {again}"
             )
-        back += [(label, commit) for label in labels]
-    return tuple(back)
+        (unsure if found == ancestry.UNKNOWN else back).extend((label, commit) for label in labels)
+    return tuple(back), tuple(unsure)
 
 
 def _on_main(head: str, stand_in: StandIn | None) -> None:
@@ -187,18 +189,24 @@ def _installed(ssm: Any, seen: install.Install) -> str | None:
     return found
 
 
-def _require_asleep(connection: Connection, inventory: Inventory) -> str | None:
-    """Refuses while the worker machine is anything but stopped. A machine that is up runs the
-    release it started with and takes a new one only when it next starts, so a run submitted to
-    a new API in between can carry a field it cannot read. Returns the machine's id, None when
-    the install has no worker."""
+def _awake(connection: Connection, inventory: Inventory) -> str | None:
+    """What the worker machine is doing when it is anything but stopped, None when it is stopped
+    or the install has no worker."""
     instance = inventory.attribute("aws_instance", "worker", "id")
     if instance is None:
         return None
     state = worker_release.machine_state(connection, instance)
-    if state != "stopped":
+    return None if state == "stopped" else f"The worker machine {instance} is {state}."
+
+
+def _require_asleep(connection: Connection, inventory: Inventory) -> None:
+    """Refuses while the worker machine is anything but stopped. A machine that is up runs the
+    release it started with and takes a new one only when it next starts, so a run submitted to
+    a new API in between can carry a field it cannot read."""
+    awake = _awake(connection, inventory)
+    if awake:
         raise CloudError(
-            f"The worker machine {instance} is {state}. It runs the release it started with and "
+            f"{awake[:-1]}. It runs the release it started with and "
             "takes a new one only when it next starts. If this commit's manifest has a field "
             "that release doesn't know, a run submitted before then fails on it and sits parked "
             "as damaged for up to 24 hours. I changed nothing. Try again once it has stopped: it "
@@ -206,7 +214,6 @@ def _require_asleep(connection: Connection, inventory: Inventory) -> str | None:
             "`uv run relay-cloud status` shows its state. Then run "
             f"`{AGAIN}` again."
         )
-    return instance
 
 
 def _say_if_awake(connection: Connection, inventory: Inventory) -> None:
@@ -278,13 +285,53 @@ def _put_back(run: Run, moved: Mapping[str, tuple[lambdas.Served, str]]) -> list
     return failed
 
 
-def _release_step(run: Run, ssm: Any, head: str, previous: str | None, write: bool) -> bool:
+def _release_step(run: Run, ssm: Any, head: str, write: bool) -> bool:
     if not write:
         return False
     worker_release.write(ssm, head)
     say(f"Worker: {worker_release.PARAMETER} is now {head[:12]}.")
     _stop(run, "worker")
     return True
+
+
+def _woke(
+    awake: str, moved: Mapping[str, Any], wrote: bool, head: str, previous: str | None
+) -> CloudError:
+    done = ", ".join(moved) or "nothing"
+    release_now = (
+        f"The worker's release is set to {head[:12]}, and I left it: a new release with the old "
+        "API is the safe direction."
+        if wrote
+        else f"The worker's release is still {(previous or 'not set')[:12]}."
+    )
+    return CloudError(
+        f"{awake} I stopped before moving the API, because a run submitted to the new API could "
+        f"start it on a release that doesn't know the new fields. Moved: {done}. Not moved: the "
+        f"API, the dashboard and the settings file. {release_now} Run `{AGAIN}` again once "
+        "the worker has stopped."
+    )
+
+
+def _api_state(run: Run, item: survey.Function) -> str:
+    """Where the API's alias stands after an error that was not a failed check, and puts it back
+    on the version it had when the revision it was read at is known."""
+    lam = run.connection.client("lambda")
+    try:
+        now = lambdas.served_or_none(lam, item.name)
+    except CloudError:
+        return "I couldn't read which version the API's alias serves now."
+    if now is None:
+        return "The API's alias is not there."
+    if now.version == item.served.version:
+        return f"The API's alias is still on version {now.version}."
+    try:
+        lambdas.back(run.connection, item.name, item.served.version, now.revision)
+    except CloudError as error:
+        return f"The API's alias is on version {now.version}, not the {item.served.version} it had. {error}"
+    return (
+        f"The API's alias was on version {now.version}; I put it back on version "
+        f"{item.served.version}."
+    )
 
 
 def _move_functions(
@@ -297,16 +344,22 @@ def _move_functions(
     ssm: Any,
     previous: str | None,
     write_release: bool,
+    awake: Callable[[], str | None],
 ) -> None:
-    """The functions in order, with the worker's release just before the API. A failed API puts
-    the release and its package mates back."""
+    """The functions in order, with the worker's release just before the API. The worker is
+    asked again before the release is written and before the API moves. A failed API puts the
+    release and its package mates back."""
     checks = _checks(run, names)
     moved: dict[str, tuple[lambdas.Served, str]] = {}
     wrote = False
     for item in current.functions:
         part = item.part
         if part.resource == "api":
-            wrote = _release_step(run, ssm, head, previous, write_release)
+            if (write_release or item.moves) and (woke := awake()):
+                raise _woke(woke, moved, False, head, previous)
+            wrote = _release_step(run, ssm, head, write_release)
+            if (wrote or item.moves) and (woke := awake()):
+                raise _woke(woke, moved, wrote, head, previous)
         if item.moves:
             package = None if item.current else packages[part.package]
             failure: lambdas.MoveFailedError | None = None
@@ -321,8 +374,9 @@ def _move_functions(
                         check=checks.get(part.resource),
                     )
                     moved[item.name] = (after, item.served.version)
-                except lambdas.MoveFailedError as error:
-                    failure = error
+                except CloudError as error:
+                    unexpected = not isinstance(error, lambdas.MoveFailedError)
+                    failure = lambdas.MoveFailedError(str(error))
                     if part.resource == "api":
                         group = {
                             n: v
@@ -331,7 +385,14 @@ def _move_functions(
                         }
                         stuck = _put_back(run, group)
                         text = _after_api(error, group, stuck)
-                        if wrote and previous:
+                        if unexpected:
+                            text += (
+                                f" {_api_state(run, item)} The worker's release was left at "
+                                f"{head[:12]}."
+                                if wrote
+                                else f" {_api_state(run, item)}"
+                            )
+                        elif wrote and previous:
                             text += _restore_release(ssm, previous)
                         failure = lambdas.MoveFailedError(text)
             held.reraise()
@@ -435,7 +496,7 @@ def _update(
     _on_main(head, stand_in)
     installed = _installed(ssm, seen)
     records = commits.recorded(connection, seen.bucket.name, seen.account, names)
-    going_back = _require_forward(
+    going_back, unsure = _require_forward(
         root, plain, _known(records, names, installed), head, options.allow_older
     )
     layout = Layout.for_target(base, seen.account, connection.region, prefix)
@@ -470,7 +531,13 @@ def _update(
             f"did not finish this install. I changed nothing. Run `uv run relay-cloud up`, then `{AGAIN}`."
         )
     reader = Reader(run, names, packages, dist, head)
-    before = reader.read(outputs, stored.worker_release, check=False)
+    before = reader.read(outputs, stored.worker_release, check=True)
+    if any(f.failing and not f.moves for f in before.functions):
+        say(
+            "A function that already runs this commit's package fails its check, which update "
+            "cannot repair. I stopped before changing anything."
+        )
+        return _report(run, lambda: before, head)
     facts = Facts(
         seen.account,
         connection.region,
@@ -487,10 +554,12 @@ def _update(
             for f in before.functions
             if not f.current and f.record is None
         ),
+        unsure,
     )
     if not update_screen.changes(facts):
+        _note_current(connection, run, before, packages, root, plain, head)
         say(f"Nothing to change: every part is already at {head[:12]}.")
-        return _report(run, lambda: reader.read(outputs, stored.worker_release, check=True), head)
+        return _report(run, lambda: before, head)
     touches_code = (
         not plan.empty
         or before.machine.next_start != head
@@ -507,14 +576,13 @@ def _update(
         _require_asleep(connection, inventory)
     recorded = stored.worker_release
     try:
-        commits.add(
+        _record(
             connection,
-            run.bucket,
-            run.account,
+            run,
             commits.package_hashes(packages, head),
-            root=root,
-            env=plain,
-            live={f.served.sha for f in before.functions},
+            root,
+            plain,
+            {f.served.sha for f in before.functions},
         )
         if not plan.empty:
             outputs = _apply_infra(run, packages, plan, connection.client("s3"))
@@ -531,6 +599,7 @@ def _update(
             ssm,
             before.machine.next_start,
             before.machine.next_start != head,
+            lambda: _awake(connection, inventory),
         )
         _recheck(run)
         if reader.read(outputs, recorded, check=False).site.behind:
@@ -548,6 +617,46 @@ def _update(
     code = _report(run, lambda: reader.read(outputs, recorded, check=True), head)
     _say_if_awake(connection, inventory)
     return code
+
+
+def _record(
+    connection: Connection,
+    run: Run,
+    built: Mapping[str, str],
+    root: Path,
+    env: Mapping[str, str],
+    live: set[str],
+) -> None:
+    try:
+        replaced = commits.add(
+            connection, run.bucket, run.account, built, root=root, env=env, live=live
+        )
+    except CloudError as error:
+        raise CloudError(f"{error} Nothing else was changed. Run `{AGAIN}` again.") from None
+    if replaced:
+        say(commits.DAMAGED_LINE)
+
+
+def _note_current(
+    connection: Connection,
+    run: Run,
+    before: survey.Survey,
+    packages: Mapping[str, Path],
+    root: Path,
+    env: Mapping[str, str],
+    head: str,
+) -> None:
+    """A function whose code is this build's but is not in the commit file gets its entry, with
+    a line that says so. It is a note in the state bucket and changes nothing that runs."""
+    fresh = {
+        f.served.sha: head
+        for f in before.functions
+        if f.record is None and f.served.sha == lambdas.package_sha(packages[f.part.package])
+    }
+    if not fresh:
+        return
+    _record(connection, run, fresh, root, env, {f.served.sha for f in before.functions})
+    say(f"I noted in {commits.KEY} that this code is commit {head[:12]}'s.")
 
 
 def _deploy_dashboard(run: Run, outputs: Mapping[str, Any], dist: Path) -> None:

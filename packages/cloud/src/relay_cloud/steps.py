@@ -430,15 +430,22 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         _settle_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")
     _recheck(run)
+    record_warning: str | None = None
     if not only_dashboard:
-        commits.add(
-            connection,
-            run.bucket,
-            run.account,
-            commits.package_hashes({API: package, BROKER: broker}, chosen.head),
-            root=root,
-            env=plain,
-        )
+        try:
+            if commits.add(
+                connection,
+                run.bucket,
+                run.account,
+                commits.package_hashes({API: package, BROKER: broker}, chosen.head),
+                root=root,
+                env=plain,
+            ):
+                say(commits.DAMAGED_LINE)
+        except CloudError as error:
+            record_warning = (
+                f"{error} The install itself is done. Run `uv run relay-cloud update` to record it."
+            )
     outputs = (
         extra.outputs
         if only_dashboard and extra
@@ -457,6 +464,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     _save_env(run, outputs)
     app = github_step.run_step(run, options.app)
     _finish(run, outputs, new_login=new_login, new_topic=bool(platform_plan.emails()), app=app)
+    if record_warning:
+        say(record_warning)
     if app.stop is not None:
         if unpublished is not None:
             say(str(unpublished))

@@ -21,6 +21,7 @@ class Function:
     problem: str | None = None
     record: str | None = None
     head: str = ""
+    previous: str | None = None
 
     @property
     def moves(self) -> bool:
@@ -29,7 +30,12 @@ class Function:
 
     @property
     def behind(self) -> bool:
-        return self.moves or self.problem is not None
+        return self.moves
+
+    @property
+    def failing(self) -> bool:
+        """Its code is this commit's, or it is not behind, and it fails its check."""
+        return self.problem is not None
 
 
 @dataclass(frozen=True)
@@ -97,7 +103,12 @@ def _function(
     current = commits.is_current(served.sha, lambdas.package_sha(package), record, head)
     pending = republish.pending(run.connection, name)
     problem = _problem(run, part, name, api_url) if check else None
-    return Function(part, name, served, current, pending, problem, record, head)
+    previous = (
+        lambdas.previous_version(run.connection.client("lambda"), name, served.version)
+        if problem
+        else None
+    )
+    return Function(part, name, served, current, pending, problem, record, head, previous)
 
 
 def _site(run: Run, outputs: Mapping[str, Any], dist: Path) -> Site:

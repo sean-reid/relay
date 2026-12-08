@@ -439,6 +439,7 @@ REST_ACTIONS = (
         "",
         "UpdateAlias",
     ),
+    ("s3", "PUT", re.compile(r"^/[^/]+/settings/commits\.json$"), "", "PutCommitsFile"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "tagging", "PutBucketTagging"),
     ("s3", "POST", re.compile(r"^/v20180820/tags/"), "", "TagResource"),
@@ -538,6 +539,24 @@ def _denied(action: str, environ: dict[str, Any], respond: Any) -> list[bytes]:
     return [data]
 
 
+def _unreadable(environ: dict[str, Any], respond: Any) -> list[bytes] | None:
+    """A GET of any path that holds the text a test put in the control file `unreadable` fails
+    with a server error, as a read that cannot be done does."""
+    path = os.path.join(CONTROL or "", "unreadable")
+    if environ.get("REQUEST_METHOD") != "GET" or not os.path.exists(path):
+        return None
+    with open(path) as handle:
+        needle = handle.read().strip()
+    if not needle or needle not in environ.get("PATH_INFO", ""):
+        return None
+    body = b"<Error><Code>InternalError</Code><Message>failed</Message></Error>"
+    respond(
+        "500 Internal Server Error",
+        [("Content-Type", "application/xml"), ("Content-Length", str(len(body)))],
+    )
+    return [body]
+
+
 def _answered(environ: dict[str, Any], respond: Any) -> list[bytes]:
     """The stand-in cannot run a function's code, so an invoke is answered with what a test set,
     or the token function's refusal for a run that does not exist."""
@@ -560,6 +579,8 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         _record(environ, action)
     if action and os.path.exists(os.path.join(CONTROL or "", f"deny-{action}")):
         return _denied(action, environ, respond)
+    if (failed := _unreadable(environ, respond)) is not None:
+        return failed
     if action == "lambda:Invoke":
         return _answered(environ, respond)
     if action:

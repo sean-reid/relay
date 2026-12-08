@@ -186,6 +186,14 @@ class Moto:
         else:
             path.write_text(body)
 
+    def make_unreadable(self, text: str | None) -> None:
+        """Every GET of a path that holds `text` fails with a server error until None is given."""
+        path = self.control / "unreadable"
+        if text is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(text)
+
     def deny(self, action: str) -> None:
         """Answer every call of service:Action as a profile that may not make it."""
         (self.control / f"deny-{action}").touch()

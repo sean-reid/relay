@@ -55,7 +55,7 @@ def test_a_healthy_install_reads_as_one_screen() -> None:
             "",
             "Worker      Asleep since 18:40 UTC today, because it had no work. It wakes when there is work.",
             "            The machine is stopped. Last heard from 18:40 UTC today.",
-            "Versions    API 0.14.2. The newest release is 0.15.0. Every part at "
+            "Versions    API 0.14.2. The newest release is 0.15.0. Every function and the worker's release at "
             "1a2b3c4d5e6f, 12 commits behind main.",
             "Dashboard   https://d111111abcdef8.cloudfront.net/",
             "Notices     owner@example.com has confirmed the notice emails. "
@@ -380,7 +380,7 @@ OTHER = "0639bc59afee" + "0" * 28
 
 def test_parts_at_one_commit_are_said_once_and_a_single_function_is_named() -> None:
     text, needs = screen(behind=("identical", 0))
-    assert "Every part at 1a2b3c4d5e6f, level with main." in text
+    assert "Every function and the worker's release at 1a2b3c4d5e6f, level with main." in text
     assert not needs
     text, needs = screen(
         worker_off=True,

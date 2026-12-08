@@ -37,6 +37,7 @@ class Facts:
     sizes: Mapping[str, int]
     backwards: tuple[tuple[str, str], ...] = ()
     unknown: tuple[str, ...] = ()
+    unsure: tuple[tuple[str, str], ...] = ()
 
 
 def short(sha: str) -> str:
@@ -161,13 +162,21 @@ def _backwards(facts: Facts) -> list[str]:
             f"I am going back, because you passed --allow-older: {went}, to {facts.head[:12]}. "
             "Older code may not read what newer code wrote."
         )
+    if facts.unsure:
+        held = ", ".join(f"the {name} run {commit[:12]}" for name, commit in facts.unsure)
+        lines.append(
+            f"This checkout does not hold {held}, so I can't tell whether moving them to "
+            f"{facts.head[:12]} goes back. --allow-older moves them anyway."
+        )
     if facts.unknown:
         many = len(facts.unknown) > 1
         lines.append(
             f"I can't tell which commit the {' and the '.join(facts.unknown)} "
             f"{'run' if many else 'runs'}, since {'their code is' if many else 'its code is'} not "
-            f"one I recorded, so I can't tell whether {facts.head[:12]} is older. "
-            f"{'They move' if many else 'It moves'} to it."
+            f"one I recorded. {'They' if many else 'It'} might run newer code than "
+            f"{facts.head[:12]}, and moving {'them' if many else 'it'} could take "
+            f"{'them' if many else 'it'} backwards. {'They move' if many else 'It moves'} to "
+            "it if you type yes."
         )
     return lines
 
@@ -213,7 +222,7 @@ def _function_line(item: Function, head: str) -> str:
     if item.settings_pending:
         return f"{where}: BEHIND. {served}, but its settings changed and its live alias still serves the old ones."
     if item.problem is not None:
-        return f"{where}: FAILING. {served}, this commit's package, but {item.problem}."
+        return f"{where}: FAILING its check: {item.problem}. {served}, this commit's package."
     return f"{where}: {served}, this commit's package."
 
 
@@ -270,6 +279,25 @@ def behind(survey: Survey, head: str) -> list[str]:
     return found
 
 
+def failing(survey: Survey) -> list[Function]:
+    return [f for f in survey.functions if f.failing]
+
+
+def _way_out(item: Function) -> str:
+    where = f"{item.part.label} {item.name}"
+    text = (
+        f"{where} serves this commit's package and fails its check, so running update again "
+        "would change nothing: the code is already this commit's."
+    )
+    if item.previous:
+        return (
+            f"{text} To put its live alias back on version {item.previous}, run: aws lambda "
+            f"update-alias --function-name {item.name} --name live --function-version "
+            f"{item.previous}"
+        )
+    return f"{text} It has no earlier version to go back to. Look at its logs."
+
+
 def readback(survey: Survey, head: str) -> list[str]:
     lines = [f"What each part runs now, against commit {head[:12]}:"]
     for item in survey.functions:
@@ -284,12 +312,14 @@ def readback(survey: Survey, head: str) -> list[str]:
         lines.append("  Dashboard: its files match this commit's build.")
     lines += [f"  {line}" for line in _machine_lines(survey, head)]
     late = behind(survey, head)
+    broken = failing(survey)
     if late:
         lines.append(
             f"{_count(len(late), 'part')} behind {head[:12]}: {', '.join(late)}. Run "
             "`uv run relay-cloud update` again."
         )
-    else:
+    lines += [_way_out(item) for item in broken]
+    if not late and not broken:
         tail = (
             "."
             if survey.machine.absent

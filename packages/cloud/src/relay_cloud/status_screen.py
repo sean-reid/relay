@@ -217,7 +217,7 @@ def _compare(facts: Facts) -> tuple[str, bool]:
         return f"Parts run different commits: {shown}. {UPDATE}", True
     commit = next(iter(parts.values()))
     where, bad = _main(facts.behind)
-    who = "Every part" if len(parts) > 1 else "API"
+    who = "Every function and the worker's release" if len(parts) > 1 else "API"
     return f"{who} at {commit[:12]}, {where}.", bad
 
 
