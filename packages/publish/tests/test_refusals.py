@@ -93,9 +93,37 @@ def test_the_workflow_sentence_names_the_file_and_both_ways_out() -> None:
     assert "workflows permission" in said
 
 
+@pytest.mark.parametrize("credential", ["an OAuth App", "a personal access token"])
+def test_a_workflow_refused_to_the_owners_own_credential_does_not_blame_the_app(
+    credential: str,
+) -> None:
+    said = refused_push(
+        f"refusing to allow {credential} to create or update workflow `{WORKFLOW}` without "
+        "`workflow` scope"
+    )
+    assert said is not None
+    assert "workflow scope" in said
+    assert "GitHub App" not in said and "--as owner" not in said
+
+
+def test_a_long_workflow_name_with_a_token_in_it_is_cut_and_cleaned() -> None:
+    path = f".github/workflows/{SECRET}/" + "a" * 200 + ".yml"
+    said = refused_push(
+        f"refusing to allow a GitHub App to create or update workflow `{path}` without "
+        "`workflows` permission"
+    )
+    assert said is not None
+    shown = sentence(RefusedError(said))
+    assert SECRET not in shown
+    assert len(shown) <= MAX_SENTENCE
+    assert "workflows permission" in shown
+
+
 @pytest.mark.parametrize(
     "printing",
     [
+        "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 503",
+        "fatal: Authentication failed for 'https://github.com/o/r.git/'",
         "error: something went wrong on our side, try again",
         "remote: Internal Server Error",
         "error: GH013 without the words that follow it",

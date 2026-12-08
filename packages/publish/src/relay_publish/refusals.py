@@ -9,7 +9,7 @@ MAX_NAME = 100
 OWNER_PUBLISH = "agentctl publish RUN --as owner"
 
 _WORKFLOW_TEXT = re.compile(
-    r"refusing to allow an? (?:GitHub App|OAuth App|personal access token) to create or update "
+    r"refusing to allow an? (GitHub App|OAuth App|personal access token) to create or update "
     r"workflow `([^`\n]*)`"
 )
 _PERMISSION_DENIED = re.compile(r"Permission to \S+ denied to \S+")
@@ -30,12 +30,12 @@ _PLAIN: tuple[tuple[Callable[[str], bool], str], ...] = (
             ("GH006" in text and "Protected branch update failed" in text)
             or "protected branch hook declined" in text
         ),
-        "The branch is protected, so GitHub refused the push. The owner can let the App push "
-        f"branches that start with {BRANCH_PREFIX}.",
+        "The branch is protected, so GitHub refused the push. Check that the repository's branch "
+        f"protection allows new branches that start with {BRANCH_PREFIX}.",
     ),
     (
         lambda text: "GH013" in text and "Repository rule violations found" in text,
-        "A repository rule refused the push. The owner can change the rule so that the App may push "
+        "A repository rule refused the push. Check which of the repository's rules apply to "
         f"branches that start with {BRANCH_PREFIX}.",
     ),
     (
@@ -43,7 +43,8 @@ _PLAIN: tuple[tuple[Callable[[str], bool], str], ...] = (
             ("GH001" in text and "Large files detected" in text)
             or "exceeds GitHub's file size limit" in text
         ),
-        "A file in the run's commits is over GitHub's 100 MB limit, so it refused the push.",
+        "A file in the run's commits is over GitHub's 100 MB limit, so it refused the push. The "
+        "work has to run again without that file.",
     ),
     (
         lambda text: (
@@ -60,12 +61,17 @@ def _name(path: str) -> str:
     return path if len(path) <= MAX_NAME else path[: MAX_NAME - 3] + "..."
 
 
-def workflow_refusal(path: str | None) -> str:
-    """The sentence for a push of a workflow file by an App without the `workflows` permission."""
+def workflow_refusal(path: str, credential: str) -> str:
+    """The sentence for a push of a workflow file with a credential that may not change one."""
     what = f"changes {_name(path)}" if path else "changes a workflow file"
+    if credential == "GitHub App":
+        return (
+            f"This run {what}, and the GitHub App can't push workflow files. Push it with your own "
+            f"account (`{OWNER_PUBLISH}`) or give the App the workflows permission."
+        )
     return (
-        f"This run {what}, and the GitHub App can't push workflow files. "
-        f"Push it with your own account (`{OWNER_PUBLISH}`) or give the App the workflows permission."
+        f"This run {what}, and the credential git used can't push workflow files. It needs the "
+        "workflow scope."
     )
 
 
@@ -75,5 +81,5 @@ def refused_push(stderr: str) -> str | None:
     The sentence repeats nothing git printed except a workflow file's path.
     """
     if match := _WORKFLOW_TEXT.search(stderr):
-        return workflow_refusal(match.group(1) or None)
+        return workflow_refusal(match.group(2), match.group(1))
     return next((words for found, words in _PLAIN if found(stderr)), None)
