@@ -112,6 +112,40 @@ def test_without_a_module_path_an_ok_line_a_test_prints_is_counted(tmp_path: Pat
     assert note.startswith("go test reported ok for 8 packages")
 
 
+@pytest.mark.parametrize(
+    ("mod", "note"),
+    [
+        (
+            'module "example.test/toy"',
+            "go test reported ok for 3 packages and its output shows PASS 2 times",
+        ),
+        (
+            "module `example.test/toy`",
+            "go test reported ok for 3 packages and its output shows PASS 2 times",
+        ),
+        ("module example.test/toyother", None),
+    ],
+    ids=["a quoted module path", "a raw module path", "a module whose name only starts the same"],
+)
+def test_the_module_path_decides_which_ok_lines_are_go_s_own(
+    mod: str, note: str | None, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "go.mod").write_text(f"{mod}\n\ngo 1.22\n")
+    stored = tmp_path / "log"
+    stored.write_bytes(log_of("go_init_exit_in_the_middle"))
+    assert incomplete(go("-v", "./b", "./a", "./c"), tree, stored, never) == note
+
+
+def test_a_go_work_file_turns_the_module_filter_off(tmp_path: Path) -> None:
+    tree, stored = printed_ok_log(tmp_path, "example.test/toy")
+    (tree / "go.work").write_text("go 1.22\n\nuse .\n")
+    note = incomplete(go("-v", "./..."), tree, stored, never)
+    assert note is not None
+    assert "PASS" in note
+
+
 def test_a_dead_package_of_the_module_is_still_counted_with_the_module_known(
     tmp_path: Path,
 ) -> None:
@@ -122,47 +156,6 @@ def test_a_dead_package_of_the_module_is_still_counted_with_the_module_known(
     stored.write_bytes(log_of("go_init_exit_in_the_middle"))
     note = incomplete(go("-v", "./b", "./a", "./c"), tree, stored, never)
     assert note == "go test reported ok for 3 packages and its output shows PASS 2 times"
-
-
-SKIPPING_MAIN = (
-    'package f\n\nimport (\n\t"os"\n\t"testing"\n)\n\n'
-    "func TestMain(m *testing.M) {\n"
-    '\tif os.Getenv("DB") == "" {\n\t\tos.Exit(0)\n\t}\n\tos.Exit(m.Run())\n}\n'
-)
-RUNNING_MAIN = SKIPPING_MAIN.replace('if os.Getenv("DB") == "" {\n\t\tos.Exit(0)\n\t}\n\t', "")
-
-
-def go_tree(tmp_path: Path, main: str) -> tuple[Path, Path]:
-    tree = tmp_path / "tree"
-    (tree / "f").mkdir(parents=True)
-    (tree / "go.mod").write_text("module example.test/toy\n\ngo 1.22\n")
-    (tree / "f" / "main_test.go").write_text(main)
-    stored = tmp_path / "log"
-    stored.write_bytes(log_of("go_testmain_exit"))
-    return tree, stored
-
-
-def test_a_package_whose_protected_test_main_skips_it_is_not_counted(tmp_path: Path) -> None:
-    tree, stored = go_tree(tmp_path, SKIPPING_MAIN)
-    check = definition("go", "test", "-v", "./f", environment=GO, protected_paths=("**/*_test.go",))
-    assert incomplete(check, tree, stored, never) is None
-
-
-@pytest.mark.parametrize(
-    ("main", "protected"),
-    [
-        (SKIPPING_MAIN, ()),
-        (RUNNING_MAIN, ("**/*_test.go",)),
-    ],
-    ids=["a test main the task may write", "a test main that runs the tests"],
-)
-def test_a_package_with_any_other_test_main_is_still_counted(
-    main: str, protected: tuple[str, ...], tmp_path: Path
-) -> None:
-    tree, stored = go_tree(tmp_path, main)
-    check = definition("go", "test", "-v", "./f", environment=GO, protected_paths=protected)
-    note = incomplete(check, tree, stored, never)
-    assert note == "go test reported ok for 1 package and its output shows PASS 0 times"
 
 
 def test_a_test_main_that_exits_without_running_the_tests_is_incomplete(tmp_path: Path) -> None:

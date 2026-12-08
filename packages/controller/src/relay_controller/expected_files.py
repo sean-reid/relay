@@ -108,6 +108,10 @@ class Reader:
     def exists(self, relative: str) -> bool:
         return self._plain(relative)
 
+    def landed_paths(self) -> list[str]:
+        """The paths an overlay put in place, which a directory walk does not see."""
+        return []
+
     def children(self, relative: str) -> list[tuple[str, bool]]:
         """The entries of a directory as (name, is a plain directory); files are plain files."""
         found: list[tuple[str, bool]] = []
@@ -160,6 +164,10 @@ class Overlay(Reader):
     def __init__(self, root: Path, landed: Mapping[str, Path]) -> None:
         super().__init__(root)
         self._landed = {fold(path): source for path, source in landed.items()}
+        self._paths = sorted(landed)
+
+    def landed_paths(self) -> list[str]:
+        return list(self._paths)
 
     def read(self, relative: str) -> str | None:
         source = self._landed.get(fold(relative))

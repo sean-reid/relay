@@ -17,8 +17,26 @@ from relay_domain.environments import RUST
 
 CARGO = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
 RUSTUP_HOME = os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup"))
+
+
+def _too_old() -> bool:
+    """Whether cargo is missing or older than 1.82, which added `unsafe(link_section)`."""
+    try:
+        said = subprocess.run(
+            [CARGO, "--version"],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "RUSTUP_HOME": RUSTUP_HOME},
+        ).stdout
+        major, minor = (int(part) for part in said.split()[1].split(".")[:2])
+    except (OSError, subprocess.CalledProcessError, ValueError, IndexError):
+        return True
+    return (major, minor) < (1, 82)
+
+
 pytestmark = [
-    pytest.mark.skipif(not Path(CARGO).exists(), reason="needs cargo"),
+    pytest.mark.skipif(_too_old(), reason="needs cargo 1.82 or newer"),
     pytest.mark.skipif(
         sys.platform not in ("linux", "darwin"), reason="the early exit is ELF or Mach-O"
     ),

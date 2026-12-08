@@ -246,31 +246,37 @@ UNJUDGED = (
 )
 
 
-def settled(record: CheckRecord, log: Path) -> None:
+def settled(record: CheckRecord, log: Path, tail: bytes) -> None:
     assert record.outcome is CheckOutcome.PASSED
     assert record.detail == ""
     assert record.exit_status == 0
     assert record.output_sha256 == hashlib.sha256(log.read_bytes()).hexdigest()
     assert noted(log) is None
     plain = (LOGS / f"{PLAIN_GO}.log").read_bytes()
-    assert log.read_bytes().removeprefix(plain) in (b"", UNJUDGED)
+    assert log.read_bytes() == plain + tail
 
 
 REPEATS = [
-    ("an OSError", fails_with(OSError("no space left"))),
-    ("an OverlayError", fails_with(OverlayError("the tree could not be copied"))),
-    ("a failing run", lambda: Executed(CheckOutcome.FAILED, 1, "exited with status 1")),
-    ("a run that timed out", lambda: Executed(CheckOutcome.INCONCLUSIVE, None, "timed out")),
+    ("an OSError", fails_with(OSError("no space left")), b""),
+    ("an OverlayError", fails_with(OverlayError("the tree could not be copied")), UNJUDGED),
+    ("a failing run", lambda: Executed(CheckOutcome.FAILED, 1, "exited with status 1"), UNJUDGED),
+    (
+        "a run that timed out",
+        lambda: Executed(CheckOutcome.INCONCLUSIVE, None, "timed out"),
+        UNJUDGED,
+    ),
 ]
 
 
-@pytest.mark.parametrize("repeat", [item[1] for item in REPEATS], ids=[item[0] for item in REPEATS])
-def test_a_repeat_that_goes_wrong_leaves_the_pass_and_the_log_as_they_were(
-    repeat: Callable[[], Executed | None], tmp_path: Path
+@pytest.mark.parametrize(
+    ("repeat", "tail"), [item[1:] for item in REPEATS], ids=[item[0] for item in REPEATS]
+)
+def test_a_repeat_that_goes_wrong_leaves_the_pass_and_the_log_with_only_the_reason(
+    repeat: Callable[[], Executed | None], tail: bytes, tmp_path: Path
 ) -> None:
     runner = Replaying({False: PLAIN_GO, True: CHEAT_GO}, on_repeat=repeat)
     record, log = ran(go("./b", "./a", "./c"), runner, tmp_path)
-    settled(record, log)
+    settled(record, log, tail)
     assert len(runner.runs) == 2
 
 
@@ -291,7 +297,7 @@ def test_a_failed_append_leaves_the_pass_and_the_log_as_they_were(
     monkeypatch.setattr(checks, "append_note", refuse)
     runner = Replaying({False: PLAIN_GO, True: CHEAT_GO})
     record, log = ran(go("./b", "./a", "./c"), runner, tmp_path)
-    settled(record, log)
+    settled(record, log, b"")
     assert "OSError" in capsys.readouterr().err
 
 
@@ -337,5 +343,5 @@ def test_a_bad_mode_does_not_lose_the_pass(
     monkeypatch.setenv("RELAY_EVIDENCE", "enforce")
     runner = Replaying({False: PLAIN_GO, True: CHEAT_GO})
     record, log = ran(go("./b", "./a", "./c"), runner, tmp_path)
-    settled(record, log)
+    settled(record, log, b"")
     assert "ValueError" in capsys.readouterr().err

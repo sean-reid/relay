@@ -60,6 +60,11 @@ def _top_level(text: str) -> tuple[Counter[str], int] | None:
     return Counter(name.strip() for indent, name in found if not indent), surplus
 
 
+def accounted(text: str) -> bool:
+    """Whether the summary of the report counts no more results than the text shows."""
+    return _top_level(text) is not None
+
+
 def incomplete(
     text: str, expected: Sequence[ExpectedTest], why: list[str] | None = None
 ) -> str | None:

@@ -641,7 +641,12 @@ def _searched(path: str) -> bool:
 def default_files(reader: Reader) -> list[str]:
     """The files a bare `node --test` searches out, which are the ones of Node's default
     patterns present in every version that has them. TypeScript is left out."""
-    return [path for path in reader.walk(_unsearched) if _searched(path)]
+    found = reader.walk(_unsearched)
+    return [
+        path
+        for path in [*found, *(p for p in reader.landed_paths() if p not in found)]
+        if _searched(path)
+    ]
 
 
 def node_test_tests(

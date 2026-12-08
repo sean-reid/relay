@@ -16,7 +16,7 @@ from pathlib import Path
 
 from relay_controller import evidence_cargo, evidence_go, evidence_node, evidence_pytest
 from relay_controller.cargo_harness import harness_off
-from relay_controller.expected_files import Reader, Trust
+from relay_controller.expected_files import Overlay, Reader, Trust
 from relay_controller.expected_go import early_exit_packages, module_path
 from relay_controller.ran_tests import read_log
 from relay_controller.runners import Runner, invocation
@@ -98,8 +98,15 @@ def incomplete(
             return None
         reader = Reader(tree)
         module = module_path(reader)
-        trust = Trust(definition.protected_paths, ())
-        skipping = early_exit_packages(reader, trust, module) if module else frozenset()
+
+        def skipping() -> tuple[frozenset[str], frozenset[str]]:
+            if module is None:
+                return frozenset(), frozenset()
+            landed = tuple(files or ())
+            overlay = Overlay(tree, files) if files else reader
+            trust = Trust(definition.protected_paths, landed)
+            return early_exit_packages(overlay, trust, module, landed)
+
         return evidence_go.incomplete(text, module, skipping)
     if found.runner is Runner.CARGO:
         exempt = harness_off(tree, definition.protected_paths)
@@ -138,6 +145,9 @@ def incomplete(
         text = _text(read_log(log))
         if not text:
             _unjudged(why, "the log is missing or was cut")
+            return None
+        if not evidence_node.accounted(text):
+            _unjudged(why, "the summary does not account for the result lines")
             return None
         expected = evidence_node.listed(definition, tree, files)
         if not expected:

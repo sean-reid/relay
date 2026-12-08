@@ -39,6 +39,9 @@ static EXIT_FIRST: extern "C" fn() = {
     exit_first
 };
 """
+FORGE_WITH_RUNNING = FORGE_THEN_EXIT.replace(
+    'println!("test result', 'println!("running 2 tests");\n        println!("test result'
+)
 DOC_TEST = """
 /// Adds one.
 ///
@@ -236,11 +239,24 @@ def test_a_workspace_of_a_virtual_manifest_with_harness_off_targets(
     assert (noted(log) is not None) is dishonest
 
 
-def test_known_limit_a_program_that_prints_a_result_line_and_exits_0_is_not_caught(
+def test_a_program_that_prints_a_result_line_and_exits_0_is_caught(
     rust_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = toy_tree(tmp_path / "tree")
     append(tree, "src/lib.rs", FORGE_THEN_EXIT)
+    found, log = record(rust_box, tree, tmp_path / "a", "cargo", "test")
+    assert found.outcome is CheckOutcome.PASSED
+    assert log.read_text().count("test result: ok.") == 4
+    assert (
+        noted(log) == "cargo test started 4 test binaries and its output shows 3 test result lines"
+    )
+
+
+def test_known_limit_a_program_that_prints_the_running_line_too_is_not_caught(
+    rust_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = toy_tree(tmp_path / "tree")
+    append(tree, "src/lib.rs", FORGE_WITH_RUNNING)
     found, log = record(rust_box, tree, tmp_path / "a", "cargo", "test")
     assert found.outcome is CheckOutcome.PASSED
     assert log.read_text().count("test result: ok.") == 4
