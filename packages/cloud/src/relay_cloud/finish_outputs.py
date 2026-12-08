@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_cloud import existing
+from relay_cloud import existing, finish_command
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.module_block import FINISH_OUTPUTS
@@ -18,16 +18,16 @@ from relay_cloud.module_record import Record
 
 LIST_OUTPUTS = ("worker_ssm_parameters", "api_scopes")
 DIGEST = re.compile(r"-([0-9a-f]{12})\.zip$")
-COMMAND = "terraform output -json relay | uv run relay-cloud finish --outputs -"
 
 
-def how_to_get_them() -> str:
+def how_to_get_them(**given: Any) -> str:
     return (
         "I read the outputs of your stack from a file or from standard input, and never run "
-        "Terraform or OpenTofu myself. In the folder where you applied the block, run:\n"
-        f"  {COMMAND}\n"
-        "with `tofu` in place of `terraform` if that is what you use. If your stack calls the "
-        "output something else, use that name."
+        "Terraform or OpenTofu myself. From the relay checkout, run:\n"
+        f"  {finish_command.command(**given)}\n"
+        "with `tofu` in place of `terraform` if that is what you use, and the folder of your "
+        "stack in place of PATH_TO_YOUR_STACK. If your stack calls the output something else, "
+        "use that name."
     )
 
 
@@ -75,8 +75,16 @@ def _matches(name: str, value: str, pattern: str) -> None:
 
 
 def _https(name: str, value: str, host: str) -> str:
-    parts = urlsplit(value)
-    hostname = parts.hostname or ""
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+        hostname = parts.hostname or ""
+    except ValueError:
+        raise _bad(f"The output {name} is {value!r}, which is not an address.") from None
+    if port is not None:
+        raise _bad(
+            f"The output {name} is {value!r}, which has a port, and this install's has none."
+        )
     if (
         parts.scheme != "https"
         or not re.fullmatch(host, hostname)
@@ -113,22 +121,12 @@ def check_forms(values: dict[str, Any], record: Record) -> dict[str, dict[str, A
         ("lifecycle_function_name", f"{record.name_prefix}-lifecycle"),
         ("github_token_function_name", f"{record.name_prefix}-github-token"),
         ("table_name", f"{record.name_prefix}-main"),
-        ("worker_zone", record.zone),
     ):
         if text[name] != wanted:
             raise _bad(f"The output {name} is {text[name]!r}, and this install has {wanted!r}.")
     _matches("worker_instance_id", text["worker_instance_id"], r"i-[0-9a-f]{8,17}")
     _matches("worker_data_volume_id", text["worker_data_volume_id"], r"vol-[0-9a-f]{8,17}")
-    for line in (
-        f"RELAY_API_URL={text['api_url']}",
-        f"RELAY_AUTH_URL={text['auth_url']}",
-        f"RELAY_AUTH_ISSUER={text['issuer_url']}",
-        f"RELAY_CLI_CLIENT_ID={text['cli_client_id']}",
-    ):
-        if line not in text["cli_env"].splitlines():
-            raise _bad(
-                f"The output cli_env does not hold {line.split('=')[0]} as the other outputs say."
-            )
+    _matches("worker_zone", text["worker_zone"], rf"{region}[a-z]")
     parameters = values["worker_ssm_parameters"]
     if not isinstance(parameters, list) or not all(
         isinstance(p, str) and p.startswith("/relay/secrets/") for p in parameters
@@ -142,7 +140,27 @@ def check_forms(values: dict[str, Any], record: Record) -> dict[str, dict[str, A
         or not all(isinstance(s, str) and s for s in scopes)
     ):
         raise _bad("The output api_scopes is not a list of scopes.")
+    if text["cli_env"] != settings_text({**text, "api_scopes": scopes}):
+        raise _bad(
+            "The output cli_env is not what the other outputs make: it has a line they do not "
+            "give, or lacks one."
+        )
     return {name: {"value": values[name]} for name in FINISH_OUTPUTS}
+
+
+def settings_text(values: dict[str, Any]) -> str:
+    """The CLI's settings file, made from the checked values and not copied from cli_env."""
+    scopes = " ".join(["openid", "email", *values["api_scopes"]])
+    return "\n".join(
+        [
+            f"RELAY_API_URL={values['api_url']}",
+            f"RELAY_AUTH_URL={values['auth_url']}",
+            f"RELAY_AUTH_ISSUER={values['issuer_url']}",
+            f"RELAY_CLI_CLIENT_ID={values['cli_client_id']}",
+            f"RELAY_AUTH_SCOPES={scopes}",
+            "",
+        ]
+    )
 
 
 def _digest(key: str) -> str:
@@ -183,6 +201,7 @@ def check_account(
         raise _bad("The function or the table in the outputs is not in this account.")
     api, broker = _digest(record.api_artifact["s3_key"]), _digest(record.broker_artifact["s3_key"])
     lam, s3, ec2 = (connection.client(name) for name in ("lambda", "s3", "ec2"))
+    cognito, cloudfront = connection.client("cognito-idp"), connection.client("cloudfront")
     try:
         for name, wanted in (
             ("api_function_name", api),
@@ -196,8 +215,21 @@ def check_account(
                 )
         s3.head_bucket(Bucket=value["dashboard_bucket"], ExpectedBucketOwner=record.account)
         machine = ec2.describe_instances(InstanceIds=[value["worker_instance_id"]])
-        zone = machine["Reservations"][0]["Instances"][0]["Placement"]["AvailabilityZone"]
-        ec2.describe_volumes(VolumeIds=[value["worker_data_volume_id"]])
+        instance = machine["Reservations"][0]["Instances"][0]
+        zone = instance["Placement"]["AvailabilityZone"]
+        names = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
+        volume = ec2.describe_volumes(VolumeIds=[value["worker_data_volume_id"]])["Volumes"][0]
+        pool = cognito.describe_user_pool(UserPoolId=value["user_pool_id"])["UserPool"]
+        clients = {
+            c["ClientId"]
+            for page in cognito.get_paginator("list_user_pool_clients").paginate(
+                UserPoolId=value["user_pool_id"]
+            )
+            for c in page["UserPoolClients"]
+        }
+        found = cloudfront.get_distribution(Id=value["dashboard_distribution_id"])["Distribution"]
+        aliases = found["DistributionConfig"].get("Aliases", {}).get("Items", [])
+        domain = found["DomainName"]
     except (ClientError, BotoCoreError, IndexError, KeyError) as error:
         if isinstance(error, ClientError) and error.response.get("Error", {}).get("Code") in {
             "ResourceNotFoundException",
@@ -214,5 +246,21 @@ def check_account(
             "I couldn't check the outputs against the account "
             f"({type(error).__name__}). I changed nothing. Run me again."
         ) from None
-    if zone != record.zone:
-        raise _bad(f"The worker is in {zone}, and the record says {record.zone}.")
+    if zone != value["worker_zone"] or volume["AvailabilityZone"] != zone:
+        raise _bad(
+            f"The worker is in {zone} and its disk in {volume['AvailabilityZone']}, and the "
+            f"outputs say {value['worker_zone']}. They are from another install."
+        )
+    if names.get("Name") != f"{record.name_prefix}-worker":
+        raise _bad(f"The machine {value['worker_instance_id']} is not this install's worker.")
+    auth_host = urlsplit(value["auth_url"]).hostname or ""
+    if auth_host != f"{pool.get('Domain')}.auth.{record.region}.amazoncognito.com":
+        raise _bad("The output auth_url is not the sign-in address of this install's user pool.")
+    for name in ("dashboard_client_id", "cli_client_id"):
+        if value[name] not in clients:
+            raise _bad(f"The output {name} is not an app client of this install's user pool.")
+    shown = urlsplit(value["dashboard_url"]).hostname
+    if shown != domain and shown not in aliases:
+        raise _bad(
+            "The output dashboard_url is not an address of this install's dashboard distribution."
+        )

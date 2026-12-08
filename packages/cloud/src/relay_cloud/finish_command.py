@@ -1,0 +1,29 @@
+"""The one line that runs `finish` on what the owner's stack printed. It runs from the relay
+checkout, where `uv run` finds the project, and points the stack's program at the stack's folder,
+so it is the same wherever the command is named: `module`'s closing text, the block's comment,
+`--help`, and what `finish` says when it was given no outputs."""
+
+import shlex
+
+PLACE = "PATH_TO_YOUR_STACK"
+DEFAULT_PREFIX = "relay"
+
+
+def command(
+    *,
+    profile: str | None = None,
+    region: str | None = None,
+    prefix: str = DEFAULT_PREFIX,
+    program: str = "terraform",
+) -> str:
+    flags = []
+    if profile:
+        flags += ["--profile", profile]
+    if region:
+        flags += ["--region", region]
+    if prefix != DEFAULT_PREFIX:
+        flags += ["--name-prefix", prefix]
+    tail = "".join(f" {shlex.quote(flag)}" for flag in flags)
+    return (
+        f"{program} -chdir={PLACE} output -json relay | uv run relay-cloud finish --outputs -{tail}"
+    )
