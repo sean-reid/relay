@@ -3,6 +3,7 @@ the stand-in, which models the table's and the pool's deletion protection and a 
 not empty."""
 
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -797,8 +798,9 @@ def test_down_is_in_the_help_and_has_the_flag_for_the_apps_key() -> None:
     assert "down" in shown.output
     asked = CliRunner().invoke(app, ["down", "--help"])
     assert asked.exit_code == 0
-    assert "--confirm-account" in asked.output
-    assert "--keep-github-app" in asked.output
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", asked.output)
+    assert "--confirm-account" in plain
+    assert "--keep-github-app" in plain
 
 
 def test_the_checks_and_the_stub_read_a_state_whose_addresses_start_with_a_module() -> None:
