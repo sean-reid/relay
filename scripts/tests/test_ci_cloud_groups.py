@@ -14,24 +14,49 @@ def job() -> dict[str, Any]:
     return found
 
 
-def groups() -> dict[str, list[str]]:
-    matrix = job()["strategy"]["matrix"]
-    paths = {entry["group"]: entry["paths"].split() for entry in matrix["include"]}
-    assert sorted(paths) == sorted(matrix["group"])
-    return paths
+def entries() -> list[dict[str, str]]:
+    found: list[dict[str, str]] = job()["strategy"]["matrix"]["include"]
+    return found
 
 
-def test_every_end_to_end_file_runs_in_exactly_one_cloud_group() -> None:
+def newest() -> str:
+    return max({entry["tofu"] for entry in entries()}, key=lambda v: tuple(map(int, v.split("."))))
+
+
+def files(version: str) -> list[str]:
+    return sorted(
+        path for entry in entries() if entry["tofu"] == version for path in entry["paths"].split()
+    )
+
+
+def test_every_end_to_end_file_runs_in_exactly_one_group_on_the_newest_opentofu() -> None:
     marked = sorted(
         f"packages/cloud/tests/{path.name}"
         for path in TESTS.glob("test_*.py")
         if re.search(r"^pytestmark = pytest\.mark\.tofu$", path.read_text(), re.MULTILINE)
     )
-    listed = sorted(path for paths in groups().values() for path in paths)
+    listed = files(newest())
     assert listed == marked
     assert len(set(listed)) == len(listed)
 
 
+def test_an_older_opentofu_runs_only_files_the_newest_runs_and_none_twice() -> None:
+    newer = set(files(newest()))
+    for version in {entry["tofu"] for entry in entries()} - {newest()}:
+        older = files(version)
+        assert set(older) <= newer
+        assert len(set(older)) == len(older)
+
+
+def test_a_group_name_is_used_once_for_each_opentofu() -> None:
+    names = [(entry["group"], entry["tofu"]) for entry in entries()]
+    assert len(set(names)) == len(names)
+
+
 def test_the_cloud_job_runs_the_files_of_its_group_and_nothing_else() -> None:
     commands = [step["run"] for step in job()["steps"] if "run" in step]
-    assert "uv run pytest -q -rs --durations=10 -m tofu ${{ matrix.paths }}" in commands
+    assert "uv run pytest -q -rs --durations=15 -m tofu ${{ matrix.paths }}" in commands
+
+
+def test_the_cloud_job_cannot_hang_for_hours() -> None:
+    assert job()["timeout-minutes"] <= 10
