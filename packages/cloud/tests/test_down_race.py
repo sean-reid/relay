@@ -76,8 +76,14 @@ def cancelled_while_held(shared: Installed, action: str, after: str) -> str:
     assert "I changed nothing" not in done.output
     assert "Some settings may be turned off." in done.output
     assert "Run `uv run relay-cloud up` to put back what was turned off." in done.output
-    assert run_with_yes(shared.sandbox, ARGS).code == 0
+    restored = run_with_yes(shared.sandbox, ARGS)
+    if shared.machine_state() == "stopped":
+        assert restored.code == 1, restored.output
+        assert "Then run me again and I'll look for the first beat." in restored.output
+    else:
+        assert restored.code == 0, restored.output
     assert settings_of(shared) == before
+    moto.client("ec2").start_instances(InstanceIds=[shared.output("worker_instance_id")])
     return done.output
 
 

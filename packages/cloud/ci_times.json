@@ -6,6 +6,12 @@
  "pinned": {
   "tofu": "1.12.4",
   "seconds": {
+   "test_down.py": 339,
+   "test_down_cancel.py": 301,
+   "test_down_race.py": 330,
+   "test_down_refusals.py": 194,
+   "test_down_rest.py": 447,
+   "test_down_window.py": 172,
    "test_platform_plan.py": 322,
    "test_status.py": 633,
    "test_up_apply_failures.py": 453,
