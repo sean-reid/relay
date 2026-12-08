@@ -581,8 +581,6 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         return _denied(action, environ, respond)
     if (failed := _unreadable(environ, respond)) is not None:
         return failed
-    if action == "lambda:Invoke":
-        return _answered(environ, respond)
     if action:
         hold = os.path.join(CONTROL or "", f"hold-{action}")
         if os.path.exists(hold):
@@ -602,6 +600,8 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
                 connection.close()
             respond("200 OK", [("Content-Length", "0")])
             return [b""]
+    if action == "lambda:Invoke":
+        return _answered(environ, respond)
     return _dispatch(self, environ, respond)
 
 

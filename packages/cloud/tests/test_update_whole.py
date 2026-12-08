@@ -464,6 +464,7 @@ def test_a_current_function_that_the_file_does_not_know_is_noted_without_a_yes(
     installed: Installed,
 ) -> None:
     moto = installed.moto
+    assert update(installed).code == 0
     moto.client("s3").delete_object(Bucket=STATE_BUCKET, Key="settings/commits.json")
     done = update(installed)
     assert done.code == 0, done.output[-3000:]
