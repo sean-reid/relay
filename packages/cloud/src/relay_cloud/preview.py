@@ -125,10 +125,7 @@ def plan_platform(
     return plans.summarize(shown), left
 
 
-MOVES_SAID = (
-    "relay's infra files have a new layout. Updating the addresses in the state; nothing in AWS "
-    "changes. An older checkout of relay can't be used with this install after it."
-)
+MOVES_SAID = "Updating the addresses in the state. Nothing in AWS changes."
 MOVES_DONE = "The state is up to date."
 
 

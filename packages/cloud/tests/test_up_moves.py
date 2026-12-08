@@ -10,7 +10,7 @@ import pytest
 from plan_base import base_commit, unpack
 
 from aws_sandbox import REGION, Sandbox, make_sandbox
-from relay_cloud import bucket, preview
+from relay_cloud import bucket
 from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
 from stand_in_world import (
@@ -37,7 +37,8 @@ ARGS = [
 ]
 STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
 STATE_KEY = "platform/terraform.tfstate"
-NOTICE = "relay's infra files have a new layout. Updating the addresses in the state; nothing in AWS changes."
+NOTICE = "Updating the addresses in the state. Nothing in AWS changes."
+SCREEN = "Addresses: "
 WRITTEN = {STATE_KEY, f"{STATE_KEY}.tflock"}
 
 
@@ -134,6 +135,10 @@ def test_a_forced_stop_in_the_middle_of_the_move_leaves_the_state_and_aws_as_the
     moto = installed.moto
     moto.hold("s3:PutState")
     terminal = Terminal(installed.sandbox, ARGS)
+    terminal.wait_for("Type yes to go ahead")
+    assert SCREEN in terminal.output
+    assert NOTICE not in terminal.output
+    terminal.send("yes")
     terminal.wait_for(NOTICE)
     moto.wait_held("s3:PutState")
     terminal.send("\x03")
@@ -169,7 +174,8 @@ def test_the_run_after_that_says_what_it_does_then_moves_the_state_and_changes_n
     moto = installed.moto
     done = run_with_yes(installed.sandbox, ARGS)
     assert done.code == 1, done.output[-4000:]
-    assert "Type yes" not in done.output
+    assert done.output.index(SCREEN) < done.output.index("Type yes to go ahead")
+    assert done.output.index("Type yes to go ahead") < done.output.index(NOTICE)
     assert done.output.index(NOTICE) < done.output.index("The state is up to date.")
     assert "Run `uv run relay-cloud update` to bring every part to it." in done.output
     assert modules(moto) == {"module.relay"}
@@ -183,6 +189,8 @@ def test_one_ctrl_c_lets_the_move_finish_and_the_run_after_it_finds_none_left(
     restore(installed)
     moto.hold("s3:PutState")
     terminal = Terminal(installed.sandbox, ARGS)
+    terminal.wait_for("Type yes to go ahead")
+    terminal.send("yes")
     terminal.wait_for(NOTICE)
     moto.wait_held("s3:PutState")
     terminal.send("\x03")
@@ -210,6 +218,8 @@ def test_a_move_with_another_change_is_shown_and_asked_before_the_state_is_touch
     terminal.wait_for("Type yes to go ahead")
     assert NOTICE not in terminal.output
     assert "Updating the addresses" not in terminal.output
+    assert SCREEN in terminal.output
+    assert "Platform: " in terminal.output
     assert modules(moto) == {None}
     terminal.send("no")
     declined = terminal.finish()
@@ -257,9 +267,21 @@ def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_ask
     args = ["--profile", "stand-in", "--region", REGION]
     done = run_with_yes(installed.sandbox, args, command="update")
     assert done.code == 0, done.output[-3000:]
-    assert NOTICE in done.output
-    assert done.output.index(NOTICE) < done.output.index("The state is up to date.")
+    assert done.output.index(SCREEN) < done.output.index(NOTICE)
     assert modules(installed.moto) == {"module.relay"}
-    assert preview.MOVES_SAID.startswith(NOTICE.rstrip("."))
     again = run_with_yes(installed.sandbox, args, command="update")
-    assert NOTICE not in again.output
+    assert again.code == 0, again.output[-3000:]
+    assert "Nothing to change" in again.output
+    assert SCREEN not in again.output
+
+
+def test_update_asks_before_it_moves_the_addresses_and_a_no_changes_nothing(
+    installed: Installed,
+) -> None:
+    restore(installed)
+    args = ["--profile", "stand-in", "--region", REGION]
+    refused = run_with_yes(installed.sandbox, args, command="update", answer="no")
+    assert refused.code == 1, refused.output[-3000:]
+    assert SCREEN in refused.output
+    assert NOTICE not in refused.output
+    assert modules(installed.moto) == {None}

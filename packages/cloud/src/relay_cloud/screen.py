@@ -173,6 +173,8 @@ def render(facts: Facts) -> str:
             f"({_changes(facts.bucket_plan)})"
         )
         lines += _updated(facts.bucket_plan)
+    if facts.plan.moved:
+        lines.append(f"  {plans.moves_line(facts.plan.moved)}")
     if facts.plan.empty:
         lines.append("  Nothing in the platform changes.")
     else:

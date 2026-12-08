@@ -204,13 +204,9 @@ def module_command(
         Path | None, typer.Option(help="Write the block to this file. It must not exist.")
     ] = None,
 ) -> None:
-    """Print a block that sets relay up in your own Terraform or OpenTofu stack.
+    """Set relay up inside your own Terraform or OpenTofu stack, instead of with `up`.
 
-    It asks what `up` asks and makes the same checks, then stores the provider key, uploads the
-    packages to a versioned state bucket, and prints a block to paste into your stack. It looks
-    first, shows what it would create and what it costs, and changes nothing until you type yes at
-    a terminal. Run it again and it prints the same block. Apply the block as usual, then run
-    from this checkout:
+    Use it when your own stack should own relay's resources. It asks the same questions as `up`, stores the model provider's key, uploads the packages to a versioned state bucket, and prints a block of Terraform to paste into your stack. It shows what the block will create and what it costs, and changes nothing until you type yes at a terminal. Run it again and it prints the same block. Apply the block with your own tools, then finish from this checkout. Later, `update --outputs` brings the code to a newer commit. To finish:
     terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish --outputs -
     """
     options = ModuleOptions(
@@ -279,12 +275,9 @@ def finish_command(
         bool, typer.Option(help="Replace the GitHub App that is already stored.")
     ] = False,
 ) -> None:
-    """Finish what that block started: sign-in, dashboard, GitHub App and the worker.
+    """Finish setting up relay after your stack applied the block `module` printed.
 
-    Run it after you have applied the block `module` printed. It reads the outputs of your stack,
-    checks that they are this install's, shows what it will do, and changes nothing in AWS until
-    you type yes at a terminal. It never runs Terraform or OpenTofu and changes nothing your stack
-    owns. Run it again after any stop and it carries on. From this checkout:
+    Run it from the same checkout, at the commit the block was made from. It reads what your stack's `relay` output printed, checks that it is this install's, shows what it will do, and changes nothing until you type yes at a terminal. It makes the first sign-in, uploads the dashboard, writes the command line's settings file, sets up the GitHub App and waits for the worker's first beat. It never runs Terraform or OpenTofu and changes nothing your stack owns. Run it again after any stop and it carries on. Without --outputs it prints the command that gets them:
     terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish --outputs -
     """
     options = FinishOptions(
@@ -321,13 +314,15 @@ def update_command(
     outputs: Annotated[
         str | None,
         typer.Option(
-            help="For an install your own stack looks after: the stack's `relay` output as JSON, "
-            "from a file or - for standard input."
+            help="Only for an install your own stack looks after, one set up with `module`: what "
+            "`terraform output -json relay` (or tofu) printed, from a file or - for standard "
+            "input. Without it I print the command that gets it. Leave it out for an install "
+            "`up` set up."
         ),
     ] = None,
 ) -> None:
     """Bring an install to this checkout's commit.
 
-    It brings the infrastructure, the functions, the dashboard and the worker's release to that one commit. It shows every change and asks first: nothing changes until you type yes at a terminal. It refuses while the worker machine is awake, and it never starts or stops it. A function that fails its check after it moves is put back. If it stops, run it again and it carries on. It won't go back to an older commit unless you pass --allow-older. The commit must be on the public repository's main.
+    For an install `up` set up, it brings the infrastructure, the functions, the dashboard and the worker's release to that one commit. For an install your own stack looks after (set up with `module`), it brings only the code, and you pass --outputs: set the block's ?ref= to this checkout's commit and apply your stack first, then run the command that `update` prints without --outputs. It shows every change and asks first: nothing changes until you type yes at a terminal. It refuses while the worker machine is awake, and it never starts or stops it. A function that fails its check after it moves is put back. If it stops, run it again and it carries on. It won't go back to an older commit unless you pass --allow-older. The commit must be on the public repository's main.
     """
     raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older, outputs)))

@@ -6,8 +6,8 @@ from typer.testing import CliRunner
 from relay_cloud import finish_command, finish_outputs, main, module_block
 
 EXPECTED = {
-    "module": "Print a block that sets relay up in your own Terraform or OpenTofu stack.",
-    "finish": "Finish what that block started: sign-in, dashboard, GitHub App and the worker.",
+    "module": "Set relay up inside your own Terraform or OpenTofu stack, instead of with `up`.",
+    "finish": "Finish setting up relay after your stack applied the block `module` printed.",
 }
 
 
@@ -32,7 +32,7 @@ def test_each_help_says_what_the_command_asks_for_and_that_it_changes_nothing_be
     assert "changes nothing until you type yes" in module
     assert "--outputs" in finish
     assert "never runs Terraform or OpenTofu" in finish
-    assert "changes nothing in AWS until you type yes" in finish
+    assert "changes nothing until you type yes" in finish
 
 
 def test_the_command_that_runs_finish_is_the_same_wherever_it_is_named() -> None:

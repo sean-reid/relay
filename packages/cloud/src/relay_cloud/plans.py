@@ -51,6 +51,15 @@ class Plan:
         return sorted(a for a, actions in self.changes.items() if not set(actions) <= SAFE)
 
 
+def moves_line(count: int) -> str:
+    noun = "resource" if count == 1 else "resources"
+    return (
+        f"Addresses: {count} {noun} move to the layout of relay's infra files in the state, "
+        "which changes nothing in AWS. An older checkout of relay can't be used with this "
+        "install after it."
+    )
+
+
 def bare(address: str) -> str:
     """An address as plans show it, without the module that infra/platform puts it under."""
     return address.removeprefix(MODULE)

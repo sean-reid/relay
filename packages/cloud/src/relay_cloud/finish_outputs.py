@@ -271,6 +271,35 @@ def check_found(
     found: existing.Found,
     known: Mapping[str, str],
 ) -> None:
+    try:
+        _check_found(connection, outputs, record, found, known)
+    except (KeyError, IndexError, TypeError, AttributeError) as error:
+        raise CloudError(
+            f"An answer I read from AWS or from the outputs lacks {error}, so I can't check "
+            "the outputs. I changed nothing. Run me again, and if it keeps happening, check "
+            "that the outputs are from this install."
+        ) from None
+
+
+def _head_bucket(s3: Any, name: str, account: str) -> None:
+    try:
+        s3.head_bucket(Bucket=name, ExpectedBucketOwner=account)
+    except ClientError as error:
+        if str(error.response.get("Error", {}).get("Code")) in {"403", "Forbidden"}:
+            raise _bad(
+                f"The dashboard bucket {name} is not account {account}'s. The outputs are from "
+                "another install."
+            ) from None
+        raise
+
+
+def _check_found(
+    connection: Connection,
+    outputs: dict[str, dict[str, Any]],
+    record: Record,
+    found: existing.Found,
+    known: Mapping[str, str],
+) -> None:
     value = {name: outputs[name]["value"] for name in outputs}
     api_id = (urlsplit(value["api_url"]).hostname or "").split(".")[0]
     for kind, ident, held in (
@@ -302,9 +331,7 @@ def check_found(
             )
     asked(
         "s3:ListBucket",
-        lambda: s3.head_bucket(
-            Bucket=value["dashboard_bucket"], ExpectedBucketOwner=record.account
-        ),
+        lambda: _head_bucket(s3, value["dashboard_bucket"], record.account),
     )
     machine = asked(
         "ec2:DescribeInstances",

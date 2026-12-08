@@ -88,6 +88,13 @@ def _settle_bucket(run: Run, saved: Path | None, previewed: Plan, left: list[str
     bucket.require_safe(state)
 
 
+def _move_addresses(run: Run) -> None:
+    say(preview.MOVES_SAID)
+    preview.apply_moves(run)
+    _stop(run, "moves")
+    say(preview.MOVES_DONE)
+
+
 def _apply_platform(
     run: Run,
     s3: Any,
@@ -354,13 +361,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         if planned is not None:
             plans.refuse_removals(planned)
     plans.refuse_unpublished(platform_plan)
-    if has_state and not left and platform_plan.empty and platform_plan.moved:
-        say(preview.MOVES_SAID)
-        _recheck(run)
-        preview.apply_moves(run)
-        platform_plan = replace(platform_plan, moved=0)
-        _stop(run, "moves")
-        say(preview.MOVES_DONE)
+    moves_only = has_state and not left and platform_plan.empty and bool(platform_plan.moved)
     extra = preview.inspect_existing(run, dist) if has_state else None
     puts = extra.dashboard_puts if extra else sum(f.is_file() for f in dist.rglob("*")) + 1
     missing = extra.user_missing if extra else True
@@ -388,12 +389,28 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     only_dashboard = (
         bool(extra) and platform_plan.empty and bucket_idle and not unfinished and secret is None
     )
-    if (
+    rest_quiet = bool(
         platform_plan.empty
         and bucket_idle
         and extra
         and not (puts or missing or stale or unfinished or api_stale or secret)
-    ):
+    )
+    if rest_quiet and moves_only:
+        say(
+            f"\nAccount {who.account}, region {connection.region}, using "
+            f"{options.profile or environ.get('AWS_PROFILE') or 'the default credentials'} "
+            f"({who.caller_arn}).\n\n  {plans.moves_line(platform_plan.moved)}\n\n"
+            "Nothing has been changed in AWS so far."
+        )
+        if not prompts.confirm():
+            say("You didn't type yes, so I changed nothing.")
+            return 1
+        _recheck(run)
+        stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
+        _move_addresses(run)
+        platform_plan = replace(platform_plan, moved=0)
+        moves_only = False
+    if rest_quiet and extra and not platform_plan.moved:
         layout.harden()
         bucket.require_safe(state)
         if late:
@@ -451,6 +468,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         return 1
     _recheck(run)
     stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
+    if moves_only:
+        _move_addresses(run)
+        platform_plan = replace(platform_plan, moved=0)
     if bucket_plan is not None:
         _settle_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")

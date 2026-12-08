@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from relay_cloud.costs import KNOWN, cost_lines
-from relay_cloud.plans import Plan
+from relay_cloud.plans import Plan, moves_line
 from relay_cloud.survey import Function, Site, Survey
 
 WIDTH = 20
@@ -22,6 +22,10 @@ class Facts:
     unknown: tuple[str, ...] = ()
     unsure: tuple[tuple[str, str], ...] = ()
     gone: str | None = None
+
+
+def moves_row(count: int) -> str:
+    return moves_line(count)
 
 
 def _count(number: int, noun: str) -> str:
@@ -57,6 +61,8 @@ def rows(facts: Facts) -> list[str]:
     """What changes, one row each, in the order it is made."""
     found: list[str] = []
     head = facts.head[:12]
+    if facts.plan.moved:
+        found.append(_row("", moves_row(facts.plan.moved)))
     if not facts.plan.empty:
         found += _infrastructure(facts.plan)
     machine = facts.survey.machine

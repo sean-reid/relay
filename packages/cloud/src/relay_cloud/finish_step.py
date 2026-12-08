@@ -133,32 +133,31 @@ def _app_needs_asking(connection: Connection, app: github_step.AppOptions) -> bo
 
 
 def _pending_notices(connection: Connection, who: identity.Identity, record: Record) -> bool:
-    """Whether to tell the owner to confirm the notice emails: the subscriptions of this
-    install's own topic still wait, or the profile may not look."""
+    """Whether to tell the owner to confirm the notice emails: a subscription of this install's
+    owner topic or its alarm topic still waits, or the profile may not look."""
     partition = who.caller_arn.split(":")[1]
-    topic = f"arn:{partition}:sns:{record.region}:{record.account}:{record.name_prefix}-owner"
-    try:
-        pages = (
-            connection.client("sns")
-            .get_paginator("list_subscriptions_by_topic")
-            .paginate(TopicArn=topic)
-        )
-        return any(
-            item.get("Endpoint") == record.owner_email
-            and item.get("SubscriptionArn") == "PendingConfirmation"
-            for page in pages
-            for item in page["Subscriptions"]
-        )
-    except ClientError as error:
-        if error.response.get("Error", {}).get("Code") in finish_outputs.DENIED:
-            say(
-                "The profile may not call sns:ListSubscriptionsByTopic, so I can't tell whether "
-                "the notice emails are confirmed."
-            )
-            return True
-        return False
-    except BotoCoreError:
-        return False
+    sns = connection.client("sns")
+    for topic in (f"{record.name_prefix}-owner", f"{record.name_prefix}-owner-alarms"):
+        arn = f"arn:{partition}:sns:{record.region}:{record.account}:{topic}"
+        try:
+            pages = sns.get_paginator("list_subscriptions_by_topic").paginate(TopicArn=arn)
+            if any(
+                item.get("Endpoint") == record.owner_email
+                and item.get("SubscriptionArn") == "PendingConfirmation"
+                for page in pages
+                for item in page["Subscriptions"]
+            ):
+                return True
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in finish_outputs.DENIED:
+                say(
+                    "The profile may not call sns:ListSubscriptionsByTopic, so I can't tell "
+                    "whether the notice emails are confirmed."
+                )
+                return True
+        except BotoCoreError:
+            continue
+    return False
 
 
 def _record(s3: Any, name: str, target: tuple[str, str, str]) -> Record:

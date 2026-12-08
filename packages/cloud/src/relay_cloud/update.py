@@ -113,6 +113,7 @@ def _of_stack(
     ssm: Any,
     root: Path,
     head: str,
+    env: Mapping[str, str],
 ) -> Basis:
     """An install the owner's stack looks after. The infrastructure is theirs, so I read what
     their stack printed, check it as `finish` does, and require the stack's module to be this
@@ -143,7 +144,7 @@ def _of_stack(
     finish_outputs.check_account(
         connection, outputs, record, commits.load(connection, seen.bucket.name, seen.account)
     )
-    if outputs["module_digest"]["value"] != module_digest.of(root / "infra" / "relay"):
+    if outputs["module_digest"]["value"] != module_digest.of(root, env):
         raise CloudError(
             "The infrastructure your stack applied is not this checkout's. Set the block's "
             f"source to end in ?ref={head}, run your stack's init with the upgrade option and "
@@ -592,13 +593,18 @@ def _update(
     )
     if not by_stack:
         ownership.require_bucket(seen)
+        if options.outputs is not None:
+            raise CloudError(
+                "`up` looks after this install's infrastructure itself, so --outputs does not "
+                f"apply to it. Run `{AGAIN}` without it. I changed nothing."
+            )
     if seen.removing:
         raise CloudError(f"{REMOVAL} I changed nothing. I don't update an install being removed.")
     ssm = connection.client("ssm")
     head = release.head(root, plain)
     _on_main(head, stand_in)
     basis = (
-        _of_stack(options, seen, connection, ssm, root, head)
+        _of_stack(options, seen, connection, ssm, root, head, plain)
         if by_stack
         else _of_state(seen, connection, ssm, head)
     )
@@ -631,13 +637,6 @@ def _update(
     else:
         plan, _ = preview.plan_platform(run, packages[API], packages[BROKER], state=basis.state)
         plans.refuse_removals(plan)
-    if plan.empty and plan.moved:
-        say(preview.MOVES_SAID)
-        _recheck(run)
-        preview.apply_moves(run)
-        plan = replace(plan, moved=0)
-        _stop(run, "moves")
-        say(preview.MOVES_DONE)
     outputs = basis.outputs if basis.outputs is not None else run.tofu("platform").outputs()
     if not all(name in outputs for name in NEEDED):
         raise CloudError(
@@ -685,6 +684,12 @@ def _update(
     _recheck(run)
     if touches_code:
         _require_asleep(connection, inventory)
+    if plan.empty and plan.moved:
+        say(preview.MOVES_SAID)
+        preview.apply_moves(run)
+        plan = replace(plan, moved=0)
+        _stop(run, "moves")
+        say(preview.MOVES_DONE)
     recorded = basis.recorded
     try:
         _record(

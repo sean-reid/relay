@@ -8,7 +8,7 @@
   "tofu": "1.12.4",
   "seconds": {
    "test_example_stack.py": 40,
-   "test_finish.py": 195,
+   "test_finish.py": 200,
    "test_finish_fresh.py": 15,
    "test_finish_network.py": 89,
    "test_finish_refusals.py": 104,
@@ -25,7 +25,7 @@
    "test_up_github_app_existing.py": 24,
    "test_up_halfway.py": 435,
    "test_up_install.py": 497,
-   "test_up_moves.py": 218,
+   "test_up_moves.py": 252,
    "test_up_recovery.py": 524,
    "test_up_refusals.py": 183,
    "test_up_republish.py": 658,
@@ -42,6 +42,7 @@
    "test_update_no_worker.py": 331,
    "test_update_races.py": 664,
    "test_update_refused.py": 193,
+   "test_update_stack.py": 135,
    "test_update_unfinished.py": 242
   }
  },

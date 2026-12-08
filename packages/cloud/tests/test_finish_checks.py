@@ -7,11 +7,11 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from sample_outputs import SCOPES, outputs_of
 from sample_record import record as sample
 
-from relay_cloud import existing, finish_outputs
+from relay_cloud import existing, finish_outputs, finish_step, prompts
 from relay_cloud.errors import CloudError
 
 POOL = "us-west-2_Abcdefghi"
@@ -179,6 +179,7 @@ FORMS: dict[str, dict[str, Any]] = {
         "issuer_url": "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_Zzzzzzzzz"
     },
     "a function of another prefix": {"api_function_name": "other-api"},
+    "a notify function of another prefix": {"notify_function_name": "other-notify"},
     "a digest that is not a digest": {"module_digest": "not a digest"},
 }
 
@@ -301,3 +302,92 @@ def test_a_distribution_that_is_not_there_is_not_found_and_not_an_error_to_retry
     world.fail["get_distribution"] = denied("get_distribution", "NoSuchDistribution")
     with pytest.raises(CloudError, match="not in this account"):
         run(world)
+
+
+def test_an_error_that_is_not_a_denial_says_what_answered_and_to_run_again() -> None:
+    world = clients(World())
+    world.fail["describe_volumes"] = denied("describe_volumes", "InternalError")
+    with pytest.raises(CloudError, match="ec2:DescribeVolumes answered InternalError") as raised:
+        run(world)
+    assert "I changed nothing. Run me again." in str(raised.value)
+
+
+def test_a_connection_error_says_it_could_not_reach_aws_and_to_run_again() -> None:
+    world = clients(World())
+    world.fail["describe_user_pool"] = EndpointConnectionError(endpoint_url="https://x")  # type: ignore[assignment]
+    with pytest.raises(CloudError, match="couldn't reach AWS for cognito-idp:DescribeUserPool"):
+        run(world)
+
+
+def test_an_answer_without_the_field_that_is_expected_is_a_sentence_not_a_traceback() -> None:
+    world = clients(World())
+    world.tags = None  # type: ignore[assignment]
+    with pytest.raises(CloudError, match="I changed nothing") as raised:
+        run(world)
+    assert "Traceback" not in str(raised.value)
+
+
+def test_a_bucket_that_answers_403_for_the_expected_owner_belongs_to_another_account() -> None:
+    world = clients(World())
+    world.fail["head_bucket"] = denied("head_bucket", "403")
+    with pytest.raises(
+        CloudError, match=r"is not account .*\. The outputs are from another install"
+    ):
+        run(world)
+
+
+def test_a_run_that_has_to_ask_about_the_app_without_a_terminal_says_how_to_go_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_terminal() -> bool:
+        raise CloudError("There is no terminal to type yes in.")
+
+    monkeypatch.setattr(prompts, "confirm", no_terminal)
+    with pytest.raises(CloudError, match="run me again with --github-app skip"):
+        finish_step._ask_yes("outputs.json", True)
+    with pytest.raises(CloudError) as plain:
+        finish_step._ask_yes("outputs.json", False)
+    assert "--github-app skip" not in str(plain.value)
+
+
+class Topics:
+    def __init__(self, pending: set[str], denied_topics: set[str] | None = None) -> None:
+        self.pending, self.denied = pending, denied_topics or set()
+
+    def client(self, name: str) -> Any:
+        return self
+
+    def get_paginator(self, name: str) -> Any:
+        return self
+
+    def paginate(self, TopicArn: str) -> list[dict[str, Any]]:  # noqa: N803
+        topic = TopicArn.rsplit(":", 1)[1]
+        if topic in self.denied:
+            raise denied("ListSubscriptionsByTopic")
+        arn = "PendingConfirmation" if topic in self.pending else "arn:aws:sns:x"
+        return [{"Subscriptions": [{"Endpoint": RECORD.owner_email, "SubscriptionArn": arn}]}]
+
+
+class Who:
+    caller_arn = "arn:aws:iam::123456789012:user/owner"
+
+
+@pytest.mark.parametrize(
+    ("pending", "denied_topics", "expected"),
+    [
+        (set(), set(), False),
+        ({"relay-owner"}, set(), True),
+        ({"relay-owner-alarms"}, set(), True),
+        (set(), {"relay-owner-alarms"}, True),
+    ],
+)
+def test_the_confirm_the_emails_line_looks_at_the_owner_topic_and_the_alarm_topic(
+    pending: set[str],
+    denied_topics: set[str],
+    expected: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    topics = Topics(pending, denied_topics)
+    assert finish_step._pending_notices(topics, Who(), RECORD) is expected  # type: ignore[arg-type]
+    said = capsys.readouterr().out
+    assert ("may not call sns:ListSubscriptionsByTopic" in said) == bool(denied_topics)
