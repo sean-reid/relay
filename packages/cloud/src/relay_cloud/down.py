@@ -10,10 +10,8 @@ the two protections, and the destroy through a configuration with no resources. 
 the state, the state bucket and the files on this computer are not part of this version.
 """
 
-import contextlib
 import os
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,7 +37,7 @@ from relay_cloud import (
 from relay_cloud import install as reading
 from relay_cloud import inventory as states
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
-from relay_cloud.errors import CloudError, Terminated
+from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
 from relay_cloud.layout import Layout, home_directory
 from relay_cloud.prompts import say
@@ -49,6 +47,13 @@ from relay_cloud.target import region_for
 from relay_cloud.tofu import Tofu
 
 CHANGED = "The install changed while you were reading. I changed nothing. Run me again."
+UP = "Run `uv run relay-cloud up` to put back what the removal had turned off."
+CANCELLED = (
+    "Cancelled. Nothing was deleted, and the removal is cancelled. The schedule that wakes the "
+    f"worker, the lifecycle function, the worker and the deletion protections may still be "
+    f"turned off. {UP}"
+)
+ALREADY = f"The removal is already cancelled. Nothing was deleted. {UP}"
 
 
 @dataclass(frozen=True)
@@ -94,7 +99,7 @@ def _look(connection: Connection, prefix: str, root: Path) -> Look:
     marker = removal.read(connection.client("s3"), found.bucket.name, found.account)
     if marker is not None:
         removal.require_same_install(marker, found.account, found.region, prefix, found.bucket.name)
-        if not marker.cancelling_since:
+        if not marker.cancelled_at:
             removal.require_recorded(marker, inventory)
     return Look(found, inventory, marker)
 
@@ -134,7 +139,8 @@ def _facts(look: Look, options: DownOptions, environ: Mapping[str, str]) -> down
         },
         worker=inventory.one("aws_instance", "worker") is not None,
         awake=down_read.awake(connection.client("ec2"), inventory),
-        resuming=look.marker.started_at if look.marker else None,
+        resuming=look.marker.started_at if look.marker and not look.marker.cancelled_at else None,
+        cancelled_on=look.marker.cancelled_at if look.marker else None,
         state_bucket=found.bucket.name,
     )
 
@@ -219,7 +225,6 @@ def _lift(run: Run, inventory: Inventory, progress: Progress, deleted: bool) -> 
             run.connection.client("dynamodb"),
             run.connection.client("cognito-idp"),
             inventory,
-            run.region,
             said,
         )
     except CloudError as error:
@@ -227,179 +232,144 @@ def _lift(run: Run, inventory: Inventory, progress: Progress, deleted: bool) -> 
             raise CloudError(f"{error} {progress.sentence()}") from None
         raise CloudError(
             f"{error} No file has been deleted. {progress.sentence()} "
-            "`uv run relay-cloud down --cancel` puts back what was there."
+            "`uv run relay-cloud down --cancel` cancels the removal."
         ) from None
 
 
-class Lease:
-    """This run's hold on the marker. Each group of changes first writes its name into the marker,
-    which fails if anything else wrote the marker since, and clears it when the group is done or
-    the run stops. A crash leaves it, and it runs out."""
+class Claims:
+    """This run's place in the marker. Each group of changes starts by writing to it, which fails
+    if the marker is not the one this run wrote last; of two runs of `down` after deleting began,
+    the one whose write lands first at each group goes on, and the other stops there."""
 
-    def __init__(self, run: Run, s3: Any, held: removal.Held) -> None:
-        self.run, self.s3, self.held = run, s3, held
+    def __init__(self, run: Run, s3: Any, held: removal.Held, token: str) -> None:
+        self.run, self.s3, self.held, self.token = run, s3, held, token
 
-    def _write(self, step: Callable[[removal.Held], removal.Held]) -> None:
-        self.held = step(self.held)
-
-    @contextmanager
-    def group(self, label: str) -> Iterator[None]:
+    def next(self, *, deleting: bool = False) -> None:
         run = self.run
-        self._write(lambda held: removal.claim(self.s3, run.bucket, run.account, held, label))
-        try:
-            yield
-        except (CloudError, KeyboardInterrupt, Terminated):
-            with contextlib.suppress(CloudError):
-                self._write(lambda held: removal.release(self.s3, run.bucket, run.account, held))
-            raise
-        self._write(lambda held: removal.release(self.s3, run.bucket, run.account, held))
-
-    def deleting(self) -> None:
-        run = self.run
-        self._write(lambda held: removal.begin_deleting(self.s3, run.bucket, run.account, held))
-
-
-def _changed(run: Run, s3: Any, progress: Progress) -> CloudError:
-    """What the owner is told when the marker is not the one this run wrote."""
-    now = removal.peek(s3, run.bucket, run.account)
-    if now is None and not progress.done:
-        return CloudError(
-            "The removal marker is gone, so a cancel finished while I was working, and I "
-            "stopped. I changed nothing."
+        self.held = removal.claim(
+            self.s3, run.bucket, run.account, self.held, self.token, deleting=deleting
         )
+
+
+def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str) -> CloudError:
+    """What the owner is told when the marker is not the one this run wrote."""
+    done = progress.sentence()
+    back = " Run `uv run relay-cloud up` to put back what was turned off."
+    now = removal.peek(s3, bucket, account)
     if now is None:
         return CloudError(
-            "The removal marker is gone, so something finished a cancel while I was working, "
-            f"and I stopped. {progress.sentence()} A cancel can't undo that without the marker. "
-            "Run `uv run relay-cloud down` to remove the install after all, or put back by "
-            "hand what is listed."
+            "The removal marker is gone: another run of down finished the removal, or someone "
+            f"deleted it. I stopped. {done}"
+        )
+    if now.cancelled_at:
+        return CloudError(
+            f"The removal was cancelled while I was working, so I stopped. {done}{back}"
+        )
+    if now.token != token:
+        return CloudError(
+            "Another run of down wrote the removal marker first, so I stopped, and that run goes "
+            f"on. {done} Run `uv run relay-cloud down` again to finish whatever it leaves."
         )
     return CloudError(
-        f"The removal marker changed while I was working, so I stopped. {progress.sentence()} "
-        f"{removal.way_on(now)}"
+        f"The removal marker changed while I was working, so I stopped. {done} {removal.way_on(now)}"
     )
 
 
 def _remove(run: Run, s3: Any, look: Look, progress: Progress) -> None:
+    token = removal.new_token()
     try:
-        _removing(run, s3, look, progress)
+        _removing(run, s3, look, progress, token)
+        _finish(run, s3, look.found)
     except removal.MarkerChanged:
-        raise _changed(run, s3, progress) from None
+        raise _changed(s3, run.bucket, run.account, progress, token) from None
 
 
-def _removing(run: Run, s3: Any, look: Look, progress: Progress) -> None:
+def _removing(run: Run, s3: Any, look: Look, progress: Progress, token: str) -> None:
     inventory = look.inventory
     events, lam = run.connection.client("events"), run.connection.client("lambda")
     _recheck(run, progress)
     say("Marking the removal as started.")
-    before = {
-        **halt.snapshot(events, lam, inventory),
-        **protections.snapshot(
-            run.connection.client("dynamodb"), run.connection.client("cognito-idp"), inventory
-        ),
-    }
     held, wrote = removal.take(
-        s3, run.bucket, run.account, run.region, run.prefix, inventory, before
+        s3, run.bucket, run.account, run.region, run.prefix, inventory, token
     )
-    lease = Lease(run, s3, held)
+    claims = Claims(run, s3, held, token)
     if wrote:
         say(f"Wrote {run.bucket}/settings/removing.json.")
         progress.done.append("written the removal marker")
     _stop(run, "marker")
 
     _recheck(run, progress)
-    with lease.group("the schedule and the lifecycle function"):
-        say(
-            "Turning off the schedule that wakes the worker, and holding the function that starts it."
-        )
-        halt.disable_schedule(events, inventory)
-        refused = halt.hold_lifecycle(lam, inventory)
-        if refused:
-            say(f"{refused}, so I rely on stopping the worker again before each step that deletes.")
-        progress.done.append(
-            "turned off the schedule" + ("" if refused else " and held the lifecycle function")
-        )
+    claims.next()
+    say("Turning off the schedule that wakes the worker, and holding the function that starts it.")
+    halt.disable_schedule(events, inventory)
+    refused = halt.hold_lifecycle(lam, inventory)
+    if refused:
+        say(f"{refused}, so I rely on stopping the worker again before each step that deletes.")
+    progress.done.append(
+        "turned off the schedule" + ("" if refused else " and held the lifecycle function")
+    )
     _stop(run, "rule")
 
     _recheck(run, progress)
-    with lease.group("the worker"):
-        say("Stopping the worker.")
-        _keep_stopped(run, inventory)
-        progress.done.append("stopped the worker")
+    claims.next()
+    say("Stopping the worker.")
+    _keep_stopped(run, inventory)
+    progress.done.append("stopped the worker")
     _stop(run, "worker")
 
     _recheck(run, progress)
-    with lease.group("the protections"):
-        _unchanged(run, s3, inventory, progress)
-        _lift(run, inventory, progress, bool(lease.held.marker.deleting_since))
+    claims.next()
+    _unchanged(run, s3, inventory, progress)
+    _lift(run, inventory, progress, bool(claims.held.marker.deleting_since))
     _stop(run, "protections")
 
     _recheck(run, progress)
-    with lease.group("the deleting of files"):
-        _unchanged(run, s3, inventory, progress)
-        _keep_stopped(run, inventory)
-        lease.deleting()
-        progress.done.append("started deleting")
-        _empty(run, inventory, progress)
+    claims.next(deleting=True)
+    _unchanged(run, s3, inventory, progress)
+    _keep_stopped(run, inventory)
+    progress.done.append("started deleting")
+    _empty(run, inventory, progress)
     _stop(run, "emptied")
 
     _recheck(run, progress)
-    with lease.group("the destroy"):
-        _keep_stopped(run, inventory)
-        _destroy(run, inventory)
+    claims.next(deleting=True)
+    _keep_stopped(run, inventory)
+    _destroy(run, inventory)
     _stop(run, "destroyed")
 
 
-def _undo(
-    connection: Connection, inventory: Inventory, region: str, before: dict[str, Any]
-) -> None:
-    """Puts back what the marker recorded: the schedule's state, the function's reserved
-    concurrency and both protections. Each step reads first, so it can be run again."""
-    halt.restore_schedule(connection.client("events"), inventory, before.get("rules") or {})
-    function = halt.lifecycle_name(inventory)
-    held = (before.get("concurrency") or {}).get(function) if function else None
-    halt.release_lifecycle(connection.client("lambda"), inventory, held)
-    protections.restore(
-        connection.client("dynamodb"), connection.client("cognito-idp"), inventory, region, before
-    )
-
-
 def _cancel(connection: Connection, look: Look) -> int:
-    """Undoes a removal that has not started deleting. It first records that it has begun, so one
-    that stops partway is carried on by running it again, and `down` and `up` refuse meanwhile;
-    the marker goes last, and every change to it names the ETag read."""
-    found, inventory = look.found, look.inventory
+    """Marks the removal cancelled and undoes nothing: `up` puts back what it turned off. The
+    write is conditional, so it lands only if `down` has not started deleting, and `down` then
+    stops at its next group. Running it again says the same and changes nothing."""
+    found = look.found
     s3 = connection.client("s3")
     bucket, account = found.bucket.name, found.account
-    held = removal.read_held(s3, bucket, account)
-    if held is None:
-        raise CloudError(
-            "No removal of this install has begun, so there is nothing to cancel. I changed nothing."
-        )
-    marker = held.marker
-    if marker.deleting_since:
-        raise CloudError(
-            f"Deletion began on {marker.deleting_since[:10]}, so the removal can no longer be "
-            "cancelled. Run `uv run relay-cloud down` to finish it. I changed nothing."
-        )
-    progress = Progress()
-    _same_account(connection, account, progress)
-    try:
-        held = removal.begin_cancel(s3, bucket, account, held)
-        say("Cancelling the removal.")
-        _undo(connection, inventory, found.region, held.marker.before)
-        removal.remove(s3, bucket, account, held)
-    except removal.MarkerChanged:
-        raise CloudError(
-            "The removal marker changed while I was cancelling, so I stopped. Look at it with "
-            "`uv run relay-cloud status`, and run the cancel again if it is still there."
-        ) from None
-    say(
-        "Cancelled. The removal marker is gone, and the schedule that wakes the worker, the "
-        "lifecycle function's concurrency and both deletion protections are as they were before "
-        "the removal began. The worker stays stopped, and starts when there is work."
-    )
-    return 0
+    token = removal.new_token()
+    for _ in range(5):
+        held = removal.read_held(s3, bucket, account)
+        if held is None:
+            raise CloudError(
+                "No removal of this install has begun, so there is nothing to cancel. I changed "
+                "nothing."
+            )
+        marker = held.marker
+        removal.require_same_install(marker, account, found.region, found.prefix, bucket)
+        if marker.deleting_since:
+            raise CloudError(
+                f"Deletion began on {marker.deleting_since[:10]}, so the removal can no longer be "
+                "cancelled. Run `uv run relay-cloud down` to finish it. I changed nothing."
+            )
+        if marker.cancelled_at:
+            say(ALREADY)
+            return 0
+        try:
+            removal.cancel(s3, bucket, account, held, token)
+        except removal.MarkerChanged:
+            continue
+        say(CANCELLED)
+        return 0
+    raise CloudError("The removal marker kept changing, so I stopped. I changed nothing.")
 
 
 def down(
@@ -453,15 +423,14 @@ def _down(
     look = _look(connection, prefix, root)
     if options.cancel:
         return _cancel(connection, look)
-    if look.marker is not None and look.marker.cancelling_since:
-        raise CloudError(
-            f"A cancel of this removal is half done, so I changed nothing. {removal.way_on(look.marker)}"
-        )
     found = look.found
     s3 = connection.client("s3")
     if not look.inventory.resources:
         if look.marker is not None:
-            removal.finish(s3, found.bucket.name, found.account)
+            try:
+                removal.finish(s3, found.bucket.name, found.account)
+            except removal.MarkerChanged:
+                raise _changed(s3, found.bucket.name, found.account, Progress(), "") from None
         say("Nothing is left in the platform's state.")
         return 0
     layout = Layout.for_target(base, found.account, found.region, prefix)

@@ -466,6 +466,13 @@ REST_ACTIONS = (
         "",
         "UpdateAlias",
     ),
+    (
+        "lambda",
+        "PUT",
+        re.compile(r"^/2017-10-31/functions/[^/]+/concurrency$"),
+        "",
+        "PutFunctionConcurrency",
+    ),
     ("s3", "PUT", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "PutMarker"),
     ("s3", "DELETE", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "DeleteMarker"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
@@ -601,7 +608,13 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
             if os.path.exists(os.path.join(CONTROL or "", f"abandon-{action}")):
                 respond("503 Service Unavailable", [("Content-Length", "0")])
                 return [b""]
-        if os.path.exists(os.path.join(CONTROL or "", f"drop-{action}")):
+        once = os.path.join(CONTROL or "", f"dropone-{action}")
+        if os.path.exists(once):
+            os.unlink(once)
+            dropping = True
+        else:
+            dropping = os.path.exists(os.path.join(CONTROL or "", f"drop-{action}"))
+        if dropping:
             for _ in _dispatch(self, environ, lambda *a, **k: None):
                 pass
             connection = environ.get("werkzeug.socket")
@@ -619,7 +632,30 @@ ViewerCertificate.__init__ = _certificate_init_as_sent
 LambdaFunction.__init__ = _function_init
 LambdaFunction.get_configuration = _function_configuration
 LambdaFunction.update_configuration = _function_update
+_get_code = LambdaFunction.get_code
+
+
+def _code_with_zero_reserved(self: LambdaFunction) -> dict[str, Any]:
+    """GetFunction names a reserved concurrency of zero, which AWS does and moto leaves out."""
+    found = _get_code(self)
+    if self.reserved_concurrency is not None and not self.reserved_concurrency:
+        found["Concurrency"] = {"ReservedConcurrentExecutions": 0}
+    return found
+
+
+LambdaFunction.get_code = _code_with_zero_reserved
 S3Response._bucket_response_put = _bucket_with_tags
 
+
+def _end_with_the_parent() -> None:
+    """A test run that is killed cannot stop its server, so the server stops when it is left
+    without the process that started it."""
+    parent = os.getppid()
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(0)
+
+
 if __name__ == "__main__":
+    threading.Thread(target=_end_with_the_parent, daemon=True).start()
     main(sys.argv[1:])

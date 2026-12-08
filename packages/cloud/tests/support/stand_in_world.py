@@ -144,6 +144,10 @@ class Moto:
         """Do every call of service:Action and close the connection without the answer."""
         (self.control / f"drop-{action}").touch()
 
+    def drop_once(self, action: str) -> None:
+        """Do the next call of service:Action and close the connection without the answer."""
+        (self.control / f"dropone-{action}").touch()
+
     def undrop(self, action: str) -> None:
         (self.control / f"drop-{action}").unlink(missing_ok=True)
 
@@ -209,6 +213,8 @@ class Moto:
         for path in self.control.glob("held-*"):
             path.unlink()
         for path in self.control.glob("drop-*"):
+            path.unlink()
+        for path in self.control.glob("dropone-*"):
             path.unlink()
         for path in self.control.glob("abandon-*"):
             path.unlink()

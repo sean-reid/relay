@@ -497,7 +497,7 @@ def test_up_and_status_name_the_cancel_only_while_nothing_has_been_deleted(
     assert "Run `uv run relay-cloud down` to finish it." in status.output
 
 
-def test_a_cancel_that_stopped_halfway_blocks_down_and_up_and_is_carried_on_by_running_it_again(
+def test_a_cancelled_marker_is_said_by_status_and_cancel_and_down_starts_over_only_after_the_number(
     installed: Installed,
 ) -> None:
     s3 = installed.moto.client("s3")
@@ -508,28 +508,34 @@ def test_a_cancel_that_stopped_halfway_blocks_down_and_up_and_is_carried_on_by_r
         "name_prefix": "relay",
         "things": [],
         "format": 1,
-        "deleting_since": "",
-        "cancelling_since": "2026-12-01T00:10:00+00:00",
-        "before": {},
+        "cancelled_at": "2026-12-01T00:10:00+00:00",
     }
-    finish = "Run `uv run relay-cloud down --cancel` to finish the cancel."
     s3.put_object(Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY, Body=json.dumps(marker).encode())
     try:
-        installed.moto.forget_calls()
-        blocked = run_without_terminal(installed.sandbox, [*READ_ARGS, *CONFIRM], command="down")
-        assert written(installed) == []
-        up = run_without_terminal(installed.sandbox, ARGS, command="up")
         status = run_without_terminal(installed.sandbox, READ_ARGS, command="status")
-        assert blocked.code == 1, blocked.output
-        assert "A cancel of this removal is half done" in blocked.output
-        assert finish in blocked.output
-        assert finish in up.output
-        assert finish in status.output
-        carried = run_without_terminal(
+        assert status.code == 3, status.output
+        assert status.output.strip() == (
+            "A removal of this install was cancelled on 2026-12-01. Run `uv run relay-cloud up` "
+            "to put back what it turned off."
+        )
+        installed.moto.forget_calls()
+        again = run_without_terminal(
             installed.sandbox, [*READ_ARGS, *CONFIRM, "--cancel"], command="down"
         )
-        assert carried.code == 0, carried.output
-        assert installed.marker() is None
+        assert again.code == 0, again.output
+        assert "The removal is already cancelled. Nothing was deleted." in again.output
+        assert installed.moto.writes() == []
+        wrong = run_without_terminal(
+            installed.sandbox, [*READ_ARGS, "--confirm-account", "210987654321"], command="down"
+        )
+        assert wrong.code == 1, wrong.output
+        assert (
+            "A removal of this install was cancelled on 2026-12-01. This run starts a new one."
+            in (wrong.output)
+        )
+        assert "That wasn't the account number, so I changed nothing." in wrong.output
+        assert installed.marker() is not None
+        assert installed.marker().cancelled_at  # type: ignore[union-attr]
     finally:
         installed.drop_marker()
     installed.intact()

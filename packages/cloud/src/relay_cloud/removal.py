@@ -1,17 +1,22 @@
 """The marker that says a removal began: settings/removing.json in the state bucket.
 
-It is written before the first thing is changed, and every later change to it is conditional on
-the ETag that was read, the delete included, so two runs of `down`, or a `down` and a `--cancel`,
-cannot both go on. Before each group of changes `down` writes the group's name and the time into
-the marker. That write fails if anything else wrote the marker since, and while the record is
-recent a cancel refuses, so a cancel cannot complete between `down` checking the marker and
-making its change. A stop that is not a crash clears the record, so an interrupted `down` stays
-cancellable at once; after a crash it can be cancelled when the record has run out.
+It is written before the first thing is changed. Every change to it by `down` or `--cancel` is a
+conditional write on the ETag that was read, so two writers cannot both win: of a `down` that is
+about to start deleting and a cancel, exactly one write lands. If the cancel lands, `cancelled_at`
+is set and the next conditional write of `down` fails; if `down` lands, `deleting_since` is set and
+the cancel is refused. That is the one thing the files' safety rests on, and it rests on
+PutObject's If-Match and If-None-Match, which S3 documents. A delete that names If-Match is only
+an advance check: some buckets may refuse the condition, so nothing depends on it.
+
+A write whose answer was lost looks like a refused one to the retry, which finds the ETag changed.
+Each run puts a random token and a step count in what it writes, so a marker that holds exactly
+what the run meant to write is the run's own write, and it goes on with that marker's ETag.
 """
 
 import json
-from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+import secrets
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -21,8 +26,8 @@ from relay_cloud.inventory import Inventory
 from relay_cloud.settings import REMOVING_KEY
 
 FORMAT = 1
-LEASE = timedelta(minutes=45)
 LOST = ("PreconditionFailed", "412", "ConditionalRequestConflict", "NoSuchKey", "404")
+UNSUPPORTED = ("NotImplemented", "InvalidArgument", "MethodNotAllowed", "XNotImplemented")
 
 
 @dataclass(frozen=True)
@@ -33,11 +38,10 @@ class Marker:
     name_prefix: str
     things: list[list[str]]
     format: int = FORMAT
+    token: str = ""
+    step: int = 0
     deleting_since: str = ""
-    cancelling_since: str = ""
-    group: str = ""
-    group_at: str = ""
-    before: dict[str, Any] = field(default_factory=dict)
+    cancelled_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,10 @@ class Held:
 
 class MarkerChanged(CloudError):  # noqa: N818
     """The marker is not the one this run read: another run or a cancel wrote or deleted it."""
+
+
+def new_token() -> str:
+    return secrets.token_hex(8)
 
 
 def _code(error: ClientError) -> str:
@@ -104,8 +112,10 @@ def require_same_install(
         )
 
 
-def write(s3: Any, bucket: str, account: str, held: Held, marker: Marker) -> Held:
-    """Replaces the marker, only if it is still the one `held` was read from."""
+def _put(s3: Any, bucket: str, account: str, marker: Marker, **condition: str) -> Held | None:
+    """Writes the marker under a condition. None means the condition failed and the marker is
+    not what was written; a marker that is exactly what was written is the write's own, whose
+    answer was lost, and its ETag is used."""
     try:
         done = s3.put_object(
             Bucket=bucket,
@@ -113,37 +123,44 @@ def write(s3: Any, bucket: str, account: str, held: Held, marker: Marker) -> Hel
             Body=_body(marker),
             ContentType="application/json",
             ExpectedBucketOwner=account,
-            IfMatch=held.etag,
+            **condition,
         )
+        return Held(marker, str(done["ETag"]))
     except ClientError as error:
-        if _code(error) in LOST:
-            raise MarkerChanged(f"{REMOVING_KEY} in {bucket} changed.") from None
-        raise CloudError(
-            f"I couldn't write {REMOVING_KEY} to {bucket} ({_code(error)}). Check the profile's "
-            "S3 access and run me again."
-        ) from None
+        if _code(error) not in (*LOST, "ConditionalRequestConflict"):
+            raise CloudError(
+                f"I couldn't write {REMOVING_KEY} to {bucket} ({_code(error)}). Check the "
+                "profile's S3 access and run me again."
+            ) from None
     except BotoCoreError:
         raise CloudError(f"I couldn't reach S3 to write {REMOVING_KEY} to {bucket}.") from None
-    return Held(marker, str(done["ETag"]))
+    now = read_held(s3, bucket, account)
+    return now if now is not None and now.marker == marker else None
 
 
-def remove(s3: Any, bucket: str, account: str, held: Held) -> None:
-    """Deletes the marker, only if it is still the one `held` was read from."""
-    try:
-        s3.delete_object(
-            Bucket=bucket, Key=REMOVING_KEY, ExpectedBucketOwner=account, IfMatch=held.etag
-        )
-    except ClientError as error:
-        if _code(error) in LOST:
-            raise MarkerChanged(f"{REMOVING_KEY} in {bucket} changed.") from None
-        raise CloudError(
-            f"I couldn't delete {REMOVING_KEY} from {bucket} ({_code(error)}), and `up` refuses "
-            "while it is there. Run me again, or delete it yourself."
-        ) from None
-    except BotoCoreError:
-        raise CloudError(
-            f"I couldn't reach S3 to delete {REMOVING_KEY} from {bucket}. Run me again."
-        ) from None
+def write(s3: Any, bucket: str, account: str, held: Held, marker: Marker) -> Held:
+    """Replaces the marker, only if it is still the one `held` was read from."""
+    done = _put(s3, bucket, account, marker, IfMatch=held.etag)
+    if done is None:
+        raise MarkerChanged(f"{REMOVING_KEY} in {bucket} changed.")
+    return done
+
+
+def create(s3: Any, bucket: str, account: str, marker: Marker) -> Held | None:
+    """Writes the marker if there is none, and returns None if there is one."""
+    return _put(s3, bucket, account, marker, IfNoneMatch="*")
+
+
+def start(inventory: Inventory, account: str, region: str, prefix: str, token: str) -> Marker:
+    return Marker(
+        started_at=_now(),
+        account=account,
+        region=region,
+        name_prefix=prefix,
+        things=[[r.type, r.id] for r in inventory.resources],
+        token=token,
+        step=1,
+    )
 
 
 def take(
@@ -153,107 +170,87 @@ def take(
     region: str,
     prefix: str,
     inventory: Inventory,
-    before: dict[str, Any],
+    token: str,
 ) -> tuple[Held, bool]:
-    """The marker this run goes on with, and whether it wrote it. It is written, with what the
-    install was before the first change, unless one is there; one that is there must be for this
-    install, not be half cancelled, and not, before deleting began, have another run working under it. After that a cancel is
-    refused anyway, a run that crashed must be able to go on, and OpenTofu's lock keeps two
-    destroys apart."""
+    """The marker this run goes on with, and whether it wrote it. A marker that is there must be
+    for this install. One that was cancelled is taken over by a new removal, with a conditional
+    write, so it is as if there had been none."""
     held = read_held(s3, bucket, account)
-    wrote = False
     if held is None:
-        made = Marker(
-            started_at=_now(),
-            account=account,
-            region=region,
-            name_prefix=prefix,
-            things=[[r.type, r.id] for r in inventory.resources],
-            before=before,
-        )
-        try:
-            done = s3.put_object(
-                Bucket=bucket,
-                Key=REMOVING_KEY,
-                Body=_body(made),
-                ContentType="application/json",
-                ExpectedBucketOwner=account,
-                IfNoneMatch="*",
-            )
-            return Held(made, str(done["ETag"])), True
-        except ClientError as error:
-            if _code(error) not in ("PreconditionFailed", "412", "ConditionalRequestConflict"):
-                raise CloudError(
-                    f"I couldn't write {REMOVING_KEY} to {bucket}, so I changed nothing. Check "
-                    "the profile's S3 access and run me again."
-                ) from None
-        except BotoCoreError:
-            raise CloudError(f"I couldn't reach S3 to write {REMOVING_KEY} to {bucket}.") from None
+        made = create(s3, bucket, account, start(inventory, account, region, prefix, token))
+        if made is not None:
+            return made, True
         held = read_held(s3, bucket, account)
         if held is None:
-            raise CloudError(
-                f"{REMOVING_KEY} in {bucket} could not be read back. I changed nothing."
-            )
+            raise MarkerChanged(f"{REMOVING_KEY} in {bucket} changed.")
     require_same_install(held.marker, account, region, prefix, bucket)
-    if held.marker.cancelling_since:
-        raise CloudError(
-            f"A cancel of this removal is half done, so I changed nothing. {way_on(held.marker)}"
-        )
-    if not held.marker.deleting_since:
-        busy(held.marker)
-    return held, wrote
+    if held.marker.cancelled_at:
+        fresh = start(inventory, account, region, prefix, token)
+        return write(s3, bucket, account, held, replace(fresh, step=held.marker.step + 1)), True
+    return held, False
 
 
-def busy(found: Marker) -> None:
-    """Refuses when a run of `down` recorded a group of changes that has not run out."""
-    left = _left(found)
-    if left:
-        until = datetime.fromisoformat(found.group_at) + LEASE
-        raise CloudError(
-            f"Another run of down seems to be working on {found.group} since "
-            f"{datetime.fromisoformat(found.group_at):%H:%M} UTC. I changed nothing. If none is, "
-            f"it runs out at {until:%H:%M} UTC, and then I can go on."
-        )
+def claim(s3: Any, bucket: str, account: str, held: Held, token: str, *, deleting: bool) -> Held:
+    """Written before each group of changes, and before the first file is deleted with
+    `deleting`, which is what a cancel can no longer undo. It fails if the marker is not the one
+    this run wrote last."""
+    marker = replace(held.marker, token=token, step=held.marker.step + 1)
+    if deleting and not marker.deleting_since:
+        marker = replace(marker, deleting_since=_now())
+    return write(s3, bucket, account, held, marker)
 
 
-def _left(found: Marker) -> bool:
-    if not found.group or not found.group_at:
-        return False
-    try:
-        return datetime.now(UTC) - datetime.fromisoformat(found.group_at) < LEASE
-    except ValueError:
-        return True
+def cancel(s3: Any, bucket: str, account: str, held: Held, token: str) -> Held:
+    return write(
+        s3,
+        bucket,
+        account,
+        held,
+        replace(held.marker, token=token, step=held.marker.step + 1, cancelled_at=_now()),
+    )
 
 
-def claim(s3: Any, bucket: str, account: str, held: Held, group: str) -> Held:
-    """Records the group about to change something. It fails if the marker is not the one read."""
-    return write(s3, bucket, account, held, replace(held.marker, group=group, group_at=_now()))
+def remove(s3: Any, bucket: str, account: str, held: Held) -> None:
+    """Deletes the marker. A marker that is gone is success. The condition is asked for and may be
+    refused by a bucket that does not take it, then the delete is made without it: the only
+    callers run after the destroy has finished or the apply has worked, so nothing here protects
+    a file."""
+    for condition in ({"IfMatch": held.etag}, {}):
+        try:
+            s3.delete_object(
+                Bucket=bucket, Key=REMOVING_KEY, ExpectedBucketOwner=account, **condition
+            )
+            return
+        except ClientError as error:
+            code = _code(error)
+            if code in ("NoSuchKey", "404"):
+                return
+            if code in LOST:
+                if read_held(s3, bucket, account) is None:
+                    return
+                raise MarkerChanged(f"{REMOVING_KEY} in {bucket} changed.") from None
+            if code not in UNSUPPORTED or not condition:
+                raise CloudError(
+                    f"I couldn't delete {REMOVING_KEY} from {bucket} ({code}), and `up` refuses "
+                    "while it is there. Run me again, or delete it yourself."
+                ) from None
+        except BotoCoreError:
+            raise CloudError(
+                f"I couldn't reach S3 to delete {REMOVING_KEY} from {bucket}. Run me again."
+            ) from None
 
 
-def release(s3: Any, bucket: str, account: str, held: Held) -> Held:
-    return write(s3, bucket, account, held, replace(held.marker, group="", group_at=""))
-
-
-def begin_deleting(s3: Any, bucket: str, account: str, held: Held) -> Held:
-    """Records in the marker that deletion is about to start, before the first object goes. From
-    then on the removal can be finished and no longer cancelled."""
-    if held.marker.deleting_since:
-        return held
-    return write(s3, bucket, account, held, replace(held.marker, deleting_since=_now()))
-
-
-def begin_cancel(s3: Any, bucket: str, account: str, held: Held) -> Held:
-    """Records that a cancel has begun, so that one that is interrupted is carried on, and `down`
-    and `up` refuse meanwhile. It refuses while a run of `down` is working."""
-    if held.marker.cancelling_since:
-        return held
-    busy(held.marker)
-    return write(s3, bucket, account, held, replace(held.marker, cancelling_since=_now()))
+def finish(s3: Any, bucket: str, account: str) -> None:
+    """Deletes the marker as the last step of a removal that left the platform's state empty, so
+    that `up` can set the install up again. A marker already gone is as good."""
+    held = read_held(s3, bucket, account)
+    if held is not None:
+        remove(s3, bucket, account, held)
 
 
 def require_recorded(found: Marker, inventory: Inventory) -> None:
-    """On a run that continues one, everything the state still records was recorded when the
-    removal began. Anything else was added since, and is not this removal's to delete."""
+    """On a run that continues a removal, everything the state still records was recorded when
+    the removal began. Anything else was added since, and is not this removal's to delete."""
     began = {(kind, ident) for kind, ident in found.things}
     added = sorted(r.address for r in inventory.resources if (r.type, r.id) not in began)
     if added:
@@ -265,20 +262,18 @@ def require_recorded(found: Marker, inventory: Inventory) -> None:
         )
 
 
-def finish(s3: Any, bucket: str, account: str) -> None:
-    """Deletes the marker, as the last step of a removal that left the platform's state empty, so
-    that `up` can set the install up again."""
-    held = read_held(s3, bucket, account)
-    if held is not None:
-        remove(s3, bucket, account, held)
+CANCELLED = (
+    "Run `uv run relay-cloud up` to put back what it turned off, or `uv run relay-cloud down` "
+    "to remove the install after all."
+)
 
 
 def way_on(found: Marker | None) -> str:
-    """How the owner goes on with a removal that was begun: finish it, and undo it while nothing
-    has been deleted."""
-    if found is not None and found.cancelling_since:
-        return "Run `uv run relay-cloud down --cancel` to finish the cancel."
+    """How the owner goes on with a removal that was begun: finish it, and until deleting begins,
+    cancel it."""
     finish_it = "Run `uv run relay-cloud down` to finish it"
+    if found is not None and found.cancelled_at:
+        return CANCELLED
     if found is not None and not found.deleting_since:
-        return f"{finish_it}, or `uv run relay-cloud down --cancel` to undo it."
+        return f"{finish_it}, or `uv run relay-cloud down --cancel` to cancel it."
     return f"{finish_it}."

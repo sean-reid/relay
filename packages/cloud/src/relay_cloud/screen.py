@@ -133,6 +133,39 @@ def _updated(plan: Plan) -> list[str]:
     return lines
 
 
+RESTORED = {
+    ("aws_cloudwatch_event_rule", "state"): "the schedule that wakes the worker is turned off, "
+    "and goes back on",
+    ("aws_lambda_function", "reserved_concurrent_executions"): "the lifecycle function is held at "
+    "zero, and goes back to unreserved",
+    ("aws_dynamodb_table", "deletion_protection_enabled"): "the table's deletion protection is "
+    "off, and goes back on",
+    ("aws_cognito_user_pool", "deletion_protection"): "the login's deletion protection is off, "
+    "and goes back on",
+    ("aws_cognito_user_pool", "admin_create_user_config"): "the login's sign-up setting is put "
+    "back as it was",
+    ("aws_cognito_user_pool", "mfa_configuration"): "the login's multi-factor setting is put "
+    "back as it was",
+    ("aws_cognito_user_pool", "software_token_mfa_configuration"): "the login's authenticator app "
+    "is put back as it was",
+    ("aws_cognito_user_pool", "password_policy"): "the login's password policy is put back as "
+    "it was",
+}
+
+
+def _restored(plan: Plan) -> list[str]:
+    """In words, what an update of this kind undoes, for a removal that was cancelled."""
+    said = []
+    for address in plan.of("update"):
+        for attribute in plan.changed.get(address, []):
+            text = RESTORED.get((plan.types[address], attribute))
+            if text and text not in said:
+                said.append(text)
+    if not said:
+        return []
+    return ["  That puts back what a cancelled removal turned off:", *(f"    {t}" for t in said)]
+
+
 def _emails(facts: Facts) -> list[str]:
     parts = []
     if facts.user_missing:
@@ -179,6 +212,7 @@ def render(facts: Facts) -> str:
         lines += _groups(facts.plan)
         lines.append(f"  Platform: {_changes(facts.plan)}.")
         lines += _updated(facts.plan)
+        lines += _restored(facts.plan)
     if facts.worker is not None:
         lines += worker_screen.lines(facts.worker)
     if facts.package_bytes:

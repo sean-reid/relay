@@ -22,7 +22,6 @@ from relay_cloud import (
     ownership,
     protections,
     removal,
-    settings,
     stub,
 )
 from relay_cloud.aws import Connection
@@ -267,6 +266,7 @@ def screen(**changes: Any) -> str:
         "worker": True,
         "awake": False,
         "resuming": None,
+        "cancelled_on": None,
         "state_bucket": "relay-tfstate-ab12cd34ef56",
     }
     return down_screen.render(down_screen.Facts(**{**found, **changes}))
@@ -450,11 +450,11 @@ def test_the_table_and_the_pool_refuse_a_delete_until_their_protection_is_lifted
         ddb.delete_table(TableName="relay-main")
     with pytest.raises(ClientError):
         cognito.delete_user_pool(UserPoolId=pool["Id"])
-    lifted = protections.lift(ddb, cognito, held, "us-west-2")
+    lifted = protections.lift(ddb, cognito, held)
     assert lifted == ["the table relay-main", f"the user pool {pool['Id']}"]
     ddb.delete_table(TableName="relay-main")
     cognito.delete_user_pool(UserPoolId=pool["Id"])
-    assert protections.lift(ddb, cognito, held, "us-west-2") == []
+    assert protections.lift(ddb, cognito, held) == []
 
 
 def test_lifting_a_protection_touches_only_what_the_state_records(
@@ -471,7 +471,7 @@ def test_lifting_a_protection_touches_only_what_the_state_records(
             DeletionProtectionEnabled=True,
         )
     held = state(("aws_dynamodb_table", "main", "relay-main", {"name": "relay-main"}))
-    protections.lift(ddb, moto.client("cognito-idp"), held, "us-west-2")
+    protections.lift(ddb, moto.client("cognito-idp"), held)
     protected = {
         name: ddb.describe_table(TableName=name)["Table"]["DeletionProtectionEnabled"]
         for name in ("relay-main", "relay-other")
@@ -535,10 +535,8 @@ def state_bucket(moto: Moto) -> Any:
     return s3
 
 
-def take(s3: Any, prefix: str = "relay") -> tuple[removal.Held, bool]:
-    return removal.take(
-        s3, "state", ACCOUNT, "us-west-2", prefix, marker_inventory(), {"rules": {"r": "ENABLED"}}
-    )
+def take(s3: Any, prefix: str = "relay", token: str = "first") -> tuple[removal.Held, bool]:
+    return removal.take(s3, "state", ACCOUNT, "us-west-2", prefix, marker_inventory(), token)
 
 
 def test_the_marker_is_written_once_and_a_rerun_writes_nothing(world: tuple[Moto, Sandbox]) -> None:
@@ -547,40 +545,16 @@ def test_the_marker_is_written_once_and_a_rerun_writes_nothing(world: tuple[Moto
     held, wrote = take(s3)
     assert wrote
     moto.forget_calls()
-    again, wrote = take(s3)
+    again, wrote = take(s3, token="second")
     assert not wrote
     assert again.etag == held.etag
     assert moto.writes() == []
-    versions = s3.list_object_versions(Bucket="state", Prefix=settings.REMOVING_KEY)["Versions"]
-    assert len(versions) == 1
     found = removal.read(s3, "state", ACCOUNT)
     assert found is not None
     assert found.things == [["aws_dynamodb_table", "relay-main"]]
-    assert found.before == {"rules": {"r": "ENABLED"}}
     assert (found.account, found.region, found.name_prefix) == (ACCOUNT, "us-west-2", "relay")
     with pytest.raises(CloudError, match="written for another install"):
         take(s3, "other")
-
-
-def test_a_marker_that_appears_between_the_look_and_the_write_is_not_written_over(
-    world: tuple[Moto, Sandbox], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    moto, _ = world
-    s3 = state_bucket(moto)
-    reads = iter([None])
-    real = removal.read_held
-
-    def late(client: Any, bucket: str, account: str) -> removal.Held | None:
-        if (first := next(reads, "done")) is None:
-            take(client)
-            return first
-        return real(client, bucket, account)
-
-    monkeypatch.setattr(removal, "read_held", late)
-    _, wrote = take(s3)
-    assert not wrote
-    versions = s3.list_object_versions(Bucket="state", Prefix=settings.REMOVING_KEY)["Versions"]
-    assert len(versions) == 1
 
 
 def test_every_change_to_the_marker_names_the_etag_read_and_a_stale_one_is_refused(
@@ -589,44 +563,154 @@ def test_every_change_to_the_marker_names_the_etag_read_and_a_stale_one_is_refus
     moto, _ = world
     s3 = state_bucket(moto)
     held, _ = take(s3)
-    first = removal.claim(s3, "state", ACCOUNT, held, "the worker")
+    first = removal.claim(s3, "state", ACCOUNT, held, "first", deleting=False)
+    assert first.marker.step == held.marker.step + 1
     with pytest.raises(removal.MarkerChanged):
-        removal.claim(s3, "state", ACCOUNT, held, "the worker")
+        removal.claim(s3, "state", ACCOUNT, held, "second", deleting=False)
     with pytest.raises(removal.MarkerChanged):
-        removal.remove(s3, "state", ACCOUNT, held)
-    second = removal.release(s3, "state", ACCOUNT, first)
-    assert second.marker.group == ""
-    removal.remove(s3, "state", ACCOUNT, second)
+        removal.cancel(s3, "state", ACCOUNT, held, "second")
+    removal.remove(s3, "state", ACCOUNT, first)
     assert removal.read(s3, "state", ACCOUNT) is None
     with pytest.raises(removal.MarkerChanged):
-        removal.write(s3, "state", ACCOUNT, second, second.marker)
+        removal.claim(s3, "state", ACCOUNT, first, "first", deleting=False)
+
+
+def test_of_a_claim_to_delete_and_a_cancel_exactly_one_lands(world: tuple[Moto, Sandbox]) -> None:
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    cancelled = removal.cancel(s3, "state", ACCOUNT, held, "cancel")
+    assert cancelled.marker.cancelled_at
     with pytest.raises(removal.MarkerChanged):
-        removal.remove(s3, "state", ACCOUNT, second)
+        removal.claim(s3, "state", ACCOUNT, held, "first", deleting=True)
+    found = removal.read(s3, "state", ACCOUNT)
+    assert found is not None
+    assert found.cancelled_at
+    assert not found.deleting_since
+
+    held, _ = take(s3, "relay", "third")
+    started = removal.claim(s3, "state", ACCOUNT, held, "third", deleting=True)
+    assert started.marker.deleting_since
+    with pytest.raises(removal.MarkerChanged):
+        removal.cancel(s3, "state", ACCOUNT, held, "cancel")
 
 
-def test_a_run_that_has_claimed_a_group_stops_a_second_run_and_a_cancel_until_it_runs_out(
+def test_a_new_removal_takes_over_a_cancelled_marker_with_a_conditional_write(
     world: tuple[Moto, Sandbox],
 ) -> None:
     moto, _ = world
     s3 = state_bucket(moto)
     held, _ = take(s3)
-    claimed = removal.claim(s3, "state", ACCOUNT, held, "the worker")
-    with pytest.raises(CloudError, match=r"Another run of down seems to be working on the worker"):
-        take(s3)
-    with pytest.raises(CloudError, match="it runs out at"):
-        removal.begin_cancel(s3, "state", ACCOUNT, claimed)
-    old = replace(claimed.marker, group_at="2020-01-01T00:00:00+00:00")
-    stale = removal.write(s3, "state", ACCOUNT, claimed, old)
-    again, _ = take(s3)
-    assert again.etag == stale.etag
-    cancelling = removal.begin_cancel(s3, "state", ACCOUNT, again)
-    assert cancelling.marker.cancelling_since
-    assert removal.begin_cancel(s3, "state", ACCOUNT, cancelling) == cancelling
-    with pytest.raises(CloudError, match=r"A cancel of this removal is half done"):
-        take(s3)
-    assert removal.way_on(cancelling.marker) == (
-        "Run `uv run relay-cloud down --cancel` to finish the cancel."
+    removal.cancel(s3, "state", ACCOUNT, held, "cancel")
+    again, wrote = take(s3, token="new")
+    assert wrote
+    assert (again.marker.cancelled_at, again.marker.deleting_since) == ("", "")
+    assert again.marker.token == "new"
+    assert again.marker.step > held.marker.step
+    stale = removal.read_held(s3, "state", ACCOUNT)
+    assert stale == again
+
+
+@pytest.mark.parametrize("kind", ["create", "claim", "deleting", "cancel", "takeover", "remove"])
+def test_a_marker_write_whose_answer_is_lost_is_recognised_as_this_runs_own(
+    world: tuple[Moto, Sandbox], kind: str
+) -> None:
+    moto, _ = world
+    s3 = state_bucket(moto)
+    action = "s3:DeleteMarker" if kind == "remove" else "s3:PutMarker"
+    if kind == "create":
+        moto.drop_once(action)
+        held, wrote = take(s3)
+        assert wrote
+        assert removal.read_held(s3, "state", ACCOUNT) == held
+        return
+    held, _ = take(s3)
+    if kind == "takeover":
+        held = removal.cancel(s3, "state", ACCOUNT, held, "cancel")
+    moto.drop_once(action)
+    if kind == "claim":
+        done = removal.claim(s3, "state", ACCOUNT, held, "first", deleting=False)
+        assert done.marker.step == held.marker.step + 1
+    elif kind == "deleting":
+        done = removal.claim(s3, "state", ACCOUNT, held, "first", deleting=True)
+        assert done.marker.deleting_since
+    elif kind == "cancel":
+        done = removal.cancel(s3, "state", ACCOUNT, held, "first")
+        assert done.marker.cancelled_at
+    elif kind == "takeover":
+        done, wrote = take(s3, token="new")
+        assert wrote
+        assert done.marker.token == "new"
+    else:
+        removal.remove(s3, "state", ACCOUNT, held)
+        assert removal.read(s3, "state", ACCOUNT) is None
+        return
+    assert removal.read_held(s3, "state", ACCOUNT) == done
+
+
+def test_a_marker_another_run_wrote_is_not_taken_for_this_runs_lost_answer(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    other = removal.claim(s3, "state", ACCOUNT, held, "other", deleting=False)
+    with pytest.raises(removal.MarkerChanged):
+        removal.claim(s3, "state", ACCOUNT, held, "mine", deleting=False)
+    assert removal.read_held(s3, "state", ACCOUNT) == other
+
+
+def test_a_marker_that_is_gone_is_a_finished_delete_and_a_changed_one_is_not(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    moved = removal.claim(s3, "state", ACCOUNT, held, "other", deleting=False)
+    with pytest.raises(removal.MarkerChanged):
+        removal.remove(s3, "state", ACCOUNT, held)
+    removal.remove(s3, "state", ACCOUNT, moved)
+    removal.remove(s3, "state", ACCOUNT, moved)
+    removal.finish(s3, "state", ACCOUNT)
+    assert removal.read(s3, "state", ACCOUNT) is None
+
+
+def test_a_bucket_that_refuses_the_delete_condition_still_gets_the_delete(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    from botocore.exceptions import ClientError
+
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+
+    class Picky:
+        def __init__(self) -> None:
+            self.asked: list[bool] = []
+
+        def delete_object(self, **kwargs: Any) -> Any:
+            self.asked.append("IfMatch" in kwargs)
+            if "IfMatch" in kwargs:
+                raise ClientError({"Error": {"Code": "NotImplemented"}}, "DeleteObject")
+            return s3.delete_object(**kwargs)
+
+    picky = Picky()
+    removal.remove(picky, "state", ACCOUNT, held)
+    assert picky.asked == [True, False]
+    assert removal.read(s3, "state", ACCOUNT) is None
+
+
+def test_the_advice_follows_the_marker() -> None:
+    plain = removal.Marker("2026-12-01T00:00:00+00:00", ACCOUNT, "us-west-2", "relay", [])
+    assert removal.way_on(plain) == (
+        "Run `uv run relay-cloud down` to finish it, or `uv run relay-cloud down --cancel` to "
+        "cancel it."
     )
+    deleting = replace(plain, deleting_since="2026-12-01T00:05:00+00:00")
+    assert removal.way_on(deleting) == "Run `uv run relay-cloud down` to finish it."
+    assert removal.way_on(None) == "Run `uv run relay-cloud down` to finish it."
+    cancelled = replace(plain, cancelled_at="2026-12-01T00:05:00+00:00")
+    assert "Run `uv run relay-cloud up` to put back what it turned off" in removal.way_on(cancelled)
 
 
 def test_a_recorded_id_that_is_called_something_else_in_the_account_is_refused(
@@ -874,17 +958,6 @@ def test_a_rerun_may_only_continue_what_the_marker_recorded() -> None:
         )
 
 
-def test_the_marker_goes_last_and_a_later_up_is_not_stopped_by_it(
-    world: tuple[Moto, Sandbox],
-) -> None:
-    moto, _ = world
-    s3 = state_bucket(moto)
-    take(s3)
-    assert settings.removal_started(s3, "state", ACCOUNT)
-    removal.finish(s3, "state", ACCOUNT)
-    assert not settings.removal_started(s3, "state", ACCOUNT)
-
-
 class FakeEc2:
     """An instance whose state follows a script, one entry per look, so a machine that starts
     again, that is pending or stopping, or that never stops can be played. As EC2 does, it
@@ -1002,29 +1075,6 @@ def test_a_wait_that_times_out_stops_the_run_and_says_what_stays_done() -> None:
         keep(ec2, FakeLambda())
 
 
-def test_the_pool_keeps_its_sign_up_and_second_factor_when_the_protection_is_lifted(
-    world: tuple[Moto, Sandbox],
-) -> None:
-    moto, _ = world
-    cognito = moto.client("cognito-idp")
-    made = cognito.create_user_pool(
-        PoolName="relay-owner",
-        DeletionProtection="ACTIVE",
-        MfaConfiguration="OPTIONAL",
-        AdminCreateUserConfig={"AllowAdminCreateUserOnly": True},
-        Policies={"PasswordPolicy": {"MinimumLength": 14}},
-    )["UserPool"]["Id"]
-    before = cognito.describe_user_pool(UserPoolId=made)["UserPool"]
-    assert before["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
-    held = state(("aws_cognito_user_pool", "main", made, {}))
-    protections.lift(moto.client("dynamodb"), cognito, held, "us-west-2")
-    after = cognito.describe_user_pool(UserPoolId=made)["UserPool"]
-    assert after["DeletionProtection"] == "INACTIVE"
-    assert after["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
-    assert after["Policies"]["PasswordPolicy"]["MinimumLength"] == 14
-    cognito.delete_user_pool(UserPoolId=made)
-
-
 def test_the_call_that_sends_only_the_protection_opens_sign_up_which_is_why_it_is_not_used(
     world: tuple[Moto, Sandbox],
 ) -> None:
@@ -1038,47 +1088,6 @@ def test_the_call_that_sends_only_the_protection_opens_sign_up_which_is_why_it_i
     cognito.update_user_pool(UserPoolId=made, DeletionProtection="INACTIVE")
     after = cognito.describe_user_pool(UserPoolId=made)["UserPool"]
     assert after["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is False
-
-
-def test_a_setting_that_will_not_go_back_stops_the_run_and_names_sign_up(
-    world: tuple[Moto, Sandbox],
-) -> None:
-    moto, _ = world
-    real = moto.client("cognito-idp")
-    made = real.create_user_pool(
-        PoolName="relay-owner",
-        DeletionProtection="ACTIVE",
-        AdminCreateUserConfig={"AllowAdminCreateUserOnly": True},
-    )["UserPool"]["Id"]
-
-    class Forgetful:
-        """A pool that opens sign-up on every update, whatever it was sent."""
-
-        def describe_user_pool(self, **kwargs: Any) -> Any:
-            return real.describe_user_pool(**kwargs)
-
-        def get_user_pool_mfa_config(self, **kwargs: Any) -> Any:
-            return real.get_user_pool_mfa_config(**kwargs)
-
-        def set_user_pool_mfa_config(self, **kwargs: Any) -> Any:
-            return real.set_user_pool_mfa_config(**kwargs)
-
-        def update_user_pool(self, **kwargs: Any) -> Any:
-            kwargs["AdminCreateUserConfig"] = {"AllowAdminCreateUserOnly": False}
-            return real.update_user_pool(**kwargs)
-
-    with pytest.raises(
-        CloudError,
-        match=r"its sign-up is False before, True now|its sign-up is True before, False now",
-    ) as refusal:
-        protections.lift(
-            moto.client("dynamodb"),
-            Forgetful(),
-            state(("aws_cognito_user_pool", "main", made, {})),
-            "us-west-2",
-        )
-    assert f"/user-pools/{made}/sign-up?region=us-west-2" in str(refusal.value)
-    assert "about to be deleted" not in str(refusal.value)
 
 
 def test_one_session_keeps_the_credentials_it_began_with_and_a_fresh_one_reads_them_again(
@@ -1185,34 +1194,6 @@ def test_the_stand_in_refuses_the_pair_a_real_pool_reads_back_with(
         cognito.update_user_pool(UserPoolId=made, **both)
 
 
-def test_a_cancel_puts_the_protections_the_schedule_and_the_function_back(
-    world: tuple[Moto, Sandbox],
-) -> None:
-    moto, _ = world
-    ddb, cognito = moto.client("dynamodb"), moto.client("cognito-idp")
-    ddb.create_table(
-        TableName="relay-main",
-        AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
-        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
-        BillingMode="PAY_PER_REQUEST",
-        DeletionProtectionEnabled=False,
-    )
-    pool = cognito.create_user_pool(
-        PoolName="relay-owner",
-        DeletionProtection="INACTIVE",
-        AdminCreateUserConfig={"AllowAdminCreateUserOnly": True},
-    )["UserPool"]["Id"]
-    held = state(
-        ("aws_dynamodb_table", "main", "relay-main", {"name": "relay-main"}),
-        ("aws_cognito_user_pool", "main", pool, {}),
-    )
-    protections.restore(ddb, cognito, held, "us-west-2", {})
-    assert ddb.describe_table(TableName="relay-main")["Table"]["DeletionProtectionEnabled"]
-    after = cognito.describe_user_pool(UserPoolId=pool)["UserPool"]
-    assert after["DeletionProtection"] == "ACTIVE"
-    assert after["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
-
-
 def test_what_the_checkout_renamed_from_is_accepted_chains_included(tmp_path: Path) -> None:
     root = tree(
         tmp_path,
@@ -1300,27 +1281,6 @@ def test_a_for_each_key_comes_from_the_infra_and_never_from_the_state(tmp_path: 
         )
 
 
-def test_the_marker_says_when_deleting_began_and_the_advice_follows_it(
-    world: tuple[Moto, Sandbox],
-) -> None:
-    moto, _ = world
-    s3 = state_bucket(moto)
-    held, _ = take(s3)
-    assert held.marker.deleting_since == ""
-    assert removal.way_on(held.marker) == (
-        "Run `uv run relay-cloud down` to finish it, or `uv run relay-cloud down --cancel` to "
-        "undo it."
-    )
-    marked = removal.begin_deleting(s3, "state", ACCOUNT, held)
-    assert marked.marker.deleting_since
-    assert removal.begin_deleting(s3, "state", ACCOUNT, marked) == marked
-    versions = s3.list_object_versions(Bucket="state", Prefix=settings.REMOVING_KEY)["Versions"]
-    assert len(versions) == 2
-    assert removal.way_on(marked.marker) == "Run `uv run relay-cloud down` to finish it."
-    assert removal.way_on(None) == "Run `uv run relay-cloud down` to finish it."
-    assert removal.peek(s3, "nonesuch", ACCOUNT) is None
-
-
 def test_a_waiter_that_fails_for_another_reason_than_time_says_what_state_the_machine_is_in() -> (
     None
 ):
@@ -1404,28 +1364,17 @@ def test_a_pool_as_a_real_one_reads_back_is_sent_back_in_what_the_update_accepts
 
 
 class PoolWith:
-    """A pool and its multi-factor setting, with the calls made on it recorded."""
+    """A pool, with the calls made on it recorded."""
 
-    def __init__(
-        self, protection: str = "ACTIVE", *, resets_app: bool = True, refuses: bool = False
-    ):
+    def __init__(self, protection: str = "ACTIVE", *, refuses: bool = False) -> None:
         self.protection = protection
-        self.app = {"Enabled": True}
-        self.resets_app = resets_app
         self.refuses = refuses
         self.calls: list[str] = []
+        self.sent: dict[str, Any] = {}
 
     def describe_user_pool(self, **kwargs: Any) -> Any:
         self.calls.append("DescribeUserPool")
         return {"UserPool": {**REAL_POOL, "DeletionProtection": self.protection}}
-
-    def get_user_pool_mfa_config(self, **kwargs: Any) -> Any:
-        self.calls.append("GetUserPoolMfaConfig")
-        return {
-            "MfaConfiguration": "OPTIONAL",
-            "SoftwareTokenMfaConfiguration": self.app,
-            "ResponseMetadata": {},
-        }
 
     def update_user_pool(self, **kwargs: Any) -> None:
         from botocore.exceptions import ClientError
@@ -1436,62 +1385,37 @@ class PoolWith:
                 {"Error": {"Code": "InvalidParameterException", "Message": "That is not valid."}},
                 "UpdateUserPool",
             )
+        self.sent = kwargs
         self.protection = kwargs["DeletionProtection"]
-        if self.resets_app:
-            self.app = {"Enabled": False}
-
-    def set_user_pool_mfa_config(self, **kwargs: Any) -> None:
-        self.calls.append("SetUserPoolMfaConfig")
-        self.app = kwargs["SoftwareTokenMfaConfiguration"]
 
 
-def test_the_calls_to_cognito_for_one_pool_are_these_in_this_order() -> None:
+def test_the_calls_to_cognito_for_one_pool_are_a_read_and_one_update_with_what_was_read() -> None:
     pool = PoolWith()
-    assert protections.set_pool_protection(pool, "us-west-2_AbCdEf123", "INACTIVE", "us-west-2")
-    assert pool.calls == [
-        "DescribeUserPool",
-        "GetUserPoolMfaConfig",
-        "UpdateUserPool",
-        "DescribeUserPool",
-        "GetUserPoolMfaConfig",
-        "UpdateUserPool",
-        "SetUserPoolMfaConfig",
-        "DescribeUserPool",
-        "GetUserPoolMfaConfig",
-    ]
-    assert pool.app == {"Enabled": True}
+    assert protections._pool_off(pool, "us-west-2_AbCdEf123")
+    assert pool.calls == ["DescribeUserPool", "UpdateUserPool"]
     assert pool.protection == "INACTIVE"
-
-
-def test_a_pool_whose_authenticator_app_survives_the_update_is_updated_once() -> None:
-    pool = PoolWith(resets_app=False)
-    protections.set_pool_protection(pool, "us-west-2_AbCdEf123", "INACTIVE", "us-west-2")
-    assert pool.calls == [
-        "DescribeUserPool",
-        "GetUserPoolMfaConfig",
-        "UpdateUserPool",
-        "DescribeUserPool",
-        "GetUserPoolMfaConfig",
-    ]
+    assert pool.sent["MfaConfiguration"] == "OPTIONAL"
+    assert pool.sent["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
+    assert pool.sent["PoolName"] == "relay-owner"
 
 
 def test_a_pool_that_already_has_the_protection_wanted_is_only_read() -> None:
     pool = PoolWith("INACTIVE")
-    assert not protections.set_pool_protection(pool, "us-west-2_AbCdEf123", "INACTIVE", "us-west-2")
-    assert pool.calls == ["DescribeUserPool", "GetUserPoolMfaConfig"]
+    assert not protections._pool_off(pool, "us-west-2_AbCdEf123")
+    assert pool.calls == ["DescribeUserPool"]
 
 
 def test_settings_cognito_refuses_are_named_as_such_and_nothing_in_the_pool_changed() -> None:
     pool = PoolWith(refuses=True)
     with pytest.raises(CloudError) as refusal:
-        protections.set_pool_protection(pool, "us-west-2_AbCdEf123", "INACTIVE", "us-west-2")
+        protections._pool_off(pool, "us-west-2_AbCdEf123")
     said = str(refusal.value)
     assert "Cognito refused the settings I sent back" in said
     assert "That is not valid." in said
     assert "Nothing in the pool changed." in said
     assert "permission" not in said
     assert pool.protection == "ACTIVE"
-    assert pool.calls == ["DescribeUserPool", "GetUserPoolMfaConfig", "UpdateUserPool"]
+    assert pool.calls == ["DescribeUserPool", "UpdateUserPool"]
 
 
 def test_a_table_that_already_has_the_protection_wanted_is_not_updated(
@@ -1508,7 +1432,7 @@ def test_a_table_that_already_has_the_protection_wanted_is_not_updated(
     )
     held = state(("aws_dynamodb_table", "main", "relay-main", {"name": "relay-main"}))
     moto.forget_calls()
-    assert protections.lift(ddb, moto.client("cognito-idp"), held, "us-west-2") == []
+    assert protections.lift(ddb, moto.client("cognito-idp"), held) == []
     assert [c["action"] for c in moto.writes()] == []
 
 
@@ -1528,61 +1452,13 @@ def test_what_is_lifted_is_told_as_soon_as_it_is_lifted(world: tuple[Moto, Sandb
     )
     told: list[str] = []
     with pytest.raises(CloudError):
-        protections.lift(ddb, PoolWith(refuses=True), held, "us-west-2", told.append)
+        protections.lift(ddb, PoolWith(refuses=True), held, told.append)
     assert told == ["lifted the deletion protection on the table relay-main"]
 
 
-def test_what_a_cancel_puts_back_is_what_the_marker_recorded() -> None:
-    class Events:
-        def __init__(self) -> None:
-            self.states = {"relay-lifecycle-schedule": "DISABLED"}
-
-        def enable_rule(self, Name: str) -> None:  # noqa: N803
-            self.states[Name] = "ENABLED"
-
-        def disable_rule(self, Name: str) -> None:  # noqa: N803
-            self.states[Name] = "DISABLED"
-
-        def describe_rule(self, Name: str) -> dict[str, str]:  # noqa: N803
-            return {"State": self.states[Name]}
-
-    class Lam(FakeLambda):
-        def __init__(self) -> None:
-            super().__init__()
-            self.concurrency: int | None = 0
-
-        def put_function_concurrency(self, **kwargs: Any) -> None:
-            self.concurrency = kwargs["ReservedConcurrentExecutions"]
-
-        def delete_function_concurrency(self, **kwargs: Any) -> None:
-            self.concurrency = None
-
-        def get_function_concurrency(self, **kwargs: Any) -> dict[str, int]:
-            return (
-                {}
-                if self.concurrency is None
-                else {"ReservedConcurrentExecutions": self.concurrency}
-            )
-
-    held = state(
-        ("aws_cloudwatch_event_rule", "lifecycle", "r", {"name": "relay-lifecycle-schedule"}),
-        (
-            "aws_lambda_function",
-            "lifecycle",
-            "relay-lifecycle",
-            {"function_name": "relay-lifecycle"},
-        ),
+def test_a_cancelled_removal_is_said_on_the_screen_of_the_one_that_starts_over() -> None:
+    text = screen(cancelled_on="2026-12-05T10:00:00+00:00")
+    assert (
+        "A removal of this install was cancelled on 2026-12-05. This run starts a new one." in text
     )
-    events, lam = Events(), Lam()
-    halt.restore_schedule(events, held, {"relay-lifecycle-schedule": "DISABLED"})
-    halt.release_lifecycle(lam, held, 5)
-    assert events.states == {"relay-lifecycle-schedule": "DISABLED"}
-    assert lam.concurrency == 5
-    halt.restore_schedule(events, held, {"relay-lifecycle-schedule": "ENABLED"})
-    halt.release_lifecycle(lam, held, None)
-    assert events.states == {"relay-lifecycle-schedule": "ENABLED"}
-    assert lam.concurrency is None
-    assert halt.snapshot(events, lam, held) == {
-        "rules": {"relay-lifecycle-schedule": "ENABLED"},
-        "concurrency": {"relay-lifecycle": None},
-    }
+    assert "This run finishes it." not in text

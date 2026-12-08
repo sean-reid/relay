@@ -24,6 +24,7 @@ class Facts:
     worker: bool
     awake: bool | None
     resuming: str | None
+    cancelled_on: str | None
     state_bucket: str
 
 
@@ -78,6 +79,12 @@ def render(facts: Facts) -> str:
         f"{_who(facts)}Name prefix: {facts.prefix}.{made}",
         "",
     ]
+    if facts.cancelled_on:
+        out += [
+            f"A removal of this install was cancelled on {facts.cancelled_on[:10]}. This run "
+            "starts a new one.",
+            "",
+        ]
     if facts.resuming:
         out += [
             f"A removal of this install began on {facts.resuming[:10]} and stopped. "

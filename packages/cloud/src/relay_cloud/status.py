@@ -125,6 +125,12 @@ def status(
     ownership.require_bucket(found)
     if found.removing:
         marker = removal.peek(connection.client("s3"), found.bucket.name, found.account)
+        if marker is not None and marker.cancelled_at:
+            say(
+                f"A removal of this install was cancelled on {marker.cancelled_at[:10]}. Run "
+                "`uv run relay-cloud up` to put back what it turned off."
+            )
+            return 3
         say(f"{REMOVAL} {removal.way_on(marker)}")
         return 3
     facts = _facts(found, environ, stand_in, datetime.now(UTC))

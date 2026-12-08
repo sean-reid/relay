@@ -238,6 +238,37 @@ def _answers(options: Options, stored: settings.Settings | None) -> tuple[str, s
     return email, limit
 
 
+def _cancelled_removal(s3: Any, name: str, account: str, exists: bool) -> removal.Held | None:
+    """A removal that was cancelled is set right by this run, which then deletes its marker. One
+    that was not, or whose marker can't be read, stops the run."""
+    if not exists or not settings.removal_started(s3, name, account):
+        return None
+    try:
+        held = removal.read_held(s3, name, account)
+    except CloudError:
+        held = None
+    if held is not None and held.marker.cancelled_at and not held.marker.deleting_since:
+        return held
+    raise CloudError(
+        f"A removal of this install is half done in account {account}. I changed nothing. "
+        f"{removal.way_on(held.marker if held else None)} Then I can set it up again."
+    )
+
+
+def _clear_marker(s3: Any, name: str, account: str, held: removal.Held | None) -> None:
+    """Deletes the marker of a cancelled removal once the apply has worked."""
+    if held is None:
+        return
+    try:
+        removal.remove(s3, name, account, held)
+    except removal.MarkerChanged:
+        raise CloudError(
+            "The platform is set up again, but a removal was started again while I was working, "
+            "so I left its marker. Run `uv run relay-cloud status`."
+        ) from None
+    say("The cancelled removal's marker is deleted.")
+
+
 def up(
     options: Options,
     *,
@@ -288,12 +319,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     s3 = connection.client("s3")
     name = bucket.name_for(who.account, connection.region, prefix)
     state = bucket.inspect(s3, name, who.account)
-    if state.exists and settings.removal_started(s3, name, who.account):
-        raise CloudError(
-            f"A removal of this install is half done in account {who.account}. I changed "
-            f"nothing. {removal.way_on(removal.peek(s3, name, who.account))} Then I can set it "
-            "up again."
-        )
+    cancelled = _cancelled_removal(s3, name, who.account, state.exists)
     layout = Layout.for_target(base, who.account, connection.region, prefix)
     layout.create()
     resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
@@ -366,6 +392,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             login.check_health(extra.outputs["api_url"]["value"])
         env_path = run.base / "env"
         _save_env(run, extra.outputs, missing_note=not env_path.exists())
+        _clear_marker(s3, name, who.account, cancelled)
         say(
             f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
         )
@@ -422,6 +449,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             run, s3, (package, broker), secret, mode == KEY_REPLACE, platform_plan, left
         )
     )
+    _clear_marker(s3, name, who.account, cancelled)
     unpublished: CloudError | None = None
     try:
         worker_step.put_settings_live(run, outputs)
