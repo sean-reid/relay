@@ -206,15 +206,16 @@ def delete_user_pool_unless_protected(self: CognitoIdpBackend, user_pool_id: str
 
 CognitoIdpBackend.delete_user_pool = delete_user_pool_unless_protected
 _update_user_pool = CognitoIdpBackend.update_user_pool
+FIXED_AT_CREATION = ("UsernameAttributes", "AliasAttributes", "Schema", "UsernameConfiguration")
 
 
 def update_user_pool_without_the_pair(
     self: CognitoIdpBackend, user_pool_id: str, extended_config: dict[str, Any]
 ) -> None:
     """AWS reads a pool back with UnusedAccountValidityDays and the password policy's temporary
-    password validity together, and refuses an update that sends both, and the same for the
-    verification messages and their template. An update also resets the authenticator app, which
-    only SetUserPoolMfaConfig can set."""
+    password validity together, and refuses an update that sends both, and the same for
+    verification messages that differ from their template. An update also resets the authenticator app, which
+    only SetUserPoolMfaConfig can set, and it cannot change what a pool was made with."""
     admin = extended_config.get("AdminCreateUserConfig") or {}
     policy = (extended_config.get("Policies") or {}).get("PasswordPolicy") or {}
     if "UnusedAccountValidityDays" in admin and "TemporaryPasswordValidityDays" in policy:
@@ -222,19 +223,25 @@ def update_user_pool_without_the_pair(
             "Please use TemporaryPasswordValidityDays in PasswordPolicy instead of "
             "UnusedAccountValidityDays."
         )
-    if extended_config.get("VerificationMessageTemplate") and any(
-        name in extended_config
-        for name in (
-            "EmailVerificationMessage",
-            "EmailVerificationSubject",
-            "SmsVerificationMessage",
+    template = extended_config.get("VerificationMessageTemplate") or {}
+    if (
+        any(
+            name in extended_config and extended_config[name] != template.get(inside)
+            for name, inside in (
+                ("EmailVerificationMessage", "EmailMessage"),
+                ("EmailVerificationSubject", "EmailSubject"),
+                ("SmsVerificationMessage", "SmsMessage"),
+            )
         )
+        and template
     ):
         raise InvalidParameterException(
             "Please use VerificationMessageTemplate instead of the separate verification messages."
         )
-    _update_user_pool(self, user_pool_id, extended_config)
     pool = self.describe_user_pool(user_pool_id)
+    fixed = {k: v for k, v in pool.extended_config.items() if k in FIXED_AT_CREATION}
+    _update_user_pool(self, user_pool_id, extended_config)
+    pool.extended_config.update(fixed)
     pool.token_mfa_config = None
     pool.sms_mfa_config = None
 
@@ -575,7 +582,7 @@ def _record(environ: dict[str, Any], action: str) -> None:
             return
         body = ""
         size = int(environ.get("CONTENT_LENGTH") or 0)
-        if action.startswith("ssm:Get") and 0 < size <= BODY_LIMIT:
+        if action.startswith(("ssm:Get", "cognito-idp:UpdateUserPool")) and 0 < size <= BODY_LIMIT:
             sent = environ["wsgi.input"].read(size)
             environ["wsgi.input"] = io.BytesIO(sent)
             body = sent.decode(errors="replace")
