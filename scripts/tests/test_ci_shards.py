@@ -70,9 +70,9 @@ TREE = {
 
 
 def run_shard(tree: Path, spec: str, *extra: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "scripts")}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "scripts")])}
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "ci_shard_plugin", "-q", "--shard", spec, *extra],
+        [sys.executable, "-m", "pytest", "-p", "conftest", "-q", "--shard", spec, *extra],
         cwd=tree,
         env=env,
         capture_output=True,

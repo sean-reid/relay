@@ -1,4 +1,4 @@
-"""`--shard NAME:K/N` keeps the test files shard K of N is given; see ci_shards."""
+"""The plugin object behind `--shard NAME:K/N`, which conftest.py registers; see ci_shards."""
 
 import json
 from collections import defaultdict
@@ -7,17 +7,6 @@ from pathlib import Path
 import pytest
 
 import ci_shards
-
-
-def pytest_addoption(parser: pytest.Parser) -> None:
-    group = parser.getgroup("shard")
-    group.addoption("--shard", metavar="NAME:K/N", help="run shard K of N of the table NAME")
-    group.addoption("--shard-record", metavar="PATH", help="write the seconds each file took")
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    if spec := config.getoption("shard"):
-        config.pluginmanager.register(Shard(config, spec), "shard-run")
 
 
 def file_of(nodeid: str) -> str:
