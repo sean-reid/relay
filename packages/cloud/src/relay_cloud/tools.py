@@ -19,9 +19,9 @@ INSTALL = {
 }
 
 
-def require(environ: Mapping[str, str]) -> None:
+def require(environ: Mapping[str, str], names: tuple[str, ...] = tuple(INSTALL)) -> None:
     path = environ.get("PATH")
-    missing = [name for name in INSTALL if shutil.which(name, path=path) is None]
+    missing = [name for name in names if shutil.which(name, path=path) is None]
     if missing:
         lines = "".join(f"\n  {name}: {INSTALL[name]}" for name in missing)
         raise CloudError(f"These programs are missing, and I need all of them:{lines}")

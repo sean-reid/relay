@@ -6,6 +6,7 @@ from typing import Annotated
 
 import typer
 
+from relay_cloud.down import DownOptions, down
 from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.github_step import AppOptions
 from relay_cloud.prompts import warn
@@ -45,6 +46,10 @@ UP_CARRY_ON = "Whatever finished stays finished. Run me again and I'll carry on.
 
 def run_command(options: Options, stand_in: StandIn | None = None) -> int:
     return _guarded(lambda: up(options, stand_in=stand_in), UP_CARRY_ON)
+
+
+def run_down(options: DownOptions, stand_in: StandIn | None = None) -> int:
+    return _guarded(lambda: down(options, stand_in=stand_in), UP_CARRY_ON)
 
 
 def run_status(options: StatusOptions, stand_in: StandIn | None = None) -> int:
@@ -161,3 +166,17 @@ def status_command(
     AWS could not be read well enough to tell.
     """
     raise typer.Exit(run_status(StatusOptions(profile, region, name_prefix)))
+
+
+@app.command("down", hidden=True)
+def down_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix for every resource name.")] = "relay",
+    confirm_account: Annotated[
+        str | None,
+        typer.Option(help="The account number, for a run with no terminal to type it in."),
+    ] = None,
+) -> None:
+    """Remove what up made in an AWS account, after you type the account number."""
+    raise typer.Exit(run_down(DownOptions(profile, region, name_prefix, confirm_account)))

@@ -23,7 +23,7 @@ from relay_cloud.status_read import Unread
 from relay_cloud.status_screen import Facts
 from relay_cloud.target import region_for
 
-REMOVAL = "A removal of this install is half done."
+REMOVAL = "A removal of this install is half done. Run `uv run relay-cloud down` to finish it."
 
 
 @dataclass(frozen=True)

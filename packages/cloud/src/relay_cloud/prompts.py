@@ -88,3 +88,17 @@ def confirm(read: Callable[[str], str] = input) -> bool:
         return read("Type yes to go ahead: ").strip() == "yes"
     except EOFError:
         return False
+
+
+def confirm_account(account: str, given: str | None, read: Callable[[str], str] = input) -> bool:
+    """True only when the account number is typed at a terminal, or passed with the flag."""
+    if given is not None:
+        return given.strip() == account
+    if not interactive():
+        raise CloudError(
+            "There is no terminal to answer in. Pass --confirm-account with the account number."
+        )
+    try:
+        return read(f"Type the account number {account} to go ahead: ").strip() == account
+    except EOFError:
+        return False

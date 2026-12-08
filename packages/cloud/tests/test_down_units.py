@@ -1,0 +1,599 @@
+"""The parts of `down` one at a time: the plan check, the stub, the screen, and each step against
+the stand-in, which models the table's and the pool's deletion protection and a bucket that is
+not empty."""
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from botocore.exceptions import ClientError
+
+from aws_sandbox import Sandbox
+from relay_cloud import (
+    destroy_plan,
+    down,
+    down_read,
+    down_screen,
+    emptying,
+    inventory,
+    ownership,
+    protections,
+    removal,
+    settings,
+    stub,
+)
+from relay_cloud.aws import Connection
+from relay_cloud.down_read import Count, History
+from relay_cloud.errors import CloudError
+from relay_cloud.standin import StandIn
+from stand_in_world import Moto
+
+ACCOUNT = "123456789012"
+AWS = 'provider["registry.opentofu.org/hashicorp/aws"]'
+
+
+def state(
+    *resources: tuple[str, str, str, dict[str, Any]], aliased: str = ""
+) -> inventory.Inventory:
+    """An inventory of (type, name, id, more attributes) resources."""
+    return inventory.parse(
+        json.dumps(
+            {
+                "resources": [
+                    {
+                        "mode": "managed",
+                        "type": kind,
+                        "name": name,
+                        "provider": f"{AWS}.{aliased}" if aliased else AWS,
+                        "instances": [{"attributes": {"id": ident, **more}}],
+                    }
+                    for kind, name, ident, more in resources
+                ]
+            }
+        )
+    )
+
+
+def plan(*changes: tuple[str, str, str, list[str], str]) -> dict[str, Any]:
+    """A plan with (address, type, id, actions, mode) changes."""
+    return {
+        "resource_changes": [
+            {
+                "address": address,
+                "mode": mode,
+                "type": kind,
+                "change": {"actions": actions, "before": {"id": ident}},
+            }
+            for address, kind, ident, actions, mode in changes
+        ]
+    }
+
+
+HELD = state(
+    ("aws_dynamodb_table", "main", "relay-main", {}),
+    ("aws_s3_bucket", "dashboard", "relay-dashboard-ab12cd34", {}),
+)
+
+
+def test_a_plan_of_only_recorded_deletions_is_accepted() -> None:
+    shown = plan(
+        ("aws_dynamodb_table.main", "aws_dynamodb_table", "relay-main", ["delete"], "managed"),
+        (
+            "aws_s3_bucket.dashboard",
+            "aws_s3_bucket",
+            "relay-dashboard-ab12cd34",
+            ["delete"],
+            "managed",
+        ),
+        ("data.aws_x.y", "aws_x", "z", ["read"], "data"),
+        ("aws_s3_bucket.gone", "aws_s3_bucket", "q", ["no-op"], "managed"),
+    )
+    assert destroy_plan.require_only_recorded_deletions(shown, HELD) == 2
+    assert destroy_plan.require_only_recorded_deletions({"resource_changes": []}, HELD) == 0
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        (
+            [
+                (
+                    "aws_dynamodb_table.main",
+                    "aws_dynamodb_table",
+                    "relay-main",
+                    ["create"],
+                    "managed",
+                )
+            ],
+            "would create",
+        ),
+        (
+            [
+                (
+                    "aws_dynamodb_table.main",
+                    "aws_dynamodb_table",
+                    "relay-main",
+                    ["delete", "create"],
+                    "managed",
+                )
+            ],
+            r"would delete\+create",
+        ),
+        (
+            [
+                (
+                    "aws_dynamodb_table.main",
+                    "aws_dynamodb_table",
+                    "relay-main",
+                    ["update"],
+                    "managed",
+                )
+            ],
+            "would update",
+        ),
+        (
+            [
+                (
+                    "aws_dynamodb_table.main",
+                    "aws_dynamodb_table",
+                    "other-main",
+                    ["delete"],
+                    "managed",
+                )
+            ],
+            "has an id the state does not record",
+        ),
+        (
+            [
+                (
+                    "aws_dynamodb_table.second",
+                    "aws_dynamodb_table",
+                    "relay-main",
+                    ["delete"],
+                    "managed",
+                )
+            ],
+            "aws_dynamodb_table.second is not in the state",
+        ),
+        (
+            [("aws_s3_bucket.main", "aws_dynamodb_table", "relay-main", ["delete"], "managed")],
+            "is not in the state",
+        ),
+        (
+            [
+                (
+                    "aws_iam_openid_connect_provider.github",
+                    "aws_iam_openid_connect_provider",
+                    "arn",
+                    ["delete"],
+                    "managed",
+                )
+            ],
+            "account-wide OIDC provider",
+        ),
+        (
+            [("aws_route53_zone.z", "aws_route53_zone", "Z1", ["delete"], "managed")],
+            "which the platform does not make",
+        ),
+    ],
+)
+def test_a_plan_that_is_anything_else_is_refused(
+    changes: list[tuple[str, str, str, list[str], str]], message: str
+) -> None:
+    held = state(
+        *(
+            (kind, address.split(".")[1], "z", {})
+            for address, kind, _, _, _ in changes
+            if kind == "aws_route53_zone"
+        ),
+        ("aws_dynamodb_table", "main", "relay-main", {}),
+    )
+    with pytest.raises(CloudError, match=message):
+        destroy_plan.require_only_recorded_deletions(plan(*changes), held)
+
+
+def test_a_plan_is_refused_as_a_whole_and_the_others_are_named() -> None:
+    shown = plan(
+        ("aws_dynamodb_table.main", "aws_dynamodb_table", "relay-main", ["delete"], "managed"),
+        (
+            "aws_s3_bucket.dashboard",
+            "aws_s3_bucket",
+            "relay-dashboard-ab12cd34",
+            ["update"],
+            "managed",
+        ),
+    )
+    with pytest.raises(CloudError, match=r"aws_s3_bucket.dashboard would update"):
+        destroy_plan.require_only_recorded_deletions(shown, HELD)
+
+
+def test_the_stub_has_a_backend_and_providers_and_no_resource(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    aliased = state(("aws_acm_certificate", "dashboard", "c", {}), aliased="us_east_1")
+    text = stub.text(root, aliased, ACCOUNT, "us-west-2", None)
+    assert "resource " not in text
+    assert 'backend "s3"' in text
+    assert text.count('provider "aws"') == 2
+    assert 'alias = "us_east_1"' in text
+    assert 'region = "us-east-1"' in text
+    assert 'region = "us-west-2"' in text
+    assert text.count(f'allowed_account_ids = ["{ACCOUNT}"]') == 2
+    versions = stub.provider_versions(root)
+    assert set(versions) == {"aws", "random"}
+    for source, version in versions.values():
+        assert source in text
+        assert version in text
+    directory = tmp_path / "stub"
+    directory.mkdir()
+    stub.write(directory, root, aliased, ACCOUNT, "us-west-2", None)
+    assert [p.name for p in directory.iterdir()] == ["main.tf"]
+
+
+def test_the_stub_pins_the_stand_in_the_way_the_install_does() -> None:
+    root = Path(__file__).resolve().parents[3]
+    text = stub.text(root, state(), ACCOUNT, "us-west-2", StandIn("http://127.0.0.1:1"))
+    assert "skip_credentials_validation = true" in text
+
+
+def test_an_alias_that_is_not_a_region_is_refused() -> None:
+    with pytest.raises(CloudError, match="not a region name"):
+        stub.regions(["whatever"], "us-west-2")
+
+
+def screen(**changes: Any) -> str:
+    found: dict[str, Any] = {
+        "account": ACCOUNT,
+        "region": "us-west-2",
+        "profile": "personal",
+        "prefix": "relay",
+        "set_up": datetime(2026, 12, 7, tzinfo=UTC),
+        "history": History(Count(41), Count(1208), Count(310_000_000)),
+        "disk_gb": 64,
+        "users": 1,
+        "settings": 12,
+        "worker": True,
+        "awake": False,
+        "resuming": None,
+        "state_bucket": "relay-tfstate-ab12cd34ef56",
+    }
+    return down_screen.render(down_screen.Facts(**{**found, **changes}))
+
+
+def test_the_screen_says_what_goes_and_what_stays() -> None:
+    assert screen() == "\n".join(
+        [
+            "Remove relay from AWS account 123456789012 (us-west-2)",
+            "Profile: personal. Name prefix: relay. Set up by relay-cloud on 2026-12-07.",
+            "",
+            "This will delete, for good:",
+            "  Your history: 41 runs, and 1,208 files (310 MB) in the evidence, inputs and "
+            "reports buckets.",
+            "  The worker machine and its 64 GB disk.",
+            "  The dashboard, the login (1 user) and the control API.",
+            "  The alarms, the email notices, the schedule that wakes the worker, and 12 settings.",
+            "",
+            "Not removed by this version of down:",
+            "  The model provider key and any GitHub App key under /relay/secrets/ in "
+            "Parameter Store.",
+            "  The state bucket relay-tfstate-ab12cd34ef56.",
+            "  The files under ~/.relay on this computer.",
+            "  The GitHub App itself, on GitHub. relay can't delete it.",
+            "  Parameter Store's own key, which AWS keeps for free.",
+            "  Your sign-in on this computer. Run `uv run agentctl logout`.",
+            "",
+            "This can't be undone.",
+            "It takes up to 25 minutes, and you can run it again if it stops.",
+            "",
+        ]
+    )
+
+
+def test_an_awake_worker_says_the_run_in_progress_is_lost() -> None:
+    assert "The worker is awake. It may be in the middle of a run, and that run is lost." in screen(
+        awake=True
+    )
+    assert "I couldn't tell whether the worker is awake" in screen(awake=None)
+    assert "is awake" not in screen(awake=False)
+
+
+def test_a_count_that_hit_its_limit_says_more_than() -> None:
+    text = screen(history=History(Count(1000, True), Count(1000, True), Count(5_000_000_000, True)))
+    assert (
+        "Your history: more than 1,000 runs, and more than 1,000 files (more than 5.0 GB)" in text
+    )
+    assert "I couldn't count it, and all of it goes." in screen(history=History(None, None, None))
+
+
+def test_a_started_removal_and_unknowns_are_said() -> None:
+    text = screen(resuming="2026-12-07T10:00:00+00:00", users=None, set_up=None, profile=None)
+    assert (
+        "A removal of this install began on 2026-12-07 and stopped. This run finishes it." in text
+    )
+    assert "the login (its users)" in text
+    assert "Profile: the default one. Name prefix: relay." in text
+    assert "Set up by" not in text
+
+
+def test_sizes_are_in_the_unit_that_reads_best() -> None:
+    assert [down_screen.size(n) for n in (0, 999, 1000, 12_345, 310_000_000, 2_500_000_000)] == [
+        "0 bytes",
+        "999 bytes",
+        "1.0 KB",
+        "12 KB",
+        "310 MB",
+        "2.5 GB",
+    ]
+
+
+def connection(world: tuple[Moto, Sandbox]) -> Connection:
+    moto, _ = world
+    return Connection("stand-in", "us-west-2", StandIn(moto.endpoint))
+
+
+def test_a_bounded_count_stops_at_its_limit(
+    world: tuple[Moto, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moto, _ = world
+    monkeypatch.setattr(down_read, "RUN_LIMIT", 2)
+    monkeypatch.setattr(down_read, "FILE_LIMIT", 3)
+    ddb = moto.client("dynamodb")
+    ddb.create_table(
+        TableName="relay-main",
+        AttributeDefinitions=[
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+            {"AttributeName": "gsi1pk", "AttributeType": "S"},
+            {"AttributeName": "gsi1sk", "AttributeType": "S"},
+        ],
+        KeySchema=[
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        GlobalSecondaryIndexes=[
+            {
+                "IndexName": "gsi1",
+                "KeySchema": [
+                    {"AttributeName": "gsi1pk", "KeyType": "HASH"},
+                    {"AttributeName": "gsi1sk", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            }
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    for number in range(5):
+        ddb.put_item(
+            TableName="relay-main",
+            Item={
+                "pk": {"S": f"RUN#{number}"},
+                "sk": {"S": "RUN"},
+                "gsi1pk": {"S": "RUNS"},
+                "gsi1sk": {"S": str(number)},
+            },
+        )
+    assert down_read.runs(ddb, "relay-main") == Count(2, True)
+    s3 = moto.client("s3")
+    s3.create_bucket(Bucket="data", CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
+    for number in range(5):
+        s3.put_object(Bucket="data", Key=f"k{number}", Body=b"12345")
+    assert down_read.files(s3, ["data"], ACCOUNT) == (Count(3, True), Count(15, True))
+    assert down_read.files(s3, ["data", "missing"], ACCOUNT) == (Count(3, True), Count(15, True))
+
+
+def test_emptying_takes_every_version_marker_and_unfinished_upload(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    s3 = moto.client("s3")
+    s3.create_bucket(Bucket="data", CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
+    s3.put_bucket_versioning(Bucket="data", VersioningConfiguration={"Status": "Enabled"})
+    for number in range(3):
+        s3.put_object(Bucket="data", Key="a", Body=str(number).encode())
+    s3.put_object(Bucket="data", Key="b", Body=b"b")
+    s3.delete_object(Bucket="data", Key="b")
+    s3.create_multipart_upload(Bucket="data", Key="big")
+    with pytest.raises(ClientError):
+        s3.delete_bucket(Bucket="data")
+    assert emptying.empty(s3, "data", ACCOUNT) == 5
+    assert s3.list_object_versions(Bucket="data").get("Versions") is None
+    assert s3.list_object_versions(Bucket="data").get("DeleteMarkers") is None
+    assert s3.list_multipart_uploads(Bucket="data").get("Uploads") is None
+    s3.delete_bucket(Bucket="data")
+    assert emptying.empty(s3, "data", ACCOUNT) == 0
+
+
+def test_emptying_pages_through_a_bucket_larger_than_one_batch(
+    world: tuple[Moto, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moto, _ = world
+    monkeypatch.setattr(emptying, "BATCH", 2)
+    s3 = moto.client("s3")
+    s3.create_bucket(Bucket="data", CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
+    for number in range(7):
+        s3.put_object(Bucket="data", Key=f"k{number}", Body=b"x")
+    assert emptying.empty(s3, "data", ACCOUNT) == 7
+    assert s3.list_objects_v2(Bucket="data").get("Contents") is None
+
+
+def test_the_table_and_the_pool_refuse_a_delete_until_their_protection_is_lifted(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    ddb, cognito = moto.client("dynamodb"), moto.client("cognito-idp")
+    ddb.create_table(
+        TableName="relay-main",
+        AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
+        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+        BillingMode="PAY_PER_REQUEST",
+        DeletionProtectionEnabled=True,
+    )
+    pool = cognito.create_user_pool(PoolName="relay-owner", DeletionProtection="ACTIVE")["UserPool"]
+    held = state(
+        ("aws_dynamodb_table", "main", "relay-main", {"name": "relay-main"}),
+        ("aws_cognito_user_pool", "main", pool["Id"], {}),
+    )
+    with pytest.raises(ClientError):
+        ddb.delete_table(TableName="relay-main")
+    with pytest.raises(ClientError):
+        cognito.delete_user_pool(UserPoolId=pool["Id"])
+    lifted = protections.lift(ddb, cognito, held)
+    assert lifted == ["the table relay-main", f"the user pool {pool['Id']}"]
+    ddb.delete_table(TableName="relay-main")
+    cognito.delete_user_pool(UserPoolId=pool["Id"])
+    assert protections.lift(ddb, cognito, held) == []
+
+
+def test_lifting_a_protection_touches_only_what_the_state_records(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    ddb = moto.client("dynamodb")
+    for name in ("relay-main", "relay-other"):
+        ddb.create_table(
+            TableName=name,
+            AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
+            KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+            BillingMode="PAY_PER_REQUEST",
+            DeletionProtectionEnabled=True,
+        )
+    held = state(("aws_dynamodb_table", "main", "relay-main", {"name": "relay-main"}))
+    protections.lift(ddb, moto.client("cognito-idp"), held)
+    protected = {
+        name: ddb.describe_table(TableName=name)["Table"]["DeletionProtectionEnabled"]
+        for name in ("relay-main", "relay-other")
+    }
+    assert protected == {"relay-main": False, "relay-other": True}
+
+
+def test_the_schedule_is_turned_off_by_the_name_the_state_records(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    events = moto.client("events")
+    for name in ("relay-lifecycle-schedule", "relay-other-schedule"):
+        events.put_rule(Name=name, ScheduleExpression="rate(5 minutes)", State="ENABLED")
+    held = state(
+        (
+            "aws_cloudwatch_event_rule",
+            "lifecycle",
+            "relay-lifecycle-schedule",
+            {"name": "relay-lifecycle-schedule"},
+        )
+    )
+    down.disable_schedule(events, held)
+    assert events.describe_rule(Name="relay-lifecycle-schedule")["State"] == "DISABLED"
+    assert events.describe_rule(Name="relay-other-schedule")["State"] == "ENABLED"
+    events.delete_rule(Name="relay-lifecycle-schedule")
+    down.disable_schedule(events, held)
+
+
+def test_the_worker_is_stopped_and_waited_for_and_a_stopped_one_is_left_alone(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    ec2 = moto.client("ec2")
+    made = ec2.run_instances(ImageId="ami-12345678", MinCount=1, MaxCount=1)["Instances"][0]
+    other = ec2.run_instances(ImageId="ami-12345678", MinCount=1, MaxCount=1)["Instances"][0]
+    held = state(("aws_instance", "worker", made["InstanceId"], {}))
+    assert down_read.awake(ec2, held) is True
+    assert down.stop_worker(ec2, held, poll=0.1) is True
+    assert down_read.awake(ec2, held) is False
+    assert down.stop_worker(ec2, held, poll=0.1) is False
+    states = {
+        i["InstanceId"]: i["State"]["Name"]
+        for r in ec2.describe_instances()["Reservations"]
+        for i in r["Instances"]
+    }
+    assert states == {made["InstanceId"]: "stopped", other["InstanceId"]: "running"}
+    assert (
+        down_read.awake(ec2, state(("aws_instance", "worker", "i-0123456789abcdef0", {}))) is False
+    )
+
+
+def marker_inventory() -> inventory.Inventory:
+    return state(("aws_dynamodb_table", "main", "relay-main", {}))
+
+
+def test_the_marker_is_written_once_and_a_rerun_writes_nothing(world: tuple[Moto, Sandbox]) -> None:
+    moto, _ = world
+    s3 = moto.client("s3")
+    s3.create_bucket(Bucket="state", CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
+    s3.put_bucket_versioning(Bucket="state", VersioningConfiguration={"Status": "Enabled"})
+    held = marker_inventory()
+    assert removal.begin(s3, "state", ACCOUNT, "us-west-2", "relay", held) is True
+    moto.forget_calls()
+    assert removal.begin(s3, "state", ACCOUNT, "us-west-2", "relay", held) is False
+    assert moto.writes() == []
+    versions = s3.list_object_versions(Bucket="state", Prefix=settings.REMOVING_KEY)["Versions"]
+    assert len(versions) == 1
+    found = removal.read(s3, "state", ACCOUNT)
+    assert found is not None
+    assert found.things == [["aws_dynamodb_table", "relay-main"]]
+    assert (found.account, found.region, found.name_prefix) == (ACCOUNT, "us-west-2", "relay")
+    with pytest.raises(CloudError, match="written for another install"):
+        removal.begin(s3, "state", ACCOUNT, "us-west-2", "other", held)
+
+
+def test_a_marker_that_appears_between_the_look_and_the_write_is_not_written_over(
+    world: tuple[Moto, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moto, _ = world
+    s3 = moto.client("s3")
+    s3.create_bucket(Bucket="state", CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
+    s3.put_bucket_versioning(Bucket="state", VersioningConfiguration={"Status": "Enabled"})
+    held = marker_inventory()
+    reads = iter([None])
+    real = removal.read
+
+    def late(client: Any, bucket: str, account: str) -> removal.Marker | None:
+        if (first := next(reads, "done")) is None:
+            removal.begin(client, bucket, account, "us-west-2", "relay", held)
+            return first
+        return real(client, bucket, account)
+
+    monkeypatch.setattr(removal, "read", late)
+    assert removal.begin(s3, "state", ACCOUNT, "us-west-2", "relay", held) is False
+    versions = s3.list_object_versions(Bucket="state", Prefix=settings.REMOVING_KEY)["Versions"]
+    assert len(versions) == 1
+
+
+def test_a_recorded_id_that_is_called_something_else_in_the_account_is_refused(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    elsewhere = moto.client("cognito-idp").create_user_pool(PoolName="elsewhere")["UserPool"]["Id"]
+    ours = moto.client("cognito-idp").create_user_pool(PoolName="relay-owner")["UserPool"]["Id"]
+    link = connection(world)
+    ownership.verify_live(link, state(("aws_cognito_user_pool", "main", ours, {})), "relay")
+    with pytest.raises(CloudError, match=r"called 'elsewhere', not 'relay-owner'"):
+        ownership.verify_live(
+            link, state(("aws_cognito_user_pool", "main", elsewhere, {})), "relay"
+        )
+    ownership.verify_live(
+        link, state(("aws_cognito_user_pool", "main", "us-west-2_gone", {})), "relay"
+    )
+    machine = moto.client("ec2").run_instances(
+        ImageId="ami-12345678",
+        MinCount=1,
+        MaxCount=1,
+        TagSpecifications=[
+            {"ResourceType": "instance", "Tags": [{"Key": "Name", "Value": "other-worker"}]}
+        ],
+    )["Instances"][0]["InstanceId"]
+    with pytest.raises(CloudError, match=r"called 'other-worker', not 'relay-worker'"):
+        ownership.verify_live(link, state(("aws_instance", "worker", machine, {})), "relay")
+
+
+def test_down_is_there_to_run_and_not_in_the_help() -> None:
+    from typer.testing import CliRunner
+
+    from relay_cloud.main import app
+
+    shown = CliRunner().invoke(app, ["--help"])
+    assert "status" in shown.output
+    assert "down" not in shown.output
+    asked = CliRunner().invoke(app, ["down", "--help"])
+    assert asked.exit_code == 0
+    assert "--confirm-account" in asked.output

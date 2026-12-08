@@ -1,0 +1,295 @@
+"""Everything `down` refuses, with the install it was run against left exactly as it was.
+
+An install made by hand can exist in another account with the same names, and a second install in
+this account can share its parameters. Each case here gives `down` the account number, so the only
+thing that can stop it is its own proof that the install is the one `up` made, and each ends by
+saying that no call that writes reached the stand-in and that the schedule, the worker and both
+protections are as they were."""
+
+import json
+from collections.abc import Iterator
+
+import pytest
+from an_install import READ_ARGS, STATE_BUCKET, Installed, install
+
+from aws_sandbox import REGION
+from relay_cloud import settings
+from stand_in_world import ACCOUNT, Moto, Result, Terminal, run_without_terminal
+
+pytestmark = pytest.mark.tofu
+
+OTHER = "210987654321"
+CONFIRM = ["--confirm-account", ACCOUNT]
+
+
+@pytest.fixture(scope="module")
+def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Installed:
+    return install(stand_in_server, tmp_path_factory.mktemp("refusals"))
+
+
+@pytest.fixture(autouse=True)
+def _intact(installed: Installed) -> Iterator[None]:
+    installed.moto.beats = False
+    installed.intact()
+    yield
+    installed.intact()
+
+
+def down(installed: Installed, *args: str, confirm: bool = True) -> Result:
+    installed.moto.forget_calls()
+    return run_without_terminal(
+        installed.sandbox,
+        [*(args or READ_ARGS), *(CONFIRM if confirm else [])],
+        command="down",
+    )
+
+
+def written(installed: Installed) -> list[dict[str, str]]:
+    """The writes that reached the stand-in, apart from OpenTofu taking and giving back its lock."""
+    return [c for c in installed.moto.writes() if not c["path"].endswith(".tflock")]
+
+
+def refused(installed: Installed, message: str, *args: str, locks: bool = False) -> Result:
+    done = down(installed, *args)
+    assert done.code == 1, done.output
+    assert message in done.output, done.output
+    assert "I changed nothing" in done.output
+    assert "Remove relay from AWS account" not in done.output
+    assert written(installed) == []
+    if not locks:
+        assert installed.moto.writes() == []
+    return done
+
+
+def test_another_prefix_finds_nothing_to_remove(installed: Installed) -> None:
+    refused(installed, "there is no state bucket", *READ_ARGS, "--name-prefix", "other")
+
+
+def test_another_region_finds_nothing_to_remove(installed: Installed) -> None:
+    refused(installed, "there is no state bucket", "--profile", "stand-in", "--region", "us-east-1")
+
+
+def test_a_profile_for_another_account_finds_nothing_and_a_squatted_name_is_refused(
+    installed: Installed,
+) -> None:
+    from relay_cloud import bucket
+
+    squat = bucket.name_for(OTHER, REGION, "relay")
+    with installed.in_account(OTHER):
+        refused(installed, f"account {OTHER}")
+        installed.moto.client("s3").create_bucket(
+            Bucket=squat, CreateBucketConfiguration={"LocationConstraint": REGION}
+        )
+        try:
+            refused(installed, f"The state bucket name {squat} is taken")
+        finally:
+            installed.moto.client("s3").delete_bucket(Bucket=squat)
+
+
+def test_a_state_bucket_of_the_right_name_in_another_region_is_refused(
+    installed: Installed,
+) -> None:
+    name = installed.make_state_bucket("alt", "us-east-1")
+    try:
+        refused(installed, f"the bucket {name} is in us-east-1", *READ_ARGS, "--name-prefix", "alt")
+    finally:
+        installed.moto.client("s3").delete_bucket(Bucket=name)
+
+
+def test_settings_that_say_another_program_made_it_are_refused(installed: Installed) -> None:
+    with installed.altered(settings.KEY, '"created_by": "relay-cloud"', '"created_by": "other"'):
+        refused(installed, "say other")
+
+
+def test_settings_for_another_prefix_are_refused(installed: Installed) -> None:
+    with installed.altered(settings.KEY, '"name_prefix": "relay"', '"name_prefix": "other"'):
+        refused(installed, "prefix other")
+
+
+def test_a_state_file_copied_from_another_account_is_refused(installed: Installed) -> None:
+    with installed.altered(settings.STATE_KEY, ACCOUNT, OTHER):
+        refused(installed, f"was made in {OTHER}")
+
+
+def test_a_state_that_names_both_accounts_is_refused(installed: Installed) -> None:
+    with installed.altered(
+        settings.STATE_KEY, f'"account_id":"{ACCOUNT}"', f'"account_id":"{OTHER}"'
+    ):
+        refused(installed, f"{ACCOUNT}, {OTHER}")
+
+
+def test_a_state_file_copied_from_another_region_is_refused(installed: Installed) -> None:
+    with installed.altered(settings.STATE_KEY, f":{REGION}:", ":eu-west-1:"):
+        refused(installed, "copied from another region")
+
+
+def test_a_state_file_made_for_another_prefix_is_refused(installed: Installed) -> None:
+    with installed.altered(settings.STATE_KEY, "relay-main", "other-main"):
+        refused(installed, "not named for the prefix relay")
+
+
+def test_a_second_prefix_whose_bucket_holds_this_installs_state_is_refused(
+    installed: Installed,
+) -> None:
+    """Another install in this account, with its own bucket and settings, that was given a copy of
+    this install's state: its names are not its own prefix's."""
+    name = installed.make_state_bucket("other")
+    s3 = installed.moto.client("s3")
+    stored = json.loads(
+        s3.get_object(Bucket=STATE_BUCKET, Key=settings.KEY)["Body"].read().decode()
+    )
+    s3.put_object(
+        Bucket=name,
+        Key=settings.KEY,
+        Body=json.dumps({**stored, "name_prefix": "other"}).encode(),
+    )
+    s3.put_object(Bucket=name, Key=settings.STATE_KEY, Body=json.dumps(installed.state()).encode())
+    try:
+        refused(installed, "not named for the prefix other", *READ_ARGS, "--name-prefix", "other")
+    finally:
+        for version in s3.list_object_versions(Bucket=name).get("Versions", []):
+            s3.delete_object(Bucket=name, Key=version["Key"], VersionId=version["VersionId"])
+        s3.delete_bucket(Bucket=name)
+
+
+def test_a_thing_with_the_right_name_that_the_state_does_not_record_is_refused(
+    installed: Installed,
+) -> None:
+    pools = installed.moto.client("cognito-idp")
+    made = pools.create_user_pool(PoolName="relay-owner")["UserPool"]["Id"]
+    try:
+        refused(installed, f"the user pool relay-owner ({made}) is in account")
+    finally:
+        pools.delete_user_pool(UserPoolId=made)
+
+
+def test_parameters_that_another_install_wrote_are_not_this_installs_to_remove(
+    installed: Installed,
+) -> None:
+    ssm = installed.moto.client("ssm")
+    name = "/relay/config/table_name"
+    real = ssm.get_parameter(Name=name)["Parameter"]["Value"]
+    ssm.put_parameter(Name=name, Value="other-main", Type="String", Overwrite=True)
+    try:
+        refused(installed, f"{name} says other-main")
+    finally:
+        ssm.put_parameter(Name=name, Value=real, Type="String", Overwrite=True)
+
+
+def test_a_removal_marker_for_another_install_stops_it(installed: Installed) -> None:
+    s3 = installed.moto.client("s3")
+    other = {
+        "started_at": "2026-12-01T00:00:00+00:00",
+        "account": ACCOUNT,
+        "region": REGION,
+        "name_prefix": "other",
+        "things": [],
+        "format": 1,
+    }
+    s3.put_object(Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY, Body=json.dumps(other).encode())
+    installed.moto.forget_calls()
+    try:
+        done = run_without_terminal(installed.sandbox, [*READ_ARGS, *CONFIRM], command="down")
+        assert written(installed) == []
+    finally:
+        installed.drop_marker()
+    assert done.code == 1, done.output
+    assert "was written for another install" in done.output
+    installed.intact()
+
+
+def test_a_plan_that_deletes_an_account_wide_provider_is_refused_before_anything_changes(
+    installed: Installed,
+) -> None:
+    iam = installed.moto.client("iam")
+    arn = iam.create_open_id_connect_provider(
+        Url="https://token.example.com",
+        ClientIDList=["sts.amazonaws.com"],
+        ThumbprintList=["a" * 40],
+    )["OpenIDConnectProviderArn"]
+    shared = {
+        "mode": "managed",
+        "type": "aws_iam_openid_connect_provider",
+        "name": "github",
+        "provider": 'provider["registry.opentofu.org/hashicorp/aws"]',
+        "instances": [
+            {
+                "schema_version": 0,
+                "attributes": {
+                    "arn": arn,
+                    "client_id_list": ["sts.amazonaws.com"],
+                    "id": arn,
+                    "tags": None,
+                    "tags_all": {},
+                    "thumbprint_list": ["a" * 40],
+                    "url": "token.example.com",
+                },
+                "sensitive_attributes": [],
+            }
+        ],
+    }
+    try:
+        with installed.altered(
+            settings.STATE_KEY, '"resources":[', f'"resources":[{json.dumps(shared)},', once=True
+        ):
+            done = refused(installed, "an account-wide OIDC provider", locks=True)
+            assert "aws_iam_openid_connect_provider.github" in done.output
+        assert iam.list_open_id_connect_providers()["OpenIDConnectProviderList"]
+    finally:
+        iam.delete_open_id_connect_provider(OpenIDConnectProviderArn=arn)
+
+
+def test_a_number_that_is_not_the_account_changes_nothing(installed: Installed) -> None:
+    done = down(installed, *READ_ARGS, "--confirm-account", "210987654321", confirm=False)
+    assert done.code == 1, done.output
+    assert "Remove relay from AWS account 123456789012 (us-west-2)" in done.output
+    assert "That wasn't the account number, so I changed nothing." in done.output
+    assert written(installed) == []
+
+
+def test_a_wrong_number_typed_at_a_terminal_changes_nothing(installed: Installed) -> None:
+    installed.moto.forget_calls()
+    terminal = Terminal(installed.sandbox, READ_ARGS, command="down")
+    terminal.wait_for(f"Type the account number {ACCOUNT} to go ahead")
+    terminal.send("yes")
+    done = terminal.finish()
+    assert done.code == 1, done.output
+    assert "That wasn't the account number, so I changed nothing." in done.output
+    assert written(installed) == []
+
+
+def test_without_a_terminal_or_the_number_it_shows_the_screen_and_asks_for_the_flag(
+    installed: Installed,
+) -> None:
+    done = down(installed, *READ_ARGS, confirm=False)
+    assert done.code == 1, done.output
+    assert "Remove relay from AWS account 123456789012" in done.output
+    assert "There is no terminal to answer in. Pass --confirm-account" in done.output
+    assert written(installed) == []
+
+
+def test_a_lock_left_by_a_killed_run_stops_it_before_anything_changes_and_names_the_way_out(
+    installed: Installed,
+) -> None:
+    key = f"{settings.STATE_KEY}.tflock"
+    lock = {
+        "ID": "11111111-2222-3333-4444-555555555555",
+        "Operation": "OperationTypeApply",
+        "Info": "",
+        "Who": "another-run",
+        "Version": "1.13.0",
+        "Created": "2026-12-07T10:00:00Z",
+        "Path": f"{STATE_BUCKET}/{settings.STATE_KEY}",
+    }
+    s3 = installed.moto.client("s3")
+    s3.put_object(Bucket=STATE_BUCKET, Key=key, Body=json.dumps(lock).encode())
+    try:
+        done = down(installed)
+        assert done.code == 1, done.output
+        assert "Another run holds the state lock while I was planning the removal" in done.output
+        assert "force-unlock 11111111-2222-3333-4444-555555555555" in done.output
+        assert written(installed) == []
+        assert s3.head_object(Bucket=STATE_BUCKET, Key=key)
+    finally:
+        for found in s3.list_object_versions(Bucket=STATE_BUCKET, Prefix=key).get("Versions", []):
+            s3.delete_object(Bucket=STATE_BUCKET, Key=key, VersionId=found["VersionId"])

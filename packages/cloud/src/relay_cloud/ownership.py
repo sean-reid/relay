@@ -8,17 +8,20 @@ name in the account must be recorded in that state.
 """
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud import existing
+from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.install import Install
 from relay_cloud.inventory import Inventory, parse
 
 CONFIG_TABLE = "/relay/config/table_name"
 CONFIG_INPUTS = "/relay/config/inputs_bucket"
+GONE = existing.MISSING | {"NotFoundException", "NoSuchDistribution", "InvalidInstanceID.NotFound"}
 
 
 def _nothing(install: Install, why: str) -> CloudError:
@@ -61,6 +64,9 @@ def _expected(prefix: str) -> list[tuple[str, str, str, str]]:
         ("aws_iam_role", "api", "name", f"{quoted}-api"),
         ("aws_s3_bucket", "data", "id", f"{quoted}-(inputs|evidence|reports)-[0-9a-f]{{8}}"),
         ("aws_s3_bucket", "dashboard", "id", f"{quoted}-dashboard-[0-9a-f]{{8}}"),
+        ("aws_cognito_user_pool", "main", "name", f"{quoted}-owner"),
+        ("aws_apigatewayv2_api", "main", "name", f"{quoted}-api"),
+        ("aws_cloudfront_distribution", "dashboard", "comment", f"{quoted} dashboard"),
     ]
 
 
@@ -146,3 +152,60 @@ def verify_parameters(ssm: Any, inventory: Inventory) -> None:
                 "Another install in this account wrote the settings under /relay/, so the "
                 "parameters there are not this install's to remove. I changed nothing."
             )
+
+
+def _live(read: Callable[[str], Any], what: str, ident: str, wanted: str) -> None:
+    """A recorded id whose live thing carries another name is not what the state says it is."""
+    try:
+        name = read(ident)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in GONE:
+            return
+        raise CloudError(
+            f"I couldn't read {what} {ident} to check its name. I changed nothing."
+        ) from None
+    except BotoCoreError:
+        raise CloudError(f"I couldn't reach AWS to check the name of {what} {ident}.") from None
+    if name != wanted:
+        raise CloudError(
+            f"The state records {what} {ident}, and in the account it is called {name!r}, not "
+            f"{wanted!r}. The state does not describe what is there, so I won't remove it. "
+            "I changed nothing."
+        )
+
+
+def _tag(found: dict[str, Any]) -> str | None:
+    tags = found["Reservations"][0]["Instances"][0].get("Tags", [])
+    return next((t["Value"] for t in tags if t["Key"] == "Name"), None)
+
+
+def verify_live(connection: Connection, inventory: Inventory, prefix: str) -> None:
+    """The things recorded by an id alone, which carry no prefix, must be called what this
+    prefix calls them in the account."""
+    pools, gateway = connection.client("cognito-idp"), connection.client("apigatewayv2")
+    cloudfront, ec2 = connection.client("cloudfront"), connection.client("ec2")
+    for pool in inventory.of("aws_cognito_user_pool"):
+        _live(
+            lambda i: pools.describe_user_pool(UserPoolId=i)["UserPool"]["Name"],
+            "the user pool",
+            pool.id,
+            f"{prefix}-owner",
+        )
+    for api in inventory.of("aws_apigatewayv2_api"):
+        _live(lambda i: gateway.get_api(ApiId=i)["Name"], "the HTTP API", api.id, f"{prefix}-api")
+    for dist in inventory.of("aws_cloudfront_distribution"):
+        _live(
+            lambda i: cloudfront.get_distribution(Id=i)["Distribution"]["DistributionConfig"][
+                "Comment"
+            ],
+            "the distribution",
+            dist.id,
+            f"{prefix} dashboard",
+        )
+    for machine in inventory.of("aws_instance"):
+        _live(
+            lambda i: _tag(ec2.describe_instances(InstanceIds=[i])),
+            "the worker machine",
+            machine.id,
+            f"{prefix}-worker",
+        )
