@@ -115,6 +115,31 @@ EOF
   chmod +x "$FAKEBIN/runuser"
 }
 
+# An empty bare repo at $ORIGIN and a work tree at $SRC for `release` to commit from.
+origin_repo() {
+  git init --quiet --bare "$ORIGIN"
+  git --git-dir="$ORIGIN" config uploadpack.allowAnySHA1InWant true
+  mkdir -p "$SRC/images/lean"
+  N=0
+}
+
+# Commits $SRC's files to the origin's main and tags the commit. Built with fast-import so the
+# fixture needs no identity configuration.
+release() {
+  local file n=$((N += 1))
+  {
+    printf 'commit refs/heads/main\nmark :%s\ncommitter t <t@example.invalid> %s +0000\ndata 4\nrel\n' "$n" "$((1700000000 + n))"
+    ((n == 1)) || printf 'from refs/heads/main^0\n'
+    printf 'deleteall\n'
+    while IFS= read -r file; do
+      printf 'M 100644 inline %s\ndata %s\n' "$file" "$(wc -c <"$SRC/$file" | tr -d ' ')"
+      cat "$SRC/$file"
+      printf '\n'
+    done < <(cd "$SRC" && find . -type f | sed 's|^\./||' | sort)
+    printf 'reset refs/tags/%s\nfrom :%s\n\n' "$1" "$n"
+  } | git --git-dir="$ORIGIN" fast-import --quiet
+}
+
 # shellcheck disable=SC2034
 TOPIC=arn:aws:sns:eu-west-2:123456789012:relay-owner
 # shellcheck disable=SC2034

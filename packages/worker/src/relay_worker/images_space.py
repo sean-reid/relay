@@ -16,7 +16,7 @@ STOPPED_STATES = {"inactive", "failed"}
 DEFAULT_ROOT = Path("/var/lib/docker")
 GB = 1_000_000_000
 # The Lean build holds about 18 GB of build stages and writes about 10 GB of final layers.
-NEEDED_GB = 30
+NEEDED_GB = int(os.environ.get("RELAY_IMAGE_BUILD_GB", "30"))
 PRUNE_SECONDS = 900
 
 
