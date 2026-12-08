@@ -76,9 +76,7 @@ def _delete_bucket(target: Target) -> None:
         code = str(error.response.get("Error", {}).get("Code"))
         if code == "BucketNotEmpty":
             raise CloudError(
-                f"The state bucket {target.bucket} is not empty: something was written to it "
-                "after the removal's marker was deleted, so it may be a new install's. I left "
-                "it and everything in it."
+                f"The state bucket {target.bucket} is not empty. I left it and everything in it."
             ) from None
         if code not in down_check.GONE:
             raise CloudError(
@@ -100,7 +98,7 @@ def _bucket(target: Target, claim: _Claim, stop: Callable[[str], None]) -> None:
     stop("objects")
     for key, step in ((STATE_KEY, "state"), (KEY, "settings"), (REMOVING_KEY, "marker")):
         claim.next()
-        emptying.delete_versions_oldest_first(s3, name, account, key)
+        emptying.delete_versions_current_last(s3, name, account, key)
         stop(step)
     _delete_bucket(target)
     stop("bucket")
@@ -161,11 +159,19 @@ def _finish(target: Target, held: Held, stop: Callable[[str], None]) -> bool:
     say("Removing the keys that are not in the platform's state.")
     claim.next()
     removed = down_params.remove(ssm, marker.keep_app_key)
-    say(f"Removed {len(removed)} parameter{'' if len(removed) == 1 else 's'} from Parameter Store.")
+    count = len(removed.gone)
+    say(f"Removed {count} parameter{'' if count == 1 else 's'} from Parameter Store.")
     stop("parameters")
     claim.next()
     _files(target, marker)
     stop("files")
+    if removed.foreign:
+        claim.next()
+        _local(target)
+        stop("local")
+        say("")
+        say(removed.refusal())
+        return False
     found = down_check.look(
         target.connection, target.account, target.prefix, marker.things, marker.keep_app_key
     )
@@ -198,18 +204,32 @@ def is_empty(s3: Any, bucket: str, account: str) -> bool:
     return not (found.get("Versions") or found.get("DeleteMarkers") or uploads.get("Uploads"))
 
 
-def left_alone(target: Target, bucket_exists: bool) -> None:
-    """What a rerun finds when the marker is gone: the end of a removal, or an `up` that has just
-    begun, and nothing can tell which. Nothing is emptied or deleted."""
+def describe_rest(target: Target, bucket_exists: bool) -> str:
+    """What a rerun finds when the marker is gone: the end of a removal that stopped, or an `up`
+    that has just begun. Only the owner's number says no `up` is running."""
     if bucket_exists:
-        say(
-            f"The state bucket {target.bucket} is empty and has no removal marker. It may be the "
-            "end of a removal that stopped, or an `up` that has just made it, so I left it. An "
-            "empty bucket costs nothing. If no `up` is running, delete it in the S3 console."
+        return (
+            f"The state bucket {target.bucket} is empty and has no removal marker. It looks like "
+            "the end of a removal that stopped. If no `up` is running, this run deletes it. It "
+            "does not empty anything: S3 refuses to delete a bucket that holds something."
         )
-    else:
-        say(
-            f"There is no state bucket {target.bucket}, and the folder {target.root} is still "
-            "here. It may be left from a removal that stopped, or an `up` may have just made "
-            "it, so I left it. If no `up` is running, delete the folder."
-        )
+    return (
+        f"There is no state bucket {target.bucket}, and the folder {target.root} is still here. "
+        "It looks like what a removal that stopped left. If no `up` is running, this run "
+        "deletes the folder."
+    )
+
+
+def delete_empty_bucket(target: Target) -> bool:
+    """True only when the bucket is gone. One that holds anything is left."""
+    _delete_bucket(target)
+    if _still_there(target):
+        say(f"The state bucket {target.bucket} is still there. I left it.")
+        return False
+    say(f"Deleted the empty state bucket {target.bucket}.")
+    return True
+
+
+def delete_folder(target: Target) -> bool:
+    _local(target)
+    return not target.root.exists()

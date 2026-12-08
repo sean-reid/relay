@@ -143,14 +143,17 @@ def test_cut_after_every_step_of_the_end_and_run_again_nothing_but_the_sign_in_i
     assert "open " + github.url in done.output
 
     moto.forget_calls()
-    kept = down(installed)
-    assert kept.code == 1, kept.output
-    assert "is empty and has no removal marker" in kept.output
-    assert "An empty bucket costs nothing." in kept.output
+    wrong = down(installed, "--confirm-account", "999999999999")
+    assert wrong.code == 1, wrong.output
+    assert "is empty and has no removal marker" in wrong.output
+    assert "That wasn't the account number, so I changed nothing." in wrong.output
     assert not gone(installed)
     assert moto.writes() == []
 
-    moto.client("s3").delete_bucket(Bucket=STATE_BUCKET)
+    finished = down(installed)
+    assert finished.code == 0, finished.output
+    assert "Deleted the empty state bucket" in finished.output
+    assert gone(installed)
     again = down(installed)
     assert again.code == 1
     assert "there is no state bucket" in again.output

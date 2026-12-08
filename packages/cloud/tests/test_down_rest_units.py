@@ -4,6 +4,7 @@ App's key, the parameters outside the state, the env files, the check of what is
 import json
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from botocore.exceptions import ClientError
 from aws_sandbox import Sandbox
 from relay_cloud import down_app, down_check, down_params, emptying, envfile, github_params, removal
 from relay_cloud.aws import Connection
-from relay_cloud.down_rest import Target, finish, is_empty, left_alone
+from relay_cloud.down_rest import Target, describe_rest, finish, is_empty
 from relay_cloud.errors import CloudError
 from relay_cloud.github_calls import AppInfo, AppKey
 from relay_cloud.github_host import GitHubHost
@@ -110,11 +111,11 @@ def test_only_the_listed_names_go_and_the_apps_pair_stays_when_kept(
     ssm = moto.client("ssm")
     for name in (*down_params.SECRETS, *down_params.APP, "/relay/secrets/other"):
         secret(ssm, name)
-    assert sorted(down_params.remove(ssm, True)) == sorted(down_params.SECRETS)
+    assert sorted(down_params.remove(ssm, True).gone) == sorted(down_params.SECRETS)
     assert names(ssm) == {*down_params.APP, "/relay/secrets/other"}
-    assert down_params.remove(ssm, False) == list(down_params.APP)
+    assert down_params.remove(ssm, False).gone == list(down_params.APP)
     assert names(ssm) == {"/relay/secrets/other"}
-    assert down_params.remove(ssm, False) == []
+    assert down_params.remove(ssm, False).gone == []
 
 
 def test_the_keys_stay_when_the_stack_left_parameters_of_its_own(
@@ -124,9 +125,15 @@ def test_the_keys_stay_when_the_stack_left_parameters_of_its_own(
     ssm = moto.client("ssm")
     secret(ssm, down_params.SECRETS[0])
     ssm.put_parameter(Name="/relay/config/table_name", Value="other-main", Type="String")
-    with pytest.raises(CloudError, match="may belong to whatever did"):
-        down_params.remove(ssm, False)
+    found = down_params.remove(ssm, False)
+    assert found.gone == []
+    assert found.foreign == ["/relay/config/table_name"]
+    assert found.kept == [down_params.SECRETS[0]]
     assert down_params.SECRETS[0] in names(ssm)
+    assert "aws ssm delete-parameters --names /relay/config/table_name" in found.refusal()
+    assert "The keys that stay because of them: /relay/secrets/provider-api-key." in (
+        found.refusal()
+    )
 
 
 def test_the_env_files_of_this_install_go_and_a_different_one_stays(tmp_path: Path) -> None:
@@ -300,9 +307,9 @@ def test_the_state_goes_oldest_first_so_a_cut_leaves_the_empty_state_or_none(
     s3 = written_states(moto, monkeypatch)
     if cut < 6:
         with pytest.raises(CloudError):
-            emptying.delete_versions_oldest_first(Cut(s3, cut), "state", ACCOUNT, STATE_KEY)
+            emptying.delete_versions_current_last(Cut(s3, cut), "state", ACCOUNT, STATE_KEY)
         assert current_state(s3) == {"resources": []}
-    emptying.delete_versions_oldest_first(s3, "state", ACCOUNT, STATE_KEY)
+    emptying.delete_versions_current_last(s3, "state", ACCOUNT, STATE_KEY)
     assert current_state(s3) is None
     assert s3.list_object_versions(Bucket="state").get("Versions") is None
 
@@ -384,7 +391,7 @@ def test_an_up_that_starts_after_the_marker_is_gone_keeps_its_bucket(
             s3.put_object(Bucket="state", Key=KEY, Body=b"{}")
             s3.put_object(Bucket="state", Key=STATE_KEY, Body=b'{"resources": [1]}')
 
-    with pytest.raises(CloudError, match="is not empty: something was written to it"):
+    with pytest.raises(CloudError, match=r"is not empty. I left it and everything in it."):
         finish(target, held, up_begins)
     assert s3.head_bucket(Bucket="state")
     assert s3.get_object(Bucket="state", Key=KEY)["Body"].read() == b"{}"
@@ -414,13 +421,73 @@ def test_the_end_says_where_the_app_is_before_the_marker_goes(
     assert removal.read_held(s3, "state", ACCOUNT) is not None
 
 
-def test_a_leftover_is_told_and_nothing_is_emptied_or_deleted(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
+def test_what_a_rerun_finds_without_a_marker_is_told_plainly(tmp_path: Path) -> None:
     target = Target(Connection(None, "us-west-2", None), ACCOUNT, "relay", "state", tmp_path)
-    left_alone(target, bucket_exists=True)
-    left_alone(target, bucket_exists=False)
+    assert "is empty and has no removal marker" in describe_rest(target, bucket_exists=True)
+    assert "does not empty anything" in describe_rest(target, bucket_exists=True)
+    assert "the folder" in describe_rest(target, bucket_exists=False)
+
+
+class Ties:
+    """An S3 client that lists every version with the same timestamp and the oldest listed
+    first, as a bucket does for versions written in one second."""
+
+    def __init__(self, s3: Any) -> None:
+        self.s3 = s3
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.s3, name)
+
+    def list_object_versions(self, **kwargs: Any) -> Any:
+        page = self.s3.list_object_versions(**kwargs)
+        stamp = datetime(2026, 12, 8, tzinfo=UTC)
+        for kind in ("Versions", "DeleteMarkers"):
+            page[kind] = [{**v, "LastModified": stamp} for v in reversed(page.get(kind, []))]
+        return page
+
+
+@pytest.mark.parametrize("cut", range(8))
+def test_the_current_state_goes_last_whatever_the_timestamps_and_pages(
+    world: tuple[Moto, Sandbox], monkeypatch: pytest.MonkeyPatch, cut: int
+) -> None:
+    moto, _ = world
+    s3 = written_states(moto, monkeypatch)
+    s3.put_object(Bucket="state", Key=STATE_KEY, Body=json.dumps({"resources": []}).encode())
+    s3.delete_object(Bucket="state", Key=STATE_KEY)
+    s3.put_object(Bucket="state", Key=STATE_KEY, Body=json.dumps({"resources": []}).encode())
+    total = len(s3.list_object_versions(Bucket="state", Prefix=STATE_KEY)["Versions"]) + 1
+    if cut < total:
+        with pytest.raises(CloudError):
+            emptying.delete_versions_current_last(Cut(Ties(s3), cut), "state", ACCOUNT, STATE_KEY)
+        assert current_state(s3) == {"resources": []}
+    emptying.delete_versions_current_last(Ties(s3), "state", ACCOUNT, STATE_KEY)
+    assert current_state(s3) is None
+
+
+def test_parameters_the_stack_left_end_the_run_with_what_is_the_installs_done_and_a_rerun_finishes(
+    world: tuple[Moto, Sandbox], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    moto, _ = world
+    s3, target, held = ended(moto, tmp_path)
+    ssm = moto.client("ssm")
+    secret(ssm, down_params.SECRETS[0])
+    ssm.put_parameter(Name="/relay/config/table_name", Value="relay-main", Type="String")
+    target.root.mkdir(parents=True)
+    (target.root / "bootstrap").write_text("x")
+
+    assert finish(target, held, lambda step: None) is False
     shown = capsys.readouterr().out
-    assert "is empty and has no removal marker" in shown
-    assert "An empty bucket costs nothing." in shown
-    assert "If no `up` is running, delete the folder." in shown
+    assert "aws ssm delete-parameters --names /relay/config/table_name" in shown
+    assert "The keys that stay because of them: /relay/secrets/provider-api-key." in shown
+    assert not target.root.exists()
+    assert names(ssm) == {"/relay/config/table_name", down_params.SECRETS[0]}
+    assert removal.read_held(s3, "state", ACCOUNT) is not None
+    assert s3.head_bucket(Bucket="state")
+
+    ssm.delete_parameter(Name="/relay/config/table_name")
+    again = removal.read_held(s3, "state", ACCOUNT)
+    assert again is not None
+    assert finish(target, again, lambda step: None) is True
+    assert names(ssm) == set()
+    with pytest.raises(ClientError):
+        s3.head_bucket(Bucket="state")

@@ -1,6 +1,7 @@
 """The parameters in Parameter Store that the platform's state does not hold, removed by exact
 name from a fixed list and never by a wildcard."""
 
+from dataclasses import dataclass
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -41,21 +42,33 @@ def removable(keep_app_key: bool) -> list[str]:
     return [*SECRETS, *([] if keep_app_key else APP)]
 
 
-def remove(ssm: Any, keep_app_key: bool) -> list[str]:
-    """The names that were there and are now gone. The stack's own parameters are gone by now;
-    if any remain, the secrets may belong to another install in this account and are left."""
+@dataclass(frozen=True)
+class Removed:
+    gone: list[str]
+    foreign: list[str]
+    kept: list[str]
+
+    def refusal(self) -> str:
+        """What the owner does when parameters of the stack remain: they delete those, and a
+        rerun removes the keys and finishes."""
+        listed = " ".join(self.foreign)
+        stay = f" The keys that stay because of them: {', '.join(self.kept)}." if self.kept else ""
+        return (
+            f"Parameters under {' and '.join(STACK_PATHS)} remain, and this removal did not make "
+            f"them: {', '.join(self.foreign)}.{stay} Delete them with `aws ssm delete-parameters "
+            f"--names {listed}` and run `uv run relay-cloud down` again, which then removes the "
+            "keys and finishes. I kept the state bucket and the marker."
+        )
+
+
+def remove(ssm: Any, keep_app_key: bool) -> Removed:
+    """The keys that are gone. The stack's own parameters are gone by now; if any remain, the
+    secrets may be another install's and are left, and the parameters are named."""
     present = names(ssm)
     stack = [n for n in present if n.startswith(STACK_PATHS)]
-    if stack:
-        raise CloudError(
-            f"There are still parameters under {' and '.join(STACK_PATHS)} "
-            f"({', '.join(stack[:3])}{', ...' if len(stack) > 3 else ''}). The removal did not "
-            "make them, so the keys under /relay/secrets/ may belong to whatever did, and I left "
-            "them. If those parameters are left from this install, delete them and run me "
-            "again. If they are another install's, delete the keys you want gone yourself, "
-            "and I will not touch them."
-        )
     wanted = [n for n in removable(keep_app_key) if n in present]
+    if stack:
+        return Removed([], stack, wanted)
     for start in range(0, len(wanted), BATCH):
         try:
             ssm.delete_parameters(Names=wanted[start : start + BATCH])
@@ -64,4 +77,4 @@ def remove(ssm: Any, keep_app_key: bool) -> list[str]:
                 "Parameter Store would not delete the keys under /relay/secrets/. Allow "
                 "ssm:DeleteParameters and run me again."
             ) from None
-    return wanted
+    return Removed(wanted, [], [])

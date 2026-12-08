@@ -570,7 +570,9 @@ def _hook(connection: Connection) -> Callable[[str], None]:
     return stop
 
 
-def _gone_from_the_state(connection: Connection, prefix: str, base: Path) -> int | None:
+def _gone_from_the_state(
+    connection: Connection, prefix: str, base: Path, given: str | None
+) -> int | None:
     """What is left once the platform's state is deleted, which is the end of the state bucket:
     the marker, the bucket itself, and this install's files. None when the platform's state is
     there, or when nothing here is proved to be this install's."""
@@ -581,8 +583,11 @@ def _gone_from_the_state(connection: Connection, prefix: str, base: Path) -> int
     target = down_rest.Target(connection, who.account, prefix, name, base)
     if not state.exists:
         if target.root.exists():
-            down_rest.left_alone(target, bucket_exists=False)
-            return 1
+            say(down_rest.describe_rest(target, bucket_exists=False))
+            if not prompts.confirm_account(who.account, given):
+                say("That wasn't the account number, so I changed nothing.")
+                return 1
+            return 0 if down_rest.delete_folder(target) else 1
         return None
     if (
         state.problems
@@ -595,8 +600,11 @@ def _gone_from_the_state(connection: Connection, prefix: str, base: Path) -> int
         if settings.read(s3, name, who.account) is None and down_rest.is_empty(
             s3, name, who.account
         ):
-            down_rest.left_alone(target, bucket_exists=True)
-            return 1
+            say(down_rest.describe_rest(target, bucket_exists=True))
+            if not prompts.confirm_account(who.account, given):
+                say("That wasn't the account number, so I changed nothing.")
+                return 1
+            return 0 if down_rest.delete_empty_bucket(target) else 1
         return None
     marker = held.marker
     removal.require_same_install(marker, who.account, connection.region, prefix, name)
@@ -628,7 +636,7 @@ def _down(
     )
     if options.cancel:
         return _cancel(connection, prefix)
-    resumed = _gone_from_the_state(connection, prefix, base)
+    resumed = _gone_from_the_state(connection, prefix, base, options.confirm_account)
     if resumed is not None:
         return resumed
     tools.require(plain, ("tofu",))

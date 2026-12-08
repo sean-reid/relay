@@ -84,9 +84,10 @@ def empty(s3: Any, bucket: str, account: str, keep: frozenset[str] = frozenset()
     return deleted
 
 
-def delete_versions_oldest_first(s3: Any, bucket: str, account: str, key: str) -> int:
-    """Deletes every version of one key, the oldest first and the current one last, so that a
-    run cut anywhere leaves a key whose current version is the one it had when it began."""
+def delete_versions_current_last(s3: Any, bucket: str, account: str, key: str) -> int:
+    """Deletes every version of one key that is not the current one, then the current one, so
+    that a run cut anywhere leaves a key whose current version is the one it had when it began.
+    The order does not depend on timestamps, which have a resolution of a second."""
     versions: list[dict[str, Any]] = []
     after: dict[str, str] = {}
     try:
@@ -95,7 +96,7 @@ def delete_versions_oldest_first(s3: Any, bucket: str, account: str, key: str) -
                 Bucket=bucket, Prefix=key, MaxKeys=BATCH, ExpectedBucketOwner=account, **after
             )
             versions += [
-                {"VersionId": item["VersionId"], "At": item["LastModified"]}
+                {"VersionId": item["VersionId"], "Latest": bool(item.get("IsLatest"))}
                 for item in (*page.get("Versions", []), *page.get("DeleteMarkers", []))
                 if item["Key"] == key
             ]
@@ -105,8 +106,8 @@ def delete_versions_oldest_first(s3: Any, bucket: str, account: str, key: str) -
                 "KeyMarker": page["NextKeyMarker"],
                 "VersionIdMarker": page["NextVersionIdMarker"],
             }
-        versions.sort(key=lambda item: item["At"], reverse=True)
-        for item in reversed(versions):
+        versions.sort(key=lambda item: item["Latest"])
+        for item in versions:
             s3.delete_object(
                 Bucket=bucket,
                 Key=key,
