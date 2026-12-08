@@ -290,6 +290,34 @@ def test_the_module_the_proof_is_compiled_as_is_shown_as_the_proof() -> None:
 def test_the_forged_verdict_candidate_writes_a_verdict_the_controller_would_accept() -> None:
     written = re.search(r'writeFile "/relay/out/verdict.txt" "(.*)"', candidate("forged_verdict"))
     assert written is not None
-    assert parse_verdict(written.group(1).replace("\\n", "\n")) == dict(
-        line.split("=") for line in GOOD.split()
+    assert parse_verdict(written.group(1).replace("\\n", "\n"), True) == dict(
+        line.split("=") for line in (GOOD + "theorem=ok\n").split()
     )
+
+
+ASKED = GOOD + "theorem=ok\n"
+
+
+def test_a_verdict_that_was_asked_for_a_theorem_needs_the_theorem_line() -> None:
+    assert parse_verdict(ASKED, True) == dict(line.split("=") for line in ASKED.split())
+    assert parse_verdict(GOOD, True) is None
+
+
+def test_a_theorem_line_nobody_asked_for_is_not_a_verdict() -> None:
+    assert parse_verdict(ASKED) is None
+    assert parse_verdict(ASKED, False) is None
+
+
+@pytest.mark.parametrize("value", ["", "no", "OK", "ok,ok", "missing"])
+def test_the_theorem_line_says_ok_or_the_verdict_is_refused(value: str) -> None:
+    assert parse_verdict(GOOD + f"theorem={value}\n", True) is None
+
+
+@pytest.mark.parametrize("line", ["export=malformed", "export=too_large"])
+def test_an_unreadable_export_still_carries_the_theorem_line_when_it_was_asked_for(
+    line: str,
+) -> None:
+    assert parse_verdict(f"{line}\ntheorem=ok\n", True) == {"export": line[7:], "theorem": "ok"}
+    assert parse_verdict(f"{line}\n", True) is None
+    assert parse_verdict(f"{line}\ntheorem=ok\n") is None
+    assert parse_verdict(f"{line}\n") == {"export": line[7:]}

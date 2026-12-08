@@ -18,13 +18,14 @@ from relay_controller import lean_digest
 from relay_controller.container_start import Finished
 from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_reuse import Earlier, Reuse
-from relay_controller.lean_steps import Plan, shared_steps
+from relay_controller.lean_steps import UNKNOWN_THEOREM_CHECK, Plan, shared_steps
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
 REAL = Path(__file__).parent / "lean_exports" / "add_comm.ndjson"
 IMAGE = "sha256:" + "a" * 64
 OLD_IMAGE_VERDICT = GOOD.encode()
+GARBLED = b"kind=ok\n"
 
 
 def definitions(theorem: str | None) -> list[CheckDefinition]:
@@ -52,6 +53,7 @@ class DriverSandbox:
         self.driver = driver
         self.mounted: list[dict[str, Path]] = []
         self.old = False
+        self.garbled = False
         self.verdict: str | None = None
         checker = tmp_path / "checker.sh"
         checker.write_text("#!/bin/sh\nexit 0\n")
@@ -99,7 +101,7 @@ class DriverSandbox:
                 shutil.copyfile(path, inputs / name)
         self.driver.IN, self.driver.OUT = inputs, out
         if self.old:
-            (out / "verdict.txt").write_bytes(OLD_IMAGE_VERDICT)
+            (out / "verdict.txt").write_bytes(GARBLED if self.garbled else OLD_IMAGE_VERDICT)
             return Finished(0, False, IMAGE)
         status = self.driver.verify(int(argv[4]), argv[5:])
         written = out / "verdict.txt"
@@ -157,6 +159,17 @@ def test_an_image_that_does_not_know_the_theorem_check_is_not_taken_for_one_that
     sandbox.old = True
     done, _ = verified(sandbox, tmp_path, "Nat.add_assoc")
     assert done.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert done.detail == UNKNOWN_THEOREM_CHECK
+
+
+def test_a_verdict_that_is_unreadable_for_another_reason_keeps_the_general_line(
+    sandbox: DriverSandbox, tmp_path: Path
+) -> None:
+    sandbox.old = True
+    sandbox.garbled = True
+    done, _ = verified(sandbox, tmp_path, "Nat.add_assoc")
+    assert done.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert done.detail == "the verifier left no readable result"
 
 
 def test_a_newer_image_under_a_controller_that_names_no_theorem_still_parses(

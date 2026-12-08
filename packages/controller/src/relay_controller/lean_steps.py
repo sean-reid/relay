@@ -21,6 +21,10 @@ MESSAGE_CHARS = 2000
 DECLARATIONS_ADVICE = (
     " (keep every declaration the file gives as it is, and put your own helpers below them)"
 )
+UNKNOWN_THEOREM_CHECK = (
+    "the verifier image does not know the theorem check; the image and the worker must be of "
+    "the same release"
+)
 PROOF_AS_COMPILED = (("Trusted/Target", "Cand/Proof"), ("Trusted.Target", "Cand.Proof"))
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DROPPED = {"Cc", "Cf", "Zl", "Zp"}

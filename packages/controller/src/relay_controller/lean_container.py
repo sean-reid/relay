@@ -32,6 +32,7 @@ from relay_controller.lean_steps import (
     EXIT_TRUSTED_UNUSABLE,
     MAX_EXPORT_BYTES,
     PHASE_LINE,
+    UNKNOWN_THEOREM_CHECK,
     Ended,
     Plan,
     Step,
@@ -501,5 +502,9 @@ class LeanContainers:
             return step, None
         with contextlib.suppress(UnicodeDecodeError):
             text = written.read_text(encoding="utf-8")
-            return step, parse_verdict(text, plan.challenge.theorem is not None)
+            asked = plan.challenge.theorem is not None
+            found = parse_verdict(text, asked)
+            if found is None and asked and parse_verdict(text) is not None:
+                return Step(step.ended, step.status, UNKNOWN_THEOREM_CHECK), None
+            return step, found
         return step, None
