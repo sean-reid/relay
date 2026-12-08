@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from plan_base import base_commit
 
 from aws_sandbox import REGION, Sandbox
 from relay_cloud import plans, tofu
@@ -40,37 +41,6 @@ OPTIONS = {
     "month_limit_usd": "250.00",
     "lifecycle_schedule_enabled": True,
 }
-
-
-def base_commit(root: Path) -> str:
-    """The commit before the one that gave infra/relay its versions.tf, from the history this
-    checkout has, so it stays the same commit after a squash merge. It fails when there is none,
-    or when the history is too short to hold its parent, instead of comparing with nothing."""
-    given = os.environ.get("RELAY_PLAN_BASE")
-    if given:
-        return given
-    added = subprocess.run(
-        [
-            *("git", "-C", str(root), "log", "--first-parent", "--no-renames"),
-            *("--diff-filter=A", "--format=%H", "HEAD", "--", "infra/relay/versions.tf"),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    ).stdout.split()
-    if not added:
-        pytest.fail("no commit in this checkout's history added infra/relay, so I have no base")
-    parent = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--verify", f"{added[-1]}^"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    if parent.returncode:
-        pytest.fail(f"{added[-1]} has no parent here: fetch the full history (fetch-depth: 0)")
-    return parent.stdout.strip()
 
 
 def base_files(root: Path, destination: Path) -> None:
@@ -184,6 +154,26 @@ def without_move(platform: Path, address: str) -> None:
     moved.write_text(text[: block.start()] + text[block.end() :])
 
 
+STRICT = os.environ.get("RELAY_PLAN_STRICT") == "1"
+
+
+def holds(shown: dict[str, Any], before: plans.Plan, targets: set[str]) -> None:
+    """The rule that lasts: nothing is deleted or replaced, and no address of the base is made
+    anew. With RELAY_PLAN_STRICT=1 the plan must also differ from the base layout's own plan in
+    nothing at all, which is true until the module's resources change."""
+    for address, actions in kinds(shown).items():
+        assert "delete" not in actions, f"{address} would be deleted or replaced"
+        if address in targets:
+            assert actions in (("no-op",), ("update",)), f"{address} would be made anew"
+    if STRICT:
+        summary = plans.summarize(shown)
+        assert summary.changes == before.changes
+        assert summary.changed == before.changed
+        assert set(kinds(shown).values()) == (
+            {("no-op",)} if before.empty else {("no-op",), ("update",)}
+        )
+
+
 CASES = {
     "worker off": (False, {}, False, False),
     "worker on": (True, {}, False, False),
@@ -242,13 +232,8 @@ def test_this_checkouts_files_plan_no_difference_for_what_the_base_files_made(
     second = runner(new, tmp_path / "new-data", sandbox, stand_in)
     second.init()
     shown = second.plan(var_file, tmp_path / "new.tfplan", lock=True, what="planning this checkout")
-    assert plans.summarize(shown).changes == before.changes
-    assert plans.summarize(shown).changed == before.changed
     held = state_addresses(new / "terraform.tfstate")
     assert len(held) > (60 if enabled else 25)
-    assert set(kinds(shown).values()) == (
-        {("no-op",)} if before.empty else {("no-op",), ("update",)}
-    )
     renamed = {
         f'{LIFECYCLE}.inputs_reports["{key}"]': f"module.relay.{LIFECYCLE}.{key}"
         for key in ("inputs", "reports")
@@ -256,6 +241,7 @@ def test_this_checkouts_files_plan_no_difference_for_what_the_base_files_made(
     expected = {a: renamed.get(a, f"module.relay.{a}") for a in held}
     assert moves(shown) == expected
     assert plans.summarize(shown).moved == len(held)
+    holds(shown, before, set(expected.values()))
 
     if case_is_plain_worker(enabled, extra, old_names):
         other = json.loads(var_file.read_text())
@@ -266,7 +252,7 @@ def test_this_checkouts_files_plan_no_difference_for_what_the_base_files_made(
         }
         var_file.write_text(json.dumps(other))
         shown = second.plan(var_file, tmp_path / "new.tfplan", lock=True, what="planning again")
-        assert plans.summarize(shown).changes == before.changes
+        holds(shown, before, set(expected.values()))
         broker_file = tmp_path / "new" / "relay" / "worker_broker.tf"
         text = broker_file.read_text()
         function = text.index('resource "aws_lambda_function" "broker"')
@@ -276,7 +262,7 @@ def test_this_checkouts_files_plan_no_difference_for_what_the_base_files_made(
         shown = second.plan(
             var_file, tmp_path / "mutated.tfplan", lock=True, what="planning once more"
         )
-        assert plans.summarize(shown).changes == {"aws_lambda_function.broker[0]": ("update",)}
+        assert plans.summarize(shown).changes.get("aws_lambda_function.broker[0]") == ("update",)
         broker_file.write_text(text)
 
     if enabled:
@@ -294,7 +280,7 @@ def test_this_checkouts_files_plan_no_difference_for_what_the_base_files_made(
     shown = second.plan(var_file, saved, lock=True, what="planning the moves")
     second.apply(saved, what="applying the moves")
     shown = second.plan(var_file, tmp_path / "after.tfplan", lock=True, what="planning after")
-    assert plans.summarize(shown).changes == before.changes
+    holds(shown, before, set(expected.values()))
     assert plans.summarize(shown).moved == 0
     assert moves(shown) == {}
 

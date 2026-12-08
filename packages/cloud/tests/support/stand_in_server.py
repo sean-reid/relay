@@ -400,6 +400,7 @@ REST_ACTIONS = (
         "",
         "UpdateAlias",
     ),
+    ("s3", "PUT", re.compile(r"^/[^/]+/platform/terraform\.tfstate$"), "", "PutState"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "tagging", "PutBucketTagging"),
     ("s3", "POST", re.compile(r"^/v20180820/tags/"), "", "TagResource"),
