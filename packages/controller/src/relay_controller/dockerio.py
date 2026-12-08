@@ -4,6 +4,7 @@ import hashlib
 import re
 import shlex
 import subprocess
+import time
 from enum import Enum
 from pathlib import Path
 
@@ -14,6 +15,8 @@ COPY = re.compile(r"^\s*COPY\s+(.+)$", re.MULTILINE)
 BUILD_TIMEOUT_SECONDS = 1800
 PROBE_SECONDS = 10
 AVAILABLE_SECONDS = 30
+SETTLE_SECONDS = 2.0
+SETTLE_STEP = 0.2
 UNREACHABLE = re.compile(r"Cannot connect to the Docker daemon|failed to connect to the docker API")
 
 
@@ -73,6 +76,19 @@ def docker(*args: str, check: bool = True, timeout: float | None = 120) -> str:
             daemon=_probed(args),
         )
     return done.stdout
+
+
+def remove(*command: str, interrupted: bool = False) -> None:
+    """Run a removal whose result does not matter, `rm --force ...` or `network rm ...`.
+
+    An interrupt that cut a creation short kills the client but not the daemon, which may still
+    be finishing the object, so after one the removal is repeated until it removes something or
+    SETTLE_SECONDS pass."""
+    deadline = time.monotonic() + SETTLE_SECONDS
+    while not docker(*command, check=False).strip() and interrupted:
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(SETTLE_STEP)
 
 
 def _probed(args: tuple[str, ...]) -> Daemon | None:

@@ -17,6 +17,7 @@ from relay_controller.dockerio import (
     build_image,
     docker,
     image_tag,
+    remove,
 )
 from relay_controller.sandbox_labels import label_options
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
@@ -414,11 +415,16 @@ class DockerSandbox:
             if variable not in env
             for item in ("-u", variable)
         ]
+        created = interrupted = False
         try:
             self._create(name, argv, mounts, env, network, scrub)
+            created = True
             return start(name, timeout_seconds, log, self._max_log)
+        except BaseException as error:
+            interrupted = not created and not isinstance(error, Exception)
+            raise
         finally:
-            docker("rm", "--force", "--volumes", name, check=False)
+            remove("rm", "--force", "--volumes", name, interrupted=interrupted)
 
     def _create(
         self,
