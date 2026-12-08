@@ -15,8 +15,8 @@ import typer
 
 from relay_cloud.github_step import AppOptions
 from relay_cloud.main import run_command, run_module, run_status
-from relay_cloud.standin import StandIn, StoppedForTestError
 from relay_cloud.module_step import ModuleOptions
+from relay_cloud.standin import StandIn, StoppedForTestError
 from relay_cloud.status import StatusOptions
 from relay_cloud.steps import Options
 
