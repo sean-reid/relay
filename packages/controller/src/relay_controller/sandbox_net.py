@@ -143,7 +143,8 @@ def _socket_gateway(
     """A relay on a unix socket in a 0700 directory, and the holder container that serves it
     on loopback at `port`; the sandbox joins the holder's network and mounts nothing."""
     holder = f"relay-hold-{uuid.uuid4().hex[:12]}"
-    created = interrupted = False
+    creating = False
+    failure: BaseException | None = None
     with tempfile.TemporaryDirectory(prefix="relay-sock-") as directory:
         os.chmod(directory, 0o700)
         source = str(Path(directory).resolve())
@@ -157,6 +158,7 @@ def _socket_gateway(
                     )
                 except (relay_pipe.RelayStoppedError, OSError) as error:
                     raise SandboxError(f"the gateway relay did not start: {error}") from error
+                creating = True
                 docker(
                     "create",
                     *("--name", holder, *label_options(labels), "--network", "none"),
@@ -169,7 +171,7 @@ def _socket_gateway(
                     str(port),
                     f"{SOCKET_DIR}/{SOCKET_NAME}",
                 )
-                created = True
+                creating = False
                 docker("start", holder)
                 _ready(holder)
                 yield Gateway(f"container:{holder}", f"http://{LOOPBACK}:{port}")
@@ -178,10 +180,10 @@ def _socket_gateway(
                 except relay_pipe.RelayStoppedError as error:
                     raise SandboxError(str(error)) from error
         except BaseException as error:
-            interrupted = not created and not isinstance(error, Exception)
+            failure = error
             raise
         finally:
-            remove("rm", "--force", "--volumes", holder, interrupted=interrupted)
+            remove("rm", "--force", "--volumes", holder, after=failure, creating=creating)
 
 
 @contextlib.contextmanager
@@ -191,9 +193,10 @@ def _internal_gateway(
     """An internal network plus the forwarder to `port` on the host, removed on exit."""
     tag = uuid.uuid4().hex[:12]
     network, forwarder = f"relay-net-{tag}", f"relay-fwd-{tag}"
-    step = "network"
-    interrupted = ""
+    step = ""
+    failure: BaseException | None = None
     try:
+        step = "network"
         docker("network", "create", "--internal", *label_options(labels), network)
         step = "forwarder"
         docker(
@@ -230,14 +233,14 @@ def _internal_gateway(
             HOST,
             ALIAS,
         )
-        step = "started"
+        step = ""
         docker("network", "connect", "bridge", forwarder)
         docker("start", forwarder)
         _ready(forwarder)
         yield Gateway(network, f"http://{ALIAS}:{port}")
     except BaseException as error:
-        interrupted = "" if isinstance(error, Exception) else step
+        failure = error
         raise
     finally:
-        remove("rm", "--force", "--volumes", forwarder, interrupted=interrupted == "forwarder")
-        remove("network", "rm", network, interrupted=interrupted == "network")
+        remove("rm", "--force", "--volumes", forwarder, after=failure, creating=step == "forwarder")
+        remove("network", "rm", network, after=failure, creating=step == "network")

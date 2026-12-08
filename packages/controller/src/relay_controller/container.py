@@ -5,7 +5,7 @@ import os
 import re
 import tempfile
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -415,16 +415,22 @@ class DockerSandbox:
             if variable not in env
             for item in ("-u", variable)
         ]
-        created = interrupted = False
+        creating = False
+        failure: BaseException | None = None
+
+        def asked() -> None:
+            nonlocal creating
+            creating = True
+
         try:
-            self._create(name, argv, mounts, env, network, scrub)
-            created = True
+            self._create(name, argv, mounts, env, network, scrub, asked)
+            creating = False
             return start(name, timeout_seconds, log, self._max_log)
         except BaseException as error:
-            interrupted = not created and not isinstance(error, Exception)
+            failure = error
             raise
         finally:
-            remove("rm", "--force", "--volumes", name, interrupted=interrupted)
+            remove("rm", "--force", "--volumes", name, after=failure, creating=creating)
 
     def _create(
         self,
@@ -434,6 +440,7 @@ class DockerSandbox:
         env: Mapping[str, str],
         network: str,
         scrub: Sequence[str],
+        asked: Callable[[], None] | None = None,
     ) -> None:
         options = [
             *("--name", name),
@@ -453,6 +460,8 @@ class DockerSandbox:
             file = Path(scratch, "env")
             file.write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
             file.chmod(0o600)
+            if asked is not None:
+                asked()
             docker(
                 "create",
                 *options,
