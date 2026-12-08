@@ -46,8 +46,8 @@ jobs:
         env:
           HEAVY: ${{ steps.paths.outputs.heavy }}
         run: |
-          jobs=5
-          if [ "$HEAVY" != true ]; then jobs=9; fi
+          jobs=7
+          if [ "$HEAVY" != true ]; then jobs=11; fi
           matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"
           test -n "$matrix"
           echo "cloud_matrix=$matrix" >> "$GITHUB_OUTPUT"
