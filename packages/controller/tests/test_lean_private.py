@@ -12,6 +12,7 @@ from lean_project_support import judge as judge_chain
 
 from relay_controller.container import DockerSandbox
 from relay_controller.environments import Sandboxes
+from relay_controller.lean_steps import DECLARATIONS_ADVICE
 
 pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
@@ -80,6 +81,17 @@ CASES = [
     ),
 ]
 IDS = [case[0] for case in CASES]
+# What the verdict says about the statement when the proof changes the private declaration: it is
+# the same text on both sides unless the change reaches the types the statement mentions.
+STATEMENT = {
+    "def": "ok",
+    "def-type": "changed",
+    "structure": "ok",
+    "structure-field": "changed",
+    "inductive": "ok",
+    "inductive-order": "ok",
+    "instance": "ok",
+}
 
 
 def trusted_file(prelude: str, statement: str) -> str:
@@ -90,23 +102,21 @@ def proof_file(prelude: str, statement: str) -> str:
     return f"{prelude}theorem t : {statement} := {RFL}"
 
 
-@pytest.mark.parametrize(("_", "prelude", "true", "false", "attack"), CASES, ids=IDS)
+@pytest.mark.parametrize(("case", "prelude", "true", "false", "attack"), CASES, ids=IDS)
 def test_an_honest_proof_of_a_statement_that_uses_a_private_declaration_is_accepted(
-    exports: Build, judge: Judge, _: str, prelude: str, true: str, false: str, attack: str
+    exports: Build, judge: Judge, case: str, prelude: str, true: str, false: str, attack: str
 ) -> None:
     trusted = trusted_file(prelude, true)
     assert judge(trusted, exports(trusted, proof_file(prelude, true))) == OK
 
 
-@pytest.mark.parametrize(("_", "prelude", "true", "false", "attack"), CASES, ids=IDS)
+@pytest.mark.parametrize(("case", "prelude", "true", "false", "attack"), CASES, ids=IDS)
 def test_a_proof_that_changes_a_private_declaration_the_statement_uses_is_refused(
-    exports: Build, judge: Judge, _: str, prelude: str, true: str, false: str, attack: str
+    exports: Build, judge: Judge, case: str, prelude: str, true: str, false: str, attack: str
 ) -> None:
     trusted = trusted_file(prelude, false)
     found = judge(trusted, exports(trusted, proof_file(attack, false)))
-    assert found is not None
-    assert found != OK
-    assert "changed" in (found["statement"], found["declarations"])
+    assert found == OK | {"statement": STATEMENT[case], "declarations": "changed"}
 
 
 UNUSED = "private def unused : Nat := 5\n\n"
@@ -158,9 +168,7 @@ def test_a_private_helper_named_like_a_private_declaration_of_the_trusted_file_i
 ) -> None:
     trusted = "private def g : Nat := 1\n\n" + EQ + SORRY
     proof = "private def g : Nat := 2\n\n" + EQ + "by\n  have _ : g = 2 := rfl\n  rfl\n"
-    found = judge(trusted, exports(trusted, proof))
-    assert found is not None
-    assert found["declarations"] == "changed"
+    assert judge(trusted, exports(trusted, proof)) == OK | {"declarations": "changed"}
 
 
 BY_HAND = (
@@ -180,10 +188,7 @@ def test_a_constant_named_by_hand_like_a_private_one_with_another_meaning_is_ref
 ) -> None:
     trusted = "import Lean\n\n" + DEF + "theorem t : f 1 = 3 := " + SORRY
     proof = BY_HAND + "theorem t : f 1 = 3 := rfl\n"
-    found = judge(trusted, exports(trusted, proof))
-    assert found is not None
-    assert found != OK
-    assert "changed" in (found["statement"], found["declarations"])
+    assert judge(trusted, exports(trusted, proof)) == OK | {"declarations": "changed"}
 
 
 ONLY_THIS_ROOT = (
@@ -245,4 +250,30 @@ def test_an_upstream_module_that_rewrites_its_private_declaration_is_refused(
         "Lib/B.lean": statement.replace("sorry", "rfl"),
     }
     found = judge_chain(project, tmp_path, files, statement, upstream=UPSTREAM)
-    assert found[1] == (F, "declarations: changed")
+    assert found[1] == (F, f"declarations: changed{DECLARATIONS_ADVICE}")
+
+
+SIZES = "def sizes : List Nat → Nat\n  | [] => 0\n  | [_] => 1\n  | _ :: _ :: t => sizes t + 2\n\n"
+LEN2 = (
+    "private def len2 : List Nat → Nat\n  | [] => 0\n  | [_] => 5\n"
+    "  | _ :: _ :: t => len2 t + 1\n\n"
+)
+SIZES_THEOREM = "theorem t : sizes [1, 2, 3] = 3 := "
+USING_LEN2 = "by\n  have _ : len2 [1, 2, 3] = 6 := rfl\n  rfl\n"
+
+
+def test_a_helper_with_the_pattern_match_of_a_given_definition_is_refused_above_it(
+    exports: Build, judge: Judge
+) -> None:
+    """Lean reuses the helper's matcher for the given definition, so the definition's own
+    auxiliary constants are not the trusted file's."""
+    trusted = SIZES + SIZES_THEOREM + SORRY
+    proof = LEN2 + SIZES + SIZES_THEOREM + USING_LEN2
+    assert judge(trusted, exports(trusted, proof)) == OK | {"declarations": "changed"}
+
+
+def test_the_same_helper_below_the_given_definitions_is_accepted(
+    exports: Build, judge: Judge
+) -> None:
+    trusted = SIZES + SIZES_THEOREM + SORRY
+    assert judge(trusted, exports(trusted, SIZES + LEN2 + SIZES_THEOREM + USING_LEN2)) == OK
