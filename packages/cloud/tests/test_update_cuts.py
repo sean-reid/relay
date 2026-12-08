@@ -24,17 +24,22 @@ def installed(older: Installed) -> Installed:
 
 def test_a_run_cut_after_each_step_is_finished_by_the_next(installed: Installed) -> None:
     moto = installed.moto
-    old = dict.fromkeys(ORDER, False)
-    steps = ("infra", "broker", "worker", "api")
-    for done_steps, step in enumerate(steps):
+    steps = {
+        "infra": (False, False, False, False),
+        "broker": (True, False, False, False),
+        "worker": (True, True, True, False),
+        "api": (True, True, True, True),
+    }
+    for index, (step, moved) in enumerate(steps.items()):
         cut = update(installed, stop=step)
         assert cut.code == 3, (step, cut.output[-3000:])
-        moved = dict(zip(ORDER, [done_steps >= n for n in (1, 1, 1, 3)], strict=True))
-        settled(installed, old | moved)
-        assert (index_page(moto) != STALE_PAGE) is (done_steps >= 3), step
-        assert (release_parameter(moto) == installed.head) is (done_steps >= 2), step
-        assert (settings_file(moto)["worker_release"] == installed.head) is False, step
+        settled(installed, dict(zip(ORDER, moved, strict=True)))
+        assert (release_parameter(moto) == installed.head) is (index >= 2), step
+        assert index_page(moto) == STALE_PAGE, step
+        assert settings_file(moto)["worker_release"] == installed.base, step
         assert lifecycle_topic(moto) != "arn:aws:sns:drifted", step
     done = update(installed)
     assert done.code == 0, done.output[-3000:]
-    assert "Nothing to change" in done.output
+    settled(installed, dict.fromkeys(ORDER, True))
+    assert index_page(moto) != STALE_PAGE
+    assert settings_file(moto)["worker_release"] == installed.head
