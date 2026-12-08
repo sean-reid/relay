@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ from relay_cloud import (
     checkout,
     envfile,
     existing,
+    github_step,
     identity,
     login,
     plans,
@@ -48,6 +49,7 @@ class Options:
     month_limit_usd: str | None = None
     provider_key_env: str | None = None
     replace_provider_key: bool = False
+    app: github_step.AppOptions = field(default_factory=github_step.AppOptions)
 
 
 def _region(options: Options, environ: Mapping[str, str]) -> str:
@@ -190,7 +192,14 @@ def _save_env(run: Run, outputs: Mapping[str, Any], *, missing_note: bool = Fals
     return path
 
 
-def _finish(run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic: bool) -> None:
+def _finish(
+    run: Run,
+    outputs: Mapping[str, Any],
+    *,
+    new_login: bool,
+    new_topic: bool,
+    app: github_step.Step,
+) -> None:
     say("")
     say(f"Dashboard: {outputs['dashboard_url']['value']}")
     if new_login:
@@ -199,7 +208,21 @@ def _finish(run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic:
         say(f"Sign in as {run.email}.")
     if new_topic:
         say(f"Confirm the subscription emails AWS sent to {run.email} to receive notices.")
-    say("Not set up yet: the GitHub App. Until it is, a run has no way to publish to GitHub.")
+    for line in github_step.closing(app):
+        say(line)
+
+
+def _stopped(
+    run: Run, outputs: Mapping[str, Any], app: github_step.Step, *, closed: bool = False
+) -> None:
+    """A signal in the App step: the closing lines still print, the wait for the worker is
+    skipped, and the signal ends the run."""
+    if not closed:
+        _finish(run, outputs, new_login=False, new_topic=False, app=app)
+    say("I skipped the wait for the worker's first beat, because you stopped me.")
+    worker_step.say_state(run, outputs)
+    assert app.stop is not None
+    raise app.stop
 
 
 def _env_line(run: Run, extra: Any) -> str | None:
@@ -237,6 +260,9 @@ def up(
     environ: Mapping[str, str] | None = None,
     base: Path | None = None,
 ) -> int:
+    options = replace(
+        options, app=github_step.check(options.app, interactive=prompts.interactive())
+    )
     if environ is None:
         environ = dict(os.environ)
         if options.provider_key_env:
@@ -353,7 +379,14 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
         )
         worker_step.say_kept(chosen)
-        return 0 if worker_step.wait_for_beat(run, extra.outputs) else 130
+        app = github_step.run_step(run, options.app)
+        if app.stop is not None:
+            _stopped(run, extra.outputs, app)
+        say("")
+        for line in github_step.closing(app):
+            say(line)
+        waited = worker_step.wait_for_beat(run, extra.outputs)
+        return 130 if not waited else 1 if app.failed else 0
     say(
         screen.render(
             screen.Facts(
@@ -379,6 +412,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                     chosen.worker, chosen.kept, chosen.head, mode, chosen.quota, chosen.in_use
                 ),
                 republish=api_stale,
+                app_lines=github_step.screen_lines(connection.client("ssm"), options.app),
             )
         )
     )
@@ -406,7 +440,12 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
-    _finish(run, outputs, new_login=new_login, new_topic=bool(platform_plan.emails()))
+    app = github_step.run_step(run, options.app)
+    _finish(run, outputs, new_login=new_login, new_topic=bool(platform_plan.emails()), app=app)
+    if app.stop is not None:
+        if unpublished is not None:
+            say(str(unpublished))
+        _stopped(run, outputs, app, closed=True)
     try:
         waited = worker_step.wait_for_beat(run, outputs)
     except CloudError:
@@ -415,4 +454,4 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         raise
     if unpublished is not None:
         raise unpublished
-    return 0 if waited else 130
+    return 130 if not waited else 1 if app.failed else 0

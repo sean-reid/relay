@@ -181,6 +181,25 @@ def test_a_key_that_cannot_be_read_is_a_refusal(world: World) -> None:
     assert world.github.requests == []
 
 
+def test_parameters_that_do_not_exist_are_the_refusal_no_app_and_cost_no_slot(
+    world: World,
+) -> None:
+    run = world.publishing()
+    world.ssm.missing.update({"/relay/secrets/github-app-id", "/relay/secrets/github-app-key"})
+    assert world.ask(run.run_id) == {"refused": "no_app"}
+    assert world.github.requests == []
+    counters = BrokerCounters(world.records).read(run.run_id)
+    assert (counters.run_at, counters.stamps) == (0, ())
+
+
+@pytest.mark.parametrize("gone", ["/relay/secrets/github-app-id", "/relay/secrets/github-app-key"])
+def test_a_half_stored_pair_is_key_unreadable_and_not_no_app(world: World, gone: str) -> None:
+    run = world.publishing()
+    world.ssm.missing.add(gone)
+    assert world.ask(run.run_id) == {"refused": "key_unreadable"}
+    assert world.github.requests == []
+
+
 def test_a_repository_without_the_app_is_a_refusal_with_no_token(world: World) -> None:
     run = world.publishing()
     world.github.installed.discard(world.repository)

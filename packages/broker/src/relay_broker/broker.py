@@ -18,6 +18,7 @@ from relay_broker.decide import (
     decide,
 )
 from relay_broker.sources import (
+    AppNotSetUpError,
     Key,
     KeySource,
     KeyUnreadableError,
@@ -28,8 +29,8 @@ from relay_broker.sources import (
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
-from relay_publish.appconfig import NO_KEY, AppConfig
-from relay_publish.tokens import CredentialsRejectedError, InstallationTokens
+from relay_publish.appconfig import NO_KEY, AppConfig, CredentialsRejectedError
+from relay_publish.tokens import InstallationTokens
 from relay_publish.transport import ApiError
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_broker import HOURLY, BrokerCounters, Counters, Slot
@@ -153,12 +154,20 @@ class Broker:
     def _issue(self, run_id: str, repository: str) -> dict[str, str]:
         try:
             key = self._keys.get()
+        except AppNotSetUpError:
+            return self._refuse(run_id, repository, Refusal.NO_APP)
         except KeyUnreadableError:
             return self._refuse(run_id, repository, Refusal.KEY_UNREADABLE)
         try:
             token, expires_at = self._mint(key, repository)
         except CredentialsRejectedError as error:
-            if not self._keys.refresh():
+            try:
+                changed = self._keys.refresh()
+            except AppNotSetUpError:
+                return self._refuse(run_id, repository, Refusal.NO_APP)
+            except KeyUnreadableError:
+                return self._refuse(run_id, repository, Refusal.KEY_UNREADABLE)
+            if not changed:
                 return self._refuse(run_id, repository, Refusal.MINT_FAILED, error)
             try:
                 token, expires_at = self._mint(self._keys.get(), repository)

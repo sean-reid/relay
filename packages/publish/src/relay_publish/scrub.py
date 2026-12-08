@@ -29,6 +29,15 @@ _PATH = re.compile(
 _TWICE = re.compile(r"\b(" + "|".join(_NOUNS) + r")(?:\s*(?:and\s+|,\s*)?\1)+")
 
 
+KEPT_NAMES = (
+    "/relay/secrets/github-app-id",
+    "/relay/secrets/github-app-key",
+    "/relay/config/broker_repositories",
+)
+_KEPT = re.compile("|".join(re.escape(name) for name in KEPT_NAMES))
+_HELD = re.compile("\x00([0-9]+)\x00")
+
+
 def without_credentials(text: str, owner: bool = False) -> str:
     """`text` with each URL credential, token and secret query value removed or marked.
 
@@ -54,6 +63,10 @@ def sentence(error: Exception, hidden: tuple[tuple[str, str], ...] = ()) -> str:
     Each `hidden` pair is a string to remove and the noun that stands in for it.
     """
     text = " ".join(str(error).split())
+    text = text.replace("\x00", "")
+    names = _KEPT.findall(text)
+    parts = iter(range(len(names)))
+    text = _KEPT.sub(lambda _: f"\x00{next(parts)}\x00", text)
     for secret, noun in sorted(hidden, key=lambda pair: -len(pair[0])):
         if secret:
             text = text.replace(secret, noun)
@@ -61,6 +74,7 @@ def sentence(error: Exception, hidden: tuple[tuple[str, str], ...] = ()) -> str:
     text = without_credentials(text)
     text = _PATH.sub(PATH_NOUN, _QUOTED.sub(PATH_NOUN, text))
     text = _TWICE.sub(r"\1", _COMMIT.sub(r"\1", text))
+    text = _HELD.sub(lambda match: names[int(match.group(1))], text)
     if len(text) > MAX_SENTENCE:
         text = text[:MAX_SENTENCE].rsplit(" ", 1)[0].rstrip(".,;:")
     text = text[:1].upper() + text[1:]

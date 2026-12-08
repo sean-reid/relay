@@ -28,6 +28,7 @@ class Refusal(StrEnum):
     HOURLY_LIMIT = "hourly_limit"
     STORE_UNREADABLE = "store_unreadable"
     KEY_UNREADABLE = "key_unreadable"
+    NO_APP = "no_app"
     MINT_FAILED = "mint_failed"
     INTERNAL_ERROR = "internal_error"
 

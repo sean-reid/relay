@@ -154,7 +154,15 @@ def test_errors_suspect_refusals_and_a_busy_hour_alarm_the_owner() -> None:
         "bad_request",
     }
     assert 'refused\\"' in suspect
-    for ordinary in ("run_limit", "hourly_limit", "stale_request", "no_request", "wrong_state"):
+    assert "key_unreadable" in suspect
+    for ordinary in (
+        "run_limit",
+        "hourly_limit",
+        "stale_request",
+        "no_request",
+        "wrong_state",
+        "no_app",
+    ):
         assert ordinary not in suspect
     allowed = block("resource", "aws_cloudwatch_log_metric_filter", "broker_issued")
     assert r'pattern        = "{ $.decision = \"allowed\" }"' in allowed

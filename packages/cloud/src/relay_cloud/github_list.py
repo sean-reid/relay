@@ -73,7 +73,7 @@ def add(ssm: Any, seen: Listed, names: list[str]) -> Listed:
     now = read(ssm)
     if now is None or (now.value, now.version) != (seen.value, seen.version):
         raise CloudError(
-            f"{PARAMETER} changed while you were choosing, so I wrote nothing. Run {AGAIN} again."
+            f"{PARAMETER} changed while you were choosing, so I wrote nothing. Run `{AGAIN}` again."
         )
     try:
         ssm.put_parameter(Name=PARAMETER, Value=value, Type="String", Overwrite=True)

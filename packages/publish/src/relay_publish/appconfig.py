@@ -29,6 +29,11 @@ JWT_BACKDATE_SECONDS = 60
 JWT_LIFETIME_SECONDS = 540
 
 
+class CredentialsRejectedError(PublishError):
+    """GitHub answered 401, or the key cannot be used to sign at all: the held id and key are not
+    ones that can work."""
+
+
 @dataclass(frozen=True)
 class AppConfig:
     """The App's settings. With a `function`, tokens come from it and no key or id is held."""
@@ -110,11 +115,11 @@ def app_jwt(app_id: str, pem: bytes, now: float | None = None) -> str:
     try:
         key = load_pem_private_key(pem, password=None)
     except (ValueError, TypeError):
-        raise PublishError(
+        raise CredentialsRejectedError(
             f"{KEY_FILE_VARIABLE} does not hold an unencrypted PEM private key"
         ) from None
     if not isinstance(key, rsa.RSAPrivateKey):
-        raise PublishError(f"{KEY_FILE_VARIABLE} does not hold an RSA private key")
+        raise CredentialsRejectedError(f"{KEY_FILE_VARIABLE} does not hold an RSA private key")
     issued = int(time.time() if now is None else now)
     claims = {
         "iat": issued - JWT_BACKDATE_SECONDS,

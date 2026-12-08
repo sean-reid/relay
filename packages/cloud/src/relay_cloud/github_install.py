@@ -90,11 +90,12 @@ def _listed(
     if listed is None:
         say(
             "relay's list of allowed repositories does not exist yet, because the worker is not "
-            f"set up. Set the worker up, then run {AGAIN} again to choose the repositories."
+            f"set up. Set the worker up, then run `{AGAIN}` again to choose the repositories."
         )
         return Outcome("not_listed", name, accounts, (), tuple(installed), changed=changed)
     candidates = [repo for repo in installed if repo not in listed.entries]
-    if candidates:
+    nothing_usable = len(candidates) == len(installed)
+    if candidates and (changed or request.allow is not None or nothing_usable):
         picked = github_list.choose(candidates, request, tools, everything=everything)
         if picked:
             listed = github_list.add(ssm, listed, picked)
@@ -107,10 +108,13 @@ def _listed(
     else:
         say(
             "relay can't open pull requests anywhere yet: none of the repositories the App is "
-            f"installed on are in relay's list. Run {AGAIN} again to add them."
+            f"installed on are in relay's list. Run `{AGAIN}` again to add them."
         )
     if unlisted and usable:
-        say(f"Installed but not in relay's list, so not used: {', '.join(unlisted)}.")
+        say(
+            f"Installed but not in relay's list, so not used: {', '.join(unlisted)}. "
+            f"To allow one, run `{AGAIN} --github-allow OWNER/NAME`."
+        )
     if missing:
         say(f"Not usable yet: {', '.join(missing)}.")
     return Outcome(
@@ -128,7 +132,7 @@ def _wait(client: AsApp, tools: Tools, slug: str) -> list[Installation]:
     if not tools.open(url):
         say(f"Open this address in a browser: {url}")
     say(f"Waiting up to {span(tools.install_seconds)}. Press Ctrl-C to skip the wait.")
-    say(f"You can install it later at {url} and run {AGAIN} again.")
+    say(f"You can install it later at {url} and run `{AGAIN}` again.")
     deadline = clock() + tools.install_seconds
     try:
         while clock() < deadline:

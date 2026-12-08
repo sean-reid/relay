@@ -92,6 +92,7 @@ def make_sandbox(home: Path, endpoint: str) -> Sandbox:
         "RELAY_TEST_GITHUB": shared_github().endpoint,
         "RELAY_TEST_KEY_ENV": "RELAY_TEST_PROVIDER_KEY",
         "RELAY_TEST_PROVIDER_KEY": PROVIDER_KEY,
+        "RELAY_TEST_GITHUB_APP": "skip",
     }
     sandbox = Sandbox(home, endpoint, env)
     sandbox.use_keys("testing", "testing")

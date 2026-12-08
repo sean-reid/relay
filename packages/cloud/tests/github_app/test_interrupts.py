@@ -116,7 +116,7 @@ def test_a_signal_during_the_pair_finishes_the_pair_and_says_it_is_saved(
     assert now != before
     err = capsys.readouterr().err
     assert "Stopped. The App's id and key are saved." in err
-    assert "relay-cloud up again to finish" in err
+    assert "relay-cloud up` again to finish" in err
     assert "before I could save" not in err
 
 
@@ -316,7 +316,7 @@ def test_a_failure_after_the_save_says_the_details_are_saved(
             tools_for(host, browser, terminal),
         )
     assert str(raised.value).startswith("The App's id and key are saved. ")
-    assert str(raised.value).endswith("Run relay-cloud up again to finish.")
+    assert str(raised.value).endswith("Run `uv run relay-cloud up` again to finish.")
     assert stored(ssm) is not None
 
 

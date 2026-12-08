@@ -84,7 +84,7 @@ def set_up(ssm: Any, request: Request | None = None, tools: Tools | None = None)
     if choice == "skip":
         say(
             "Skipped the GitHub App. relay can't open pull requests until it is set up. "
-            f"Run {AGAIN} again whenever you want to."
+            f"Run `{AGAIN}` again whenever you want to."
         )
         return Outcome("skipped")
     if choice == "existing":
@@ -110,10 +110,10 @@ def _finish(
         return finish(ssm, key, request, tools, changed=changed, slug=slug)
     except CloudError as error:
         raise CloudError(
-            f"The App's id and key are saved. {error} Run {AGAIN} again to finish."
+            f"The App's id and key are saved. {error} Run `{AGAIN}` again to finish."
         ) from None
     except (KeyboardInterrupt, Terminated):
-        warn(f"Stopped. The App's id and key are saved. Run {AGAIN} again to finish.")
+        warn(f"Stopped. The App's id and key are saved. Run `{AGAIN}` again to finish.")
         raise
 
 
@@ -145,7 +145,7 @@ def _skew_outcome(tools: Tools, saved: bool = False) -> Outcome | None:
     say(
         f"GitHub refused the App's key, and this computer's clock is {abs(offset) / 60:.0f} "
         f"minutes {'ahead of' if offset > 0 else 'behind'} GitHub's. A wrong clock makes GitHub "
-        f"refuse a good key. Fix the clock and run {AGAIN} again. "
+        f"refuse a good key. Fix the clock and run `{AGAIN}` again. "
         + ("The details are saved." if saved else "I changed nothing.")
     )
     return Outcome("clock_skewed")
@@ -175,7 +175,7 @@ def _replace(request: Request, tools: Tools, reason: str) -> bool:
     if request.replace:
         return True
     if not prompts.interactive():
-        say(f"Run {AGAIN} in a terminal to replace it.")
+        say(f"Run `{AGAIN}` in a terminal to replace it.")
         return False
     answer = tools.read("Replace it with a new App or another one? Type yes to replace it: ")
     if answer.strip() == "yes":
@@ -188,6 +188,7 @@ def _choice(request: Request, tools: Tools) -> str:
     if request.choice is not None:
         return KINDS[request.choice]
     if not prompts.interactive():
+        say("There is no terminal to ask in, so I am skipping the GitHub App.")
         return "skip"
     say("")
     say("relay opens pull requests as a GitHub App that you own.")
@@ -254,7 +255,7 @@ def _may_exist(tools: Tools, organization: str | None, how: str) -> str:
     return (
         f"{how} If you clicked Create GitHub App on GitHub, the App exists but relay has no key "
         f"for it. Open {_settings(tools, organization)} and delete it there. "
-        f"Then run {AGAIN} again."
+        f"Then run `{AGAIN}` again."
     )
 
 
@@ -318,7 +319,7 @@ def _lost(tools: Tools, created: Created, organization: str | None, why: str) ->
     )
     warn(
         f"Open {_settings(tools, organization, created.slug)} to delete the App or make "
-        f"a new private key. Then run {AGAIN} again and choose 'Use an App I already have'."
+        f"a new private key. Then run `{AGAIN}` again and choose 'Use an App I already have'."
     )
 
 
@@ -362,7 +363,7 @@ def _save(
                 f"GitHub does not accept the new App's key ({problem}) so I kept the App you "
                 f"had, unchanged. The new App '{created.name}' exists on GitHub and relay did "
                 f"not keep its key. Open {_settings(tools, organization, created.slug)} to "
-                f"delete it. Then run {AGAIN} again."
+                f"delete it. Then run `{AGAIN}` again."
             )
             return Outcome("unchecked" if isinstance(problem, UnavailableError) else "key_rejected")
         hold = signals.Held()
@@ -382,41 +383,41 @@ def _save(
             )
             said = f"{failure} {state}"
             if created is None:
-                warn(f"{said} Run {AGAIN} again.")
+                warn(f"{said} Run `{AGAIN}` again.")
                 hold.reraise()
-                raise CloudError(f"{said} Run {AGAIN} again.")
+                raise CloudError(f"{said} Run `{AGAIN}` again.")
             _lost(tools, created, organization, said + (" I was stopped." if hold.signum else ""))
             hold.reraise()
             return Outcome("key_lost", created.name)
         say("Saved the App's id and private key in your AWS account.")
         if hold.signum is not None:
-            warn(f"Stopped. The App's id and key are saved. Run {AGAIN} again to finish.")
+            warn(f"Stopped. The App's id and key are saved. Run `{AGAIN}` again to finish.")
             hold.reraise()
         try:
             held = github_params.read(ssm).key
         except CloudError:
             warn(
                 "The App's id and key are saved, but I couldn't read them back to check. "
-                f"Run {AGAIN} again."
+                f"Run `{AGAIN}` again."
             )
             return Outcome("unchecked")
         if held != key:
             warn(
                 "I saved the App's details but Parameter Store does not return what I wrote. "
-                f"Run {AGAIN} again and choose 'Use an App I already have'."
+                f"Run `{AGAIN}` again and choose 'Use an App I already have'."
             )
             return Outcome("key_lost", "" if created is None else created.name)
         if problem is not None:
             warn(
                 f"The App's id and key are saved, but GitHub has not accepted them yet ({problem}). "
-                f"Run {AGAIN} again to check."
+                f"Run `{AGAIN}` again to check."
             )
             return Outcome("unchecked")
         return None
     except (KeyboardInterrupt, Terminated) as stop:
         if not getattr(stop, "reported", False):
             if wrote:
-                warn(f"Stopped. The App's id and key are saved. Run {AGAIN} again to finish.")
+                warn(f"Stopped. The App's id and key are saved. Run `{AGAIN}` again to finish.")
             elif created is not None:
                 _lost(tools, created, organization, "I was stopped before I saved anything.")
             else:
@@ -434,14 +435,19 @@ def _existing(request: Request, tools: Tools) -> tuple[AppKey, AppInfo]:
         given=request.app_id,
         read=tools.read,
     )
-    if request.key_file is not None:
-        path = request.key_file
-    else:
-        if not prompts.interactive():
-            raise CloudError("I need --github-app-key-file, or run me in a terminal.")
-        path = Path(tools.read("Path to the App's private key file (.pem): ").strip()).expanduser()
     try:
-        pem = read_key(path)
+        if request.key_pem is not None:
+            pem = request.key_pem
+        else:
+            if request.key_file is not None:
+                path = request.key_file
+            elif prompts.interactive():
+                path = Path(
+                    tools.read("Path to the App's private key file (.pem): ").strip()
+                ).expanduser()
+            else:
+                raise CloudError("I need --github-app-key-file, or run me in a terminal.")
+            pem = read_key(path)
         app_jwt(app_id, pem)
     except PublishError as error:
         raise CloudError(f"I can't use that key file: {error}") from None

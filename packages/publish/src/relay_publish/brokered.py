@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from relay_publish.publish import PublishError
+from relay_publish.publish import PublishError, RefusedError
 from relay_publish.tokens import REFRESH_MARGIN_SECONDS, _expiry
 from relay_store.clients import lambda_client
 
@@ -56,6 +56,18 @@ def lambda_invoker(function: str) -> Invoke:
         return reply
 
     return invoke
+
+
+COMMAND = "uv run relay-cloud up"
+NO_APP = (
+    f"No GitHub App is set up, so this run can't be published. Run `{COMMAND}` to set one up, "
+    "or store its id and key in /relay/secrets/github-app-id and /relay/secrets/github-app-key. "
+    "Publishing is tried again every hour by itself; Try again does it now."
+)
+NOT_LISTED = (
+    "Publishing to {repository} is not allowed yet. "
+    f"Run `{COMMAND} --github-allow` with its name, or add it to /relay/config/broker_repositories."
+)
 
 
 def _reason(raw: object) -> str:
@@ -106,7 +118,12 @@ class BrokeredTokens:
     def _fetch(self) -> _Held:
         reply = self._invoke(self._run_id)
         if "refused" in reply:
-            raise PublishError(f"the token function refused a token ({_reason(reply['refused'])})")
+            reason = _reason(reply["refused"])
+            if reason == "no_app":
+                raise RefusedError(NO_APP)
+            if reason == "repository_not_listed":
+                raise PublishError(NOT_LISTED.format(repository=self._repository))
+            raise PublishError(f"the token function refused a token ({reason})")
         token, repository = reply.get("token"), reply.get("repository")
         expires_at = _expiry(reply.get("expires_at"))
         if not isinstance(token, str) or not token or not expires_at:

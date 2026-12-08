@@ -89,6 +89,7 @@ class Facts:
     finish: list[str] = field(default_factory=list)
     worker: WorkerFacts | None = None
     republish: bool = False
+    app_lines: list[str] = field(default_factory=list)
 
 
 def _count(number: int, noun: str) -> str:
@@ -201,6 +202,7 @@ def render(facts: Facts) -> str:
         lines.append(f"  Login: create the user {facts.email}.")
     if facts.env_line:
         lines.append(f"  {facts.env_line}")
+    lines += facts.app_lines
     lines += ["", "Cost:"]
     lines += [
         f"  {line}"

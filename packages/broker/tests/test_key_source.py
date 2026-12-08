@@ -137,3 +137,67 @@ def test_a_401_reads_the_pair_once_more_and_no_further(ssm_server: Ssm, github: 
     for _ in range(3):
         assert broker._issue("run-a", "OWNER/REPO") == {"refused": "mint_failed"}
     assert ssm_server.reads_of(KEY) == 4
+
+
+def test_both_parameters_missing_means_no_app_is_set_up(ssm_server: Ssm) -> None:
+    from relay_broker.sources import AppNotSetUpError
+
+    ssm_server.missing.update({KEY, IDENTIFIER})
+    with pytest.raises(AppNotSetUpError):
+        KeySource(ssm_server.client(), KEY, IDENTIFIER).get()
+
+
+@pytest.mark.parametrize("missing", [KEY, IDENTIFIER])
+def test_one_parameter_missing_is_half_stored_and_not_no_app(ssm_server: Ssm, missing: str) -> None:
+    from relay_broker.sources import AppNotSetUpError, HalfStoredError
+
+    ssm_server.missing.add(missing)
+    with pytest.raises(HalfStoredError) as raised:
+        KeySource(ssm_server.client(), KEY, IDENTIFIER).get()
+    assert not isinstance(raised.value, AppNotSetUpError)
+
+
+def test_a_pair_that_vanishes_before_the_second_read_is_no_app_or_half_stored(
+    ssm_server: Ssm, github: Any
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from relay_broker.sources import AppNotSetUpError, HalfStoredError
+
+    broker = _broker(ssm_server, github)
+    assert "token" in broker._issue("run-a", "OWNER/REPO")
+    github.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ssm_server.missing.add(IDENTIFIER)
+    assert broker._issue("run-a", "OWNER/REPO") == {"refused": "key_unreadable"}
+    ssm_server.missing.add(KEY)
+    assert broker._issue("run-a", "OWNER/REPO") == {"refused": "no_app"}
+    with pytest.raises(AppNotSetUpError):
+        broker._keys.refresh()
+    ssm_server.missing.discard(KEY)
+    with pytest.raises(HalfStoredError):
+        broker._keys.refresh()
+
+
+def test_an_unreadable_parameter_is_not_the_same_as_no_app(ssm_server: Ssm) -> None:
+    from relay_broker.sources import AppNotSetUpError
+
+    ssm_server.failing.add(KEY)
+    with pytest.raises(KeyUnreadableError) as raised:
+        KeySource(ssm_server.client(), KEY, IDENTIFIER).get()
+    assert not isinstance(raised.value, AppNotSetUpError)
+
+
+def test_a_held_key_that_cannot_be_parsed_is_read_again_once_per_request(
+    ssm_server: Ssm, github: Any
+) -> None:
+    from fake_github import private_pem
+
+    good = ssm_server.values[KEY]
+    ssm_server.values[KEY] = "not a key"
+    broker = _broker(ssm_server, github)
+    assert broker._issue("run-a", "OWNER/REPO") == {"refused": "mint_failed"}
+    assert ssm_server.reads_of(KEY) == 2
+    ssm_server.values[KEY] = good
+    assert "token" in broker._issue("run-a", "OWNER/REPO")
+    assert ssm_server.reads_of(KEY) == 3
+    assert private_pem(github.key).decode() == good
