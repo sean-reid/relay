@@ -19,7 +19,7 @@ from relay_domain.states import AttemptState, FailureCategory, RunState
 from relay_store.local import LocalStore
 from repo_fixture import Repo
 
-pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image, pytest.mark.lean_mathlib]
 
 
 class Recording(ScriptedWorker):

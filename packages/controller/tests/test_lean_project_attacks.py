@@ -242,6 +242,7 @@ def driver_status(sandbox: DockerSandbox, tmp_path: Path, module: str, name: str
     return finished.status
 
 
+@pytest.mark.lean_mathlib
 def test_the_driver_refuses_a_project_module_named_under_a_library_root_instead_of_shadowing_it(
     sandbox: DockerSandbox, tmp_path: Path
 ) -> None:
@@ -250,6 +251,7 @@ def test_the_driver_refuses_a_project_module_named_under_a_library_root_instead_
     assert driver_status(sandbox, tmp_path, "Init.Extra", "init") == 3
 
 
+@pytest.mark.lean_mathlib
 def test_the_library_roots_the_driver_reads_hold_every_root_the_domain_lists(
     sandbox: DockerSandbox, tmp_path: Path
 ) -> None:
