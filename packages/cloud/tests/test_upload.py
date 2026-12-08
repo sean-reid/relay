@@ -117,7 +117,7 @@ def test_a_line_that_keeps_dropping_ends_in_a_plain_message_and_the_next_run_wor
         artifacts.upload(s3, BUCKET, package, ACCOUNT)
     assert str(error.value) == (
         f"I couldn't upload the API package to {BUCKET} (the connection kept dropping). No "
-        "function was changed. Run me again; an upload that stopped halfway is started over."
+        "function got new code. Run me again; an upload that stopped halfway is started over."
     )
     assert moto.client("s3").list_multipart_uploads(Bucket=BUCKET).get("Uploads", []) == []
     moto.undrop("s3:UploadPart")
@@ -158,9 +158,11 @@ def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_chan
         """A real SIGINT to the main thread, as the terminal sends, which wakes its wait."""
         signal.pthread_kill(main, signal.SIGINT)
 
+    handler = signal.getsignal(signal.SIGINT)
     moto.hold("s3:UploadPart")
     timers = [
         threading.Timer(1.5, press),
+        threading.Timer(2.0, press),
         threading.Timer(3.0, lambda: moto.release("s3:UploadPart")),
     ]
     for timer in timers:
@@ -175,7 +177,9 @@ def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_chan
     assert heard, "the line was never said"
     assert heard[0] < 2.5, heard
     out = capsys.readouterr().out
-    assert "Stopping the upload of the API package. No function was changed." in out
+    assert "Stopping the upload of the API package, which can take a minute." in out
+    assert out.count("Stopping the upload") == 1
+    assert signal.getsignal(signal.SIGINT) is handler
     assert moto.client("s3").list_multipart_uploads(Bucket=BUCKET).get("Uploads", []) == []
 
 
@@ -294,7 +298,12 @@ def survey_of(*pairs: tuple[str, str, bool]) -> Any:
     return SimpleNamespace(functions=items)
 
 
-def run_upload(monkeypatch: pytest.MonkeyPatch, before: Any, plan: Plan) -> list[str]:
+def run_upload(
+    monkeypatch: pytest.MonkeyPatch,
+    before: Any,
+    plan: Plan,
+    uploads: dict[str, tuple[str, str]] | None = None,
+) -> list[str]:
     sent: list[str] = []
 
     def fake(s3: Any, bucket: str, package: Path, account: str, *, name: str) -> tuple[str, str]:
@@ -305,7 +314,7 @@ def run_upload(monkeypatch: pytest.MonkeyPatch, before: Any, plan: Plan) -> list
     connection = SimpleNamespace(client=lambda *a, **k: object())
     run = SimpleNamespace(connection=connection, bucket="b", account="1")
     paths = {API: Path("a"), BROKER: Path("b")}
-    update._upload(run, paths, before, plan)  # type: ignore[arg-type]
+    update._upload(run, paths, before, plan, uploads or {})  # type: ignore[arg-type]
     return sent
 
 
@@ -325,6 +334,9 @@ def test_one_upload_serves_the_three_functions_that_share_a_package_and_only_nee
     assert run_upload(monkeypatch, nothing, Plan({}, {})) == []
     plan = Plan({"aws_x.y": ("update",)}, {"aws_x.y": "aws_x"}, {}, {})
     assert sorted(run_upload(monkeypatch, nothing, plan)) == ["relay-api", "relay-broker"]
+    there = {API: ("artifacts/relay-api.zip", "1")}
+    behind = survey_of(("broker", BROKER, False), ("api", API, False))
+    assert run_upload(monkeypatch, behind, Plan({}, {}), there) == ["relay-broker"]
 
 
 def test_an_exact_multiple_of_the_part_size_goes_up_whole(
@@ -358,7 +370,7 @@ def test_a_read_error_after_the_hash_ends_in_a_plain_message_and_leaves_no_objec
             artifacts.upload(s3, BUCKET, package, ACCOUNT)
     finally:
         package.chmod(0o600)
-    assert "(the package file could not be read). No function was changed." in str(error.value)
+    assert "(the package file could not be read). No function got new code." in str(error.value)
     assert moto.client("s3").list_objects_v2(Bucket=BUCKET).get("Contents", []) == []
     assert moto.client("s3").list_multipart_uploads(Bucket=BUCKET).get("Uploads", []) == []
 
@@ -400,19 +412,10 @@ def test_a_bad_object_with_the_right_key_is_replaced_and_a_matching_one_is_kept(
     healed = artifacts.upload(s3, BUCKET, package, ACCOUNT)[1]
     assert healed not in (wrong_size, made, other_hash)
     assert artifacts.upload(s3, BUCKET, package, ACCOUNT)[1] == healed
-    plain = direct.put_object(Bucket=BUCKET, Key=key, Body=package.read_bytes())["VersionId"]
-    assert artifacts.upload(s3, BUCKET, package, ACCOUNT)[1] == plain
-
-
-def test_the_version_lambda_took_wrong_code_from_is_deleted_so_the_next_run_uploads_again(
-    stand_in: tuple[Moto, Any], package: Path
-) -> None:
-    moto, s3 = stand_in
-    key, version = artifacts.upload(s3, BUCKET, package, ACCOUNT)
-    connection = SimpleNamespace(client=lambda *a, **k: moto.client("s3"))
-    lambdas._drop_object(connection, (BUCKET, key, version))  # type: ignore[arg-type]
-    again = artifacts.upload(s3, BUCKET, package, ACCOUNT)
-    assert again[1] != version
+    no_hash = direct.put_object(Bucket=BUCKET, Key=key, Body=os.urandom(SIZE))["VersionId"]
+    last = artifacts.upload(s3, BUCKET, package, ACCOUNT)[1]
+    assert last not in (no_hash, healed)
+    assert direct.get_object(Bucket=BUCKET, Key=key)["Body"].read() == package.read_bytes()
 
 
 def api_zip(path: Path, *names: str) -> Location:
@@ -449,26 +452,6 @@ def test_each_package_is_refused_by_the_other_kind_of_function_with_the_exact_er
     assert refuses("relay-api", "relay_api.handler.handler", both) == (
         "the zip and relay-api are not the same package; not deployed"
     )
-
-
-def test_a_package_a_function_no_longer_needs_when_uploads_were_made_is_uploaded_when_it_is(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sent: list[str] = []
-
-    def fake(s3: Any, bucket: str, package: Path, account: str, *, name: str) -> tuple[str, str]:
-        sent.append(name)
-        return f"artifacts/{name}.zip", "9"
-
-    monkeypatch.setattr(artifacts, "upload", fake)
-    run = SimpleNamespace(
-        connection=SimpleNamespace(client=lambda *a, **k: object()), bucket="b", account="1"
-    )
-    uploads = {API: ("artifacts/relay-api.zip", "1")}
-    packages = {API: Path("a"), BROKER: Path("b")}
-    assert update._where(run, packages, uploads, API) == ("b", "artifacts/relay-api.zip", "1")  # type: ignore[arg-type]
-    assert update._where(run, packages, uploads, BROKER) == ("b", "artifacts/relay-broker.zip", "9")  # type: ignore[arg-type]
-    assert sent == ["relay-broker"]
 
 
 def test_credentials_and_other_errors_get_their_own_words() -> None:

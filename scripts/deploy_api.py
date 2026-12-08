@@ -55,10 +55,6 @@ class DeployError(Exception):
     pass
 
 
-class HashMismatchError(DeployError):
-    """The code Lambda took from S3 is not the package's."""
-
-
 @dataclass(frozen=True)
 class Location:
     """A package that is already in S3, with what the local copy says about it: the file names it
@@ -211,11 +207,11 @@ def publish(
             S3ObjectVersion=zip_bytes.version,
         )["CodeSha256"]
         if taken != zip_bytes.sha:
-            raise HashMismatchError(
+            raise DeployError(
                 f"the object {where} holds code with hash {taken}, not the package's "
                 f"{zip_bytes.sha}; nothing was published and the alias was not moved. The "
-                f"function's latest code is now that code, and its live alias is unchanged. "
-                "Run update again"
+                "function's latest code is now that code, and its live alias is unchanged. "
+                "Delete that version of the object and run update again"
             )
         print(f"took {zip_bytes.size} bytes from {where}")
         sha = taken

@@ -381,22 +381,25 @@ def _worker(seen: install.Install, head: str) -> Worker | None:
     return Worker(head, str(held["zone"]), str(held["instance_type"]), int(held["volume_gb"]))
 
 
-def _upload_one(run: Run, packages: Mapping[str, Path], kind: str) -> tuple[str, str]:
-    name = "relay-api" if kind == API else "relay-broker"
-    s3 = run.connection.client("s3", patient=True)
-    return artifacts.upload(s3, run.bucket, packages[kind], run.account, name=name)
-
-
 def _upload(
-    run: Run, packages: Mapping[str, Path], before: survey.Survey, plan: Plan
+    run: Run,
+    packages: Mapping[str, Path],
+    seen: survey.Survey,
+    plan: Plan,
+    uploads: Mapping[str, tuple[str, str]],
 ) -> dict[str, tuple[str, str]]:
-    """The packages some function or the plan needs, each uploaded once to the state bucket, in
-    parts, before anything moves. The functions take their code from there, since a package
-    sent in the request is more than a slow connection carries."""
-    needed = {item.part.package for item in before.functions if not item.current}
+    """`uploads` with the packages some function or the plan needs and that are not in it yet,
+    each uploaded once to the state bucket. The functions take their code from there, since a
+    package sent in the request is more than a slow connection carries."""
+    needed = {item.part.package for item in seen.functions if not item.current}
     if not plan.empty:
         needed |= set(packages)
-    return {kind: _upload_one(run, packages, kind) for kind in sorted(needed)}
+    s3 = run.connection.client("s3", patient=True)
+    found = dict(uploads)
+    for kind in sorted(needed - set(found)):
+        name = "relay-api" if kind == API else "relay-broker"
+        found[kind] = artifacts.upload(s3, run.bucket, packages[kind], run.account, name=name)
+    return found
 
 
 def _apply_infra(
@@ -417,16 +420,6 @@ def _apply_infra(
     runner.apply(out, what="applying the plan")
     run.layout.harden()
     return runner.outputs()
-
-
-def _where(
-    run: Run, packages: Mapping[str, Path], uploads: dict[str, tuple[str, str]], kind: str
-) -> tuple[str, str, str]:
-    """Where a package is in the state bucket. One that no function needed when the uploads were
-    made, because it was current then, is uploaded now."""
-    if kind not in uploads:
-        uploads[kind] = _upload_one(run, packages, kind)
-    return run.bucket, *uploads[kind]
 
 
 def _checker(lam: Any, item: survey.Function) -> Callable[[], str | None]:
@@ -501,7 +494,7 @@ def _move_functions(
     previous: str | None,
     write_release: bool,
     awake: Callable[[], str | None],
-    uploads: dict[str, tuple[str, str]],
+    uploads: Mapping[str, tuple[str, str]],
 ) -> None:
     """The functions in order, with the worker's release just before the API. The worker is
     asked again before the release is written and before the API moves. A failed API puts the
@@ -529,7 +522,7 @@ def _move_functions(
                         package,
                         url=url if part.resource == "api" else None,
                         check=None if part.resource == "api" else _checker(lam, item),
-                        location=_where(run, packages, uploads, part.package) if package else None,
+                        location=(run.bucket, *uploads[part.package]) if package else None,
                     )
                     moved[item.name] = (after, item.served.version)
                 except CloudError as error:
@@ -730,7 +723,7 @@ def _update(
         say(preview.MOVES_DONE)
     recorded = basis.recorded
     try:
-        uploads = _upload(run, packages, before, plan)
+        uploads = _upload(run, packages, before, plan, {})
         _stop(run, "packages")
         _record(
             connection,
@@ -746,6 +739,7 @@ def _update(
         _stop(run, "infra")
         _recheck(run)
         current = read(outputs, recorded, check=False)
+        uploads = _upload(run, packages, current, plan, uploads)
         _move_functions(
             run,
             current,

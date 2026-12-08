@@ -267,15 +267,6 @@ def _plain(error: Exception) -> str:
     return text.rstrip(".")
 
 
-def _drop_object(connection: Connection, location: tuple[str, str, str]) -> None:
-    """Deletes the version Lambda took the wrong code from, so the next run uploads the package
-    again. Without a copy that has the same size and hash, nothing else would tell it from a good
-    one."""
-    bucket, key, version = location
-    with contextlib.suppress(ClientError, BotoCoreError):
-        connection.client("s3").delete_object(Bucket=bucket, Key=key, VersionId=version)
-
-
 def _raced(error: Exception) -> bool:
     return "PreconditionFailed" in f"{type(error).__name__} {error}"
 
@@ -302,8 +293,6 @@ def move(
             with contextlib.redirect_stdout(io.StringIO()):
                 script.deploy(lam, function, ALIAS, zipped, url, expect_sha=expect)
         except Exception as error:
-            if isinstance(error, script.HashMismatchError) and location is not None:
-                _drop_object(connection, location)
             if _raced(error):
                 raise MoveFailedError(
                     f"The live alias of {function} was changed by something else while I was "

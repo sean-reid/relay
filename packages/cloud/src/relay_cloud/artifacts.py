@@ -63,10 +63,8 @@ def _real(found: dict[str, Any] | None) -> str | None:
 
 
 def _same(found: dict[str, Any], size: int, sha: str) -> bool:
-    """Whether the object is this package: the hash it was stored with, or for an object stored
-    without one the size alone."""
     stored = (found.get("Metadata") or {}).get(METADATA)
-    return stored == sha if stored else found.get("ContentLength") == size
+    return stored == sha and found.get("ContentLength") == size
 
 
 def _reason(error: Exception) -> str:
@@ -103,10 +101,14 @@ class Progress:
 
 @contextmanager
 def _stopping(label: str) -> Iterator[None]:
-    """Says at once that Ctrl-C was heard. The transfer then waits for the parts in flight."""
+    """Says at once that Ctrl-C was heard. The transfer then waits for the parts in flight and
+    aborts the upload, which another Ctrl-C must not cut short."""
 
     def stop(number: int, frame: Any) -> None:
-        prompts.say(f"Stopping the upload of the {label}. No function was changed.")
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        prompts.say(
+            f"Stopping the upload of the {label}, which can take a minute. No function got new code."
+        )
         raise KeyboardInterrupt
 
     try:
@@ -143,7 +145,7 @@ def _send(
         if _signature(package) != before:
             raise CloudError(
                 f"The {label} changed on disk while I uploaded it, so I didn't use the upload. "
-                "No function was changed. Run me again once it has stopped changing."
+                "No function got new code. Run me again once it has stopped changing."
             )
         version = _real(_head(s3, bucket, key, account))
         if version:
@@ -170,7 +172,7 @@ def upload(
     that is there is this package. `s3` should be a patient client.
 
     The object is stored with the package's SHA-256, and one that is there is reused only when it
-    has the same hash, or no hash and the same size. Anything else is uploaded again, which gives
+    has the same hash and size. Anything else is uploaded again, which gives
     a new version. A bucket that has only just become versioned can store an upload with no
     version id for a while, so an upload that comes back without a real one is made again, up to
     `attempts` times.
@@ -181,6 +183,6 @@ def upload(
             return _send(s3, bucket, package, account, attempts, pause, name)
     except (ClientError, BotoCoreError, Boto3Error, OSError) as error:
         raise CloudError(
-            f"I couldn't upload the {label} to {bucket} ({_reason(error)}). No function was "
-            "changed. Run me again; an upload that stopped halfway is started over."
+            f"I couldn't upload the {label} to {bucket} ({_reason(error)}). No function got "
+            "new code. Run me again; an upload that stopped halfway is started over."
         ) from None
