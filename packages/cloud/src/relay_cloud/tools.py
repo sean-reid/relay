@@ -3,7 +3,7 @@
 import json
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from relay_cloud import constraint
@@ -19,9 +19,11 @@ INSTALL = {
 }
 
 
-def require(environ: Mapping[str, str]) -> None:
+def require(environ: Mapping[str, str], names: Iterable[str] | None = None) -> None:
+    """Every program in INSTALL, or only the named ones."""
     path = environ.get("PATH")
-    missing = [name for name in INSTALL if shutil.which(name, path=path) is None]
+    wanted = INSTALL if names is None else {name: INSTALL[name] for name in names}
+    missing = [name for name in wanted if shutil.which(name, path=path) is None]
     if missing:
         lines = "".join(f"\n  {name}: {INSTALL[name]}" for name in missing)
         raise CloudError(f"These programs are missing, and I need all of them:{lines}")

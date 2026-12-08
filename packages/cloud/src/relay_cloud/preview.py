@@ -146,11 +146,16 @@ class Existing:
 
 def inspect_existing(run: Run, dist: Path) -> Existing | None:
     """Reads the finished deployment's outputs, if the state has any, to see what is not done."""
-    runner = run.tofu("platform")
-    outputs = runner.outputs()
+    outputs = run.tofu("platform").outputs()
     needed = ("user_pool_id", "api_url", "auth_url", "dashboard_bucket", "cli_env")
     if not all(name in outputs for name in needed):
         return None
+    return read_outputs(run, outputs, dist)
+
+
+def read_outputs(run: Run, outputs: dict[str, Any], dist: Path) -> Existing:
+    """What a deployment with these outputs still lacks: the login, the dashboard files, the
+    cache clearing and the API's live settings."""
     listing = run.write_json("outputs.json", outputs)
     pool = outputs["user_pool_id"]["value"]
     missing = not login.user_exists(run.connection.client("cognito-idp"), pool, run.email)
